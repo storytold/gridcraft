@@ -2551,16 +2551,22 @@ fn collapsing_or_expanding_one_item_leaves_lookalikes_from_a_file_as_they_were()
         s.execute("pivot.collapse", p).unwrap()
     };
     let end = |s: &Session| find_row(s, "Grand Total").unwrap();
+    // Only the open one of the two items that look like $0.33 has its crew under it.
+    let lookalikes = |s: &Session| {
+        let (top, end) = (find_row(s, "0.333").unwrap(), find_row(s, "5").unwrap());
+        (top..end).map(|r| val(s, &CellRef::new(r, 4).a1()).display()).collect::<Vec<_>>()
+    };
     let open = end(&s);
     collapse(&mut s, json!(["0.333"]), true, true);
     let one = end(&s);
     assert!(one < open);
     let mut back = reopened(&s);
     assert_eq!(end(&back), one);
+    assert_eq!(lookalikes(&back), ["0.333", "0.334", "B"]);
     collapse(&mut back, json!(["$5.00"]), true, false);
     assert!(end(&back) < one);
     collapse(&mut back, json!(["$5.00"]), false, false);
-    assert_eq!(end(&back), one, "0.334 is still open");
+    assert_eq!(lookalikes(&back), ["0.333", "0.334", "B"]);
 
     // What a query says of the field can be sent back.
     let info = back.execute("pivot.fields", json!({"pivot": "PivotTable1"})).unwrap();
@@ -2573,6 +2579,33 @@ fn collapsing_or_expanding_one_item_leaves_lookalikes_from_a_file_as_they_were()
     let both = end(&back);
     assert!(both < one);
     assert_eq!(end(&reopened(&back)), both);
+}
+
+/// Collapse Entire Field takes in every item, named as the field shows them, and keeps what is
+/// collapsed already.
+#[test]
+fn collapsing_a_whole_field_collapses_every_item_whatever_its_format() {
+    let mut s = priced(json!([1250, 300, 1250, 300]), "General", json!({"rows": ["Price", "Crew"]}));
+    edit_pt(&mut s, |p| p.rows[0].number_format = Some("$#,##0.00".into()));
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    let end = |s: &Session| find_row(s, "Grand Total").unwrap();
+    let run = |s: &mut Session, p: Json| {
+        let mut all = json!({"pivot": "PivotTable1", "field": "Price"});
+        all.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+        s.execute("pivot.collapse", all).unwrap()
+    };
+    let open = end(&s);
+    run(&mut s, json!({"items": ["$1,250.00"]}));
+    let one = end(&s);
+    assert!(one < open);
+    for mut s in [reopened(&s), s] {
+        run(&mut s, json!({}));
+        let all = end(&s);
+        assert!(all < one);
+        assert_eq!(end(&reopened(&s)), all);
+        run(&mut s, json!({"collapse": false}));
+        assert_eq!(end(&s), open);
+    }
 }
 
 /// A label no item has any more isn't taken for another item's number when saving.

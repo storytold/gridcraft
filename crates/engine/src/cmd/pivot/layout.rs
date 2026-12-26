@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::create::source_param;
 use super::fields::{canonical, in_axes, shift_values, stored_name, update};
 use super::params::{group_param, layout_name};
@@ -131,10 +133,9 @@ pub(super) fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
             Some(v) => v.clone(),
             None => {
                 let f = pt.rows.iter().chain(pt.columns.iter()).find(|f| f.source_col.eq_ignore_ascii_case(&field));
-                let g = f.map(|f| f.date_group).unwrap_or_default();
-                match src.col(&field) {
-                    Some(c) => pv::distinct_labels(wb, src, c, g, 100_000),
-                    None => vec![],
+                match (src.col(&field), f) {
+                    (Some(c), Some(f)) if on => pv::field_labels(wb, src, c, f, 100_000),
+                    _ => vec![],
                 }
             }
         };
@@ -143,10 +144,9 @@ pub(super) fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
         // One kind of name for both lists: the file's when either has them, since a label can't
         // tell apart the numbers that look alike.
         let mut all = all;
-        if items.is_none() || f.collapsed_items.is_empty() {
-            f.collapsed_items.clear();
+        if f.collapsed_items.is_empty() {
             f.file_names = file_names;
-        } else if f.file_names != file_names {
+        } else if f.file_names != file_names && !all.is_empty() {
             let c = col.ok_or_else(|| other(format!("The source data has no column named {field}.")))?;
             if file_names {
                 f.collapsed_items = pv::names_in_file(wb, src, c, f, &f.collapsed_items);
@@ -156,15 +156,13 @@ pub(super) fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         if on {
-            for it in all {
-                if !f.collapsed_items.iter().any(|x| x.eq_ignore_ascii_case(&it)) {
-                    f.collapsed_items.push(it);
-                }
-            }
+            let mut had: HashSet<String> = f.collapsed_items.iter().map(|x| x.to_ascii_lowercase()).collect();
+            f.collapsed_items.extend(all.into_iter().filter(|it| had.insert(it.to_ascii_lowercase())));
         } else if items.is_none() {
             f.collapsed_items.clear();
         } else {
-            f.collapsed_items.retain(|x| !all.iter().any(|a| a.eq_ignore_ascii_case(x)));
+            let gone: HashSet<String> = all.iter().map(|x| x.to_ascii_lowercase()).collect();
+            f.collapsed_items.retain(|x| !gone.contains(&x.to_ascii_lowercase()));
         }
         Ok(json!({"collapsed": f.collapsed_items, "fileNames": f.file_names}))
     })

@@ -143,8 +143,17 @@ pub fn item_label(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str) ->
 
 /// Distinct item labels of a source column, sorted like the field list shows them.
 pub fn distinct_labels(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, limit: usize) -> Vec<String> {
-    let mut fi = FieldItems::default();
     let fmt = src.formats.get(col).map(String::as_str).unwrap_or("General");
+    labels_in(wb, src, col, group, fmt, limit)
+}
+
+/// [`distinct_labels`] as the report shows them for an axis field, which can have its own format.
+pub(crate) fn field_labels(wb: &Workbook, src: &Source, col: usize, f: &PivotField, limit: usize) -> Vec<String> {
+    labels_in(wb, src, col, f.date_group, super::file_names::format_of(src, col, Some(f)), limit)
+}
+
+fn labels_in(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: &str, limit: usize) -> Vec<String> {
+    let mut fi = FieldItems::default();
     let dates = date_flags(wb, src, col, group);
     for (i, r) in src.rows.iter().enumerate() {
         if let Some(v) = r.get(col) {

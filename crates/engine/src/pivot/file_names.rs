@@ -50,7 +50,7 @@ fn renamed(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: 
     each.filter(|n| had.insert(n.to_lowercase())).cloned().collect()
 }
 
-fn format_of<'a>(src: &'a Source, col: usize, field: Option<&'a PivotField>) -> &'a str {
+pub(super) fn format_of<'a>(src: &'a Source, col: usize, field: Option<&'a PivotField>) -> &'a str {
     field.and_then(|f| f.number_format.as_deref()).or_else(|| src.formats.get(col).map(String::as_str)).unwrap_or("General")
 }
 
