@@ -29,6 +29,7 @@ use crate::error::{CliError, unicode};
 use crate::{Io, outln};
 
 mod calc;
+mod control_drawings;
 mod fidelity;
 mod package;
 mod report;
@@ -132,6 +133,14 @@ pub struct Category {
     pub name: &'static str,
     pub diffs: usize,
     pub examples: Vec<String>,
+    pub incomplete_inspections: Vec<IncompleteInspection>,
+}
+
+/// The first incomplete inspection on each side, independent of the example limit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncompleteInspection {
+    pub side: &'static str,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -173,11 +182,12 @@ struct Diffs {
     count: usize,
     max: usize,
     examples: Vec<String>,
+    incomplete_inspections: Vec<IncompleteInspection>,
 }
 
 impl Diffs {
     fn new(name: &'static str, max: usize) -> Diffs {
-        Diffs { name, count: 0, max, examples: vec![] }
+        Diffs { name, count: 0, max, examples: vec![], incomplete_inspections: vec![] }
     }
     fn push(&mut self, f: impl FnOnce() -> String) {
         self.count = self.count.saturating_add(1);
@@ -185,8 +195,17 @@ impl Diffs {
             self.examples.push(f());
         }
     }
+    fn incomplete(&mut self, side: &'static str, message: impl FnOnce() -> String) {
+        if self.incomplete_inspections.iter().any(|issue| issue.side == side) {
+            self.push(message);
+        } else {
+            let message = message();
+            self.push(|| message.clone());
+            self.incomplete_inspections.push(IncompleteInspection { side, message });
+        }
+    }
     fn done(self) -> Category {
-        Category { name: self.name, diffs: self.count, examples: self.examples }
+        Category { name: self.name, diffs: self.count, examples: self.examples, incomplete_inspections: self.incomplete_inspections }
     }
 }
 
