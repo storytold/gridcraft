@@ -92,30 +92,39 @@ fn anchor_corner(sh: &Sheet, a: &Anchor) -> (u32, u32, f32, f32) {
 /// [`AnchorMode`]: absolute objects ("Don't move or size with cells") stay put; "move but don't
 /// size" follows its cell and keeps its size; "move and size" is re-fitted to the lines it lands
 /// on. `corner` is the pre-edit bottom-right line/offset (from [`anchor_corner`]); a line deleted
-/// out from under an edge collapses that edge onto `at`. `sh` is the post-edit grid, used to
+/// out from under an edge moves that edge to the start of `at`, the line that takes its place, so
+/// the object loses the deleted lines' own size and no more. `sh` is the post-edit grid, used to
 /// measure the re-fitted size.
 fn shift_anchor(sh: &Sheet, a: Anchor, corner: (u32, u32, f32, f32), axis: Axis, at: u32, map_line: &impl Fn(u32) -> Option<u32>) -> Anchor {
     if a.mode == AnchorMode::Absolute {
         return a;
     }
     let main = if axis == Axis::Rows { a.cell.row } else { a.cell.col };
-    // A deleted anchor line collapses onto the line that takes its place.
+    // A deleted anchor line gives way to the line that takes its place.
     let nmain = map_line(main).unwrap_or(at);
     let (nr, nc) = if axis == Axis::Rows { (nmain, a.cell.col) } else { (a.cell.row, nmain) };
     if a.mode == AnchorMode::MoveOnly {
         return Anchor { cell: CellRef::new(nr, nc), ..a };
     }
-    // Move and size: re-fit to the lines the object lands on. A far edge whose line was deleted
-    // collapses onto the near cell, shrinking the object.
-    let (tc, tr, tdx, tdy) = corner;
+    // Move and size: re-fit to the lines the object lands on. An edge whose line was deleted has
+    // no place inside the line that follows, so it stands at that line's start.
+    let (tc, tr, mut tdx, mut tdy) = corner;
+    let (mut dx, mut dy) = (a.dx, a.dy);
     let far = if axis == Axis::Rows { tr } else { tc };
-    let nfar = map_line(far).unwrap_or(nmain);
+    let nfar = map_line(far).unwrap_or(at);
+    let (near_offset, far_offset) = if axis == Axis::Rows { (&mut dy, &mut tdy) } else { (&mut dx, &mut tdx) };
+    if map_line(main).is_none() {
+        *near_offset = 0.0;
+    }
+    if map_line(far).is_none() {
+        *far_offset = 0.0;
+    }
     let (nbr, nbc) = if axis == Axis::Rows { (nfar, tc) } else { (tr, nfar) };
-    let x1 = sh.col_left(nc) + a.dx as f64;
-    let y1 = sh.row_top(nr) + a.dy as f64;
+    let x1 = sh.col_left(nc) + dx as f64;
+    let y1 = sh.row_top(nr) + dy as f64;
     let xn = sh.col_left(nbc) + tdx as f64;
     let yn = sh.row_top(nbr) + tdy as f64;
-    Anchor { cell: CellRef::new(nr, nc), dx: a.dx, dy: a.dy, width: (xn - x1).max(0.0) as f32, height: (yn - y1).max(0.0) as f32, mode: a.mode }
+    Anchor { cell: CellRef::new(nr, nc), dx, dy, width: (xn - x1).max(0.0) as f32, height: (yn - y1).max(0.0) as f32, mode: a.mode }
 }
 
 /// Shifts everything that has a position on the sheet for an insert/delete.
