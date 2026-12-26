@@ -205,6 +205,12 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     let pt = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).cloned().ok_or("There's no such PivotTable.")?;
     let src = read_source(wb, &pt.source, sheet)?;
     let out = compute_from(wb, &pt, &src, None)?;
+    // The headers as read, a repeated one not numbered, so a save can tell a numbered copy from a
+    // header that ends in a number.
+    let header_texts: Vec<String> = wb
+        .sheet(src.sheet)
+        .map(|sh| (src.range.start.col..=src.range.end.col).map(|c| header_text(wb, sh, CellRef::new(src.range.start.row, c))).collect())
+        .unwrap_or_else(|| src.headers.clone());
     let h = out.height().max(1);
     let w = out.width.max(1);
     let k = out.body_offset;
@@ -319,7 +325,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     }
     if let Some(p) = shm.pivots.get_mut(idx) {
         p.last_range = Some(area);
-        p.cache_fields = src.headers;
+        p.cache_fields = header_texts;
     }
     let sheet_name = shm.name.clone();
     rebind_charts(wb, &sheet_name, &pt.name, origin, &out);

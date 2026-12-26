@@ -1,4 +1,4 @@
-use super::names::cache_names;
+use super::names::{cache_names, cached_texts};
 use super::*;
 
 #[derive(Default)]
@@ -238,6 +238,33 @@ fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -
 fn range_source_xml(sheet: &str, r: RangeRef) -> String {
     let name: String = sheet.chars().take(31).collect();
     format!("<worksheetSource ref=\"{}\" sheet=\"{}\"/>", r.a1(), esc_attr(&name))
+}
+
+/// After a read, while each cache and its source still agree: every pivot's `cache_fields` as the
+/// header texts behind the file's cache names (see [`cached_texts`]).
+pub fn recover_cache_texts(wb: &mut Workbook, cell_text: CellText) {
+    for si in 0..wb.sheets.len() {
+        let Some(sh) = wb.sheet(si) else { continue };
+        let found: Vec<(usize, Vec<String>)> = sh
+            .pivots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, pt)| {
+                let (src, r, _) = resolve_source(wb, &pt.source, si, 0)?;
+                let src = wb.sheet(src)?;
+                let headers: Vec<String> = (r.start.col..=r.end.col).map(|c| cell_text(wb, src, CellRef::new(r.start.row, c))).collect();
+                let texts = cached_texts(&pt.cache_fields, &headers);
+                (texts != pt.cache_fields).then_some((i, texts))
+            })
+            .collect();
+        if let Some(sh) = wb.sheet_mut(si).filter(|_| !found.is_empty()) {
+            for (i, texts) in found {
+                if let Some(pt) = sh.pivots.get_mut(i) {
+                    pt.cache_fields = texts;
+                }
+            }
+        }
+    }
 }
 
 /// One cache field per source column, named by [`cache_names`].

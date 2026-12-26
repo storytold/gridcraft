@@ -9,6 +9,7 @@ use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::*;
 
 use super::minimal;
+use crate::pivot::cached_names;
 use crate::xml;
 use crate::{read_xlsx, write_xlsx};
 
@@ -841,31 +842,50 @@ fn saving_before_refresh_matches_cached_names_by_header() {
 /// Two columns renamed to the same header: the value field survives every save, not just the first.
 #[test]
 fn cached_names_are_stable_over_repeated_saves_with_equal_headers() {
-    let mut wb = workbook_with_cached_names(
-        &[("Net", amount_values()), ("Net", note_values()), ("Region", region_values())],
-        &["Amount", "Region", "Region2"],
-    );
+    let mut wb =
+        workbook_with_cached_names(&[("Net", amount_values()), ("Net", note_values()), ("Region", region_values())], &["Amount", "Region", "Region"]);
     for save in 1..=3 {
         wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
         let pt = &wb.sheet(1).unwrap().pivots[0];
         assert_eq!(pt.values.len(), 1, "save {save}: {:?}", pt.cache_fields);
         assert_eq!(pt.values[0].source_col, "Amount", "save {save}");
     }
-    assert_eq!(wb.sheet(1).unwrap().pivots[0].cache_fields, ["Amount", "Region", "Region2"]);
+    assert_eq!(cached_names(&wb.sheet(1).unwrap().pivots[0].cache_fields), ["Amount", "Region", "Region2"]);
     // Equal headers next to one that looks like a numbered copy keep the names a refresh gives.
     let names = ["Region", "Region2", "Region22", "Amount"];
     let columns = [("Region", region_values()), ("Region", note_values()), ("Region2", note_values()), ("Amount", amount_values())];
-    let pt = reopen_with_cached_names(&columns, &names);
-    assert_eq!(pt.cache_fields, names);
-    // A file may repeat a cache name: only one column takes it.
+    let pt = reopen_with_cached_names(&columns, &["Region", "Region", "Region2", "Amount"]);
+    assert_eq!(cached_names(&pt.cache_fields), names);
+    // A file may repeat a cache name: it reads as a repeated header, and only one column takes it.
     let pt = reopen_with_cached_names(&[("Net", amount_values()), ("Note", note_values())], &["Amount", "Amount"]);
-    assert_eq!(pt.cache_fields, ["Amount", "Note"]);
+    assert_eq!(cached_names(&pt.cache_fields), ["Amount", "Amount2"]);
+}
+
+/// The cache field names a save writes for source columns headed `headers`, and the header texts
+/// read back.
+fn saved(headers: &[&str], cached: &[&str]) -> (Vec<String>, Vec<String>) {
+    let columns: Vec<_> = headers.iter().map(|h| (*h, amount_values())).collect();
+    let texts = reopen_with_cached_names(&columns, cached).cache_fields;
+    (cached_names(&texts), texts)
 }
 
 /// The cache field names a save writes for source columns headed `headers`.
 fn saved_names(headers: &[&str], cached: &[&str]) -> Vec<String> {
-    let columns: Vec<_> = headers.iter().map(|h| (*h, amount_values())).collect();
-    reopen_with_cached_names(&columns, cached).cache_fields
+    saved(headers, cached).0
+}
+
+/// A header that really ends in a number is no numbered copy: with `Amount2` renamed and `Amount`
+/// moved into its place, `Amount` stays on its own column, while a real copy of a repeated
+/// `Amount` keeps its number.
+#[test]
+fn a_header_ending_in_a_number_is_not_taken_for_a_numbered_copy() {
+    let headers = ["Net", "Amount", "Region"];
+    assert_eq!(saved_names(&headers, &["Amount", "Amount2", "Region"]), ["Net", "Amount", "Region"]);
+    assert_eq!(saved_names(&headers, &["Amount", "Amount", "Region"]), ["Amount", "Amount2", "Region"]);
+    // Read back, a copy is still known for one, also over the next save.
+    let (names, texts) = saved(&headers, &["Amount", "Amount", "Region"]);
+    assert_eq!(texts, ["Amount", "Amount", "Region"]);
+    assert_eq!(saved_names(&headers, &texts.iter().map(String::as_str).collect::<Vec<_>>()), names);
 }
 
 /// A header is matched itself, never by a number added to tell equal headers apart: two headers
@@ -887,27 +907,29 @@ fn a_numbered_copy_does_not_take_another_columns_cached_name() {
 
 #[test]
 fn cached_names_stay_with_their_columns_among_equal_headers() {
-    // (headers now, cached names, names saved)
+    // (headers now, cached header texts, names saved)
     let cases: [(&[&str], &[&str], &[&str]); 11] = [
         // Renamed: the first of three equal headers, one to its neighbour's header, one to a copy's.
-        (&["Gross", "Net", "Net"], &["Net", "Net2", "Net3"], &["Net", "Net2", "Net3"]),
+        (&["Gross", "Net", "Net"], &["Net", "Net", "Net"], &["Net", "Net2", "Net3"]),
         (&["Net", "Net", "Region"], &["Amount", "Net", "Region"], &["Amount", "Net", "Region"]),
         (&["Net", "Net", "Region"], &["Net2", "Net", "Region"], &["Net2", "Net", "Region"]),
         // Moved, with equal headers and with a real header that looks like a copy.
-        (&["Region", "Net", "Net"], &["Net", "Net2", "Region"], &["Region", "Net", "Net2"]),
+        (&["Region", "Net", "Net"], &["Net", "Net", "Region"], &["Region", "Net", "Net2"]),
         (&["Net2", "Net"], &["Net", "Net2"], &["Net2", "Net"]),
-        (&["Region", "Net", "Net", "Net2"], &["Net", "Net2", "Net22", "Region"], &["Region", "Net", "Net2", "Net22"]),
+        (&["Region", "Net", "Net", "Net2"], &["Net", "Net", "Net2", "Region"], &["Region", "Net", "Net2", "Net22"]),
         // A column added: a new name is never a cached one, which a field may still use.
-        (&["New", "Net", "Net", "Region"], &["Net", "Net2", "Region"], &["New", "Net", "Net2", "Region"]),
+        (&["New", "Net", "Net", "Region"], &["Net", "Net", "Region"], &["New", "Net", "Net2", "Region"]),
         (&["Net", "Net", "Region", "New"], &["Amount", "Note", "Net2"], &["Net", "Net3", "Region", "New"]),
         // Spaces around a header, on either side, and two headers that differ only in them.
         (&["Amount", "Region "], &["Region", "Amount"], &["Amount", "Region"]),
         (&["Amount", "Region"], &["Region ", "Amount"], &["Amount", "Region "]),
         (&["Net", "Net "], &["Net ", "Net"], &["Net", "Net "]),
     ];
-    for (headers, cached, saved) in cases {
-        assert_eq!(saved_names(headers, cached), saved, "{headers:?} over {cached:?}");
-        assert_eq!(saved_names(headers, saved), saved, "saved again: {headers:?} over {cached:?}");
+    for (headers, cached, names) in cases {
+        let (first, texts) = saved(headers, cached);
+        assert_eq!(first, names, "{headers:?} over {cached:?}");
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        assert_eq!(saved_names(headers, &texts), names, "saved again: {headers:?} over {cached:?}");
     }
 }
 

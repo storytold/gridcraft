@@ -138,8 +138,9 @@ pub struct PivotTable {
     /// Position of Σ Values among the row fields (`None` = after the last). Only used with
     /// `values_on_rows`: in Columns Σ Values always comes after the last column field.
     pub values_position: Option<usize>,
-    /// Source column header names as of the last refresh or XLSX load, so saving before a
-    /// refresh preserves the cache fields if source headers were renamed.
+    /// Source column header texts as of the last refresh or XLSX load, so saving before a
+    /// refresh preserves the cache fields if source headers were renamed. A repeated header is
+    /// listed as itself; the cache field names number it.
     pub cache_fields: Vec<String>,
 }
 

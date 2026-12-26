@@ -38,15 +38,68 @@ fn numbered(header: &str, next: &mut HashMap<String, usize>, taken: &mut HashSet
     }
 }
 
-/// The unique cache field names for source columns with these `headers`. `cached` holds the names
-/// from the last refresh or load.
-pub(super) fn cache_names(headers: &[String], cached: &[String]) -> Vec<String> {
+/// The names a refresh gives columns headed `texts` (a blank one is left as it is), and whether each
+/// is a numbered copy of its header rather than the header itself.
+fn numbered_texts(texts: &[String]) -> (Vec<String>, Vec<bool>) {
+    let mut taken = HashSet::new();
+    let mut next = HashMap::new();
+    let names: Vec<String> =
+        texts.iter().map(|h| if h.trim().is_empty() { h.clone() } else { numbered(h, &mut next, &mut taken, &HashSet::new()) }).collect();
+    let copies = names.iter().zip(texts).map(|(n, h)| n != h).collect();
+    (names, copies)
+}
+
+/// The cache field names that the cached header texts `cached` stand for.
+#[cfg(test)]
+pub(crate) fn cached_names(cached: &[String]) -> Vec<String> {
+    numbered_texts(cached).0
+}
+
+/// The header texts behind the cache field names `names` of a file just read, whose source
+/// headers are `headers`. A name that is the header at its position with a number added, beside a
+/// name that is that header, is a copy a refresh numbered; a later save must not take it for a
+/// header that really ends in a number. The texts always number back to `names`.
+pub(super) fn cached_texts(names: &[String], headers: &[String]) -> Vec<String> {
+    let known: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let mut texts: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(k, name)| {
+            headers
+                .get(k)
+                .filter(|h| !h.trim().is_empty() && known.contains(&h.to_lowercase()))
+                .and_then(|h| copy_of(name, h))
+                .unwrap_or_else(|| name.clone())
+        })
+        .collect();
+    let same = |a: &[String]| a.len() == names.len() && a.iter().zip(names).all(|(a, n)| a.to_lowercase() == n.to_lowercase());
+    let (again, _) = numbered_texts(&texts);
+    for ((text, name), a) in texts.iter_mut().zip(names).zip(&again) {
+        if a.to_lowercase() != name.to_lowercase() {
+            text.clone_from(name);
+        }
+    }
+    if same(&numbered_texts(&texts).0) { texts } else { names.to_vec() }
+}
+
+/// The start of `name` when it is `header` (ignoring case) with a number from 2 added.
+fn copy_of(name: &str, header: &str) -> Option<String> {
+    let (base, n) = (name.get(..header.len())?, name.get(header.len()..)?);
+    let numbered = !n.starts_with(['0', '+']) && n.parse::<usize>().is_ok_and(|n| n >= 2);
+    (numbered && base.to_lowercase() == header.to_lowercase()).then(|| base.to_string())
+}
+
+/// The unique cache field names for source columns with these `headers`. `cached_texts` holds the
+/// header texts from the last refresh or load, a repeated header not yet numbered.
+pub(super) fn cache_names(headers: &[String], cached_texts: &[String]) -> Vec<String> {
+    let (cached, copies) = numbered_texts(cached_texts);
+    let cached = cached.as_slice();
     let texts = header_names(headers);
     let fresh = number_repeats(&texts);
     if cached.is_empty() || only_moved(headers, &texts, &fresh, cached) {
         return fresh;
     }
-    let mut m = Matcher::new(headers, &texts, cached);
+    let mut m = Matcher::new(headers, &texts, cached, &copies);
     m.by_position();
     m.by_header();
     m.by_trimmed_header();
@@ -87,6 +140,8 @@ struct Matcher<'a> {
     /// The headers of `keys`.
     current: HashSet<String>,
     cached: &'a [String],
+    /// Whether each cached name is a numbered copy of a repeated header.
+    copies: &'a [bool],
     /// First position of each cached name (lower case).
     known: HashMap<String, usize>,
     same_width: bool,
@@ -95,7 +150,7 @@ struct Matcher<'a> {
 }
 
 impl<'a> Matcher<'a> {
-    fn new(headers: &[String], texts: &'a [String], cached: &'a [String]) -> Self {
+    fn new(headers: &[String], texts: &'a [String], cached: &'a [String], copies: &'a [bool]) -> Self {
         let keys: Vec<Option<String>> = headers.iter().map(|h| (!h.trim().is_empty()).then(|| h.to_lowercase())).collect();
         let mut known = HashMap::new();
         for (i, n) in cached.iter().enumerate() {
@@ -106,6 +161,7 @@ impl<'a> Matcher<'a> {
             current: keys.iter().flatten().cloned().collect(),
             keys,
             cached,
+            copies,
             known,
             same_width: cached.len() == texts.len(),
             names: vec![None; texts.len()],
@@ -127,13 +183,16 @@ impl<'a> Matcher<'a> {
         self.keys.iter().zip(&self.names).enumerate().filter(|(_, (_, n))| n.is_none()).filter_map(|(k, (key, _))| Some((k, key.clone()?))).collect()
     }
 
-    /// Whether the cached name `name` is a numbered copy of the header `key`: the header is cached
-    /// too, and no refresh of this many columns counts past their number.
-    fn is_copy(&self, name: &str, key: &str) -> bool {
-        name.strip_prefix(key)
-            .filter(|n| !n.starts_with(['0', '+']))
-            .and_then(|n| n.parse::<usize>().ok())
-            .is_some_and(|n| (2..=self.cached.len()).contains(&n))
+    /// Whether the cached name `name` at position `at` is a numbered copy of the header `key`: a
+    /// refresh numbered it, the header is cached too, and no refresh of this many columns counts
+    /// past their number.
+    fn is_copy(&self, at: usize, name: &str, key: &str) -> bool {
+        self.copies.get(at).copied().unwrap_or(false)
+            && name
+                .strip_prefix(key)
+                .filter(|n| !n.starts_with(['0', '+']))
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_some_and(|n| (2..=self.cached.len()).contains(&n))
             && self.known.contains_key(key)
     }
 
@@ -152,7 +211,7 @@ impl<'a> Matcher<'a> {
         for (k, key) in self.open() {
             if let Some(old) = cached.get(k) {
                 let low = old.to_lowercase();
-                if !self.current.contains(&low) && self.is_copy(&low, &key) {
+                if !self.current.contains(&low) && self.is_copy(k, &low, &key) {
                     self.claim(k, old);
                 }
             }
@@ -178,7 +237,7 @@ impl<'a> Matcher<'a> {
                 *i += 1;
                 // The column at that position may just be renamed; then the name stays with it.
                 let stays = self.same_width && self.names.get(at).is_some_and(Option::is_none);
-                if !stays && !self.current.contains(&name) && !self.taken.contains(&name) {
+                if self.is_copy(at, &name, &key) && !stays && !self.current.contains(&name) && !self.taken.contains(&name) {
                     if let Some(old) = cached.get(at) {
                         self.claim(k, old);
                     }
