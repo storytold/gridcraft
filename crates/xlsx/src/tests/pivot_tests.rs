@@ -73,6 +73,7 @@ fn workbook() -> Workbook {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                file_id: None,
             })
             .collect(),
         style: "TableStyleMedium2".into(),
@@ -84,6 +85,7 @@ fn workbook() -> Workbook {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     wb.names_mut().push(DefinedName {

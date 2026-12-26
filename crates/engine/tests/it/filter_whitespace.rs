@@ -608,6 +608,7 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             unique_name: None,
             query_field_id: None,
             xml: None,
+            file_id: None,
         };
         sh.tables.push(Table {
             id: 1,
@@ -625,6 +626,7 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             filter: vec![(0, FilterCriterion::Values { values: vec!["   ".into()], blanks: false, identities: vec![] })],
             table_type: None,
             connection_id: None,
+            preserved: None,
             query_table: None,
         });
         sh.tables.push(Table {
@@ -643,6 +645,7 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             filter: vec![(0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![] })],
             table_type: None,
             connection_id: None,
+            preserved: None,
             query_table: None,
         });
         sh.rows.entry(1).or_default().hidden = true;

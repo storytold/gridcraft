@@ -419,6 +419,142 @@ fn selected_workbook_view(workbook: &El) -> Option<&El> {
     views.kids("workbookView").find(|view| view.attr("visibility").unwrap_or("visible") == "visible").or_else(|| views.child("workbookView"))
 }
 
+/// Whether a part's root is `queryTable` in the SpreadsheetML namespace. `El` drops namespaces, so
+/// this reads the root start tag itself, for a default or a prefixed namespace binding.
+pub(crate) fn is_query_table_root(text: &str) -> bool {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+    let mut reader = Reader::from_reader(text.as_bytes());
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e) | Event::Empty(e)) => {
+                let raw = e.name();
+                let raw = raw.as_ref();
+                let (prefix, local) = raw.split_once(':').unwrap_or(("", raw));
+                return local == "queryTable"
+                    && e.attributes().flatten().any(|a| {
+                        let key = a.key.as_ref();
+                        let bound = if prefix.is_empty() { key == "xmlns" } else { key.strip_prefix("xmlns:") == Some(prefix) };
+                        bound && a.value.as_ref() == crate::write::NS_MAIN
+                    });
+            }
+            Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_) | Event::DocType(_)) => {}
+            Ok(Event::Text(t)) if t.as_bytes().iter().all(u8::is_ascii_whitespace) => {}
+            _ => return false,
+        }
+        buf.clear();
+    }
+}
+
+/// Whether a kept part is a query table in the SpreadsheetML namespace.
+pub(crate) fn query_table_part_valid(data: &[u8]) -> bool {
+    let data = crate::xml::to_utf8(data);
+    std::str::from_utf8(&data).is_ok_and(|text| xml::parse(text.as_bytes()).is_ok() && is_query_table_root(text))
+}
+
+/// Whether a relationship is a `queryTable` relationship, matching `KeptReader::table`.
+fn is_query_table_rel(r: &gridcraft_model::PreservedRel) -> bool {
+    r.rel_type.rsplit('/').next().is_some_and(|kind| kind.eq_ignore_ascii_case("queryTable"))
+}
+
+/// The round-tripped query text and whether any direct query table names a connection, when every
+/// direct target of the kept graph is valid; None otherwise.
+fn kept_query_info(p: &gridcraft_model::Preserved) -> Option<(String, bool)> {
+    let direct: Vec<&gridcraft_model::PreservedRel> = p.rels.iter().filter(|r| !r.external && is_query_table_rel(r)).collect();
+    if direct.is_empty() {
+        return None;
+    }
+    let mut text = None;
+    let mut names_connection = false;
+    for r in direct {
+        let q = p.parts.iter().find(|q| q.name == r.target)?;
+        if !query_table_part_valid(&q.data) {
+            return None;
+        }
+        let data = crate::xml::to_utf8(&q.data);
+        let part = std::str::from_utf8(&data).ok()?;
+        names_connection |= query_names_connection(part);
+        if text.is_none() {
+            text = Some(part.to_string());
+        }
+    }
+    text.map(|text| (text, names_connection))
+}
+
+/// A table part owns the query table it defines, so it is kept with the table rather than with the
+/// sheet, where an independent worksheet query's `queryTable` relationship stays. A kept query
+/// table must have a `queryTable` root in the SpreadsheetML namespace; otherwise the table is kept
+/// as a plain one, so the saved file stays valid.
+fn keep_table_queries(
+    kept: &mut crate::passthrough::KeptReader,
+    cx: &mut Ctx<'_>,
+    sheet: &mut Sheet,
+    table_parts: &[crate::sheet_read::TablePartInfo],
+    connections_kept: bool,
+) {
+    for (i, (part, numbered)) in table_parts.iter().enumerate() {
+        let Some(t) = sheet.tables.get_mut(i) else { continue };
+        let had_query = kept.has_query_table(cx, part);
+        let graph = kept.table(cx, part, *numbered);
+        let info = graph.as_ref().and_then(|(p, _, _)| kept_query_info(p));
+        let query_names_connection = info.as_ref().is_some_and(|(_, names)| *names);
+        if (t.connection_id.is_some_and(|c| c != 0) || query_names_connection) && !connections_kept {
+            cx.warn(format!("table \"{}\": its data connections were not kept; the table was kept as a plain table", t.name));
+            make_table_plain(t);
+        } else if let (Some((graph, spent, spent_parts)), Some((text, _))) = (graph, info) {
+            kept.accept_table(spent, spent_parts);
+            t.preserved = Some(graph);
+            t.query_table = Some(text);
+        } else if had_query || t.table_type.as_deref() == Some("queryTable") {
+            cx.warn(format!("table \"{}\": its query table could not be kept; the table was kept as a plain table", t.name));
+            make_table_plain(t);
+        }
+    }
+}
+
+/// Whether a kept query table part names a data connection. `connectionId="0"` names none; any
+/// other value, including a malformed one, requires the connections part.
+fn query_names_connection(query: &str) -> bool {
+    xml::parse(query.as_bytes())
+        .ok()
+        .is_some_and(|root| root.attrs.iter().filter(|(key, _)| key == "connectionId").any(|(_, value)| value.trim().parse::<u32>() != Ok(0)))
+}
+
+/// Converts a table to a plain one, clearing the table and column bindings as `table.unlink`
+/// does while keeping names, data, filters, styles and totals.
+fn make_table_plain(t: &mut gridcraft_model::Table) {
+    t.table_type = None;
+    t.connection_id = None;
+    t.query_table = None;
+    t.preserved = None;
+    for c in &mut t.columns {
+        c.xml = None;
+        c.unique_name = None;
+        c.query_field_id = None;
+    }
+}
+
+/// Keeps the pending table query graphs once the workbook's and sheets' independently owned
+/// passthrough content is in place, and clears a binding whose connections were not kept.
+fn restore_table_queries(
+    kept: &mut crate::passthrough::KeptReader,
+    cx: &mut Ctx<'_>,
+    wb: &mut Workbook,
+    pending: Vec<(usize, Vec<crate::sheet_read::TablePartInfo>)>,
+) {
+    let connections_kept = wb.preserved.as_deref().is_some_and(|p| {
+        p.rels.iter().any(|r| {
+            r.rel_type.rsplit('/').next().is_some_and(|kind| kind.eq_ignore_ascii_case("connections")) && p.parts.iter().any(|q| q.name == r.target)
+        })
+    });
+    for (si, parts) in pending {
+        if let Some(sheet) = wb.sheet_mut(si) {
+            keep_table_queries(kept, cx, sheet, &parts, connections_kept);
+        }
+    }
+}
+
 /// The grid opens on a worksheet. Keep a valid source chart tab for passive save when there
 /// is a visible worksheet. The all-worksheets-hidden choice is left to the writer.
 fn remember_imported_chart_tab(wb: &Workbook, active_rel: Option<&str>) {
@@ -529,6 +665,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         rel_by_id.entry(r.id.as_str()).or_insert(r);
     }
     let mut names = SheetNames::default();
+    // Table query graphs are kept after the workbook's and sheets' independently owned parts
+    // (connections, worksheet queries, charts), so a table cannot take their passthrough budget.
+    let mut pending_table_parts: Vec<(usize, Vec<crate::sheet_read::TablePartInfo>)> = Vec::new();
     for (i, se) in sheet_els.iter().enumerate() {
         let name = se.attr("name").unwrap_or("").to_string();
         let rel = se.attr("id").and_then(|id| rel_by_id.get(id).copied()).cloned();
@@ -549,13 +688,13 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         }
         let name = names.unique(&name, i);
         cx.legacy_formulas.clear();
-        let (mut sheet, read_controls) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name) {
+        let (mut sheet, read_controls, table_parts) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name) {
             Ok(s) => s,
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => {
                 cx.warn(format!("sheet \"{name}\" could not be read: {e}"));
                 cx.legacy_formulas.clear();
-                (Sheet::new(name.clone()), Default::default())
+                (Sheet::new(name.clone()), Default::default(), Vec::new())
             }
         };
         let mut external_pivots = vec![];
@@ -577,7 +716,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Some("veryHidden") => Visibility::VeryHidden,
             _ => Visibility::Visible,
         };
-        file_to_model.push(Some(wb.sheets.len()));
+        let model_index = wb.sheets.len();
+        pending_table_parts.push((model_index, table_parts));
+        file_to_model.push(Some(model_index));
         wb.sheets.push(Arc::new(sheet));
     }
     if wb.sheets.is_empty() {
@@ -690,6 +831,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let (preserved, custom_properties) =
         kept.workbook(&mut cx, &wb_part, data_model.as_deref(), &wb_xml, &file_to_model, libreoffice_ref_syntax.is_some());
     wb.preserved = preserved;
+    restore_table_queries(&mut kept, &mut cx, &mut wb, pending_table_parts);
     // A model part too large to keep makes saving refuse: losing it silently is never acceptable.
     wb.dropped_model = kept.dropped_model();
     crate::document_properties::promote(&mut wb, custom_properties);

@@ -1,6 +1,6 @@
 //! Writing worksheet parts and the parts they own (tables, comments, drawings, charts).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use craft_xlsx::{
@@ -35,8 +35,7 @@ mod rules;
 
 pub(crate) use parts::password_attrs;
 use parts::{
-    autofilter_xml, comments_xml, protected_ranges_xml, remap_query_fields, table_columns, table_filter, table_name, table_xml, thread_ids,
-    threaded_xml, vml_xml,
+    autofilter_xml, comments_xml, protected_ranges_xml, table_columns, table_filter, table_name, table_xml, thread_ids, threaded_xml, vml_xml,
 };
 use rules::{cf_rule_xml, solid_bar_x14, validation_xml, x14_cf_rule_xml};
 
@@ -213,9 +212,32 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             let filter = table_filter(sheet, t);
             let xml = table_xml(t, cols, &name, out.table_id, &filter, out);
             out.part(&format!("xl/tables/table{n}.xml"), Some(CT_TABLE), xml.into_bytes());
-            if let Some(query) = &t.query_table {
+            let written = cols.len();
+            let field_ids: HashMap<u32, u32> =
+                t.columns.iter().take(written).enumerate().filter_map(|(i, c)| Some((c.query_field_id?, u32::try_from(i + 1).ok()?))).collect();
+            // The table part's own kept graph: the query table it defines, written with the table
+            // it belongs to (and dropped with it on unlink).
+            if let Some(k) = &t.preserved {
+                // A file that numbered the table's columns gives each one a file id to rewrite by:
+                // the references then follow their own column through an insert, a delete or a
+                // rename, with a newly inserted column (no file id) simply taking a fresh written
+                // one. Otherwise the kept part is passed through as it was read.
+                let ids = k.table_columns_numbered.then(|| {
+                    t.columns
+                        .iter()
+                        .take(written)
+                        .enumerate()
+                        .filter_map(|(i, c)| c.file_id.map(|f| (f, i as u32 + 1)))
+                        .collect::<HashMap<u32, u32>>()
+                });
+                let table_rels = crate::passthrough::write_table_rels(out, k, ids.as_ref(), &field_ids);
+                out.part(&format!("xl/tables/_rels/table{n}.xml.rels"), None, table_rels.into_bytes());
+            } else if let Some(query) = &t.query_table {
                 let path = out.kept.claim(&format!("xl/queryTables/queryTable{n}.xml"));
-                out.part(&path, Some(CT_QUERY_TABLE), remap_query_fields(query, t).into_bytes());
+                let remapped = crate::passthrough::remap_query_table_part(query.as_bytes(), None, &field_ids)
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_else(|| query.clone());
+                out.part(&path, Some(CT_QUERY_TABLE), remapped.into_bytes());
                 let mut table_rels = Rels::default();
                 table_rels.add("queryTable", &format!("/{path}"));
                 out.part(&format!("xl/tables/_rels/table{n}.xml.rels"), None, table_rels.xml().into_bytes());

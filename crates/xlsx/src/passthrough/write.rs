@@ -1,3 +1,6 @@
+use quick_xml::NsReader;
+use quick_xml::name::ResolveResult;
+
 use super::read::{map_rel_ids, vml_block_max};
 use super::*;
 
@@ -206,6 +209,192 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
         }
     }
     names
+}
+
+/// Writes a kept part graph owned by a table (the `queryTable` part the table part defines) and
+/// returns the table part's relationships for its own `.rels` part.
+///
+/// `columns` maps the `id` each table column had in the file to the id the table is written with
+/// (GridCraft numbers them 1..n), so a query field keeps naming its own column after an insert, a
+/// delete or a reordering. `None` when the file did not number the table's columns, which leaves
+/// the part passed through as it was. `field_ids` maps a column's `queryTableFieldId` to its
+/// written id, for a file whose query fields link through that attribute.
+pub fn write_table_rels(out: &mut Out, p: &Preserved, columns: Option<&HashMap<u32, u32>>, field_ids: &HashMap<u32, u32>) -> String {
+    let parts: Vec<PreservedPart> = p
+        .parts
+        .iter()
+        .map(|q| {
+            if q.content_type.eq_ignore_ascii_case(CT_QUERY_TABLE) && (columns.is_some() || !field_ids.is_empty()) {
+                match remap_query_table_part(&q.data, columns, field_ids) {
+                    Some(x) => PreservedPart { data: Arc::from(x), ..q.clone() },
+                    None => q.clone(),
+                }
+            } else {
+                q.clone()
+            }
+        })
+        .collect();
+    let names = write_parts(out, &parts);
+    part_rels_xml(&p.rels, &names)
+}
+
+/// Rewrites a kept query table part's `queryTableField` elements for the columns as saved: each
+/// field keeps naming its own column through `field_ids` (the query field id a column keeps) or
+/// `columns` (the file's column id), whichever links it. A field whose column is gone is dropped
+/// and its `queryTableFields` count follows; extension elements with the same local names are
+/// left untouched. `None` when the XML is damaged, which leaves the kept part unchanged.
+pub fn remap_query_table_part(data: &[u8], columns: Option<&HashMap<u32, u32>>, field_ids: &HashMap<u32, u32>) -> Option<Vec<u8>> {
+    // A kept part can be written in UTF-16: quick-xml reads UTF-8 only, so the part is decoded
+    // first, as the sibling rewrites do.
+    let data = crate::xml::to_utf8(data);
+    let (_, counts) = walk_query_fields(data.as_ref(), columns, field_ids, None)?;
+    walk_query_fields(data.as_ref(), columns, field_ids, Some(&counts)).map(|(xml, _)| xml)
+}
+
+/// The only elements we edit are direct SpreadsheetML children of the query-table hierarchy.
+/// Extensions can contain unrelated elements with exactly the same local names.
+fn query_level(parent: Option<u8>, local: &str, spreadsheet: bool) -> u8 {
+    if !spreadsheet {
+        return 0;
+    }
+    match (parent, local) {
+        (None, "queryTable") => 1,
+        (Some(1), "queryTableRefresh") => 2,
+        (Some(2), "queryTableFields") => 3,
+        (Some(3), "queryTableField") => 4,
+        _ => 0,
+    }
+}
+
+/// First pass counts retained fields in each container; the second writes those counts and fields.
+fn walk_query_fields(
+    query: &[u8],
+    columns: Option<&HashMap<u32, u32>>,
+    field_ids: &HashMap<u32, u32>,
+    counts: Option<&[usize]>,
+) -> Option<(Vec<u8>, Vec<usize>)> {
+    let mut reader = NsReader::from_reader(query);
+    let mut writer = Writer::new(Vec::with_capacity(query.len()));
+    let mut buf = Vec::new();
+    let mut ancestors = Vec::new();
+    let mut found = Vec::new();
+    let mut container = 0usize;
+    let mut dropped = 0usize;
+    loop {
+        buf.clear();
+        let (namespace, event) = reader.read_resolved_event_into(&mut buf).ok()?;
+        let spreadsheet = matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == crate::write::NS_MAIN);
+        if matches!(event, Event::Eof) {
+            break;
+        }
+        if dropped > 0 {
+            match event {
+                Event::Start(_) => dropped += 1,
+                Event::End(_) => dropped -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        let empty = matches!(&event, Event::Empty(_));
+        let out = match event {
+            Event::Decl(d) => Event::Decl(utf8_decl(&d)),
+            Event::Start(e) | Event::Empty(e) => {
+                let level = query_level(ancestors.last().copied(), e.local_name().as_ref(), spreadsheet);
+                let mut element = e.to_owned();
+                if level == 3 {
+                    found.push(0usize);
+                    if let Some(counts) = counts {
+                        element = set_attr(&e, "count", &counts.get(container)?.to_string());
+                    }
+                    container += 1;
+                } else if level == 4 {
+                    match query_field_el(&e, columns, field_ids) {
+                        Some(field) => {
+                            *found.last_mut()? += 1;
+                            element = field;
+                        }
+                        None => {
+                            if !empty {
+                                dropped = 1;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if empty {
+                    Event::Empty(element)
+                } else {
+                    ancestors.push(level);
+                    Event::Start(element)
+                }
+            }
+            Event::End(e) => {
+                ancestors.pop()?;
+                Event::End(e)
+            }
+            other => other,
+        };
+        writer.write_event(out).ok()?;
+    }
+    if !ancestors.is_empty() {
+        return None;
+    }
+    Some((writer.into_inner(), found))
+}
+
+/// A declaration whose encoding matches the UTF-8 bytes the remap writes; an original non-UTF-8
+/// encoding is replaced, keeping `standalone`.
+fn utf8_decl(d: &quick_xml::events::BytesDecl<'_>) -> quick_xml::events::BytesDecl<'static> {
+    let non_utf8 = match d.encoding() {
+        Some(Ok(encoding)) => !encoding.eq_ignore_ascii_case("utf-8"),
+        _ => false,
+    };
+    if !non_utf8 {
+        return d.clone().into_owned();
+    }
+    let version = d.version().ok().map(|v| v.into_owned()).unwrap_or_else(|| "1.0".to_string());
+    let standalone = d.standalone().and_then(|s| s.ok()).map(|s| s.into_owned());
+    quick_xml::events::BytesDecl::new(&version, Some("UTF-8"), standalone.as_deref())
+}
+
+/// A `queryTableField` with its `tableColumnId` set to its column's new id; None when the field
+/// names a column that is gone. A field that names no column is kept unchanged.
+fn query_field_el(e: &BytesStart, columns: Option<&HashMap<u32, u32>>, field_ids: &HashMap<u32, u32>) -> Option<BytesStart<'static>> {
+    let attr = |name: &str| {
+        e.attributes()
+            .flatten()
+            .find(|a| a.key.as_ref() == name)
+            .and_then(|a| a.normalized_value(quick_xml::XmlVersion::Explicit1_0).ok())
+            .and_then(|v| v.trim().parse::<u32>().ok())
+    };
+    let id = attr("id");
+    let column = attr("tableColumnId");
+    let new = id.and_then(|f| field_ids.get(&f).copied()).or_else(|| column.and_then(|c| columns.and_then(|m| m.get(&c).copied())));
+    if let Some(new) = new {
+        return Some(set_attr(e, "tableColumnId", &new.to_string()));
+    }
+    if column.is_some_and(|c| c != 0) { None } else { Some(e.to_owned()) }
+}
+
+/// The element with attribute `key` set to `value`, every other attribute kept in order. Values
+/// are decoded before they are written back so a quote or a character reference stays well-formed.
+fn set_attr(e: &BytesStart, key: &str, value: &str) -> BytesStart<'static> {
+    let mut out = e.to_owned();
+    out.clear_attributes();
+    let mut set = false;
+    for a in e.attributes().flatten() {
+        if a.key.as_ref() == key {
+            out.push_attribute((key, value));
+            set = true;
+        } else {
+            let decoded = a.normalized_value(quick_xml::XmlVersion::Explicit1_0).unwrap_or_default();
+            out.push_attribute(Attribute { key: a.key, value: Cow::Owned(crate::xml::esc_attr(&decoded)) });
+        }
+    }
+    if !set {
+        out.push_attribute((key, value));
+    }
+    out
 }
 
 /// Adds the owner's relationships; returns old id → new id.

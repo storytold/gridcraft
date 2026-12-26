@@ -20,8 +20,6 @@
 //!
 //! Table-linked query parts are held by the table model because the table part is rewritten.
 //!
-//! Table-linked query parts are held by the table model because the table part is rewritten.
-//!
 //! On write, kept parts get fresh part names where needed and new relationship ids; the `r:id`s in
 //! kept XML are rewritten to match. Kept content is conservative:
 //! - Anything whose relationship graph reaches a part GridCraft reads and rewrites (worksheets,
@@ -71,8 +69,8 @@ pub use rebase::{SheetKept, rebase_links};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{
-    KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, workbook_elements,
-    write_kept_chart, write_package_rels, write_workbook,
+    KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, remap_query_table_part,
+    workbook_elements, write_kept_chart, write_package_rels, write_table_rels, write_workbook,
 };
 
 /// Most bytes kept for one workbook.
@@ -130,6 +128,8 @@ fn kept_parts() -> usize {
 
 const NS_REL_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 const CT_VML: &str = "application/vnd.openxmlformats-officedocument.vmlDrawing";
+/// A table's own query table part (`xl/queryTables/queryTableN.xml`).
+const CT_QUERY_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.queryTable+xml";
 
 /// Relationship kinds (last segment of the type) kept from the package root.
 const PACKAGE_ROOTS: &[&str] = &["custom-properties", "extensibility", "webextensiontaskpanes"];

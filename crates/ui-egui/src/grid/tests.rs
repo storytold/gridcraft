@@ -171,6 +171,7 @@ fn filter_menu_uses_the_table_whose_header_was_clicked() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     };
     let mut sh = Sheet::new("S");

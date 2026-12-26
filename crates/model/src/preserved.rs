@@ -206,6 +206,11 @@ pub struct Preserved {
     pub sheets: Vec<PreservedSheet>,
     /// The original parts of the sheet's embedded charts (sheet owner only).
     pub charts: Vec<PreservedChart>,
+    /// For a table's kept graph: whether the file gave every `tableColumn` of the table part an
+    /// `id` (the attribute is optional). A kept `queryTable` names columns by those ids, and the
+    /// writer can renumber the names onto the ids it writes - following each column through an
+    /// insert or a delete - only when the file numbered them all. Unused for other owners.
+    pub table_columns_numbered: bool,
     /// A native JSON file held chart sheets that could not be read, so none were kept. Set only
     /// by the JSON reader, for the open to report; never written.
     pub chart_sheets_unreadable: bool,

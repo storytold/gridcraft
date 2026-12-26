@@ -371,6 +371,7 @@ fn sample() -> Workbook {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                file_id: None,
             },
             TableColumn {
                 name: "Amount".into(),
@@ -380,6 +381,8 @@ fn sample() -> Workbook {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+
+                file_id: None,
             },
             TableColumn {
                 name: "Tax".into(),
@@ -389,6 +392,8 @@ fn sample() -> Workbook {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+
+                file_id: None,
             },
         ],
         style: "TableStyleLight9".into(),
@@ -403,6 +408,7 @@ fn sample() -> Workbook {
         ],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     let png = b"\x89PNG\r\n\x1a\n0000IHDRfake".to_vec();
@@ -1018,6 +1024,7 @@ fn writing_repairs_invalid_models() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                file_id: None,
             },
             TableColumn {
                 name: "x".into(),
@@ -1027,6 +1034,7 @@ fn writing_repairs_invalid_models() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                file_id: None,
             },
         ],
         style: String::new(),
@@ -1038,6 +1046,7 @@ fn writing_repairs_invalid_models() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     s.cells.set(at("B2"), Cell { value: Value::Number(1.0), formula: None, style: StyleId(9999), py: None });
@@ -1840,6 +1849,7 @@ fn table_newline_column_and_backslash_name_survive() {
         unique_name: None,
         query_field_id: None,
         xml: None,
+        file_id: None,
     };
     s.tables.push(Table {
         id: 1,
@@ -1857,6 +1867,7 @@ fn table_newline_column_and_backslash_name_survive() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     s.cells.set(at("D1"), Cell::formula(Formula::new("COUNTA(\\_Prime.1[Name])")));
@@ -1881,6 +1892,8 @@ fn hidden_total_row_keeps_its_calculations() {
         unique_name: None,
         query_field_id: None,
         xml: None,
+
+        file_id: None,
     };
     let mut wb = Workbook::new();
     let s = wb.sheet_mut(0).unwrap();
@@ -1904,6 +1917,7 @@ fn hidden_total_row_keeps_its_calculations() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     let bytes = write_xlsx(&wb).unwrap();
@@ -1962,6 +1976,7 @@ fn header_and_totals_table_without_data_row_survives() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                file_id: None,
             },
             TableColumn {
                 name: "Amount".into(),
@@ -1971,6 +1986,8 @@ fn header_and_totals_table_without_data_row_survives() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+
+                file_id: None,
             },
         ],
         style: "TableStyleMedium2".into(),
@@ -1982,6 +1999,7 @@ fn header_and_totals_table_without_data_row_survives() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     let (back, report) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
@@ -2284,6 +2302,7 @@ fn a_table_filter_criteria_survive_a_round_trip() {
             unique_name: None,
             query_field_id: None,
             xml: None,
+            file_id: None,
         }],
         style: "TableStyleMedium2".into(),
         banded_rows: true,
@@ -2294,6 +2313,7 @@ fn a_table_filter_criteria_survive_a_round_trip() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     // The dropdown of a table's header cell installs the sheet AutoFilter over the table's
@@ -2332,6 +2352,7 @@ fn a_partial_sheet_filter_is_not_folded_into_a_table() {
         unique_name: None,
         query_field_id: None,
         xml: None,
+        file_id: None,
     };
     s.tables.push(Table {
         id: 1,
@@ -2349,6 +2370,7 @@ fn a_partial_sheet_filter_is_not_folded_into_a_table() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     s.autofilter = Some(AutoFilter {

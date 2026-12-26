@@ -75,7 +75,17 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
             // Query field identity follows the surviving physical column, even if its header was renamed.
             let query_field_id = c.checked_sub(old.start.col).and_then(|i| old_cols.get(i as usize)).and_then(|x| x.query_field_id);
             cols.push(match existing {
-                Some(x) => TableColumn { name: name.clone(), query_field_id, ..x.clone() },
+                Some(x) => {
+                    // The file's column id belongs to the column that survives at its address: a
+                    // column the user added to the sheet has none, even when its header matches
+                    // an old column.
+                    let at_address = (c >= old.start.col && c <= old.end.col).then(|| old_cols.get((c - old.start.col) as usize)).flatten();
+                    let keeps_id = match (at_address, x.file_id) {
+                        (Some(p), Some(id)) => p.file_id == Some(id),
+                        _ => false,
+                    };
+                    TableColumn { file_id: keeps_id.then_some(x.file_id).flatten(), query_field_id, name: name.clone(), ..x.clone() }
+                }
                 None => TableColumn {
                     name: name.clone(),
                     totals: TotalsFn::None,
@@ -84,6 +94,7 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
                     unique_name: None,
                     query_field_id,
                     xml: None,
+                    file_id: None,
                 },
             });
         }

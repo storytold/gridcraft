@@ -36,6 +36,7 @@ const CONTENT_TYPES: &str = r#"<?xml version="1.0"?><Types xmlns="http://schemas
 const EXTERNAL_LINK: &str = r#"<?xml version="1.0"?><externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><externalBook r:id="rId1"><sheetNames><sheetName val="Sheet1"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1"><v>7</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>"#;
 const CONNECTIONS: &str = r#"<?xml version="1.0"?><connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" name="Query" type="5" refreshedVersion="6"><dbPr connection="Provider=Example" command="SELECT 1"/></connection></connections>"#;
 const QUERY_TABLE: &str = r#"<?xml version="1.0"?><queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="ExternalData_1" connectionId="1" autoFormatId="16" applyNumberFormats="0" applyBorderFormats="0" applyFontFormats="0" applyPatternFormats="0" applyAlignmentFormats="0" applyWidthHeightFormats="0"/>"#;
+const QUERY_TABLE_TYPES: &str = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/connections.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml"/><Override PartName="/xl/queryTables/queryTable1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.queryTable+xml"/><Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>"#;
 const CTRL_PROP: &str = r#"<?xml version="1.0"?><formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="CheckBox" fmlaLink="$C$1" lockText="1"/>"#;
 const COMMENTS: &str = r#"<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>A</author></authors><commentList><comment ref="A1" authorId="0"><text><t>note</t></text></comment></commentList></comments>"#;
 const VML: &str = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout><v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75"/><v:shape id="_x0000_s1025" type="#_x0000_t75" style="position:absolute"><v:imagedata o:relid="rId1" o:title=""/><x:ClientData ObjectType="Pict"><x:Anchor>1, 0, 1, 0, 3, 0, 5, 0</x:Anchor><x:CF>Pict</x:CF></x:ClientData></v:shape><v:shape id="_x0000_s1026" type="#_x0000_t201" style="position:absolute"><x:ClientData ObjectType="Checkbox"><x:Anchor>4, 0, 1, 0, 6, 0, 2, 0</x:Anchor><x:FmlaLink>$C$1</x:FmlaLink></x:ClientData></v:shape><v:shape id="_x0000_s1027" type="#_x0000_t202" style="position:absolute"><v:textbox><div>old note<br></div></v:textbox><x:ClientData ObjectType="Note"><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>"##;
@@ -568,6 +569,459 @@ fn xml_maps_and_their_bindings_survive_a_round_trip() {
             (Some("Blocked"), Some("1"), Some("/DataList/ItemList/Item/Blocked"), Some("boolean")),
         ]
     );
+}
+
+/// A table backed by a query table carries no `uniqueName` or `xmlColumnPr` of its own: its binding
+/// is `tableType="queryTable"` plus the `connectionId`. Both have to survive the read, or
+/// `Table::is_external` would call it plain and Unlink would refuse a table Excel calls external.
+#[test]
+fn a_query_table_keeps_its_type_and_connection() {
+    let types = QUERY_TABLE_TYPES;
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>widget</t></is></c><c r="B2"><v>2</v></c></row></sheetData><tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#
+    );
+    let table = format!(
+        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:B2" tableType="queryTable" connectionId="1" totalsRowShown="0"><autoFilter ref="A1:B2"/><tableColumns count="2"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Qty"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
+    );
+    let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
+    let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "connections", "connections.xml")]);
+    let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
+    let table_rels = rels(&[("rId1", "queryTable", "../queryTables/queryTable1.xml")]);
+    let package = make_zip(&[
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/tables/table1.xml", table.as_bytes()),
+        ("xl/tables/_rels/table1.xml.rels", table_rels.as_bytes()),
+        ("xl/queryTables/queryTable1.xml", QUERY_TABLE.as_bytes()),
+        ("xl/connections.xml", CONNECTIONS.as_bytes()),
+    ]);
+    let (wb, rep) = read_xlsx(&package).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
+    let t = &wb.sheet(0).unwrap().tables[0];
+    assert_eq!((t.table_type.as_deref(), t.connection_id), (Some("queryTable"), Some(1)), "the binding survives the read");
+    assert!(t.is_external(), "a query-table-backed table is external data");
+    let kept = t.preserved.as_deref().expect("the table part's query table is kept with it");
+    assert_eq!((kept.rels.len(), kept.parts.len()), (1, 1), "one query table relationship and part");
+
+    let out = write_xlsx(&wb).unwrap();
+    let u = Unpacked::new(&out);
+    u.assert_valid();
+    let out_sheet = sheet_part(&u, "Data");
+    let (_, table_part) = u.rels(&out_sheet).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    assert!(u.rels(&table_part).iter().any(|r| r.1.ends_with("/queryTable") && u.parts.get(&r.2).is_some_and(|b| b == QUERY_TABLE.as_bytes())));
+    let written = xml::parse(u.text(&table_part).as_bytes()).unwrap();
+    assert_eq!((written.attr("tableType"), written.attr("connectionId")), (Some("queryTable"), Some("1")), "the binding is written back");
+}
+
+/// A kept query table part can be written in UTF-16, name its columns with character references
+/// and quote its attributes with single quotes: the part is decoded before it is read, a reference
+/// written as `&#53;` is the number it stands for, and the values are escaped again on the way
+/// out, so the saved part is well-formed.
+#[test]
+fn a_query_table_part_is_decoded_and_escaped_on_save() {
+    /// The same XML in UTF-16 with a byte-order mark, as a file may hold it.
+    fn utf16_le(xml: &str) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xFE];
+        for unit in xml.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    }
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let cells = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c></row></sheetData>"#;
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}">{cells}<tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#
+    );
+    let table = format!(
+        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:B2" tableType="queryTable" connectionId="1" totalsRowShown="0"><tableColumns count="2"><tableColumn id="5" name="Item"/><tableColumn id="9" name="Qty"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
+    );
+    // The part is written in UTF-16, names its column with a character reference and quotes an
+    // attribute with single quotes around a value that holds a double quote.
+    let query = r#"<?xml version="1.0" encoding="UTF-16" standalone="yes"?><queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:ext="urn:gridcraft:test" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="3"><queryTableFields count="2"><queryTableField id="1" tableColumnId="&#53;" name='Note"x'/><queryTableField id="2" tableColumnId="9" name="Qty"/></queryTableFields><ext:note ext:tableColumnId="7"/></queryTableRefresh></queryTable>"#;
+    let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
+    let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "connections", "connections.xml")]);
+    let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
+    let table_rels = rels(&[("rId1", "queryTable", "../queryTables/queryTable1.xml")]);
+    let package = make_zip(&[
+        ("[Content_Types].xml", QUERY_TABLE_TYPES.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/tables/table1.xml", table.as_bytes()),
+        ("xl/tables/_rels/table1.xml.rels", table_rels.as_bytes()),
+        ("xl/queryTables/queryTable1.xml", utf16_le(query).as_slice()),
+        ("xl/connections.xml", CONNECTIONS.as_bytes()),
+    ]);
+    /// (field name, `tableColumnId`) of a query table part.
+    fn fields(data: &[u8]) -> Vec<(String, u32)> {
+        let x = xml::parse(data).unwrap();
+        let refs = x.path(&["queryTableRefresh", "queryTableFields"]).expect("queryTableFields");
+        refs.kids("queryTableField").map(|q| (q.attr("name").unwrap_or("").to_string(), q.attr_u32("tableColumnId").unwrap_or(0))).collect()
+    }
+
+    let (wb, rep) = read_xlsx(&package).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    assert!(
+        u.text(&query_part).starts_with(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#),
+        "the remapped part declares the UTF-8 it was written as: {}",
+        u.text(&query_part)
+    );
+    assert_eq!(
+        fields(u.text(&query_part).as_bytes()),
+        [("Note\"x".to_string(), 1), ("Qty".to_string(), 2)],
+        "the character reference names the column it belongs to and the name keeps its quote"
+    );
+    assert!(
+        u.text(&query_part).contains("tableColumnId=\"7\""),
+        "an extension attribute with the same local name keeps its value: {}",
+        u.text(&query_part)
+    );
+}
+
+/// A file that numbered only some of a table's columns still gets the references to those columns
+/// reconciled: the table is written with its columns numbered 1..n, so a query field that kept
+/// the file's number would name the column that took it.
+#[test]
+fn a_query_table_follows_the_columns_a_partly_numbered_file_named() {
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let cells = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c></row></sheetData>"#;
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}">{cells}<tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#
+    );
+    // The first column carries the file's id, the second has none.
+    let table = format!(
+        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:B2" tableType="queryTable" connectionId="1" totalsRowShown="0"><tableColumns count="2"><tableColumn id="2" name="Item"/><tableColumn name="Qty"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
+    );
+    let query = format!(
+        r#"<?xml version="1.0"?><queryTable xmlns="{NS_MAIN}" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="2"><queryTableFields count="1"><queryTableField id="1" tableColumnId="2" name="Item"/></queryTableFields></queryTableRefresh></queryTable>"#
+    );
+    let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
+    let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "connections", "connections.xml")]);
+    let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
+    let table_rels = rels(&[("rId1", "queryTable", "../queryTables/queryTable1.xml")]);
+    let package = make_zip(&[
+        ("[Content_Types].xml", QUERY_TABLE_TYPES.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/tables/table1.xml", table.as_bytes()),
+        ("xl/tables/_rels/table1.xml.rels", table_rels.as_bytes()),
+        ("xl/queryTables/queryTable1.xml", query.as_bytes()),
+        ("xl/connections.xml", CONNECTIONS.as_bytes()),
+    ]);
+    /// (field name, `tableColumnId`) of a query table part.
+    fn fields(data: &[u8]) -> Vec<(String, u32)> {
+        let x = xml::parse(data).unwrap();
+        let refs = x.path(&["queryTableRefresh", "queryTableFields"]).expect("queryTableFields");
+        refs.kids("queryTableField").map(|q| (q.attr("name").unwrap_or("").to_string(), q.attr_u32("tableColumnId").unwrap_or(0))).collect()
+    }
+
+    let (wb, rep) = read_xlsx(&package).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    assert_eq!(fields(u.text(&query_part).as_bytes()), [("Item".to_string(), 1)], "the field names the column it belongs to");
+}
+
+/// GridCraft writes a table's columns with ids 1..n, so the kept query table's
+/// `queryTableField/@tableColumnId` values are rewritten through the id each column carried: a file
+/// whose column ids are not 1..n (Excel leaves gaps when a column is deleted in it) would otherwise
+/// save fields that name the wrong columns, and inserting or deleting a column afterwards moves the
+/// references the way it moves the columns.
+#[test]
+fn a_query_table_follows_the_written_column_ids() {
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let cells = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c><c r="C1" t="inlineStr"><is><t>Note</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c><c r="C2"><v>3</v></c></row></sheetData>"#;
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}">{cells}<tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#
+    );
+    let table = format!(
+        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:C2" tableType="queryTable" connectionId="1" totalsRowShown="0"><tableColumns count="3"><tableColumn id="5" name="Item"/><tableColumn id="2" name="Qty"/><tableColumn id="9" name="Note"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
+    );
+    let query = format!(
+        r#"<?xml version="1.0"?><queryTable xmlns="{NS_MAIN}" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="5"><queryTableFields count="4"><queryTableField id="1" tableColumnId="9" name="Note"/><queryTableField id="2" tableColumnId="5" name="Item"/><queryTableField id="3" tableColumnId="2" name="Qty"/><queryTableField id="4" tableColumnId="7" name="Dropped"/></queryTableFields></queryTableRefresh></queryTable>"#
+    );
+    let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
+    let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "connections", "connections.xml")]);
+    let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
+    let table_rels = rels(&[("rId1", "queryTable", "../queryTables/queryTable1.xml")]);
+    let package = make_zip(&[
+        ("[Content_Types].xml", QUERY_TABLE_TYPES.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/tables/table1.xml", table.as_bytes()),
+        ("xl/tables/_rels/table1.xml.rels", table_rels.as_bytes()),
+        ("xl/queryTables/queryTable1.xml", query.as_bytes()),
+        ("xl/connections.xml", CONNECTIONS.as_bytes()),
+    ]);
+    /// (field name, `tableColumnId`) of a query table part.
+    fn fields(data: &[u8]) -> Vec<(String, u32)> {
+        let x = xml::parse(data).unwrap();
+        let refs = x.path(&["queryTableRefresh", "queryTableFields"]).expect("queryTableFields");
+        refs.kids("queryTableField").map(|q| (q.attr("name").unwrap_or("").to_string(), q.attr_u32("tableColumnId").unwrap_or(0))).collect()
+    }
+
+    let (mut wb, rep) = read_xlsx(&package).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
+    let table = &wb.sheet(0).unwrap().tables[0];
+    let kept = table.preserved.as_deref().expect("the query table is kept with the table");
+    assert_eq!((kept.rels.len(), kept.parts.len()), (1, 1));
+    // The part is passed through as the file had it; the columns carry the ids to rewrite it by.
+    assert_eq!(fields(&kept.parts[0].data), [("Note".to_string(), 9), ("Item".to_string(), 5), ("Qty".to_string(), 2), ("Dropped".to_string(), 7)]);
+    assert_eq!(table.columns.iter().map(|c| c.file_id).collect::<Vec<_>>(), [Some(5), Some(2), Some(9)]);
+
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let written = xml::parse(u.text(&table_part).as_bytes()).unwrap();
+    let ids: Vec<(String, u32)> = written
+        .child("tableColumns")
+        .unwrap()
+        .kids("tableColumn")
+        .map(|c| (c.attr("name").unwrap_or("").to_string(), c.attr_u32("id").unwrap_or(0)))
+        .collect();
+    assert_eq!(ids, [("Item".to_string(), 1), ("Qty".to_string(), 2), ("Note".to_string(), 3)], "the table columns are written 1..n");
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    assert_eq!(
+        fields(u.text(&query_part).as_bytes()),
+        [("Note".to_string(), 3), ("Item".to_string(), 1), ("Qty".to_string(), 2)],
+        "each field names the column it belongs to, and one with no column is dropped"
+    );
+
+    // Deleting Qty moves Note to the second written column; Qty's own field goes with its column.
+    // The engine's column delete narrows the table range with it; the model stays consistent.
+    {
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sh.tables[0].columns.remove(1);
+        sh.tables[0].range.end.col -= 1;
+    }
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let written = xml::parse(u.text(&table_part).as_bytes()).unwrap();
+    let ids: Vec<(String, u32)> = written
+        .child("tableColumns")
+        .unwrap()
+        .kids("tableColumn")
+        .map(|c| (c.attr("name").unwrap_or("").to_string(), c.attr_u32("id").unwrap_or(0)))
+        .collect();
+    assert_eq!(ids, [("Item".to_string(), 1), ("Note".to_string(), 2)], "the deleted column is gone from the table");
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    assert_eq!(
+        fields(u.text(&query_part).as_bytes()),
+        [("Note".to_string(), 2), ("Item".to_string(), 1)],
+        "the surviving fields follow their columns"
+    );
+
+    // Inserting a column gives it a written id of its own, and the fields shift to keep naming
+    // their columns.
+    let (mut wb, _) = read_xlsx(&package).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sh.tables[0].columns.insert(
+            1,
+            gridcraft_model::TableColumn {
+                name: "Extra".into(),
+                totals: gridcraft_model::TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+                file_id: None,
+            },
+        );
+        sh.tables[0].range.end.col += 1;
+    }
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let written = xml::parse(u.text(&table_part).as_bytes()).unwrap();
+    let ids: Vec<(String, u32)> = written
+        .child("tableColumns")
+        .unwrap()
+        .kids("tableColumn")
+        .map(|c| (c.attr("name").unwrap_or("").to_string(), c.attr_u32("id").unwrap_or(0)))
+        .collect();
+    assert_eq!(
+        ids,
+        [("Item".to_string(), 1), ("Extra".to_string(), 2), ("Qty".to_string(), 3), ("Note".to_string(), 4)],
+        "the inserted column is written too"
+    );
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    assert_eq!(
+        fields(u.text(&query_part).as_bytes()),
+        [("Note".to_string(), 4), ("Item".to_string(), 1), ("Qty".to_string(), 3)],
+        "the fields follow their columns across the insert"
+    );
+}
+
+/// A file whose table columns have no nonzero `id` but carry `queryTableFieldId` still maps its
+/// query fields through those identities when a column moves: the save cannot fall back to the
+/// original column numbering.
+#[test]
+fn a_query_table_without_column_ids_follows_query_field_ids() {
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let cells = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c></row></sheetData>"#;
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}">{cells}<tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#
+    );
+    let table = format!(
+        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:B2" tableType="queryTable" connectionId="1" totalsRowShown="0"><tableColumns count="2"><tableColumn name="Item" queryTableFieldId="1"/><tableColumn name="Qty" queryTableFieldId="2"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
+    );
+    let query = format!(
+        r#"<?xml version="1.0"?><queryTable xmlns="{NS_MAIN}" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="3"><queryTableFields count="3"><queryTableField id="1" name="Item" tableColumnId="1"/><queryTableField id="2" name="Qty" tableColumnId="2"/><queryTableField id="3" name="Unbound" tableColumnId="0"/></queryTableFields></queryTableRefresh></queryTable>"#
+    );
+    let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
+    let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "connections", "connections.xml")]);
+    let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
+    let table_rels = rels(&[("rId1", "queryTable", "../queryTables/queryTable1.xml")]);
+    let package = make_zip(&[
+        ("[Content_Types].xml", QUERY_TABLE_TYPES.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/tables/table1.xml", table.as_bytes()),
+        ("xl/tables/_rels/table1.xml.rels", table_rels.as_bytes()),
+        ("xl/queryTables/queryTable1.xml", query.as_bytes()),
+        ("xl/connections.xml", CONNECTIONS.as_bytes()),
+    ]);
+    let (mut wb, rep) = read_xlsx(&package).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
+    assert!(wb.sheets[0].tables[0].columns.iter().all(|c| c.file_id.is_none()));
+    Arc::make_mut(&mut wb.sheets[0]).tables[0].columns.swap(0, 1);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    let text = u.text(&query_part);
+    assert!(text.contains(r#"<queryTableField id="1" name="Item" tableColumnId="2"/>"#), "{text}");
+    assert!(text.contains(r#"<queryTableField id="2" name="Qty" tableColumnId="1"/>"#), "{text}");
+    assert!(text.contains(r#"<queryTableField id="3" name="Unbound" tableColumnId="0"/>"#), "{text}");
+
+    Arc::make_mut(&mut wb.sheets[0]).tables[0].columns.pop();
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    let text = u.text(&query_part);
+    assert!(text.contains(r#"<queryTableFields count="2">"#), "{text}");
+    assert!(text.contains(r#"<queryTableField id="2" name="Qty" tableColumnId="1"/>"#), "{text}");
+    assert!(text.contains(r#"<queryTableField id="3" name="Unbound" tableColumnId="0"/>"#), "{text}");
+    assert!(!text.contains("Item"), "{text}");
+}
+
+/// A query-table-backed table whose data connections could not be kept is written as a plain
+/// table: a `queryTable` binding without its `connections.xml` part is not a consistent file.
+#[test]
+fn a_query_table_without_its_connections_is_kept_plain() {
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let cells = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c></row><row r="2"><c r="A2"><v>1</v></c></row></sheetData>"#;
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}">{cells}<tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#
+    );
+    let table = format!(
+        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:A2" tableType="queryTable" totalsRowShown="0"><tableColumns count="1"><tableColumn id="1" uniqueName="ItemField" queryTableFieldId="1" name="Item"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
+    );
+    let query = format!(r#"<?xml version="1.0"?><queryTable xmlns="{NS_MAIN}" name="ExternalData_1" connectionId="1"/>"#);
+    // The query part's own connectionId still names a connection that is not kept.
+    let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
+    let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml")]);
+    let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
+    let table_rels = rels(&[("rId1", "queryTable", "../queryTables/queryTable1.xml")]);
+    let types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/queryTables/queryTable1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.queryTable+xml"/><Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>"#;
+    let package = make_zip(&[
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/tables/table1.xml", table.as_bytes()),
+        ("xl/tables/_rels/table1.xml.rels", table_rels.as_bytes()),
+        ("xl/queryTables/queryTable1.xml", query.as_bytes()),
+    ]);
+    let (wb, rep) = read_xlsx(&package).unwrap();
+    assert!(rep.warnings.iter().any(|w| w.contains("connections")), "{:?}", rep.warnings);
+    assert!(wb.sheet(0).unwrap().tables[0].columns.iter().all(|c| c.unique_name.is_none()));
+    let t = &wb.sheet(0).unwrap().tables[0];
+    assert_eq!((t.table_type.as_deref(), t.connection_id, t.preserved.is_some()), (None, None, false));
+    assert!(t.query_table.is_none());
+    assert!(!t.is_external());
+    assert!(t.columns.iter().all(|c| c.unique_name.is_none() && c.xml.is_none() && c.query_field_id.is_none()));
+    assert_eq!(t.columns[0].name, "Item");
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let written = xml::parse(u.text(&table_part).as_bytes()).unwrap();
+    assert_eq!((written.attr("tableType"), written.attr("connectionId")), (None, None));
+    assert!(!u.rels(&table_part).iter().any(|r| r.1.ends_with("/queryTable")));
+}
+
+/// A `queryTable` relationship on the sheet is an independent worksheet query: Excel hangs a
+/// table's query table off the table part, so a sheet-level one has no table to go with and stays
+/// sheet content across a save.
+#[test]
+fn a_sheet_level_query_table_is_kept() {
+    let types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/queryTables/queryTable1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.queryTable+xml"/></Types>"#;
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let sheet =
+        format!(r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#);
+    let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
+    let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml")]);
+    let sheet_rels = rels(&[("rId1", "queryTable", "../queryTables/queryTable1.xml")]);
+    let package = make_zip(&[
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/queryTables/queryTable1.xml", QUERY_TABLE.as_bytes()),
+    ]);
+    let (wb, rep) = read_xlsx(&package).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
+    let kept = wb.sheet(0).unwrap().preserved.as_deref().expect("the sheet query table is kept");
+    assert_eq!((kept.rels.len(), kept.parts.len()), (1, 1));
+
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let out_sheet = sheet_part(&u, "Data");
+    assert!(u.rels(&out_sheet).iter().any(|r| r.1.ends_with("/queryTable") && u.parts.get(&r.2).is_some_and(|b| b == QUERY_TABLE.as_bytes())));
 }
 
 /// A workbook with a table that is the result range of a query on a data connection.
