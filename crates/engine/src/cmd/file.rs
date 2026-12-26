@@ -59,11 +59,14 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Open a file or supplied bytes, then attach its document under the current session region.
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
-    let (name, bytes, empty_placeholder) = if let Some(b) = str_param(p, "base64") {
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut opened_file = None;
+    let (name, bytes, empty_placeholder, opened_from) = if let Some(b) = str_param(p, "base64") {
         (
             str_param(p, "name").unwrap_or("Book.xlsx").to_string(),
             crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?,
             false,
+            None,
         )
     } else if let Some(path) = str_param(p, "path") {
         // Already open? Switch to it.
@@ -71,11 +74,18 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
             s.set_active(i);
             return Ok(json!({"index": i, "alreadyOpen": true}));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let bytes = {
+            let (bytes, file) = crate::io::read_with_file(path)?;
+            opened_file = Some(std::sync::Arc::new(same_file::Handle::from_file(file).map_err(|e| EngineError::Other(format!("{path}: {e}")))?));
+            bytes
+        };
+        #[cfg(target_arch = "wasm32")]
         let bytes = crate::io::read_file(path)?;
         // Only an existing empty .xlsx on disk is a placeholder for a new workbook.
         let empty_placeholder = bytes.is_empty()
             && std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
-        (path.to_string(), bytes, empty_placeholder)
+        (path.to_string(), bytes, empty_placeholder, Some(path))
     } else {
         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
         return ok();
@@ -101,6 +111,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // DATEVALUE and TIMEVALUE must use the session region on the first opening-time recalc.
     wb.region = s.region();
+    // An explicit folder still anchors relative links for supplied bytes without opening the named file.
     wb.source_dir = str_param(p, "path").and_then(crate::io::source_dir);
     // What `CELL("filename")` reports (#1489). A workbook opened from bytes knows its name but
     // never a folder, so it reports `[name]Sheet` with none; an import reports the file it came
@@ -129,8 +140,15 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Someone else may have made the file: its active content asks before it runs.
     let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        doc.opened_file = opened_file;
+    }
+    // Remember the resolved source even if a link used to open it later changes.
+    doc.opened_from = opened_from
+        .map(|path| std::fs::canonicalize(path).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or_else(|| path.to_owned()));
     if read_only {
-        doc.read_only_source = str_param(p, "path").map(str::to_string);
+        doc.read_only_source = str_param(p, "path").map(str::to_owned);
     }
     if crate::io::FileKind::from_path(&name).is_none() && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
@@ -152,7 +170,10 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// Whether two paths name one file, whatever their spelling (`./book.xlsx`, a symlink).
-fn same_file(a: &str, b: &str) -> bool {
+pub(super) fn same_file(a: &str, b: &str) -> bool {
+    if crate::file_access::current().is_some() {
+        return a == b;
+    }
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
@@ -167,7 +188,10 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
             return ok();
         }
     };
-    if s.active().and_then(|d| d.read_only_source.as_deref()).is_some_and(|src| same_file(src, &path)) {
+    if let Some(d) = s.active()
+        && let Some(reserved) = &d.read_only_source
+        && (same_file(reserved, &path) || d.opened_from.as_deref().is_some_and(|original| same_file(original, &path)))
+    {
         return Err(bad("file.save", "is reserved by its author and open read-only. Save As to another file."));
     }
     // A PDF is a print of the sheet (Page Setup applies), not a copy of the workbook: the
@@ -184,6 +208,21 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
         None => crate::io::save_bytes(wb, &path)?,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let saved_file = {
+        let mut target = crate::io::WriteTarget::prepare(&path)?;
+        #[cfg(any(unix, windows))]
+        if let Some(reserved) = &d.read_only_source {
+            let id = target.guard_entry()?;
+            if d.opened_file.as_deref().is_some_and(|file| crate::io::matches_file(file, id.as_ref()))
+                || (d.opened_file.is_none() && id.is_some() && crate::io::WriteTarget::prepare(reserved)?.identity()? == id)
+            {
+                return Err(bad("file.save", "is reserved by its author and open read-only. Save As to another file."));
+            }
+        }
+        target.write_identified(&bytes)?
+    };
+    #[cfg(target_arch = "wasm32")]
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,
     // since a Distinct Count added after an earlier save is still unreported.
@@ -202,6 +241,10 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
             std::sync::Arc::make_mut(&mut d.wb).source_path = file;
         }
         d.saved = d.wb.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            d.saved_file = Some(std::sync::Arc::new(saved_file));
+        }
         d.path = Some(path.clone());
     }
     if distinct_notice {

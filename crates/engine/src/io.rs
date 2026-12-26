@@ -1117,6 +1117,11 @@ const MAX_READ_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
+    read_with_file(path).map(|(bytes, _)| bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_with_file(path: &str) -> Result<(Vec<u8>, std::fs::File)> {
     use std::io::Read;
     script_sandbox_check(path)?;
     let f = crate::file_access::open_read(path).map_err(EngineError::Other)?;
@@ -1131,7 +1136,7 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
     if buf.len() as u64 > MAX_READ_BYTES {
         return Err(EngineError::Other("files larger than 2 GB aren't supported".into()));
     }
-    Ok(buf)
+    Ok((buf, f))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1140,22 +1145,121 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
     Err(EngineError::Other(format!("{path}: no file system in the browser")))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
-    script_sandbox_check(path)?;
-    let roots = crate::file_access::current();
-    let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
-    let metadata = dir.metadata(&name).or_else(|err| {
-        // A desktop save may replace a symlink to a file outside its immediate parent.
-        // Only follow that link with ambient authority when no automation roots are active.
-        if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
-            std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
-        } else {
-            Err(err)
-        }
-    });
-    atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    WriteTarget::prepare(path)?.write(bytes)
 }
+
+#[cfg(any(unix, windows))]
+mod guarded;
+
+#[cfg(any(unix, windows))]
+pub(crate) fn matches_file(file: &same_file::Handle, id: Option<&FileIdentity>) -> bool {
+    #[cfg(unix)]
+    {
+        Some(&(file.dev(), file.ino())) == id
+    }
+    #[cfg(windows)]
+    {
+        Some(file) == id
+    }
+}
+
+/// Authorize and pin the parent before checking a destination or rendering a PDF.
+pub(crate) struct WriteTarget<'a> {
+    pub(crate) path: &'a str,
+    #[cfg(not(target_arch = "wasm32"))]
+    dir: cap_std::fs::Dir,
+    #[cfg(not(target_arch = "wasm32"))]
+    name: std::ffi::OsString,
+    #[cfg(not(target_arch = "wasm32"))]
+    desktop: bool,
+    #[cfg(any(unix, windows))]
+    guard: Option<Option<FileIdentity>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> WriteTarget<'a> {
+    pub(crate) fn prepare(path: &'a str) -> Result<Self> {
+        script_sandbox_check(path)?;
+        let roots = crate::file_access::current();
+        let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
+        Ok(Self {
+            path,
+            dir,
+            name,
+            desktop: roots.is_none(),
+            #[cfg(any(unix, windows))]
+            guard: None,
+        })
+    }
+
+    fn desktop_link(&self) -> bool {
+        self.desktop && self.dir.symlink_metadata(&self.name).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
+    fn metadata(&self) -> std::io::Result<cap_std::fs::Metadata> {
+        self.dir
+            .metadata(&self.name)
+            .or_else(|err| if self.desktop_link() { std::fs::metadata(self.path).map(cap_std::fs::Metadata::from_just_metadata) } else { Err(err) })
+    }
+
+    /// A missing leaf is new. An existing entry whose identity is unknown is not.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn guard_entry(&mut self) -> Result<Option<FileIdentity>> {
+        let leaf = guarded::entry(&self.dir, &self.name).map_err(|e| EngineError::Other(format!("{}: {e}", self.path)))?;
+        let identity = self.identity()?;
+        if guarded::entry(&self.dir, &self.name).map_err(|e| EngineError::Other(format!("{}: {e}", self.path)))? != leaf {
+            return Err(EngineError::Other("Output changed during selection".into()));
+        }
+        self.guard = Some(leaf);
+        Ok(identity)
+    }
+
+    #[cfg(any(unix, windows))]
+    pub(crate) fn identity(&self) -> Result<Option<FileIdentity>> {
+        let err = |e| EngineError::Other(format!("{}: {e}", self.path));
+        let metadata = match self.metadata() {
+            Ok(m) if m.is_file() => m,
+            Ok(_) => return Err(EngineError::Other(format!("{}: expected a regular file", self.path))),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && self.dir.symlink_metadata(&self.name).is_err_and(|l| l.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(err(e)),
+        };
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            Ok(Some((metadata.dev(), metadata.ino())))
+        }
+        #[cfg(windows)]
+        {
+            let _ = metadata;
+            guarded::identity(&self.dir, &self.name).map(Some).map_err(err)
+        }
+    }
+
+    pub(crate) fn write(self, bytes: &[u8]) -> Result<()> {
+        self.write_identified(bytes).map(drop)
+    }
+
+    pub(crate) fn write_identified(self, bytes: &[u8]) -> Result<same_file::Handle> {
+        let metadata = self.metadata();
+        #[cfg(any(unix, windows))]
+        if let Some(expected) = self.guard {
+            return guarded::publish(&self.dir, &self.name, expected, bytes, metadata).map_err(|e| EngineError::Other(format!("{}: {e}", self.path)));
+        }
+        let Self { path, dir, name, .. } = self;
+        atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    }
+}
+
+#[cfg(unix)]
+pub(crate) type FileIdentity = (u64, u64);
+#[cfg(windows)]
+pub(crate) type FileIdentity = same_file::Handle;
 
 /// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
 /// file never blocks a later save; creation, cleanup and rename stay on the pinned directory.
@@ -1165,7 +1269,7 @@ fn atomic_write(
     name: &std::ffi::OsStr,
     bytes: &[u8],
     metadata: std::io::Result<cap_std::fs::Metadata>,
-) -> std::io::Result<()> {
+) -> std::io::Result<same_file::Handle> {
     use std::io::Write;
     let prior_meta = match metadata {
         Ok(meta) => Some(meta),
@@ -1235,9 +1339,22 @@ fn atomic_write(
         .write_all(bytes)
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }));
-    // Close before rename, including on Windows; no other attempt ever owns this name.
-    drop(file);
-    let result = result.and_then(|()| dir.rename(&tmp, dir, name));
+    // Use the staged file itself, never a second lookup of a potentially renamed path.
+    // Windows opens share delete access, so the handle permits rename and replacement.
+    #[cfg(not(unix))]
+    let file = file.into_std();
+    let result = result.and_then(|()| same_file::Handle::from_file(file)).and_then(|handle| {
+        #[cfg(windows)]
+        let handle = {
+            let retained = guarded::identity(dir, std::ffi::OsStr::new(&tmp))?;
+            if retained != handle {
+                return Err(std::io::Error::other("Staged save changed before publication"));
+            }
+            drop(handle);
+            retained
+        };
+        dir.rename(&tmp, dir, name).map(|()| handle)
+    });
     if result.is_err() {
         let _ = dir.remove_file(&tmp);
     }
@@ -1277,9 +1394,14 @@ fn restored_mode(old: u32, group_kept: bool) -> Option<u32> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn write_file(path: &str, _bytes: &[u8]) -> Result<()> {
-    script_sandbox_check(path)?;
-    Err(EngineError::Other(format!("{path}: no file system in the browser")))
+impl<'a> WriteTarget<'a> {
+    pub(crate) fn prepare(path: &'a str) -> Result<Self> {
+        script_sandbox_check(path)?;
+        Err(EngineError::Other(format!("{path}: no file system in the browser")))
+    }
+    pub(crate) fn write(self, _bytes: &[u8]) -> Result<()> {
+        Err(EngineError::Other(format!("{}: no file system in the browser", self.path)))
+    }
 }
 
 pub fn base64_encode(data: &[u8]) -> String {
