@@ -62,11 +62,15 @@ fn selection(h: &H) -> (usize, String) {
     (d.wb.active_sheet(), d.selection.a1())
 }
 
-fn cell_pos(h: &H, cell: &str) -> egui::Pos2 {
+fn cell_rect(h: &H, cell: &str) -> egui::Rect {
     let app = h.state();
     let sheet = app.session.active().unwrap().wb.active().unwrap();
     let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
-    geo.cell_rect(sheet, CellRef::parse(cell).unwrap()).center()
+    geo.cell_rect(sheet, CellRef::parse(cell).unwrap())
+}
+
+fn cell_pos(h: &H, cell: &str) -> egui::Pos2 {
+    cell_rect(h, cell).center()
 }
 
 fn press(h: &mut H, pos: egui::Pos2, pressed: bool) {
@@ -76,6 +80,10 @@ fn press(h: &mut H, pos: egui::Pos2, pressed: bool) {
 /// Presses on `from`, drags to `to` and releases, as selecting a range with the mouse.
 fn drag(h: &mut H, from: &str, to: &str) {
     let (a, b) = (cell_pos(h, from), cell_pos(h, to));
+    drag_between(h, a, b);
+}
+
+fn drag_between(h: &mut H, a: egui::Pos2, b: egui::Pos2) {
     h.input_mut().events.push(Event::PointerMoved(a));
     press(h, a, true);
     h.run_steps(2);
@@ -225,6 +233,66 @@ fn switching_sheets_while_picking_keeps_a_typed_reference() {
     click_at(&mut h, egui::pos2(grid.left() + 44.0, grid.bottom() + 16.0));
     drag(&mut h, "A2", "A4");
     assert_eq!(field(&h, "changing"), "'Rates Table'!$A$2:$A$4", "a selection on the other sheet still is");
+}
+
+fn draws_a_fill_handle_at(h: &H, cell: &str) -> bool {
+    let corner = cell_rect(h, cell).right_bottom();
+    h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.size() == egui::vec2(6.0, 6.0) && r.rect.contains(corner)))
+}
+
+#[test]
+fn the_fill_handle_is_hidden_while_a_box_picks() {
+    let mut h = harness(workbook());
+    assert!(draws_a_fill_handle_at(&h, "B5"));
+    open_goal_seek(&mut h);
+    let changing = dialog_boxes(&h)[2];
+    click_at(&mut h, changing.center());
+    drag(&mut h, "D2", "D3");
+    assert_eq!(field(&h, "changing"), "$D$2:$D$3");
+    assert!(!draws_a_fill_handle_at(&h, "D3"));
+
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
+    assert!(draws_a_fill_handle_at(&h, "B5"));
+}
+
+/// The formula box of a new conditional formatting rule, with numbers in C2:D5 and `selected` selected.
+fn formula_rule_beside_values(selected: &str) -> H {
+    let mut s = workbook();
+    s.execute("range.setValues", json!({"range": "C2", "values": [[0, 1], [0, 2], [0, 100], [0, 200]]})).unwrap();
+    s.execute("selection.set", json!({"range": selected})).unwrap();
+    let mut h = crate::support::stepped_harness(s);
+    h.state_mut().open_dialog("newFormattingRule", json!({"ruleType": "formula"}));
+    h.run_steps(4);
+    h
+}
+
+fn values_of_d(h: &H) -> Vec<String> {
+    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+    (2..=5).map(|row| sheet.value(CellRef::parse(&format!("D{row}")).unwrap()).display()).collect()
+}
+
+#[test]
+fn a_double_click_on_the_corner_picks_into_a_formula_rule_without_filling() {
+    let mut h = formula_rule_beside_values("D2:D3");
+    let corner = cell_rect(&h, "D3").right_bottom() - egui::vec2(2.0, 2.0);
+    h.input_mut().events.push(Event::PointerMoved(corner));
+    for pressed in [true, false, true, false] {
+        press(&mut h, corner, pressed);
+        h.step();
+    }
+    h.run_steps(2);
+    assert_eq!(values_of_d(&h), ["1", "2", "100", "200"]);
+    assert_eq!(field(&h, "formula"), "=$D$3");
+}
+
+#[test]
+fn a_selected_column_is_not_moved_while_a_formula_rule_picks() {
+    let mut h = formula_rule_beside_values("D:D");
+    let header = h.state().grid.rect.unwrap().top() + 10.0;
+    let (d, f) = (cell_pos(&h, "D1").x, cell_pos(&h, "F1").x);
+    drag_between(&mut h, egui::pos2(d, header), egui::pos2(f, header));
+    assert_eq!(values_of_d(&h), ["1", "2", "100", "200"]);
 }
 
 #[test]
