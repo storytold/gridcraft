@@ -19,6 +19,7 @@ mod go_to;
 mod paste_special;
 mod selection;
 
+pub use cell::NEEDS_INPUT;
 use cell::{cell_set, range_fill, range_set_values};
 pub(crate) use cell::{check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula};
 #[cfg(test)]
@@ -40,7 +41,15 @@ use selection::{select_all, select_col, select_region, select_row, selection_mov
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("cell.set", "Enter Cell", [], None, "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool}", has_doc, cell_set),
+        cmd!(
+            "cell.set",
+            "Enter Cell",
+            [],
+            None,
+            "{cell?: \"B2\", input: \"text, number or =formula\", textInput?: \"what a cell with the Text format holds instead\", sheet?, array?: bool (a formula becomes one array over the selection when its last area holds the cell, else over the cell alone; Text cells are included unless the range's first cell is Text)}",
+            has_doc,
+            cell_set
+        ),
         cmd!(
             "range.setValues",
             "Set Values",
@@ -55,7 +64,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fill Range With Input",
             [],
             Some("Ctrl+Enter"),
-            "{range?, input}: enters the same input in every selected cell (relative formulas adjust)",
+            "{range?, input, textInput?}: enters the same input in every selected cell (relative formulas adjust); a cell with the Text format holds `textInput` instead when it is given",
             has_doc,
             range_fill
         ),
