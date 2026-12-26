@@ -390,6 +390,11 @@ impl<'h> Evaluator<'h> {
         result
     }
 
+    /// Whether `v` is a line that BYROW or BYCOL took from a reference.
+    pub(super) fn is_reference_line(&self, v: &Value) -> bool {
+        matches!(v, Value::Array(a) if self.reference_lines.iter().any(|line| Arc::ptr_eq(line, a)))
+    }
+
     pub(super) fn subtotal(&mut self, name: &str, args: &[Expr]) -> Ev {
         // SUBTOTAL needs function_num and ref1; AGGREGATE needs function_num, options and ref1.
         let min_args = if name == "AGGREGATE" { 3 } else { 2 };
@@ -452,6 +457,10 @@ impl<'h> Evaluator<'h> {
                     }
                 }
                 Ev::V(v) => {
+                    // AGGREGATE's reference form (functions 1 to 13) takes no arrays.
+                    if name == "AGGREGATE" && func <= 13 && matches!(v, Value::Array(_)) && !self.is_reference_line(&v) {
+                        return err(CellError::Value);
+                    }
                     let n = match &v {
                         Value::Array(a) => u64::try_from(a.data.len()).unwrap_or(u64::MAX),
                         _ => 1,
