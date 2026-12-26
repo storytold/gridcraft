@@ -1118,7 +1118,8 @@ impl Workbook {
 
     /// `count` distinct ids no object in the workbook uses, sorted: the ones above the largest id
     /// in use while they last, then the lowest free ones. Fewer come back only when the id space
-    /// is exhausted.
+    /// is exhausted. An id a group still lists counts as used, so a new object never joins a
+    /// group in place of a deleted member (and undoing the delete puts the member back).
     pub fn free_object_ids(&self, count: usize) -> Vec<u32> {
         let mut used: Vec<u32> = self
             .sheets
@@ -1132,6 +1133,7 @@ impl Workbook {
                     .chain(s.tables.iter().map(|o| o.id))
                     .chain(s.slicers.iter().map(|o| o.id))
                     .chain(s.controls.iter().map(|o| o.id))
+                    .chain(s.groups.iter().flat_map(|g| g.object_ids()))
             })
             .collect();
         used.sort_unstable();
