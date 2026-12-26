@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_formula::{Expr, same_name, workbook_reference_ordinals};
-use gridcraft_model::{Cell, Formula, Workbook};
+use gridcraft_model::{Cell, Formula, Sheet, Workbook};
 
 use super::Key;
 use crate::is_known_function;
@@ -26,10 +26,7 @@ pub(super) struct SavedFormula {
 impl SavedFormula {
     pub(super) fn capture(wb: &Workbook, sheet: usize, at: CellRef, cell: &Cell) -> Option<Self> {
         let formula = cell.formula.as_ref()?;
-        if formula.array.is_some()
-            || wb.sheet(sheet)?.spill_ranges.contains_key(&at)
-            || !matches!(cell.value, Value::Number(_) | Value::Text(_) | Value::Bool(_) | Value::Error(_))
-        {
+        if !has_saved_scalar(wb.sheet(sheet)?, at, cell) {
             return None;
         }
         let external = workbook_reference_ordinals(&formula.text).any(|(_, ordinal)| ordinal > 0);
@@ -48,6 +45,13 @@ impl SavedFormula {
         let reason = unavailable_error(&value);
         if reason.is_some() { (self.value.clone(), reason) } else { (value, None) }
     }
+}
+
+/// Whether the formula in `cell` holds a scalar result. Legacy arrays and spills do not count.
+pub(super) fn has_saved_scalar(sh: &Sheet, at: CellRef, cell: &Cell) -> bool {
+    cell.formula.as_ref().is_some_and(|f| f.array.is_none())
+        && !sh.spill_ranges.contains_key(&at)
+        && matches!(cell.value, Value::Number(_) | Value::Text(_) | Value::Bool(_) | Value::Error(_))
 }
 
 fn unavailable_error(value: &Value) -> Option<SavedFormulaReason> {
