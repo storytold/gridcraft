@@ -446,6 +446,7 @@ fn style_of(f: &x::CellFormat) -> Style {
             indent: a.indent,
             rotation: a.rotation,
             reading_order: None,
+            justify_last_line: false,
             padding: [None; 4],
         },
         borders: Borders {

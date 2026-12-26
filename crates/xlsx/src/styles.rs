@@ -268,6 +268,7 @@ fn read_alignment(a: &El) -> Alignment {
             Some(2) => Some(ReadingOrder::RightToLeft),
             _ => None,
         },
+        justify_last_line: a.flag("justifyLastLine", false),
         padding: [None; 4],
     };
     if let Some(r) = a.attr_i64("textRotation") {
@@ -633,6 +634,9 @@ fn alignment_xml(a: &Alignment) -> Option<String> {
     if a.shrink {
         s.push_str(" shrinkToFit=\"1\"");
     }
+    if a.justify_last_line {
+        s.push_str(" justifyLastLine=\"1\"");
+    }
     match a.reading_order {
         None => {}
         Some(ReadingOrder::Context) => s.push_str(" readingOrder=\"0\""),
@@ -900,6 +904,20 @@ mod tests {
             assert_eq!(align, Alignment::default(), "{attribute}");
             assert_eq!(alignment_xml(&align), None);
         }
+    }
+
+    #[test]
+    fn justify_distributed_survives_a_roundtrip() {
+        let read = |xml: &str| read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri").xfs;
+        let xml = r#"<styleSheet><cellXfs><xf/><xf><alignment horizontal="distributed" justifyLastLine="1"/></xf>
+            <xf><alignment horizontal="distributed"/></xf></cellXfs></styleSheet>"#;
+        let mut wb = Workbook::new();
+        for style in read(xml) {
+            wb.styles.intern(style);
+        }
+        let (written, _) = write_styles(&wb, &[], &[], NumFmts::default());
+        let flags: Vec<bool> = read(&written).iter().map(|x| x.align.justify_last_line).collect();
+        assert_eq!(flags, [false, true, false], "{written}");
     }
 
     #[test]

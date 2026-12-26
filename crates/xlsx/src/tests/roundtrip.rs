@@ -62,6 +62,7 @@ fn sample() -> Workbook {
             indent: 1,
             rotation: -30,
             reading_order: Some(ReadingOrder::RightToLeft),
+            justify_last_line: true,
             padding: [None; 4],
         };
         s.protection.locked = false;
@@ -2698,6 +2699,7 @@ fn cell_padding_is_dropped_by_xlsx_and_nothing_else_is() {
             indent: 2,
             rotation: 45,
             reading_order: None,
+            justify_last_line: false,
             padding: [Some(100), Some(200), Some(0), None],
         };
     });

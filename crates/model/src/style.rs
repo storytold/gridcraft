@@ -390,6 +390,9 @@ pub struct Alignment {
     /// Unspecified inherits in differential styles and uses context for ordinary cells.
     #[serde(default)]
     pub reading_order: Option<ReadingOrder>,
+    /// Distributed text also spreads its last line (Format Cells' "Justify distributed").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub justify_last_line: bool,
     /// Space between the cell's edges and its text, left, right, top, bottom, in hundredths
     /// of a point; `None` where the file stated none (the application's own). An OpenDocument
     /// cell's padding; Excel has none. Not drawn yet.
