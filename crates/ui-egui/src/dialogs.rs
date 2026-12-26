@@ -899,8 +899,9 @@ impl Dialog {
                         ],
                     },
                     Text { key: "columnsText", label: "Add subtotal to (columns, e.g. C,D):" },
+                    Check { key: "replace", label: "Replace current subtotals" },
                 ],
-                json!({"groupBy": "A", "function": "sum"}),
+                json!({"groupBy": "A", "function": "sum", "replace": true}),
             ),
             "outlineSettings" => {
                 let (below, right) =
