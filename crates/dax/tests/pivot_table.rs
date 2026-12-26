@@ -713,6 +713,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 measure("KeyValues", "COUNTROWS(FILTERS(Item[ItemKey]))"),
                 measure("KeepClear", "CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Item[ItemKey] = 1), REMOVEFILTERS(Item[Name]))"),
                 measure("KeepTwoClear", "CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Item[ItemKey] = 2), REMOVEFILTERS(Item[Name]))"),
+                measure("Iterated", "SUMX(VALUES(Item[Name]), CALCULATE(SUM(Sales[Amount])))"),
             ],
         };
         model.parse_formulas().expect("model parses");
@@ -727,6 +728,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
         "KeyValues".to_string(),
         "KeepClear".to_string(),
         "KeepTwoClear".to_string(),
+        "Iterated".to_string(),
     ];
     for row_scan in [false, true] {
         let model = build(row_scan);
@@ -749,6 +751,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                     Scalar::Integer(3),
                     Scalar::Decimal(10.0),
                     Scalar::Decimal(20.0),
+                    Scalar::Blank,
                 ],
                 vec![
                     Scalar::String("Gadget".into()),
@@ -759,6 +762,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                     Scalar::Integer(0),
                     Scalar::Integer(3),
                     Scalar::Decimal(10.0),
+                    Scalar::Decimal(20.0),
                     Scalar::Decimal(20.0),
                 ],
                 vec![
@@ -771,6 +775,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                     Scalar::Integer(3),
                     Scalar::Decimal(10.0),
                     Scalar::Decimal(20.0),
+                    Scalar::Decimal(10.0),
                 ],
             ],
             "row_scan={row_scan}"
@@ -797,6 +802,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 Scalar::Integer(1),
                 Scalar::Decimal(10.0),
                 Scalar::Blank,
+                Scalar::Decimal(10.0),
             ]],
             "row_scan={row_scan}"
         );

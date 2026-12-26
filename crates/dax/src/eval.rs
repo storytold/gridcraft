@@ -438,19 +438,25 @@ impl FilterContext {
     /// once for all of the row's columns, not once per column.
     pub(crate) fn override_row(&mut self, cells: impl IntoIterator<Item = (usize, usize, ScalarKey)>) {
         let cells: Vec<(usize, usize, ScalarKey)> = cells.into_iter().collect();
-        let positions: BTreeSet<(usize, usize)> = cells.iter().map(|(table, column, _)| (*table, *column)).collect();
-        for position in &positions {
-            self.drop_membership_key(*position);
-        }
-        self.drop_membership_origins(|_, origin| positions.contains(&origin));
         let mut by_table: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-        for (table, column, key) in cells {
-            self.filters.insert((table, column), BTreeSet::from([key]));
-            self.sibling_columns.remove(&(table, column));
-            by_table.entry(table).or_default().insert(column);
+        for (table, column, key) in &cells {
+            self.filters.insert((*table, *column), BTreeSet::from([key.clone()]));
+            self.sibling_columns.remove(&(*table, *column));
+            by_table.entry(*table).or_default().insert(*column);
         }
         for (table, columns) in by_table {
             self.drop_columns_from_tuples(table, &columns, false);
+        }
+        // A transitioned membership-backed key column keeps its origins and takes the row's value
+        // as its explicit choice; a transitioned label column leaves the derived membership alone
+        // (only the label filter is replaced by the row's value).
+        for (table, column, key) in cells {
+            let position = (table, column);
+            if let Some(entry) = self.membership.get_mut(&position) {
+                entry.explicit = Some(BTreeSet::from([key]));
+                let merged = entry.merged();
+                self.filters.insert(position, merged);
+            }
         }
     }
 
