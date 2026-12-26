@@ -348,11 +348,13 @@ struct ValueLookup<'a> {
 }
 
 impl ValueLookup<'_> {
+    /// The plain value of a report cell: `None` without records, empty when its records hold only
+    /// blanks (a calculated field sums those to 0).
     fn get(&self, row_path: &[u32], col_path: &[u32], value_index: usize) -> Option<Value> {
         let (source, definition) = self.vals.get(value_index)?;
         let accumulators = self.aggs.get(&(row_path.to_vec(), col_path.to_vec()))?;
         match source {
-            ValSrc::Col(_) => accumulators.get(value_index).map(|acc| acc.result(definition.func)),
+            ValSrc::Col(_) => accumulators.get(value_index).map(|acc| if acc.is_blank() { Value::Empty } else { acc.result(definition.func) }),
             ValSrc::Calc(index) => {
                 let sum = |name: &str| -> Value {
                     self.source
@@ -377,15 +379,16 @@ struct ShowContext<'a> {
     cache: &'a ShowCache,
 }
 
+/// The number a Show Values As calculation takes: an item with only blank values counts as 0.
 fn number(value: &Option<Value>) -> Option<f64> {
-    value.as_ref().and_then(Value::as_f64)
+    value.as_ref().and_then(|value| if value.is_empty() { Some(0.0) } else { value.as_f64() })
 }
 
 fn ratio(a: Value, b: Option<Value>) -> Value {
     match (a, b) {
         (Value::Error(error), _) => Value::Error(error),
         (_, Some(Value::Error(error))) => Value::Error(error),
-        (Value::Number(_), Some(Value::Number(0.0))) => Value::Error(CellError::Div0),
+        (Value::Number(_), Some(Value::Number(0.0) | Value::Empty)) => Value::Error(CellError::Div0),
         (Value::Number(x), Some(Value::Number(y))) => Value::number(x / y),
         (value, _) => value,
     }
@@ -477,6 +480,7 @@ fn ranked_value(raw: Value, lookup: &ValueLookup<'_>, context: &ShowContext<'_>)
 }
 
 fn show_value(definition: &PivotValue, raw: Value, lookup: &ValueLookup<'_>, context: &ShowContext<'_>) -> Value {
+    let raw = if raw.is_empty() && definition.show_as != PivotShowAs::Normal { Value::Number(0.0) } else { raw };
     match definition.show_as {
         PivotShowAs::Normal => raw,
         PivotShowAs::PercentOfGrandTotal => ratio(raw, lookup.get(&[], &[], context.value_index)),
@@ -617,6 +621,8 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
         fi.apply(f);
     }
 
+    // What the axes sort by: an item with only blank values keeps its function's result over no
+    // numbers (0, or an error that goes last), though its cell is empty.
     let get = |rp: &[u32], cp: &[u32], vi: usize| -> Option<Value> {
         let (vs, v) = vals.get(vi)?;
         let accs = aggs.get(&(rp.to_vec(), cp.to_vec()))?;
@@ -911,16 +917,16 @@ fn fill_line_values(
         let (Some(spec), Some(vi)) = (specs.get(*si), &line_vi) else { continue };
         let Some((_, vdef)) = vals.get(*vi) else { continue };
         let cp = spec.path.as_slice();
-        let Some(raw) = lookup.get(rp, cp, *vi) else {
-            // No records: blank, or the "For empty cells show" caption (a number when it
-            // reads as one, as Excel stores `missingCaption="0"`).
-            if let Some(c) = &pt.empty_caption {
-                let v = c.trim().parse::<f64>().ok().filter(|x| x.is_finite()).map(Value::number).unwrap_or_else(|| Value::text(c.as_str()));
-                let fmt = if matches!(v, Value::Number(_)) { data_fmt.get(*vi).cloned().flatten() } else { None };
-                g.set(r, l + j, v, ck, 0, fmt);
-            }
-            continue;
-        };
+        let raw = lookup.get(rp, cp, *vi);
+        let blank = raw.as_ref().is_none_or(|v| v.is_empty() && vdef.show_as == PivotShowAs::Normal);
+        // No records, or only blank values: blank, or the "For empty cells show" caption (a number
+        // when it reads as one, as the file stores `missingCaption="0"`).
+        if blank && let Some(c) = &pt.empty_caption {
+            let v = c.trim().parse::<f64>().ok().filter(|x| x.is_finite()).map(Value::number).unwrap_or_else(|| Value::text(c.as_str()));
+            let fmt = if matches!(v, Value::Number(_)) { data_fmt.get(*vi).cloned().flatten() } else { None };
+            g.set(r, l + j, v, ck, 0, fmt);
+        }
+        let Some(raw) = raw else { continue };
         let context = ShowContext { row_path: rp, col_path: cp, value_index: *vi, level0, siblings, cache: show_cache };
         let shown = show_value(vdef, raw, lookup, &context);
         if data.len() >= MAX_INDEXED_CELLS {
@@ -943,7 +949,9 @@ fn fill_line_values(
                 cells.insert((r, l + j));
             }
         }
-        g.set(r, l + j, shown, ck, 0, data_fmt.get(*vi).cloned().flatten());
+        if !blank {
+            g.set(r, l + j, shown, ck, 0, data_fmt.get(*vi).cloned().flatten());
+        }
     }
     Ok(())
 }
