@@ -1418,6 +1418,121 @@ fn volatile_spill_anchor_read_through_a_switching_indirect_at_the_post_budget_bo
     t.calc.graph.dependents(0, c("H2"), &mut deps);
     assert!(!deps.contains(&(0, c("F1"))), "the pre-switch read of H2 left no stale edge: {deps:?}");
 }
+
+#[test]
+fn volatile_spill_anchor_with_an_alternating_record_past_the_cap_settles() {
+    // Toaster on #3417, fourth round: the runtime record's cap counted raw
+    // reads — its dedup ran only as the record was handed to the graph — so
+    // a formula whose MAP filler reads two cells alternately 5,000 times
+    // overflowed it with two distinct areas. The record then held the
+    // sheet's used range instead, which covers F's own spill: F counted as
+    // a reader of itself, and the reachability freeze took it at round
+    // eight on an early round's H2, leaving F one roll behind the values H
+    // was frozen on while D, B and A1 settled against F's published spill.
+    // The record now dedups as reads arrive, so the cap counts distinct
+    // areas and this record never overflows at all.
+    let mut t = T::new();
+    t.set("AA1", "10");
+    t.set("AB1", "20");
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+INDIRECT(\"H2\")+SUM(MAP(SEQUENCE(5000),LAMBDA(i,INDIRECT(IF(MOD(i,2)=0,\"AA1\",\"AB1\")))))");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // The filler sums 2,500 reads of each cell: 75,000 over the spill.
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (75001.0 + h2, 75002.0 + h2), "F spills against the published H2");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+    // And F holds no edge to its own spill: nothing it read covers F2.
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, c("F2"), &mut deps);
+    assert!(!deps.contains(&(0, c("F1"))), "F is not a dependent of its own spill cell: {deps:?}");
+}
+
+#[test]
+fn volatile_spill_anchor_with_a_wide_record_past_the_cap_settles() {
+    // The companion case: the filler reads 5,000 distinct cells of row 50,
+    // which no dedup can save — the record genuinely overflows. It fell
+    // back to the sheet's used range, with the same false self-edge and
+    // the same stale freeze as the alternating case. The record now folds
+    // the reads past the cap into a bound drawn from their own
+    // coordinates, and the freeze follows only the areas a formula
+    // actually read — a bound schedules dependents but is never evidence
+    // a formula read a cell — so F is fed by H through the recorded
+    // INDIRECT edge and settles against the published H2.
+    let mut t = T::new();
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+INDIRECT(\"H2\")+SUM(MAP(SEQUENCE(5000),LAMBDA(i,INDIRECT(ADDRESS(50,i)))))");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // The row-50 cells are empty, so the filler sums to nothing.
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + h2, 2.0 + h2), "F spills against the published H2");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+    // No self-edge either: the bound covers row 50, not F's spill.
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, c("F2"), &mut deps);
+    assert!(!deps.contains(&(0, c("F1"))), "F is not a dependent of its own spill cell: {deps:?}");
+    // But the bound still schedules F: the last cell the filler read, past
+    // the cap, lists F among its dependents.
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, CellRef::new(49, 4999), &mut deps);
+    assert!(deps.contains(&(0, c("F1"))), "F is a dependent of a cell its bound covers: {deps:?}");
+}
+
+#[test]
+fn volatile_spill_anchor_with_a_record_below_the_cap_settles() {
+    // The control for the two cases above: the same alternating filler at
+    // 200 reads stays below the cap, before the change and after — its
+    // record was always the areas themselves, and F settles the same way.
+    let mut t = T::new();
+    t.set("AA1", "10");
+    t.set("AB1", "20");
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+INDIRECT(\"H2\")+SUM(MAP(SEQUENCE(200),LAMBDA(i,INDIRECT(IF(MOD(i,2)=0,\"AA1\",\"AB1\")))))");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // The filler sums 100 reads of each cell: 3,000 over the spill.
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (3001.0 + h2, 3002.0 + h2), "F spills against the published H2");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+}
+
+#[test]
+fn a_runtime_read_past_the_cap_outside_the_used_range_still_schedules_its_reader() {
+    // The used-range fallback lost edges the other way too: a read past
+    // the cap of a cell outside the used range — A100 here, read after a
+    // 5,000-cell filler overflowed the record — was recorded as the used
+    // range, which does not cover it, so the graph held no edge from A100
+    // to its reader at all. (Recalculation still found the reader, because
+    // every dynamic formula is seeded into every round; the record itself
+    // broke the freeze's "never lose an edge" promise.) The bound is drawn
+    // from the reads' own coordinates now, A100 among them, so the edge
+    // exists.
+    let mut t = T::new();
+    t.set("C1", "=SUM(MAP(SEQUENCE(5000),LAMBDA(i,INDIRECT(ADDRESS(50,i)))))+INDIRECT(\"A100\")");
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, c("A100"), &mut deps);
+    assert!(deps.contains(&(0, c("C1"))), "C1 is recorded reading A100: {deps:?}");
+    assert_eq!(t.num("C1"), 0.0);
+    t.set("A100", "7");
+    assert_eq!(t.num("C1"), 7.0, "C1 follows A100");
+}
+
 #[test]
 fn an_array_reading_its_own_area_still_settles_when_its_spill_resizes() {
     // eliets2 on #3417: the #3401 test keeps one spill size, so the changed_range branch

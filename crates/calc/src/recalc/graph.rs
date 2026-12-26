@@ -44,6 +44,21 @@ pub(super) struct Node {
     /// fed through a runtime read from a head. The record is replaced at every evaluation, so
     /// a formula whose target moved leaves no stale edge behind.
     pub(super) runtime: Vec<Area>,
+    /// Bounds of the reads one evaluation made past the runtime record's bound, one per
+    /// sheet, drawn from the coordinates of those reads (see `RuntimeRecord::wide`). They
+    /// index dependents like `runtime` does — a change inside a bound still schedules the
+    /// formula — but a bound overstates what the formula read, so the settling freeze's
+    /// reachability never takes one as evidence for an edge (see `Graph::edge_is_exact`).
+    pub(super) runtime_wide: Vec<Area>,
+}
+
+/// One dynamic formula's runtime record from its latest evaluation (see `Node::runtime`
+/// and `Node::runtime_wide`): the areas it read, up to the record's bound, and the
+/// per-sheet bounds of the reads past it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct RuntimeRecord {
+    pub(super) areas: Vec<Area>,
+    pub(super) wide: Vec<Area>,
 }
 
 /// Ranges wider than this many columns go to the per-sheet wide index instead of per-column ones.
@@ -293,11 +308,12 @@ impl Graph {
     /// Index entries of a formula's precedents, the static areas and the runtime record
     /// together, without duplicates.
     fn entries_of(node: &Node) -> Entries {
-        if node.runtime.is_empty() {
+        if node.runtime.is_empty() && node.runtime_wide.is_empty() {
             return Self::entries(&node.areas);
         }
         let mut all = node.areas.clone();
         all.extend_from_slice(&node.runtime);
+        all.extend_from_slice(&node.runtime_wide);
         Self::entries(&all)
     }
 
@@ -357,18 +373,37 @@ impl Graph {
         self.dynamic.remove(&k);
     }
 
-    /// Replaces the areas formula `k` read at runtime in its most recent evaluation (see
-    /// [`Node::runtime`]): the reverse indexes lose the old record and gain the new one, so a
-    /// formula whose dynamic target moved keeps no edge to what it read before. A formula
-    /// outside the graph, or a record that didn't change, costs nothing.
-    pub(super) fn set_runtime(&mut self, k: Key, areas: Vec<Area>) {
+    /// Replaces the record of what formula `k` read at runtime in its most recent
+    /// evaluation (see [`Node::runtime`]): the reverse indexes lose the old record and
+    /// gain the new one, so a formula whose dynamic target moved keeps no edge to what
+    /// it read before. A formula outside the graph, or a record that didn't change,
+    /// costs nothing.
+    pub(super) fn set_runtime(&mut self, k: Key, record: RuntimeRecord) {
         let Some(mut node) = self.nodes.remove(&k) else { return };
-        if node.runtime != areas {
+        if node.runtime != record.areas || node.runtime_wide != record.wide {
             self.unindex(k, &Self::entries_of(&node));
-            node.runtime = areas;
+            node.runtime = record.areas;
+            node.runtime_wide = record.wide;
             self.index(k, &Self::entries_of(&node));
         }
         self.nodes.insert(k, node);
+    }
+
+    /// Whether the edge from cell `c` of `sheet` to the formula at `k` rests on the
+    /// formula's own areas — its static ones or its runtime record's — and not only on
+    /// a wide runtime bound. The settling freeze's reachability asks this of every edge
+    /// it follows: a bound overstates what a formula read, so it must never be the
+    /// evidence that a change loops back to its anchor. A formula with no wide bound
+    /// passes without a scan.
+    pub(super) fn edge_is_exact(&self, k: Key, sheet: usize, c: CellRef) -> bool {
+        let Some(n) = self.nodes.get(&k) else { return false };
+        n.runtime_wide.is_empty() || n.areas.iter().chain(&n.runtime).any(|a| a.sheet == sheet && a.range.contains(c))
+    }
+
+    /// As `edge_is_exact`, for an edge from any cell of `range`.
+    pub(super) fn edge_is_exact_for_range(&self, k: Key, sheet: usize, range: RangeRef) -> bool {
+        let Some(n) = self.nodes.get(&k) else { return false };
+        n.runtime_wide.is_empty() || n.areas.iter().chain(&n.runtime).any(|a| a.sheet == sheet && a.range.intersects(&range))
     }
 
     /// Tidies the range indexes changed by `insert`/`remove`/`set_runtime` (queries stay correct

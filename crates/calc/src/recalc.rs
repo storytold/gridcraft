@@ -47,7 +47,7 @@ mod saved_formulas;
 #[cfg(test)]
 use graph::Intervals;
 pub use graph::{FxHasher, Graph, Key};
-use graph::{HashMap, HashSet, Node, Taken};
+use graph::{HashMap, HashSet, Node, RuntimeRecord, Taken};
 use pass_host::{PassHost, spills_as_before};
 use saved_formulas::SavedFormula;
 pub use saved_formulas::SavedFormulaReason;
@@ -360,14 +360,14 @@ impl Calc {
                     self.spill_errors.insert((si, c));
                 }
                 if let Some((areas, dynamic)) = self.resolve_charged(&mut names, wb, (si, c), cell.formula.as_deref()) {
-                    self.graph.insert((si, c), Node { areas, dynamic, runtime: Vec::new() });
+                    self.graph.insert((si, c), Node { areas, dynamic, runtime: Vec::new(), runtime_wide: Vec::new() });
                     if cell.value == Value::Error(CellError::Circ) {
                         circ.push((si, c));
                     }
                 } else if cell.py.is_some() {
                     // A Python cell lays out its kept result, so it is calculated like a formula
                     // that reads nothing: its spill is blocked and unblocked like a formula's.
-                    self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false, runtime: Vec::new() });
+                    self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false, runtime: Vec::new(), runtime_wide: Vec::new() });
                 }
             }
         }
@@ -559,7 +559,7 @@ impl Calc {
         for &k in keys {
             let Some(f) = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_deref()) else { continue };
             match self.resolve_charged(&mut names, wb, k, Some(f)) {
-                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic, runtime: Vec::new() }),
+                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic, runtime: Vec::new(), runtime_wide: Vec::new() }),
                 None => self.graph.remove(k),
             }
         }
@@ -605,10 +605,10 @@ impl Calc {
             // A Python cell whose result (if any) is not an array spills nothing.
             let spills = py.and_then(|p| p.result_value()).is_some_and(|v| matches!(v, Value::Array(_)));
             match precedent {
-                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic, runtime: Vec::new() }),
+                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic, runtime: Vec::new(), runtime_wide: Vec::new() }),
                 // See `rebuild`: its spill is laid out again from its result when it is calculated.
                 None if python => {
-                    self.graph.insert(k, Node { areas: Vec::new(), dynamic: false, runtime: Vec::new() });
+                    self.graph.insert(k, Node { areas: Vec::new(), dynamic: false, runtime: Vec::new(), runtime_wide: Vec::new() });
                     // New code has no result yet: the spill the cell had (its old result's, or a
                     // formula's) goes, and what read it is recalculated, as for a formula
                     // replaced by a constant.
@@ -782,7 +782,8 @@ impl Calc {
 
     /// Whether `target` is one of `seeds` or reads one of them, directly or
     /// through other formulas: reachability over dependency edges alone — the
-    /// static ones and the runtime reads recorded for dynamic formulas alike.
+    /// static ones and the runtime reads recorded for dynamic formulas alike,
+    /// a wide runtime bound aside (see `walk_dependents`).
     /// Unlike `dirty_closure` this does not seed the dynamic formulas. They
     /// belong in every dirty set, because their references are only known
     /// while evaluating, but seeding them here would put every dynamic
@@ -819,12 +820,26 @@ impl Calc {
             deps.clear();
             self.graph.dependents_untaken(k.0, k.1, taken, deps);
             for d in deps.drain(..) {
-                if seen.insert(d) {
+                // An edge that rests only on a wide runtime bound is not
+                // followed: the bound overstates the reads behind it, so it
+                // cannot be evidence that a change loops back (see
+                // `Graph::edge_is_exact`). Scheduling keeps the edge —
+                // `dirty_closure` walks without this check.
+                if self.graph.edge_is_exact(d, k.0, k.1) && seen.insert(d) {
                     queue.push_back(d);
                 }
             }
         }
         false
+    }
+
+    /// The dependents of an anchor's changed spill that the settling freeze may
+    /// reason over: those whose edge to the spill rests on their own areas, not
+    /// only on a wide runtime bound (see `Graph::edge_is_exact_for_range`). The
+    /// spill's scheduling keeps every dependent; only the freeze's evidence is
+    /// held to this.
+    fn freeze_dependents(&self, dependents: &[Key], sheet: usize, range: RangeRef) -> Vec<Key> {
+        dependents.iter().copied().filter(|d| self.graph.edge_is_exact_for_range(*d, sheet, range)).collect()
     }
 
     /// The head of the anchors whose spills changed in one round (the
@@ -1029,16 +1044,16 @@ impl Calc {
         }
     }
 
-    /// Hands the graph the areas the dynamic formulas evaluated in a round read at runtime,
-    /// replacing the records their previous evaluations left (see `Node::runtime`): a formula
-    /// fed through INDIRECT is then fed, not a head in its own right, and one whose target
-    /// moved keeps no edge to what it read before.
-    fn record_runtime_reads(&mut self, reads: HashMap<Key, Vec<Area>>) {
+    /// Hands the graph the records of what the dynamic formulas evaluated in a round read
+    /// at runtime, replacing the records their previous evaluations left (see
+    /// `Node::runtime`): a formula fed through INDIRECT is then fed, not a head in its own
+    /// right, and one whose target moved keeps no edge to what it read before.
+    fn record_runtime_reads(&mut self, reads: HashMap<Key, RuntimeRecord>) {
         if reads.is_empty() {
             return;
         }
-        for (k, areas) in reads {
-            self.graph.set_runtime(k, areas);
+        for (k, record) in reads {
+            self.graph.set_runtime(k, record);
         }
         self.graph.settle();
     }
@@ -1138,7 +1153,7 @@ impl Calc {
                     }
                     let mut blocked_dependents = Vec::new();
                     self.graph.dependents_of_range(key.0, range, &mut blocked_dependents);
-                    anchor_dependents.push((*key, blocked_dependents.clone()));
+                    anchor_dependents.push((*key, self.freeze_dependents(&blocked_dependents, key.0, range)));
                     spill_changes.extend(blocked_dependents.into_iter().filter(|dependent| dependent != key));
                 } else {
                     fill_spill(sheet, key.1, range, array);
@@ -1160,8 +1175,9 @@ impl Calc {
                 self.graph.dependents_of_range(key.0, range, &mut dependents);
                 // Captured before the self-read retain below: the settling freeze
                 // asks whether the anchor's own change reaches back to itself
-                // through the graph, by whatever route the graph knows.
-                anchor_dependents.push((*key, dependents.clone()));
+                // through the graph, by whatever route a formula's own areas
+                // give it (see `freeze_dependents`).
+                anchor_dependents.push((*key, self.freeze_dependents(&dependents, key.0, range)));
                 // The graph expands names. Only a reference written in the formula itself
                 // should make the anchor settle against its own output (#3401) — unless its
                 // old spill area was freed, in which case it must settle against the emptied
@@ -1622,7 +1638,7 @@ pub(crate) mod tests {
                 if let Some(sh) = wb.sheet_mut(0) {
                     sh.cells.set(k.1, Cell::formula(Formula::new("=1")));
                 }
-                calc.graph.insert(k, Node { areas, dynamic: false, runtime: Vec::new() });
+                calc.graph.insert(k, Node { areas, dynamic: false, runtime: Vec::new(), runtime_wide: Vec::new() });
                 keys.push(k);
                 if rng(&mut s).is_multiple_of(7) {
                     calc.graph.settle();

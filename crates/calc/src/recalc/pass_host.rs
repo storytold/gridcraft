@@ -1,4 +1,4 @@
-use super::graph::{HashMap, HashSet, Key};
+use super::graph::{HashMap, HashSet, Key, RuntimeRecord};
 use super::{Area, Evaluator, Host, SavedFormula, SavedFormulaReason, Workbook, stack_position};
 use crate::eval::NameLookup;
 use crate::spill_index::{Cover, SpillIndex};
@@ -12,9 +12,12 @@ use gridcraft_formula::Expr;
 const MAX_NESTED: usize = 64;
 
 /// Areas one dynamic formula's runtime record keeps from a single evaluation. A formula that
-/// reads more distinct areas than this is reading a sheet wholesale; the record then holds
-/// the used range of each sheet it overflowed on instead, which overstates its reads rather
-/// than dropping some — the settling freeze must never lose an edge, only gain one.
+/// reads more distinct areas than this is reading a sheet wholesale; the record then folds
+/// the rest into one bound per sheet, drawn from the areas actually read past the cap, which
+/// overstates its reads rather than dropping some — the settling freeze must never lose an
+/// edge, only gain one. The bounds are kept apart from the record's own areas (see
+/// `RuntimeRecord::wide`): they schedule dependents like the areas do, but they are not
+/// evidence that the formula read any one cell inside them.
 const MAX_RUNTIME_READS: usize = 4096;
 
 /// Formula evaluations iterative calculation may spend on one recalculation (passes × formulas
@@ -86,15 +89,17 @@ pub(super) struct PassHost<'a> {
     /// The formulas whose reads this pass records (the graph's dynamic formulas), when the
     /// pass is a recalculation pass; a one-shot evaluation records nothing.
     tracked: Option<&'a HashSet<Key>>,
-    /// The areas each dynamic formula read in its latest completed evaluation of this pass,
+    /// What each dynamic formula read in its latest completed evaluation of this pass,
     /// handed to the graph at the end of the round (see `Graph::set_runtime`).
-    pub(super) reads: HashMap<Key, Vec<Area>>,
+    pub(super) reads: HashMap<Key, RuntimeRecord>,
     /// The dynamic formula being evaluated whose reads are being recorded, and what it has
-    /// read so far in this evaluation (sheets it read past the record's bound are in
-    /// `read_wide`, by their used range).
+    /// read so far in this evaluation: the distinct areas in `read_buf` (`read_seen` holds
+    /// every area read, so a repeat costs a lookup, not a place in the record), and in
+    /// `read_wide` one bound per sheet for the reads past the record's bound.
     tracking: Option<Key>,
     read_buf: Vec<Area>,
-    read_wide: Vec<usize>,
+    read_seen: HashSet<Area>,
+    read_wide: Vec<Area>,
     /// "Set precision as displayed" is on: results are rounded to their cells' formats before
     /// they are stored or read by other formulas.
     precision: Option<crate::DisplayedPrecision>,
@@ -126,7 +131,8 @@ pub(super) struct PassHost<'a> {
 struct OuterRecord {
     tracking: Option<Key>,
     buf: Vec<Area>,
-    wide: Vec<usize>,
+    seen: HashSet<Area>,
+    wide: Vec<Area>,
 }
 
 impl<'a> PassHost<'a> {
@@ -169,6 +175,7 @@ impl<'a> PassHost<'a> {
             reads: HashMap::default(),
             tracking: None,
             read_buf: Vec::new(),
+            read_seen: HashSet::default(),
             read_wide: Vec::new(),
             precision: wb.calc.precision_as_displayed.then(crate::DisplayedPrecision::new),
             stack_top: 0,
@@ -322,6 +329,7 @@ impl PassHost<'_> {
         OuterRecord {
             tracking: std::mem::replace(&mut self.tracking, if self.tracked.is_some_and(|t| t.contains(&k)) { Some(k) } else { None }),
             buf: std::mem::take(&mut self.read_buf),
+            seen: std::mem::take(&mut self.read_seen),
             wide: std::mem::take(&mut self.read_wide),
         }
     }
@@ -332,6 +340,7 @@ impl PassHost<'_> {
     fn drop_record(&mut self, outer: OuterRecord) {
         self.tracking = outer.tracking;
         self.read_buf = outer.buf;
+        self.read_seen = outer.seen;
         self.read_wide = outer.wide;
     }
 
@@ -340,14 +349,12 @@ impl PassHost<'_> {
     fn finish_record(&mut self, outer: OuterRecord) {
         if let Some(key) = self.tracking {
             let mut areas = std::mem::take(&mut self.read_buf);
-            for sheet in std::mem::take(&mut self.read_wide) {
-                if let Some(used) = self.used_range(sheet) {
-                    areas.push(Area { sheet, range: used });
-                }
-            }
             areas.sort_by_key(|a| (a.sheet, a.range.start.row, a.range.start.col, a.range.end.row, a.range.end.col));
             areas.dedup();
-            self.reads.insert(key, areas);
+            let mut wide = std::mem::take(&mut self.read_wide);
+            wide.sort_by_key(|a| (a.sheet, a.range.start.row, a.range.start.col, a.range.end.row, a.range.end.col));
+            wide.dedup();
+            self.reads.insert(key, RuntimeRecord { areas, wide });
         }
         self.drop_record(outer);
     }
@@ -355,7 +362,8 @@ impl PassHost<'_> {
     /// Notes that the dynamic formula being evaluated read `range` of `sheet`, when this pass
     /// records reads. Not recording — a static formula, or a one-shot evaluation — costs the
     /// one check. A read inside the area recorded just before (a range read serving its cells
-    /// one by one) adds nothing.
+    /// one by one) adds nothing, and neither does a repeat of an area read before: the
+    /// record's bound counts distinct areas, not raw reads.
     fn note_read(&mut self, sheet: usize, range: RangeRef) {
         if self.tracking.is_none() {
             return;
@@ -363,10 +371,21 @@ impl PassHost<'_> {
         if self.read_buf.last().is_some_and(|last| last.sheet == sheet && last.range.contains(range.start) && last.range.contains(range.end)) {
             return;
         }
+        let area = Area { sheet, range };
+        if !self.read_seen.insert(area) {
+            return;
+        }
         if self.read_buf.len() < MAX_RUNTIME_READS {
-            self.read_buf.push(Area { sheet, range });
-        } else if !self.read_wide.contains(&sheet) {
-            self.read_wide.push(sheet);
+            self.read_buf.push(area);
+        } else {
+            // Past the bound: fold the read into its sheet's bound, drawn from the
+            // coordinates of the reads that overflowed — a cell actually read is inside
+            // it, even one outside the used range, which the used-range record this
+            // replaces used to lose.
+            match self.read_wide.iter_mut().find(|w| w.sheet == sheet) {
+                Some(w) => w.range = w.range.union(&range),
+                None => self.read_wide.push(area),
+            }
         }
     }
 
