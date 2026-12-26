@@ -76,6 +76,9 @@ struct RowState {
     seen_row: Option<u32>,
     /// How many of `seen`'s words, from the first, may hold a bit.
     seen_words: usize,
+    /// One bit per row number: an element read for it has carried row properties already, even
+    /// when elements for other rows came between.
+    props_rows: Vec<u64>,
     /// Cell texts longer than Excel allows, counted as they are read (see `read_craft_cell`).
     long: u64,
 }
@@ -801,9 +804,9 @@ fn read_protected_ranges(e: &El, sheet: &mut Sheet) {
 fn warn_row_state(cx: &mut Ctx<'_>, name: &str, st: &RowState) {
     if st.repeated > 0 {
         // A later cell or row is read again where the earlier one was, as on main, which mostly
-        // leaves the last one read; not always: a cell repeating a picture cell's address replaces
-        // the cell's value, but the picture stays and is what is saved, and an empty cell repeating
-        // a value in a Python cell's spill leaves that value.
+        // leaves the last one read; not always: a scalar cell repeating a picture cell's address
+        // replaces the cell's value and clears the picture, and an empty cell repeating a value in
+        // a Python cell's spill leaves that value.
         cx.warn(format!(
             "sheet \"{name}\": {} cell(s), or a row's properties, repeated an address or row already read; the later ones were read again",
             st.repeated
@@ -850,9 +853,26 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
     }
     // A row whose properties are read again over ones already read is counted, the later ones
     // kept. A repeated row without properties leaves the earlier ones, as on main, and isn't
-    // counted.
-    if info != LineInfo::default() && sheet.rows.insert(r, info).is_some() {
-        st.repeated = st.repeated.saturating_add(1);
+    // counted. Properties count as written: `craft-xlsx` hands over the attributes it decodes and
+    // the ones it keeps aside (`thickBot`), so a row element that carries any replaces ones read
+    // already, even when elements for other rows came between them (one bit per row number).
+    let has_info = info != LineInfo::default();
+    if has_info {
+        sheet.rows.insert(r, info);
+    }
+    if has_info || !row.attrs.is_empty() {
+        let word = (r / 64) as usize;
+        if st.props_rows.len() <= word {
+            st.props_rows.resize(word + 1, 0);
+        }
+        let bit = 1u64 << (r % 64);
+        if let Some(w) = st.props_rows.get_mut(word) {
+            if *w & bit != 0 {
+                st.repeated = st.repeated.saturating_add(1);
+            } else {
+                *w |= bit;
+            }
+        }
     }
     // The rightmost column of the cells this row element has held so far: a cell not to its right
     // is out of column order.
@@ -1028,7 +1048,9 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     if long && formula.as_ref().is_none_or(|f| f.expr.is_none()) && matches!(value, Value::Text(_)) {
         st.long = st.long.saturating_add(1);
     }
-    sheet.cells.set(pos, Cell { value, formula: formula.map(Arc::new), style, py });
+    // `set_cell` rather than `cells.set`: a scalar must clear a picture the same address held,
+    // or the picture side map outlives the cell and saving writes the old picture back over it.
+    sheet.set_cell(pos, Cell { value, formula: formula.map(Arc::new), style, py });
 }
 
 fn read_craft_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &CraftFormula, pos: CellRef, dynamic: bool) -> Option<Formula> {
