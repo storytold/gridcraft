@@ -5,7 +5,8 @@
 //!   WinAnsiEncoding lacks (ő, ű, ł, č, …) are set in the same face through a second resource with
 //!   a `/Differences` encoding of standard glyph names. Other characters outside
 //!   WinAnsiEncoding (CJK and other scripts) are set in a predefined, non-embedded Adobe-GB1 CID
-//!   font with the `UniGB-UTF16-H` CMap instead of being replaced by `?`. Symbol uses its own
+//!   font with the `UniGB-UTF16-H` CMap (Hangul: Adobe-Korea1, `UniKS-UTF16-H`) instead of being
+//!   replaced by `?`. Symbol uses its own
 //!   built-in encoding ([`symbol_code`]), for Greek letters and mathematical operators.
 //! - Arabic, Devanagari and Gujarati are shaped and set in embedded Type3 subsets, with exact
 //!   shaped advances.
@@ -332,7 +333,7 @@ pub fn win_ansi(c: char) -> u8 {
 /// Objects a font resource takes: the CID font also has its descendant font and font descriptor,
 /// a Latin Extended-A face its font descriptor.
 fn font_objects(slot: usize) -> u32 {
-    if slot == CID_FONT {
+    if slot == CID_FONT || slot == KOREAN_FONT {
         3
     } else if slot >= EXT_FONT {
         2
@@ -392,18 +393,29 @@ fn font_descriptor(face: Font) -> String {
 
 /// Index of the CID font in a page's font flags (after the [`Font::ALL`] faces).
 const CID_FONT: usize = Font::ALL.len();
-/// Index of the first Latin Extended-A face (one per [`Font::ALL`] face, after the CID font).
-const EXT_FONT: usize = CID_FONT + 1;
+/// Index of the Korean CID font, used for Hangul (Adobe-GB1 has no Hangul glyphs).
+const KOREAN_FONT: usize = CID_FONT + 1;
+/// Index of the first Latin Extended-A face (one per [`Font::ALL`] face, after the CID fonts).
+const EXT_FONT: usize = KOREAN_FONT + 1;
 /// Number of font resources a page can use.
 const FONT_SLOTS: usize = EXT_FONT + Font::ALL.len();
-/// Base font of the CID font used for characters WinAnsiEncoding lacks.
+/// Base font of the Chinese CID font, used for characters WinAnsiEncoding lacks.
 const CID_BASE_FONT: &str = "STSong-Light";
-/// Default glyph width of the CID font (full-width), in 1/1000 em.
+/// Base font, CMap, ordering and supplement of the CID font in `slot`.
+fn cid_font(slot: usize) -> (&'static str, &'static str, &'static str, u8) {
+    if slot == KOREAN_FONT { ("HYSMyeongJo-Medium", "UniKS-UTF16-H", "Korea1", 1) } else { (CID_BASE_FONT, "UniGB-UTF16-H", "GB1", 4) }
+}
+/// Default glyph width of the CID fonts (full-width), in 1/1000 em.
 const CID_WIDTH: u16 = 1000;
 
-/// True when `c` has no WinAnsiEncoding byte and is drawn with the CID font.
+/// True when `c` has no WinAnsiEncoding byte and is drawn with a CID font.
 fn needs_cid(c: char) -> bool {
     !c.is_control() && c != '?' && win_ansi(c) == b'?' && ext_code(c).is_none()
+}
+
+/// True for Hangul jamo, compatibility jamo and syllables.
+fn is_hangul(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}')
 }
 
 /// The byte of `c` in the Latin Extended-A encoding (U+0100..=U+017F at 0x80..=0xFF), for
@@ -414,19 +426,19 @@ fn ext_code(c: char) -> Option<u8> {
     ((0x100..=0x17F).contains(&u) && win_ansi(c) == b'?').then(|| (u - 0x80) as u8)
 }
 
-/// How a character is encoded in a text run.
+/// How a character is encoded in a text run. `Cid` names the CID font slot it is set in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Run {
     Ansi,
     Ext,
-    Cid,
+    Cid(usize),
 }
 
 fn run_kind(c: char) -> Run {
     if ext_code(c).is_some() {
         Run::Ext
     } else if needs_cid(c) {
-        Run::Cid
+        Run::Cid(if is_hangul(c) { KOREAN_FONT } else { CID_FONT })
     } else {
         Run::Ansi
     }
@@ -1019,7 +1031,7 @@ impl Page {
             let end = rest.char_indices().find(|(_, c)| kind_of(*c) != kind).map_or(rest.len(), |(i, _)| i);
             let (run, tail) = rest.split_at(end);
             let (slot, string) = match kind {
-                Run::Cid => (CID_FONT, pdf_utf16_string(run)),
+                Run::Cid(slot) => (slot, pdf_utf16_string(run)),
                 Run::Ext => (EXT_FONT + fi, pdf_ext_string(run)),
                 Run::Ansi => (fi, pdf_string_in(run, symbol)),
             };
@@ -1312,22 +1324,23 @@ impl PdfDoc {
         for (i, id) in font_ids.iter().enumerate() {
             if *id != 0 {
                 let _ = write!(font_dict, "/F{} {} 0 R ", i + 1, id);
-                if i == CID_FONT {
+                if i == CID_FONT || i == KOREAN_FONT {
                     let (cid_id, desc_id) = (id + 1, id + 2);
+                    let (base, cmap, ordering, supplement) = cid_font(i);
                     out.object(
                         *id,
+                        &format!("<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /{cmap} /DescendantFonts [{cid_id} 0 R] >>"),
+                    )?;
+                    out.object(
+                        cid_id,
                         &format!(
-                            "<< /Type /Font /Subtype /Type0 /BaseFont /{CID_BASE_FONT} /Encoding /UniGB-UTF16-H /DescendantFonts [{cid_id} 0 R] >>"
+                            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering ({ordering}) /Supplement {supplement} >> /FontDescriptor {desc_id} 0 R /DW {CID_WIDTH} >>"
                         ),
                     )?;
-                    out.object(cid_id,
+                    out.object(
+                        desc_id,
                         &format!(
-                            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{CID_BASE_FONT} /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /FontDescriptor {desc_id} 0 R /DW {CID_WIDTH} >>"
-                        ),
-                    )?;
-                    out.object(desc_id,
-                        &format!(
-                            "<< /Type /FontDescriptor /FontName /{CID_BASE_FONT} /Flags 6 /FontBBox [-25 -254 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"
+                            "<< /Type /FontDescriptor /FontName /{base} /Flags 6 /FontBBox [-25 -254 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"
                         ),
                     )?;
                     continue;

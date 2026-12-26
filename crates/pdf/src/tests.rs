@@ -1429,7 +1429,8 @@ fn latin_extended_letters_use_each_faces_own_resource() {
         let mut doc = PdfDoc::new();
         let p = doc.add_page(612.0, 792.0);
         p.text(10.0, 20.0, 10.0, face, [0, 0, 0], "ő");
-        let ext = Font::ALL.len() + 2 + face.index();
+        // The resource number of the face's Latin Extended-A slot (PDF names are slot + 1).
+        let ext = EXT_FONT + face.index() + 1;
         let c = page_content(&doc).to_string();
         assert!(c.contains(&format!("/F{ext} 10 Tf\n")) && c.contains("<D1> Tj\n"), "{name}: {c}");
         let pdf = doc.finish().unwrap();
@@ -1439,6 +1440,25 @@ fn latin_extended_letters_use_each_faces_own_resource() {
         assert!(find(&pdf, format!("/F{ext} ").as_bytes()).is_some(), "{name}: resource missing");
         assert!(find(&pdf, CID_BASE_FONT.as_bytes()).is_none(), "{name}: CJK font used");
     }
+}
+
+#[test]
+fn hangul_text_uses_the_korean_cid_font() -> Result<(), Box<dyn Error>> {
+    let mut doc = PdfDoc::new();
+    let p = doc.add_page(612.0, 792.0);
+    p.text(10.0, 20.0, 10.0, Font::Helvetica, [0, 0, 0], "테스트 123 ABC 编号");
+    let pdf = doc.finish()?;
+    check_xref(&pdf)?;
+    // Hangul gets the Korean font (/F15), Chinese stays on the GB1 font (/F14).
+    // The first run also carries the text matrix, so the selection and the string are checked apart.
+    assert!(find(&pdf, b"/F15 10 Tf\n").is_some());
+    assert!(find(&pdf, b"<D14CC2A4D2B8> Tj").is_some());
+    assert!(find(&pdf, b"( 123 ABC ) Tj").is_some());
+    assert!(find(&pdf, b"/F14 10 Tf\n<7F1653F7> Tj").is_some());
+    assert!(find(&pdf, b"/Encoding /UniKS-UTF16-H").is_some());
+    assert!(find(&pdf, b"/Ordering (Korea1)").is_some());
+    assert!(find(&pdf, b"/Encoding /UniGB-UTF16-H").is_some());
+    Ok(())
 }
 
 /// Hindi and Gujarati are shaped and drawn from an embedded face, not set code point by code point

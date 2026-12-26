@@ -615,7 +615,7 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
                         let (text, x) = (run.iter().collect(), layout.width);
                         layout.width += run.iter().map(|&ch| f32::from(font.char_width(ch))).sum::<f32>();
                         layout.items.push(match run.first().map(|&ch| run_kind(ch)) {
-                            Some(Run::Cid) => Item::Cid { text, x },
+                            Some(Run::Cid(_)) => Item::Cid { text, x },
                             Some(Run::Ext) => Item::Ext { text, x },
                             _ => Item::Latin { text, x },
                         });
