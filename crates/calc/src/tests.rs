@@ -4163,3 +4163,120 @@ fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
     t.set("A1", "FALSE");
     assert_eq!(t.num("C1"), 22.0);
 }
+
+/// `A:A` and `A2:A1048576` run to the end of the sheet: the rows below the data are blank cells of
+/// the range, though only the used range is read.
+#[test]
+fn conditional_counts_see_the_blank_rows_below_the_data() {
+    let mut t = T::new();
+    for (at, input) in [("A1", "x"), ("A2", "y"), ("A4", "=\"\""), ("B1", "1")] {
+        t.set(at, input);
+    }
+    let rows = f64::from(gridcraft_core::MAX_ROWS);
+    for (i, (formula, want)) in [
+        ("=COUNTBLANK(A:A)", rows - 2.0),
+        ("=COUNTBLANK(A2:A1048576)", rows - 2.0),
+        ("=COUNTBLANK(A:B)", 2.0 * rows - 3.0),
+        ("=COUNTIF(A:A,\"\")", rows - 2.0),
+        // `=` meets only cells holding nothing: A4 holds an empty text.
+        ("=COUNTIF(A:A,\"=\")", rows - 3.0),
+        ("=COUNTIF(A:A,\"<>x\")", rows - 1.0),
+        ("=COUNTIF(A:A,\"y\")", 1.0),
+        ("=SUM(COUNTIF(A:A,{\"\",\"x\"}))", rows - 1.0),
+        ("=COUNTIFS(A:A,\"<>x\",B:B,\"\")", rows - 1.0),
+        ("=COUNTIFS(A:A,\"<>x\",B:B,1)", 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = format!("E{}", i + 1);
+        t.set(&at, formula);
+        assert_eq!(t.get(&at), Value::Number(want), "{formula}");
+    }
+}
+
+/// Whole columns of two sheets have the same size as written, however far down each sheet holds
+/// data, so every row pairs with the same row of the other sheet.
+#[test]
+fn whole_columns_of_two_sheets_pair_row_by_row() {
+    let mut t = T::new();
+    t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
+    for (row, n) in [1.0, 2.0, 4.0, 8.0, 16.0].into_iter().enumerate() {
+        t.wb.sheet_mut(1).unwrap().set_value(CellRef::new(row as u32, 1), Value::Number(n));
+    }
+    // This sheet holds data down to row 2, `Data` down to row 5.
+    t.set("A1", "x");
+    t.set("A2", "y");
+    let cases = [
+        ("C1", "=SUMIF(A:A,\"\",Data!B:B)", 28.0),
+        ("D1", "=SUMIFS(Data!B:B,A:A,\"\")", 28.0),
+        ("E1", "=COUNTIFS(A:A,\"\",Data!B:B,\">0\")", 3.0),
+        ("F1", "=AVERAGEIF(A:A,\"<>x\",Data!B:B)", 7.5),
+        ("G1", "=AVERAGEIFS(Data!B:B,A:A,\"y\")", 2.0),
+        ("H1", "=MAXIFS(Data!B:B,A:A,\"\")", 16.0),
+        ("I1", "=MINIFS(Data!B:B,A:A,\"\")", 4.0),
+        ("J1", "=COUNTIFS(Data!B:B,\"\",A:A,\"\")", f64::from(gridcraft_core::MAX_ROWS) - 5.0),
+    ];
+    for (at, formula, _) in cases {
+        t.set(at, formula);
+    }
+    t.calc.recalc_all(&mut t.wb);
+    for (at, formula, want) in cases {
+        assert_eq!(t.get(at), Value::Number(want), "{formula}");
+    }
+}
+
+/// A `T` whose sheet `Data` holds `x` in A1 only, beside the empty sheets named in `more`.
+fn data_sheet_of_one_cell(more: &[(&str, CellRef)]) -> T {
+    let mut t = T::new();
+    for &(name, at) in [("Data", CellRef::new(0, 0))].iter().chain(more) {
+        let mut sheet = gridcraft_model::Sheet::new(name);
+        sheet.set_value(at, Value::Number(1.0));
+        t.wb.sheets.push(std::sync::Arc::new(sheet));
+    }
+    t
+}
+
+/// A column that holds data in row 1 only is read as one cell, and stays an array.
+#[test]
+fn a_whole_column_read_as_one_cell_is_still_an_array() {
+    let mut t = data_sheet_of_one_cell(&[]);
+    let formula = "=TYPE(Data!A:A+0)";
+    t.set("A1", formula);
+    assert_eq!(t.get("A1"), Value::Number(64.0), "{formula}");
+}
+
+/// Two ranges written at one size whose blocks don't fit one array together are `#NUM!`, not a
+/// count of nothing.
+#[test]
+fn ranges_too_large_to_pair_are_an_error() {
+    // `Data` holds data down to row 5000 and `Wide` across to column GJH (the 5000th).
+    let mut t = data_sheet_of_one_cell(&[("Wide", CellRef::new(0, 4999))]);
+    t.wb.sheet_mut(1).unwrap().set_value(CellRef::new(4999, 0), Value::Number(1.0));
+    for (at, formula) in [("A1", "=COUNTIFS(Data!A1:GJH5000,\"\",Wide!A1:GJH5000,\"\")"), ("A2", "=SUMIFS(Data!A1:GJH5000,Wide!A1:GJH5000,\"\")")] {
+        t.set(at, formula);
+        assert_eq!(t.get(at), Value::Error(CellError::Num), "{formula}");
+    }
+}
+
+/// Ranges written at different sizes can leave out as many cells each. Their blanks don't pair.
+#[test]
+fn ranges_written_at_different_sizes_count_no_left_out_blanks() {
+    let mut t = data_sheet_of_one_cell(&[]);
+    let formula = "=COUNTIFS(Data!A1:B1048576,\"\",Data!A1:XFD128,\"\")";
+    t.set("A1", formula);
+    assert_eq!(t.get("A1"), Value::Number(0.0), "{formula}");
+}
+
+/// Blocks of one written size pad each other to a common shape. That must not bring back the
+/// left-out blanks of a call whose ranges are written at two sizes: it stays `#VALUE!`, as the
+/// blocks read have different shapes.
+#[test]
+fn blocks_of_two_written_sizes_are_not_padded() {
+    // `Data` holds data down to row 2 and `Wide` across to column B.
+    let mut t = data_sheet_of_one_cell(&[("Wide", CellRef::new(0, 1))]);
+    t.wb.sheet_mut(1).unwrap().set_value(CellRef::new(1, 0), Value::Number(1.0));
+    let formula = "=COUNTIFS(Data!A1:B1048576,\"\",Wide!A1:B1048576,\"\",Data!A1:XFD128,\"\",Wide!A1:XFD128,\"\")";
+    t.set("C1", formula);
+    assert_eq!(t.get("C1"), Value::Error(CellError::Value), "{formula}");
+}

@@ -97,16 +97,19 @@ pub struct Arg {
     /// A written argument whose value came out blank (a lookup of an empty cell): given, not
     /// omitted, although its value is `Value::Empty`.
     pub blank_value: bool,
+    /// Cells of the written reference that `value` leaves out, all of them blank: a whole column
+    /// is read only down to its sheet's used range.
+    pub unread_blanks: u64,
 }
 
 impl Arg {
     /// A literal (non-reference) argument.
     pub fn val(value: impl Into<Value>) -> Arg {
-        Arg { value: value.into(), from_ref: false, blank_value: false }
+        Arg { value: value.into(), from_ref: false, blank_value: false, unread_blanks: 0 }
     }
     /// An argument that came from a cell or range reference.
     pub fn reference(value: impl Into<Value>) -> Arg {
-        Arg { value: value.into(), from_ref: true, blank_value: false }
+        Arg { value: value.into(), from_ref: true, blank_value: false, unread_blanks: 0 }
     }
 }
 
