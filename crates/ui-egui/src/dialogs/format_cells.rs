@@ -252,11 +252,29 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
 }
 
 fn dialog_style_patch(mut style: serde_json::Value) -> serde_json::Value {
-    // These effects have no controls in this dialog. Keep each selected cell's values.
+    // These settings have no controls in this dialog. Keep each selected cell's values.
     if let Some(font) = style.get_mut("font").and_then(serde_json::Value::as_object_mut) {
         for effect in ["shadow", "condense", "extend"] {
             font.remove(effect);
         }
     }
+    if let Some(align) = style.get_mut("align").and_then(serde_json::Value::as_object_mut) {
+        align.remove("justify_last_line");
+    }
     style
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The dialog starts from the active cell's style and applies to the whole selection.
+    #[test]
+    fn justify_distributed_stays_as_each_cell_has_it() {
+        let mut style = gridcraft_engine::model::Style::default();
+        style.align.justify_last_line = true;
+        let patch = dialog_style_patch(gridcraft_engine::cmd::format::format_cells_style_json(&style).unwrap());
+        assert!(patch["align"].get("h").is_some());
+        assert!(patch["align"].get("justify_last_line").is_none());
+    }
 }

@@ -611,6 +611,9 @@ pub fn format_cells_style_json(style: &Style) -> serde_json::Result<Json> {
             font.insert(key.into(), Json::Bool(enabled));
         }
     }
+    if let Some(align) = value.get_mut("align").and_then(Json::as_object_mut) {
+        align.insert("justify_last_line".into(), Json::Bool(style.align.justify_last_line));
+    }
     Ok(value)
 }
 
@@ -1281,6 +1284,21 @@ mod tests {
         let sheet = reopened.sheet(0).unwrap();
         let font = &reopened.styles.get(sheet.style_id(CellRef::new(0, 1))).font;
         assert_eq!((font.shadow, font.condense, font.extend), (false, false, false), "B1 after XLSX reopen");
+    }
+
+    #[test]
+    fn copied_styles_can_turn_justify_distributed_off() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let inspect = |s: &mut crate::Session, cell| s.execute("cell.get", json!({"cell": cell})).unwrap()["style"].clone();
+        s.execute("home.formatCells", json!({"range": "A1:B1", "style": {"align": {"h": "Distributed"}}})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"justifyLastLine": true}}})).unwrap();
+        let (off, on) = (inspect(&mut s, "A1"), inspect(&mut s, "B1"));
+        // A style that doesn't say leaves it on.
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"h": "Distributed"}}})).unwrap();
+        assert_eq!(inspect(&mut s, "B1"), on);
+        s.execute("home.formatCells", json!({"range": "B1", "style": off})).unwrap();
+        assert_eq!(inspect(&mut s, "B1"), off);
     }
 
     #[test]
