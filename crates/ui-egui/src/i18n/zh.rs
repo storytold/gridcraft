@@ -430,6 +430,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Selection" => "打印选定区域",
         "Fit Sheet on One Page" => "将工作表调整为一页",
         "Page Setup…" => "页面设置…",
+        "Page {page}" => "第 {page} 页",
         "Page {page} of {pages}" => "第 {page} 页，共 {pages} 页",
         "Nothing to print." => "没有可打印的内容。",
         "Previous page" => "上一页",

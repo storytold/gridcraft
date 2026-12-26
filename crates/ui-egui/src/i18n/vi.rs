@@ -425,6 +425,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Selection" => "In vùng chọn",
         "Fit Sheet on One Page" => "Vừa trang tính trên một trang in",
         "Page Setup…" => "Thiết lập trang…",
+        "Page {page}" => "Trang {page}",
         "Page {page} of {pages}" => "Trang {page} trên {pages}",
         "Nothing to print." => "Không có nội dung để in.",
         "Previous page" => "Trang trước",

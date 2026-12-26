@@ -423,6 +423,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Selection" => "Stampa selezione",
         "Fit Sheet on One Page" => "Adatta foglio a una pagina",
         "Page Setup…" => "Imposta pagina…",
+        "Page {page}" => "Pagina {page}",
         "Page {page} of {pages}" => "Pagina {page} di {pages}",
         "Nothing to print." => "Niente da stampare.",
         "Previous page" => "Pagina precedente",

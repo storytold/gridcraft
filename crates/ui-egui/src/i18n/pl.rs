@@ -415,6 +415,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Selection" => "Drukuj zaznaczenie",
         "Fit Sheet on One Page" => "Dopasuj arkusz do jednej strony",
         "Page Setup…" => "Ustawienia strony…",
+        "Page {page}" => "Strona {page}",
         "Page {page} of {pages}" => "Strona {page} z {pages}",
         "Nothing to print." => "Nie ma nic do wydrukowania.",
         "Previous page" => "Poprzednia strona",

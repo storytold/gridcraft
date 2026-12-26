@@ -425,6 +425,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Selection" => "Selectie afdrukken",
         "Fit Sheet on One Page" => "Blad op één pagina passen",
         "Page Setup…" => "Pagina-instelling…",
+        "Page {page}" => "Pagina {page}",
         "Page {page} of {pages}" => "Pagina {page} van {pages}",
         "Nothing to print." => "Niets om af te drukken.",
         "Previous page" => "Vorige pagina",

@@ -420,6 +420,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Selection" => "Надрукувати виділений діапазон",
         "Fit Sheet on One Page" => "Вмістити аркуш на одну сторінку",
         "Page Setup…" => "Параметри сторінки…",
+        "Page {page}" => "Сторінка {page}",
         "Page {page} of {pages}" => "Сторінка {page} з {pages}",
         "Nothing to print." => "Немає що друкувати.",
         "Previous page" => "Попередня сторінка",
