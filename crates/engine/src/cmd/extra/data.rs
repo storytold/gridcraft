@@ -1,4 +1,5 @@
 use super::{CellRef, EngineError, Json, RangeRef, Result, Session, TableColumn, TotalsFn, Value, bad, edit, json, ok, str_param, target_range};
+use crate::io::MAX_IMPORT_CELLS;
 use gridcraft_model::{Cell, Workbook};
 
 pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
@@ -157,11 +158,6 @@ fn resized_column_names(texts: &[Option<String>]) -> Vec<String> {
     }
     names
 }
-
-/// Most cells (rows × columns, blanks included) Get Data imports. The rows are built densely
-/// before they are written, so a few sparse records or one far-away CSV cell must not expand
-/// into a rectangle of billions of slots.
-const MAX_IMPORT_CELLS: u64 = 10_000_000;
 
 fn too_many_cells() -> EngineError {
     EngineError::Other(format!("The data is too large to import ({MAX_IMPORT_CELLS} cells at most)."))
