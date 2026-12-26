@@ -334,7 +334,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Print Selection" => "Seçimi Yazdır",
         "Fit Sheet on One Page" => "Sayfayı Bir Sayfaya Sığdır",
         "Page Setup…" => "Sayfa Yapısı…",
-        "Page {page}" => "Sayfa {page}",
         "Page {page} of {pages}" => "Sayfa {page} / {pages}",
         "Nothing to print." => "Yazdırılacak bir şey yok.",
         "Previous page" => "Önceki sayfa",
