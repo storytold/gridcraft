@@ -826,6 +826,20 @@ fn export(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome
     }
 }
 
+/// The path an export writes for the `picked` one: the picker may return a workbook extension, and
+/// the export writes `fmt`. The picker asked about replacing only the file it returned, so another
+/// file already at the new name is an error.
+pub(crate) fn export_path(picked: &str, fmt: &str) -> Result<String, String> {
+    let target = std::path::Path::new(picked).with_extension(fmt);
+    let path = target.to_string_lossy().into_owned();
+    // `Report.CSV` and `Report.csv` are one file or two, depending on the file system.
+    let same = || matches!((std::fs::canonicalize(picked), std::fs::canonicalize(&target)), (Ok(a), Ok(b)) if a == b);
+    if path != picked && target.exists() && !same() {
+        return Err(format!("Nothing was written: {path} already exists. Pick that file to replace it."));
+    }
+    Ok(path)
+}
+
 /// Exports the active workbook as `pdf`, `csv` or `html`: through the save picker on the desktop,
 /// as a browser download on the web. `params` go to the export command with the path (a PDF's
 /// page range). Returns whether a file was written or handed over.
@@ -843,10 +857,14 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
     let title = app.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
     let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
     if let Some(pick) = &app.services.pick_save {
-        let Some(path) = pick(&format!("{stem}.{fmt}")) else { return false };
-        // The picker may suggest a workbook extension; the export writes the chosen format.
-        let path = std::path::Path::new(&path).with_extension(fmt).to_string_lossy().into_owned();
-        params["path"] = json!(path);
+        let Some(picked) = pick(&format!("{stem}.{fmt}")) else { return false };
+        match export_path(&picked, fmt) {
+            Ok(path) => params["path"] = json!(path),
+            Err(e) => {
+                app.message = Some(("GridCraft".into(), e));
+                return false;
+            }
+        }
         return match app.run(id, params) {
             Ok(_) => true,
             Err(e) => {

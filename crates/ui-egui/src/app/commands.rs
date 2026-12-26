@@ -167,6 +167,17 @@ impl SheetApp {
         if id == "file.exportPdf" && self.services.pick_save.is_some() && params.get("path").and_then(Json::as_str).is_none_or(str::is_empty) {
             return self.export_pdf_with_picker(params);
         }
+        // Menu-style Export as CSV / Web Page with no file named: the same save picker as the File
+        // tab's Save a Copy page, so the native menu bar and the in-app menu behave alike.
+        let export_fmt = match id {
+            "file.exportCsv" => Some("csv"),
+            "file.exportHtml" => Some("html"),
+            _ => None,
+        };
+        if let Some(fmt) = export_fmt.filter(|_| params.get("path").and_then(Json::as_str).is_none_or(str::is_empty)) {
+            backstage::export_as(self, fmt, params);
+            return;
+        }
         // Menu-style AutoSum on one cell proposes its formula in the editor with the range
         // pointed and selected, so a click, drag, arrow key or typing replaces it, as in Excel.
         // Programmatic callers use `run` and get the total entered.

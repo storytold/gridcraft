@@ -883,6 +883,12 @@ fn the_palette_export_as_pdf_asks_where_to_save() {
     assert!(h.state().message.is_none());
     let d = h.state().session.active().unwrap();
     assert!(d.path.is_none(), "a PDF is a copy, not the workbook's file");
+    // The picker returns Report.xlsx, so it never asked about replacing Report.pdf.
+    std::fs::write(dir.join("Report.pdf"), "keep").unwrap();
+    h.state_mut().run_or_alert("file.exportPdf", serde_json::json!({}));
+    assert_eq!(std::fs::read_to_string(dir.join("Report.pdf")).unwrap(), "keep");
+    assert!(h.state_mut().message.take().is_some(), "the refusal is reported");
+    std::fs::remove_file(dir.join("Report.pdf")).unwrap();
     // Other params survive the round trip through the picker.
     h.state_mut().run_or_alert("file.exportPdf", serde_json::json!({"range": "nope"}));
     assert!(h.state().message.is_some(), "a bad range is reported, not swallowed");
@@ -892,6 +898,27 @@ fn the_palette_export_as_pdf_asks_where_to_save() {
     h.state_mut().run_or_alert("file.exportPdf", serde_json::json!({"path": named.to_string_lossy()}));
     assert_eq!(asked.lock().unwrap().len(), before);
     assert!(named.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_as_csv_without_a_path_asks_where_to_save_instead_of_opening_the_legacy_prompt() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-export-csv-menu-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (asked, mut h) = pdf_picker_harness(&dir);
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+    // The native menu bar goes through run_or_alert, like the in-app menu.
+    h.state_mut().run_or_alert("file.exportCsv", serde_json::json!({}));
+    assert!(asked.lock().unwrap().first().is_some_and(|s| s.ends_with(".csv")), "the picker is offered a .csv name");
+    assert!(std::fs::read_to_string(dir.join("Report.csv")).unwrap().contains("42"));
+    assert!(h.state().message.is_none());
+    h.state_mut().run_or_alert("file.exportHtml", serde_json::json!({}));
+    assert!(dir.join("Report.html").exists());
+    // The picker returns Report.xlsx, so it never asked about replacing Report.csv.
+    std::fs::write(dir.join("Report.csv"), "keep").unwrap();
+    h.state_mut().run_or_alert("file.exportCsv", serde_json::json!({}));
+    assert_eq!(std::fs::read_to_string(dir.join("Report.csv")).unwrap(), "keep");
+    assert!(h.state().message.is_some(), "the refusal is reported");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
