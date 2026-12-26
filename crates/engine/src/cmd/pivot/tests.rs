@@ -2434,3 +2434,51 @@ fn source_follows_a_renamed_sheet() {
     assert_eq!(pts.len(), 1);
     assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
 }
+
+/// Prices shown as `$1,250.00`, two of them alike at two decimals. An XLSX file names number items
+/// by the bare number, so what is set on the labels has to be turned into it and back.
+#[test]
+fn settings_on_formatted_numbers_survive_an_xlsx_round_trip() {
+    let reopen = |s: &Session| {
+        let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "prices.xlsx").unwrap();
+        let mut back = Session::new();
+        back.execute("file.open", json!({"name": "prices.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+        back.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+        back
+    };
+    let priced = |areas: Json| {
+        let mut s = Session::new();
+        s.new_workbook();
+        let rows = json!([["Price", "Crew", "Units"], [1250, "A", 1], [300, "A", 2], [0.334, "B", 4], [0.333, "B", 8], [1250, "B", 16]]);
+        s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A2:A6", "format": "$#,##0.00"})).unwrap();
+        let mut p = json!({"source": "Sheet1!$A$1:$C$6", "destination": "Sheet1!E4", "values": ["Units"]});
+        p.as_object_mut().unwrap().extend(areas.as_object().unwrap().clone());
+        s.execute("insert.pivotTable", p).unwrap();
+        s
+    };
+    let total = |s: &Session| val(s, &CellRef::new(find_row(s, "Grand Total").unwrap(), 5).a1());
+
+    // On an axis: both prices that look like $0.33 stay, the others stay out.
+    let mut s = priced(json!({"rows": ["Price"]}));
+    s.execute("pivot.filter", json!({"pivot": "PivotTable1", "field": "Price", "selected": ["$0.33", "$300.00"]})).unwrap();
+    assert_eq!(total(&s), Value::Number(14.0));
+    let back = reopen(&s);
+    assert_eq!(total(&back), Value::Number(14.0));
+    assert!(find_row(&back, "1250").is_none());
+    assert_eq!(total(&reopen(&back)), Value::Number(14.0), "and through a second save");
+
+    // In the Filters area, where the one item picked is shown as the report shows it.
+    let mut s = priced(json!({"rows": ["Crew"], "filters": ["Price"]}));
+    s.execute("pivot.filter", json!({"pivot": "PivotTable1", "field": "Price", "selected": ["$1,250.00"]})).unwrap();
+    let back = reopen(&s);
+    assert_eq!(total(&back), Value::Number(17.0));
+    assert_eq!(text(&back, "F2"), "$1,250.00");
+
+    // A collapsed item stays collapsed: crews show under the other prices only.
+    let mut s = priced(json!({"rows": ["Price", "Crew"]}));
+    s.execute("pivot.collapse", json!({"pivot": "PivotTable1", "field": "Price", "items": ["$1,250.00"]})).unwrap();
+    let end = find_row(&s, "Grand Total");
+    assert!(end.is_some());
+    assert_eq!(find_row(&reopen(&s), "Grand Total"), end);
+}

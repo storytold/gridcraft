@@ -105,9 +105,6 @@ impl FieldItems {
     pub(super) fn get(&self, i: u32) -> Option<&Item> {
         self.items.get(i as usize)
     }
-    pub(super) fn label(&self, i: u32) -> String {
-        self.get(i).map(|x| x.label.clone()).unwrap_or_default()
-    }
     pub(super) fn shown_label(&self, i: u32) -> String {
         self.get(i).map(|x| x.shown_label().to_string()).unwrap_or_default()
     }
@@ -365,8 +362,13 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
     nodes.into_iter().map(|(_, n)| n).collect()
 }
 
-pub(super) fn is_collapsed(field: &PivotField, label: &str) -> bool {
-    field.collapsed_items.iter().any(|c| c.eq_ignore_ascii_case(label))
+/// Whether a field's item is collapsed. A number item also matches its unformatted number text.
+pub(super) fn is_collapsed(field: &PivotField, items: &FieldItems, item: u32) -> bool {
+    !field.collapsed_items.is_empty()
+        && items.get(item).is_some_and(|it| {
+            let number = it.formatted.then(|| number_to_text(it.num));
+            field.collapsed_items.iter().any(|c| c.eq_ignore_ascii_case(&it.label) || number.as_ref().is_some_and(|n| c.eq_ignore_ascii_case(n)))
+        })
 }
 
 pub(super) fn collect_siblings(nodes: &[Node], prefix: &mut Vec<u32>, out: &mut HashMap<Vec<u32>, Vec<u32>>) {

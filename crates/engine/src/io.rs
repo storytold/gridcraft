@@ -609,8 +609,10 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
                 Some(w) => Some(w),
                 None => named,
             };
+            let source = named.as_ref().unwrap_or(wb);
+            let items = crate::pivot::with_file_item_names(source);
             let book = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or_default();
-            gridcraft_xlsx::write_xlsx_named_with(named.as_ref().unwrap_or(wb), gridcraft_xlsx::XlsxKind::from_path(path), book, XLSX_FUNCTIONS)
+            gridcraft_xlsx::write_xlsx_named_with(items.as_ref().unwrap_or(source), gridcraft_xlsx::XlsxKind::from_path(path), book, XLSX_FUNCTIONS)
                 .map_err(|e| EngineError::Other(e.to_string()))
         }
         FileKind::Xls => {
