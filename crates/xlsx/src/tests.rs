@@ -41,6 +41,7 @@ mod smooth_roundtrip;
 mod table_styles;
 mod tablefilter;
 mod trendline_roundtrip;
+mod xls_autofilter_tests;
 mod xls_dv_tests;
 mod xls_style_tests;
 mod xls_tests;
