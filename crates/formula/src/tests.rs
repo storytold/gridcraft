@@ -559,7 +559,45 @@ fn number_literal_too_large_for_f64_is_a_parse_error() {
     for bad in ["1E+400", "-1E+400", "1E+400*A1", "SUM(1E309,1)", "9".repeat(400).as_str()] {
         assert!(parse(bad).is_err(), "{bad} should fail");
     }
-    assert!(parse("1E+308").is_ok());
+    assert!(parse("9.99999999999999E+307").is_ok());
+}
+
+#[test]
+fn number_literals_outside_the_formula_text_limits_are_refused() -> Result<(), Box<dyn std::error::Error>> {
+    for bad in ["1E+308", "-1E+308", "10E+307", "0.1E+309", "SUM(1.79E+308)", "1E-310", "-1E-310", "9.9E-310", "1E-400"] {
+        assert!(parse(bad).is_err(), "{bad} should fail");
+    }
+    for zero in ["1E-309", "0.01E-307", "100E-311", "1E-308", "0E-400"] {
+        assert_eq!(print(&parse(zero)?), "0", "{zero}");
+    }
+    for ok in ["9.99999999999999E+307", "1E-307"] {
+        assert_eq!(print(&parse(ok)?), ok);
+    }
+    for (n, text) in [(1e308, "#NUM!"), (-f64::MAX, "#NUM!"), (1e-310, "0")] {
+        assert_eq!(print(&Expr::Number(n)), text);
+    }
+    Ok(())
+}
+
+#[test]
+fn refused_literals_are_put_back_only_where_they_were() -> Result<(), Box<dyn std::error::Error>> {
+    // The text, the sheet name and the larger number hold the digits that stand in for a literal.
+    for src in [
+        r#""90000000000000"&A1/1E308"#,
+        "'90000000000000'!A1/1E308",
+        "190000000000000+900000000000000+1E308",
+        "-1E308+A1*1E-310",
+        "SUM({1E308,-1E-310})",
+    ] {
+        assert!(parse(src).is_err(), "{src}");
+        let (e, kept) = crate::parse_keeping_literals(src).ok_or(src)?;
+        assert_eq!(crate::print_keeping_literals(&e, &kept).as_deref(), Some(src));
+    }
+    // Nothing to keep, a syntax error, and a number that would be taken for a stand-in.
+    for src in ["A1+1", "1E308+", "90000000000000+1E308"] {
+        assert!(crate::parse_keeping_literals(src).is_none(), "{src}");
+    }
+    Ok(())
 }
 
 #[test]

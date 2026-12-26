@@ -83,6 +83,19 @@ fn shared_formulas_and_value_types() {
 }
 
 #[test]
+fn shared_formulas_with_a_refused_literal_still_move_their_references() {
+    let body = r#"<sheetData>
+        <row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">A1/1E308+SUM($A$1:A1)*1E-310</f><v>1</v></c></row>
+        <row r="2"><c r="B2"><f t="shared" si="0"/><v>2</v></c></row>
+    </sheetData>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[], "", "")).unwrap();
+    let s = wb.sheet(0).unwrap();
+    assert_eq!(s.cell(at("B1")).unwrap().formula.as_ref().unwrap().text, "A1/1E308+SUM($A$1:A1)*1E-310");
+    assert_eq!(s.cell(at("B2")).unwrap().formula.as_ref().unwrap().text, "A2/1E308+SUM($A$1:A2)*1E-310");
+    assert_eq!(s.value(at("B2")), Value::Number(2.0));
+}
+
+#[test]
 fn workbook_settings_names_and_states() {
     let wb_extra = r#"<workbookPr date1904="1"/><workbookProtection workbookPassword="83AF" lockStructure="1"/><bookViews><workbookView activeTab="0"/></bookViews>"#;
     // Defined names must come after <sheets>; build the workbook by hand.

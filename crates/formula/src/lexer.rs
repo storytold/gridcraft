@@ -173,7 +173,15 @@ fn structured_ref(
     Ok(j)
 }
 
-fn number(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, i: usize, start: usize, out: &mut Vec<Token>) -> Result<usize, LexError> {
+fn number(
+    src: &str,
+    chars: &[(usize, char)],
+    locale: crate::FormulaLocale,
+    i: usize,
+    start: usize,
+    out: &mut Vec<Token>,
+    kept: Option<&mut Vec<String>>,
+) -> Result<usize, LexError> {
     let ch = |index| char_at(chars, index);
     let mut j = i;
     while ch(j).is_some_and(|c| c.is_ascii_digit()) {
@@ -221,9 +229,29 @@ fn number(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, i: u
     let text = src.get(start..byte_pos(src, chars, j)).unwrap_or("");
     let value: f64 =
         text.replace(locale.decimal_separator(), ".").parse().map_err(|_| LexError { msg: format!("bad number `{text}`"), pos: start })?;
-    if !value.is_finite() {
+    // Saved formula text holds numbers below 1E+308 in size, and no non-zero one below 1E-309.
+    let too_large = !value.is_finite() || value >= 1e308;
+    let non_zero = text.chars().take_while(|c| !matches!(c, 'e' | 'E')).any(|c| matches!(c, '1'..='9'));
+    let too_small = non_zero && value < 1e-309;
+    if let Some(kept) = kept {
+        if too_large || too_small {
+            emit(src, chars, out, Tok::Number(STAND_IN + kept.len() as f64), start, j);
+            kept.push(text.to_string());
+            return Ok(j);
+        }
+        // A literal that could be taken for a stand-in when the formula is printed.
+        if (value - STAND_IN).abs() < 1e4 {
+            return Err(LexError { msg: format!("number `{text}` is reserved"), pos: start });
+        }
+    }
+    if too_large {
         return Err(LexError { msg: format!("number too large `{text}`"), pos: start });
     }
+    if too_small {
+        return Err(LexError { msg: format!("number too small `{text}`"), pos: start });
+    }
+    // Anything left below the smallest normal number reads as 0.
+    let value = if value < f64::MIN_POSITIVE { 0.0 } else { value };
     emit(src, chars, out, Tok::Number(value), start, j);
     Ok(j)
 }
@@ -322,6 +350,15 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, LexError> {
 
 /// Tokenizes UI syntax while retaining byte spans in the original text.
 pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<Token>, LexError> {
+    scan(src, locale, None)
+}
+
+/// The number standing in for the first kept literal; the next ones count up from it.
+pub(crate) const STAND_IN: f64 = 9e13;
+
+/// [`tokenize_locale`]. With `kept`, a number literal too large or too small for formula text is
+/// not refused: its text goes into `kept` and its token holds [`STAND_IN`] plus its index there.
+pub(crate) fn scan(src: &str, locale: crate::FormulaLocale, mut kept: Option<&mut Vec<String>>) -> Result<Vec<Token>, LexError> {
     let chars: Vec<(usize, char)> = src.char_indices().collect();
     let n = chars.len();
     let pos_of = |i: usize| chars.get(i).map(|c| c.0).unwrap_or(src.len());
@@ -376,7 +413,7 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                 }
             }
             c if c.is_ascii_digit() || (c == locale.decimal_separator() && ch(i + 1).is_some_and(|d| d.is_ascii_digit())) => {
-                i = number(src, &chars, locale, i, start, &mut out)?;
+                i = number(src, &chars, locale, i, start, &mut out, kept.as_deref_mut())?;
             }
             '(' => {
                 push(&mut out, Tok::LParen, i + 1);
