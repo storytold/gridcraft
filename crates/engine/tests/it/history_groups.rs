@@ -339,6 +339,14 @@ fn a_rollback_empties_the_clipboard_only_of_a_copy_made_in_the_group() {
     roll_back(&mut s, &g);
     assert!(s.execute("edit.paste", json!({"at": "B2"})).is_err(), "the copied cell was discarded");
     replay(&s);
+
+    // The same cells copied as a whole column before, and as one cell in the group.
+    s.execute("cell.set", json!({"cell": "D1", "input": "x"})).unwrap();
+    s.execute("edit.copy", json!({"range": "D:D"})).unwrap();
+    let g = begin(&mut s, "");
+    s.execute("edit.copy", json!({"range": "D1"})).unwrap();
+    roll_back(&mut s, &g);
+    assert!(s.clipboard.is_none());
 }
 
 #[test]

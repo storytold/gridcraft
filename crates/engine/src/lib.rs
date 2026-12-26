@@ -120,6 +120,19 @@ struct OpenGroup {
     copied: Option<CopySource>,
 }
 
+/// What a [`Clipboard`] was copied from: the snapshot (by identity), sheet, range (as trimmed
+/// and as selected) and cut.
+type CopySource = (std::sync::Weak<Workbook>, usize, [RangeRef; 2], bool);
+
+impl Clipboard {
+    fn source(&self) -> CopySource {
+        (Arc::downgrade(&self.wb), self.sheet, [self.range, self.selected], self.cut)
+    }
+    fn is_from(&self, (wb, sheet, range, cut): &CopySource) -> bool {
+        std::ptr::eq(wb.as_ptr(), Arc::as_ptr(&self.wb)) && (self.sheet, [self.range, self.selected], self.cut) == (*sheet, *range, *cut)
+    }
+}
+
 /// Where a journal entry was made.
 #[derive(Clone, Copy, Debug, Default)]
 struct JournalPlace {
@@ -164,18 +177,6 @@ pub struct Clipboard {
     pub areas: Vec<RangeRef>,
     /// Trust of the source document: pasting content from a file someone else made carries it.
     pub trust: Trust,
-}
-
-/// What a [`Clipboard`] was copied from: the snapshot (by identity), sheet, range and cut.
-type CopySource = (std::sync::Weak<Workbook>, usize, RangeRef, bool);
-
-impl Clipboard {
-    fn source(&self) -> CopySource {
-        (Arc::downgrade(&self.wb), self.sheet, self.range, self.cut)
-    }
-    fn is_from(&self, (wb, sheet, range, cut): &CopySource) -> bool {
-        std::ptr::eq(wb.as_ptr(), Arc::as_ptr(&self.wb)) && (self.sheet, self.range, self.cut) == (*sheet, *range, *cut)
-    }
 }
 
 /// Whether a document's active content (macros) may run without asking the person first. There
