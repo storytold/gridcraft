@@ -48,7 +48,7 @@ mod xml;
 mod tests;
 
 use gridcraft_core::DateSystem;
-use gridcraft_model::{CalcSettings, Workbook};
+use gridcraft_model::{CalcSettings, Visibility, Workbook};
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns, write_tsv};
@@ -119,6 +119,14 @@ impl ReadReport {
             self.warnings.truncate(Self::WARNING_LIMIT);
         }
     }
+}
+
+/// Opens `wb` on the sheet its file was saved on, or on the first visible sheet when that one is
+/// unknown or hidden.
+fn activate_saved_sheet(wb: &Workbook, saved: Option<usize>) {
+    let is_visible = |i: &usize| wb.sheets.get(*i).is_some_and(|s| s.visibility == Visibility::Visible);
+    let first_visible = || (0..wb.sheets.len()).find(is_visible);
+    wb.set_active_sheet(saved.filter(is_visible).or_else(first_visible).unwrap_or(0));
 }
 
 /// Apply the workbook model's iteration limits and report changes to parsed numeric inputs.
