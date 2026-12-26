@@ -495,8 +495,8 @@ fn regional_script_with_content_edits_keeps_undo_and_save_point() {
 }
 
 #[test]
-/// F2 text for a date cell reads back to the same date through the regional entry path.
-fn a_date_shown_like_a_grouped_number_is_edited_as_an_iso_date() {
+/// F2 on a date shows the region's short date, not a cell format that reads as a grouped number.
+fn a_date_shown_like_a_grouped_number_is_edited_as_the_short_date() {
     let mut s = Session::new();
     s.set_region("de-DE").unwrap();
     s.new_workbook();
@@ -506,7 +506,43 @@ fn a_date_shown_like_a_grouped_number_is_edited_as_an_iso_date() {
     let sh = d.wb.active().unwrap();
     let at = CellRef::parse("A1").unwrap();
     assert_eq!(gridcraft_engine::display::cell_text(&d.wb, sh, at), "1.000");
-    assert_eq!(gridcraft_engine::display::edit_text(&d.wb, sh, at), "1900-01-01", "1.000 would read back as 1000 in de-DE");
+    assert_eq!(gridcraft_engine::display::edit_text(&d.wb, sh, at), "01.01.1900", "1.000 would read back as 1000 in de-DE");
+}
+
+#[test]
+/// F2 writes a date the region's way whatever the cell's format, and Enter unchanged keeps it.
+fn f2_shows_the_short_date_and_long_time_of_every_region() {
+    let edit = |tag: &str, n: f64| {
+        let mut s = Session::new();
+        s.set_region(tag).unwrap();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "value": n})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1", "code": "[h]:mm mmmm-yy"})).unwrap();
+        let text = {
+            let d = s.doc().unwrap();
+            gridcraft_engine::display::edit_text(&d.wb, d.wb.active().unwrap(), CellRef::parse("A1").unwrap())
+        };
+        let region = s.doc().unwrap().wb.region;
+        let system = s.doc().unwrap().wb.date_system;
+        let input = gridcraft_engine::core::parse::canonical_typed_input(&text, system, region).unwrap_or(text.clone());
+        s.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+        let Value::Number(back) = value(&s, "A1") else { panic!("{tag}: {text} committed as text") };
+        assert!((back - n).abs() < 1e-9, "{tag}: {text} committed as {back}, not {n}");
+        text
+    };
+    for region in gridcraft_engine::core::region::all() {
+        for n in [46266.0, 46266.5625, 0.4] {
+            let text = edit(region.tag, n);
+            let mark = if n.fract() == 0.0 { region.date_sep } else { region.time_sep };
+            assert!(text.contains(mark), "{}: {n} is edited as {text}", region.tag);
+        }
+    }
+    assert_eq!(edit("en-US", 46266.5625), "9/1/2026 1:30:00 PM");
+    assert_eq!(edit("pt-BR", 46266.0), "01/09/2026");
+    assert_eq!(edit("pt-BR", 46266.5625), "01/09/2026 13:30:00");
+    assert_eq!(edit("de-DE", 0.4), "09:36:00");
+    // Fractions of a second would be lost: the serial, with the region's decimal mark.
+    assert_eq!(edit("de-DE", 46290.123456789), "46290,123456789");
 }
 
 #[test]
