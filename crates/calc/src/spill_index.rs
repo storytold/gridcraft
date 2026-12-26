@@ -129,21 +129,32 @@ impl SpillIndex {
 
     /// The areas that cover `c`.
     pub(crate) fn covering(&self, sheet: usize, c: CellRef) -> Cover {
-        let Some(areas) = self.sheets.get(&sheet) else { return Cover::None };
-        let in_block = areas.blocks.get(&(c.row / BLOCK, c.col / BLOCK)).map_or(&[][..], |l| l.as_slice());
         let mut found = Cover::None;
+        self.candidates_at(sheet, c, &mut |a| {
+            found = match found {
+                Cover::None => Cover::One(a),
+                _ => Cover::Many,
+            };
+            !matches!(found, Cover::Many)
+        });
+        found
+    }
+
+    /// Anchors whose area covers `c`. Empty areas are skipped. The caller decides which anchor
+    /// wins when several overlap; this only lists the block's candidates, not every spill in the
+    /// column. `visit` returns `false` to stop.
+    pub(crate) fn candidates_at(&self, sheet: usize, c: CellRef, visit: &mut dyn FnMut(CellRef) -> bool) {
+        let Some(areas) = self.sheets.get(&sheet) else { return };
+        let in_block = areas.blocks.get(&(c.row / BLOCK, c.col / BLOCK)).map_or(&[][..], |l| l.as_slice());
         for a in in_block.iter().chain(&areas.big) {
             if let Some(e) = areas.entries.get(a)
                 && !e.empty
                 && e.rect.contains(c)
+                && !visit(*a)
             {
-                found = match found {
-                    Cover::None => Cover::One(*a),
-                    _ => return Cover::Many,
-                };
+                return;
             }
         }
-        found
     }
 
     /// The anchors of the areas whose rectangle meets `range` (an empty area counts through its
