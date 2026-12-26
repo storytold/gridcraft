@@ -3,7 +3,7 @@ name = "gridcraft-math"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "GridCraft equations: LaTeX laid out as plain glyph, rule and path data, and OMML for xlsx"
+description = "GridCraft equations: LaTeX laid out as plain glyph, rule and path data, and OMML for xlsx through craft-math"
 
 [lints]
 workspace = true
@@ -13,3 +13,4 @@ ratex-parser = { workspace = true }
 ratex-layout = { workspace = true }
 ratex-types = { workspace = true }
 ratex-font = { workspace = true }
+craft-math = { workspace = true }
