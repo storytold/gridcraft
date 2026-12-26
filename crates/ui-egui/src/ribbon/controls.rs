@@ -164,8 +164,19 @@ fn rematch_selection(items: &[(&str, &str)], filtered: &[usize], highlight: Opti
 }
 
 /// Arrow and Enter keys (taken out of the input so a filter field never sees them), the filter
-/// field when `text` is given, and the rows its text matches.
-fn combo_head(ui: &mut Ui, text: Option<(&mut String, egui::Id)>, open_now: bool, sel: i32, items: &[(&str, &str)]) -> ComboHead {
+/// field when `text` is given, and the rows its text matches. A filter edited in this very pass
+/// rematches the selection against the new rows at once: the sync at the top of the popup ran
+/// before the edit, and a same-pass Enter would otherwise apply whatever row the old position
+/// happens to land on instead of the highlighted value.
+fn combo_head(
+    ui: &mut Ui,
+    text: Option<(&mut String, egui::Id)>,
+    open_now: bool,
+    sel: i32,
+    items: &[(&str, &str)],
+    highlight: Option<&str>,
+    current_value: &str,
+) -> ComboHead {
     let (mut down, mut up, mut enter) = (false, false, false);
     ui.input(|i| {
         down = i.key_pressed(egui::Key::ArrowDown);
@@ -179,7 +190,9 @@ fn combo_head(ui: &mut Ui, text: Option<(&mut String, egui::Id)>, open_now: bool
         });
     }
     let mut filter = String::new();
+    let mut filter_edited = false;
     if let Some((text, text_id)) = text {
+        let before = text.clone();
         let te = ui.add(egui::TextEdit::singleline(text).id(text_id).desired_width(220.0).hint_text("Type to filter…"));
         if open_now && !te.has_focus() {
             ui.ctx().memory_mut(|m| m.request_focus(text_id));
@@ -192,9 +205,13 @@ fn combo_head(ui: &mut Ui, text: Option<(&mut String, egui::Id)>, open_now: bool
         }
         ui.separator();
         filter = text.clone();
+        filter_edited = filter != before;
     }
     let filtered = filtered_positions(items, &filter);
     let mut sel = sel;
+    if filter_edited {
+        sel = rematch_selection(items, &filtered, highlight, current_value);
+    }
     if !filtered.is_empty() {
         let n = filtered.len() as i32;
         sel = sel.clamp(0, n - 1);
@@ -348,12 +365,12 @@ fn combo_popup(
     let sel0 = st.sel;
     let shown = if filter {
         menu.show_ui_with_header(
-            |ui| combo_head(ui, Some((&mut st.text, text_id)), open_now, sel0, items),
+            |ui| combo_head(ui, Some((&mut st.text, text_id)), open_now, sel0, items, st.highlight.as_deref(), current_value),
             |ui, head| combo_rows(ui, head, items, row_w, reveal),
         )
     } else {
         menu.show_ui(|ui| {
-            let head = combo_head(ui, None, open_now, sel0, items);
+            let head = combo_head(ui, None, open_now, sel0, items, st.highlight.as_deref(), current_value);
             combo_rows(ui, head, items, row_w, reveal)
         })
     };
@@ -660,6 +677,9 @@ mod combo_popup_tests {
         values: Vec<String>,
         current: String,
         picked: Option<String>,
+        /// The filter text the combo held on the pass that recorded the pick, so a test can
+        /// prove its filter edit was really processed and not silently dropped.
+        filter_at_pick: Option<String>,
     }
 
     /// An editable combo on a plain anchor button, forced open, over the drive's values.
@@ -673,10 +693,12 @@ mod combo_popup_tests {
                 let resp = ui.add(egui::Button::new("Font name"));
                 let items: Vec<(&str, &str)> = drive.values.iter().map(|v| (v.as_str(), v.as_str())).collect();
                 if let ComboResult::Picked(value) = editable_combo(ui, &resp, "font", &drive.current, &items, true) {
+                    let state_id = resp.id.with("font").with("__combo_state");
+                    drive.filter_at_pick = ui.data_mut(|d| d.get_temp::<ComboState>(state_id)).map(|st| st.text);
                     drive.picked = Some(value);
                 }
             },
-            ComboDrive { values: values.iter().map(|v| v.to_string()).collect(), current: current.to_string(), picked: None },
+            ComboDrive { values: values.iter().map(|v| v.to_string()).collect(), current: current.to_string(), picked: None, filter_at_pick: None },
         );
         h.run_steps(2);
         h
@@ -827,5 +849,134 @@ mod combo_popup_tests {
             "the rematched row is inside the visible band: first row at {first:?}, Zebra at {zebra:?}"
         );
         assert_eq!(h.state().picked, None, "scrolling to the row does not apply it");
+    }
+
+    #[test]
+    fn a_filter_edit_and_enter_in_one_pass_apply_the_highlighted_value() {
+        // The user arrows down to Alpha, then a filter edit and Enter land in one pass.
+        // The edit narrows the rows to Alpha and Alpine: the old position (1) now lands on
+        // Alpine, but the highlighted value is still shown — at position 0 — so Enter must
+        // apply Alpha. Before the fix, the header clamped the old position into the new
+        // rows and Enter applied Alpine; the sync at the top of the popup runs before the
+        // edit, so no later pass could correct it.
+        let mut h = combo_harness(&["Beta", "Alpha", "Alpine"], "Beta");
+        h.run_steps(2); // let the filter field take focus
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().picked, None, "arrowing to Alpha does not apply it");
+
+        h.input_mut().events.push(egui::Event::Text("Alp".to_string()));
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        assert_eq!(h.state().filter_at_pick.as_deref(), Some("Alp"), "the filter edit was processed on the pick pass");
+        assert_eq!(h.state().picked.as_deref(), Some("Alpha"), "Enter applies the highlighted value at its new position, not Alpine at its old one");
+    }
+
+    #[test]
+    fn a_filter_edit_that_hides_the_highlight_falls_back_to_the_current_value_in_the_same_pass() {
+        // The user arrows down to Beta, then a filter edit and Enter land in one pass.
+        // The edit hides Beta, so the rematch falls back to the current value, Alpha, at
+        // position 0 of the new rows. Before the fix, the old position (1) was clamped
+        // onto Alpine and Enter applied that instead.
+        let mut h = combo_harness(&["Alpha", "Beta", "Alpine"], "Alpha");
+        h.run_steps(2); // let the filter field take focus
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().picked, None, "arrowing to Beta does not apply it");
+
+        h.input_mut().events.push(egui::Event::Text("Alp".to_string()));
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        assert_eq!(h.state().filter_at_pick.as_deref(), Some("Alp"), "the filter edit was processed on the pick pass");
+        assert_eq!(
+            h.state().picked.as_deref(),
+            Some("Alpha"),
+            "with the highlight filtered out, Enter applies the current value, not the row at the old position"
+        );
+    }
+
+    #[test]
+    fn a_filter_edit_with_no_matching_rows_applies_nothing_on_enter() {
+        // A filter that matches nothing leaves no row to apply: Enter in the same pass
+        // picks nothing. (Had the edit been dropped, Enter would have applied Beta from
+        // the unfiltered rows, so this also proves the edit was processed.)
+        let mut h = combo_harness(&["Beta", "Alpha", "Alpine"], "Beta");
+        h.run_steps(2); // let the filter field take focus
+        h.input_mut().events.push(egui::Event::Text("Zzz".to_string()));
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().picked, None, "no shown row means Enter applies nothing");
+    }
+
+    #[test]
+    fn a_filter_edit_and_an_arrow_in_one_pass_move_from_the_rematched_row() {
+        // The user arrows down to Alpha, then a filter edit and ArrowDown land in one
+        // pass. The rematch first puts Alpha at position 0 of the new rows (Alpha,
+        // Alpine), so the arrow moves on to Alpine, and Enter applies it. Before the
+        // fix, the arrow moved from the clamped old position and wrapped back to Alpha.
+        let mut h = combo_harness(&["Beta", "Alpha", "Alpine"], "Beta");
+        h.run_steps(2); // let the filter field take focus
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().picked, None, "arrowing to Alpha does not apply it");
+
+        h.input_mut().events.push(egui::Event::Text("Alp".to_string()));
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        assert_eq!(h.state().picked, None, "arrowing after the edit does not apply a row");
+
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().filter_at_pick.as_deref(), Some("Alp"), "the filter edit was processed before the pick");
+        assert_eq!(h.state().picked.as_deref(), Some("Alpine"), "the arrow moved from the rematched row to Alpine");
     }
 }
