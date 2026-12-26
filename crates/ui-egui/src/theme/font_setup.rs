@@ -498,14 +498,19 @@ pub fn pinned_font_definitions() -> FontDefinitions {
 }
 
 /// [`font_definitions_for_language`] that also binds the workbook fonts in `used` that are
-/// installed, so cells set in them render with them; the rest fall back to the roles. The bound
-/// families are recorded in [`crate::fonts`] so [`cell_family`] only names a family egui has.
+/// installed, or whose metric twin is ([`crate::fonts::twins_among`]), so cells set in them render
+/// with them; the rest fall back to the roles. The bound families are recorded in
+/// [`crate::fonts`] so [`cell_family`] only names a family egui has.
 pub fn font_definitions_with(language: crate::i18n::Language, used: &[String]) -> FontDefinitions {
     let installed = crate::fonts::installed_among(used).into_iter().map(|family| {
         let faces = crate::fonts::faces_of(&family);
         (family, faces)
     });
-    font_definitions_impl(language, installed.collect(), true)
+    let twins = crate::fonts::twins_among(used).into_iter().map(|(family, twin)| {
+        let faces = crate::fonts::faces_of(&twin);
+        (family, faces)
+    });
+    font_definitions_impl(language, installed.chain(twins).collect(), true)
 }
 
 /// Builds the role font chains, script fallbacks, installed workbook fonts and optional craft-font faces, drops unparseable data and records which families were bound.
