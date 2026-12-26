@@ -58,7 +58,7 @@ const MAX_CHART_PRIMS: usize = 4_000_000;
 #[cfg(test)]
 use layout::bands;
 pub(crate) use layout::split_bands;
-pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
+pub use layout::{PrintOptions, PrintScaling, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
 use layout::{seg_size, segments};
 use objects::{PicCache, draw_objects};
 pub use text::cell_print_text_override;
@@ -80,6 +80,7 @@ pub(super) static PAPER_COMMAND_PARAMS: std::sync::LazyLock<PaperCommandParams> 
     }
 });
 
+/// Print, PDF export and page setup expose one pagination and scaling contract.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -87,7 +88,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Export as PDF",
             ["File", "Export"],
             None,
-            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool, from?: page (1-based, counted over the whole job in sheet order), to?: page} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup. A page range prints only its pages, and their headers and footers keep the whole job's &P and &N; `from` after the last page is an error, `to` past it stops at the last page, and `from` greater than `to` prints the pages between them.",
+            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), scaling?: pageSetup|none|sheet|columns|rows, fitToPage?: bool (legacy, exclusive with scaling), from?: page (1-based, counted over the whole job in sheet order), to?: page} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup. A page range prints only its pages, and their headers and footers keep the whole job's &P and &N; `from` after the last page is an error, `to` past it stops at the last page, and `from` greater than `to` prints the pages between them.",
             has_doc,
             export_pdf
         ),
@@ -96,7 +97,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{path?, sheets?: active|all, range?, fitToPage?: bool, from?: page (1-based, over the whole job), to?: page} → {pages, bytes, base64} — the PDF the UI hands to the system print dialog; a page range works as in file.exportPdf",
+            "{path?, sheets?: active|all, range?, scaling?: pageSetup|none|sheet|columns|rows, fitToPage?: bool (legacy, exclusive with scaling), from?: page (1-based, over the whole job), to?: page} → {pages, bytes, base64} — the PDF the UI hands to the system print dialog; a page range works as in file.exportPdf",
             has_doc,
             print
         ),
@@ -105,7 +106,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print Preview",
             ["File"],
             None,
-            "{page? (1-based), sheets?: active|all, range?, fitToPage?, from?: page, to?: page} → {pages, total, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height}]} in print order; with a page range, pageList holds only the pages that print, under their numbers in the whole job of `total` pages",
+            "{page? (1-based), sheets?: active|all, range?, scaling?: pageSetup|none|sheet|columns|rows, fitToPage?: bool (legacy, exclusive with scaling), from?: page, to?: page} → {pages, total, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height}]} in print order; with a page range, pageList holds only the pages that print, under their numbers in the whole job of `total` pages",
             has_doc,
             print_preview
         ),

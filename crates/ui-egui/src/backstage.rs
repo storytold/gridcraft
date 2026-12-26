@@ -20,6 +20,7 @@ use crate::i18n::{self, Language};
 use crate::icons::{self, Icon};
 use crate::printing::PageRange;
 use crate::theme::{self, Tokens};
+use gridcraft_engine::cmd::print::PrintScaling;
 
 mod options;
 mod print;
@@ -99,18 +100,6 @@ impl Page {
     }
 }
 
-/// What a print preview was built for: document, revision, scope, the selection when it is
-/// the scope, fit to page, and the requested page range.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PreviewKey {
-    document: u64,
-    revision: u64,
-    scope: PrintScope,
-    selection: String,
-    fit_to_page: bool,
-    pages: PageRange,
-}
-
 /// What File › Print › Settings prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrintScope {
@@ -142,6 +131,18 @@ const PROPERTIES: [(&str, &str); 6] = [
     ("description", "Description"),
 ];
 
+/// Inputs that determine cached pagination, including a view-only active-sheet change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PrintPreviewKey {
+    document: u64,
+    revision: u64,
+    active_sheet: usize,
+    scope: PrintScope,
+    selection: String,
+    scaling: PrintScaling,
+    pages: PageRange,
+}
+
 /// The open Backstage view.
 #[derive(Clone, Debug)]
 pub struct Backstage {
@@ -152,12 +153,12 @@ pub struct Backstage {
     text_edit_focused: bool,
     /// Print: what to print (the Settings menu's first choice).
     pub print_scope: PrintScope,
-    /// Print: fit each sheet on one page.
-    pub fit_to_page: bool,
-    /// Print: the previewed page (0-based, among the pages that print).
+    /// Print: a job override, or each sheet's own Page Setup.
+    pub scaling: PrintScaling,
+    /// Print: the previewed page (0-based).
     preview_page: usize,
-    /// Print: the preview and what it was made for.
-    preview: Option<(PreviewKey, Json)>,
+    /// Print: the preview for (document, revision, active sheet, scope, selection and scaling override).
+    preview: Option<(PrintPreviewKey, Json)>,
     /// Print: the Pages … to … fields as typed.
     print_drafts: [String; 2],
     /// Export: the page range of Create PDF, and its fields as typed.
@@ -181,13 +182,29 @@ impl Backstage {
         self.recent = RecentFiles::default();
     }
 
+    /// The same job options drive the preview, Print button and parameterless UI submission.
+    pub fn print_params(&self, app: &SheetApp) -> Json {
+        let mut params = json!({
+            "sheets": if self.print_scope == PrintScope::EntireWorkbook { "all" } else { "active" },
+            "scaling": self.scaling.id(),
+        });
+        if self.print_scope == PrintScope::Selection
+            && let Some(document) = app.session.active()
+        {
+            params["range"] = json!(document.selection.a1());
+        }
+        app.print_pages.apply(&mut params);
+        params
+    }
+
+    /// Open a fresh Backstage view with the workbook's own printing defaults.
     pub fn new(page: Page) -> Backstage {
         Backstage {
             page,
             props: Default::default(),
             text_edit_focused: false,
             print_scope: PrintScope::ActiveSheets,
-            fit_to_page: false,
+            scaling: PrintScaling::PageSetup,
             preview_page: 0,
             preview: None,
             print_drafts: Default::default(),
