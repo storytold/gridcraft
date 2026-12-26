@@ -328,7 +328,9 @@ fn save(app: &mut SheetApp, out: &mut Outcome) {
         app.run_or_alert("file.save", json!({}));
         out.close = true;
     } else {
-        out.ordinary_save = true;
+        // A decrypted workbook's Save is a Save As: a host must not take its unprotected copy
+        // for the protected file it came from.
+        out.ordinary_save = !app.session.active().is_some_and(|d| d.decrypted);
         out.page = Some(Page::SaveAs);
     }
 }

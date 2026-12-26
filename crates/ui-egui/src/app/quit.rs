@@ -199,11 +199,23 @@ impl SheetApp {
     pub(super) fn download_workbook(&mut self, format: &str, save_as: bool) {
         match self.run("file.saveBytes", json!({"format": format})) {
             Ok(r) => {
-                let deliver = self.services.host_save_as.as_ref().filter(|_| save_as).or(self.services.download.as_ref());
-                if let Some(deliver) = deliver
-                    && let Some(b) = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode)
-                {
-                    deliver(r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx"), &b);
+                let Some(bytes) = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode) else { return };
+                let name = r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx");
+                match (&self.services.host_save, &self.services.download) {
+                    // Noted now, on the workbook these bytes are: by the time the host answers, or
+                    // even by the end of the frame, it can be edited or another one can be in front.
+                    (Some(save), _) if format == "xlsx" => {
+                        // The copy of a workbook opened with its password isn't encrypted, so its
+                        // host must ask where it goes, whatever the caller asked for.
+                        let save_as = save_as || self.session.active().is_some_and(|d| d.decrypted);
+                        if let Some(handed) = save(name, &bytes, save_as)
+                            && let Some(doc) = self.session.active_mut()
+                        {
+                            doc.hand_over(name.to_string(), handed.id);
+                        }
+                    }
+                    (_, Some(download)) => download(name, &bytes),
+                    _ => {}
                 }
             }
             Err(e) => self.alert(e),

@@ -286,7 +286,7 @@ fn workbook_view_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json> {
 fn show_page_breaks(s: &mut Session, p: &Json) -> Result<Json> {
     let si = target_sheet(s, p)?;
     let d = s.doc_mut()?;
-    let dirty = d.is_dirty();
+    let marks = d.current_marks();
     let current = d.wb.sheet(si).is_some_and(|sh| sh.show_page_breaks);
     let on = bool_param(p, "on").unwrap_or(!current);
     if on != current {
@@ -294,9 +294,7 @@ fn show_page_breaks(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some(sh) = wb.sheet_mut(si) {
             sh.show_page_breaks = on;
         }
-        if !dirty {
-            d.saved = d.wb.clone();
-        }
+        d.keep_marks(marks);
     }
     Ok(json!({"on": on}))
 }
@@ -373,7 +371,7 @@ fn default_zoom(s: &mut Session, p: &Json) -> Result<Json> {
 fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
     let z = f64_param(p, "percent").ok_or_else(|| bad("view.zoom", "missing `percent`"))?.clamp(10.0, 400.0) as u16;
     let d = s.doc_mut()?;
-    let dirty = d.is_dirty();
+    let marks = d.current_marks();
     let wb = std::sync::Arc::make_mut(&mut d.wb);
     let si = wb.active_sheet();
     if let Some(sh) = wb.sheet_mut(si) {
@@ -388,9 +386,7 @@ fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
     }
-    if !dirty {
-        d.saved = d.wb.clone();
-    }
+    d.keep_marks(marks);
     Ok(json!({"zoom": z}))
 }
 
@@ -414,7 +410,7 @@ pub(crate) fn keep_zoom(d: &mut crate::DocState, now: &Workbook) {
     if changed.is_empty() {
         return;
     }
-    let saved = std::sync::Arc::ptr_eq(&d.wb, &d.saved);
+    let marks = d.current_marks();
     let wb = std::sync::Arc::make_mut(&mut d.wb);
     for (i, (zoom, remembered)) in changed {
         if let Some(sh) = wb.sheet_mut(i) {
@@ -422,9 +418,7 @@ pub(crate) fn keep_zoom(d: &mut crate::DocState, now: &Workbook) {
             sh.view_zooms = remembered;
         }
     }
-    if saved {
-        d.saved = d.wb.clone();
-    }
+    d.keep_marks(marks);
 }
 
 fn zoom_selection(s: &mut Session, p: &Json) -> Result<Json> {

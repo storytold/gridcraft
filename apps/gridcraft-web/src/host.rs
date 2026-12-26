@@ -12,10 +12,15 @@
 //! - `gridcraft:open` (from the host): `{ name, bytes }`. It opens like a workbook picked with
 //!   File › Open or dropped on the window; a file over [`MAX_OPEN_BYTES`] is refused before it is
 //!   copied.
-//! - `gridcraft:save` (to the host): `{ name, saveAs, bytes, export }` for every file GridCraft
+//! - `gridcraft:save` (to the host): `{ name, saveAs, bytes, export, id? }` for every file GridCraft
 //!   would otherwise download. With `export: false`, the host stores the XLSX workbook; with
 //!   `export: true`, it stores a separate file (such as a PDF) without replacing the workbook.
-//!   `saveAs` is `true` for an explicit workbook Save As and `false` for ordinary Save and exports.
+//!   `saveAs` is `true` for an explicit workbook Save As and `false` for ordinary Save and exports,
+//!   except the Save of a workbook opened with its password: that is `true` too, so the host asks
+//!   where the unprotected copy goes instead of writing it over the protected file.
+//! - `gridcraft:saved` (from the host): `{ id }`, once the save with that `id` (every `saveAs: true`)
+//!   is stored. The copy of a workbook opened with its password counts as unsaved until then; any
+//!   other workbook counts as saved once it is handed over.
 //! - `gridcraft:dirty` whenever unsaved changes appear or go away, `gridcraft:failed` when the
 //!   app couldn't start.
 //!
@@ -23,15 +28,15 @@
 //! exports are handed to the page rather than downloaded, and `?author=` names the user for new
 //! notes and comments.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_web_host::web::{FileData, Host, Message};
 use craft_web_host::{Mode, Outgoing, file_name, message_type};
-use gridcraft_ui_egui::{Inbox, Services, SheetApp};
+use gridcraft_ui_egui::{HandedOver, Inbox, Services, SheetApp};
 use wasm_bindgen::JsValue;
 
-use crate::host_save::{SaveMessage, sync_saved};
+use crate::host_save::{SaveMessage, settle};
 use crate::hostmode::open_name;
 
 /// The app id in the host messages (`gridcraft:ready`).
@@ -47,8 +52,10 @@ const MAX_AUTHOR_CHARS: usize = 200;
 pub struct Bridge {
     host: Rc<Host>,
     save_target: Rc<SaveTarget>,
-    /// Names of the files handed to the host since the last frame.
-    saved: Rc<RefCell<Vec<String>>>,
+    /// The save ids the host answered `saved` for since the last frame.
+    stored: Rc<RefCell<Vec<String>>>,
+    /// How many save ids were given out.
+    save_ids: Rc<Cell<u64>>,
 }
 
 impl Bridge {
@@ -68,7 +75,7 @@ impl Bridge {
             }
             Mode::Page => SaveTarget::Page(canvas.clone()),
         };
-        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default() })
+        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), stored: Rc::default(), save_ids: Rc::default() })
     }
 
     /// Send saved and exported files to the host instead of downloading them, and hear files
@@ -76,9 +83,11 @@ impl Bridge {
     pub fn connect(&self, services: &mut Services, inbox: Inbox, ctx: egui::Context) {
         self.listen(inbox, ctx);
         let bridge = self.clone();
-        services.download = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, false)));
+        services.download = Some(Box::new(move |name, bytes| {
+            bridge.post_save(name, bytes, false);
+        }));
         let bridge = self.clone();
-        services.host_save_as = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, true)));
+        services.host_save = Some(Box::new(move |name, bytes, save_as| bridge.post_save(name, bytes, save_as)));
     }
 
     /// `?author=`: the host's name for the user signs new notes and comments.
@@ -98,33 +107,52 @@ impl Bridge {
     }
 
     /// After each frame: a workbook handed to the host this frame counts as saved under the
-    /// name it was saved as, and the host hears when unsaved changes appear or go away (the
-    /// crate does not repeat a state it already reported).
+    /// name it was saved as (a decrypted one once the host says it is stored), and the host hears
+    /// when unsaved changes appear or go away (the crate does not repeat a state it already
+    /// reported).
     pub fn sync(&self, app: &mut SheetApp) {
-        let saved = std::mem::take(&mut *self.saved.borrow_mut());
-        sync_saved(&saved, app);
+        let stored = std::mem::take(&mut *self.stored.borrow_mut());
+        settle(app, &stored);
         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
     }
 
-    fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) {
+    /// `None` when the page couldn't be given the file.
+    fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) -> Option<HandedOver> {
         let name = file_name(Some(path), "document");
-        match self.save_target.post(SaveMessage::new(&name, bytes, save_as)) {
-            Ok(()) => self.saved.borrow_mut().push(name),
+        let message = SaveMessage::new(&name, bytes, save_as);
+        let id = message.save_as.then(|| self.next_save_id());
+        match self.save_target.post(message, id.as_deref()) {
+            Ok(()) => Some(HandedOver { id }),
             Err(e) => {
                 let error = e.as_string().unwrap_or_else(|| format!("{e:?}"));
                 log::error!("couldn't hand {path} to the page: {error}");
+                None
             }
         }
     }
 
+    /// The time and the random number keep a late answer to a save from before a reload from
+    /// matching a new one: the count starts again, and the clock can be set back.
+    fn next_save_id(&self) -> String {
+        let n = self.save_ids.get().saturating_add(1);
+        self.save_ids.set(n);
+        format!("{}-{}-{n}", js_sys::Date::now(), js_sys::Math::random())
+    }
+
     fn listen(&self, inbox: Inbox, ctx: egui::Context) {
-        self.host.listen(move |message| {
-            if let Message::Open { name, data } = message {
+        let stored = self.stored.clone();
+        self.host.listen(move |message| match message {
+            Message::Open { name, data } => {
                 // `None` when the page sent no usable name; the pinned crate used to pass
                 // "document" for that, and `open_name` maps it to the default file name.
                 let name = name.unwrap_or_else(|| "document".to_string());
                 deliver_open(&inbox, &ctx, &name, &data);
             }
+            Message::Saved { id } => {
+                stored.borrow_mut().push(id);
+                ctx.request_repaint();
+            }
+            _ => {}
         });
     }
 }
@@ -137,7 +165,7 @@ enum SaveTarget {
 }
 
 impl SaveTarget {
-    fn post(&self, save: SaveMessage<'_>) -> Result<(), JsValue> {
+    fn post(&self, save: SaveMessage<'_>, id: Option<&str>) -> Result<(), JsValue> {
         let buffer = js_sys::Uint8Array::from(save.bytes).buffer();
         let kind = message_type(APP, Outgoing::Save.kind());
         let payload = js_sys::Object::new();
@@ -146,6 +174,9 @@ impl SaveTarget {
         set("bytes", buffer.clone().into())?;
         set("saveAs", JsValue::from_bool(save.save_as))?;
         set("export", JsValue::from_bool(save.export))?;
+        if let Some(id) = id {
+            set("id", id.into())?;
+        }
         match self {
             Self::Parent { parent, origin } => {
                 set("type", kind.as_str().into())?;
