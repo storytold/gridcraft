@@ -1317,11 +1317,10 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
 
     let mut filters = ev.transitioned_filters(ctx);
     if totals {
-        // Totals mode drops the column and tuple filters, but the relationship overrides stay:
-        // `USERELATIONSHIP` inside the surrounding CALCULATE still names the relationship the
-        // lookup reads.
-        filters.filters.clear();
-        filters.tuples.clear();
+        // Totals mode drops the column, tuple and membership filters and scalar provenance, but the
+        // relationship overrides stay: `USERELATIONSHIP` inside the surrounding CALCULATE still
+        // names the relationship the lookup reads.
+        filters.clear();
     }
     let mut inherited = filters.clone();
     inherited.mark_inherited();
@@ -1339,8 +1338,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
     let lookup_selection = ctx.window_filters.as_deref().map(|selection| {
         let mut selected = selection.clone();
         if totals {
-            selected.filters.clear();
-            selected.tuples.clear();
+            selected.clear();
         }
         let mut selected_inherited = selected.clone();
         selected_inherited.mark_inherited();

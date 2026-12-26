@@ -711,6 +711,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 measure("KeyFiltered", "IF(ISFILTERED(Item[ItemKey]), 1, 0)"),
                 measure("KeyOne", "IF(HASONEFILTER(Item[ItemKey]), 1, 0)"),
                 measure("KeyValues", "COUNTROWS(FILTERS(Item[ItemKey]))"),
+                measure("KeepClear", "CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Item[ItemKey] = 1), REMOVEFILTERS(Item[Name]))"),
+                measure("KeepTwoClear", "CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Item[ItemKey] = 2), REMOVEFILTERS(Item[Name]))"),
             ],
         };
         model.parse_formulas().expect("model parses");
@@ -723,6 +725,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
         "KeyFiltered".to_string(),
         "KeyOne".to_string(),
         "KeyValues".to_string(),
+        "KeepClear".to_string(),
+        "KeepTwoClear".to_string(),
     ];
     for row_scan in [false, true] {
         let model = build(row_scan);
@@ -743,6 +747,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                     Scalar::Integer(0),
                     Scalar::Integer(0),
                     Scalar::Integer(3),
+                    Scalar::Decimal(10.0),
+                    Scalar::Decimal(20.0),
                 ],
                 vec![
                     Scalar::String("Gadget".into()),
@@ -752,6 +758,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                     Scalar::Integer(0),
                     Scalar::Integer(0),
                     Scalar::Integer(3),
+                    Scalar::Decimal(10.0),
+                    Scalar::Decimal(20.0),
                 ],
                 vec![
                     Scalar::String("Widget".into()),
@@ -761,6 +769,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                     Scalar::Integer(0),
                     Scalar::Integer(0),
                     Scalar::Integer(3),
+                    Scalar::Decimal(10.0),
+                    Scalar::Decimal(20.0),
                 ],
             ],
             "row_scan={row_scan}"
@@ -785,6 +795,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 Scalar::Integer(1),
                 Scalar::Integer(1),
                 Scalar::Integer(1),
+                Scalar::Decimal(10.0),
+                Scalar::Blank,
             ]],
             "row_scan={row_scan}"
         );
@@ -871,6 +883,86 @@ fn blank_leaf_keeps_orphan_only_membership_when_members_admit_at_different_hops(
                 vec![Scalar::Blank, Scalar::Decimal(60.0)],
                 vec![Scalar::String("X".into()), Scalar::Decimal(10.0)],
                 vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+            ],
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
+fn pivot_axes_keep_the_explicit_key_choice_when_a_related_label_has_membership() {
+    // Widget row installs a derived ItemKey={1} membership. The column axis on Item[ItemKey]
+    // chooses its own key independently: Total is empty when the two disagree, while Cleared
+    // (label removed) restores the column axis's explicit key ({Blank} -> 60, {2} -> 20).
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let measure =
+        |name: &str, formula: &str| Measure { name: name.into(), formula: formula.into(), table: Some("Sales".into()), format: None, expr: None };
+    let build = |ragged: bool| {
+        let mut tables = vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ItemKey", "Int64"), column("Amount", "Double")],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20)],
+                    vec![Scalar::Integer(99), Scalar::Integer(40)],
+                    vec![Scalar::Blank, Scalar::Integer(20)],
+                ],
+            },
+            ModelTable {
+                name: "Item".into(),
+                columns: vec![column("ItemKey", "Int64"), column("Name", "String")],
+                rows: vec![
+                    vec![Scalar::Blank, Scalar::String("Widget".into())],
+                    vec![Scalar::Integer(1), Scalar::String("Widget".into())],
+                    vec![Scalar::Integer(2), Scalar::String("Gadget".into())],
+                ],
+            },
+        ];
+        if ragged {
+            tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        let mut model = DataModel {
+            tables,
+            relationships: vec![Relationship {
+                from_table: "Sales".into(),
+                from_column: "ItemKey".into(),
+                to_table: "Item".into(),
+                to_column: "ItemKey".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: vec![
+                measure("Total Sales", "SUM(Sales[Amount])"),
+                measure("Cleared", "CALCULATE(SUM(Sales[Amount]), REMOVEFILTERS(Item[Name]))"),
+            ],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for row_scan in [false, true] {
+        let model = build(row_scan);
+        let table = PivotTable::new("axes", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_column_fields(vec!["Item[ItemKey]".into()])
+            .with_values(vec!["Total Sales".into(), "Cleared".into()])
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows.last().cloned().unwrap_or_default(),
+            vec![
+                Scalar::String("Widget".into()),
+                Scalar::Blank,
+                Scalar::Decimal(60.0),
+                Scalar::Decimal(10.0),
+                Scalar::Decimal(10.0),
+                Scalar::Blank,
+                Scalar::Decimal(20.0),
             ],
             "row_scan={row_scan}"
         );

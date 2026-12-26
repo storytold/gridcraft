@@ -450,7 +450,10 @@ impl<'a> Plan<'a> {
             let orphan_labels = orphan_admitting_labels(model, field);
             let members: BTreeSet<ScalarKey> =
                 slicer.iter().filter(|allowed| orphan_labels.contains(&crate::value::folded_key(allowed))).cloned().collect();
-            blank_source_keys.insert(key, blank_source_keys_for(model, table, field));
+            if !members.is_empty() {
+                let lookups = hop_key_lookups(model, std::iter::once(field));
+                blank_source_keys.insert(key, blank_source_keys_for(model, table, field, &lookups));
+            }
             blank_leaves.insert(key, BlankLeaf { members });
         }
         let evaluator = Evaluator::new(model).map_err(PivotError::from)?;
@@ -1285,44 +1288,51 @@ fn orphan_admitting_labels(model: &DataModel, field: &BoundField) -> BTreeSet<Sc
 /// The source-table key values (`field`'s first hop column) whose hop chain ends in a BLANK label
 /// (a blank or NaN key, an unmatched hop, or a blank field value). The BLANK cell filters its
 /// source rows to these keys, so facts joined to a non-BLANK label through any hop stay out.
-fn blank_source_keys_for(model: &DataModel, source: usize, field: &BoundField) -> BTreeSet<ScalarKey> {
+/// Hop resolution uses the prebuilt `hop_key_lookups` first-match indexes, and each distinct
+/// source key is classified once.
+fn blank_source_keys_for(model: &DataModel, source: usize, field: &BoundField, lookups: &HopKeyLookups) -> BTreeSet<ScalarKey> {
     let mut keys = BTreeSet::new();
     let (Some(first), Some(source_table)) = (field.hops.first(), model.tables.get(source)) else { return keys };
+    let mut classified: BTreeMap<ScalarKey, bool> = BTreeMap::new();
     for row in &source_table.rows {
         let raw = row.get(first.from_column);
-        let mut label_blank = true;
-        if let Some(raw_value) = raw {
-            let key = crate::value::relationship_key(raw_value);
-            if key != ScalarKey::Blank && !crate::value::is_nan_key(&key) {
-                'chain: {
-                    let mut current_key = key;
-                    for (index, hop) in field.hops.iter().enumerate() {
-                        let Some(table) = model.tables.get(hop.to_table) else { break 'chain };
-                        let Some(found) = table
-                            .rows
-                            .iter()
-                            .find(|candidate| candidate.get(hop.to_column).map(crate::value::relationship_key).as_ref() == Some(&current_key))
-                        else {
-                            break 'chain;
-                        };
-                        if index + 1 == field.hops.len() {
-                            label_blank = found.get(field.field.column).is_none_or(Scalar::is_blank);
-                            break 'chain;
-                        }
-                        let next_key = found.get(field.hops[index + 1].from_column).map(crate::value::relationship_key).unwrap_or(ScalarKey::Blank);
-                        if next_key == ScalarKey::Blank || crate::value::is_nan_key(&next_key) {
-                            break 'chain;
-                        }
-                        current_key = next_key;
-                    }
-                }
+        let lookup_key = raw.map(crate::value::relationship_key).unwrap_or(ScalarKey::Blank);
+        let label_blank = match classified.get(&lookup_key) {
+            Some(blank) => *blank,
+            None => {
+                let blank = chain_ends_blank(model, field, &lookup_key, lookups);
+                classified.insert(lookup_key, blank);
+                blank
             }
-        }
+        };
         if label_blank {
             keys.insert(raw.map(ScalarKey::from).unwrap_or(ScalarKey::Blank));
         }
     }
     keys
+}
+
+/// Whether `field`'s hop chain from `key` ends in a BLANK label, using the indexed hop lookups.
+fn chain_ends_blank(model: &DataModel, field: &BoundField, key: &ScalarKey, lookups: &HopKeyLookups) -> bool {
+    if *key == ScalarKey::Blank || crate::value::is_nan_key(key) {
+        return true;
+    }
+    let mut current_key = key.clone();
+    for (index, hop) in field.hops.iter().enumerate() {
+        let Some(row_id) = lookups.get(&(hop.to_table, hop.to_column)).and_then(|index_map| index_map.get(&current_key)).copied() else {
+            return true;
+        };
+        let Some(found) = model.tables.get(hop.to_table).and_then(|table| table.rows.get(row_id)) else { return true };
+        if index + 1 == field.hops.len() {
+            return found.get(field.field.column).is_none_or(Scalar::is_blank);
+        }
+        let next_key = found.get(field.hops[index + 1].from_column).map(crate::value::relationship_key).unwrap_or(ScalarKey::Blank);
+        if next_key == ScalarKey::Blank || crate::value::is_nan_key(&next_key) {
+            return true;
+        }
+        current_key = next_key;
+    }
+    true
 }
 
 /// Builds a [`HopKeyLookups`] entry for every hop of `fields`.
@@ -1363,6 +1373,11 @@ fn hop_key_lookups<'a>(model: &DataModel, fields: impl IntoIterator<Item = &'a B
 /// off-diagonal combination leaves the column's filter empty, and an empty filter matches no row,
 /// so the cell is BLANK rather than the other axis's total.
 pub(crate) fn narrow_to_key(context: &mut FilterContext, table: usize, column: usize, key: &ScalarKey) {
+    // A membership-backed key column narrows its explicit choice, keeping the derived membership
+    // (and its provenance) separate.
+    if context.narrow_membership_column(table, column, key) {
+        return;
+    }
     // The stored keys keep their variants; the comparison folds both sides.
     let folded = crate::value::folded_key(key);
     match context.filters.get(&(table, column)) {

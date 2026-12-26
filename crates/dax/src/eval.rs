@@ -339,10 +339,12 @@ impl FilterContext {
             if entry.origins.is_empty() {
                 if let Some(entry) = self.membership.remove(&key) {
                     match entry.explicit {
-                        Some(explicit) if !explicit.is_empty() => {
+                        // An explicit empty filter is a real exclusion: only an absent explicit
+                        // filter lets the key column become unfiltered again.
+                        Some(explicit) => {
                             self.filters.insert(key, explicit);
                         }
-                        _ => {
+                        None => {
                             self.filters.remove(&key);
                         }
                     }
@@ -608,6 +610,20 @@ impl FilterContext {
     pub(crate) fn intersect_scalar_filters(&mut self, narrowed: &FilterContext) {
         let mut siblings = self.sibling_columns.clone();
         for (key, keys) in &narrowed.filters {
+            if let Some(entry) = self.membership.get_mut(key) {
+                // A narrowed filter on a membership-backed key column intersects its explicit
+                // choice, keeping the derived membership separate.
+                entry.explicit = Some(match &entry.explicit {
+                    Some(existing) => fold_intersect(existing, keys),
+                    None => keys.clone(),
+                });
+                let merged = entry.merged();
+                self.filters.insert(*key, merged);
+                if narrowed.sibling_columns.contains(key) {
+                    siblings.insert(*key);
+                }
+                continue;
+            }
             let merged = match self.filters.get(key) {
                 Some(existing) => fold_intersect(existing, keys),
                 None => keys.clone(),
@@ -618,6 +634,23 @@ impl FilterContext {
             }
         }
         self.sibling_columns = siblings;
+    }
+
+    /// Narrows a membership-backed column's explicit filter choice to `key` (intersecting with any
+    /// explicit choice already present) and recomputes the stored filter with the membership
+    /// origins kept separate. Returns false when the column has no membership entry.
+    pub(crate) fn narrow_membership_column(&mut self, table: usize, column: usize, key: &ScalarKey) -> bool {
+        let target = (table, column);
+        let folded = folded_key(key);
+        let Some(entry) = self.membership.get_mut(&target) else { return false };
+        entry.explicit = Some(match &entry.explicit {
+            Some(existing) if !existing.iter().any(|allowed| folded_key(allowed) == folded) => BTreeSet::new(),
+            Some(existing) => existing.clone(),
+            None => BTreeSet::from([key.clone()]),
+        });
+        let merged = entry.merged();
+        self.filters.insert(target, merged);
+        true
     }
 
     /// Adds the tuple groups `narrowed` gained that this context did not hold already. Intersecting
