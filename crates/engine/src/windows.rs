@@ -22,7 +22,7 @@ pub struct WindowView {
     pub sheet_name: String,
     /// The XLSX chart tab this window will save while it displays a fallback worksheet.
     pub imported_chart: Option<usize>,
-    pub sheet_selections: Vec<Selection>,
+    pub sheet_selections: std::collections::HashMap<u64, Selection>,
 }
 
 /// One window on an open workbook.

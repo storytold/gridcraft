@@ -214,8 +214,10 @@ pub struct DocState {
     /// workbook is open (saving, renaming, reordering) and is never reused for another one.
     pub uid: u64,
     pub title: String,
-    /// Per-sheet selection memory.
-    pub sheet_selections: Vec<Selection>,
+    /// Per-sheet selection memory: the selection each sheet had when it was last left, by its
+    /// [`SheetUid`](gridcraft_model::SheetUid), so it stays with the sheet when sheets are
+    /// inserted, moved, copied or deleted and when that is undone.
+    pub sheet_selections: HashMap<u64, Selection>,
     /// Allow Edit Ranges unlocked with their password in this session: (sheet name, title).
     pub unlocked_ranges: Vec<(String, String)>,
     /// The format `path`'s content was recognised as when its extension doesn't name one (an
@@ -408,7 +410,7 @@ impl DocState {
             revision: 1,
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             title,
-            sheet_selections: vec![],
+            sheet_selections: HashMap::new(),
             unlocked_ranges: vec![],
             content_kind: None,
             read_only_source: None,

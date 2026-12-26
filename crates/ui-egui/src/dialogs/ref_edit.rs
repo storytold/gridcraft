@@ -91,7 +91,7 @@ pub(super) fn record_home(app: &SheetApp, d: &mut Dialog) {
 /// once the sheet is deleted.
 fn home_selection(doc: &DocState, home: &Home) -> Option<(String, String, gridcraft_engine::core::CellRef)> {
     let i = doc.wb.sheets.iter().position(|s| s.uid.get() == home.uid.get())?;
-    let sel = if i == doc.wb.active_sheet() { &doc.selection } else { doc.sheet_selections.get(i)? };
+    let sel = if i == doc.wb.active_sheet() { &doc.selection } else { doc.sheet_selections.get(&home.uid.get())? };
     let ranges: Vec<String> = sel.ranges.iter().map(|r| r.a1()).collect();
     Some((ranges.join(","), sel.active.a1(), sel.anchor))
 }

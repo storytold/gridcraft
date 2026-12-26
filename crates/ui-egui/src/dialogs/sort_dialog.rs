@@ -91,12 +91,7 @@ pub(super) fn restore_selection(app: &mut SheetApp, d: &mut Dialog) {
     if index == doc.wb.active_sheet() {
         doc.selection = selection;
     } else {
-        if doc.sheet_selections.len() < doc.wb.sheets.len() {
-            doc.sheet_selections.resize(doc.wb.sheets.len(), Selection::default());
-        }
-        if let Some(slot) = doc.sheet_selections.get_mut(index) {
-            *slot = selection;
-        }
+        doc.sheet_selections.insert(sheet_uid, selection);
     }
 }
 
