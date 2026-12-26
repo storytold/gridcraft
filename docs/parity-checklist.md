@@ -4,14 +4,14 @@
 
 Each entry is an Excel ribbon or menu command (feature names only). It counts as implemented when GridCraft registers a command with the same id. This measures breadth only; the overall assessment (depth, fidelity, effort) is in [target-app-parity.md](target-app-parity.md).
 
-**Overall: 282 / 296 commands implemented (95.3%).**
+**Overall: 283 / 297 commands implemented (95.3%).**
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 282 yes, 14 no (window 0, os 10, engine-gap 4), 0 partial, 0 unknown.** An implemented command is `headless: yes`: it is in the engine registry that `gridcraft-cli` and the MCP server load. A missing one carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 283 yes, 14 no (window 0, os 10, engine-gap 4), 0 partial, 0 unknown.** An implemented command is `headless: yes`: it is in the engine registry that `gridcraft-cli` and the MCP server load. A missing one carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
 
 | Tab | Implemented | Total | Parity |
 |---|---|---|---|
 | File | 11 | 11 | 100% |
-| Home | 94 | 94 | 100% |
+| Home | 95 | 95 | 100% |
 | Insert | 19 | 25 | 76% |
 | Draw | 4 | 4 | 100% |
 | Page Layout | 23 | 23 | 100% |
@@ -43,7 +43,7 @@ Implemented:
 - `file.properties` Properties (Info)
 - `file.options` Options (Options)
 
-## Home (94 / 94, 100%)
+## Home (95 / 95, 100%)
 
 Implemented:
 
@@ -93,6 +93,7 @@ Implemented:
 - `home.formatAsTable` Format as Table (Styles)
 - `home.cellStyle` Cell Styles (Styles)
 - `home.newCellStyle` New Cell Style (Styles)
+- `home.mergeStyles` Merge Styles (Styles)
 - `home.insertCells` Insert Cells (Cells)
 - `home.insertRows` Insert Sheet Rows (Cells)
 - `home.insertColumns` Insert Sheet Columns (Cells)
