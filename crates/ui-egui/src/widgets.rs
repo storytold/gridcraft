@@ -599,6 +599,32 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     picked
 }
 
+/// The text of a modal box titled `title`. A long one scrolls, with the wheel or the arrow and page
+/// keys, so the box's title, buttons and margins (120 points together) stay in the window. Enter is
+/// left to the buttons.
+pub(crate) fn modal_text(ui: &mut Ui, title: &str, text: &str) {
+    let height = (ui.ctx().content_rect().height() - 120.0).max(0.0);
+    let mut area = egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).vertical_scroll_bar_label(title);
+    let opening = !ui.memory(|m| m.areas().visible_last_frame(&ui.layer_id()));
+    // An answer can bring another question into the same box.
+    let new_text = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<String>(ui.scope_id()), text.to_owned()) != text);
+    if opening || new_text {
+        // Not where the text before this one was scrolled to.
+        area = area.vertical_scroll_offset(0.0);
+    }
+    let (lines, pages) = ui.input_mut(|i| {
+        let mut presses = |key| i.count_and_consume_key(egui::Modifiers::NONE, key) as f32;
+        (presses(egui::Key::ArrowUp) - presses(egui::Key::ArrowDown), presses(egui::Key::PageUp) - presses(egui::Key::PageDown))
+    });
+    area.show(ui, |ui| {
+        // Three lines for an arrow key, and one line kept in view for a page key.
+        let line = ui.text_style_height(&egui::TextStyle::Body);
+        let delta = lines * 3.0 * line + pages * (height - line).max(line);
+        ui.scroll_with_delta_animation(vec2(0.0, delta), egui::style::ScrollAnimation::none());
+        ui.add(egui::Label::new(text).wrap());
+    });
+}
+
 /// Draws the modal warning/error message; OK, Enter or Esc clears it and restores editor focus when an edit exists.
 pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     let Some((title, msg)) = app.message.clone() else { return };
@@ -634,15 +660,19 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
             ui.painter().circle_filled(r.center(), 16.0, t.warning);
             ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", theme::ui_bold(20.0), t.on_warning);
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new(title).strong());
-                ui.add(egui::Label::new(msg).wrap());
+                ui.label(egui::RichText::new(&title).strong());
+                modal_text(ui, &title, &msg);
             });
         });
         ui.add_space(8.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("  OK  ").clicked() {
-                close = true;
-            }
+        // A row as tall as the button: straight in the box, a right-to-left layout would keep the
+        // height of a longer message shown before.
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("  OK  ").clicked() {
+                    close = true;
+                }
+            });
         });
     });
     if close {
@@ -667,10 +697,17 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
     egui::Area::new(egui::Id::unique("toast")).fixed_pos(pos2(rect.center().x - 160.0, rect.bottom() - 48.0)).order(egui::Order::Tooltip).show(
         ctx,
         |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
+            let frame = egui::Frame::popup(ui.style());
+            // A long message scrolls rather than pass the window's edge.
+            let height = (ctx.content_rect().height() - frame.total_margin().sum().y).max(0.0);
+            frame.show(ui, |ui| {
                 ui.set_max_width(320.0);
-                let label = ui.label(msg);
-                ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                // Named as the message boxes with no title of their own are.
+                let area = egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).vertical_scroll_bar_label("GridCraft");
+                area.show(ui, |ui| {
+                    let label = ui.label(msg);
+                    ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                });
             });
         },
     );
