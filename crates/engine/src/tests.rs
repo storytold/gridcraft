@@ -592,6 +592,58 @@ fn chart_uses_text_first_area_as_categories_for_later_areas() {
     assert_eq!(contiguous.series[1].values, "Sheet1!$E$2:$E$5");
 }
 
+/// #5640: `insert.chart` (and `insert.chartRecommendations`) accepts a text category column
+/// followed by one or more multi-column series areas of equal height, producing one series per
+/// column and keeping categories aligned with data rows even when the corner header is blank.
+#[test]
+fn chart_multi_area_supports_multi_column_series_areas() {
+    let mut s = s();
+    s.execute(
+        "range.setValues",
+        json!({
+            "range": "A3",
+            "values": [
+                ["Category", "skip", "S1", "S2", "S3", "S4", "S5", "S6"],
+                ["Alpha", 0, 1, 2, 3, 4, 5, 6],
+                ["Beta", 0, 7, 8, 9, 10, 11, 12],
+                ["Gamma", 0, 13, 14, 15, 16, 17, 18],
+                ["Delta", 0, 19, 20, 21, 22, 23, 24],
+                ["Epsilon", 0, 25, 26, 27, 28, 29, 30],
+            ]
+        }),
+    )
+    .unwrap();
+
+    // Category column A3:A8 + multi-column series area C3:H8 -> 6 series.
+    s.execute("insert.chart", json!({"range": "A3:A8,C3:H8", "type": "column"})).unwrap();
+    let chart = s.doc().unwrap().wb.active().unwrap().charts.last().unwrap().clone();
+    assert_eq!(chart.series.len(), 6);
+    for (idx, col) in ["C", "D", "E", "F", "G", "H"].iter().enumerate() {
+        assert_eq!(chart.series[idx].name.as_deref(), Some(format!("Sheet1!${col}$3").as_str()));
+        assert_eq!(chart.series[idx].categories.as_deref(), Some("Sheet1!$A$4:$A$8"));
+        assert_eq!(chart.series[idx].values, format!("Sheet1!${col}$4:${col}$8"));
+    }
+
+    // Multiple multi-column series areas also work, and recommendations succeed on the same selection.
+    s.execute("insert.chartRecommendations", json!({"range": "A3:A8,C3:D8,F3:H8"})).unwrap();
+    s.execute("insert.chart", json!({"range": "A3:A8,C3:D8,F3:H8", "type": "line"})).unwrap();
+    let split = s.doc().unwrap().wb.active().unwrap().charts.last().unwrap().clone();
+    let names: Vec<_> = split.series.iter().map(|se| se.name.as_deref().unwrap_or("")).collect();
+    assert_eq!(names, ["Sheet1!$C$3", "Sheet1!$D$3", "Sheet1!$F$3", "Sheet1!$G$3", "Sheet1!$H$3"]);
+
+    // Blank top-left category header still aligns categories with the data rows (A4:A8, not A3:A8).
+    s.execute("cell.set", json!({"cell": "A3", "input": ""})).unwrap();
+    s.execute("insert.chart", json!({"range": "A3:A8,C3:E8", "type": "column"})).unwrap();
+    let blank_corner = s.doc().unwrap().wb.active().unwrap().charts.last().unwrap().clone();
+    assert_eq!(blank_corner.series.len(), 3);
+    assert!(blank_corner.series.iter().all(|se| se.categories.as_deref() == Some("Sheet1!$A$4:$A$8")));
+
+    // Mismatched heights and headerless series columns are still rejected.
+    assert!(s.execute("insert.chart", json!({"range": "A3:A8,C3:H7", "type": "column"})).is_err());
+    s.execute("cell.set", json!({"cell": "E3", "input": "99"})).unwrap();
+    assert!(s.execute("insert.chart", json!({"range": "A3:A8,C3:H8", "type": "column"})).is_err());
+}
+
 #[test]
 fn chart_category_axis_from_blank_corner_and_select_data() {
     // #287: numeric X values must be the category axis, not a series of their own.

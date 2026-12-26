@@ -135,6 +135,9 @@ pub fn series_from_range(sh: &Sheet, r: RangeRef, by_rows: bool) -> Vec<Series> 
     out
 }
 
+/// Builds chart series from one or more selected areas. A multi-area selection takes a single
+/// text category column followed by one or more equal-height series areas (single- or multi-column),
+/// producing one series per column with categories aligned to the data rows below the header row.
 fn series_from_areas(sh: &Sheet, areas: &[RangeRef]) -> Result<(RangeRef, bool, Vec<Series>)> {
     let Some(first) = areas.first().copied() else { return Err(EngineError::Other("Select data for the chart first.".into())) };
     let bounds = areas.iter().skip(1).fold(first, |r, area| r.union(area));
@@ -144,23 +147,29 @@ fn series_from_areas(sh: &Sheet, areas: &[RangeRef]) -> Result<(RangeRef, bool, 
     }
     let valid_shape = first.width() == 1
         && first.height() > 1
-        && areas.iter().skip(1).all(|area| area.width() == 1 && area.height() == first.height())
+        && areas.iter().skip(1).all(|area| area.height() == first.height())
         && first.iter().all(|cell| sh.value(cell).is_text() || sh.value(cell).is_empty());
     if !valid_shape {
         return Err(bad("insert.chart", "multi-area charts require a text category column followed by equal-height series columns"));
     }
-    let category = series_from_range(sh, first, false).into_iter().next().map(|series| series.values);
-    let mut series = Vec::with_capacity(areas.len() - 1);
+    let q = gridcraft_formula::quote_sheet(&sh.name);
+    let cat_col = gridcraft_core::col_to_letters(first.start.col);
+    let category = Some(format!("{q}!${cat_col}${}:${cat_col}${}", first.start.row + 2, first.end.row + 1));
+    let total_cols: usize = areas[1..].iter().map(|area| area.width() as usize).sum();
+    let mut series = Vec::with_capacity(total_cols);
     for area in &areas[1..] {
-        let mut area_series = series_from_range(sh, *area, false);
-        let Some(mut item) = area_series.pop() else {
-            return Err(EngineError::Other("Select data for the chart first.".into()));
-        };
-        if item.name.is_none() {
-            return Err(bad("insert.chart", "multi-area series columns require headers"));
+        for col in area.start.col..=area.end.col {
+            let col_range = RangeRef::new(CellRef::new(area.start.row, col), CellRef::new(area.end.row, col));
+            let mut area_series = series_from_range(sh, col_range, false);
+            let Some(mut item) = area_series.pop() else {
+                return Err(EngineError::Other("Select data for the chart first.".into()));
+            };
+            if item.name.is_none() {
+                return Err(bad("insert.chart", "multi-area series columns require headers"));
+            }
+            item.categories = category.clone();
+            series.push(item);
         }
-        item.categories = category.clone();
-        series.push(item);
     }
     Ok((bounds, false, series))
 }
