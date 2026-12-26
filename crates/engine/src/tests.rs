@@ -7581,8 +7581,21 @@ fn a_read_only_open_never_saves_over_its_reserved_file() {
     let err = s.execute("file.save", json!({"path": dotted})).unwrap_err().to_string();
     assert!(err.contains("read-only"), "the same file under another spelling: {err}");
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the reserved file is untouched");
+    #[cfg(any(unix, windows))]
+    {
+        let moved = dir.join("moved.xlsx");
+        let link = dir.join("alias.xlsx");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::hard_link(&moved, &link).unwrap();
+        for dest in [&moved, &link] {
+            let err = s.execute("file.save", json!({"path": dest})).unwrap_err();
+            assert!(err.to_string().contains("read-only"), "{err}");
+            assert_eq!(std::fs::read(dest).unwrap(), bytes);
+        }
+    }
     s.execute("file.saveAs", json!({"path": copy})).unwrap();
     assert!(std::fs::metadata(&copy).is_ok());
+    s.execute("file.save", json!({})).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
 

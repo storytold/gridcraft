@@ -282,25 +282,40 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Op
 }
 
 fn pdf_output_path<'a>(s: &Session, p: &'a Json, command: &str) -> Result<Option<crate::io::WriteTarget<'a>>> {
-    let output = str_param(p, "path").filter(|path| !path.is_empty()).map(crate::io::WriteTarget::prepare).transpose()?;
-    if let Some(target) = &output {
+    let mut output = str_param(p, "path").filter(|path| !path.is_empty()).map(crate::io::WriteTarget::prepare).transpose()?;
+    if let Some(target) = &mut output {
         let path = target.path;
         let document = s.doc()?;
         #[cfg(any(unix, windows))]
-        let identity = target.pdf_identity()?;
+        let identity = target.guard_entry()?;
         #[cfg(any(unix, windows))]
         if let Some(id) = &identity {
             for file in [document.opened_file.as_deref(), document.saved_file.as_deref()].into_iter().flatten() {
-                #[cfg(unix)]
-                let matches = (file.dev(), file.ino()) == *id;
-                #[cfg(windows)]
-                let matches = file == id;
-                if matches {
+                if crate::io::matches_file(file, Some(id)) {
                     return Err(bad(command, "PDF output cannot replace the source workbook."));
                 }
             }
         }
         for source in [document.path.as_deref(), document.opened_from.as_deref(), document.read_only_source.as_deref()].into_iter().flatten() {
+            #[cfg(any(unix, windows))]
+            if crate::file_access::current().is_some() {
+                if source == path {
+                    return Err(bad(command, "PDF output cannot replace the source workbook."));
+                }
+                if let Some(id) = &identity {
+                    let same = match crate::file_access::open_read(source) {
+                        Ok(f) => {
+                            let file = same_file::Handle::from_file(f).map_err(|e| crate::EngineError::Other(e.to_string()))?;
+                            crate::io::matches_file(&file, Some(id))
+                        }
+                        Err(_) => crate::io::WriteTarget::prepare(source)?.identity()?.as_ref() == Some(id),
+                    };
+                    if same {
+                        return Err(bad(command, "PDF output cannot replace the source workbook."));
+                    }
+                }
+                continue;
+            }
             if super::file::same_file(source, path) {
                 return Err(bad(command, "PDF output cannot replace the source workbook."));
             }

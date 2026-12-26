@@ -171,6 +171,9 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Whether two paths name one file, whatever their spelling (`./book.xlsx`, a symlink).
 pub(super) fn same_file(a: &str, b: &str) -> bool {
+    if crate::file_access::current().is_some() {
+        return a == b;
+    }
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
@@ -206,7 +209,19 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         None => crate::io::save_bytes(wb, &path)?,
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let saved_file = crate::io::WriteTarget::prepare(&path)?.write_identified(&bytes)?;
+    let saved_file = {
+        let mut target = crate::io::WriteTarget::prepare(&path)?;
+        #[cfg(any(unix, windows))]
+        if let Some(reserved) = &d.read_only_source {
+            let id = target.guard_entry()?;
+            if d.opened_file.as_deref().is_some_and(|file| crate::io::matches_file(file, id.as_ref()))
+                || (d.opened_file.is_none() && id.is_some() && crate::io::WriteTarget::prepare(reserved)?.identity()? == id)
+            {
+                return Err(bad("file.save", "is reserved by its author and open read-only. Save As to another file."));
+            }
+        }
+        target.write_identified(&bytes)?
+    };
     #[cfg(target_arch = "wasm32")]
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,

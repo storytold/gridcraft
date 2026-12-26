@@ -2462,6 +2462,11 @@ fn pdf_output_tracks_opened_and_saved_files_after_rename() {
     std::fs::rename(&source, &moved).unwrap();
     session.execute("file.save", json!({})).unwrap();
     session.execute("file.save", json!({})).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(1).open(&source).unwrap();
+    }
     std::fs::rename(&source, &saved).unwrap();
     for path in [&moved, &saved] {
         let original = std::fs::read(path).unwrap();
@@ -2555,4 +2560,48 @@ fn pdf_output_keeps_the_open_file_when_the_resolved_folder_is_not_utf8() {
         assert!(err.to_string().contains("source workbook"), "{err}");
         assert_eq!(std::fs::read(&source).unwrap(), original);
     }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn pdf_output_refuses_a_workbook_moved_into_place_during_render() {
+    for existing in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.xlsx");
+        let report = dir.path().join("report.pdf");
+        let mut session = s();
+        session.execute("file.save", json!({"path": source})).unwrap();
+        let original = std::fs::read(&source).unwrap();
+        if existing {
+            std::fs::write(&report, b"previous").unwrap();
+        }
+        let args = json!({"path": report});
+        let target = pdf_output_path(&session, &args, "file.exportPdf").unwrap().unwrap();
+        std::fs::rename(&source, &report).unwrap();
+        assert!(target.write(b"pdf").is_err());
+        assert_eq!(std::fs::read(&report).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn confined_pdf_does_not_probe_an_uploaded_path_outside_both_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("output");
+    std::fs::create_dir(&output).unwrap();
+    let report = output.join("report.pdf");
+    let outside = dir.path().join("outside.xlsx");
+    std::fs::write(&outside, b"source").unwrap();
+    std::fs::hard_link(&outside, &report).unwrap();
+    let roots = crate::file_access::AutomationRoots::new(None, Some(&output)).unwrap();
+    let mut session = s();
+    session.doc_mut().unwrap().read_only_source = Some(outside.to_string_lossy().into_owned());
+    let args = json!({"path": report});
+    let check = || crate::file_access::confine(roots.as_ref(), || pdf_output_path(&session, &args, "file.print").err().unwrap().to_string());
+    let alias = check();
+    assert!(alias.contains("outside the write root"), "{alias}");
+    std::fs::remove_file(&report).unwrap();
+    std::fs::write(&report, b"unrelated").unwrap();
+    assert_eq!(alias, check());
 }

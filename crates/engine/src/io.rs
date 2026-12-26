@@ -1149,6 +1149,21 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     WriteTarget::prepare(path)?.write(bytes)
 }
 
+#[cfg(any(unix, windows))]
+mod guarded;
+
+#[cfg(any(unix, windows))]
+pub(crate) fn matches_file(file: &same_file::Handle, id: Option<&FileIdentity>) -> bool {
+    #[cfg(unix)]
+    {
+        Some(&(file.dev(), file.ino())) == id
+    }
+    #[cfg(windows)]
+    {
+        Some(file) == id
+    }
+}
+
 /// Authorize and pin the parent before checking a destination or rendering a PDF.
 pub(crate) struct WriteTarget<'a> {
     pub(crate) path: &'a str,
@@ -1158,6 +1173,8 @@ pub(crate) struct WriteTarget<'a> {
     name: std::ffi::OsString,
     #[cfg(not(target_arch = "wasm32"))]
     desktop: bool,
+    #[cfg(any(unix, windows))]
+    guard: Option<Option<FileIdentity>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1166,7 +1183,14 @@ impl<'a> WriteTarget<'a> {
         script_sandbox_check(path)?;
         let roots = crate::file_access::current();
         let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
-        Ok(Self { path, dir, name, desktop: roots.is_none() })
+        Ok(Self {
+            path,
+            dir,
+            name,
+            desktop: roots.is_none(),
+            #[cfg(any(unix, windows))]
+            guard: None,
+        })
     }
 
     fn desktop_link(&self) -> bool {
@@ -1181,7 +1205,18 @@ impl<'a> WriteTarget<'a> {
 
     /// A missing leaf is new. An existing entry whose identity is unknown is not.
     #[cfg(any(unix, windows))]
-    pub(crate) fn pdf_identity(&self) -> Result<Option<FileIdentity>> {
+    pub(crate) fn guard_entry(&mut self) -> Result<Option<FileIdentity>> {
+        let leaf = guarded::entry(&self.dir, &self.name).map_err(|e| EngineError::Other(format!("{}: {e}", self.path)))?;
+        let identity = self.identity()?;
+        if guarded::entry(&self.dir, &self.name).map_err(|e| EngineError::Other(format!("{}: {e}", self.path)))? != leaf {
+            return Err(EngineError::Other("Output changed during selection".into()));
+        }
+        self.guard = Some(leaf);
+        Ok(identity)
+    }
+
+    #[cfg(any(unix, windows))]
+    pub(crate) fn identity(&self) -> Result<Option<FileIdentity>> {
         let err = |e| EngineError::Other(format!("{}: {e}", self.path));
         let metadata = match self.metadata() {
             Ok(m) if m.is_file() => m,
@@ -1202,12 +1237,7 @@ impl<'a> WriteTarget<'a> {
         #[cfg(windows)]
         {
             let _ = metadata;
-            self.dir
-                .open(&self.name)
-                .and_then(|f| same_file::Handle::from_file(f.into_std()))
-                .or_else(|e| if self.desktop_link() { same_file::Handle::from_path(self.path) } else { Err(e) })
-                .map(Some)
-                .map_err(err)
+            guarded::identity(&self.dir, &self.name).map(Some).map_err(err)
         }
     }
 
@@ -1217,6 +1247,10 @@ impl<'a> WriteTarget<'a> {
 
     pub(crate) fn write_identified(self, bytes: &[u8]) -> Result<same_file::Handle> {
         let metadata = self.metadata();
+        #[cfg(any(unix, windows))]
+        if let Some(expected) = self.guard {
+            return guarded::publish(&self.dir, &self.name, expected, bytes, metadata).map_err(|e| EngineError::Other(format!("{}: {e}", self.path)));
+        }
         let Self { path, dir, name, .. } = self;
         atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
     }
@@ -1309,7 +1343,18 @@ fn atomic_write(
     // Windows opens share delete access, so the handle permits rename and replacement.
     #[cfg(not(unix))]
     let file = file.into_std();
-    let result = result.and_then(|()| same_file::Handle::from_file(file)).and_then(|handle| dir.rename(&tmp, dir, name).map(|()| handle));
+    let result = result.and_then(|()| same_file::Handle::from_file(file)).and_then(|handle| {
+        #[cfg(windows)]
+        let handle = {
+            let retained = guarded::identity(dir, std::ffi::OsStr::new(&tmp))?;
+            if retained != handle {
+                return Err(std::io::Error::other("Staged save changed before publication"));
+            }
+            drop(handle);
+            retained
+        };
+        dir.rename(&tmp, dir, name).map(|()| handle)
+    });
     if result.is_err() {
         let _ = dir.remove_file(&tmp);
     }
