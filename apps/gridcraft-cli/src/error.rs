@@ -16,6 +16,10 @@ pub(crate) enum CliError {
     OutputFormat { out: String },
     #[error("{} is the workbook {}: writing it would replace the input (pass --overwrite to replace it)", out.display(), input.display())]
     WouldReplace { out: PathBuf, input: PathBuf },
+    #[error(
+        "{input}: the import dropped or altered content ({lossy} import warning(s) above); the output may be incomplete — re-run with --allow-lossy to accept it"
+    )]
+    LossyImport { input: String, lossy: usize },
     #[error("step {step} ({origin}, {id}): {message}")]
     Step { step: usize, origin: String, id: String, message: String },
     #[error("{origin}: {source}")]

@@ -43,13 +43,31 @@ fn exec(io: &mut Io, s: &mut Session, id: &str, params: Value) -> Result<Value, 
     r
 }
 
-fn open(io: &mut Io, path: &std::path::Path, region: Option<&'static Region>) -> Result<Session, CliError> {
+/// Opens `path` and returns the session with the number of import warnings that report lost or
+/// altered content: every `file.open` warning except the purely informational
+/// [`gridcraft_engine::io::DECRYPTED_NOTICE`] (the rule `file.open` shows warnings by).
+fn open(io: &mut Io, path: &std::path::Path, region: Option<&'static Region>) -> Result<(Session, usize), CliError> {
     let mut s = Session::new();
     if let Some(region) = region {
         s.set_region_override(region);
     }
-    exec(io, &mut s, "file.open", json!({"path": unicode(path)?}))?;
-    Ok(s)
+    let r = exec(io, &mut s, "file.open", json!({"path": unicode(path)?}))?;
+    Ok((s, lossy_warnings(&r)))
+}
+
+/// The lossy warnings in a `file.open` result: all of them except the informational
+/// [`gridcraft_engine::io::DECRYPTED_NOTICE`].
+fn lossy_warnings(r: &Value) -> usize {
+    r.get("warnings").and_then(Value::as_array).map_or(0, |w| w.iter().filter(|w| w.as_str() != Some(gridcraft_engine::io::DECRYPTED_NOTICE)).count())
+}
+
+/// A lossy import fails the command unless `--allow-lossy` accepts it. The output is already
+/// written; only the exit status says it may be incomplete (#3353).
+fn lossy_check(input: &str, lossy: usize, allow: bool) -> Result<(), CliError> {
+    if lossy > 0 && !allow {
+        return Err(CliError::LossyImport { input: input.to_owned(), lossy });
+    }
+    Ok(())
 }
 
 fn sample(io: &mut Io, name: &str, region: Option<&'static Region>) -> Result<Session, CliError> {
@@ -133,7 +151,7 @@ fn csv_field(s: &str, delim: char) -> String {
 
 fn info(a: &InfoArgs, io: &mut Io) -> Result<(), CliError> {
     let path = unicode(&a.file)?;
-    let mut s = open(io, &a.file, a.region)?;
+    let (mut s, _) = open(io, &a.file, a.region)?;
     let v = exec(io, &mut s, "document.inspect", json!({}))?;
     if a.json {
         outln!(io, "{}", pretty(&v));
@@ -208,7 +226,8 @@ fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
     if !pdf && gridcraft_engine::io::FileKind::from_path(out).is_none() {
         return Err(CliError::OutputFormat { out: out.to_owned() });
     }
-    let mut s = open(io, &a.input, a.region)?;
+    let (mut s, lossy) = open(io, &a.input, a.region)?;
+    let input = unicode(&a.input)?;
     activate_sheet(io, &mut s, a.sheet.as_deref())?;
     if pdf {
         let result = exec(io, &mut s, "file.exportPdf", json!({"path": out}))?;
@@ -216,7 +235,7 @@ fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
             errln!(io, "Warning: {warning}");
         }
         errln!(io, "wrote {out} ({} bytes, {} pages)", result["bytes"], result["pages"]);
-        return Ok(());
+        return lossy_check(input, lossy, a.allow_lossy);
     }
     for warning in gridcraft_engine::cmd::file::save_losses(&s, "file.save", &json!({"path": out})).messages() {
         errln!(io, "Warning: {warning}");
@@ -225,12 +244,12 @@ fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
     let bytes = gridcraft_engine::io::save_file_bytes(&d.wb, out).map_err(CliError::engine)?;
     gridcraft_engine::io::write_file(out, &bytes).map_err(CliError::engine)?;
     errln!(io, "wrote {out} ({} bytes)", bytes.len());
-    Ok(())
+    lossy_check(input, lossy, a.allow_lossy)
 }
 
 fn eval(a: &EvalArgs, io: &mut Io) -> Result<(), CliError> {
     let mut s = match &a.input {
-        Some(p) => open(io, p, a.region)?,
+        Some(p) => open(io, p, a.region)?.0,
         None => blank(a.region),
     };
     activate_sheet(io, &mut s, a.sheet.as_deref())?;
@@ -295,7 +314,7 @@ fn print_range(io: &mut Io, s: &mut Session, range: Option<&str>, sheet: Option<
 }
 
 fn cat(a: &CatArgs, io: &mut Io) -> Result<(), CliError> {
-    let mut s = open(io, &a.file, a.region)?;
+    let (mut s, _) = open(io, &a.file, a.region)?;
     print_range(io, &mut s, a.range.as_deref(), a.sheet.as_deref(), a.formulas, a.csv)
 }
 
@@ -303,11 +322,12 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
     if let (Some(input), Some(out)) = (&a.input, &a.out) {
         refuse_replace(input, out, a.overwrite)?;
     }
-    let mut s = match (&a.input, &a.sample) {
+    let (mut s, mut lossy) = match (&a.input, &a.sample) {
         (Some(p), _) => open(io, p, a.region)?,
-        (None, Some(name)) => sample(io, name, a.region)?,
-        (None, None) => blank(a.region),
+        (None, Some(name)) => (sample(io, name, a.region)?, 0),
+        (None, None) => (blank(a.region), 0),
     };
+    let mut lossy_from = a.input.as_deref().map(|p| p.display().to_string()).unwrap_or_default();
     let mut step = 0usize;
     for item in &a.steps {
         let cmds: Vec<(String, Value, String)> = match item {
@@ -327,22 +347,38 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
         };
         for (id, p, origin) in cmds {
             step += 1;
+            let open_path = if id == "file.open" { p.get("path").and_then(Value::as_str).map(str::to_string) } else { None };
             let r = exec(io, &mut s, &id, p).map_err(|e| CliError::Step { step, origin, id: id.clone(), message: e.to_string() })?;
+            if id == "file.open" {
+                let counted = lossy_warnings(&r);
+                lossy += counted;
+                // Only a counted warning moves the blame: a later clean open must not be
+                // named as the import that dropped content.
+                if counted > 0
+                    && let Some(path) = open_path
+                {
+                    lossy_from = path;
+                }
+            }
             if !a.quiet && !r.is_null() {
                 outln!(io, "{}", serde_json::to_string(&json!({"command": id, "result": r})).unwrap_or_default());
             }
         }
     }
+    // A saved workbook from a lossy import fails the run; the `--print`s still run first, so the
+    // failure only changes the exit status.
+    let mut lossy_out = Ok(());
     if let Some(out) = &a.out {
         let out = unicode(out)?;
         let r = exec(io, &mut s, "file.save", json!({"path": out}))?;
         errln!(io, "wrote {out} ({} bytes)", r["bytes"]);
+        lossy_out = lossy_check(&lossy_from, lossy, a.allow_lossy);
     }
     for range in &a.print {
         let range = if range.is_empty() || range == "used" { None } else { Some(range.as_str()) };
         print_range(io, &mut s, range, a.sheet.as_deref(), a.formulas, a.csv)?;
     }
-    Ok(())
+    lossy_out
 }
 
 fn commands(a: &ListArgs, io: &mut Io) -> Result<(), CliError> {
@@ -409,7 +445,7 @@ const CONNECT_DEPRECATED: &str = "gridcraft-cli: --connect is deprecated and wil
 /// The session a headless `mcp` serves: `--in` (read through the roots when they are given), `--sample`, or a blank one.
 fn mcp_session(io: &mut Io, a: &McpArgs) -> Result<Session, CliError> {
     match (&a.input, &a.sample) {
-        (Some(p), _) => open(io, p, a.region),
+        (Some(p), _) => Ok(open(io, p, a.region)?.0),
         (None, Some(name)) => sample(io, name, a.region),
         (None, None) => Ok(blank(a.region)),
     }
@@ -520,6 +556,146 @@ mod tests {
         let pdf = std::fs::read(&output).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(pdf.windows(b"/URI (https://example.org)".len()).any(|w| w == b"/URI (https://example.org)"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A fresh per-test temp dir holding a CSV whose every date is ambiguous (day or month
+    /// first), so the import guesses the order and warns about it.
+    fn warned_csv(test: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("gridcraft-cli-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("dates.csv");
+        std::fs::write(&input, "when,amount\n03/04/2026,1\n05/06/2026,2\n07/08/2026,3\n").unwrap();
+        let input = input.to_string_lossy().into_owned();
+        (dir, input)
+    }
+
+    fn path(p: &std::path::Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    fn run_cli(args: &[&str]) -> (i32, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = crate::run(args.iter().copied(), &mut out, &mut err);
+        (code, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned())
+    }
+
+    #[test]
+    fn convert_fails_when_the_import_warns() {
+        // A lossy import used to write the output and exit 0, so a script shipped a cut-off
+        // workbook as a success (#3353).
+        let (dir, input) = warned_csv("lossy");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let (_, lossy) = open(&mut Io { out: &mut out, err: &mut err }, Path::new(&input), None).unwrap();
+        assert!(lossy > 0, "the fixture must produce an import warning");
+        let output = dir.join("dates.xlsx");
+        let out_s = path(&output);
+        let (code, _, e) = run_cli(&["convert", &input, &out_s]);
+        assert_eq!(code, 1, "a lossy import fails: {e}");
+        assert!(e.contains(&input) && e.contains("--allow-lossy") && e.contains(&format!("({lossy} import warning(s) above)")), "{e}");
+        // The output is still written; only the exit status changes.
+        assert!(std::fs::read(&output).unwrap().starts_with(b"PK"));
+        // The PDF path, which returns separately, is covered too.
+        let pdf = dir.join("dates.pdf");
+        let pdf_s = path(&pdf);
+        let (code, _, e) = run_cli(&["convert", &input, &pdf_s]);
+        assert_eq!(code, 1, "a lossy PDF import fails: {e}");
+        assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn convert_allow_lossy_accepts_a_warned_import() {
+        let (dir, input) = warned_csv("allow-lossy");
+        let output = dir.join("dates.xlsx");
+        let out_s = path(&output);
+        let (code, _, e) = run_cli(&["convert", &input, &out_s, "--allow-lossy"]);
+        assert_eq!(code, 0, "{e}");
+        assert!(std::fs::read(&output).unwrap().starts_with(b"PK"));
+        let pdf = dir.join("dates.pdf");
+        let pdf_s = path(&pdf);
+        let (code, _, e) = run_cli(&["convert", &input, &pdf_s, "--allow-lossy"]);
+        assert_eq!(code, 0, "{e}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn convert_succeeds_on_a_clean_import() {
+        let dir = std::env::temp_dir().join(format!("gridcraft-cli-clean-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("clean.xlsx");
+        let output = dir.join("copy.xlsx");
+        let mut s = blank(None);
+        s.execute("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+        let bytes = gridcraft_engine::io::save_file_bytes(&s.doc().unwrap().wb, &path(&input)).unwrap();
+        gridcraft_engine::io::write_file(&path(&input), &bytes).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(open(&mut Io { out: &mut out, err: &mut err }, &input, None).unwrap().1, 0);
+        let (in_s, out_s) = (path(&input), path(&output));
+        let (code, _, e) = run_cli(&["convert", &in_s, &out_s]);
+        assert_eq!(code, 0, "{e}");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io { out: &mut out, err: &mut err };
+        let (mut s, lossy) = open(&mut io, &output, None).unwrap();
+        assert_eq!(lossy, 0);
+        assert_eq!(value_text(&exec(&mut io, &mut s, "sheet.read", json!({"range": "A1"})).unwrap()["values"]), "42");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn run_fails_when_a_command_opens_a_warned_import() {
+        // A file.open issued as a command replaces the workbook; its warnings count too, or
+        // the save that follows ships the lossy content with a success status.
+        let (dir, input) = warned_csv("run-cmd-open");
+        let output = dir.join("dates.xlsx");
+        let out_s = path(&output);
+        let open_cmd = format!("file.open={}", json!({"path": input}));
+        let (code, _, e) = run_cli(&["run", "--quiet", "--cmd", &open_cmd, "--out", &out_s]);
+        assert_eq!(code, 1, "a warned import opened by a command fails the run: {e}");
+        assert!(e.contains("--allow-lossy"), "{e}");
+        assert!(std::fs::read(&output).unwrap().starts_with(b"PK"));
+        let (code, _, e) = run_cli(&["run", "--quiet", "--cmd", &open_cmd, "--out", &out_s, "--allow-lossy"]);
+        assert_eq!(code, 0, "{e}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn run_blames_the_lossy_import_not_a_later_clean_open() {
+        // A clean file.open after a lossy import must not take the blame: the failure
+        // names the import that actually dropped content.
+        let (dir, input) = warned_csv("run-blame");
+        let clean = dir.join("clean.xlsx");
+        let clean_s = path(&clean);
+        let mut s = blank(None);
+        s.execute("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+        let bytes = gridcraft_engine::io::save_file_bytes(&s.doc().unwrap().wb, &clean_s).unwrap();
+        gridcraft_engine::io::write_file(&clean_s, &bytes).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(open(&mut Io { out: &mut out, err: &mut err }, &clean, None).unwrap().1, 0, "the second open must be clean");
+        let output = dir.join("dates.xlsx");
+        let out_s = path(&output);
+        let open_cmd = format!("file.open={}", json!({"path": clean_s}));
+        let (code, _, e) = run_cli(&["run", "--in", &input, "--quiet", "--cmd", &open_cmd, "--out", &out_s]);
+        assert_eq!(code, 1, "the lossy --in import still fails the run: {e}");
+        assert!(e.contains(&input), "{e}");
+        assert!(!e.contains(&clean_s), "{e}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn run_fails_when_the_import_warns_and_writes_out() {
+        let (dir, input) = warned_csv("run-lossy");
+        let output = dir.join("dates.xlsx");
+        let out_s = path(&output);
+        let (code, _, e) = run_cli(&["run", "--in", &input, "--quiet", "--out", &out_s]);
+        assert_eq!(code, 1, "a lossy import saved fails: {e}");
+        assert!(e.contains("--allow-lossy"), "{e}");
+        assert!(std::fs::read(&output).unwrap().starts_with(b"PK"));
+        let (code, _, e) = run_cli(&["run", "--in", &input, "--quiet", "--out", &out_s, "--allow-lossy"]);
+        assert_eq!(code, 0, "{e}");
+        // Without --out nothing is shipped, so the run does not fail for the warning.
+        let (code, _, e) = run_cli(&["run", "--in", &input, "--quiet", "--cmd", r#"cell.set={"cell":"C1","input":"1"}"#]);
+        assert_eq!(code, 0, "{e}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

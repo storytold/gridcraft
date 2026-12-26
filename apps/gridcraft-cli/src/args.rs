@@ -36,6 +36,8 @@ pub(crate) enum Command {
     #[command(after_help = EXIT_STATUS)]
     Info(InfoArgs),
     /// Convert a workbook: xlsx, csv, tsv, json, html or pdf, by the extension of OUT
+    ///
+    /// Exits 1 if the import dropped or altered content, unless `--allow-lossy` is given.
     #[command(after_help = EXIT_STATUS)]
     Convert(ConvertArgs),
     /// Evaluate one formula, optionally against a workbook
@@ -48,6 +50,9 @@ pub(crate) enum Command {
     #[command(after_help = EXIT_STATUS)]
     Check(CheckArgs),
     /// Run commands and scripts on a workbook, then save or print it
+    ///
+    /// With `--out`, exits 1 if any counted import (the `--in` file, or one opened by a `file.open`
+    /// command) dropped or altered content, unless `--allow-lossy` is given.
     #[command(after_help = format!("{SCRIPT_LINES}\n\n{EXIT_STATUS}"))]
     Run(RunArgs),
     /// List the commands
@@ -99,6 +104,9 @@ pub(crate) struct ConvertArgs {
     /// Allow OUTPUT to replace the input workbook
     #[arg(long)]
     pub(crate) overwrite: bool,
+    /// Accept an import that dropped or altered content (otherwise exit 1)
+    #[arg(long)]
+    pub(crate) allow_lossy: bool,
 }
 
 #[derive(Args, Debug)]
@@ -203,6 +211,9 @@ pub(crate) struct RunArgs {
     /// Allow `--out` to replace `--in`
     #[arg(long, requires = "out")]
     pub(crate) overwrite: bool,
+    /// With `--out`, accept an import that dropped or altered content (otherwise exit 1)
+    #[arg(long)]
+    pub(crate) allow_lossy: bool,
     /// Print a range when the steps are done (`used` or empty: the used range); repeatable
     #[arg(long, value_name = "RANGE")]
     pub(crate) print: Vec<String>,
