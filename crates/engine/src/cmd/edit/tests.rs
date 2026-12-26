@@ -1453,3 +1453,149 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+#[test]
+fn go_to_special_selects_direct_and_transitive_dependencies() {
+    let mut s = Session::new();
+    s.new_workbook();
+    for (cell, input) in [("A1", "1"), ("B1", "=A1+1"), ("C1", "=B1+1")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    for (kind, start, all, expected) in [
+        ("precedents", "C1", false, "B1"),
+        ("precedents", "C1", true, "A1:B1"),
+        ("dependents", "A1", false, "B1"),
+        ("dependents", "A1", true, "B1:C1"),
+    ] {
+        s.execute("selection.set", json!({"cell": start})).unwrap();
+        s.execute("edit.goToSpecial", json!({"kind": kind, "all": all})).unwrap();
+        assert_eq!(s.doc().unwrap().selection.a1(), expected);
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let before = s.doc().unwrap().selection.clone();
+    assert!(s.execute("edit.goToSpecial", json!({"kind": "precedents"})).is_err());
+    assert_eq!(s.doc().unwrap().selection, before);
+}
+
+#[test]
+fn go_to_special_all_precedents_keep_blank_areas_and_empty_formula_nodes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:C3", "values": [["a", "x", 1], ["b", "x", 2], ["a", "y", 3]]})).unwrap();
+    for (cell, input) in [("K1", "=PIVOTBY(A1:A3,B1:B3,C1:C3,LAMBDA(x,SUM(x)))"), ("Z10", "=K1+SUM(D1:D3)+E5")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let k1 = CellRef::parse("K1").unwrap();
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sheet.value(k1), Value::Empty);
+    assert!(sheet.spill_ranges.get(&k1).is_some_and(|r| r.start == k1 && !r.contains(CellRef::parse("Z10").unwrap())));
+    s.execute("selection.set", json!({"cell": "Z10"})).unwrap();
+    s.execute("edit.goToSpecial", json!({"kind": "precedents", "all": true})).unwrap();
+    let selected = &s.doc().unwrap().selection;
+    for cell in ["K1", "D1", "D2", "D3", "E5", "A1", "B2", "C2"] {
+        assert!(selected.contains(CellRef::parse(cell).unwrap()), "{cell}");
+    }
+    assert!(!selected.contains(CellRef::parse("Z10").unwrap()));
+}
+
+#[test]
+fn go_to_special_dependency_selection_respects_merges_and_spill_anchors() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.mergeCells", json!({"range": "C2:C3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Z10", "input": "=SUM(B2:D2)"})).unwrap();
+    s.execute("selection.set", json!({"cell": "Z10"})).unwrap();
+    s.execute("edit.goToSpecial", json!({"kind": "precedents"})).unwrap();
+    let sel = &s.doc().unwrap().selection;
+    for cell in ["B2", "C2", "C3", "D2"] {
+        assert!(sel.contains(CellRef::parse(cell).unwrap()), "{cell}");
+    }
+    for cell in ["B3", "D3", "Z10"] {
+        assert!(!sel.contains(CellRef::parse(cell).unwrap()), "{cell}");
+    }
+    s.execute("cell.set", json!({"cell": "A1", "input": "=X1+SEQUENCE(3)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Z11", "input": "=A2"})).unwrap();
+    let a1 = CellRef::parse("A1").unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().spill_ranges.get(&a1).map(|r| r.a1()), Some("A1:A3".into()));
+    for (all, includes_anchor) in [(false, false), (true, true)] {
+        s.execute("selection.set", json!({"cell": "Z11"})).unwrap();
+        s.execute("edit.goToSpecial", json!({"kind": "precedents", "all": all})).unwrap();
+        let sel = &s.doc().unwrap().selection;
+        assert!(sel.contains(CellRef::parse("A2").unwrap()));
+        assert_eq!(sel.contains(a1), includes_anchor);
+        assert_eq!(sel.contains(CellRef::parse("X1").unwrap()), includes_anchor);
+    }
+}
+
+#[test]
+fn go_to_special_dependency_selection_chooses_only_permitted_cells() {
+    let mut s = Session::new();
+    s.new_workbook();
+    for (cell, input) in [("Z10", "=SUM(A1:B1)"), ("Z11", "=A1")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    for range in ["B1", "Z10:Z11"] {
+        s.execute("home.lockCell", json!({"range": range, "on": false})).unwrap();
+    }
+    s.execute("selection.set", json!({"cell": "Z10"})).unwrap();
+    s.execute("review.protectSheet", json!({"selectLockedCells": false, "selectUnlockedCells": true})).unwrap();
+    s.execute("edit.goToSpecial", json!({"kind": "precedents"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.active, CellRef::parse("B1").unwrap());
+    s.execute("selection.set", json!({"cell": "Z11"})).unwrap();
+    let before = s.doc().unwrap().selection.clone();
+    assert!(s.execute("edit.goToSpecial", json!({"kind": "precedents"})).is_err());
+    assert_eq!(s.doc().unwrap().selection, before);
+}
+
+#[test]
+fn go_to_special_protection_obeys_cell_row_column_style_precedence() {
+    let mut s = Session::new();
+    s.new_workbook();
+    for (range, on) in [("A:A", false), ("1:1", true), ("2:2", false), ("Z10:Z11", false)] {
+        s.execute("home.lockCell", json!({"range": range, "on": on})).unwrap();
+    }
+    // A styled blank that resolves to the default style would be elided by the sparse CellStore.
+    // Keep an actual value so A2 has a durable per-cell lock overriding row 2.
+    s.execute("cell.set", json!({"cell": "A2", "input": "locked override"})).unwrap();
+    s.execute("home.lockCell", json!({"range": "A2", "on": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "Z10", "input": "=SUM(A1:B2)"})).unwrap();
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    assert!(sheet.cells.get(CellRef::parse("A2").unwrap()).is_some());
+    assert!(s.doc().unwrap().wb.styles.get(sheet.style_id(CellRef::parse("A2").unwrap())).protection.locked);
+    assert!(s.doc().unwrap().wb.styles.get(sheet.style_id(CellRef::parse("A1").unwrap())).protection.locked);
+    assert!(s.doc().unwrap().wb.styles.get(sheet.style_id(CellRef::parse("B1").unwrap())).protection.locked);
+    assert!(!s.doc().unwrap().wb.styles.get(sheet.style_id(CellRef::parse("B2").unwrap())).protection.locked);
+    s.execute("cell.set", json!({"cell": "Z11", "input": "=SUM(A1:A2)"})).unwrap();
+    s.execute("selection.set", json!({"cell": "Z10"})).unwrap();
+    s.execute("review.protectSheet", json!({"selectLockedCells": false, "selectUnlockedCells": true})).unwrap();
+    s.execute("edit.goToSpecial", json!({"kind": "precedents"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.active, CellRef::parse("B2").unwrap());
+    s.execute("selection.set", json!({"cell": "Z11"})).unwrap();
+    let before = s.doc().unwrap().selection.clone();
+    assert!(s.execute("edit.goToSpecial", json!({"kind": "precedents"})).is_err());
+    assert_eq!(s.doc().unwrap().selection, before);
+}
+
+#[test]
+fn go_to_special_uses_a_selectable_sheet_and_copies_overlapping_references() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.insertSheet", json!({"name": "Source"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Source!B1", "input": "7"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Sheet1!Z10", "input": "=SUM(A1,Source!B1)"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active_sheet(), 0);
+    s.execute("home.lockCell", json!({"range": "Z10", "on": false})).unwrap();
+    s.execute("selection.set", json!({"cell": "Z10"})).unwrap();
+    s.execute("review.protectSheet", json!({"selectLockedCells": false})).unwrap();
+    s.execute("edit.goToSpecial", json!({"kind": "precedents", "all": true})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active_sheet(), 1);
+    assert_eq!(s.doc().unwrap().selection.active, CellRef::parse("B1").unwrap());
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3], [4]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "Z10", "input": "=SUM(A1:A3,A2:A4)"})).unwrap();
+    s.execute("selection.set", json!({"cell": "Z10"})).unwrap();
+    s.execute("edit.goToSpecial", json!({"kind": "precedents"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.a1(), "A1:A4");
+    let copied = s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(copied["text"].as_str().unwrap().lines().collect::<Vec<_>>(), ["1", "2", "3", "4"]);
+}
