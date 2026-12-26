@@ -95,6 +95,9 @@ fn denied_script_step(id: &str, params: &Json) -> Option<String> {
     None
 }
 
+/// Commands that read the session's clipboard, which a script may use only for a copy made in its own workbook.
+const CLIPBOARD_READERS: [&str; 3] = ["edit.paste", "edit.pasteSpecial", "home.insertCopiedCells"];
+
 pub(super) fn trust_scripts(s: &mut Session, p: &Json) -> Result<Json> {
     // Only a missing `trusted` means "trust"; `"false"`, `0` or `null` are mistakes, not consent.
     let trusted = match p.get("trusted") {
@@ -104,6 +107,23 @@ pub(super) fn trust_scripts(s: &mut Session, p: &Json) -> Result<Json> {
     };
     s.doc_mut()?.scripts_trusted = trusted;
     Ok(json!({"trusted": trusted}))
+}
+
+/// Whether step `id` with `params` takes cells from the session clipboard: not `edit.paste` of explicit
+/// text that differs from it (that pastes the text, see `edit::clipboard::paste`).
+fn reads_clipboard(s: &Session, id: &str, params: &Json) -> bool {
+    if !CLIPBOARD_READERS.contains(&id) {
+        return false;
+    }
+    let trim = |t: &str| t.trim_end_matches(['\r', '\n']).to_string();
+    match (id, str_param(params, "text")) {
+        ("edit.paste", Some(text)) => s.clipboard.as_ref().is_some_and(|c| trim(&c.text) == trim(text)),
+        _ => true,
+    }
+}
+
+fn d_uid(s: &Session) -> Result<u64> {
+    Ok(s.doc()?.uid)
 }
 
 /// Runs a script: the steps of an inline `commands` array, or else the stored script `name`.
@@ -141,10 +161,11 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let _sandbox = crate::io::ScriptSandbox::enter();
+    let home = d_uid(s)?;
     let journal_parent = s.journal_nesting;
     s.journal_nesting = s.journal_nesting.saturating_add(1);
     let saved = s.doc().ok().map(|d| (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.undo.clone(), d.redo.clone()));
-    let run = run_steps(s, &steps);
+    let run = run_steps(s, &steps, home);
     s.journal_nesting = journal_parent;
     if run.is_err()
         && let Some((uid, wb, saved_mark, selection, undo, redo)) = saved
@@ -177,7 +198,7 @@ type RanSteps = (usize, Vec<(String, Json)>, Vec<Json>);
 
 /// Runs a script's steps in order; the first step that fails, or asks to open a link, ends the
 /// run with its error.
-fn run_steps(s: &mut Session, steps: &[Json]) -> Result<RanSteps> {
+fn run_steps(s: &mut Session, steps: &[Json], home: u64) -> Result<RanSteps> {
     let mut n = 0;
     let mut ran_steps: Vec<(String, Json)> = Vec::new();
     let mut journal_steps: Vec<Json> = Vec::new();
@@ -186,9 +207,25 @@ fn run_steps(s: &mut Session, steps: &[Json]) -> Result<RanSteps> {
         if id.starts_with("automate.") {
             continue;
         }
+        if reads_clipboard(s, id, &st["params"]) && s.clipboard.as_ref().is_some_and(|c| c.doc_uid != home) {
+            return Err(bad("automate.runScript", format!("scripts can't run `{id}` on cells copied from another workbook")));
+        }
         let before = s.ui_requests.len();
         let wb_before = s.doc().ok().map(|d| (d.uid, d.wb.clone()));
-        let ran = s.execute(id, st["params"].clone());
+        // A stored step is not the person: an `approve` it carries is not consent to run a macro.
+        let mut params = st["params"].clone();
+        if let Some(o) = params.as_object_mut() {
+            o.remove("approve");
+        }
+        let ran = s.execute(id, params);
+        // A step (a nested macro, an alias of a window command) that switched windows would point the
+        // rest of the script at another workbook: put the script's own back and stop.
+        if s.doc().map(|d| d.uid).ok() != Some(home) {
+            if let Some(i) = s.docs.iter().position(|d| d.uid == home) {
+                s.set_active(i);
+            }
+            return Err(bad("automate.runScript", format!("`{id}` switched to another workbook; scripts stay in their own")));
+        }
         // A step that asks the host to open a URL leaves the app: drop the request and stop.
         if s.ui_requests.get(before..).is_some_and(|new| new.iter().any(|r| matches!(r, crate::UiRequest::OpenUrl(_)))) {
             let mut i = 0;
