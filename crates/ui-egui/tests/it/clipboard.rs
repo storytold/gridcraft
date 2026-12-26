@@ -193,6 +193,62 @@ fn enter_pastes_the_copied_cells_and_ends_copy_mode() {
 }
 
 #[test]
+fn enter_only_moves_once_the_workbook_copied_from_is_closed() {
+    const COPY_HINT: &str = "Select destination and press Enter or choose Paste";
+    for event in [Event::Copy, Event::Cut] {
+        let mut h = harness(Services::default());
+        h.input_mut().events.push(event.clone());
+        h.run_steps(2);
+        assert!(h.query_by_label(COPY_HINT).is_some());
+        let source = h.state().session.active().unwrap().uid;
+        h.state_mut().run("file.close", json!({})).unwrap();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Don't Save").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.document_index(source), None);
+        h.state_mut().run("file.new", json!({})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(COPY_HINT).is_none(), "{event:?}: copy mode is over");
+
+        h.state_mut().run("selection.set", json!({"cell": "C3"})).unwrap();
+        h.input_mut().events.push(Event::Text("keep".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(value_at(&h, "C3"), Some(Value::from("keep")));
+        h.state_mut().run("selection.set", json!({"cell": "C3"})).unwrap();
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(value_at(&h, "C3"), Some(Value::from("keep")), "{event:?}: Enter does not paste");
+        assert_eq!(h.state().session.active().map(|d| d.selection.active.a1()), Some("C4".to_string()));
+
+        h.input_mut().events.push(Event::Paste("Name\tScore\nAda\t42\n".into()));
+        h.run_steps(2);
+        assert!(h.state().message.is_none(), "{:?}", h.state().message);
+        assert_eq!(value_at(&h, "C4"), Some(Value::from("Name")), "{event:?}: asking for a paste still pastes");
+        assert_eq!(value_at(&h, "D5"), Some(Value::number(42.0)));
+    }
+}
+
+#[test]
+fn enter_pastes_into_another_workbook_while_the_one_copied_from_is_open() {
+    let mut h = harness(Services::default());
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    for _ in 0..2 {
+        h.state_mut().run("file.new", json!({})).unwrap();
+        h.run_steps(2);
+    }
+    h.state_mut().run("file.close", json!({})).unwrap();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().session.documents().len(), 2);
+    assert_eq!(value_at(&h, "A1"), Some(Value::from("Name")), "closing a third workbook leaves the copy marked");
+    assert!(h.state().session.active().is_some_and(|d| d.is_dirty()), "pasted in the active workbook, not read from the source");
+}
+
+#[test]
 fn ribbon_paste_arrow_opens_options_without_pasting() {
     const OPTIONS: &str = "Paste options";
     let mut h = harness(Services::default());

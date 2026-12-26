@@ -120,7 +120,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                         app.grid.ensure_visible = true;
                     }
                     // Excel: Enter while a copied range is marked pastes it and ends copy mode.
-                    Key::Enter if !m.alt && !m.ctrl && !shift && !cmd && app.session.clipboard.is_some() => {
+                    Key::Enter if !m.alt && !m.ctrl && !shift && !cmd && app.session.copy_mode().is_some() => {
                         app.run_or_alert("edit.paste", json!({}));
                         app.session.clipboard = None;
                         app.grid.ensure_visible = true;

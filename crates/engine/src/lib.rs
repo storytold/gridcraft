@@ -861,6 +861,11 @@ impl Session {
     pub fn document_index(&self, uid: u64) -> Option<usize> {
         self.docs.iter().position(|d| d.uid == uid)
     }
+    /// The copied or cut cells while copy mode is on. It ends when their workbook closes; what the
+    /// clipboard still holds can then only be pasted by asking for a paste.
+    pub fn copy_mode(&self) -> Option<&Clipboard> {
+        self.clipboard.as_ref().filter(|clip| self.document_index(clip.doc_uid).is_some())
+    }
     pub fn active_mut(&mut self) -> Option<&mut DocState> {
         self.docs.get_mut(self.active)
     }
