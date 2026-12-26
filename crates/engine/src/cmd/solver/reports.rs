@@ -267,12 +267,18 @@ fn limits_report(d: &DocState, sh: &Sheet, inp: &ReportInput) -> Result<Lines> {
 /// What happens to a Sensitivity report the model allows but the solution doesn't: `Refuse`
 /// fails the call before anything changes; `Skip` leaves the report out, with its reason, and
 /// writes the others. `optimum` is false when the solve stopped before an optimum, so the
-/// report isn't attempted.
+/// report isn't attempted; `rounded` says that was because rounding to the displayed precision
+/// moved the solution off the method's optimum.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum NotOptimal {
     Refuse,
-    Skip { optimum: bool },
+    Skip { optimum: bool, rounded: bool },
 }
+
+/// Why a Sensitivity report is left out when rounding to the displayed precision made the
+/// solution worse than the method's own.
+pub(super) const ROUNDED_NOT_OPTIMAL: &str =
+    "Solver rounded the solution to the displayed precision, so it may not be the best one and the Sensitivity report was not written.";
 
 /// The reports left out under [`NotOptimal::Skip`], as `{report, reason}`.
 pub(super) type Skipped = Vec<Json>;
@@ -309,9 +315,11 @@ pub(super) fn prepare_reports(
         let lines = match k {
             ReportKind::Answer => answer_report(d, sh, inp),
             ReportKind::Sensitivity => match not_optimal {
-                NotOptimal::Skip { optimum } => {
+                NotOptimal::Skip { optimum, rounded } => {
                     let got = if optimum {
                         sensitivity_report(d, sh, inp).map_err(|e| e.to_string())
+                    } else if rounded {
+                        Err(ROUNDED_NOT_OPTIMAL.to_string())
                     } else {
                         Err("Solver did not reach an optimal solution, so the Sensitivity report was not written.".to_string())
                     };
@@ -364,7 +372,7 @@ pub(super) fn write_reports(cx: &mut Ctx, at: usize, built: Vec<(String, Lines)>
         }
         cx.wb.sheets.insert(at + i, std::sync::Arc::new(sheet));
     }
-    for nm in cx.wb.names.iter_mut() {
+    for nm in cx.wb.names_mut().iter_mut() {
         if let Some(sc) = nm.scope.as_mut()
             && *sc >= at
         {
@@ -432,7 +440,8 @@ pub(super) fn report(s: &mut Session, p: &Json) -> Result<Json> {
     let budget = model.max_evals;
     let message = str_param(p, "message").unwrap_or("").chars().take(500).collect();
     let inp = ReportInput { model: &model, prob: &prob, original, solution, message, budget };
-    let not_optimal = if bool_param(p, "skipNotOptimal").unwrap_or(false) { NotOptimal::Skip { optimum: true } } else { NotOptimal::Refuse };
+    let not_optimal =
+        if bool_param(p, "skipNotOptimal").unwrap_or(false) { NotOptimal::Skip { optimum: true, rounded: false } } else { NotOptimal::Refuse };
     let (built, skipped) = prepare_reports(s.doc()?, &kinds, &inp, not_optimal)?;
     // Nothing left to write (every report skipped): no edit, so no Undo step.
     let sheets = if built.is_empty() { Vec::new() } else { edit(s, |cx| Ok(write_reports(cx, model.sheet, built)))? };

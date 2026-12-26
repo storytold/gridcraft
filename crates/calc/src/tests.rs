@@ -3,6 +3,11 @@ use gridcraft_model::{Cell, Formula, Workbook};
 
 use crate::Calc;
 
+mod iterative_names;
+mod name_forms;
+mod names;
+mod reference_order;
+
 fn c(s: &str) -> CellRef {
     CellRef::parse(s).unwrap()
 }
@@ -33,6 +38,29 @@ impl T {
     }
 }
 
+/// The cells whose values in `ours` and `theirs` differ, labelled `Sheet!A1`, with both values,
+/// `what` naming the second.
+fn value_differences(ours: &Workbook, theirs: &Workbook, what: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (mine, other) in ours.sheets.iter().zip(&theirs.sheets) {
+        let cells: std::collections::BTreeSet<CellRef> =
+            [mine, other].iter().flat_map(|sheet| sheet.cells.iter().map(|(at, _)| at).chain(sheet.spill.keys().copied())).collect();
+        for at in cells {
+            if mine.value(at) != other.value(at) {
+                wrong.push(format!("{}!{}: {:?}, {what} {:?}", mine.name, at.a1(), mine.value(at), other.value(at)));
+            }
+        }
+    }
+    wrong
+}
+
+/// The cells of `t` whose values a full recalculation of a copy gives otherwise.
+fn full_recalc_differences(t: &T) -> Vec<String> {
+    let mut full = t.wb.clone();
+    Calc::new().recalc_all(&mut full);
+    value_differences(&t.wb, &full, "full recalculation")
+}
+
 #[test]
 fn spill_range_operator() {
     let mut t = T::new();
@@ -46,15 +74,15 @@ fn spill_range_operator() {
     assert_eq!((t.num("C1"), t.num("C2")), (15.0, 5.0));
     t.set("A1", "2");
     assert_eq!((t.num("C1"), t.num("C2")), (3.0, 2.0));
-    // A blocked spill, or a cell that doesn't spill, gives #REF!.
+    // A blocked spill gives the anchor's #SPILL!, and a cell that doesn't spill gives #REF!.
     t.set("B2", "x");
-    assert_eq!(t.get("C1"), Value::Error(CellError::Ref));
+    assert_eq!(t.get("C1"), Value::Error(CellError::Spill));
     t.set("B2", "");
     assert_eq!(t.num("C1"), 3.0);
     t.set("D1", "=SUM(A1#)");
     assert_eq!(t.get("D1"), Value::Error(CellError::Ref));
     // Through a defined name.
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Seq".into(),
         scope: None,
         formula: "Sheet1!$B$1#".into(),
@@ -65,6 +93,39 @@ fn spill_range_operator() {
     assert_eq!(t.num("E1"), 30.0);
     t.set("A1", "4");
     assert_eq!(t.num("E1"), 100.0);
+}
+
+#[test]
+fn spill_reference_passes_on_an_anchor_error() {
+    let mut t = T::new();
+    t.set("A1", "=1/0");
+    t.set("B1", "=SUM(A1#)");
+    t.set("C1", "=ROWS(A1#)");
+    t.set("D1", "=ISREF(A1#)");
+    assert_eq!((t.get("B1"), t.get("C1"), t.get("D1")), (Value::Error(CellError::Div0), Value::Error(CellError::Div0), Value::Bool(false)));
+    t.set("A1", "=NA()");
+    assert_eq!((t.get("B1"), t.get("C1"), t.get("D1")), (Value::Error(CellError::NA), Value::Error(CellError::NA), Value::Bool(false)));
+    // A literal error constant (not a formula) and an ordinary value are still #REF!.
+    t.set("A1", "#N/A");
+    assert_eq!((t.get("B1"), t.get("C1"), t.get("D1")), (Value::Error(CellError::Ref), Value::Error(CellError::Ref), Value::Bool(false)));
+    t.set("A1", "7");
+    assert_eq!((t.get("B1"), t.get("C1"), t.get("D1")), (Value::Error(CellError::Ref), Value::Error(CellError::Ref), Value::Bool(false)));
+    // A blocked spill reads as #SPILL!, and an unblocked one still spills and sums.
+    t.set("A2", "9");
+    t.set("A1", "=SEQUENCE(2)");
+    assert_eq!((t.get("B1"), t.get("C1"), t.get("D1")), (Value::Error(CellError::Spill), Value::Error(CellError::Spill), Value::Bool(false)));
+    t.set("A2", "");
+    assert_eq!((t.num("B1"), t.num("C1"), t.get("D1")), (3.0, 2.0, Value::Bool(true)));
+    // A live 1x1 or multi-cell spill whose elements are errors still keeps its reference.
+    t.set("A1", "=SEQUENCE(1)/0");
+    assert_eq!((t.get("B1"), t.num("C1"), t.get("D1")), (Value::Error(CellError::Div0), 1.0, Value::Bool(true)));
+    t.set("A1", "=SEQUENCE(3)/0");
+    t.set("E1", "=SUM(A2#)");
+    t.set("F1", "=ROWS(A2#)");
+    t.set("G1", "=ISREF(A2#)");
+    assert_eq!((t.get("B1"), t.num("C1"), t.get("D1")), (Value::Error(CellError::Div0), 3.0, Value::Bool(true)));
+    // A spilled child cell is not an anchor, so # on it gives #REF!.
+    assert_eq!((t.get("E1"), t.get("F1"), t.get("G1")), (Value::Error(CellError::Ref), Value::Error(CellError::Ref), Value::Bool(false)));
 }
 
 #[test]
@@ -787,7 +848,7 @@ fn formulas_reading_an_array_that_loses_a_spill_conflict_read_spill_errors() {
     t.calc.recalc_all(&mut t.wb);
     let spill = Value::Error(CellError::Spill);
     assert_eq!((t.num("B2"), t.get("A2"), t.get("D2")), (2.0, spill.clone(), spill));
-    assert_eq!((t.get("C2"), t.num("E2"), t.get("F2"), t.num("G2")), (Value::Empty, 0.0, Value::Error(CellError::Ref), 0.0));
+    assert_eq!((t.get("C2"), t.num("E2"), t.get("F2"), t.num("G2")), (Value::Empty, 0.0, Value::Error(CellError::Spill), 0.0));
 }
 
 #[test]
@@ -911,7 +972,7 @@ fn references_functions() {
     t.set("C2", "=INDIRECT(\"A3\",FALSE)");
     assert_eq!(t.get("C2"), Value::Error(CellError::Ref));
     // Defined names don't depend on the reference style.
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Third".into(),
         scope: None,
         formula: "Sheet1!$A$3".into(),
@@ -962,12 +1023,84 @@ fn indirect_r1c1_valid_references() {
 }
 
 #[test]
+fn indirect_uses_the_workbook_convention_and_distinguishes_omission_from_a_gap() {
+    use gridcraft_model::IndirectReferenceSyntax::{ExcelA1, ExcelR1C1};
+
+    let mut t = T::new();
+    t.set("A1", "41");
+    let bad_ref = Value::Error(CellError::Ref);
+    let value = Value::Number(41.0);
+    for (setting, a1, r1c1, missing) in
+        [(None, &value, &bad_ref, &bad_ref), (Some(ExcelA1), &value, &bad_ref, &value), (Some(ExcelR1C1), &bad_ref, &value, &value)]
+    {
+        t.wb.calc.indirect_reference_syntax = setting;
+        t.wb.calc.r1c1 = setting == Some(ExcelA1);
+        for (formula, expected) in [
+            (r#"=INDIRECT("A1")"#, a1),
+            (r#"=INDIRECT("R1C1")"#, r1c1),
+            (r#"=INDIRECT("R1C1",)"#, missing),
+            (r#"=INDIRECT("R1C1",FALSE)"#, &value),
+            (r#"=INDIRECT("A1",TRUE)"#, a1),
+        ] {
+            t.set("B2", formula);
+            assert_eq!(&t.get("B2"), expected, "{setting:?} {formula}");
+        }
+    }
+    t.wb.calc.indirect_reference_syntax = Some(ExcelA1);
+    for (formula, expected) in [
+        (r#"=INDIRECT("R1C1","0")"#, value),
+        (r#"=INDIRECT("R1C1",A2)"#, Value::Number(41.0)),
+        (r#"=INDIRECT("R1C1","")"#, Value::Error(CellError::Value)),
+        (r#"=INDIRECT("R1C1","x")"#, Value::Error(CellError::Value)),
+        (r#"=INDIRECT("R1C1",1/0)"#, Value::Error(CellError::Div0)),
+    ] {
+        t.set("B2", formula);
+        assert_eq!(t.get("B2"), expected, "{formula}");
+    }
+}
+
+#[test]
+fn indirect_calc_qualifiers_resolve_quotes_and_ranges_in_the_selected_dialect() {
+    use gridcraft_model::IndirectReferenceSyntax::{CalcA1, CalcA1ExcelA1, ExcelA1, Unspecified};
+
+    let mut t = T::new();
+    t.set("A1", "41");
+    let mut sheet = gridcraft_model::Sheet::new("O'Brien.Q1");
+    sheet.set_value(c("A1"), Value::Number(71.0));
+    sheet.set_value(c("A2"), Value::Number(3.0));
+    t.wb.sheets.push(sheet.into());
+    let bad_ref = Value::Error(CellError::Ref);
+    for (setting, dot, bang, range) in [
+        (CalcA1, Value::Number(71.0), bad_ref.clone(), Value::Number(74.0)),
+        (CalcA1ExcelA1, Value::Number(71.0), Value::Number(71.0), Value::Number(74.0)),
+        (ExcelA1, bad_ref.clone(), Value::Number(71.0), bad_ref.clone()),
+        (Unspecified, Value::Number(71.0), bad_ref.clone(), Value::Number(74.0)),
+    ] {
+        t.wb.calc.indirect_reference_syntax = Some(setting);
+        let calc_range = |sum| if setting == ExcelA1 { bad_ref.clone() } else { Value::Number(sum) };
+        for (formula, expected) in [
+            (r#"=INDIRECT("'O''Brien.Q1'.A1")"#, dot),
+            (r#"=INDIRECT("'O''Brien.Q1'!A1")"#, bang),
+            (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:'O''Brien.Q1'.A2"))"#, range),
+            (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:'O''Brien.Q1'!A2"))"#, bad_ref.clone()),
+            (r#"=SUM(INDIRECT("A1:Sheet1.A2"))"#, calc_range(41.0)),
+            (r#"=SUM(INDIRECT("A1:$'O''Brien.Q1'.$A$2"))"#, calc_range(115.0)),
+            (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:A2"))"#, calc_range(74.0)),
+            (r#"=SUM(INDIRECT("A1:Missing.A2"))"#, bad_ref.clone()),
+        ] {
+            t.set("B1", formula);
+            assert_eq!(t.get("B1"), expected, "{setting:?} {formula}");
+        }
+    }
+}
+
+#[test]
 fn relative_names() {
     let mut t = T::new();
     // As files store them: relative to A1. `Left` is the cell to the left, `Above3` the three
     // cells above, `Mixed` column A of the same row.
     for (name, formula) in [("Left", "Sheet1!XFD1"), ("Above3", "Sheet1!A1048574:A1048576"), ("Mixed", "Sheet1!$A1")] {
-        t.wb.names.push(gridcraft_model::DefinedName {
+        t.wb.names_mut().push(gridcraft_model::DefinedName {
             name: name.into(),
             scope: None,
             formula: formula.into(),
@@ -1112,6 +1245,48 @@ fn functions_given_by_name() {
 }
 
 #[test]
+fn pivotby_sorts_both_axes_by_their_totals() {
+    // iluebbe reported the two value-sort cases in #1456 and tested them and the hidden-total
+    // fallback in #981. The retained Excel 16.0 build 20326 replay also checks both label sorts.
+    let row_fields = r#"{"a";"b";"c"}"#;
+    let repeated_col = r#"{"x";"x";"y"}"#;
+    let distinct_cols = r#"{"x";"y";"z"}"#;
+    let cases = [
+        (repeated_col, "{3;1;2}", ",,,2", "A1:D5", "|x|y|Total|b|1||1|c||2|2|a|3||3|Total|4|2|6"),
+        (distinct_cols, "{3;1;2}", ",,,,,2", "A1:E5", "|y|z|x|Total|a|||3|3|b|1|||1|c||2||2|Total|1|2|3|6"),
+        (repeated_col, "{3;1;2}", ",,,1", "A1:D5", "|x|y|Total|a|3||3|b|1||1|c||2|2|Total|4|2|6"),
+        (distinct_cols, "{3;1;2}", ",,,,,1", "A1:E5", "|x|y|z|Total|a|3|||3|b||1||1|c|||2|2|Total|3|1|2|6"),
+        (repeated_col, "{3;1;2}", ",,,2,0", "A1:C5", "|x|y|a|3||b|1||c||2|Total|4|2"),
+        (repeated_col, "{3;1;2}", ",,,-1", "A1:D5", "|x|y|Total|c||2|2|b|1||1|a|3||3|Total|4|2|6"),
+        (distinct_cols, "{3;1;2}", ",,,,,-1", "A1:E5", "|z|y|x|Total|a|||3|3|b||1||1|c|2|||2|Total|2|1|3|6"),
+        (distinct_cols, "{3;1;2}", ",,0,,,2", "A1:E4", "|x|y|z|Total|a|3|||3|b||1||1|c|||2|2"),
+        // Sort arrays retain the existing label-order fallback.
+        (repeated_col, "{3;1;2}", ",,,{2,1}", "A1:D5", "|x|y|Total|a|3||3|b|1||1|c||2|2|Total|4|2|6"),
+        (distinct_cols, "{3;1;2}", ",,,,,{2;1}", "A1:E5", "|x|y|z|Total|a|3|||3|b||1||1|c|||2|2|Total|3|1|2|6"),
+    ];
+    let mut t = T::new();
+    let mut check_spill = |formula: &str, extent: &str, expected: &str| {
+        t.set("A1", formula);
+        let sheet = t.wb.sheet(0).unwrap();
+        let extent = gridcraft_core::RangeRef::parse(extent).unwrap();
+        assert_eq!(sheet.spill_ranges.get(&c("A1")), Some(&extent), "{formula}");
+        let cells: Vec<_> = extent.iter().map(|cell| sheet.value(cell).display()).collect();
+        assert_eq!(cells, expected.split('|').collect::<Vec<_>>(), "{formula}");
+    };
+    for (cols, values, options, extent, expected) in cases {
+        let formula = format!("=PIVOTBY({row_fields},{cols},{values},SUM{options})");
+        check_spill(&formula, extent, expected);
+    }
+    // The first rows for b and c differ, but their totals tie. Both axes sort descending
+    // by total, keeping the tied labels ascending and their leading totals in place.
+    check_spill(
+        r#"=PIVOTBY({"c";"b";"a";"b";"c"},{"z";"y";"x";"y";"z"},{3;1;1;3;1},SUM,,-1,-2,-1,-2)"#,
+        "A1:E5",
+        "|Total|y|z|x|Total|9|4|4|1|b|4|4|||c|4||4||a|1|||1",
+    );
+}
+
+#[test]
 fn groupby_and_pivotby_take_a_lambda() {
     let mut t = T::new();
     for (i, (k, c, v)) in [("a", "x", 1), ("b", "x", 2), ("a", "y", 3)].iter().enumerate() {
@@ -1144,7 +1319,7 @@ fn groupby_and_pivotby_take_a_lambda() {
 #[test]
 fn lambda_argument_count() {
     let mut t = T::new();
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "AddPair".into(),
         scope: None,
         formula: "LAMBDA(a,b,a+b)".into(),
@@ -1180,7 +1355,7 @@ fn a_lambda_that_calls_itself_without_end_is_num_on_a_small_stack() {
         .stack_size(1 << 20)
         .spawn(|| {
             let mut t = T::new();
-            t.wb.names.push(gridcraft_model::DefinedName {
+            t.wb.names_mut().push(gridcraft_model::DefinedName {
                 name: "LOOP".into(),
                 scope: None,
                 formula: "LAMBDA(n,LOOP(n))".into(),
@@ -1212,7 +1387,7 @@ fn a_recursive_lambda_stops_at_the_same_call_on_any_stack_size() {
             .stack_size(stack)
             .spawn(|| {
                 let mut wb = Workbook::new();
-                wb.names.push(gridcraft_model::DefinedName {
+                wb.names_mut().push(gridcraft_model::DefinedName {
                     name: "CNT".into(),
                     scope: None,
                     formula: "LAMBDA(n,IF(n=0,0,1+CNT(n-1)))".into(),
@@ -1243,7 +1418,7 @@ fn a_tail_recursive_lambda_reaches_excels_depth_on_a_small_stack() {
             .stack_size(stack)
             .spawn(|| {
                 let mut wb = Workbook::new();
-                wb.names.push(gridcraft_model::DefinedName {
+                wb.names_mut().push(gridcraft_model::DefinedName {
                     name: "TAILN".into(),
                     scope: None,
                     formula: "LAMBDA(n,IF(n=0,0,TAILN(n-1)))".into(),
@@ -1320,7 +1495,13 @@ fn a_recursive_lambda_that_reads_another_cells_recursive_lambda_shares_the_stack
 #[test]
 fn names_and_sheets() {
     let mut t = T::new();
-    t.wb.names.push(gridcraft_model::DefinedName { name: "Rate".into(), scope: None, formula: "0.5".into(), comment: String::new(), hidden: false });
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
+        name: "Rate".into(),
+        scope: None,
+        formula: "0.5".into(),
+        comment: String::new(),
+        hidden: false,
+    });
     t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
     t.wb.sheet_mut(1).unwrap().set_value(c("A1"), Value::Number(8.0));
     t.calc.rebuild(&t.wb);
@@ -1336,7 +1517,13 @@ fn name_referring_to_several_ranges() {
     let mut t = T::new();
     // As Excel writes it in `<definedName>`: a union with no parentheses around it.
     let union = "Sheet1!$A$1:$A$2,Sheet1!$C$1:$C$2";
-    t.wb.names.push(gridcraft_model::DefinedName { name: "u".into(), scope: None, formula: union.into(), comment: String::new(), hidden: false });
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
+        name: "u".into(),
+        scope: None,
+        formula: union.into(),
+        comment: String::new(),
+        hidden: false,
+    });
     for (at, v) in [("A1", "1"), ("A2", "2"), ("C1", "5"), ("C2", "7")] {
         t.set(at, v);
     }
@@ -1700,7 +1887,7 @@ fn sumif_resized_sum_range_stops_at_the_sheet_edge() {
 fn sumif_resized_sum_range_on_another_sheet_and_through_a_name() {
     let mut t = T::new();
     t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Amounts".into(),
         scope: None,
         formula: "Data!$B$1".into(),
@@ -1879,7 +2066,7 @@ fn the_snap_leaves_error_and_text_operands_alone() {
 
 impl T {
     fn name(&mut self, name: &str, body: &str) {
-        self.wb.names.push(gridcraft_model::DefinedName {
+        self.wb.names_mut().push(gridcraft_model::DefinedName {
             name: name.into(),
             scope: None,
             formula: body.into(),
@@ -1996,7 +2183,7 @@ fn a_sheet_scoped_name_snaps_on_its_own_sheet() {
     t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("S2")));
     t.wb.sheet_mut(1).unwrap().cells.set(c("A1"), Cell::value(Value::Number(1.0)));
     t.wb.sheet_mut(1).unwrap().cells.set(c("B1"), Cell::value(Value::Number(1.0 + ULP1)));
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Loc".into(),
         scope: Some(1),
         formula: "S2!$A$1-S2!$B$1".into(),
@@ -2353,6 +2540,32 @@ fn aggregate_arguments_are_read_in_order() {
     t.set("A1", "=SUM(B1:B2,RAND())");
 
     assert_eq!((t.num("A1"), t.num("B2")), (4.968520165759784, 3.3112028100185356));
+}
+
+#[test]
+fn aggregate_intersects_bare_rank_and_percentile_ranges() {
+    let mut t = T::new();
+    for (at, input) in
+        [("A1", "10"), ("A2", "20"), ("A3", "30"), ("A4", "40"), ("B1", "1"), ("B2", "2"), ("B6", "2"), ("C6", "1"), ("C1", "0.25"), ("C2", "0.75")]
+    {
+        t.set(at, input);
+    }
+    let outside = Value::Error(CellError::Value);
+    for (formula, cells) in [
+        ("=AGGREGATE(14,6,A1:A4,B1:B2)", [("D1", Value::Number(40.0)), ("D2", Value::Number(30.0)), ("D3", outside.clone())]),
+        ("=AGGREGATE(14,6,A1:A4,B6:C6)", [("B8", Value::Number(30.0)), ("C8", Value::Number(40.0)), ("D8", outside.clone())]),
+        ("=AGGREGATE(16,6,A1:A4,C1:C2)", [("E1", Value::Number(17.5)), ("E2", Value::Number(32.5)), ("E3", outside)]),
+    ] {
+        for (at, expected) in cells {
+            t.set(at, formula);
+            assert_eq!(t.get(at), expected, "{at}: {formula}");
+        }
+    }
+
+    t.set("D5", "=AGGREGATE(14,6,A1:A4,B2)");
+    // A computed array stays on the value path even when the formula is outside the rank rows.
+    t.set("F5", "=AGGREGATE(14,6,A1:A4,SEQUENCE(2,1,2,-1))");
+    assert_eq!((t.num("D5"), t.num("F5")), (30.0, 30.0));
 }
 
 #[test]
@@ -2803,7 +3016,7 @@ fn analysis_toolpak_value_params_reject_multi_cell_references() {
     ] {
         t.set(a, v);
     }
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Dates".into(),
         scope: None,
         formula: "Sheet1!$A$1:$A$3".into(),
@@ -3794,4 +4007,159 @@ fn computed_criterion_that_reenters_itself_is_not_met() {
     t.set("N47", "=DCOUNT($F$2:$G$7,\"age\",$N$46:$N$47)>0");
     t.set("B60", "=DCOUNT($F$2:$G$7,\"age\",N46:N47)");
     assert_eq!(t.num("B60"), 0.0);
+}
+
+#[test]
+fn opt_in_keeps_saved_unavailable_results_and_recalculates_dependents() {
+    use crate::SavedFormulaReason::{ExternalWorkbook, UnknownFunction};
+
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "NamedDouble".into(),
+        scope: None,
+        formula: "LAMBDA(x,x*2)".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    {
+        let sh = t.wb.sheet_mut(0).unwrap();
+        for (at, formula, value) in [
+            ("B1", "='[2]Output'!A1+A1", Value::Number(39.0)),
+            ("B2", "=_xll.Absent(A1)", Value::text("saved text")),
+            ("B3", "=_xll.Absent(A1)", Value::Bool(true)),
+            ("B4", "=_xll.Absent(A1)", Value::Error(CellError::NA)),
+            ("B5", "=_xll.Absent(A1)", Value::Empty),
+            ("B6", "=LET(d,LAMBDA(x,x*2),d(A1))", Value::Number(88.0)),
+            ("B7", "=MissingFunction(A1)+LET(missingFunction,LAMBDA(x,x),missingFunction(1))", Value::Number(42.0)),
+            ("B8", "=NamedDouble(A1)", Value::Number(99.0)),
+            ("B9", "=1/0", Value::Number(99.0)),
+        ] {
+            sh.cells.set(c(at), Cell { value, ..Cell::formula(Formula::new(formula)) });
+        }
+        sh.cells.set(c("A1"), Cell::value(Value::Number(3.0)));
+        sh.cells.set(c("C1"), Cell::formula(Formula::new("=B1+A1")));
+        sh.cells.set(c("C2"), Cell::formula(Formula::new("=FORMULATEXT(B1)")));
+    }
+
+    let mut default = t.wb.clone();
+    Calc::new().recalc_all(&mut default);
+    assert_eq!(default.sheet(0).unwrap().value(c("B2")), Value::Error(CellError::Name));
+
+    let selected = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
+    assert_eq!(
+        selected,
+        [
+            ((0, c("B1")), ExternalWorkbook),
+            ((0, c("B2")), UnknownFunction),
+            ((0, c("B3")), UnknownFunction),
+            ((0, c("B4")), UnknownFunction),
+            ((0, c("B7")), UnknownFunction),
+        ]
+    );
+    assert_eq!(t.num("C1"), 42.0);
+    assert_eq!(t.get("B2"), Value::text("saved text"));
+    assert_eq!(t.get("B3"), Value::Bool(true));
+    assert_eq!(t.get("B4"), Value::Error(CellError::NA));
+    assert_eq!(t.get("B5"), Value::Error(CellError::Name));
+    assert_eq!(t.num("B6"), 6.0);
+    assert_eq!(t.num("B7"), 42.0);
+    assert_eq!(t.num("B8"), 6.0);
+    assert_eq!(t.get("B9"), Value::Error(CellError::Div0));
+    assert!(t.get("C2").display().contains("[2]Output"));
+
+    t.set("A1", "8");
+    assert_eq!(t.num("C1"), 47.0);
+    assert_eq!(t.num("B6"), 16.0);
+    t.set("B1", "=A1*2");
+    assert_eq!(t.num("C1"), 24.0);
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "MissingFunction".into(),
+        scope: None,
+        formula: "LAMBDA(x,x+10)".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("C1"), 24.0);
+    assert_eq!(t.num("B7"), 19.0);
+    assert_eq!(t.get("B2"), Value::text("saved text"));
+}
+
+#[test]
+fn opt_in_recalculates_scalar_if_and_keeps_a_saved_scalar_for_an_unavailable_array() {
+    use crate::SavedFormulaReason::UnknownFunction;
+
+    let mut t = T::new();
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.set_value(c("A1"), Value::Bool(false));
+    for (at, formula, cached) in [("B1", "=IF(A1,AddInFunction(),7)", 13.0), ("B2", "=IF({FALSE,TRUE},AddInFunction(),7)", 23.0)] {
+        sh.cells.set(c(at), Cell { value: Value::Number(cached), ..Cell::formula(Formula::new(formula)) });
+    }
+
+    let mut ordinary = t.wb.clone();
+    let mut normal = Calc::new();
+    normal.recalc_all(&mut ordinary);
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("B1")), Value::Number(7.0));
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("B2")), Value::Number(7.0));
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("C2")), Value::Error(CellError::Name));
+    ordinary.sheet_mut(0).unwrap().set_value(c("A1"), Value::Bool(true));
+    normal.cells_changed(&mut ordinary, &[(0, c("A1"))]);
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("B1")), Value::Error(CellError::Name));
+
+    let retained = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
+    assert_eq!(retained, [((0, c("B2")), UnknownFunction)]);
+    assert_eq!(t.num("B1"), 7.0);
+    assert_eq!(t.num("B2"), 23.0);
+    t.set("A1", "TRUE");
+    assert_eq!(t.num("B1"), 13.0);
+    t.set("A1", "FALSE");
+    assert_eq!(t.num("B1"), 7.0);
+}
+
+#[test]
+fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
+    use crate::SavedFormulaReason::{ExternalWorkbook, UnknownFunction};
+
+    let mut t = T::new();
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.set_value(c("A1"), Value::Bool(false));
+    sh.set_value(c("A2"), Value::Number(7.0));
+    for (at, formula) in [
+        ("B1", "=IF(A1,AddInFunction(),A2)"),
+        ("B2", "=IF(A1,'[2]Output'!A1,A2)"),
+        ("B3", "=IFERROR(AddInFunction(),A2)"),
+        ("B4", "=IFERROR('[2]Output'!A1,A2)"),
+        ("B5", "=IFERROR(AddInFunction(),#NAME?)"),
+        ("B6", "=IFERROR('[2]Output'!A1,#REF!)"),
+        ("B7", "=#NAME?+AddInFunction()"),
+        ("B8", "=#REF!+'[2]Output'!A1"),
+        ("B9", "=IFNA(AddInFunction(),A2)"),
+        ("B10", "=IFNA('[2]Output'!A1,A2)"),
+        ("B11", "=ERROR.TYPE(AddInFunction())"),
+        ("B12", "=ERROR.TYPE('[2]Output'!A1)"),
+        ("B13", "=IF(FALSE,'[2]Output'!A1,A2)"),
+    ] {
+        sh.cells.set(c(at), Cell { value: Value::Number(4.0), ..Cell::formula(Formula::new(formula)) });
+    }
+    sh.cells.set(c("C1"), Cell::formula(Formula::new("=B1+B2")));
+
+    assert_eq!(t.calc.recalc_all_with_saved_unavailable(&mut t.wb), [((0, c("B9")), UnknownFunction), ((0, c("B10")), ExternalWorkbook)]);
+    for at in ["B1", "B2", "B3", "B4", "B13"] {
+        assert_eq!(t.num(at), 7.0, "{at}");
+    }
+    for (at, error) in [("B5", CellError::Name), ("B6", CellError::Ref), ("B7", CellError::Name), ("B8", CellError::Ref)] {
+        assert_eq!(t.get(at), Value::Error(error), "{at}");
+    }
+    assert_eq!(t.num("B11"), 5.0);
+    assert_eq!(t.num("B12"), 4.0);
+    assert_eq!(t.num("C1"), 14.0);
+    t.set("A2", "9");
+    assert_eq!(t.num("B13"), 9.0);
+    assert_eq!(t.num("C1"), 18.0);
+    t.set("A1", "TRUE");
+    assert_eq!(t.num("C1"), 8.0);
+    t.set("A2", "11");
+    assert_eq!(t.num("C1"), 8.0);
+    t.set("A1", "FALSE");
+    assert_eq!(t.num("C1"), 22.0);
 }
