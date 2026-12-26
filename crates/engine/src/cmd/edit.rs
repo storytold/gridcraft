@@ -250,8 +250,19 @@ fn filtered_rows(sh: &gridcraft_model::Sheet, range: RangeRef) -> std::collectio
 /// Whether the clear of `ranges` reaches every cell of `target`: rows an applied filter hides
 /// are not cleared, so they leave their cells uncovered.
 fn clear_covers(sh: &gridcraft_model::Sheet, ranges: &[RangeRef], target: RangeRef) -> bool {
+    let ranges: Vec<RangeRef> = ranges
+        .iter()
+        .copied()
+        .filter(|r| r.start.row <= target.end.row && target.start.row <= r.end.row && r.start.col <= target.end.col && target.start.col <= r.end.col)
+        .collect();
     let skips: Vec<_> = ranges.iter().map(|r| filtered_rows(sh, *r)).collect();
-    (target.start.row..=target.end.row).all(|row| {
+    // Which columns are cleared changes only where a range starts or ends, or at a hidden row.
+    let mut rows = std::collections::BTreeSet::from([target.start.row]);
+    for (r, skip) in ranges.iter().zip(&skips) {
+        rows.extend([r.start.row, r.end.row.saturating_add(1)]);
+        rows.extend(skip.iter().flat_map(|row| [*row, row.saturating_add(1)]));
+    }
+    rows.range(target.start.row..=target.end.row).all(|&row| {
         let mut spans: Vec<(u32, u32)> = ranges
             .iter()
             .zip(&skips)

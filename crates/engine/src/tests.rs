@@ -2416,6 +2416,12 @@ fn a_whole_array_write_with_blank_entries_is_not_part_of_an_array() {
 
 #[test]
 fn clearing_ranges_that_together_cover_a_legacy_array_works() {
+    // Ranges that leave out one of its rows, in the middle or at the end, do not.
+    for range in ["C1,C3", "C1:C2", "C1,C2"] {
+        let mut s = legacy_array_c1_c3();
+        let e = s.execute("edit.clearContents", json!({"range": range})).unwrap_err();
+        assert!(e.to_string().contains("part of an array"), "{range}: {e}");
+    }
     let mut s = legacy_array_c1_c3();
     s.execute("edit.clearContents", json!({"range": "C1,C2:C3"})).unwrap();
     assert_eq!([v(&s, "C1"), v(&s, "C3")], [Value::Empty, Value::Empty]);
