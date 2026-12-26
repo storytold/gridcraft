@@ -51,6 +51,12 @@ fn main() {
         return;
     }
     let mut res = winresource::WindowsResource::new();
+    // The GNU linker does not process MSVC manifest directives. Without Common Controls v6,
+    // Windows fails to resolve TaskDialog and TaskDialogIndirect before main or any test runs.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        println!("cargo:rerun-if-changed=windows-gnu.manifest");
+        res.set_manifest_file("windows-gnu.manifest");
+    }
     res.set_icon(build_channel::windows_icon_path(nightly))
         .set("ProductName", if nightly { "GridCraft Nightly" } else { "GridCraft" })
         .set("FileDescription", if nightly { "GridCraft Nightly spreadsheet" } else { "GridCraft spreadsheet" })
