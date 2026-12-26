@@ -78,6 +78,11 @@ impl SheetApp {
             self.fonts_ready = true;
             // The new set is active now: chart text was measured with the old one.
             self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+            // A scan that finished before this pass had its repaint spent on it: bind the workbook
+            // fonts in one more, or an idle app never does.
+            if !self.prepared_fonts && fonts::scan_done() {
+                ctx.request_repaint();
+            }
             return;
         }
         if self.prepared_fonts {

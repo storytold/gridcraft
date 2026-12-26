@@ -781,7 +781,7 @@ fn main() -> eframe::Result<()> {
                     return Err("the app was already created".into());
                 };
                 gridcraft_ui_egui::framework::install(&cc.egui_ctx)?;
-                SheetApp::setup_context_for_language(&cc.egui_ctx, app.ui.dark, app.ui.language);
+                SheetApp::setup_desktop_context(&cc.egui_ctx, app.ui.dark, app.ui.language);
                 if let Some(control) = control.take() {
                     let host = craft_ui::runtime::windows::WindowHost::of(&cc.egui_ctx);
                     let (requests, server) = craft_automation::server::serve(control.listener, control.token, host)?;
