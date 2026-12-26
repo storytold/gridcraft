@@ -30,7 +30,7 @@ impl SheetApp {
     /// Turns the `warnings` a `file.open` result carries into an info-bar notice, choosing the
     /// most important one. The Sheets fallback advisory stays visible alongside other warnings.
     pub fn show_open_warnings(&mut self, r: &Json) {
-        use gridcraft_engine::io::GOOGLE_SHEETS_ADVISORY_PREFIX as SHEETS_ADVISORY_PREFIX;
+        use gridcraft_engine::io::{DECRYPTED_NOTICE, GOOGLE_SHEETS_ADVISORY_PREFIX as SHEETS_ADVISORY_PREFIX};
         // The opened workbook's window shows them, however it was opened (a script may have run
         // `file.open` on the session directly).
         self.follow_active_window();
@@ -78,6 +78,13 @@ impl SheetApp {
                 text.push_str(sheets);
             }
             self.notice = Some(Notice { text, kind: NoticeKind::Info, action: None });
+        }
+        // A formula-cache notice or macro summary must not hide the loss of password protection.
+        if msgs.contains(&DECRYPTED_NOTICE)
+            && (!vba.is_empty() || msgs[0] != DECRYPTED_NOTICE)
+            && let Some(notice) = &mut self.notice
+        {
+            notice.text = format!("{DECRYPTED_NOTICE}\n{}", notice.text);
         }
     }
 

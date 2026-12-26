@@ -126,7 +126,8 @@ fn password_protected_open_shows_the_google_sheets_fallback_advisory() {
     assert_eq!(dialog(&h), None);
     assert_eq!(a1(&h), Value::Number(42.0));
     let notice = h.state().notice.as_ref().expect("open notices").text.as_str();
-    assert!(notice.contains("password-protected"), "{notice}");
+    assert!(notice.starts_with(gridcraft_engine::io::DECRYPTED_NOTICE), "{notice}");
+    assert!(notice.contains(gridcraft_engine::io::CACHED_RESULTS_NOTICE), "{notice}");
     assert!(notice.contains("may keep returning saved fallback values"), "{notice}");
     assert!(notice.contains("Unsupported functions include QUERY."), "{notice}");
 }
