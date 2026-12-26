@@ -40,9 +40,10 @@ pub(crate) fn sep_line(text: &str, quote: char) -> Option<(Option<char>, usize)>
     }
 }
 
-/// [`craft_csv::parse_records`] with a record kept to the grid's [`MAX_COLS`] fields.
+/// [`craft_csv::parse_records`] with a record kept to one field past the grid's [`MAX_COLS`], so a
+/// wider record can be told from one that fits; readers use the first `MAX_COLS`.
 fn parse_records(text: &str, delim: char, quote: char, on_record: impl FnMut(Vec<String>) -> bool) {
-    craft_csv::parse_records(text, delim, quote, MAX_COLS as usize, on_record);
+    craft_csv::parse_records(text, delim, quote, MAX_COLS as usize + 1, on_record);
 }
 
 /// The delimiter and quote character to read `text` with. craft-csv always splits and unquotes, so
@@ -351,10 +352,16 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
     // The bounding box of the non-empty cells, which is the sheet's used range.
     let mut used: Option<(u32, u32, u32, u32)> = None;
     let mut too_many = false;
+    let mut widest = 0;
     parse_records(body, delim, quote, |rec| {
         if row >= MAX_ROWS {
+            report.truncated = true;
             return false;
         }
+        if rec.len() > MAX_COLS as usize {
+            report.truncated = true;
+        }
+        widest = widest.max(rec.len().min(MAX_COLS as usize));
         // A blank line is an empty row.
         for (col, f) in rec.into_iter().enumerate() {
             if col as u32 >= MAX_COLS {
@@ -401,6 +408,8 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
     }
     wb.styles = styles;
     wb.sheets = vec![Arc::new(sheet)];
+    report.records = row;
+    report.fields = u32::try_from(widest).unwrap_or(MAX_COLS);
     Ok((wb, report))
 }
 
@@ -420,14 +429,25 @@ pub fn write_csv(sheet: &Sheet, delimiter: u8, cell_text: impl FnMut(CellRef) ->
 
 /// [`write_csv`] with the output cap `limit` (bytes) given.
 pub fn write_csv_limited(sheet: &Sheet, delimiter: u8, limit: usize, cell_text: impl FnMut(CellRef) -> String) -> Result<Vec<u8>, IoError> {
-    write_delimited(sheet, delimiter, limit, true, cell_text)
+    write_delimited(sheet, delimiter, limit, true, 0, cell_text)
+}
+
+/// Writes CSV with at least `min_columns` fields on every emitted row, for a source CSV
+/// whose trailing fields were empty. An empty sheet still has no used rows to export.
+pub fn write_csv_with_min_columns(
+    sheet: &Sheet,
+    delimiter: u8,
+    min_columns: u32,
+    cell_text: impl FnMut(CellRef) -> String,
+) -> Result<Vec<u8>, IoError> {
+    write_delimited(sheet, delimiter, MAX_CSV_BYTES, true, min_columns.min(MAX_COLS), cell_text)
 }
 
 /// The sheet as tab-separated text (`.tsv`, `.txt`), like [`write_csv`] with tabs. Such a file is
 /// read with tabs given, never by detection, so a first cell like `sep=;` stays data without the
 /// `sep=` line a CSV needs: that line would come back as an extra row.
 pub fn write_tsv(sheet: &Sheet, cell_text: impl FnMut(CellRef) -> String) -> Result<Vec<u8>, IoError> {
-    write_delimited(sheet, b'\t', MAX_CSV_BYTES, false, cell_text)
+    write_delimited(sheet, b'\t', MAX_CSV_BYTES, false, 0, cell_text)
 }
 
 /// [`write_csv_limited`], and with `sep_guard` a first row that reads as a `sep=` line gets one.
@@ -436,6 +456,7 @@ fn write_delimited(
     delimiter: u8,
     limit: usize,
     sep_guard: bool,
+    min_columns: u32,
     mut cell_text: impl FnMut(CellRef) -> String,
 ) -> Result<Vec<u8>, IoError> {
     let delim = if delimiter == 0 { ',' } else { delimiter as char };
@@ -445,14 +466,15 @@ fn write_delimited(
         |what: String| IoError::TooLarge(format!("the CSV would be {what}, over the limit of {} MiB; export a smaller range", limit >> 20));
     // Every row has a delimiter between its fields and a CRLF, whatever the cells hold: a lower
     // bound on the output that needs no cell text.
-    let (rows, cols) = (u64::from(r.end.row) + 1, u64::from(r.end.col) + 1);
-    let per_row = (cols - 1).saturating_mul(delim.len_utf8() as u64).saturating_add(2);
+    let cols = (r.end.col + 1).max(min_columns);
+    let rows = u64::from(r.end.row) + 1;
+    let per_row = u64::from(cols - 1).saturating_mul(delim.len_utf8() as u64).saturating_add(2);
     let least = rows.saturating_mul(per_row);
     if least > limit as u64 {
         return Err(too_large(format!("at least {} MiB ({rows} rows by {cols} columns)", least >> 20)));
     }
     for row in 0..=r.end.row {
-        for col in 0..=r.end.col {
+        for col in 0..cols {
             if col > 0 {
                 out.push(delim);
             }
