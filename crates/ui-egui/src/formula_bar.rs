@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::SheetApp;
 use crate::code_editor::{self, FieldOptions, Lang};
-use crate::editor::formula_refs;
+use crate::editor::formula_refs_with_locale;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
 
@@ -655,7 +655,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     let has_focus = focused == Some(id) || (mine && (ed.request_focus || focused.is_none()));
     let EditorKeyOutcome { action, arrow, cancel, to_python } = editor_shortcuts(app, ui, id, &mut ed, mine, has_focus);
     // The text widget.
-    let refs = formula_refs(&ed.text);
+    let refs = formula_refs_with_locale(&ed.text, ed.locale);
     let t = Tokens::get(ui.ctx());
     let on_sheet = id == egui::Id::unique("gridcraft.cell_editor");
     let cell_text_color = if on_sheet { t.cell_text } else { t.text };
@@ -1071,37 +1071,55 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
 }
 
 fn cycle_anchor(ed: &mut crate::editor::EditState) {
+    use gridcraft_engine::formula::lexer::{Tok, tokenize_locale};
+
     let caret_b = ed.text.char_indices().nth(ed.caret).map(|(i, _)| i).unwrap_or(ed.text.len());
-    for (a, b, ..) in formula_refs(&ed.text) {
-        if a <= caret_b && caret_b <= b {
-            let Some(r) = ed.text.get(a..b) else { return };
-            let cycled: String = r
-                .split(':')
-                .map(|part| {
-                    let p = part.split('!').next_back().unwrap_or(part);
-                    let prefix = &part[..part.len() - p.len()];
-                    let bare = p.replace('$', "");
-                    let letters: String = bare.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-                    let digits = &bare[letters.len()..];
-                    let state = (p.starts_with('$'), p[letters.len().min(p.len())..].contains('$') || p.trim_start_matches('$').contains('$'));
-                    let next = match state {
-                        (false, false) => format!("${letters}${digits}"),
-                        (true, true) => format!("{letters}${digits}"),
-                        (false, true) => format!("${letters}{digits}"),
-                        (true, false) => format!("{letters}{digits}"),
-                    };
-                    format!("{prefix}{next}")
-                })
-                .collect::<Vec<_>>()
-                .join(":");
-            let (Some(x), Some(y)) = (ed.text.get(..a), ed.text.get(b..)) else { return };
-            ed.text = format!("{x}{cycled}{y}");
-            ed.caret = ed.text.get(..a + cycled.len()).map(|s| s.chars().count()).unwrap_or(ed.caret);
-            ed.caret_to_end = false;
-            ed.request_focus = true;
-            ed.sync_caret = true;
-            return;
-        }
+    let Some((start, end, ..)) =
+        formula_refs_with_locale(&ed.text, ed.locale).into_iter().find(|(start, end, ..)| (*start..=*end).contains(&caret_b))
+    else {
+        return;
+    };
+    let Some(reference) = ed.text.get(start..end) else { return };
+    let Ok(tokens) = tokenize_locale(reference, ed.locale) else { return };
+    let mut cycled = String::with_capacity(reference.len());
+    let mut copied = 0;
+    // The reference extractor has already validated the range. Only its endpoint tokens change.
+    // Copy the sheet qualifier and any range punctuation from the original draft as written.
+    for token in tokens {
+        let endpoint = match token.tok {
+            Tok::Word(_) => cycle_address_anchor(&reference[token.start..token.end]),
+            // The parser accepts integral numbers as row endpoints, including decimal spellings.
+            Tok::Number(row) => cycle_address_anchor(&format!("{row}")),
+            _ => continue,
+        };
+        cycled.push_str(&reference[copied..token.start]);
+        cycled.push_str(&endpoint);
+        copied = token.end;
+    }
+    cycled.push_str(&reference[copied..]);
+    ed.text.replace_range(start..end, &cycled);
+    ed.caret = ed.text.get(..start + cycled.len()).map(|s| s.chars().count()).unwrap_or(ed.caret);
+    ed.caret_to_end = false;
+    ed.request_focus = true;
+    ed.sync_caret = true;
+}
+
+fn cycle_address_anchor(address: &str) -> String {
+    let col_abs = address.starts_with('$');
+    let address = address.strip_prefix('$').unwrap_or(address);
+    let split = address.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let (col, row) = address.split_at(split);
+    if col.is_empty() || row.is_empty() {
+        // A whole row or column has only one anchor.
+        let anchor = if col_abs { "" } else { "$" };
+        return format!("{anchor}{address}");
+    }
+    if let Some(row) = row.strip_prefix('$') {
+        if col_abs { format!("{col}${row}") } else { format!("${col}{row}") }
+    } else if col_abs {
+        format!("{col}{row}")
+    } else {
+        format!("${col}${row}")
     }
 }
 
