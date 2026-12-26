@@ -1330,6 +1330,68 @@ fn debug(s: &mut Session, p: Json) -> Json {
     s.execute("macro.debug", p).unwrap()
 }
 
+#[test]
+fn debugger_warns_for_kept_circular_references_only() {
+    for rollback in [true, false] {
+        let mut s = s();
+        put(
+            &mut s,
+            json!({"name": "Loop", "output": {"onConflict": "overwrite"}, "steps": [
+                {"command": "cell.set", "params": {"cell": "A1", "input": "=B1"}},
+                {"command": "cell.set", "params": {"cell": "B1", "input": "=A1"}},
+                {"type": "stop", "message": "done", "rollback": rollback}
+            ]}),
+        );
+        debug(&mut s, json!({"action": "start", "name": "Loop"}));
+        let result = s.run("macro.debug", json!({"action": "continue"})).unwrap();
+        assert_eq!(result["state"], "stopped");
+        assert_eq!(result["kept"], !rollback);
+        let loops = s.execute("formulas.errorChecking", json!({})).unwrap()["circular"].clone();
+        let requests = s.take_ui_requests();
+        if rollback {
+            assert_eq!(loops, json!([]));
+            assert!(result.get("newCircularReferences").is_none());
+            assert!(requests.is_empty());
+        } else {
+            assert_eq!(loops, json!(["Sheet1!A1"]));
+            assert_eq!(result["newCircularReferences"], loops);
+            assert!(matches!(&requests[..], [crate::UiRequest::CircularReference(at)] if at == "Sheet1!A1"));
+        }
+    }
+}
+
+#[test]
+fn debugger_continue_warns_only_for_circular_references_that_survive() {
+    let mut s = s();
+    put(
+        &mut s,
+        json!({"name": "Temporary Loop", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "cell.set", "params": {"cell": "A1", "input": "=B1"}},
+            {"command": "cell.set", "params": {"cell": "B1", "input": "=A1"}},
+            {"command": "cell.set", "params": {"cell": "B1", "input": "7"}},
+            {"type": "stop", "message": "done", "rollback": false}
+        ]}),
+    );
+    debug(&mut s, json!({"action": "start", "name": "Temporary Loop"}));
+    let result = s.run("macro.debug", json!({"action": "continue"})).unwrap();
+    assert_eq!(result["state"], "stopped");
+    assert_eq!(result["kept"], true);
+    assert!(result.get("newCircularReferences").is_none(), "{result}");
+    assert!(s.take_ui_requests().is_empty());
+    assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!([]));
+
+    debug(&mut s, json!({"action": "start", "name": "Temporary Loop"}));
+    let first = s.run("macro.debug", json!({"action": "step"})).unwrap();
+    assert!(first.get("newCircularReferences").is_none(), "{first}");
+    let second = s.run("macro.debug", json!({"action": "step"})).unwrap();
+    assert_eq!(second["state"], "paused");
+    let checking = s.execute("formulas.errorChecking", json!({})).unwrap();
+    let live = checking["circular"].as_array().unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(second["newCircularReferences"], checking["circular"]);
+    assert!(matches!(&s.take_ui_requests()[..], [crate::UiRequest::CircularReference(at)] if Some(at.as_str()) == live[0].as_str()));
+}
+
 /// Four steps: two plain ones, a Repeat over the data rows (with a breakpoint on its body), and
 /// a final one.
 fn stepper(s: &mut Session) {

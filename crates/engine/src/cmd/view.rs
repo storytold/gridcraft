@@ -285,6 +285,7 @@ fn workbook_view_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json> {
 /// nor marks a clean workbook as changed (like `set_view`).
 fn show_page_breaks(s: &mut Session, p: &Json) -> Result<Json> {
     let si = target_sheet(s, p)?;
+    let snapshot = s.circular_view_snapshot();
     let d = s.doc_mut()?;
     let dirty = d.is_dirty();
     let current = d.wb.sheet(si).is_some_and(|sh| sh.show_page_breaks);
@@ -298,6 +299,7 @@ fn show_page_breaks(s: &mut Session, p: &Json) -> Result<Json> {
             d.saved = d.wb.clone();
         }
     }
+    s.record_circular_view_copy(snapshot);
     Ok(json!({"on": on}))
 }
 
@@ -372,6 +374,7 @@ fn default_zoom(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
     let z = f64_param(p, "percent").ok_or_else(|| bad("view.zoom", "missing `percent`"))?.clamp(10.0, 400.0) as u16;
+    let snapshot = s.circular_view_snapshot();
     let d = s.doc_mut()?;
     let dirty = d.is_dirty();
     let wb = std::sync::Arc::make_mut(&mut d.wb);
@@ -391,6 +394,7 @@ fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
     if !dirty {
         d.saved = d.wb.clone();
     }
+    s.record_circular_view_copy(snapshot);
     Ok(json!({"zoom": z}))
 }
 

@@ -33,7 +33,7 @@ pub(super) fn insert_sheet(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn edit_doc<R>(d: &mut crate::DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
-    crate::cmd::commit(d, f)
+    crate::cmd::commit(d, f).map(|(result, _)| result)
 }
 
 pub(super) fn delete_sheet(s: &mut Session, p: &Json) -> Result<Json> {

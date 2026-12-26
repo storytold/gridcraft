@@ -401,7 +401,7 @@ pub(crate) fn take_requests(s: &mut Session, queued: usize, name: &str) -> Optio
             UiRequest::Dialog(d, _) => blocked = Some(format!("'{name}' would open the {d} dialog; give its command the parameters it needs.")),
             UiRequest::OpenUrl(_) => blocked = Some(format!("'{name}' would open a web page, which buttons don't do.")),
             UiRequest::EditCell(_) | UiRequest::InsertName(_) => {}
-            m @ UiRequest::Message(_) => s.ui_requests.push(m),
+            m @ (UiRequest::Message(_) | UiRequest::CircularReference(_)) => s.ui_requests.push(m),
         }
     }
     blocked
