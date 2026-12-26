@@ -14,6 +14,7 @@ mod sylk;
 pub const XLSX_FUNCTIONS: gridcraft_xlsx::FunctionInfo = gridcraft_xlsx::FunctionInfo {
     is_builtin: |name| gridcraft_functions::lookup(name).is_some(),
     is_scalar_arg: |name, i| gridcraft_functions::lookup(name).is_none_or(|s| s.is_scalar_arg(i)),
+    is_function_name: gridcraft_calc::is_known_function,
 };
 
 /// File formats GridCraft reads or writes.

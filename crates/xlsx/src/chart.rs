@@ -834,11 +834,11 @@ fn array_items(f: &str) -> Vec<Expr> {
 fn chart_ref_to_file(wb: &Workbook, si: usize, f: &str) -> String {
     let on_sheet = |i: usize, n: &str| wb.sheet(i).map(|sh| format!("{}!{n}", gridcraft_formula::quote_sheet(&sh.name)));
     match wb.name_reference(si, f) {
-        Some((Some(i), n, _)) => on_sheet(i, &n).unwrap_or_else(|| crate::fmla::text_to_file(f)),
+        Some((Some(i), n, _)) => on_sheet(i, &n).unwrap_or_else(|| crate::fmla::text_to_file(f, &crate::fmla::FunctionNames::none())),
         Some((None, n, def)) => {
             def.and_then(|d| d.scope).and_then(|i| on_sheet(i, &n)).unwrap_or_else(|| format!("{}{n}", gridcraft_formula::WORKBOOK_NAME_PREFIX))
         }
-        None => crate::fmla::text_to_file(f),
+        None => crate::fmla::text_to_file(f, &crate::fmla::FunctionNames::none()),
     }
 }
 

@@ -682,7 +682,7 @@ fn legacy_name_lookup_does_not_scale_with_the_name_list() {
     use crate::array_formula::{Export, NameCache, export};
     // Without the function library every name counts as built in and a call looks up nothing:
     // here no function is, so each call is checked against the defined names.
-    let functions = crate::FunctionInfo { is_builtin: |_| false, is_scalar_arg: |_, _| true };
+    let functions = crate::FunctionInfo { is_builtin: |_| false, ..Default::default() };
     // `chains` chains of eight names, one formula per chain reading its last link, as in the
     // report; `calls` LAMBDA names, one formula per name calling it and an unknown function.
     let pass = |chains: u32, calls: u32| {

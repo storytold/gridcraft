@@ -18,7 +18,7 @@ use gridcraft_model::{
 };
 
 use crate::drawing::{Obj, image_content_type, image_ext};
-use crate::fmla::text_to_file;
+use crate::fmla::{FunctionNames, text_to_file};
 use crate::styles::{color_attrs, dxf_id, dxf_xml};
 use crate::tables::{col_width_to_px, paper_id, px_to_col_width, px_to_pt};
 use crate::write::{
@@ -91,6 +91,7 @@ fn push_fragment_kids(root: &mut craft_xml::El, xml: &str) {
 pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
     let mut rels = Rels::default();
     let Some(sheet) = wb.sheet(si) else { return (String::new(), rels) };
+    out.function_names.sheet = Some(si);
     let nstyles = wb.styles.len() as u32;
     let sid = |s: gridcraft_model::StyleId| if s.0 < nstyles { s.0 } else { 0 };
 
@@ -706,7 +707,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
                 if let Some(el) = parse_craft_fragment(&xml) {
                     features.conditional_formats.push(CraftCf::read(&el));
                 }
-                solid_bar_x14(cf, priority)
+                solid_bar_x14(cf, priority, &out.function_names)
             }
         };
         if let Some(rule) = x14 {
@@ -719,7 +720,10 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
     }
     let vals: Vec<&Validation> = sheet.validations.iter().filter(|v| !v.ranges.is_empty()).collect();
     if !vals.is_empty() {
-        let items = vals.iter().filter_map(|v| parse_craft_fragment(&validation_xml(v)).map(|el| craft_xlsx::DataValidation::read(&el))).collect();
+        let items = vals
+            .iter()
+            .filter_map(|v| parse_craft_fragment(&validation_xml(v, &out.function_names)).map(|el| craft_xlsx::DataValidation::read(&el)))
+            .collect();
         features.validations = Some(CraftDvs { items, ..Default::default() });
     }
     for (c, h) in &sheet.hyperlinks {
@@ -891,7 +895,7 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
     } else {
         None
     };
-    let text = formula.map(|f| crate::fmla::to_file(f)).or(py_text);
+    let text = formula.map(|f| crate::fmla::to_file(f, &out.function_names)).or(py_text);
     if let Some(text) = text {
         let (kind, range) = match (formula.and_then(|f| f.array), dynamic) {
             (Some(r), _) => (CraftFormulaKind::Array, Some(to_craft_range(r))),

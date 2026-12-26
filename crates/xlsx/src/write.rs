@@ -8,6 +8,7 @@ use gridcraft_formula::quote_sheet;
 use gridcraft_model::{CalcMode, CalcSettings, PhoneticString, ShowObjects, Style, Visibility, Workbook, WorkbookView};
 use sha2::Digest as _;
 
+use crate::fmla::FunctionNames;
 use crate::package::ZipOut;
 use crate::xml::{esc, esc_attr};
 use crate::{FunctionInfo, IoError, XlsxKind};
@@ -143,6 +144,8 @@ pub struct Out {
     pub kept: crate::passthrough::KeptOut,
     /// Decides which formulas need dynamic-array metadata.
     pub functions: FunctionInfo,
+    /// The functions passed by name in the formulas of the sheet being written.
+    pub(crate) function_names: FunctionNames,
     /// Defined names analysed for implicit intersection, shared by every formula written.
     pub(crate) names: crate::array_formula::NameCache,
     /// The code of the Python cells written so far, in order: script `i` of the Python part.
@@ -337,6 +340,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         cell_pictures: Default::default(),
         kept: Default::default(),
         functions,
+        function_names: FunctionNames::new(wb, functions),
         names: Default::default(),
         python_scripts: vec![],
     };
@@ -355,7 +359,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     let mut wb_rels = Rels::default();
     let (sheets_xml, kept, mut pivots) = write_sheets(wb, &mut out, active, &mut wb_rels);
 
-    let names = write_defined_names(wb, &kept, &out.chart_names);
+    let names = write_defined_names(wb, &kept, &out.chart_names, &mut out.function_names);
 
     let w = write_workbook_xml(WorkbookHeader { wb, active }, &sheets_xml, &names, &kept, &mut pivots, &mut wb_rels, out.needs_calc);
 
@@ -617,7 +621,7 @@ fn write_sheets(
     (sheets_xml, kept, pivots)
 }
 
-fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, chart_names: &[String]) -> String {
+fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, chart_names: &[String], functions: &mut FunctionNames) -> String {
     // Defined names, then print areas and titles.
     let mut names = String::new();
     let mut seen = std::collections::HashSet::new();
@@ -640,14 +644,15 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
         if !n.comment.is_empty() {
             let _ = write!(names, " comment=\"{}\"", esc_attr(&n.comment));
         }
-        let _ = write!(names, ">{}</definedName>", esc(&crate::fmla::text_to_file(&n.formula)));
+        functions.sheet = n.scope;
+        let _ = write!(names, ">{}</definedName>", esc(&crate::fmla::text_to_file(&n.formula, functions)));
     }
     for (i, f) in chart_names.iter().enumerate() {
         let _ = write!(
             names,
             "<definedName name=\"{}{i}\" hidden=\"1\">{}</definedName>",
             crate::chartex::NAME_PREFIX,
-            esc(&crate::fmla::text_to_file(f))
+            esc(&crate::fmla::text_to_file(f, &FunctionNames::none()))
         );
     }
     for (i, sheet) in wb.sheets.iter().enumerate() {
