@@ -900,7 +900,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("name", "Name"),
     ("new_text", "Neuer_Text"),
     ("new_xs", "Neue_X_Werte"),
-    ("no_commas", "Keine_Trennzeichen"),
+    ("no_commas", "Keine_Tausendertrennzeichen"),
     ("no_switch", "Nicht_wechseln"),
     ("nominal_rate", "Nominalzins"),
     ("nper", "Zzr"),
