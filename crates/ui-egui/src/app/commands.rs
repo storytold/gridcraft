@@ -347,7 +347,7 @@ impl SheetApp {
             "app.language.set" => {
                 // `{"language": "ja"}`; `code` is accepted as an alias.
                 let code = p.get("language").or_else(|| p.get("code")).and_then(Json::as_str).unwrap_or("");
-                match i18n::Language::parse(code) {
+                match i18n::Language::parse(code).filter(|l| i18n::Language::offered().contains(l)) {
                     Some(l) => {
                         self.ui.language = l;
                         // Chart text is translated: cached primitives hold the old language.

@@ -107,6 +107,18 @@ fn web_ui_fonts(language: crate::i18n::Language, fetcher: Option<Arc<dyn FontFet
     }
 }
 
+/// Whether the web font stack of this build has a face for `language`'s script, embedded or
+/// fetched on demand. A build without craft-fonts has none for the Indian scripts.
+#[cfg(target_arch = "wasm32")]
+pub fn web_covers(language: crate::i18n::Language) -> bool {
+    covers(&web_ui_fonts(language, None), language)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn covers(fonts: &UiFonts<'static>, language: crate::i18n::Language) -> bool {
+    fonts.stack().covers_language(language.code(), false)
+}
+
 /// The fetcher installed by [`install_web`], reused by [`install_web_fonts`] so the first logic
 /// pass (`start_font_setup`) and later language switches keep on-demand font loading wired.
 #[cfg(target_arch = "wasm32")]
@@ -346,6 +358,26 @@ mod font_tests {
     use crate::theme::{CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, UI, UI_BOLD};
     use craft_fonts_build::{ServedFace, coverage};
     use craft_ui::fonts::FontRef;
+
+    /// The web app starts in an Indian browser language only when the build serves its script.
+    #[test]
+    fn an_indian_language_is_covered_only_by_a_served_face_of_its_script() {
+        use crate::i18n::Language;
+        let scripts: [&'static [&'static str]; 10] =
+            [&["Deva"], &["Beng"], &["Deva"], &["Telu"], &["Taml"], &["Gujr"], &["Knda"], &["Mlym"], &["Orya"], &["Guru"]];
+        let covered = |language: Language, scripts: &'static [&'static str]| {
+            let coverage = Box::leak(coverage::encode(&[(0x0900, 0x0D7F)]).into_boxed_slice());
+            let face =
+                ServedFace { family: "Served", style: "Regular", scripts, index: 0, url: "fonts/ui/served.ttf", size: 1024, integrity: "", coverage };
+            covers(&web_ui_fonts_with(language, &[], &[face]), language)
+        };
+        for (language, script) in Language::INDIAN.into_iter().zip(scripts) {
+            assert!(covered(language, script), "{language:?} is drawn by {script:?}");
+            let other: &'static [&'static str] = if script == ["Deva"] { &["Taml"] } else { &["Deva"] };
+            assert!(!covered(language, other), "{language:?} is not drawn by {other:?}");
+            assert!(!covers(&web_ui_fonts_with(language, &[], &[]), language), "{language:?} without craft-fonts");
+        }
+    }
 
     #[test]
     fn web_ui_fonts_resolves_devanagari_via_served_faces_and_keeps_role_families() {
