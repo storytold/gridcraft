@@ -2234,6 +2234,168 @@ fn chart_budget_counts_path_points_and_drops_charts_that_do_not_fit() {
     assert!(pics.charts.is_empty() && pics.rejected_charts.contains(&(0, 1)));
 }
 
+fn overflow_items(s: &mut Session) -> Vec<Json> {
+    s.execute("sheet.overflow", json!({})).unwrap()["items"].as_array().cloned().unwrap_or_default()
+}
+
+#[test]
+fn sheet_overflow_finds_text_cut_off_where_it_prints() {
+    let mut s = s();
+    let long = "Die Schranke öffnet sich automatisch und schließt danach wieder";
+    // spills into the empty B1: fits
+    s.execute("cell.set", json!({"cell": "A1", "input": long})).unwrap();
+    assert!(overflow_items(&mut s).is_empty(), "{:?}", overflow_items(&mut s));
+    // a neighbour stops the spill: clipped, wider than its cell
+    s.execute("cell.set", json!({"cell": "B1", "input": "x"})).unwrap();
+    let items = overflow_items(&mut s);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("A1"), Some("clipped")));
+    assert!(items[0]["needed"].as_f64() > items[0]["available"].as_f64());
+    // wrapped in a row kept at a set height: more lines than the row shows (a row that fits its text grows instead)
+    s.execute("cell.set", json!({"cell": "A3", "input": long})).unwrap();
+    s.execute("home.wrapText", json!({"range": "A3", "on": true})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "3:3", "height": 20})).unwrap();
+    let items = overflow_items(&mut s);
+    assert!(items.iter().any(|i| i["cell"] == "A3" && i["kind"] == "tall"), "{items:?}");
+    // a short text fits its cell
+    s.execute("cell.set", json!({"cell": "A5", "input": "ok"})).unwrap();
+    assert!(!overflow_items(&mut s).iter().any(|i| i["cell"] == "A5"));
+}
+
+/// Show Formulas prints a literal text as it is, so it is still checked; a formula's text is not.
+#[test]
+fn sheet_overflow_checks_literal_text_while_formulas_are_shown() {
+    let mut s = s();
+    let long = "Die Schranke öffnet sich automatisch und schließt danach wieder";
+    s.execute("range.setValues", json!({"range": "A1", "values": [[long, "x"], [format!("=\"{long}\""), "x"]]})).unwrap();
+    let cells = |s: &mut Session| overflow_items(s).iter().filter_map(|i| i["cell"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    assert_eq!(cells(&mut s), ["A1", "A2"]);
+    s.execute("formulas.showFormulas", json!({"on": true})).unwrap();
+    assert_eq!(cells(&mut s), ["A1"]);
+}
+
+/// A line or arrow prints its text in its rectangle like any other shape.
+#[test]
+fn sheet_overflow_checks_text_on_lines_and_arrows() {
+    for kind in ["line", "arrow"] {
+        let mut s = s();
+        let text = "Die Schranke öffnet sich automatisch und schließt danach wieder";
+        s.execute("insert.shape", json!({"kind": kind, "at": "B2", "width": 60, "height": 20, "text": text})).unwrap();
+        s.execute("insert.shape", json!({"kind": kind, "at": "B8", "width": 60, "height": 20})).unwrap();
+        let items = overflow_items(&mut s);
+        assert_eq!(items.len(), 1, "{kind}: {items:?}");
+        assert_eq!(items[0]["kind"], "shape", "{kind}");
+        assert!(items[0]["needed"].as_f64() > items[0]["available"].as_f64(), "{kind}");
+    }
+}
+
+/// An equation prints its layout, not its source: the source is not measured as a text box's text.
+#[test]
+fn sheet_overflow_does_not_measure_an_equation_source() {
+    let mut s = s();
+    let latex = "\\alpha+\\beta+\\gamma+\\delta+\\epsilon+\\zeta+\\eta+\\theta+\\iota+\\kappa+\\lambda+\\mu";
+    s.execute("insert.equation", json!({"latex": latex, "cell": "B2"})).unwrap();
+    assert!(overflow_items(&mut s).is_empty(), "{:?}", overflow_items(&mut s));
+}
+
+/// Shrink to fit never prints below 1 point: the scale is the one drawn, and text already at 1 point is clipped, not shrunk.
+#[test]
+fn sheet_overflow_reports_the_shrink_scale_that_prints() {
+    let mut s = s();
+    let text = "Die Schranke öffnet sich automatisch und schließt danach wieder";
+    s.execute("range.setValues", json!({"range": "A1", "values": [[text, "x"], [text, "x"]]})).unwrap();
+    s.execute("home.shrinkToFit", json!({"range": "A1:A2", "on": true})).unwrap();
+    // no room at all: the indent is wider than the column
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 20})).unwrap();
+    for _ in 0..3 {
+        s.execute("home.increaseIndent", json!({"range": "A1:A2"})).unwrap();
+    }
+    s.execute("home.fontSize", json!({"range": "A2", "size": 1})).unwrap();
+    let items = overflow_items(&mut s);
+    let kinds: Vec<_> = items.iter().map(|i| (i["cell"].as_str().unwrap_or_default(), i["kind"].as_str().unwrap_or_default())).collect();
+    assert_eq!(kinds, [("A1", "shrunk"), ("A2", "clipped")], "{items:?}");
+    let scale = items[0]["scale"].as_f64().unwrap_or_default();
+    assert!(scale > 0.0 && scale < 1.0, "{items:?}");
+}
+
+/// The text is measured in the face it prints in: a conditional format's bold is wider than the cell's own regular.
+#[test]
+fn sheet_overflow_measures_the_conditional_format_font() {
+    let mut s = s();
+    let text = "Die Schranke öffnet sich automatisch und schließt danach wieder";
+    s.execute("range.setValues", json!({"range": "A1", "values": [[text, "x"]]})).unwrap();
+    // a column between the regular and the bold width of the text
+    let (regular, bold) = {
+        let d = s.doc().unwrap();
+        let mut st = d.wb.styles.get(d.wb.active().unwrap().style_id(CellRef::new(0, 0))).clone();
+        let regular = gridcraft_pdf::text_width(text::font_for(&st), st.font.size, text);
+        st.font.bold = true;
+        (regular, gridcraft_pdf::text_width(text::font_for(&st), st.font.size, text))
+    };
+    assert!(bold > regular + 4.0, "the bold face is wider: {bold} > {regular}");
+    let width = ((regular + bold) / 2.0 / PX_TO_PT + 2.0 * text::PAD_PX).round();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": width})).unwrap();
+    assert!(overflow_items(&mut s).is_empty(), "{:?}", overflow_items(&mut s));
+    s.execute("home.conditionalFormat", json!({"range": "A1", "rule": {"type": "noBlanks", "style": {"font": {"bold": true}}}})).unwrap();
+    let items = overflow_items(&mut s);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("A1"), Some("clipped")));
+}
+
+/// The text section of a number format can add text: what prints is measured, not the cell's value.
+#[test]
+fn sheet_overflow_measures_text_through_its_number_format() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ab", "x"]]})).unwrap();
+    assert!(overflow_items(&mut s).is_empty());
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0;0;0;\"a prefix much wider than the column \"@"})).unwrap();
+    let items = overflow_items(&mut s);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("A1"), Some("clipped")));
+    assert!(items[0]["text"].as_str().is_some_and(|t| t.ends_with("ab") && t.len() > 2), "{items:?}");
+    // a format whose text section is empty prints nothing
+    s.execute("cell.set", json!({"cell": "A2", "input": "Die Schranke öffnet sich automatisch"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "x"})).unwrap();
+    assert!(overflow_items(&mut s).iter().any(|i| i["cell"] == "A2"));
+    s.execute("home.numberFormat", json!({"range": "A2", "code": ";;;"})).unwrap();
+    assert!(!overflow_items(&mut s).iter().any(|i| i["cell"] == "A2"));
+}
+
+/// Wrapped lines are as tall as draw_text sets them: Arabic glyphs need more than the 1.2 × size of the standard
+/// fonts, so a row that holds a Latin line cuts an Arabic one.
+#[test]
+fn sheet_overflow_uses_the_printed_line_height() {
+    if !arabic_face_available() && std::env::var_os("CRAFT_FONTS_REQUIRED").is_none() {
+        return;
+    }
+    let mut s = s();
+    let size = 200.0;
+    s.execute("range.setValues", json!({"range": "A1", "values": [["مرحبا", "ok"]]})).unwrap();
+    s.execute("home.fontSize", json!({"range": "A1:B1", "size": size})).unwrap();
+    s.execute("home.wrapText", json!({"range": "A1:B1", "on": true})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:B", "width": 1200})).unwrap();
+    // one line of 1.2 × size and the padding fit, with 2 points to spare
+    s.execute("home.rowHeight", json!({"rows": "1:1", "points": size * 1.2 + 2.0 * text::PAD_PX * PX_TO_PT + 2.0})).unwrap();
+    let items = overflow_items(&mut s);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("A1"), Some("tall")));
+}
+
+/// Centred text overhangs both sides alike: room on the right doesn't show what a neighbour on the left cuts.
+#[test]
+fn sheet_overflow_checks_each_side_of_centred_text() {
+    let mut s = s();
+    // wider than B1, narrower than B1 and C1 together
+    s.execute("cell.set", json!({"cell": "B1", "input": "Schranke öffnet"})).unwrap();
+    s.execute("home.alignCenter", json!({"range": "B1"})).unwrap();
+    assert!(overflow_items(&mut s).is_empty(), "spills into A1 and C1: {:?}", overflow_items(&mut s));
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let items = overflow_items(&mut s);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("B1"), Some("clipped")));
+    assert!(items[0]["over"].as_f64() > Some(0.0), "{items:?}");
+}
+
 /// Saving as .xlsx, which can't hold the `excluded` mark, says so in the result; the format that
 /// keeps it, a plain copy, and a workbook without the mark save quietly.
 #[test]
