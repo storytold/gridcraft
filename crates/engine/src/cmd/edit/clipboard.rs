@@ -328,11 +328,17 @@ pub(super) enum What {
     ValuesAndNumberFormats,
 }
 
+/// Match host CRLF and LF line endings without discarding carriage returns inside fields.
+pub fn same_clipboard_text(a: &str, b: &str) -> bool {
+    a.trim_end_matches(['\r', '\n']).lines().eq(b.trim_end_matches(['\r', '\n']).lines())
+}
+
+pub(super) fn external_text<'a>(s: &Session, p: &'a Json) -> Option<&'a str> {
+    str_param(p, "text").filter(|text| s.clipboard.as_ref().is_none_or(|c| !same_clipboard_text(&c.text, text)))
+}
+
 pub(super) fn paste(s: &mut Session, p: &Json) -> Result<Json> {
-    // External text (from the system clipboard) when it differs from ours.
-    if let Some(text) = str_param(p, "text")
-        && s.clipboard.as_ref().is_none_or(|c| c.text.trim_end_matches(['\r', '\n']) != text.trim_end_matches(['\r', '\n']))
-    {
+    if let Some(text) = external_text(s, p) {
         return paste_text(s, p, text);
     }
     if s.clipboard.is_none() {
@@ -416,7 +422,7 @@ fn apply_pasted_link_style(cx: &mut crate::cmd::Ctx<'_>, sheet: usize, at: CellR
     Ok(())
 }
 
-fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
+pub(super) fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(s.doc()?.selection.current().start);
     let rows: Vec<Vec<String>> = parse_tsv(text);

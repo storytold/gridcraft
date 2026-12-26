@@ -45,12 +45,16 @@ impl SheetApp {
         } else {
             self.cut_text = None;
         }
-        let html = self.services.paste_html.as_mut().and_then(|read| read());
-        let params = match html {
-            Some(html) => json!({"text": text, "html": html}),
-            None => json!({"text": text}),
-        };
+        let mut params = json!({});
+        self.attach_system_clipboard(&mut params, text);
         self.run_or_alert("edit.paste", params);
+    }
+
+    fn attach_system_clipboard(&mut self, params: &mut Json, text: String) {
+        params["text"] = Json::String(text);
+        if let Some(html) = self.services.paste_html.as_mut().and_then(|read| read()) {
+            params["html"] = Json::String(html);
+        }
     }
 
     /// Ribbon and menu Paste: paste the text on the system clipboard, as Cmd/Ctrl+V does. With no
@@ -59,7 +63,7 @@ impl SheetApp {
     /// clipboard is pasted.
     pub fn paste_from_clipboard(&mut self) {
         match self.system_clipboard_text() {
-            Some(text) if self.session.clipboard.is_none() || self.clipboard_text_at_copy.as_ref() != Some(&text) => self.paste_external(text),
+            Some(text) if self.external_text_wins(&text) => self.paste_external(text),
             Some(_) => self.run_or_alert("edit.paste", json!({})),
             None => match self.services.paste_image.as_mut().and_then(|read| read()) {
                 Some(image) => self.paste_picture(image),
@@ -82,6 +86,36 @@ impl SheetApp {
             return Err("GridCraft can't read the clipboard here. Paste the text into a cell, then use Text to Columns.".into());
         }
         self.system_clipboard_text().filter(|t| !t.trim().is_empty()).ok_or_else(|| "There's no text on the clipboard to import.".into())
+    }
+
+    /// Whether the system clipboard's `text` is pasted rather than GridCraft's own clipboard:
+    /// nothing was copied in GridCraft, or the text changed since (copied later in another
+    /// program, or in a GridCraft window running as another process).
+    fn external_text_wins(&self, text: &str) -> bool {
+        self.session.clipboard.as_ref().is_none_or(|clip| {
+            !Self::same_clipboard_text(Some(text), self.clipboard_text_at_copy.as_deref()) && !Self::same_clipboard_text(Some(text), Some(&clip.text))
+        })
+    }
+
+    /// Only pair host HTML with text read from that same clipboard.
+    pub(super) fn prepare_paste_special(&mut self, params: &mut Json) {
+        if let Some(text) = params.get("text").and_then(Json::as_str).filter(|t| !t.is_empty())
+            && self.session.clipboard.as_ref().is_some_and(|clip| Self::same_clipboard_text(Some(text), Some(&clip.text)))
+        {
+            if let Some(fields) = params.as_object_mut() {
+                fields.remove("text");
+                fields.remove("html");
+            }
+            return;
+        }
+        if params.get("text").is_some() || params.get("html").is_some() || !params.is_object() {
+            return;
+        }
+        if let Some(text) = self.system_clipboard_text().filter(|t| self.external_text_wins(t))
+            && !Self::same_clipboard_text(Some(&text), self.cut_text.as_deref())
+        {
+            self.attach_system_clipboard(params, text);
+        }
     }
 
     /// Paste a picture from the system clipboard (a screenshot, an image copied in a browser) as
@@ -117,13 +151,7 @@ impl SheetApp {
     /// Whether two clipboard texts are the same copy: trailing line breaks don't count, as in the
     /// engine's `edit.paste`, and CRLF matches LF (egui's `Event::Paste` text may keep the host's).
     fn same_clipboard_text(a: Option<&str>, b: Option<&str>) -> bool {
-        fn chars(t: &str) -> impl Iterator<Item = char> + '_ {
-            t.trim_end_matches(['\r', '\n']).chars().filter(|c| *c != '\r')
-        }
-        match (a, b) {
-            (Some(a), Some(b)) => chars(a).eq(chars(b)),
-            _ => false,
-        }
+        a.zip(b).is_some_and(|(a, b)| gridcraft_engine::cmd::edit::same_clipboard_text(a, b))
     }
 }
 

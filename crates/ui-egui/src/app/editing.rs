@@ -194,7 +194,12 @@ impl SheetApp {
         {
             Some(Ok(text)) => text,
             Some(Err(error)) => {
-                self.message = Some(("GridCraft".into(), formula_locale::entry_error(&text, &error, ed.locale, self.ui.language)));
+                let message = if ed.locale == gridcraft_engine::formula::FormulaLocale::En {
+                    self.ui.language.tr_error(&format!("There's a problem with this formula: {}", error.msg))
+                } else {
+                    formula_locale::entry_error(&text, &error, ed.locale, self.ui.language)
+                };
+                self.message = Some(("GridCraft".into(), message));
                 self.editor = Some(ed);
                 self.session.mode = gridcraft_engine::Mode::Edit;
                 return false;

@@ -74,7 +74,7 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
     let char_position = prefix_chars + equals + 1;
     let position = char_position.to_string();
 
-    // The parser uses a comma in its canonical grammar. Only replace that expectation with the
+    // The parser may name a canonical or localized separator. Only suggest the
     // active locale's function separator when this is the specific function-argument error;
     // unrelated parse errors must not suggest a delimiter change.
     let template = if separator_position.is_some() && !text.contains(locale.list_separator()) {
@@ -92,13 +92,15 @@ fn unexpected_function_argument_start(body: &str, pos: usize, error: &ParseError
     if locale.decimal_separator() == locale.list_separator() {
         return None;
     }
-    let found = error.msg.strip_prefix("expected `,` or `)`, found ")?;
+    let expected = format!("expected `{}` or `)`, found ", locale.list_separator());
+    let found = error.msg.strip_prefix(&expected).or_else(|| error.msg.strip_prefix("expected `,` or `)`, found "))?;
     let tokens = formula::lexer::tokenize_locale(body, locale).ok()?;
     let current = tokens.iter().position(|token| token.start == pos)?;
     let offending = tokens[..current].iter().rev().find(|token| !matches!(token.tok, formula::lexer::Tok::Space))?;
     (matches!(offending.tok, formula::lexer::Tok::Number(_))
-        && format!("{:?}", offending.tok) == found
-        && body.get(offending.start..offending.end).is_some_and(|source| source.starts_with(locale.decimal_separator())))
+        && body.get(offending.start..offending.end).is_some_and(|source| {
+            source.starts_with(locale.decimal_separator()) && (format!("`{source}`") == found || format!("{:?}", offending.tok) == found)
+        }))
     .then_some(offending.start)
 }
 
