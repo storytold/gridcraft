@@ -794,13 +794,13 @@ fn arraytotext(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
             } else if c > 0 {
                 out.push_str(if strict { "," } else { ", " });
             }
-            push_capped(&mut out, &value_text(arr.get(r, c).unwrap_or(&Value::Empty), strict), CellError::Value)?;
+            push_capped(&mut out, &value_text(arr.get(r, c).unwrap_or(&Value::Empty), strict), CellError::Calc)?;
         }
     }
     if strict {
         out.push('}');
     }
-    check_len(out)
+    check_calc(out)
 }
 
 fn build_regex(pattern: &str, insensitive: bool) -> R<regex::Regex> {
@@ -1573,6 +1573,17 @@ mod tests {
         let a = av(arr(vec![vec![nv(1.0), tv("a")], vec![Value::Bool(true), Value::Error(CellError::NA)]]));
         is_text(ev("ARRAYTOTEXT", vec![a.clone()]), "1, a, TRUE, #N/A");
         is_text(ev("ARRAYTOTEXT", vec![a, n(1.0)]), "{1,\"a\";TRUE,#N/A}");
+    }
+
+    #[test]
+    fn arraytotext_past_the_text_limit_is_calc() {
+        // The limit counts UTF-16 units: two per emoji, plus the ", " between the items.
+        let emoji = "\u{1F600}";
+        let pair = |a: usize, b: usize| av(arr(vec![vec![tv(&emoji.repeat(a)), tv(&emoji.repeat(b))]]));
+        is_err(ev("ARRAYTOTEXT", vec![pair(8192, 8191)]), CellError::Calc);
+        // Far past it, the join stops early with the same error.
+        is_err(ev("ARRAYTOTEXT", vec![pair(20_000, 20_000)]), CellError::Calc);
+        is_text(ev("ARRAYTOTEXT", vec![pair(8192, 8190)]), &format!("{}, {}", emoji.repeat(8192), emoji.repeat(8190)));
     }
 
     #[test]
