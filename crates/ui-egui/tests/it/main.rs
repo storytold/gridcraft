@@ -71,6 +71,7 @@ mod in_cell_editor_size;
 mod in_cell_editor_wrap;
 mod ink_render;
 mod insert_copied_cells;
+mod inserted_icons;
 mod interaction;
 mod interface_scale;
 mod keyboard_shortcuts;

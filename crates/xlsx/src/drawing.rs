@@ -5,6 +5,9 @@
 //! equation as Office Math (`a14:m`), the fallback the same text box holding the LaTeX as plain
 //! text. Both carry the source in `descr="gridcraft:latex:…"`, which wins on reading; without it,
 //! Office Math in the subset `omml` reads is converted back to LaTeX.
+//!
+//! An icon's artwork is drawn by the UI, so an icon is written as a rectangle that shows its name,
+//! with an extension that says it is an icon.
 
 use std::fmt::Write as _;
 
@@ -264,6 +267,15 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     Ok(())
 }
 
+/// The extension of a shape's properties that names the icon the shape stands for.
+const ICON_EXT_URI: &str = "{AAE110D8-51D9-43F2-950B-4A7335C763A3}";
+const ICON_NS: &str = "https://gridcraft.app/ns/drawingml/2026/icon";
+
+fn icon_name(obj: &El) -> Option<&str> {
+    let ext = obj.path(&["nvSpPr", "cNvPr", "extLst"])?.kids("ext").find(|e| e.attr("uri") == Some(ICON_EXT_URI))?;
+    ext.child("icon")?.attr("name")
+}
+
 fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<Shape> {
     let sp = obj.child("spPr")?;
     if let Some(shape) = ink::read(obj, anchor) {
@@ -329,6 +341,12 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
     let outline = outline::read(ln, obj.path(&["style", "lnRef"]), theme);
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
+    // Another application that changes the text or the outline of the rectangle can leave the
+    // extension on it; the shape is then what it shows, not the icon it was.
+    let rectangle = kind == ShapeKind::Rectangle && prst == "rect" && sp.child("custGeom").is_none();
+    // `body_text` leaves out line breaks and fields, which the rectangle shows as well.
+    let runs_only = tb.is_none_or(|tb| tb.kids("p").flat_map(|p| &p.children).all(|x| matches!(x.name.as_str(), "pPr" | "r" | "endParaRPr")));
+    let kind = if rectangle && runs_only && icon_name(obj) == Some(text.as_str()) { ShapeKind::Icon } else { kind };
     let mut format = read_text_format(obj.child("txBody"));
     format.no_fill = sp.child("noFill").is_some();
     format.no_line = outline.no_line;
@@ -726,9 +744,15 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation => ("rect", true),
         ShapeKind::Icon | ShapeKind::Ink => ("rect", false),
     };
+    let icon = if sh.kind == ShapeKind::Icon {
+        let name = esc_attr(&sh.text);
+        format!("<a:extLst><a:ext uri=\"{ICON_EXT_URI}\"><gc:icon xmlns:gc=\"{ICON_NS}\" name=\"{name}\"/></a:ext></a:extLst>")
+    } else {
+        String::new()
+    };
     let _ = write!(
         s,
-        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
+        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\">{icon}</xdr:cNvPr><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
         id - 1,
         if tx { " txBox=\"1\"" } else { "" },
         xfrm_rot(&sh.anchor, "a:xfrm", sh.rotation)
