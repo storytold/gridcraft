@@ -1,6 +1,6 @@
 use super::{
     Axis, Cell, CellRef, Edit, EngineError, Formula, Json, MAX_ROWS, RangeRef, Result, Session, Sheet, Style, Table, TableColumn, TotalsFn, bad,
-    block, bool_param, edit, json, rewrite, shift_cell_features, str_param, target_range, target_sheet, with,
+    block, bool_param, check_sparkline_shift, edit, json, rewrite, shift_cell_features, str_param, target_range, target_sheet, with,
 };
 
 #[cfg(test)]
@@ -59,10 +59,12 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             if sh.cells.iter_range(last).any(|(_, x)| x.has_content()) {
                 return Err(EngineError::Other("To prevent possible loss of data, cells can't be pushed off the end of the worksheet.".into()));
             }
+            let e = Edit::InsertCells { axis: Axis::Rows, range: RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col)) };
+            check_sparkline_shift(cx, sheet, &e)?;
+            let sh = cx.sheet_mut(sheet)?;
             sh.cells.shift_rows_in_cols(r.start.col, r.end.col, r.start.row, 1);
             // Like Insert Cells > Shift down: move merges, conditional formats, notes, links and pictures, and re-point every formula
             // reference (on any sheet) at the cells that moved.
-            let e = Edit::InsertCells { axis: Axis::Rows, range: RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col)) };
             shift_cell_features(sh, &e);
             let name = sh.name.clone();
             rewrite(cx, &name, &e)?;
