@@ -458,6 +458,51 @@ fn legacy_array_entry() {
 }
 
 #[test]
+fn a_cut_is_not_pasted_into_an_array_formula() {
+    // #5851: the array showed #SPILL! then, and a saved file lost what was moved into it.
+    let mut s = Session::new();
+    s.new_workbook();
+    for (id, p) in [
+        ("home.insertSheet", json!({"name": "Two"})),
+        ("cell.set", json!({"cell": "A1", "input": "other"})),
+        ("sheet.activate", json!({"sheet": "Sheet1"})),
+        ("range.setValues", json!({"range": "A1", "values": [["a", 1], ["b", 2], ["c", 3]]})),
+        ("selection.set", json!({"range": "D1:E3"})),
+        ("cell.set", json!({"input": "=A1:B3", "array": true})),
+        ("range.setValues", json!({"range": "G1", "values": [["x", 7], ["y", 8], ["z", 9]]})),
+        ("cell.set", json!({"cell": "E8", "input": "row"})),
+        ("cell.set", json!({"cell": "J1", "input": "undone"})),
+        ("edit.undo", json!({})),
+    ] {
+        s.execute(id, p).unwrap();
+    }
+    let start = s.doc().unwrap().wb.clone();
+    let read = |s: &mut Session, range: &str| s.execute("sheet.read", json!({"range": range})).unwrap()["values"].take();
+    let array = json!([["a", 1.0], ["b", 2.0], ["c", 3.0]]);
+    for (cut, paste, p) in [
+        (json!({"range": "G1"}), "edit.paste", json!({"at": "E2"})),
+        (json!({"range": "G1:H2"}), "edit.paste", json!({"at": "E3"})),
+        (json!({"range": "A1", "sheet": "Two"}), "edit.paste", json!({"at": "D3"})),
+        (json!({"range": "8:8"}), "home.insertCopiedCells", json!({"at": "A2"})),
+    ] {
+        s.execute("edit.cut", cut.clone()).unwrap();
+        let e = s.execute(paste, p).expect_err(paste).to_string();
+        assert!(e.contains("part of an array"), "{cut}: {e}");
+        assert_eq!(s.doc().unwrap().wb, start, "{cut}");
+        assert_eq!(s.doc().unwrap().redo.len(), 1, "{cut}: what was undone can still be redone");
+    }
+    // Blank cells leave the array as it is, it moves whole, and a cut can replace all of it.
+    for (cut, at, range) in [("C1:C2", "E2", "D1:E3"), ("D1:E3", "E1", "E1:F3")] {
+        s.execute("edit.cut", json!({"range": cut})).unwrap();
+        s.execute("edit.paste", json!({"at": at})).unwrap();
+        assert_eq!(read(&mut s, range), array, "{cut}");
+    }
+    s.execute("edit.cut", json!({"range": "G1:H3"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E1"})).unwrap();
+    assert_eq!(read(&mut s, "E1:F3"), json!([["x", 7.0], ["y", 8.0], ["z", 9.0]]));
+}
+
+#[test]
 fn an_array_entered_outside_the_selection_covers_only_its_cell() {
     // Found by the command-sequence fuzzer: the array took the selection's range even with
     // `cell` elsewhere (or on another sheet), so its formula sat outside its own range and the
