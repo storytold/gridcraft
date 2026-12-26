@@ -140,7 +140,9 @@ pub(super) fn amordegrc(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         return Err(CellError::Num);
     }
     let life = 1.0 / rate;
-    let coef = if life < 3.0 {
+    // A life above two years and below three takes 1.5, as the period 1 values measured for
+    // rates 0.4 and 0.4999 show (#2797).
+    let coef = if life <= 2.0 {
         1.0
     } else if life < 5.0 {
         1.5

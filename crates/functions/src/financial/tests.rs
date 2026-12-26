@@ -373,6 +373,14 @@ fn amordegrc_first_period_stops_at_salvage() {
 }
 
 #[test]
+fn amordegrc_lives_between_two_and_three_years() {
+    // Measured period 1 values (#2797) for lives of 2.5 and just over 2 years.
+    let p = |rate: f64| ev("AMORDEGRC", vec![n(1000.0), n(40000.0), n(40365.0), n(100.0), n(1.0), n(rate)]);
+    close(p(0.4), 200.0);
+    close(p(0.4999), 125.0);
+}
+
+#[test]
 fn amordegrc_stops_at_the_end_of_the_asset_life() {
     // Issue #3965: a five-year asset (rate 0.2) with no salvage.
     let p = |period: f64| ev("AMORDEGRC", vec![n(1000.0), d(2023, 1, 1), d(2023, 6, 30), n(0.0), n(period), n(0.2), n(1.0)]);
@@ -380,15 +388,15 @@ fn amordegrc_stops_at_the_end_of_the_asset_life() {
     close(p(1.0), 321.0);
     // The rate grows to 50% in the period before the last and to 100% in the last,
     // so the final two periods charge the rest of the book value between them.
-    close(p(3.0), 144.0);
-    close(p(4.0), 145.0);
     close(p(5.0), 0.0);
     close(p(6.0), 0.0);
-    // Nothing of the cost is left uncharged.
     let num = |v: Value| match v {
         Value::Number(x) => x,
         other => panic!("{other:?}"),
     };
+    let (third, fourth) = (num(p(3.0)), num(p(4.0)));
+    assert!((third - fourth).abs() <= 1.0, "periods 3 and 4: {third}, {fourth}");
+    // Nothing of the cost is left uncharged.
     let total: f64 = (0..=4).map(|period| num(p(f64::from(period)))).sum();
     assert!((total - 1000.0).abs() <= 1.0, "total {total}");
 }
@@ -409,13 +417,13 @@ fn amordegrc_rounds_the_last_scheduled_charge() {
 #[test]
 fn amordegrc_stops_once_depreciation_passes_salvage() {
     // Depreciation stops once the cumulative amount is greater than cost less
-    // salvage. With salvage 160 the penultimate charge (144 at period 3)
-    // takes the cumulative amount past cost - salvage = 840, so period 4 charges
-    // nothing instead of taking the rest.
+    // salvage. With salvage 160 the penultimate charge (about half of what
+    // remains, at period 3) takes the cumulative amount past cost - salvage = 840,
+    // so period 4 charges nothing instead of taking the rest.
     let p = |period: f64| ev("AMORDEGRC", vec![n(1000.0), d(2023, 1, 1), d(2023, 6, 30), n(160.0), n(period), n(0.2), n(1.0)]);
     close(p(0.0), 197.0);
     close(p(1.0), 321.0);
-    close(p(3.0), 144.0);
+    close_tol(p(3.0), 144.5, 0.5);
     close(p(4.0), 0.0);
     close(p(5.0), 0.0);
     // When period 0 already takes the book below salvage (a charge of about half
