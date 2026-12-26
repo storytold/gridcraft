@@ -741,6 +741,44 @@ fn format_cells_still_highlights_accounting_after_the_default_currency_changes()
 }
 
 #[test]
+fn format_cells_keeps_the_font_size_when_editing_other_font_properties() {
+    let mut h = harness(blank());
+    for (size, italic) in [(4.5, true), (96.0, false)] {
+        h.state_mut().run("home.fontSize", json!({"range": "A1", "size": size})).unwrap();
+        h.state_mut().open_dialog("formatCells", json!({"tab": "Font"}));
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Italic").click();
+        h.run_steps(2);
+        h.get_by_label("   OK   ").click();
+        h.run_steps(3);
+        assert!(h.state().dialog.is_none());
+
+        let doc = h.state().session.active().unwrap();
+        let sheet = doc.wb.active().unwrap();
+        let font = &doc.wb.styles.get(sheet.style_id(CellRef::new(0, 0))).font;
+        assert_eq!(font.size, size, "changing italic preserves the original size");
+        assert_eq!(font.italic, italic, "the italic edit was applied");
+    }
+}
+
+#[test]
+fn format_cells_can_set_the_same_font_sizes_as_the_ribbon() {
+    let mut h = harness(blank());
+    for size in [1.0, 409.0] {
+        h.state_mut().open_dialog("formatCells", json!({"tab": "Font"}));
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Slider, "Size").set_value_accesskit(size);
+        h.run_steps(2);
+        h.get_by_label("   OK   ").click();
+        h.run_steps(3);
+
+        let doc = h.state().session.active().unwrap();
+        let sheet = doc.wb.active().unwrap();
+        assert_eq!(doc.wb.styles.get(sheet.style_id(CellRef::new(0, 0))).font.size, size as f32);
+    }
+}
+
+#[test]
 fn format_cells_preserves_each_selected_cells_hidden_font_effects_through_xlsx() {
     let mut session = blank();
     session.execute("range.setValues", json!({"range": "A1:B1", "values": [[1, 3]]})).unwrap();
