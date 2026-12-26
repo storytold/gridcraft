@@ -167,14 +167,18 @@ fn cell_list(wb: &Workbook, t: &str, cmd: &str, cap: usize) -> Result<(usize, Ve
     Ok((sheet.unwrap_or(wb.active_sheet()), out))
 }
 
-/// What a JSON value typed into a cell is, as a constant.
+/// What a JSON value typed into a cell is, as a constant. A Boolean comes as a JSON Boolean, so a
+/// string that spells one is the text of a Text cell, not a Boolean.
 fn json_value(v: &Json, wb: &Workbook) -> Value {
     match v {
         Json::Null => Value::Empty,
         Json::Bool(b) => Value::Bool(*b),
         Json::Number(n) => n.as_f64().map(Value::number).unwrap_or_default(),
         Json::String(s) if s.is_empty() => Value::Empty,
-        Json::String(s) => gridcraft_core::parse::parse_input(s, wb.date_system).value,
+        Json::String(s) => match gridcraft_core::parse::parse_input(s, wb.date_system).value {
+            Value::Bool(_) => Value::text(s.as_str()),
+            value => value,
+        },
         other => Value::text(other.to_string()),
     }
 }
