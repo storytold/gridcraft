@@ -173,6 +173,19 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
     let on = bool_param(p, "on");
     edit(s, |cx| {
         let sh = cx.sheet_mut(si)?;
+        if which == "totals"
+            && let Some(t) = sh.tables.get(ti)
+            && on.unwrap_or(!t.totals_row)
+            && !t.totals_row
+            && t.range.end.row.saturating_add(1) < MAX_ROWS
+        {
+            let below = RangeRef::new(CellRef::new(t.range.end.row + 1, t.range.start.col), CellRef::new(t.range.end.row + 1, t.range.end.col));
+            let used = (below.start.col..=below.end.col).any(|c| sh.cell(CellRef::new(below.start.row, c)).is_some_and(Cell::has_content))
+                || sh.spill_ranges.values().any(|r| r.intersects(&below));
+            if used || sh.tables.iter().enumerate().any(|(i, o)| i != ti && o.range.intersects(&below)) {
+                return Err(EngineError::Other("The row below the table is not empty, so there's no room for the total row.".into()));
+            }
+        }
         let Some(t) = sh.tables.get_mut(ti) else { return Ok(Json::Null) };
         match which {
             "totals" => {
