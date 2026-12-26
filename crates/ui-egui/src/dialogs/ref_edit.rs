@@ -19,7 +19,7 @@ pub(super) struct RefBoxes {
     seen: String,
     /// The sheet shown when `seen` was taken: changing sheets only refreshes `seen`, since the
     /// other sheet's own selection is not a pick.
-    seen_sheet: String,
+    seen_sheet: (String, u64),
     /// The dialog's own sheet, from the moment the dialog opens until it closes, and the
     /// selection to put back when it runs its command or closes.
     home: Option<Home>,
@@ -318,7 +318,12 @@ pub(super) fn begin_pick(app: &SheetApp, d: &mut Dialog, key: &str) {
     // Focusing the box keeps its text: only a press after this one picks.
     d.refs.pressed = false;
     d.refs.seen = selection_ref(app, d.refs.home.as_ref(), takes_several_areas(&d.name, key));
-    d.refs.seen_sheet = active_sheet_name(app);
+    d.refs.seen_sheet = active_sheet_key(app);
+}
+
+/// The shown sheet's name and unique id: a sheet that was given the name of another is still not it.
+fn active_sheet_key(app: &SheetApp) -> (String, u64) {
+    app.session.active().and_then(|doc| doc.wb.active()).map(|sh| (sh.name.clone(), sh.uid.get())).unwrap_or_default()
 }
 
 /// The name of the sheet shown in the active workbook.
@@ -386,7 +391,7 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
             begin_pick(app, d, key);
         } else if d.refs.target.as_deref() == Some(key) {
             let sel = selection_ref(app, d.refs.home.as_ref(), takes_several_areas(&d.name, key));
-            let sheet = active_sheet_name(app);
+            let sheet = active_sheet_key(app);
             let pressed = std::mem::take(&mut d.refs.pressed);
             if sheet != d.refs.seen_sheet && !pressed {
                 // Another sheet was shown: its selection is where that sheet was left, not a pick.
