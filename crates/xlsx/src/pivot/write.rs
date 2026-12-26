@@ -823,7 +823,12 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     if !pt.style.is_empty() {
         let _ = write!(s, " name=\"{}\"", esc_attr(&pt.style));
     }
-    s.push_str(" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/>");
+    let _ = write!(
+        s,
+        " showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"{}\" showColStripes=\"{}\" showLastColumn=\"1\"/>",
+        u8::from(pt.show_row_stripes),
+        u8::from(pt.show_col_stripes)
+    );
     let overridden = pt.rows.iter().chain(&pt.columns).any(|f| f.subtotal.is_some_and(|own| own != pt.subtotals));
     if !pt.show_values_row || overridden {
         s.push_str("<extLst>");

@@ -458,6 +458,92 @@ pub struct DxfStated {
     pub protection: bool,
 }
 
+/// The custom table and PivotTable styles read from a file (`<tableStyles>` in `xl/styles.xml`).
+/// Each differential format is held once in `formats`, however many style elements name it, so a
+/// file can't make the workbook grow by naming one format many times. Workbook snapshots (an undo
+/// entry, a copy made for a cell edit) share both lists until one of them changes them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CustomTableStyles {
+    pub formats: Arc<Vec<Style>>,
+    pub styles: Arc<Vec<CustomTableStyle>>,
+}
+
+/// One custom style (`<tableStyle>`): each part it styles, by the file's element name
+/// (`wholeTable`, `headerRow`, `totalRow`, `pageFieldLabels`, …), with the index of its
+/// differential format in [`CustomTableStyles::formats`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CustomTableStyle {
+    pub name: String,
+    /// The style may be applied to a PivotTable (`pivot`, on unless the file turns it off).
+    pub pivot: bool,
+    pub elements: Vec<(String, u32)>,
+    /// How many lines or columns a stripe part (`firstRowStripe`, `secondColumnStripe`, …) covers,
+    /// for each stripe the file gives a size other than 1.
+    #[serde(default)]
+    pub stripe_sizes: Vec<(String, u32)>,
+}
+
+impl CustomTableStyles {
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty()
+    }
+
+    /// Adds a style whose parts have formats of their own. The lists are copied first when another
+    /// snapshot shares them.
+    pub fn push(&mut self, name: impl Into<String>, pivot: bool, elements: Vec<(String, Style)>) {
+        let formats = Arc::make_mut(&mut self.formats);
+        let mut indexed = Vec::with_capacity(elements.len());
+        for (kind, format) in elements {
+            indexed.push((kind, formats.len() as u32));
+            formats.push(format);
+        }
+        Arc::make_mut(&mut self.styles).push(CustomTableStyle { name: name.into(), pivot, elements: indexed, stripe_sizes: Vec::new() });
+    }
+
+    /// Whether both hold the same lists, with no copy made between them.
+    pub fn shares(&self, other: &CustomTableStyles) -> bool {
+        Arc::ptr_eq(&self.formats, &other.formats) && Arc::ptr_eq(&self.styles, &other.styles)
+    }
+
+    /// A rough size of the lists in memory, for the undo budget: each format and style as JSON,
+    /// which holds every name and colour, plus its struct.
+    pub fn estimated_bytes(&self) -> usize {
+        /// Counts the bytes written to it.
+        struct Count(usize);
+        impl std::io::Write for Count {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 = self.0.saturating_add(buf.len());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut json = Count(0);
+        // Writing to a counter fails only for a value JSON can't hold, which a style never is.
+        let _ = serde_json::to_writer(&mut json, self);
+        json.0
+            .saturating_add(self.formats.len().saturating_mul(std::mem::size_of::<Style>()))
+            .saturating_add(self.styles.len().saturating_mul(std::mem::size_of::<CustomTableStyle>()))
+    }
+
+    /// The style named `name` that may be applied to a PivotTable.
+    pub fn pivot_style(&self, name: &str) -> Option<&CustomTableStyle> {
+        self.styles.iter().find(|s| s.pivot && s.name == name)
+    }
+
+    /// How many lines or columns `style`'s stripe part `kind` covers (1 unless the file says more).
+    pub fn stripe_size(style: &CustomTableStyle, kind: &str) -> u32 {
+        style.stripe_sizes.iter().find(|(k, _)| k == kind).map_or(1, |(_, n)| *n)
+    }
+
+    /// The format of `style`'s part named `kind`, if the style sets one.
+    pub fn element(&self, style: &CustomTableStyle, kind: &str) -> Option<&Style> {
+        let (_, format) = style.elements.iter().find(|(k, _)| k == kind)?;
+        self.formats.get(*format as usize)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NumFmt {
     // Keep the existing string field in serialized styles.

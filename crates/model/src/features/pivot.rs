@@ -179,6 +179,10 @@ pub struct PivotTable {
     /// Subtotals at the top of each group (Compact/Outline); otherwise below it.
     pub subtotals_top: bool,
     pub style: String,
+    /// The style's row stripes show on the report's body lines (`showRowStripes`, off by default).
+    pub show_row_stripes: bool,
+    /// The style's column stripes show on the report's body columns (`showColStripes`, off by default).
+    pub show_col_stripes: bool,
     pub show_headers: bool,
     /// Area written by the last refresh.
     pub last_range: Option<RangeRef>,
@@ -378,6 +382,8 @@ impl Default for PivotTable {
             subtotals: true,
             subtotals_top: true,
             style: "PivotStyleLight16".into(),
+            show_row_stripes: false,
+            show_col_stripes: false,
             show_headers: true,
             last_range: None,
             row_header_caption: None,
