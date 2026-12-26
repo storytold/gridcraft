@@ -501,6 +501,59 @@ mod tests {
     }
 
     #[test]
+    fn a_table_of_whole_columns_or_rows_covers_their_data() {
+        for (selected, covered) in
+            [("B:C", "B2:C4"), ("2:4", "B2:C4"), ("A1:XFD1048576", "B2:C4"), ("A:E", "B2:C4"), ("C:C", "C2:C4"), ("B2:C9", "B2:C9")]
+        {
+            for command in ["insert.table", "home.formatAsTable"] {
+                let mut s = Session::new();
+                s.new_workbook();
+                s.execute("range.setValues", json!({"range": "B2", "values": [["Name", "Qty"], ["pear", 3], ["fig", 1]]})).unwrap();
+                if !selected.contains("XFD") {
+                    // Neither data elsewhere nor formatted empty cells below make it longer.
+                    s.execute("cell.set", json!({"cell": "K30", "input": "note"})).unwrap();
+                    s.execute("home.bold", json!({"range": "B2:C12", "on": true})).unwrap();
+                }
+                s.execute("selection.set", json!({"range": selected})).unwrap();
+                s.execute(command, json!({})).unwrap();
+                let sheet = s.doc().unwrap().wb.active().unwrap();
+                assert_eq!(sheet.tables[0].range.a1(), covered, "{command} {selected}");
+                let filled = sheet.cells.iter().filter(|(c, cell)| c.col < 10 && cell.has_content()).count();
+                assert_eq!(filled, 6, "{command} {selected}: the headers are those in row 2");
+                // There is room for a total.
+                s.execute("table.totalRow", json!({"table": "Table1", "on": true})).unwrap();
+            }
+        }
+        let headers = [("A1", "Name"), ("B1", "Qty")];
+        for (cells, selected, covered, first) in [
+            // Values that a formula beside the column spills into it are data in it.
+            (&[("B1", "Qty"), ("B2", "10"), ("A3", "=SEQUENCE(3,2)")][..], "B:B", "B1:B5", "Qty"),
+            // Headers alone stay headers, with an empty row for the data.
+            (&headers, "A:B", "A1:B2", "Name"),
+            (&headers, "1:3", "A1:B2", "Name"),
+            // In a single row they are the data, as in a range of one row.
+            (&headers, "1:1", "A1:B2", "Column1"),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            for (cell, input) in cells {
+                s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+            }
+            s.execute("insert.table", json!({"range": selected})).unwrap();
+            let table = &s.doc().unwrap().wb.active().unwrap().tables[0];
+            assert_eq!((table.range.a1().as_str(), table.columns[0].name.as_str()), (covered, first), "{selected}");
+        }
+        // The empty row can't be part of another table, one without headers as a file can have it.
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("insert.table", json!({"range": "A1:A3", "header": true})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "Name"})).unwrap();
+        let table = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[0];
+        (table.header_row, table.range) = (false, gridcraft_core::RangeRef::parse("A2:A3").unwrap());
+        assert!(s.execute("insert.table", json!({"range": "A:A"})).unwrap_err().to_string().contains("overlap another table"));
+    }
+
+    #[test]
     fn table_names_refuse_defined_names_and_r1c1() {
         let mut s = Session::new();
         s.new_workbook();
