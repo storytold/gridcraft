@@ -357,8 +357,8 @@ fn delete_areas(s: &Session, p: &Json, axis: Axis) -> Result<Vec<(u32, u32)>> {
     Ok(merged.into_iter().rev().map(|(a, b)| (a, b - a + 1)).collect())
 }
 
-/// When a worksheet row deletion takes an entire table body between a surviving header and total,
-/// the first body row stays. Only the cells inside the table are cleared on that row.
+/// When a deletion of rows takes an entire table body and leaves the header, and the total if there
+/// is one, the first body row stays. Only the cells inside the table are cleared on that row.
 fn retained_table_body_rows(sh: &Sheet, areas: &[(u32, u32)]) -> Vec<RangeRef> {
     let deletes = |row| areas.iter().any(|&(first, count)| row >= first && row - first < count);
     sh.tables
@@ -366,13 +366,26 @@ fn retained_table_body_rows(sh: &Sheet, areas: &[(u32, u32)]) -> Vec<RangeRef> {
         .filter_map(|t| {
             let header = t.header_range()?;
             let body = t.data_range()?;
-            let totals = t.totals_range()?;
-            if deletes(header.start.row) || deletes(totals.start.row) || !areas.contains(&(body.start.row, body.height())) {
+            // The row above the body stays, so an area that takes all of it starts with it.
+            let all = areas.iter().any(|&(first, count)| first == body.start.row && count >= body.height());
+            if deletes(header.start.row) || t.totals_range().is_some_and(|r| deletes(r.start.row)) || !all {
                 return None;
             }
             Some(RangeRef::new(body.start, CellRef::new(body.start.row, body.end.col)))
         })
         .collect()
+}
+
+/// Empties cells that stay where they are when their content is deleted. Their formats stay too.
+fn empty_cells(sh: &mut Sheet, r: RangeRef) {
+    for (at, mut cell) in sh.take_cells(r) {
+        cell.value = gridcraft_core::Value::Empty;
+        cell.formula = None;
+        cell.py = None;
+        sh.cells.set(at, cell);
+    }
+    sh.comments.retain(|c, _| !r.contains(*c));
+    sh.hyperlinks.retain(|c, _| !r.contains(*c));
 }
 
 fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
@@ -411,12 +424,7 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
                     *count > 0
                 });
                 for row in retained {
-                    for (at, mut cell) in sh.take_cells(row) {
-                        cell.value = gridcraft_core::Value::Empty;
-                        cell.formula = None;
-                        cell.py = None;
-                        sh.cells.set(at, cell);
-                    }
+                    empty_cells(sh, row);
                 }
             }
             // Cells move once, past every deleted area above or left of them.
@@ -622,8 +630,25 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
         check_table_shift(sh, &e)?;
     }
     let left = shift == "left";
+    // As with whole rows, a table whose rows are all deleted keeps a blank one. Not when other cells
+    // are deleted along: those move up all the way.
+    let empties = |sh: &Sheet| {
+        let rows = retained_table_body_rows(sh, &[(r.start.row, r.height())]);
+        rows.iter().filter(|row| r.contains_range(row)).map(RangeRef::width).sum::<u32>() == r.width()
+    };
+    let keeps_row = !left && s.doc()?.wb.sheet(sheet).is_some_and(empties);
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
+        cx.structural = true;
+        let (mut r, mut e) = (r, e);
+        if keeps_row {
+            empty_cells(cx.sheet_mut(sheet)?, RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col)));
+            if r.height() == 1 {
+                return Ok(Json::Null);
+            }
+            r.start.row += 1;
+            e = Edit::DeleteCells { axis: Axis::Rows, range: r };
+        }
         {
             let sh = cx.sheet_mut(sheet)?;
             sh.take_cells(r);
@@ -636,7 +661,6 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
         }
         // References into the deleted cells become #REF!; the rest move.
         rewrite(cx, &name, &e)?;
-        cx.structural = true;
         Ok(Json::Null)
     })?;
     cancel_copy_mode(s);
