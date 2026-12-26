@@ -28,14 +28,19 @@ pub fn focus_bands(geo: &Geo, sh: &Sheet, active: CellRef, rows: (u32, u32), col
 }
 
 /// Paints the Focus Cell bands of one quadrant, when the sheet has Focus Cell on. With `within`,
-/// only the part of the bands inside that area.
+/// only the part of the bands inside that area. The row band leaves out the column band, so the
+/// translucent tint goes on once where they cross.
 pub(crate) fn paint_focus_bands(q: &QuadrantPaint<'_>, within: Option<Rect>) {
     if !q.sheet.focus_cell {
         return;
     }
     let (col, row) = focus_bands(q.geo, q.sheet, q.active, q.rows, q.cols);
     let tint = focus_tint(q.sheet, q.workbook, q.tokens);
-    for band in col.into_iter().chain(row) {
+    let row_parts = row.map(|r| match col {
+        Some(c) => [r.with_max_x(c.left()), r.with_min_x(c.right())],
+        None => [r, Rect::NOTHING],
+    });
+    for band in col.into_iter().chain(row_parts.into_iter().flatten()) {
         let part = within.map_or(band, |area| band.intersect(area));
         if part.is_positive() {
             q.painter.rect_filled(part, 0.0, tint);

@@ -2479,7 +2479,7 @@
    "kind": "command",
    "target": "view.focusCell",
    "excel": "Focus Cell Menu",
-   "note": "Focus Cell; toggles the tint on the active sheet"
+   "note": "Highlight Row and Column; toggles the tint on the active sheet"
   },
   {
    "seq": "WVF",

@@ -158,6 +158,33 @@ fn overflowing_text_keeps_the_tint_under_it() {
 }
 
 #[test]
+fn the_active_cell_gets_the_tint_once() {
+    // The two bands cross on the active cell. A second translucent fill would darken it.
+    let mut s = session();
+    s.execute("selection.set", json!({"cell": "C3"})).unwrap();
+    s.execute("view.focusCell", json!({"on": true})).unwrap();
+    s.execute("view.focusCellColor", json!({"color": "#C00000"})).unwrap();
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        SheetApp::new(s, Default::default()),
+    );
+    h.run_steps(4);
+    let app = h.state();
+    let sheet = active(&h);
+    let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+    let tint = egui::Color32::from_rgba_unmultiplied(0xC0, 0x00, 0x00, 0x24);
+    let painted = fills(&h.output().shapes);
+    for a1 in ["C3", "B3", "D3", "C2", "C4"] {
+        let center = geo.cell_rect(sheet, CellRef::parse(a1).unwrap()).center();
+        let times = painted.iter().filter(|(r, c)| *c == tint && r.contains(center)).count();
+        assert_eq!(times, 1, "{a1} carries the tint once");
+    }
+}
+
+#[test]
 fn overflowing_text_keeps_both_tints_with_the_active_row_option_on() {
     // Focus Cell and File > Options > "Highlight the active cell's row" share the cleared area.
     let mut s = session();
@@ -190,10 +217,10 @@ fn overflowing_text_keeps_both_tints_with_the_active_row_option_on() {
 fn the_view_ribbon_focus_cell_button_toggles_the_setting() {
     let mut h = view_harness();
     assert!(!active(&h).focus_cell, "off to start with");
-    h.get_by_role_and_label(Role::Button, "Focus Cell").click();
+    h.get_by_role_and_label(Role::Button, "Highlight Row and Column").click();
     h.run_steps(2);
     assert!(active(&h).focus_cell, "the click switches the tint on");
-    h.get_by_role_and_label(Role::Button, "Focus Cell").click();
+    h.get_by_role_and_label(Role::Button, "Highlight Row and Column").click();
     h.run_steps(2);
     assert!(!active(&h).focus_cell, "and the next click switches it off");
 }
@@ -201,7 +228,7 @@ fn the_view_ribbon_focus_cell_button_toggles_the_setting() {
 #[test]
 fn the_focus_cell_control_reads_with_the_show_group() {
     let h = view_harness();
-    let button = h.get_by_role_and_label(Role::Button, "Focus Cell").rect();
+    let button = h.get_by_role_and_label(Role::Button, "Highlight Row and Column").rect();
     // The name sits inside the button, so the button is wider than its icon and its arrow alone.
     assert!(button.width() > 60.0, "the button carries its own name: {button:?}");
     // The control takes the first checkbox row, so the group reads as one block.
@@ -212,7 +239,7 @@ fn the_focus_cell_control_reads_with_the_show_group() {
 #[test]
 fn the_split_arrow_opens_the_color_palette_and_picks_a_tint() {
     let mut h = view_harness();
-    let main = h.get_by_role_and_label(Role::Button, "Focus Cell").rect();
+    let main = h.get_by_role_and_label(Role::Button, "Highlight Row and Column").rect();
     // The arrow is the narrow strip to the right of the toggle.
     click_at(&mut h, pos2(main.right() + 6.0, main.center().y));
     assert!(h.query_by_label("Theme Colors").is_some(), "the shared color palette opens");

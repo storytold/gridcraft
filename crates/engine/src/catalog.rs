@@ -255,8 +255,8 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("view.formulaBar", "View", "Show", "Formula Bar"),
     ("view.gridlines", "View", "Show", "Gridlines"),
     ("view.headings", "View", "Show", "Headings"),
-    ("view.focusCell", "View", "Show", "Focus Cell"),
-    ("view.focusCellColor", "View", "Show", "Focus Cell Color"),
+    ("view.focusCell", "View", "Show", "Highlight Row and Column"),
+    ("view.focusCellColor", "View", "Show", "Row and Column Highlight Color"),
     ("view.zoom", "View", "Zoom", "Zoom"),
     ("view.zoom100", "View", "Zoom", "100%"),
     ("view.zoomToSelection", "View", "Zoom", "Zoom to Selection"),
@@ -347,7 +347,8 @@ pub fn parity() -> (usize, usize) {
 mod feature_name_tests {
     #[test]
     fn own_feature_labels_keep_command_ids() {
-        for (id, expected) in [("insert.smartArt", "Diagram"), ("insert.wordArt", "Decorative Text")] {
+        for (id, expected) in [("insert.smartArt", "Diagram"), ("insert.wordArt", "Decorative Text"), ("view.focusCell", "Highlight Row and Column")]
+        {
             let entries: Vec<_> = super::CATALOG.iter().filter(|entry| entry.0 == id).collect();
             assert_eq!(entries.len(), 1, "{id} appears once");
             assert_eq!(entries[0].3, expected);

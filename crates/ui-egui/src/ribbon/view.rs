@@ -61,8 +61,8 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
         let (on, color) = app.session.active().and_then(|d| d.wb.active().map(|s| (s.focus_cell, s.focus_cell_color))).unwrap_or((false, None));
         let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
         let accent = color.and_then(|c| c.resolve(&theme)).map(theme::color32);
-        let (toggle, arrow) = split_toggle(ui, Icon::FocusCell, accent, on, "Focus Cell");
-        toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, lang.tr("Focus Cell")));
+        let (toggle, arrow) = split_toggle(ui, Icon::FocusCell, accent, on, "Highlight Row and Column");
+        toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, lang.tr("Highlight Row and Column")));
         control_keytip(app, ui, &toggle, "view.focusCell");
         if toggle.clicked() {
             act(app, "view.focusCell", json!({"on": !on}));
