@@ -52,8 +52,8 @@ pub(crate) fn read_is_cut(range: &RangeRef) -> bool {
     cells > FULL_SIZE_CELLS && (to_edge || cells > FULL_SIZE_BOUNDED_CELLS)
 }
 
-/// Whether ROW and COLUMN cut `range` to the sheet's used range (`Evaluator::trim_lines`): whole
-/// columns or whole rows.
+/// Whether ROW or COLUMN may cut `range` to the sheet's used range (`Evaluator::trim_lines`): whole
+/// columns (ROW) or whole rows (COLUMN).
 pub(crate) fn lines_are_cut(range: &RangeRef) -> bool {
     range.is_full_cols() || range.is_full_rows()
 }
@@ -1030,6 +1030,14 @@ mod fuel_tests {
         }
         fn random(&mut self) -> f64 {
             0.0
+        }
+    }
+
+    #[test]
+    fn row_and_column_charge_their_positions_before_building_them() {
+        for src in ["ROW($1:$3000)", "COLUMN($A:$ALL)"] {
+            let (v, _) = eval_work(Workbook::new(), 999, src);
+            assert!(is_calc(&v), "{src}: {v:?}");
         }
     }
 
