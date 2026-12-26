@@ -165,7 +165,11 @@ impl FormulaLocale {
         if self == Self::En { '.' } else { ',' }
     }
     pub fn array_column_separator(self) -> char {
-        if self == Self::En { ',' } else { '\\' }
+        match self {
+            Self::En => ',',
+            Self::De => '.',
+            _ => '\\',
+        }
     }
     pub fn function_name(self, canonical: &str) -> &str {
         self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, local)| *local).unwrap_or(canonical)

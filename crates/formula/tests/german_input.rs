@@ -49,3 +49,12 @@ fn german_errors_and_table_items_round_trip() {
     assert_eq!(print(&err_expr), "IFERROR(#REF!,\"Fehler\")");
     assert_eq!(print_input(&err_expr, FormulaLocale::De, |_| false).unwrap(), "WENNFEHLER(#BEZUG!;\"Fehler\")");
 }
+
+#[test]
+fn german_array_constants_separate_columns_with_a_dot() {
+    assert_eq!(canonical("=SUMME({1.2.3})"), "SUM({1,2,3})");
+    assert_eq!(canonical("=SUMME({1,5.2;-3.4})"), "SUM({1.5,2;-3,4})");
+    assert_eq!(canonical("={\"a\".\"b\";WAHR.FALSCH;#NV.#WERT!}"), "{\"a\",\"b\";TRUE,FALSE;#N/A,#VALUE!}");
+    let expr = parse("SUM({1.5,2;3,4})").unwrap();
+    assert_eq!(print_input(&expr, FormulaLocale::De, |_| false).unwrap(), "SUMME({1,5.2;3.4})");
+}
