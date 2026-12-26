@@ -1213,9 +1213,17 @@ fn replace_edits_a_date_as_it_is_shown() {
     let mut s = Session::new();
     s.set_region("en-GB").unwrap();
     s.new_workbook();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["2026-01-05"]]})).unwrap();
-    assert_eq!(s.execute("edit.replace", json!({"what": "01", "with": "07"})).unwrap()["replaced"], 1);
+    s.execute("range.setValues", json!({"range": "A1:B1", "values": [["2026-01-05", "2026-01-05"]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1:B1", "format": "dd/mm/yyyy"})).unwrap();
+    assert_eq!(s.execute("edit.replace", json!({"what": "01", "with": "07"})).unwrap()["replaced"], 2);
     assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(46208.0));
+    // Not a date there, though it would be one where the month comes first.
+    s.execute("edit.replace", json!({"what": "05/07", "with": "05/13", "all": false})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::text("05/13/2026"));
+
+    // What it becomes is entered as typing it would be.
+    s.execute("edit.replace", json!({"what": "05/07/2026", "with": "+5+4"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 1)), Value::Number(9.0));
 }
 
 #[test]
