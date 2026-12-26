@@ -380,8 +380,7 @@ fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: 
 }
 
 fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment, show_formulas: bool, horizontal: f32, height: f32) -> f32 {
-    if alignment.wrap && matches!(alignment.rotation, -90 | 90) && matches!(value, Value::Number(_)) && !show_formulas && alignment.h != HAlign::Fill
-    {
+    if matches!(alignment.rotation, -90 | 90) && matches!(value, Value::Number(_)) && !show_formulas && alignment.h != HAlign::Fill {
         height
     } else {
         horizontal
@@ -506,7 +505,7 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     };
     let mut galley = layout(first_line.clone());
     let mut w = galley.size().x;
-    // Wrapped upright numbers fit along the cell's height. Repeat fills keep their column span.
+    // Upright numbers and dates fit along the cell's height. Repeat fills keep their column span.
     let number_avail = fill_char.map_or(fit_span, |_| avail_w) - 2.0 * pad;
     let hashed = !shrunk && (numeric || matches!(v, Value::Number(_))) && w > number_avail && st.align.h != HAlign::Fill;
     if hashed {
