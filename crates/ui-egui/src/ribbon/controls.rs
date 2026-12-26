@@ -136,6 +136,9 @@ struct ComboHead {
     down: bool,
     up: bool,
     enter: bool,
+    /// The filter text changed in this pass, so the selection was rematched against the
+    /// new rows: the rows should reveal it if the rematch left it off-screen.
+    filter_edited: bool,
 }
 
 struct ComboPopupOptions {
@@ -222,15 +225,16 @@ fn combo_head(
             sel = (sel - 1).rem_euclid(n);
         }
     }
-    ComboHead { filtered, sel, down, up, enter }
+    ComboHead { filtered, sel, down, up, enter, filter_edited }
 }
 
 /// The rows of a combo popup. Returns the pick, the highlighted position, and the value at that
 /// position if the user navigated to it. `reveal` asks for the highlighted row to be scrolled
 /// into view on this pass only: a rematch under an open popup moved the selection, possibly
-/// below the visible rows, and unchanged passes must not force the scroll position.
+/// below the visible rows, and unchanged passes must not force the scroll position. A pass
+/// that edited the filter asks for the same reveal of its own rematch (see `ComboHead`).
 fn combo_rows(ui: &mut Ui, head: ComboHead, items: &[(&str, &str)], row_w: f32, reveal: bool) -> (Option<String>, i32, Option<String>) {
-    let ComboHead { filtered, mut sel, down, up, enter } = head;
+    let ComboHead { filtered, mut sel, down, up, enter, filter_edited } = head;
     let mut picked = None;
     let mut navigated = (down || up) && !filtered.is_empty();
     // A pointer resting over a row is not navigation: the hover may move the highlight only
@@ -248,7 +252,7 @@ fn combo_rows(ui: &mut Ui, head: ComboHead, items: &[(&str, &str)], row_w: f32, 
         if pos as i32 == sel && !ui.clip_rect().contains_rect(row.rect) {
             if down || up {
                 row.scroll_to_me(Some(if down { egui::Align::Max } else { egui::Align::Min }));
-            } else if reveal {
+            } else if reveal || filter_edited {
                 row.scroll_to_me(None);
             }
         }
@@ -978,5 +982,58 @@ mod combo_popup_tests {
         h.run_steps(2);
         assert_eq!(h.state().filter_at_pick.as_deref(), Some("Alp"), "the filter edit was processed before the pick");
         assert_eq!(h.state().picked.as_deref(), Some("Alpine"), "the arrow moved from the rematched row to Alpine");
+    }
+
+    #[test]
+    fn clearing_the_filter_reveals_the_row_the_edit_rematched() {
+        // The report's scenario, driven end to end: seventeen rows, the filter narrows
+        // them to the last one, an arrow press makes that row the remembered highlight,
+        // and clearing the filter rematches the highlight back to position 16 — beyond
+        // the nine visible rows. The popup must scroll that row into view on the edit
+        // pass; before the fix it stayed off-screen, although Enter would have applied it.
+        let names = ["F01", "F02", "F03", "F04", "F05", "F06", "F07", "F08", "F09", "F10", "F11", "F12", "F13", "F14", "F15", "F16", "Verdana"];
+        let mut h = combo_harness(&names, "F01");
+        let first = h.query_by_label("F01").expect("the open popup draws its rows").rect();
+        let second = h.query_by_label("F02").expect("the open popup draws its rows").rect();
+        let pitch = second.top() - first.top();
+        assert!(pitch > 0.0, "the rows are laid out top to bottom");
+
+        h.run_steps(2); // let the filter field take focus
+        h.input_mut().events.push(egui::Event::Text("v".to_string()));
+        h.run_steps(2);
+        assert!(h.query_by_label("Verdana").is_some(), "the filter leaves Verdana");
+        assert!(h.query_by_label("F02").is_none(), "the filter leaves only Verdana");
+
+        // The single shown row wraps the arrow back to itself, which still counts as
+        // navigation and records Verdana as the remembered highlight.
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().picked, None, "arrowing does not apply the row");
+
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        // Let the scroll settle: the reveal is requested once, on the edit pass, and
+        // the scroll area animates towards it over the following passes.
+        h.run_steps(60);
+
+        assert!(h.query_by_label("F02").is_some(), "clearing the filter shows every row again");
+        let verdana = h.query_by_label("Verdana").expect("the full list is what the popup now shows").rect();
+        assert!(
+            verdana.top() >= first.top() - 1.0 && verdana.bottom() <= first.top() + 10.0 * pitch,
+            "the rematched row is inside the visible band: first row at {first:?}, Verdana at {verdana:?}"
+        );
+        assert_eq!(h.state().picked, None, "revealing the row does not apply it");
     }
 }
