@@ -675,7 +675,7 @@ impl<'a> Plan<'a> {
                     context.set(key.0, key.1, leaf.members.iter().cloned());
                     if leaf.restrict_key {
                         let blank: BTreeSet<ScalarKey> = std::iter::once(ScalarKey::Blank).collect();
-                        narrow_key_column(context, field.field.table, hop.to_column, &blank);
+                        context.set_membership(field.field.table, hop.to_column, key, &blank);
                     }
                     return;
                 }
@@ -684,7 +684,7 @@ impl<'a> Plan<'a> {
                 // Only a label a BLANK-key row shares needs its row identity; an ordinary label
                 // keeps the label-only filter.
                 if let Some(keys) = self.related_key_sets.get(&key).and_then(|sets| sets.get(&folded)) {
-                    narrow_key_column(context, field.field.table, hop.to_column, keys);
+                    context.set_membership(field.field.table, hop.to_column, key, keys);
                 }
                 return;
             }
@@ -1195,16 +1195,6 @@ fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar],
 /// Key indexes for the model-row grouping path, one per distinct hop: `(to_table, to_column)` to
 /// the lowest row id carrying each key.
 type HopKeyLookups = BTreeMap<(usize, usize), BTreeMap<ScalarKey, usize>>;
-
-/// Intersects the filter on `(table, column)` with `keys`, keeping the existing spellings when the
-/// column is already filtered.
-fn narrow_key_column(context: &mut FilterContext, table: usize, column: usize, keys: &BTreeSet<ScalarKey>) {
-    let merged = match context.filters.get(&(table, column)) {
-        Some(existing) => crate::value::fold_intersect(existing, keys),
-        None => keys.clone(),
-    };
-    context.set(table, column, merged);
-}
 
 /// For `field`'s dimension table rows, maps each folded label that a physical BLANK-key row shares
 /// with keyed rows to the non-BLANK relationship keys of those keyed rows. A cell for such a label

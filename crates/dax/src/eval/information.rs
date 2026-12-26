@@ -395,7 +395,7 @@ fn is_filtered(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     let (table, column) = column_ref(ev, args.first().ok_or_else(|| EvalError::new("ISFILTERED needs a column"))?)?;
     // A filter installed from a table expression is kept as a tuple group, including an empty
     // group that rejects every row. It is still a direct filter on every column it names.
-    let direct = ctx.filters.filters.contains_key(&(table, column))
+    let direct = ctx.filters.visible_filter(table, column).is_some()
         || ctx.filters.tuples.get(&table).is_some_and(|groups| groups.iter().any(|group| group.columns.contains(&column)));
     Ok(Scalar::Boolean(direct))
 }
@@ -404,7 +404,7 @@ fn is_filtered(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
 /// relationship graph, mirroring the evaluator's `table_has_filter` propagation.
 fn is_cross_filtered(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let target = table_ref(ev, args.first().ok_or_else(|| EvalError::new("ISCROSSFILTERED needs a table or column"))?)?;
-    let filtered: BTreeSet<usize> = ctx.filters.filters.keys().map(|(table, _)| *table).collect();
+    let filtered: BTreeSet<usize> = ctx.filters.visible_filter_tables();
     if filtered.contains(&target) {
         return Ok(Scalar::Boolean(true));
     }

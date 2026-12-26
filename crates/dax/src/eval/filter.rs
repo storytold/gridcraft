@@ -2142,6 +2142,8 @@ fn distinct_group_values(
 ) -> Result<Vec<Vec<Scalar>>, EvalError> {
     // The materialized source is transient and already bounded by the model; what a later empty
     // domain or candidate cap does not govern is the retained clone of every distinct group tuple.
+    // Each new tuple is charged before it is retained, so an oversized domain stops without
+    // filling `seen` and `values` first.
     let source = ev.table(table, filters);
     let mut seen = BTreeSet::new();
     let mut values = Vec::new();
@@ -2155,11 +2157,12 @@ fn distinct_group_values(
             continue;
         }
         let key: Vec<ScalarKey> = group.iter().map(|value| folded_key(&ScalarKey::from(value))).collect();
-        if seen.insert(key) {
+        if !seen.contains(&key) {
+            charge_apply_work(work, 1, name)?;
+            seen.insert(key);
             values.push(group);
         }
     }
-    charge_apply_work(work, values.len(), name)?;
     Ok(values)
 }
 

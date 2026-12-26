@@ -657,6 +657,122 @@ fn removing_the_label_filter_in_a_measure_reaches_the_total_for_a_related_label(
 }
 
 #[test]
+fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
+    // "Widget" is carried by both the BLANK-key row and the keyed row 1, so the Widget leaf also
+    // narrows ItemKey to {1}. Clearing Item[Name] in a measure must drop that derived key filter
+    // (restoring only an explicit key slicer), and the derived key filter must never show up as a
+    // direct filter to ISFILTERED / HASONEFILTER / FILTERS.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let build = |ragged: bool| {
+        let mut tables = vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ItemKey", "Int64"), column("Amount", "Double")],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20)],
+                    vec![Scalar::Integer(99), Scalar::Integer(40)],
+                    vec![Scalar::Blank, Scalar::Integer(20)],
+                ],
+            },
+            ModelTable {
+                name: "Item".into(),
+                columns: vec![column("ItemKey", "Int64"), column("Name", "String")],
+                rows: vec![
+                    vec![Scalar::Blank, Scalar::String("Widget".into())],
+                    vec![Scalar::Integer(1), Scalar::String("Widget".into())],
+                    vec![Scalar::Integer(2), Scalar::String("Gadget".into())],
+                ],
+            },
+        ];
+        if ragged {
+            tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        let measure =
+            |name: &str, formula: &str| Measure { name: name.into(), formula: formula.into(), table: Some("Sales".into()), format: None, expr: None };
+        let mut model = DataModel {
+            tables,
+            relationships: vec![Relationship {
+                from_table: "Sales".into(),
+                from_column: "ItemKey".into(),
+                to_table: "Item".into(),
+                to_column: "ItemKey".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: vec![
+                measure("Total Sales", "SUM(Sales[Amount])"),
+                measure("Cleared", "CALCULATE(SUM(Sales[Amount]), REMOVEFILTERS(Item[Name]))"),
+                measure("KeyFiltered", "IF(ISFILTERED(Item[ItemKey]), 1, 0)"),
+                measure("KeyOne", "IF(HASONEFILTER(Item[ItemKey]), 1, 0)"),
+                measure("KeyValues", "COUNTROWS(FILTERS(Item[ItemKey]))"),
+            ],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    let values = vec!["Total Sales".to_string(), "Cleared".to_string(), "KeyFiltered".to_string(), "KeyOne".to_string(), "KeyValues".to_string()];
+    for row_scan in [false, true] {
+        let model = build(row_scan);
+        let table = PivotTable::new("membership", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_values(values.clone())
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0), Scalar::Decimal(90.0), Scalar::Integer(0), Scalar::Integer(0), Scalar::Integer(3),],
+                vec![
+                    Scalar::String("Gadget".into()),
+                    Scalar::Decimal(20.0),
+                    Scalar::Decimal(90.0),
+                    Scalar::Integer(0),
+                    Scalar::Integer(0),
+                    Scalar::Integer(3),
+                ],
+                vec![
+                    Scalar::String("Widget".into()),
+                    Scalar::Decimal(10.0),
+                    Scalar::Decimal(90.0),
+                    Scalar::Integer(0),
+                    Scalar::Integer(0),
+                    Scalar::Integer(3),
+                ],
+            ],
+            "row_scan={row_scan}"
+        );
+
+        // An explicit key slicer is not derived: clearing the label keeps it.
+        let model = build(row_scan);
+        let table = PivotTable::new("membership", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_values(values.clone())
+            .with_filter(PivotFilter::new("Item[ItemKey]", [Scalar::Integer(1)]))
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render slicer (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![vec![
+                Scalar::String("Widget".into()),
+                Scalar::Decimal(10.0),
+                Scalar::Decimal(10.0),
+                Scalar::Integer(1),
+                Scalar::Integer(1),
+                Scalar::Integer(1),
+            ]],
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
 fn invalid_fields_are_reported_not_panicked() {
     let unknown_table = PivotTable::new("p", "Total Sales").with_source_table("Missing").render(&model()).expect_err("unknown table");
     assert!(matches!(unknown_table, PivotTableError::UnknownTable(_)), "{unknown_table:?}");

@@ -2919,6 +2919,31 @@ mod inner {
     }
 
     #[test]
+    fn apply_domain_charges_each_distinct_tuple_before_retaining() {
+        // Two group columns of one 2,100,000-row table each have 2,100,000 distinct values: the
+        // second domain is rejected once the shared allowance (4,000,000) is reached, before the
+        // domain is retained, while a large source table with few distinct values stays allowed.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Big".into(),
+                columns: vec![column("A"), column("B")],
+                rows: (0..2_100_000i64).map(|value| vec![Scalar::Integer(value), Scalar::Integer(value)]).collect(),
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = "GROUPCROSSAPPLY(Big[A], Big[B], \"N\", 1)";
+        let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parse")).expect("bind");
+        match evaluator.evaluate_table(&bound).map(|table| table.rows.len()) {
+            Err(error) => assert!(error.to_string().contains("too large"), "{error}"),
+            Ok(count) => panic!("the distinct-domain charge must exceed the allowance, returned {count} rows"),
+        }
+    }
+
+    #[test]
     fn apply_correlations_charge_the_tuples_each_group_restricts() {
         // The 40,000-row multi-source filter table is indexed by X[K]; 40 X values and 250 Y
         // values form 10,000 groups, and each group restricts its filter columns from the 1,000

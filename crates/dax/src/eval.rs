@@ -271,6 +271,34 @@ pub struct FilterContext {
     /// call. Per-call provenance cannot be inferred from value equality: a sibling may install
     /// the same set as the outer context, and a later sibling must still intersect with it.
     sibling_columns: BTreeSet<(usize, usize)>,
+    /// Membership filters: a key column narrowed to a caller's group membership, tied to the
+    /// label columns whose filters produced it. The evaluator applies the stored filter normally,
+    /// while direct-filter inspection ignores the derived part and removing or replacing an
+    /// origin restores the explicit filter that was on the key column before.
+    membership: BTreeMap<(usize, usize), Membership>,
+}
+
+/// One membership restriction on a key column and the label filters it was derived from.
+#[derive(Clone, Debug, PartialEq)]
+struct Membership {
+    /// Each originating label column with the key set derived from it.
+    origins: Vec<((usize, usize), BTreeSet<ScalarKey>)>,
+    /// The explicit filter on the key column before any derived restriction was applied.
+    explicit: Option<BTreeSet<ScalarKey>>,
+}
+
+impl Membership {
+    /// The stored filter: the explicit filter intersected with every origin's key set.
+    fn merged(&self) -> BTreeSet<ScalarKey> {
+        let mut merged = self.explicit.clone();
+        for (_, keys) in &self.origins {
+            merged = Some(match merged {
+                Some(current) => fold_intersect(&current, keys),
+                None => keys.clone(),
+            });
+        }
+        merged.unwrap_or_default()
+    }
 }
 
 impl FilterContext {
@@ -278,6 +306,81 @@ impl FilterContext {
         self.filters.clear();
         self.tuples.clear();
         self.sibling_columns.clear();
+        self.membership.clear();
+    }
+
+    /// Installs a membership restriction on `(table, column)` derived from `origin`'s filter. The
+    /// stored filter is the explicit filter that was on the column intersected with every origin's
+    /// key set; direct-filter readers see only the explicit part, and removing or replacing an
+    /// origin drops its key set (restoring the explicit filter once no origin remains).
+    pub(crate) fn set_membership(&mut self, table: usize, column: usize, origin: (usize, usize), keys: &BTreeSet<ScalarKey>) {
+        let key = (table, column);
+        let entry = self.membership.entry(key).or_insert_with(|| Membership { origins: Vec::new(), explicit: self.filters.get(&key).cloned() });
+        match entry.origins.iter_mut().find(|(existing, _)| *existing == origin) {
+            Some((_, existing)) => *existing = keys.clone(),
+            None => entry.origins.push((origin, keys.clone())),
+        }
+        let merged = entry.merged();
+        self.filters.insert(key, merged);
+        self.sibling_columns.remove(&key);
+    }
+
+    /// Drops the origins `matches` selects and recomputes each affected key column's stored
+    /// filter, restoring the explicit filter (or removing the filter) when no origin remains.
+    fn drop_membership_origins(&mut self, mut matches: impl FnMut((usize, usize), (usize, usize)) -> bool) {
+        let keys: Vec<(usize, usize)> = self.membership.keys().copied().collect();
+        for key in keys {
+            let Some(entry) = self.membership.get_mut(&key) else { continue };
+            let before = entry.origins.len();
+            entry.origins.retain(|(origin, _)| !matches(key, *origin));
+            if entry.origins.len() == before {
+                continue;
+            }
+            if entry.origins.is_empty() {
+                if let Some(entry) = self.membership.remove(&key) {
+                    match entry.explicit {
+                        Some(explicit) if !explicit.is_empty() => {
+                            self.filters.insert(key, explicit);
+                        }
+                        _ => {
+                            self.filters.remove(&key);
+                        }
+                    }
+                }
+            } else if let Some(entry) = self.membership.get(&key) {
+                let merged = entry.merged();
+                self.filters.insert(key, merged);
+            }
+        }
+    }
+
+    /// Drops any membership entry stored on `key` without restoring its explicit filter; used when
+    /// the caller replaced or removed the key column's own filter.
+    fn drop_membership_key(&mut self, key: (usize, usize)) {
+        self.membership.remove(&key);
+    }
+
+    /// The filter a direct-filter function (`FILTERS`, `HASONEFILTER`, `ISFILTERED`) reports for a
+    /// column: a membership restriction's derived part is hidden and only its explicit part shows.
+    pub(crate) fn visible_filter(&self, table: usize, column: usize) -> Option<&BTreeSet<ScalarKey>> {
+        let key = (table, column);
+        match self.membership.get(&key) {
+            Some(membership) => membership.explicit.as_ref(),
+            None => self.filters.get(&key),
+        }
+    }
+
+    /// The tables with a directly visible filter, used by `ISCROSSFILTERED`: a table filtered only
+    /// by a membership restriction does not count as directly filtered.
+    pub(crate) fn visible_filter_tables(&self) -> BTreeSet<usize> {
+        self.filters
+            .keys()
+            .filter(|key| match self.membership.get(key) {
+                Some(membership) => membership.explicit.is_some(),
+                None => true,
+            })
+            .map(|(table, _)| *table)
+            .collect()
     }
 
     /// Marks every group and scalar entry in this context as inherited by a nested call, so later
@@ -296,11 +399,19 @@ impl FilterContext {
     /// represented values through [`folded_key`] (case-insensitive text, numeric value across
     /// variants) instead of the stored representation.
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
-        self.filters.insert((table, column), values.into_iter().collect());
-        self.sibling_columns.remove(&(table, column));
+        let target = (table, column);
+        self.drop_membership_origins(|_, origin| origin == target);
+        self.drop_membership_key(target);
+        self.filters.insert(target, values.into_iter().collect());
+        self.sibling_columns.remove(&target);
     }
 
     pub fn remove_table(&mut self, table: usize) {
+        let dropped: Vec<(usize, usize)> = self.membership.keys().copied().filter(|(key_table, _)| *key_table == table).collect();
+        for key in dropped {
+            self.membership.remove(&key);
+        }
+        self.drop_membership_origins(|_, origin| origin.0 == table);
         self.filters.retain(|(t, _), _| *t != table);
         self.tuples.remove(&table);
         self.sibling_columns.retain(|(t, _)| *t != table);
@@ -310,8 +421,11 @@ impl FilterContext {
     /// of the table: `ALL(column)`/`REMOVEFILTERS(column)` remove the column's filters, and a
     /// tuple group that still restricted it would keep the column filtered.
     pub(crate) fn remove_column(&mut self, table: usize, column: usize) {
-        self.filters.remove(&(table, column));
-        self.sibling_columns.remove(&(table, column));
+        let target = (table, column);
+        self.drop_membership_key(target);
+        self.drop_membership_origins(|_, origin| origin == target);
+        self.filters.remove(&target);
+        self.sibling_columns.remove(&target);
         self.drop_column_from_tuples(table, column, false);
     }
 
@@ -321,6 +435,12 @@ impl FilterContext {
     /// them would keep rejecting the transitioned row. Each table's tuple groups are projected
     /// once for all of the row's columns, not once per column.
     pub(crate) fn override_row(&mut self, cells: impl IntoIterator<Item = (usize, usize, ScalarKey)>) {
+        let cells: Vec<(usize, usize, ScalarKey)> = cells.into_iter().collect();
+        let positions: BTreeSet<(usize, usize)> = cells.iter().map(|(table, column, _)| (*table, *column)).collect();
+        for position in &positions {
+            self.drop_membership_key(*position);
+        }
+        self.drop_membership_origins(|_, origin| positions.contains(&origin));
         let mut by_table: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         for (table, column, key) in cells {
             self.filters.insert((table, column), BTreeSet::from([key]));
@@ -394,6 +514,9 @@ impl FilterContext {
     /// collation without changing the spelling.
     pub(crate) fn set_argument(&mut self, inherited: &FilterContext, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
         let values: BTreeSet<ScalarKey> = values.into_iter().collect();
+        let target = (table, column);
+        self.drop_membership_key(target);
+        self.drop_membership_origins(|_, origin| origin == target);
         // The arguments of a call are ANDed. The entry is a sibling argument's filter when this
         // call installed it (tracked per call, not by comparing values, because a sibling may
         // install the same set as the outer context); otherwise it is inherited and replaced.
@@ -414,6 +537,12 @@ impl FilterContext {
     /// restriction that still constrains a kept column survives: dropping the whole predicate
     /// would widen the result past what `ALLEXCEPT` asks for.
     pub(crate) fn keep_columns(&mut self, table: usize, keep: &BTreeSet<usize>) {
+        let dropped: Vec<(usize, usize)> =
+            self.membership.keys().copied().filter(|(key_table, column)| *key_table == table && !keep.contains(column)).collect();
+        for key in dropped {
+            self.membership.remove(&key);
+        }
+        self.drop_membership_origins(|_, origin| origin.0 == table && !keep.contains(&origin.1));
         self.filters.retain(|(filter_table, column), _| *filter_table != table || keep.contains(column));
         self.sibling_columns.retain(|(filter_table, column)| *filter_table != table || keep.contains(column));
         let Some(groups) = self.tuples.get_mut(&table) else { return };
@@ -437,6 +566,11 @@ impl FilterContext {
     /// letting the later one delete the earlier one.
     pub(crate) fn replace_columns(&mut self, inherited: &FilterContext, table: usize, columns: &[usize]) {
         let _ = inherited;
+        let supplied: BTreeSet<(usize, usize)> = columns.iter().map(|column| (table, *column)).collect();
+        for key in &supplied {
+            self.drop_membership_key(*key);
+        }
+        self.drop_membership_origins(|_, origin| supplied.contains(&origin));
         for column in columns {
             // Only an inherited entry gives way: a filter a sibling argument installed stays, so
             // the row scan intersects the two instead of the later argument deleting the earlier.
@@ -1180,7 +1314,7 @@ impl<'a> Evaluator<'a> {
     /// spelling. Sibling tuple groups are intersected at the row level before the column is
     /// projected, so only rows satisfying all of them decide the column's values.
     pub(crate) fn direct_filter_values(&self, table: usize, column: usize, filters: &FilterContext) -> Option<Vec<Scalar>> {
-        let direct = filters.filters.get(&(table, column));
+        let direct = filters.visible_filter(table, column);
         let tuples = filters.tuples.get(&table).is_some_and(|groups| groups.iter().any(|group| group.columns.contains(&column)));
         if direct.is_none() && !tuples {
             return None;
@@ -1247,7 +1381,7 @@ impl<'a> Evaluator<'a> {
         if tuples {
             return self.direct_filter_values(table, column, filters).is_some_and(|values| values.len() == 1);
         }
-        let Some(keys) = filters.filters.get(&(table, column)) else { return false };
+        let Some(keys) = filters.visible_filter(table, column) else { return false };
         let present = self.column_key_set(table, column);
         let mut matched: BTreeSet<ScalarKey> = BTreeSet::new();
         for key in keys {
