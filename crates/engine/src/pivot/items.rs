@@ -362,12 +362,13 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
     nodes.into_iter().map(|(_, n)| n).collect()
 }
 
-/// Whether a field's item is collapsed. A number item also matches its unformatted number text.
+/// Whether a field's item is collapsed.
 pub(super) fn is_collapsed(field: &PivotField, items: &FieldItems, item: u32) -> bool {
     !field.collapsed_items.is_empty()
         && items.get(item).is_some_and(|it| {
-            let number = it.formatted.then(|| number_to_text(it.num));
-            field.collapsed_items.iter().any(|c| c.eq_ignore_ascii_case(&it.label) || number.as_ref().is_some_and(|n| c.eq_ignore_ascii_case(n)))
+            let number = (field.file_names && it.formatted).then(|| number_to_text(it.num));
+            let name = number.as_deref().unwrap_or(&it.label);
+            field.collapsed_items.iter().any(|c| c.eq_ignore_ascii_case(name))
         })
 }
 

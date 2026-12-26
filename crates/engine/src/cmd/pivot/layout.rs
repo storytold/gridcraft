@@ -45,9 +45,10 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
             (Some(i), Some(sel)) => {
                 if let Some(f) = pt.filters.get_mut(i) {
                     f.selected = Some(sel);
+                    f.file_names = false;
                 }
             }
-            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: field.clone(), selected: Some(sel) }),
+            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: field.clone(), selected: Some(sel), file_names: false }),
             (None, None) => {}
         }
         Ok(json!({"field": field}))
@@ -133,7 +134,13 @@ pub(super) fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         };
+        let col = src.col(&field);
         let f = axis_field(C, pt, &field)?;
+        // The command names items by label.
+        if let Some(c) = col.filter(|_| f.file_names) {
+            f.collapsed_items = pv::collapsed_labels(wb, src, c, f);
+            f.file_names = false;
+        }
         if on {
             for it in all {
                 if !f.collapsed_items.iter().any(|x| x.eq_ignore_ascii_case(&it)) {

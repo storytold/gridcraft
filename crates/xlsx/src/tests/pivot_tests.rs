@@ -106,6 +106,7 @@ fn workbook() -> Workbook {
             source_col: "Region".into(),
             sort: PivotSort::Desc,
             collapsed_items: vec!["East".into()],
+            file_names: true,
             caption: Some("Area".into()),
             sort_by: Some("Sum of Sales".into()),
             sort_scope: vec![PivotScopeItem { source_col: "Product".into(), item: "B".into(), ..PivotScopeItem::default() }],
@@ -132,7 +133,7 @@ fn workbook() -> Workbook {
                 ..PivotValue::default()
             },
         ],
-        filters: vec![PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into()]) }],
+        filters: vec![PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into()]), file_names: true }],
         layout: PivotLayout::Tabular,
         enable_show_details: false,
         grand_totals_rows: false,
@@ -167,6 +168,7 @@ fn workbook() -> Workbook {
                 date_group: PivotDateGroup::Years,
                 sort: PivotSort::None,
                 collapsed_items: vec!["2024".into()],
+                file_names: true,
                 ..PivotField::default()
             },
             PivotField { source_col: "Date".into(), date_group: PivotDateGroup::Months, sort: PivotSort::Asc, ..PivotField::default() },
@@ -204,8 +206,8 @@ fn workbook() -> Workbook {
             },
         ],
         filters: vec![
-            PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "North".into()]) },
-            PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into(), "B".into()]) },
+            PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "North".into()]), file_names: true },
+            PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into(), "B".into()]), file_names: true },
         ],
         layout: PivotLayout::Outline,
         enable_show_details: true,
@@ -226,7 +228,7 @@ fn workbook() -> Workbook {
         anchor: at("AB1"),
         rows: vec![field("Product")],
         values: vec![PivotValue { source_col: "Units".into(), func: PivotFunc::Product, name: "Product of Units".into(), ..PivotValue::default() }],
-        filters: vec![PivotFilter { source_col: "Channel".into(), selected: None }],
+        filters: vec![PivotFilter { source_col: "Channel".into(), selected: None, file_names: true }],
         last_range: Some(rr("AB1:AC6")),
         ..PivotTable::default()
     };
@@ -645,7 +647,7 @@ fn axis_filters_and_calculated_fields_dedupe_ignoring_case() {
     let (wb, report) = read_xlsx(&with_pivot(table, Some(cache))).unwrap();
     let pt = &wb.sheet(0).unwrap().pivots[0];
     assert_eq!((pt.rows.len(), pt.columns.len()), (1, 1), "{:?}", report.warnings);
-    assert_eq!(pt.filters, vec![PivotFilter { source_col: "K".into(), selected: Some(vec!["a".into()]) }]);
+    assert_eq!(pt.filters, vec![PivotFilter { source_col: "K".into(), selected: Some(vec!["a".into()]), file_names: true }]);
     assert_eq!(pt.calculated_fields, vec![PivotCalcField { name: "Price".into(), formula: "=1".into() }]);
 }
 

@@ -1,78 +1,98 @@
-//! Names of number items in a PivotTable's settings. The report shows a number item as its source
-//! cells are formatted (`$1,250.00`), and that is the name a filter or a collapsed item set in the
-//! app has. An XLSX file has only the number (`1250`), so a report opened from one has that name.
+//! The two ways a PivotTable's settings name a number item. The report shows it as its source cells
+//! are formatted (`$1,250.00`), and settings made in the app use that label. An XLSX file has only
+//! the number (`1250`), so settings read from one use its text. `file_names` on the setting says
+//! which: the same text can be one item's label and another's number.
 
-use super::{HashMap, HashSet, PivotDateGroup, PivotTable, Source, Value, Workbook, item_label, number_to_text, read_source};
+use super::{
+    HashMap, HashSet, PivotDateGroup, PivotField, PivotFilter, PivotTable, Source, Value, Workbook, item_label, number_to_text, read_source,
+};
 
-/// Most names one setting may grow to when several numbers share a label.
-const MAX_NAMES: usize = 100_000;
+/// The name of the item a source value belongs to: its label, or what an XLSX file calls it.
+pub(super) fn item_name(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str, in_file: bool) -> String {
+    match v {
+        Value::Number(n) if in_file && group == PivotDateGroup::None => number_to_text(*n),
+        Value::Array(_) => item_name(wb, &v.scalar(), group, fmt, in_file),
+        _ => item_label(wb, v, group, fmt),
+    }
+}
 
-/// The number items of one source column: each label (lower case) with the unformatted numbers shown
-/// under it. `None` when every number is shown unformatted.
-fn numbers_by_label(wb: &Workbook, src: &Source, col: usize) -> Option<HashMap<String, Vec<String>>> {
-    let fmt = src.formats.get(col).map_or("General", String::as_str);
-    let mut names: HashMap<String, Vec<String>> = HashMap::new();
+/// `names`, naming items of column `col` one way (`from_file`), as they are named the other way.
+/// Items that share a label all count; a name of no item stays as it is.
+fn renamed(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: &str, names: &[String], from_file: bool) -> Vec<String> {
+    let wanted: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let mut other: HashMap<String, Vec<String>> = HashMap::new();
     let mut seen = HashSet::new();
-    let mut differs = false;
     for v in src.rows.iter().filter_map(|r| r.get(col)) {
-        let Value::Number(n) = v else { continue };
-        if seen.insert(n.to_bits()) {
-            let (label, number) = (item_label(wb, v, PivotDateGroup::None, fmt), number_to_text(*n));
-            differs |= label != number;
-            names.entry(label.to_lowercase()).or_default().push(number);
+        if matches!(v, Value::Number(n) if !seen.insert(n.to_bits())) {
+            continue;
+        }
+        let name = item_name(wb, v, group, fmt, from_file).to_lowercase();
+        if wanted.contains(&name) {
+            let to = item_name(wb, v, group, fmt, !from_file);
+            let list = other.entry(name).or_default();
+            // Repeats of a text item are next to each other in the list or few.
+            if list.last() != Some(&to) {
+                list.push(to);
+            }
         }
     }
-    differs.then_some(names)
-}
-
-/// What the report shows for the item `name` stands for: its label when `name` is a bare number.
-pub(super) fn shown_name(wb: &Workbook, src: &Source, col: usize, name: &str) -> String {
-    let fmt = src.formats.get(col).map_or("General", String::as_str);
-    let numbers = || src.rows.iter().filter_map(|r| r.get(col)).filter(|v| matches!(v, Value::Number(_)));
-    let label = |v: &Value| item_label(wb, v, PivotDateGroup::None, fmt);
-    if fmt == "General" || numbers().any(|v| label(v).eq_ignore_ascii_case(name)) {
-        return name.to_string();
-    }
-    numbers().find(|v| matches!(v, Value::Number(n) if number_to_text(*n).eq_ignore_ascii_case(name))).map_or_else(|| name.to_string(), label)
-}
-
-/// `names` with each label replaced by the numbers it stands for.
-fn unformatted(names: &[String], numbers: &HashMap<String, Vec<String>>) -> Vec<String> {
     let mut had = HashSet::new();
-    let each = names.iter().flat_map(|name| numbers.get(&name.to_lowercase()).map_or(std::slice::from_ref(name), Vec::as_slice));
-    each.filter(|n| had.insert(n.to_lowercase())).take(MAX_NAMES).cloned().collect()
+    let each = names.iter().flat_map(|name| other.get(&name.to_lowercase()).map_or(std::slice::from_ref(name), Vec::as_slice));
+    each.filter(|n| had.insert(n.to_lowercase())).cloned().collect()
 }
 
-/// `pt` with its number items named as an XLSX file names them, or `None` when nothing changes.
+fn format_of<'a>(src: &'a Source, col: usize, field: Option<&'a PivotField>) -> &'a str {
+    field.and_then(|f| f.number_format.as_deref()).or_else(|| src.formats.get(col).map(String::as_str)).unwrap_or("General")
+}
+
+/// What a report filter's cell shows for its selection: the label the selected items share, or
+/// `None` when they have several.
+pub(super) fn shown_selection(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, f: &PivotFilter, names: &[String]) -> Option<String> {
+    let labels = if f.file_names { renamed(wb, src, col, group, format_of(src, col, None), names, true) } else { names.to_vec() };
+    match labels.as_slice() {
+        [one] => Some(one.clone()),
+        [] => Some(String::new()),
+        _ => None,
+    }
+}
+
+/// The labels of a field's collapsed items, when it names them as a file does.
+pub(crate) fn collapsed_labels(wb: &Workbook, src: &Source, col: usize, f: &PivotField) -> Vec<String> {
+    renamed(wb, src, col, f.date_group, format_of(src, col, Some(f)), &f.collapsed_items, true)
+}
+
+/// `pt` with its filters and collapsed items named as an XLSX file names them, or `None` when no
+/// name changes.
 fn table_for_file(wb: &Workbook, sheet: usize, pt: &PivotTable) -> Option<PivotTable> {
-    let named = |f: &gridcraft_model::PivotField| !f.collapsed_items.is_empty();
-    if pt.filters.iter().all(|f| f.selected.is_none()) && !pt.rows.iter().chain(&pt.columns).any(named) {
+    let by_label = |f: &PivotField| !f.file_names && !f.collapsed_items.is_empty();
+    let filters = pt.filters.iter().any(|f| !f.file_names && f.selected.is_some());
+    if !filters && !pt.rows.iter().chain(&pt.columns).any(by_label) {
         return None;
     }
     let src = read_source(wb, &pt.source, sheet).ok()?;
-    let numbers = |field: &str| src.col(field).and_then(|c| numbers_by_label(wb, &src, c));
     let mut out = pt.clone();
-    for f in &mut out.filters {
-        // A date group's items are named by the group.
-        let grouped =
-            pt.rows.iter().chain(&pt.columns).any(|r| r.date_group != PivotDateGroup::None && r.source_col.eq_ignore_ascii_case(&f.source_col));
-        if let Some(selected) = f.selected.as_mut().filter(|_| !grouped)
-            && let Some(numbers) = numbers(&f.source_col)
-        {
-            *selected = unformatted(selected, &numbers);
-        }
+    let mut changed = false;
+    for f in out.filters.iter_mut().filter(|f| !f.file_names) {
+        let (Some(selected), Some(c)) = (f.selected.as_mut(), src.col(&f.source_col)) else { continue };
+        let axis = pt.rows.iter().chain(&pt.columns).find(|r| r.source_col.eq_ignore_ascii_case(&f.source_col));
+        let names = renamed(wb, &src, c, axis.map(|r| r.date_group).unwrap_or_default(), format_of(&src, c, None), selected, false);
+        changed |= names != *selected;
+        *selected = names;
+        f.file_names = true;
     }
-    for f in out.rows.iter_mut().chain(&mut out.columns).filter(|f| named(f) && f.date_group == PivotDateGroup::None) {
-        if let Some(numbers) = numbers(&f.source_col) {
-            f.collapsed_items = unformatted(&f.collapsed_items, &numbers);
-        }
+    for f in out.rows.iter_mut().chain(&mut out.columns).filter(|f| by_label(f)) {
+        let Some(c) = src.col(&f.source_col) else { continue };
+        let names = renamed(wb, &src, c, f.date_group, format_of(&src, c, Some(f)), &f.collapsed_items, false);
+        changed |= names != f.collapsed_items;
+        f.collapsed_items = names;
+        f.file_names = true;
     }
-    (out != *pt).then_some(out)
+    changed.then_some(out)
 }
 
-/// The workbook with the number items its PivotTables' settings name written as an XLSX file names
-/// them, or `None` when nothing changes. Without this a filter on formatted numbers matches no item
-/// in the file and is lost.
+/// The workbook with the items its PivotTables' settings name written as an XLSX file names them,
+/// or `None` when nothing changes. Without this a filter on formatted numbers matches no item in
+/// the file and is lost.
 pub(crate) fn with_file_item_names(wb: &Workbook) -> Option<Workbook> {
     let mut changed = Vec::new();
     for (si, sh) in wb.sheets.iter().enumerate() {

@@ -1,11 +1,11 @@
-use super::items::{Acc, ByValue, FieldItems, build_tree, collect_siblings, date_flags, is_collapsed, item_label};
+use super::items::{Acc, ByValue, FieldItems, build_tree, collect_siblings, date_flags, is_collapsed};
 use super::output::{
     AggMap, CellKind, ColKind, ColSpec, Ctx, Grid, Line, LineKind, Output, RowKind, ValSrc, caption, data_cols_exceed_sheet, flatten_cols,
 };
 use super::{
     CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_INDEXED_CELLS, MAX_VALUE_FIELDS, PivotDataCell, PivotDateGroup,
-    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, number_to_text,
-    read_source, shown_name,
+    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, item_name,
+    read_source, shown_selection,
 };
 
 /// Why Show Details turns a cell down when it isn't a value cell of a PivotTable (the front end
@@ -110,14 +110,11 @@ fn aggregate_record(
     ri: usize,
     rec: &[Value],
 ) -> Result<(), String> {
-    for (((c, _, group, _), fmt), selected) in input.filters.iter().zip(input.filter_fmts).zip(input.filter_sets) {
+    for (((c, filter, group, _), fmt), selected) in input.filters.iter().zip(input.filter_fmts).zip(input.filter_sets) {
         if let Some(selected) = selected {
             let v = rec.get(*c).unwrap_or(&Value::Empty);
-            let label = item_label(input.wb, v, *group, fmt);
-            // A file names a number item by its unformatted text.
-            let in_file =
-                || matches!(v, Value::Number(n) if *group == PivotDateGroup::None && selected.contains(&number_to_text(*n).to_ascii_lowercase()));
-            if !selected.contains(&label.to_ascii_lowercase()) && !in_file() {
+            let name = item_name(input.wb, v, *group, fmt, filter.file_names);
+            if !selected.contains(&name.to_ascii_lowercase()) {
                 return Ok(());
             }
         }
@@ -732,13 +729,12 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
     let mut g = Grid { rows: vec![], kinds: vec![], width };
 
     // ---- report filters
-    for (c, f, _, _) in &shown_filters {
+    for (c, f, group, _) in &shown_filters {
         let r = g.push_row(RowKind::Filter)?;
         let name = src.headers.get(*c).cloned().unwrap_or_default();
         let shown = match &f.selected {
             None => "(All)".to_string(),
-            Some(v) if v.len() == 1 => v.first().map(|name| shown_name(wb, src, *c, name)).unwrap_or_default(),
-            Some(_) => "(Multiple Items)".to_string(),
+            Some(names) => shown_selection(wb, src, *c, *group, f, names).unwrap_or_else(|| "(Multiple Items)".to_string()),
         };
         g.set(r, 0, Value::text(name), CellKind::Filter, 0, None);
         g.set(r, 1, Value::text(shown), CellKind::Filter, 0, None);
