@@ -707,6 +707,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
             measures: vec![
                 measure("Total Sales", "SUM(Sales[Amount])"),
                 measure("Cleared", "CALCULATE(SUM(Sales[Amount]), REMOVEFILTERS(Item[Name]))"),
+                measure("AllCleared", "CALCULATE(SUM(Sales[Amount]), ALL(Item[Name]))"),
                 measure("KeyFiltered", "IF(ISFILTERED(Item[ItemKey]), 1, 0)"),
                 measure("KeyOne", "IF(HASONEFILTER(Item[ItemKey]), 1, 0)"),
                 measure("KeyValues", "COUNTROWS(FILTERS(Item[ItemKey]))"),
@@ -715,7 +716,14 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
         model.parse_formulas().expect("model parses");
         model
     };
-    let values = vec!["Total Sales".to_string(), "Cleared".to_string(), "KeyFiltered".to_string(), "KeyOne".to_string(), "KeyValues".to_string()];
+    let values = vec![
+        "Total Sales".to_string(),
+        "Cleared".to_string(),
+        "AllCleared".to_string(),
+        "KeyFiltered".to_string(),
+        "KeyOne".to_string(),
+        "KeyValues".to_string(),
+    ];
     for row_scan in [false, true] {
         let model = build(row_scan);
         let table = PivotTable::new("membership", "Total Sales")
@@ -727,10 +735,19 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
         assert_eq!(
             table.rows,
             vec![
-                vec![Scalar::Blank, Scalar::Decimal(60.0), Scalar::Decimal(90.0), Scalar::Integer(0), Scalar::Integer(0), Scalar::Integer(3),],
+                vec![
+                    Scalar::Blank,
+                    Scalar::Decimal(60.0),
+                    Scalar::Decimal(90.0),
+                    Scalar::Decimal(90.0),
+                    Scalar::Integer(0),
+                    Scalar::Integer(0),
+                    Scalar::Integer(3),
+                ],
                 vec![
                     Scalar::String("Gadget".into()),
                     Scalar::Decimal(20.0),
+                    Scalar::Decimal(90.0),
                     Scalar::Decimal(90.0),
                     Scalar::Integer(0),
                     Scalar::Integer(0),
@@ -739,6 +756,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 vec![
                     Scalar::String("Widget".into()),
                     Scalar::Decimal(10.0),
+                    Scalar::Decimal(90.0),
                     Scalar::Decimal(90.0),
                     Scalar::Integer(0),
                     Scalar::Integer(0),
@@ -763,10 +781,97 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 Scalar::String("Widget".into()),
                 Scalar::Decimal(10.0),
                 Scalar::Decimal(10.0),
+                Scalar::Decimal(10.0),
                 Scalar::Integer(1),
                 Scalar::Integer(1),
                 Scalar::Integer(1),
             ]],
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
+fn blank_leaf_keeps_orphan_only_membership_when_members_admit_at_different_hops() {
+    // "X" admits orphans through Category's BLANK key and "Y" through Product's BLANK key; the
+    // BLANK leaf must keep only the orphan amount (60), not the fact joined to the keyed X row.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let build = |ragged: bool| {
+        let mut tables = vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(99), Scalar::Integer(60)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![column("ProductKey", "Int64"), column("CategoryKey", "Int64")],
+                rows: vec![vec![Scalar::Blank, Scalar::Integer(2)], vec![Scalar::Integer(1), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Category".into(),
+                columns: vec![column("CategoryKey", "Int64"), column("Name", "String")],
+                rows: vec![
+                    vec![Scalar::Blank, Scalar::String("X".into())],
+                    vec![Scalar::Integer(1), Scalar::String("X".into())],
+                    vec![Scalar::Integer(2), Scalar::String("Y".into())],
+                ],
+            },
+        ];
+        if ragged {
+            tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        let mut model = DataModel {
+            tables,
+            relationships: vec![
+                Relationship {
+                    from_table: "Sales".into(),
+                    from_column: "ProductKey".into(),
+                    to_table: "Product".into(),
+                    to_column: "ProductKey".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "Product".into(),
+                    from_column: "CategoryKey".into(),
+                    to_table: "Category".into(),
+                    to_column: "CategoryKey".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+            ],
+            measures: vec![Measure {
+                name: "Total Sales".into(),
+                formula: "SUM(Sales[Amount])".into(),
+                table: Some("Sales".into()),
+                format: None,
+                expr: None,
+            }],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for row_scan in [false, true] {
+        let model = build(row_scan);
+        let table = PivotTable::new("hops", "Total Sales")
+            .with_row_fields(vec!["Category[Name]".into()])
+            .with_filter(PivotFilter::new("Category[Name]", [Scalar::String("X".into()), Scalar::String("Y".into())]))
+            .with_grand_totals(true)
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0)],
+                vec![Scalar::String("X".into()), Scalar::Decimal(10.0)],
+                vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+            ],
             "row_scan={row_scan}"
         );
     }

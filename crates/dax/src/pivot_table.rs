@@ -356,6 +356,10 @@ struct Plan<'a> {
     /// For each related group field with a slicer that lacks BLANK, what its BLANK leaf narrows to.
     /// Built once per render.
     blank_leaves: BTreeMap<(usize, usize), BlankLeaf>,
+    /// For each related group field with a BLANK leaf, the source-table key values whose hop chain
+    /// ends in the BLANK label: the BLANK cell restricts its source rows to these keys, so matched
+    /// facts joined to a non-BLANK label (through any hop) do not leak in. Built once per render.
+    blank_source_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
 }
 
 /// The narrowing of a related field's BLANK leaf under a slicer that lacks BLANK.
@@ -364,10 +368,6 @@ struct BlankLeaf {
     /// key at some hop of the field's path reaches a row carrying the member. Other selected
     /// members must not leak into the BLANK leaf.
     members: BTreeSet<ScalarKey>,
-    /// Whether the key column must also be restricted to `{BLANK}`: every member is carried by a
-    /// physical BLANK-key row of the field's table and some member's label is shared with a keyed
-    /// row, which the label alone cannot tell apart.
-    restrict_key: bool,
 }
 
 impl<'a> Plan<'a> {
@@ -437,6 +437,7 @@ impl<'a> Plan<'a> {
             }
         }
         let mut blank_leaves: BTreeMap<(usize, usize), BlankLeaf> = BTreeMap::new();
+        let mut blank_source_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
         for field in row_fields.iter().chain(&column_fields) {
             let key = (field.field.table, field.field.column);
             if field.hops.is_empty() || blank_leaves.contains_key(&key) {
@@ -446,16 +447,27 @@ impl<'a> Plan<'a> {
             if slicer.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::folded_key(&ScalarKey::Blank)) {
                 continue;
             }
-            let members: BTreeSet<ScalarKey> = slicer.iter().filter(|allowed| admits_orphans(model, field, allowed)).cloned().collect();
-            let ambiguous = related_key_sets.get(&key);
-            let restrict_key = field.hops.last().is_some_and(|hop| hop.to_column != field.field.column)
-                && !members.is_empty()
-                && members.iter().all(|member| blank_key_row_with_label(model, field, &crate::value::folded_key(member)))
-                && members.iter().any(|member| ambiguous.is_some_and(|sets| sets.contains_key(&crate::value::folded_key(member))));
-            blank_leaves.insert(key, BlankLeaf { members, restrict_key });
+            let orphan_labels = orphan_admitting_labels(model, field);
+            let members: BTreeSet<ScalarKey> =
+                slicer.iter().filter(|allowed| orphan_labels.contains(&crate::value::folded_key(allowed))).cloned().collect();
+            blank_source_keys.insert(key, blank_source_keys_for(model, table, field));
+            blank_leaves.insert(key, BlankLeaf { members });
         }
         let evaluator = Evaluator::new(model).map_err(PivotError::from)?;
-        Ok(Plan { model, evaluator, pivot, table, measures, row_fields, column_fields, filters, merged_slicers, related_key_sets, blank_leaves })
+        Ok(Plan {
+            model,
+            evaluator,
+            pivot,
+            table,
+            measures,
+            row_fields,
+            column_fields,
+            filters,
+            merged_slicers,
+            related_key_sets,
+            blank_leaves,
+            blank_source_keys,
+        })
     }
 
     fn render(&self) -> Result<TableValue, PivotTableError> {
@@ -673,9 +685,8 @@ impl<'a> Plan<'a> {
                 // This is the column's first narrowing, so its filter is still the merged slicer.
                 if let Some(leaf) = self.blank_leaves.get(&key) {
                     context.set(key.0, key.1, leaf.members.iter().cloned());
-                    if leaf.restrict_key {
-                        let blank: BTreeSet<ScalarKey> = std::iter::once(ScalarKey::Blank).collect();
-                        context.set_membership(field.field.table, hop.to_column, key, &blank);
+                    if let (Some(source_keys), Some(first)) = (self.blank_source_keys.get(&key), field.hops.first()) {
+                        context.set_membership(self.table, first.from_column, key, source_keys);
                     }
                     return;
                 }
@@ -1229,25 +1240,16 @@ fn field_key_sets(model: &DataModel, field: &BoundField) -> BTreeMap<ScalarKey, 
     sets
 }
 
-/// Whether a row of `field`'s own table carries `label` (folded) with a BLANK key on the last hop.
-fn blank_key_row_with_label(model: &DataModel, field: &BoundField, label: &ScalarKey) -> bool {
-    let Some(hop) = field.hops.last() else { return false };
-    let Some(table) = model.tables.get(field.field.table) else { return false };
-    table.rows.iter().any(|row| {
-        row.get(field.field.column).is_some_and(|member| crate::value::folded_key(&ScalarKey::from(member)) == *label)
-            && row.get(hop.to_column).is_none_or(|key| crate::value::relationship_key(key) == ScalarKey::Blank)
-    })
-}
-
-/// Whether the slicer member `allowed` of `field` admits the virtual BLANK member's orphans.
+/// The folded labels that slicer members must carry to admit the virtual BLANK member's orphans.
 ///
 /// The evaluator keeps a table's unmatched rows when a surviving row of the next table has a
-/// BLANK key, at any hop of the field's path. So the member qualifies when, for some hop, a row of
+/// BLANK key, at any hop of the field's path. So a label qualifies when, for some hop, a row of
 /// that hop's target table with a BLANK key reaches, through the remaining hops, a row of the
-/// field's table that carries the member. A one-hop field reduces to the member's own row having
-/// a BLANK key.
-fn admits_orphans(model: &DataModel, field: &BoundField, allowed: &ScalarKey) -> bool {
-    let folded = crate::value::folded_key(allowed);
+/// field's table that carries the label. A one-hop field reduces to the member's own row having a
+/// BLANK key. The set is built once per field, so the check costs O(hops) rows instead of a
+/// dimension scan per slicer member.
+fn orphan_admitting_labels(model: &DataModel, field: &BoundField) -> BTreeSet<ScalarKey> {
+    let mut labels = BTreeSet::new();
     for (index, hop) in field.hops.iter().enumerate() {
         let Some(start) = model.tables.get(hop.to_table) else { continue };
         let mut current: Vec<&Vec<Scalar>> = start
@@ -1275,11 +1277,52 @@ fn admits_orphans(model: &DataModel, field: &BoundField, allowed: &ScalarKey) ->
                 None => Vec::new(),
             };
         }
-        if current.iter().any(|row| row.get(field.field.column).is_some_and(|member| crate::value::folded_key(&ScalarKey::from(member)) == folded)) {
-            return true;
+        labels.extend(current.iter().filter_map(|row| row.get(field.field.column)).map(|member| crate::value::folded_key(&ScalarKey::from(member))));
+    }
+    labels
+}
+
+/// The source-table key values (`field`'s first hop column) whose hop chain ends in a BLANK label
+/// (a blank or NaN key, an unmatched hop, or a blank field value). The BLANK cell filters its
+/// source rows to these keys, so facts joined to a non-BLANK label through any hop stay out.
+fn blank_source_keys_for(model: &DataModel, source: usize, field: &BoundField) -> BTreeSet<ScalarKey> {
+    let mut keys = BTreeSet::new();
+    let (Some(first), Some(source_table)) = (field.hops.first(), model.tables.get(source)) else { return keys };
+    for row in &source_table.rows {
+        let raw = row.get(first.from_column);
+        let mut label_blank = true;
+        if let Some(raw_value) = raw {
+            let key = crate::value::relationship_key(raw_value);
+            if key != ScalarKey::Blank && !crate::value::is_nan_key(&key) {
+                'chain: {
+                    let mut current_key = key;
+                    for (index, hop) in field.hops.iter().enumerate() {
+                        let Some(table) = model.tables.get(hop.to_table) else { break 'chain };
+                        let Some(found) = table
+                            .rows
+                            .iter()
+                            .find(|candidate| candidate.get(hop.to_column).map(crate::value::relationship_key).as_ref() == Some(&current_key))
+                        else {
+                            break 'chain;
+                        };
+                        if index + 1 == field.hops.len() {
+                            label_blank = found.get(field.field.column).is_none_or(Scalar::is_blank);
+                            break 'chain;
+                        }
+                        let next_key = found.get(field.hops[index + 1].from_column).map(crate::value::relationship_key).unwrap_or(ScalarKey::Blank);
+                        if next_key == ScalarKey::Blank || crate::value::is_nan_key(&next_key) {
+                            break 'chain;
+                        }
+                        current_key = next_key;
+                    }
+                }
+            }
+        }
+        if label_blank {
+            keys.insert(raw.map(ScalarKey::from).unwrap_or(ScalarKey::Blank));
         }
     }
-    false
+    keys
 }
 
 /// Builds a [`HopKeyLookups`] entry for every hop of `fields`.
