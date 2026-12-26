@@ -905,6 +905,23 @@ fn a_numbered_copy_does_not_take_another_columns_cached_name() {
     }
 }
 
+/// Two `Net3` columns, the first renamed to `Net`: read back, the second is still known as a
+/// numbered copy, so the next save leaves both value fields on their own columns.
+#[test]
+fn a_numbered_copy_stays_one_after_a_renamed_header_is_read_back() {
+    let other = vec![Value::number(300.0), Value::number(400.0)];
+    let columns = [("Net", note_values()), ("Net", amount_values()), ("Net3", other), ("Region", region_values())];
+    let mut wb = workbook_with_cached_names(&columns, &["Net", "Net3", "Net3", "Region"]);
+    let value = |c: &str| PivotValue { source_col: c.into(), name: format!("Sum of {c}"), ..PivotValue::default() };
+    Arc::make_mut(&mut wb.sheets[1]).pivots[0].values = vec![value("Net3"), value("Net32")];
+    for save in 1..=3 {
+        wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        let pt = &wb.sheet(1).unwrap().pivots[0];
+        assert_eq!(cached_names(&pt.cache_fields), ["Net", "Net3", "Net32", "Region"], "save {save}");
+        assert_eq!(pt.values.iter().map(|v| v.source_col.as_str()).collect::<Vec<_>>(), ["Net3", "Net32"], "save {save}");
+    }
+}
+
 #[test]
 fn cached_names_stay_with_their_columns_among_equal_headers() {
     // (headers now, cached header texts, names saved)

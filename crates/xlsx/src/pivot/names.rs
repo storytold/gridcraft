@@ -73,13 +73,32 @@ pub(super) fn cached_texts(names: &[String], headers: &[String]) -> Vec<String> 
         })
         .collect();
     let same = |a: &[String]| a.len() == names.len() && a.iter().zip(names).all(|(a, n)| a.to_lowercase() == n.to_lowercase());
-    let (again, _) = numbered_texts(&texts);
-    for ((text, name), a) in texts.iter_mut().zip(names).zip(&again) {
-        if a.to_lowercase() != name.to_lowercase() {
+    // Numbering runs left to right, so only a text that doesn't number back to its name, given the
+    // texts before it, becomes that name: the copies after it stay copies.
+    let (mut taken, mut next) = (HashSet::new(), HashMap::new());
+    for (text, name) in texts.iter_mut().zip(names).filter(|(t, _)| !t.trim().is_empty()) {
+        if peek(text, &next, &taken).to_lowercase() != name.to_lowercase() {
             text.clone_from(name);
         }
+        numbered(text, &mut next, &mut taken, &HashSet::new());
     }
     if same(&numbered_texts(&texts).0) { texts } else { names.to_vec() }
+}
+
+/// What [`numbered`] names `header` next, without taking the name.
+fn peek(header: &str, next: &HashMap<String, usize>, taken: &HashSet<String>) -> String {
+    let key = header.to_lowercase();
+    if !taken.contains(&key) {
+        return header.to_string();
+    }
+    let mut i = next.get(&key).copied().unwrap_or(2);
+    loop {
+        let name = format!("{header}{i}");
+        if !taken.contains(&name.to_lowercase()) {
+            return name;
+        }
+        i += 1;
+    }
 }
 
 /// The start of `name` when it is `header` (ignoring case) with a number from 2 added.
