@@ -489,7 +489,10 @@ fn expand_pass(cx: &mut crate::cmd::Ctx, changed: &[(usize, CellRef)], rows: boo
             }
             // Only now, for a cell next to this table: the ranges it must not grow over.
             let other_ranges: Vec<RangeRef> = match cx.wb.sheet(si) {
-                Some(sh) => sh.tables.iter().enumerate().filter(|(oi, _)| *oi != ti).map(|(_, ot)| ot.range).collect(),
+                Some(sh) => {
+                    let tables = sh.tables.iter().enumerate().filter(|(oi, _)| *oi != ti).map(|(_, ot)| ot.range);
+                    tables.chain(sh.pivots.iter().filter_map(|pt| pt.last_range)).collect()
+                }
                 None => continue,
             };
 

@@ -121,6 +121,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     if cut_move && (transpose || skip_blanks || tiles_r > 1 || tiles_c > 1) {
         return Err(EngineError::Other("The cut area can only be pasted as it is: paste it without Transpose or Skip Blanks, into one cell.".into()));
     }
+    if cut_move {
+        crate::cmd::pivot::check_moved_reports(&s.doc()?.wb, (src_index, dest_sheet), src, at)?;
+    }
     // Notes on a protected sheet are locked: refuse the paste that would add or replace one.
     let notes_locked = crate::cmd::insert::links::check_notes_unlocked(s, dest_sheet).is_err();
     // Only a plain Paste All replaces the destination's notes and hyperlinks: Paste Link and a
@@ -492,6 +495,11 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 gridcraft_formula::adjust::Edit::MoveToSheet { from: src, to_sheet: dest_name.clone(), to_row: at.row, to_col: at.col }
             };
             rewrite_all_formulas(&mut cx.wb, &src_sheet_name, &e)?;
+            if dest_sheet == src_index {
+                crate::cmd::pivot::shift_reports(cx.sheet_mut(dest_sheet)?, &e);
+            } else {
+                crate::cmd::pivot::move_reports_to_sheet(&mut cx.wb, (src_index, dest_sheet), src, at);
+            }
             cx.structural = true;
         }
         let end = at.offset_clamped((tiles_r * h) as i64 - 1, (tiles_c * w) as i64 - 1);
