@@ -24,6 +24,11 @@ pub(super) fn selection_set(s: &mut Session, p: &Json) -> Result<Json> {
     let mut sel = crate::Selection { active, anchor: ranges.last().map(|r| r.start).unwrap_or(active), ranges };
     if let Some(sh) = d.wb.sheet(sheet) {
         sel.expand_merges(sh);
+        // Shift+click sends the previous active cell. Keep a valid cell in any selected area.
+        if !sel.contains(sel.active) {
+            let anchor = d.selection.anchor;
+            sel.active = if !targets_sheet && sel.current().contains(anchor) { anchor } else { sel.current().start };
+        }
         if !cell_selectable(&d.wb, sh, sel.active) {
             return Err(EngineError::Other("The cell you are trying to change is on a protected sheet that does not allow selecting it.".into()));
         }
@@ -76,9 +81,10 @@ pub(super) fn selection_move(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc_mut()?;
     let Some(sheet) = d.wb.active() else { return Err(EngineError::NoDocument) };
     let sel = &mut d.selection;
+    let selectable = |c| cell_selectable(&d.wb, sheet, c);
     if extend && !jmp {
         // Shift+arrows move the edge the anchor doesn't hold, keeping merged cells whole.
-        sel.extend_by(sheet, dr, dc);
+        sel.set_current_if(sel.extended_by(sheet, dr, dc), selectable);
         return Ok(json!({"selection": sel.a1(), "active": sel.active.a1()}));
     }
     // Extension moves the far corner, not the active cell.
@@ -128,7 +134,7 @@ pub(super) fn selection_move(s: &mut Session, p: &Json) -> Result<Json> {
     {
         to = m.start;
     }
-    if !extend && !cell_selectable(&d.wb, sheet, to) {
+    if !extend && !selectable(to) {
         // Step on to the next selectable cell in the same direction; stay put if there is none.
         let (sr, sc) = (dr.signum(), dc.signum());
         let mut t = to;
@@ -140,7 +146,7 @@ pub(super) fn selection_move(s: &mut Session, p: &Json) -> Result<Json> {
                     break;
                 }
                 t = n;
-                if !sheet.is_row_hidden(t.row) && !sheet.is_col_hidden(t.col) && cell_selectable(&d.wb, sheet, t) {
+                if !sheet.is_row_hidden(t.row) && !sheet.is_col_hidden(t.col) && selectable(t) {
                     found = true;
                     break;
                 }
@@ -152,8 +158,8 @@ pub(super) fn selection_move(s: &mut Session, p: &Json) -> Result<Json> {
         to = t;
     }
     if extend {
-        sel.extend_to(to);
-        sel.expand_merges(sheet);
+        let area = crate::selection::with_merges(sheet, RangeRef::new(sel.anchor, to));
+        sel.set_current_if(area, selectable);
     } else {
         *sel = crate::Selection::at(to);
         if let Some(m) = sheet.merge_at(to) {

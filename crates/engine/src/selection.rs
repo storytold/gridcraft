@@ -56,13 +56,22 @@ impl Selection {
     }
     /// Extends the current area from the anchor to `to` (Shift+click / Shift+arrows).
     pub fn extend_to(&mut self, to: CellRef) {
-        self.set_current(RangeRef::new(self.anchor, to));
+        self.set_current_if(RangeRef::new(self.anchor, to), |_| true);
     }
-    fn set_current(&mut self, r: RangeRef) {
-        // Tab or Enter may have moved the active cell onto an edge that just shrank.
-        if !r.contains(self.active) {
-            self.active = self.anchor;
+    /// Update the area and active cell together, or leave both alone on a protected sheet.
+    pub(crate) fn set_current_if(&mut self, r: RangeRef, selectable: impl FnOnce(CellRef) -> bool) {
+        // Tab may have moved onto an edge that just shrank. The anchor can be in another area.
+        let active = if r.contains(self.active) {
+            self.active
+        } else if r.contains(self.anchor) {
+            self.anchor
+        } else {
+            r.start
+        };
+        if !selectable(active) {
+            return;
         }
+        self.active = active;
         if let Some(last) = self.ranges.last_mut() {
             *last = r;
         } else {
@@ -87,6 +96,9 @@ impl Selection {
     /// of a merged cell (where keeping it whole would undo the step) goes on to the next line
     /// that does shrink it, and when the area can't shrink any more it grows in that direction.
     pub fn extend_by(&mut self, sheet: &Sheet, dr: i64, dc: i64) {
+        self.set_current_if(self.extended_by(sheet, dr, dc), |_| true);
+    }
+    pub(crate) fn extended_by(&self, sheet: &Sheet, dr: i64, dc: i64) -> RangeRef {
         let anchor = sheet.merge_at(self.anchor).unwrap_or(RangeRef::cell(self.anchor));
         let mut r = self.current();
         if dc != 0 {
@@ -95,7 +107,7 @@ impl Selection {
         if dr != 0 {
             r = step_edge(sheet, r, anchor, dr, false);
         }
-        self.set_current(r);
+        r
     }
     /// Moves the active cell within the selection (Enter/Tab inside a multi-cell selection).
     pub fn cycle(&mut self, forward: bool, by_row: bool) {
@@ -141,7 +153,7 @@ impl Selection {
 
 /// `r` grown until every merged cell it touches is inside it. Whole columns and whole rows stay
 /// as they are.
-fn with_merges(sheet: &Sheet, r: RangeRef) -> RangeRef {
+pub(crate) fn with_merges(sheet: &Sheet, r: RangeRef) -> RangeRef {
     if r.is_full_cols() || r.is_full_rows() {
         return r;
     }
