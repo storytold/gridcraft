@@ -176,18 +176,25 @@ Empty params or `{"region":null}` query it. The result contains `region`, `name`
 `decimal`, `group`, `dateOrder` (`MDY`, `DMY`, `YMD`), `shortDate`, `longDate` and
 `available` tags. Unknown tags or non-string values return an error without changing it.
 
-Changing it recalculates `DATEVALUE`, `TIMEVALUE` and their dependents in every open
+Changing it recalculates `DATEVALUE`, `TIMEVALUE`, implicit date/time text arguments
+(such as `YEAR`, `MONTH`, `DAY` and holiday arrays), arithmetic on date/time text and their dependents in every open
 document. It preserves each document's clean/dirty state and is not an undoable edit;
 undo/redo and undo-group rollback retain the current session region. Region-only changes
 inside a group create no undo step. Rollback restores the original clean/dirty state unless
 a workbook save inside the group established a different save point. It does not refresh PivotTables: execute
 `data.refreshAll` separately to rebuild reports from the recalculated source formulas.
 
-This bridge uses the shared Region/parser from #1524 and `region-typed-input`. It does
-not change programmatic `cell.set`/`range.setValues` input, which remains canonical en-US.
-The default is `auto`: the desktop follows the system's regional format, and a session
-without a host region (headless, or the browser without one) uses en-US. The region is
-independent of UI language.
+The default is `auto`. The desktop follows the system's regional format. A session
+without a host region uses en-US. Region is independent of UI language.
+Programmatic `cell.set` and `range.setValues` input stays canonical en-US.
+Numeric serial text in date/time functions also retains canonical en-US coercion.
+Numeric text in arithmetic and all text coercion in `VALUE` and other numeric functions
+such as `ABS` stay canonical en-US. Under `it-IT` in the 1900 date system,
+`"02/01/2026"+0` is 46024, while `ABS("02/01/2026")` and `VALUE("02/01/2026")` are 46054.
+For `VALUE` and those functions this leaves a documented
+[coercion gap](date-order-repro.md#known-coercion-boundary-and-whitespace) for ambiguous
+date strings. Implicit date arguments reject
+surrounding whitespace on date/time text while preserving numeric serial text rules.
 
 ### Native printing
 

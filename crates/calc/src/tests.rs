@@ -509,6 +509,85 @@ fn date_text_coerces_in_the_workbook_date_system() {
     }
 }
 
+/// Arithmetic keeps old English month names alongside local names, without switching numeric date order.
+#[test]
+fn regional_arithmetic_keeps_english_months_in_text_and_arrays() {
+    use gridcraft_core::{DateSystem, date::serial_from_ymd, region::lookup};
+
+    for sys in [DateSystem::D1900, DateSystem::D1904] {
+        let mut t = T::new();
+        t.wb.date_system = sys;
+        t.wb.region = lookup("it-IT");
+        let jan = serial_from_ymd(sys, 2026, 1, 31).unwrap();
+        t.set("A1", "'31-Jan-2026");
+        t.set("A2", "'31-gen-2026");
+        t.set("A3", "'01/31/2026");
+        t.set("B1", "=A1:A3+0");
+        assert_eq!(t.get("B1"), Value::Number(jan));
+        assert_eq!(t.get("B2"), Value::Number(jan));
+        assert_eq!(t.get("B3"), Value::Error(CellError::Value));
+        t.set("C1", "=-A1");
+        assert_eq!(t.get("C1"), Value::Number(-jan));
+        t.set("C2", "=\" January 31, 2026 12:00 \"*2");
+        assert_eq!(t.get("C2"), Value::Number((jan + 0.5) * 2.0));
+    }
+}
+
+/// Arithmetic operators use the workbook's region and date system for date text.
+#[test]
+fn regional_arithmetic_coerces_date_text_in_both_calendars() {
+    use gridcraft_core::{DateSystem, region::lookup};
+
+    for (sys, serial) in [(DateSystem::D1900, 44227.0), (DateSystem::D1904, 42765.0)] {
+        let mut t = T::new();
+        t.wb.date_system = sys;
+        t.wb.region = lookup("de-DE");
+        t.set("A1", "'31.01.2021");
+        t.set("A2", "'16.10.2023 12:00");
+        t.set("A3", "'01/31/2021");
+
+        for (cell, formula, expected) in [
+            ("B1", "=A1+0", serial),
+            ("B2", "=1+A1", serial + 1.0),
+            ("B3", "=A1-1", serial - 1.0),
+            ("B4", "=A1*2", serial * 2.0),
+            ("B5", "=A1/2", serial / 2.0),
+            ("B6", "=A1^2", serial * serial),
+            ("B7", "=-A1", -serial),
+            ("B8", "=A1%", serial / 100.0),
+            ("C1", "=A1:A2+0", serial),
+        ] {
+            t.set(cell, formula);
+            assert_eq!(t.get(cell), Value::Number(expected), "{sys:?}: {formula}");
+        }
+        assert_eq!(t.get("C2"), Value::Number(serial + 988.5));
+
+        // Root subtraction snaps near cancellation after regional conversion.
+        // Parenthesized subtraction keeps the exact floating-point difference.
+        let adjacent = f64::next_up(serial);
+        t.put("A4", adjacent);
+        t.set("B9", "=A1-A4");
+        t.set("B10", "=(A1-A4)");
+        assert_eq!(t.get("B9"), Value::Number(0.0), "{sys:?}");
+        assert_eq!(t.get("B10"), Value::Number(serial - adjacent), "{sys:?}");
+
+        for (cell, formula, expected) in [
+            ("D1", "=A3+0", Value::Error(CellError::Value)),
+            ("D2", "=VALUE(A1)", Value::Error(CellError::Value)),
+            ("D3", "=+A1", Value::text("31.01.2021")),
+            ("D4", "=A1&\"\"", Value::text("31.01.2021")),
+            ("D5", "=A1=B1", Value::Bool(false)),
+            ("D6", "=\" 45000.5 \"+0", Value::Number(45000.5)),
+            ("D7", "=\"$1,234.5\"+0", Value::Number(1234.5)),
+            ("D8", "=\"(5)%\"+0", Value::Number(-0.05)),
+            ("D9", "=\"1,5\"+0", Value::Error(CellError::Value)),
+        ] {
+            t.set(cell, formula);
+            assert_eq!(t.get(cell), expected, "{sys:?}: {formula}");
+        }
+    }
+}
+
 /// Lookups compare numbers exactly while `=` and the criteria functions compare them at 15
 /// significant digits. Every expectation was observed in Excel 365 with these fixtures
 /// (`=0.1+0.2` is 0.30000000000000004, `=100+1E-14` is 100.00000000000001).
@@ -2417,6 +2496,54 @@ fn trimrange() {
     assert_eq!(t.get("K2"), Value::Error(CellError::Calc));
     t.set("K3", "=TRIMRANGE((A1:B2,C3:D4))");
     assert_eq!(t.get("K3"), Value::Error(CellError::Value));
+}
+
+/// A cell storing an array is blank for a trim when its top-left leaf is, whichever way the
+/// bounds are found: constants use the stored cells, a calculated formula the read values.
+#[test]
+fn trims_see_one_scalar_leaf_per_cell() {
+    use gridcraft_core::Array;
+
+    let nest = |leaf: Value| Value::from(Array::scalar(Array::row(vec![leaf, Value::Number(9.0)]).into()));
+    let mut t = T::new();
+    let stored =
+        [("A1", nest(Value::Empty)), ("E2", nest(Value::Empty)), ("G1", nest(Value::Number(0.0))), ("H1", nest(Value::Error(CellError::Div0)))];
+    for (at, value) in stored {
+        t.wb.sheet_mut(0).unwrap().cells.set(c(at), Cell::value(value));
+        t.calc.cells_changed(&mut t.wb, &[(0, c(at))]);
+    }
+    t.set("A2", "7");
+    t.set("E1", "=3+4");
+    t.set("G2", "7");
+    let cases = [
+        ("J1", "=ROWS(TRIMRANGE(A1:A2))", 1.0),
+        ("J2", "=COLUMNS(TRIMRANGE(TRANSPOSE(A1:A2)))", 1.0),
+        ("J3", "=ROWS(A1.:.A2)", 1.0),
+        ("J4", "=ROWS(A1.:A2)", 1.0),
+        ("J5", "=ROWS(A1:.A2)", 2.0),
+        ("J6", "=ROWS(TRIMRANGE(A1:A2,0,0))", 2.0),
+        ("J7", "=SUM(TRIMRANGE(A1:A2))", 7.0),
+        ("J8", "=ROWS(TRIMRANGE(E1:E2))", 1.0),
+        ("J9", "=COLUMNS(TRIMRANGE(TRANSPOSE(E1:E2)))", 1.0),
+        ("J10", "=ROWS(E1:.E2)", 1.0),
+        ("J11", "=ROWS(E1.:E2)", 2.0),
+        // Zero is a value.
+        ("J12", "=ROWS(TRIMRANGE(G1:G2))", 2.0),
+    ];
+    for (at, f, _) in cases {
+        t.set(at, f);
+    }
+    for (at, f, want) in cases {
+        assert_eq!(t.num(at), want, "{f}");
+    }
+    // Nothing but a nested blank, and a nested error that stays in the block.
+    t.set("K1", "=TRIMRANGE(A1)");
+    assert_eq!(t.get("K1"), Value::Error(CellError::Calc));
+    t.set("K2", "=SUM(TRIMRANGE(H1:H2))");
+    assert_eq!(t.get("K2"), Value::Error(CellError::Div0));
+    // A full pass also calculates E1, so its range goes through the read values.
+    assert_eq!(full_recalc_differences(&t), Vec::<String>::new());
+    assert!(matches!(t.get("A1"), Value::Array(_)));
 }
 
 /// `formula` in AB1 over a small mixed sheet. The ranges in the cases below are cut from it:

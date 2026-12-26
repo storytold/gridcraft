@@ -88,7 +88,7 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   in the selected convention; it does not guess another one. For example, `1,234` means 1.234
   with a decimal comma, or 1234 with a grouping comma, and `$1.234` stays text where the
   currency isn't `$`. Pasted text is still read the en-US way.
-  Formula names and argument punctuation, text coercion, clipboard/CSV formats, XLSX and machine input remain
+  Formula names and argument punctuation, numeric text coercion, clipboard/CSV formats, XLSX and machine input remain
   on their existing paths. Browser sessions without a host formatting region and headless
   sessions without `--region` still default to en-US.
 - **Regional date-text formulas.** `DATEVALUE` and `TIMEVALUE` use the shared
@@ -98,10 +98,17 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   and undo history. Native launch overrides do not overwrite saved preferences; explicit
   `app.region` choices persist. Group rollback keeps the active region, save point and history,
   including nested groups and saves performed inside them. MDY, DMY, YMD and regional month/AM-PM names are covered. The
-  default is `auto`: the desktop follows the system's regional format, and a session without a
-  host region uses en-US. It is independent of UI language and not stored in XLSX. Formula
-  names and separators and programmatic input do not follow the region; API input and generic
-  numeric text coercion retain their canonical en-US contracts.
+  default is `auto`. The desktop follows the system's regional format, and a session without a
+  host region uses en-US. The setting is independent of UI language and is not stored in XLSX.
+  Formula names and separators do not follow the region.
+  Date and time functions also use the workbook region for implicit date arguments and holiday arrays.
+  Arithmetic also uses the workbook region for date/time text. API input, numeric serial
+  text, the `VALUE` function and text passed to other numeric functions such as `ABS`
+  retain their canonical en-US contracts.
+  Consequently, `MONTH("02/01/2026")` and `MONTH(VALUE("02/01/2026"))` differ under it-IT.
+  Likewise, under it-IT in the 1900 date system, `"02/01/2026"+0` is 46024, while
+  `ABS("02/01/2026")` and `VALUE("02/01/2026")` are 46054.
+  See the [coercion and whitespace rules](date-order-repro.md#known-coercion-boundary-and-whitespace).
 - **en-US formats; formulas en-US outside the formula bar.** Function names, `,` argument
   separator, `.` decimal separator, en-US number and date formats (`crates/numfmt` says "en-US
   only"). Users ask for localized function names and `;` separators (#45). German with localized

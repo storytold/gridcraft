@@ -394,6 +394,7 @@ impl<'h> Evaluator<'h> {
             let value = match ev {
                 Ev::R(areas) if areas.len() > 1 => {
                     // Multi-area references (unions): flatten into one row for aggregates.
+                    // `area_value` gives one scalar per cell, so only real blocks are arrays here.
                     let mut vals = Vec::new();
                     for ar in &areas {
                         match self.area_value(ar) {
