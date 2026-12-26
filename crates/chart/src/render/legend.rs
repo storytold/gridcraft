@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use super::frame::Bx;
 use super::trend::supports_trendline;
 use super::{
-    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, auto_name,
+    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, Look, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, auto_name,
     points_per_series, series_color,
 };
 use gridcraft_model::LegendPos;
@@ -64,10 +64,15 @@ pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels
     legend_entries_capped(chart, data, labels, None)
 }
 
-/// [`legend_entries_with`] for a caller that draws at most what fits in `area` (see [`legend_capacity`]):
+/// [`legend_entries_with`] for a caller that draws at most what fits in `area` at text `size` (see [`legend_capacity`]):
 /// a pie-family legend lists one entry per point, up to 100,000, so it builds only those that can fit.
 /// Other charts list at most one entry per series and trendline.
-pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &ChartLabels<'_>, area: Option<Bx>) -> Vec<(String, Rgba, Swatch)> {
+pub(super) fn legend_entries_capped(
+    chart: &Chart,
+    data: &ChartData,
+    labels: &ChartLabels<'_>,
+    area: Option<(Bx, f32)>,
+) -> Vec<(String, Rgba, Swatch)> {
     if chart.legend == LegendPos::None {
         return vec![];
     }
@@ -76,7 +81,7 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
         // and the legend names categories rather than series), treemap and sunburst.
         ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst => {
             let n = first_len(data).min(points_per_series(data.series.len()));
-            let n = area.map_or(n, |area| legend_capacity(chart.legend, area, n));
+            let n = area.map_or(n, |(area, size)| legend_capacity(chart.legend, area, n, size));
             (0..n).map(|j| (cat_label(data, j).into_owned(), point_color(data, j), Swatch::Box)).collect()
         }
         ChartKind::Histogram | ChartKind::Funnel | ChartKind::Stock => vec![],
@@ -136,17 +141,25 @@ pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, co
     }
 }
 
-/// Legend sizes: label size, row height, swatch size, swatch-to-text gap and gap between entries.
-fn legend_metrics() -> (f32, f32, f32, f32, f32) {
-    (LABEL_SIZE, LABEL_SIZE * 1.6, LABEL_SIZE * 0.8, 4.0, LABEL_SIZE * 1.3)
+/// The legend's text as drawn in `area`. A row of the legend takes at most the share of the
+/// height its rows may use, so a huge size from the file can't leave the plot no room at all.
+pub(super) fn legend_look(ctx: &Ctx, area: Bx) -> Look {
+    let look = Look::of(ctx.text.legend, LABEL_SIZE).colored(ctx.colors.legend);
+    Look { size: look.size.min((area.h * 0.3 / 1.6).max(LABEL_SIZE)), ..look }
 }
 
-/// Upper bound on how many of `entries` can be drawn in `area`, whatever their text.
-pub(super) fn legend_capacity(pos: LegendPos, area: Bx, entries: usize) -> usize {
+/// Legend sizes for text of `size`: label size, row height, swatch size, swatch-to-text gap and
+/// gap between entries.
+fn legend_metrics(size: f32) -> (f32, f32, f32, f32, f32) {
+    (size, size * 1.6, size * 0.8, 4.0, size * 1.3)
+}
+
+/// Upper bound on how many of `entries` can be drawn in `area` at text `size`, whatever their text.
+pub(super) fn legend_capacity(pos: LegendPos, area: Bx, entries: usize, size: f32) -> usize {
     if entries == 0 || !area.ok() {
         return 0;
     }
-    let (_, row_h, s, gap, spacing) = legend_metrics();
+    let (_, row_h, s, gap, spacing) = legend_metrics(size);
     match pos {
         LegendPos::None => 0,
         LegendPos::Top | LegendPos::Bottom => {
@@ -168,8 +181,9 @@ pub(super) fn legend_capacity(pos: LegendPos, area: Bx, entries: usize) -> usize
 }
 
 pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos: LegendPos, area: Bx) -> Bx {
-    let (size, row_h, s, gap, spacing) = legend_metrics();
-    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw(&e.0, size);
+    let look = legend_look(ctx, area);
+    let (_, row_h, s, gap, spacing) = legend_metrics(look.size);
+    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.look_tw(&e.0, look);
     match pos {
         LegendPos::None => area,
         LegendPos::Top | LegendPos::Bottom => {
@@ -201,8 +215,8 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                     if let Some(e) = entries.get(i) {
                         draw_swatch(ctx, e.2, x, yc, s, e.1);
                         let sx = swatch_w(e.2, s) + gap;
-                        let t = ctx.fit(&e.0, size, (iw - sx).max(0.0) + 0.5);
-                        ctx.text(x + sx, yc, &t, size, TEXT, (HAlign::Left, VAlign::Middle));
+                        let t = ctx.look_fit(&e.0, look, (iw - sx).max(0.0) + 0.5);
+                        ctx.styled(x + sx, yc, &t, look, TEXT, (HAlign::Left, VAlign::Middle));
                     }
                     x += iw + spacing;
                 }
@@ -230,8 +244,8 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                 let yc = y0 + i as f32 * row_h + row_h / 2.0;
                 draw_swatch(ctx, e.2, x0, yc, s, e.1);
                 let sx = swatch_w(e.2, s) + gap;
-                let t = ctx.fit(&e.0, size, (colw - sx).max(0.0) + 0.5);
-                ctx.text(x0 + sx, yc, &t, size, TEXT, (HAlign::Left, VAlign::Middle));
+                let t = ctx.look_fit(&e.0, look, (colw - sx).max(0.0) + 0.5);
+                ctx.styled(x0 + sx, yc, &t, look, TEXT, (HAlign::Left, VAlign::Middle));
             }
             let used = colw + 8.0;
             if pos == LegendPos::Right { Bx { w: area.w - used, ..area } } else { Bx { x: area.x + used, w: area.w - used, ..area } }

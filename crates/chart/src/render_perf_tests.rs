@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 use super::kinds::squarify;
-use super::legend::{legend_capacity, swatch_w};
+use super::legend::{legend_capacity, legend_look, swatch_w};
 use super::*;
 use crate::{ApproxMeasure, Measure};
 use gridcraft_model::LegendPos;
@@ -102,7 +102,7 @@ fn corpus() -> Vec<String> {
 }
 
 fn run_fit(m: &dyn Measure) {
-    let ctx = Ctx { out: vec![], m };
+    let ctx = Ctx { out: vec![], m, text: Default::default(), colors: Default::default() };
     for s in corpus() {
         for size in [9.0f32, 11.0, 40.0] {
             for maxw in [-5.0, 0.0, 0.4, 6.0, 25.0, 61.5, 120.0, 800.0, 1e6, f32::INFINITY, f32::NAN] {
@@ -123,7 +123,7 @@ fn fit_matches_linear_reference() {
 fn a_multiline_label_keeps_its_fitting_prefix() {
     // The whole label is 18 wide and "iii…" is 12.5, both too wide for 10.5, but "iiii\n…" is
     // 10 wide and fits. A binary search that stops at the failing midpoint would return nothing.
-    let ctx = Ctx { out: vec![], m: &WidestLine };
+    let ctx = Ctx { out: vec![], m: &WidestLine, text: Default::default(), colors: Default::default() };
     let s = "iiii\nMM";
     let size = 10.0;
     let maxw = 10.5;
@@ -136,13 +136,13 @@ fn a_multiline_label_keeps_its_fitting_prefix() {
 fn fit_measures_logarithmically() {
     let long = "x".repeat(1000);
     let c = Counting(&ApproxMeasure, Cell::new(0));
-    let ctx = Ctx { out: vec![], m: &c };
+    let ctx = Ctx { out: vec![], m: &c, text: Default::default(), colors: Default::default() };
     let r = ctx.fit(&long, 11.0, 60.0);
     assert!(r.ends_with('…') && r.chars().count() > 3);
     // 1 whole-string check + ceil(log2(399)) + 1 probes; the old scan needed ~390 here.
     assert!(c.1.get() <= 12, "{} Measure calls", c.1.get());
     let c2 = Counting(&ApproxMeasure, Cell::new(0));
-    let ctx2 = Ctx { out: vec![], m: &c2 };
+    let ctx2 = Ctx { out: vec![], m: &c2, text: Default::default(), colors: Default::default() };
     assert_eq!(ctx2.fit("short", 11.0, 500.0), "short");
     assert_eq!(c2.1.get(), 1);
 }
@@ -153,7 +153,7 @@ fn legend_entries(n: usize, label: &dyn Fn(usize) -> String) -> Vec<(String, Rgb
 
 /// Colour column width as the old code computed it, from the returned remaining area.
 fn old_colw(m: &dyn Measure, entries: &[(String, Rgba, Swatch)], area: Bx) -> f32 {
-    let ctx = Ctx { out: vec![], m };
+    let ctx = Ctx { out: vec![], m, text: Default::default(), colors: Default::default() };
     let size = LABEL_SIZE;
     let s = size * 0.8;
     entries.iter().map(|e| swatch_w(e.2, s) + 4.0 + ctx.tw(&e.0, size)).fold(0.0f32, f32::max).min(area.w * 0.35)
@@ -168,7 +168,7 @@ fn side_legend_matches_old_column_width_and_stops_measuring_at_the_cap() {
         for (k, label) in labels.iter().enumerate() {
             for n in [0usize, 1, 5, 40] {
                 let entries = legend_entries(n, label);
-                let mut ctx = Ctx { out: vec![], m: &ApproxMeasure };
+                let mut ctx = Ctx { out: vec![], m: &ApproxMeasure, text: Default::default(), colors: Default::default() };
                 let rest = draw_legend(&mut ctx, &entries, pos, area);
                 let colw = old_colw(&ApproxMeasure, &entries, area);
                 assert!((rest.w - (area.w - (colw + 8.0))).abs() < 1e-4, "{pos:?} labels {k} n {n}");
@@ -179,7 +179,7 @@ fn side_legend_matches_old_column_width_and_stops_measuring_at_the_cap() {
     // plus the drawn rows, now only the first entry and the drawn rows are measured.
     let entries = legend_entries(20_000, &|i| if i == 0 { "w".repeat(200) } else { format!("e{i}") });
     let c = Counting(&ApproxMeasure, Cell::new(0));
-    let mut ctx = Ctx { out: vec![], m: &c };
+    let mut ctx = Ctx { out: vec![], m: &c, text: Default::default(), colors: Default::default() };
     let _ = draw_legend(&mut ctx, &entries, LegendPos::Right, area);
     let drawn = ctx.out.iter().filter(|p| matches!(p, Prim::Text { .. })).count();
     assert!(c.1.get() <= drawn * 10 + 5, "{} Measure calls for {drawn} drawn entries", c.1.get());
@@ -191,14 +191,18 @@ fn legend_capacity_is_never_below_the_entries_drawn() {
     // Entries without text are the narrowest possible, so they fill every row and column.
     let entries = legend_entries(5_000, &|_| String::new());
     let boxes: Vec<_> = entries.iter().map(|e| (e.0.clone(), e.1, Swatch::Box)).collect();
-    for pos in [LegendPos::Top, LegendPos::Bottom, LegendPos::Left, LegendPos::Right] {
-        for (w, h) in [(40.0, 30.0), (200.0, 120.0), (640.0, 400.0), (1500.0, 900.0), (7_888.777, 40.0)] {
-            let area = Bx { x: 0.0, y: 0.0, w, h };
-            let mut ctx = Ctx { out: vec![], m: &ApproxMeasure };
-            let _ = draw_legend(&mut ctx, &boxes, pos, area);
-            let drawn = ctx.out.iter().filter(|p| matches!(p, Prim::Rect { .. })).count();
-            let cap = legend_capacity(pos, area, boxes.len());
-            assert!(drawn >= 1 && drawn <= cap, "{pos:?} {w}x{h}: {drawn} drawn, capacity {cap}");
+    // GridCraft's size, and a file's legend text far smaller and far larger.
+    for size in [None, Some(4.0), Some(40.0)] {
+        for pos in [LegendPos::Top, LegendPos::Bottom, LegendPos::Left, LegendPos::Right] {
+            for (w, h) in [(40.0, 30.0), (200.0, 120.0), (640.0, 400.0), (1500.0, 900.0), (7_888.777, 40.0)] {
+                let area = Bx { x: 0.0, y: 0.0, w, h };
+                let mut ctx = Ctx { out: vec![], m: &ApproxMeasure, text: Default::default(), colors: Default::default() };
+                ctx.text.legend.size = size;
+                let _ = draw_legend(&mut ctx, &boxes, pos, area);
+                let drawn = ctx.out.iter().filter(|p| matches!(p, Prim::Rect { .. })).count();
+                let cap = legend_capacity(pos, area, boxes.len(), legend_look(&ctx, area).size);
+                assert!(drawn >= 1 && drawn <= cap, "{size:?} {pos:?} {w}x{h}: {drawn} drawn, capacity {cap}");
+            }
         }
     }
 }

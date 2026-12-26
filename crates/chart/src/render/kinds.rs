@@ -4,7 +4,7 @@ use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, pareto_line_color, point_color};
 use super::lines::decimate;
 use super::{
-    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, Prim,
+    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, Look, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, Prim,
     QuartileMethod, Rgba, STOCK, Scale, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
 };
 
@@ -51,7 +51,7 @@ struct PixelRuns<const N: usize> {
     scale: f32,
     column: f32,
     runs: [Vec<Run>; N],
-    labels: Vec<(f32, f32, String, VAlign)>,
+    labels: Vec<(f32, f32, String, Look, VAlign)>,
 }
 
 #[cfg(test)]
@@ -102,13 +102,13 @@ impl<const N: usize> PixelRuns<N> {
         }
         runs.insert(idx, joined);
     }
-    /// A data label centred at `x`, `y`: drawn at once, or with merging on kept until `finish`,
-    /// after every run.
-    fn label(&mut self, ctx: &mut Ctx, (x, y): (f32, f32), text: String, valign: VAlign) {
+    /// A data label in `look` centred at `x`, `y`: drawn at once, or with merging on kept until
+    /// `finish`, after every run.
+    fn label(&mut self, ctx: &mut Ctx, (x, y): (f32, f32), text: String, look: Look, valign: VAlign) {
         if self.merge {
-            self.labels.push((x, y, text, valign));
+            self.labels.push((x, y, text, look, valign));
         } else {
-            ctx.text(x, y, &text, LABEL_SIZE, TEXT, (HAlign::Center, valign));
+            ctx.styled(x, y, &text, look, TEXT, (HAlign::Center, valign));
         }
     }
     /// Draws the pending runs of the current pixel column.
@@ -122,8 +122,8 @@ impl<const N: usize> PixelRuns<N> {
     /// Draws the last column's runs, then every kept label.
     fn finish(&mut self, ctx: &mut Ctx, draw: &impl Fn(&mut Ctx, usize, &Run)) {
         self.flush_runs(ctx, draw);
-        for (x, y, t, valign) in self.labels.drain(..) {
-            ctx.text(x, y, &t, LABEL_SIZE, TEXT, (HAlign::Center, valign));
+        for (x, y, t, look, valign) in self.labels.drain(..) {
+            ctx.styled(x, y, &t, look, TEXT, (HAlign::Center, valign));
         }
     }
 }
@@ -163,6 +163,7 @@ fn histogram_bins(vals: &[f64], f: &Fmt) -> Option<(Vec<String>, Vec<usize>)> {
 }
 
 pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
+    let dl = ctx.labels();
     let Some(s) = data.series.first() else { return };
     let vals: Vec<f64> = s.values.iter().flatten().copied().collect();
     let f = Fmt::new(&s.number_format);
@@ -181,7 +182,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         let x = plot.x + b as f32 * cw;
         ctx.rect(x, top, cw, plot.bottom() - top, s.color, Some((WHITE, 0.75)));
         if chart.data_labels {
-            ctx.text(x + cw / 2.0, top - 2.0, &c.to_string(), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            ctx.styled(x + cw / 2.0, top - 2.0, &c.to_string(), dl, TEXT, (HAlign::Center, VAlign::Bottom));
         }
     }
 }
@@ -190,6 +191,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
 
 /// Sorted columns and a cumulative-percentage line on a secondary 0–100% axis.
 pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
+    let dl = ctx.labels();
     let Some(s) = data.series.first() else { return };
     let f = Fmt::new(&s.number_format);
     // With no category range Excel charts a Pareto's numbers in histogram bins (the Pareto page:
@@ -275,9 +277,9 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         if chart.data_labels && n <= MAX_LABELS {
             let t = value_fmt.format(*v, None);
             if *v >= 0.0 {
-                runs.label(ctx, (x, yv.min(y0) - 2.0), t, VAlign::Bottom);
+                runs.label(ctx, (x, yv.min(y0) - 2.0), t, dl, VAlign::Bottom);
             } else {
-                runs.label(ctx, (x, yv.max(y0) + 2.0), t, VAlign::Top);
+                runs.label(ctx, (x, yv.max(y0) + 2.0), t, dl, VAlign::Top);
             }
         }
         if cumulative {
@@ -301,6 +303,7 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
 // ---------------------------------------------------------------- waterfall
 
 pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
+    let dl = ctx.labels();
     let Some(s) = data.series.first() else { return };
     let cats = data.categories.len().max(s.values.len());
     if cats == 0 {
@@ -356,7 +359,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         }
         if chart.data_labels && ncat <= MAX_LABELS {
             let v = if *kind == 0 { *t } else { t - b };
-            runs.label(ctx, (x + bw / 2.0, yb.min(yt) - 2.0), f.format(v, None), VAlign::Bottom);
+            runs.label(ctx, (x + bw / 2.0, yb.min(yt) - 2.0), f.format(v, None), dl, VAlign::Bottom);
         }
     }
     runs.finish(ctx, &draw);
@@ -365,6 +368,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
 // ---------------------------------------------------------------- funnel
 
 pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
+    let dl = ctx.labels();
     let Some(s) = data.series.first() else { return };
     let n = data.categories.len().max(s.values.len());
     if n == 0 {
@@ -399,8 +403,8 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             let yc = y + bh / 2.0;
             if chart.data_labels {
                 let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
-                let color = if ctx.tw(&t, LABEL_SIZE) + 4.0 <= bw { on(s.color) } else { TEXT };
-                ctx.text(plot.cx(), yc, &t, LABEL_SIZE, color, (HAlign::Center, VAlign::Middle));
+                let color = if ctx.look_tw(&t, dl) + 4.0 <= bw { on(s.color) } else { TEXT };
+                ctx.styled(plot.cx(), yc, &t, dl, color, (HAlign::Center, VAlign::Middle));
             }
             let l = ctx.fit(&cat_label(data, j), LABEL_SIZE, lw - 8.0);
             ctx.text(plot.x - 6.0, yc, &l, LABEL_SIZE, TEXT, (HAlign::Right, VAlign::Middle));
@@ -471,6 +475,7 @@ fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba) {
 }
 
 pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inner: f32, names: bool) {
+    let dl = ctx.labels();
     let Some(s) = data.series.first() else { return };
     let vals: Vec<f64> = s.values.iter().map(|v| v.map(f64::abs).unwrap_or(0.0)).collect();
     let total: f64 = vals.iter().sum();
@@ -524,7 +529,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                 let mid = (a + sweep / 2.0) as f32;
                 let rr = if ri > 0.0 { (r + ri) / 2.0 } else { r * 0.65 };
                 let room = sweep as f32 * rr;
-                if ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE {
+                if ctx.look_tw(&t, dl) <= room.max(r - ri) && room >= dl.size {
                     labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
                 }
             }
@@ -533,7 +538,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     }
     draw_thin(ctx, thin);
     for (x, y, t, c) in labels {
-        ctx.text(x, y, &t, LABEL_SIZE, c, (HAlign::Center, VAlign::Middle));
+        ctx.styled(x, y, &t, dl, c, (HAlign::Center, VAlign::Middle));
     }
 }
 
@@ -541,6 +546,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
 /// Excel: ring outer radii ≈0.83, 0.92 and 1.0 of the plot radius for series 1, 2 and 3). The hole
 /// size and first slice angle come from the chart; each ring is scaled to its own total.
 pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
+    let dl = ctx.labels();
     let nser = data.series.len().min(MAX_SERIES);
     if nser == 0 {
         return;
@@ -600,7 +606,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                     let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
                     let mid = a + sweep / 2.0;
                     let rr = (outer + inner) / 2.0;
-                    if ctx.tw(&t, LABEL_SIZE) <= (sweep * rr).max(outer - inner) && sweep * rr >= LABEL_SIZE {
+                    if ctx.look_tw(&t, dl) <= (sweep * rr).max(outer - inner) && sweep * rr >= dl.size {
                         labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
                     }
                 }
@@ -609,7 +615,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         }
     }
     for (x, y, t, c) in labels {
-        ctx.text(x, y, &t, LABEL_SIZE, c, (HAlign::Center, VAlign::Middle));
+        ctx.styled(x, y, &t, dl, c, (HAlign::Center, VAlign::Middle));
     }
 }
 
