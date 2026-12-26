@@ -193,6 +193,64 @@ fn screenshot_admission_stops_on_the_count_budget_without_evicting() {
 }
 
 #[test]
+fn a_hidden_screenshot_does_not_reserve_against_the_last_frame() {
+    let ctx = sized_context(egui::vec2(64.0, 48.0));
+    let mut app = test_app();
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let screenshot = || {
+        let (request, reply) = ControlRequest::new("ui.screenshot", json!({}));
+        queue.send(request).unwrap();
+        reply
+    };
+    let hidden = screenshot();
+    assert!(!poll_hidden_tab(&mut app, &ctx));
+    let reply = hidden.try_recv().unwrap();
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains("retry")), "{reply}");
+    assert!(reply["request"].as_u64().is_some());
+    assert_eq!(app.shots.reserved(), 0);
+
+    let visible = screenshot();
+    poll(&mut app, &ctx);
+    assert!(app.shots.reserved() > 0);
+    assert!(matches!(visible.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+}
+
+#[test]
+fn polling_without_a_frame_releases_expired_screenshots_before_admission() {
+    let ctx = sized_context(egui::vec2(64.0, 48.0));
+    let mut app = test_app();
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let screenshot = || {
+        let (request, reply) = ControlRequest::new("ui.screenshot", json!({}));
+        queue.send(request).unwrap();
+        reply
+    };
+    let replies: Vec<_> = (0..SCREENSHOT_MAX_REQUESTS).map(|_| screenshot()).collect();
+    poll(&mut app, &ctx);
+    assert_eq!(app.shots.requests.len(), SCREENSHOT_MAX_REQUESTS);
+    let token = app.shots.requests[0].token;
+    app.shots.requests[0].deadline = 0.0;
+
+    let next = screenshot();
+    poll(&mut app, &ctx);
+    let expired = replies[0].try_recv().expect("the expired request must be answered before admission");
+    assert_eq!(expired["request"], token);
+    assert!(expired["error"].as_str().is_some_and(|e| e.contains("timeout")), "{expired}");
+    assert_eq!(app.shots.requests.len(), SCREENSHOT_MAX_REQUESTS);
+    assert!(replies[1..].iter().chain([&next]).all(|rx| matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))));
+    assert!(app.shots.requests.iter().all(|shot| !shot.issued), "capturing still requires paint");
+
+    // A waiting page call can also wake the app after its own deadline, with no new requests.
+    app.shots.requests.last_mut().unwrap().deadline = 0.0;
+    assert!(!poll_hidden_tab(&mut app, &ctx), "deadline checks alone do not dispatch commands");
+    let expired = next.try_recv().expect("an idle hidden poll must release the waiting screenshot");
+    assert!(expired["error"].as_str().is_some_and(|e| e.contains("timeout")), "{expired}");
+    assert_eq!(app.shots.requests.len(), SCREENSHOT_MAX_REQUESTS - 1);
+}
+
+#[test]
 /// Three roughly 100 MB path captures hit the aggregate byte limit; the third is rejected and only two requests remain.
 fn screenshot_admission_stops_on_aggregate_bytes_before_the_count() {
     let ctx = sized_context(egui::vec2(5000.0, 5000.0));
