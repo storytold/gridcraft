@@ -1,6 +1,6 @@
 # Localization parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-27 · **Change:** minor (Georgian interface table); previously minor (Polish formula language; earlier: Paste Special's Add and Text to Columns' Comma get their own keys); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: fill-handle and Home › Fill menu labels in every catalog); previously minor (RaTeX equation parser messages follow the interface language); previously minor (status bar statistics, resize tips, picture-in-cell text, sheet notes, Format Control title, equation errors, Goal Seek and macro toasts follow the interface language); previously minor (Arabic PDF export no longer fails when a character or the Arabic font is missing; Arabic PDF cells keep their reading direction and RTL pages mirror); previously minor (Brazilian Portuguese function help); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks); previously minor (AutoFit estimates Arabic text width from measured glyph widths); previously minor (missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-26 · **Change:** minor (Georgian interface language from craft-i18n; earlier: ten Indian interface languages from craft-i18n; earlier: labels GridCraft's catalogs lack come from craft-i18n; Polish formula language; earlier: Paste Special's Add and Text to Columns' Comma get their own keys); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: fill-handle and Home › Fill menu labels in every catalog); previously minor (RaTeX equation parser messages follow the interface language); previously minor (status bar statistics, resize tips, picture-in-cell text, sheet notes, Format Control title, equation errors, Goal Seek and macro toasts follow the interface language); previously minor (Arabic PDF export no longer fails when a character or the Arabic font is missing; Arabic PDF cells keep their reading direction and RTL pages mirror); previously minor (Brazilian Portuguese function help); previously minor (Ukrainian Chart is Діаграма); previously minor (Diagram and Decorative Text labels, Diagram distinct from Chart); previously minor (CJK fallback baseline alignment); previously minor (Arabic bidi display, editing and cell reading direction; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (Arabic font fallback; missing translations are listed by `cargo xtask i18n-report` and never fail a check); previously minor (number formats honour the `B1`/`B2` calendar prefixes, checked against Excel; earlier: missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks); previously minor (AutoFit estimates Arabic text width from measured glyph widths); previously minor (missing translations are listed by `cargo xtask i18n-report` and never fail a check; Arabic text sorts by its letters, not its vowel marks) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
 
 Per-language status against Excel, which ships its UI in dozens of languages (Windows language
 packs cover 100+), with localized function names, argument separators, number and date formats,
@@ -21,6 +21,15 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   and those of the RaTeX equation parser, now follow the interface language (a parser message of
   a shape GridCraft does not know stays English).
   Where an older bullet below says status messages are English literals, this one supersedes it.
+- **Shared translations (2026-12-24).** A build with `CRAFT_I18N_DIR=<absolute craft-i18n checkout>`
+  embeds the GridCraft and shared catalogs of [craft-i18n](https://github.com/storytold/craft-i18n)
+  for each locale that has a `gridcraft.tsv`. GridCraft's own catalogs answer first, craft-i18n fills
+  the labels they lack, and the rest show in English. Without the variable the build has GridCraft's
+  own catalogs only. CI and releases use the commit in `craft-i18n.rev` and set
+  `CRAFT_I18N_REQUIRED=1`, which makes a missing checkout a build error. The ten Indian
+  languages (Hindi, Bengali, Marathi, Telugu, Tamil, Gujarati, Kannada, Malayalam, Odia, Punjabi)
+  and Georgian are translated only there, so a build offers one only when it embeds its catalog. New
+  translations go to craft-i18n; moving the existing catalogs there is separate work.
 - **A first catalog exists, for the ribbon only.** `crates/ui-egui/src/i18n.rs` (merged 10-10 in
   #31, #104, #82; German added 10-11) adds an interface-language preference that defaults to the
   system language (closes #20) and a View-tab switcher, with English-keyed lookup tables:
@@ -67,6 +76,21 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   month 7) for `ddd`/`dddd` after `mmm`/`mmmm`; a `B2` section showing only the weekday uses
   the real weekday for serials 0–59 and gives `#VALUE!` for the last days of 9999. Excel's
   Buddhist-year `b`/`bb`/`bbbb` tokens are not supported.
+- **Desktop number settings.** With no region override, the grid and typed numeric cells use
+  the formatting locale, independent of the interface. Windows and macOS use the system's
+  decimal and grouping marks; Linux follows the numeric locale (`LC_ALL`, `LC_NUMERIC`, `LANG`),
+  using GridCraft's region table where it has the locale and CLDR data otherwise; the C locale
+  means en-US. The OS settings are read once per launch. In File › Options › General,
+  **Regional format** defaults to **System**; choosing a named region overrides the OS without
+  changing the interface language. A `--region TAG` flag overrides the choice for one launch.
+  Typed numbers, dates and times are read in the region the grid shows them in (`01/02/2024` is
+  1 February in en-GB), including what Ctrl+; and Ctrl+Shift+; insert. GridCraft reads them only
+  in the selected convention; it does not guess another one. For example, `1,234` means 1.234
+  with a decimal comma, or 1234 with a grouping comma, and `$1.234` stays text where the
+  currency isn't `$`. Pasted text is still read the en-US way.
+  Formula names and argument punctuation, text coercion, clipboard/CSV formats, XLSX and machine input remain
+  on their existing paths. Browser sessions without a host formatting region and headless
+  sessions without `--region` still default to en-US.
 - **Regional date-text formulas.** `DATEVALUE` and `TIMEVALUE` use the shared
   `Workbook.region` / `parse_input_in` parser from #1524 and `region-typed-input`.
   The `--region TAG` native/CLI flag applies before the first calculation; `app.region`
@@ -74,10 +98,10 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   and undo history. Native launch overrides do not overwrite saved preferences; explicit
   `app.region` choices persist. Group rollback keeps the active region, save point and history,
   including nested groups and saves performed inside them. MDY, DMY, YMD and regional month/AM-PM names are covered. The
-  default is en-US, independent of UI language; the preference is not stored in XLSX.
-  This bridge does not enable regional cell display, localized formula names/separators,
-  or regional programmatic input. Those remain separate work in the regional stack;
-  API input and generic numeric text coercion retain their canonical en-US contracts.
+  default is `auto`: the desktop follows the system's regional format, and a session without a
+  host region uses en-US. It is independent of UI language and not stored in XLSX. Formula
+  names and separators and programmatic input do not follow the region; API input and generic
+  numeric text coercion retain their canonical en-US contracts.
 - **en-US formats; formulas en-US outside the formula bar.** Function names, `,` argument
   separator, `.` decimal separator, en-US number and date formats (`crates/numfmt` says "en-US
   only"). Users ask for localized function names and `;` separators (#45). German with localized
@@ -124,8 +148,8 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
 - **Names in any script.** Defined names (Define Name, Create from Selection) are limited to
   255 characters, counted as characters rather than UTF-8 bytes, so a 255-letter Arabic name is
   accepted as in Excel. Sheet names already counted characters (31).
-- **PDF export** shapes Arabic with embedded Noto Arabic glyph outlines; CJK uses a predefined,
-  non-embedded Adobe-GB1 CID font (#1912); Devanagari and Thai cannot export yet.
+- **PDF export** shapes Arabic, Devanagari and Gujarati with embedded glyph outlines (craft-fonts or an installed face that allows embedding; without one, that text is drawn as missing glyphs and export warns); CJK uses a predefined,
+  non-embedded Adobe-GB1 CID font (#1912); Thai cannot export yet.
 
 ## Languages
 
@@ -140,7 +164,17 @@ separators, number/date formats, machine translation with agent review, and scri
 | English | en | ~2,200 / ~2,200 (100%, source) | yes | Latin: yes | yes | full | — |
 | Simplified Chinese (Mandarin) | zh-Hans | 266 (~12%) | no | CJK system-font fallback (#38); IME unverified; PDF can't export | no | menus only | 8–13 h |
 | Spanish | es | 0 (0%) | no | Latin: yes | no | none | 6–10 h |
-| Hindi | hi | 0 (0%) | no | Devanagari: shaped, system faces | no | none | 12–18 h |
+| Hindi | hi | 1,362 (~62%), in craft-i18n | dialogs, tooltips, messages | system faces, shaped; web: fetched on demand when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
+| Bengali | bn | 1,362 (~62%), in craft-i18n | dialogs, tooltips, messages | system faces, shaped; web: fetched on demand when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
+| Marathi | mr | 1,362 (~62%), in craft-i18n | dialogs, tooltips, messages | system faces, shaped; web: fetched on demand when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
+| Telugu | te | 1,362 (~62%), in craft-i18n | dialogs, tooltips, messages | system faces, shaped; web: fetched on demand when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
+| Tamil | ta | 1,362 (~62%), in craft-i18n | dialogs, tooltips, messages | system faces, shaped; web: fetched on demand when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
+| Gujarati | gu | 1,362 (~62%), in craft-i18n | dialogs, tooltips, messages | system faces, shaped; web: fetched on demand when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
+| Kannada | kn | 1,362 (~62%), in craft-i18n | dialogs, tooltips, messages | system faces, shaped; web: fetched on demand when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
+| Malayalam | ml | 1,362 (~62%), in craft-i18n | dialogs, tooltips, messages | system faces, shaped; web: fetched on demand when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
+| Odia | or | 1,362 (~62%), in craft-i18n | dialogs, tooltips, messages | system faces, shaped; web: fetched on demand when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
+| Punjabi (Gurmukhi) | pa | 1,362 (~62%), in craft-i18n | dialogs, tooltips, messages | system faces, shaped; web: fetched on demand when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
+| Georgian | ka | 1,369 (~62%), in craft-i18n | dialogs, tooltips, messages | craft-fonts or a system face; web: only when the build has the face | no | menus, File view, dialogs, messages | 2–4 h |
 | Arabic | ar | 0 (0%) | no | shared shaping/bidi; no Arabic UI catalog or mirrored shell; PDF export: shaped and joined, follows cell direction, mirrors RTL sheets; Sheet RTL mirrors the grid (#146) | no | none | 25–35 h |
 | French | fr | 0 (0%) | no | Latin: yes | no | none | 6–10 h |
 | Portuguese | pt-BR | 943 (~43%) | dialogs and tooltips (dialogs take effect with #669) | Latin: yes | no | menus, File view, dialogs | 2–4 h |
@@ -151,14 +185,11 @@ separators, number/date formats, machine translation with agent review, and scri
 | German | de | 266 (~12%) | no | Latin: yes | no | menus only | 4–8 h |
 | Italian | it | 971 (~44%) | dialogs, tooltips, pivot pane | Latin: yes | no | menus, File view, dialogs, pivot pane | 3–5 h |
 | Korean | ko | 266 (~12%) | no | Hangul via the CJK fallback; IME unverified | no | menus only | 6–10 h |
-| Georgian | ka | 1,370 (~59%: every key any table has) | dialogs the tables cover | Mkhedruli needs a Georgian system face behind the UI fonts (none of the default faces has it) | no | menus, File view, dialogs; English function names | 4–8 h |
 | Vietnamese | vi | 1,170 (~53%) | dialogs, PivotTable pane and tooltips | Latin with stacked diacritics: unverified | no | menus, File view, dialogs, pivot pane | 2–4 h |
 | Turkish | tr | 382 (~17%) | no | Latin: yes | yes | menus only | 4–8 h |
 
 Other shipped languages: Russian (ru), German (de), Czech (cs), French (fr) and Turkish (tr), menus only.
 Other shipped languages: Russian (ru) and German (de), 266 labels each (~12%), menus only; Dutch (nl), 518 labels (~24%): ribbon, context menus, File view, dialog titles and the Options page.
-Georgian (ka) covers every key any language table or `tr()` call uses; `ka`, `ka-GE` and
-`ka_GE.UTF-8` system tags select it.
 
 **Total:** catalog work 10–20 h + languages 92–144 h ≈ **100–165 h**. Parallelizes almost fully
 once the catalog covers dialogs and commands. **Needs a human:** native-speaker review of every
@@ -181,6 +212,9 @@ language (none so far) and of localized function names.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | Georgian interface language (`ka`): the `ka`, `ka-GE` and `ka_GE.UTF-8` system locales, the language pickers and `app.language.set`. The translation is in craft-i18n, and a build offers Georgian only when it embeds that catalog. The web app starts in Georgian for a Georgian browser only if the build has a face for it. Formulas use the English function names |
+| 2026-12-24 | minor | Ten Indian interface languages (Hindi, Bengali, Marathi, Telugu, Tamil, Gujarati, Kannada, Malayalam, Odia and Punjabi in Gurmukhi), started in #581: their system locales, the language pickers and `app.language.set`. The translations are in craft-i18n, and a build offers a language only when it embeds its catalog. Punjabi tags that name another script, or Pakistan without Gurmukhi, stay English. The web app starts in the browser's language when it is one of these only if the build serves a face for its script (#5407). Formulas use the English function names; the regional format is chosen separately. Most are AI-assisted drafts pending native-speaker review |
+| 2026-12-24 | minor | Labels GridCraft's own catalogs lack are looked up in craft-i18n, embedded from `CRAFT_I18N_DIR` at the commit in `craft-i18n.rev`; `cargo xtask i18n-report` counts them when the variable is set |
 | 2026-11-18 | minor | The fill-handle menus (right-drag menu and Auto Fill Options: Copy Cells, Fill Series, Fill Formatting Only, Fill Without Formatting, Fill Days, Fill Weekdays, Fill Months, Fill Years, and the button's own name) have a row in all 18 non-English catalogs, and Series…, Down and Up from the Home › Fill menu in the nine catalogs that lacked them; the Ukrainian rows that held English are translated. A test fails when one goes missing (#4458). The translations are AI-assisted and not yet reviewed by native speakers |
 | 2026-11-15 | minor | The RaTeX equation parser's messages follow the interface language: its 33 fixed messages are catalog keys, and its 33 messages that carry a piece of the source (a command, token, environment name or count) are read back into templates (`i18n::unfill`) whose translation is filled with the same pieces. A message of another shape, such as RaTeX's internal ones or the chemistry parser's, stays English. 66 new keys in every catalog (#4261) |
 | 2026-11-10 | minor | Ukrainian Chart is `Діаграма`, matching [craft-i18n#211](https://github.com/storytold/craft-i18n/pull/211) and distinct from Diagram (`Схема`) |
@@ -223,7 +257,6 @@ language (none so far) and of localized function names.
 | 2026-10-15 | minor | Function help in the interface language: argument hints, autocomplete, Insert Function (search, categories) and the Formulas-tab menus read per-language tables of descriptions and argument names keyed by the catalog's English text; Spanish keeps its 10 functions in the new format |
 | 2026-10-15 | minor | Italian catalog (`i18n/it.rs`, 971 entries, ~44%): every key the Brazilian Portuguese catalog translates plus the PivotTable Fields pane strings; `it` locale tags (it-IT, it-CH…) resolve to Italian. Labels follow Excel's Italian terminology; native-speaker review still pending |
 | 2026-10-14 | minor | CJK fallback probes the read-only Flatpak host font mounts with the existing distribution layouts and TTC locale indices; no new sandbox permissions or bundled fonts |
-| 2026-10-14 | minor | Georgian (ka): `i18n/ka.rs` covers all 973 keys then in any table (1,302 on 2026-11-17), native-speaker reviewed |
 | 2026-10-12 | minor | Turkish ribbon catalog (`i18n/tr.rs`, 382 labels); `tr` locale tags (tr-TR, tr_TR…) resolve to Turkish |
 | 2026-10-12 | minor | Format Cells looks up its tabs, labels, options and note through `Language::tr` (Fill tab keyed `Format Cells\|Fill`); dialog titles and OK/Cancel too. Labels already in a table (Number, Currency, Fill…) show translated; the rest fall back to English until the tables add them |
 | 2026-10-12 | minor | Brazilian Portuguese catalog (`i18n/pt.rs`) grows from 377 to 923 entries: every key the other catalogs translate, including the dialog strings #669 starts looking up (~42%) |

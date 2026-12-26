@@ -85,7 +85,7 @@ fn language_command_docs_list_every_language() {
     };
     let commands = reply["result"].as_array().unwrap();
     let docs = commands.iter().find(|c| c["id"] == "app.language.set").unwrap()["params"].as_str().unwrap();
-    for l in crate::i18n::Language::ALL {
+    for l in crate::i18n::Language::offered() {
         assert!(docs.contains(&format!("\"{}\"", l.code())), "app.language.set docs miss {:?}: {docs}", l.code());
     }
 }
