@@ -61,3 +61,20 @@ fn text_that_would_be_read_as_something_else_keeps_its_apostrophe() {
     let formats = |bytes: &[u8]| part(bytes, "xl/styles.xml").child("cellXfs").unwrap().kids("xf").count();
     assert_eq!(formats(&again), formats(&bytes), "saving again adds no formats");
 }
+
+/// Excel reads what is typed in the reader's region, and the file doesn't say which that is, so
+/// text is marked when either the workbook's region or en-US would read it as something else.
+#[test]
+fn numbers_and_dates_of_the_workbooks_region_keep_their_apostrophe_too() {
+    let texts = ["1,5", "05.12.2026", "Mar 4, 2026", "1.5", "Unit 1,5"];
+    let marked = |region: &str| {
+        let mut wb = Workbook::new();
+        wb.region = gridcraft_core::region::find(region).unwrap();
+        for (r, text) in texts.iter().enumerate() {
+            wb.sheet_mut(0).unwrap().set_cell(CellRef::new(r as u32, 0), Cell::value(Value::text(*text)));
+        }
+        prefixed(&write_xlsx(&wb).unwrap())
+    };
+    assert_eq!(marked("de-DE"), [true, true, true, true, false]);
+    assert_eq!(marked("en-US"), [false, true, true, true, false]);
+}

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use gridcraft_core::Value;
-use gridcraft_core::parse::{parse_input, starts_formula};
+use gridcraft_core::parse::{canonical_typed_input, parse_input, starts_formula};
 use gridcraft_model::{StyleId, Workbook};
 
 /// The cell formats written a second time, with the prefix, after the workbook's own.
@@ -49,5 +49,7 @@ fn typed_as_something_else(wb: &Workbook, text: &str) -> bool {
     !text.is_empty()
         && (text.starts_with('\'')
             || starts_formula(text)
-            || !matches!(parse_input(text, wb.date_system).value, Value::Text(t) if t.as_ref() == text))
+            || !matches!(parse_input(text, wb.date_system).value, Value::Text(t) if t.as_ref() == text)
+            // `1,5` is a number to the workbook's region. Text the region reads as text comes back quoted.
+            || canonical_typed_input(text, wb.date_system, wb.region).is_some_and(|typed| !typed.starts_with('\'')))
 }
