@@ -1,5 +1,7 @@
 //! Formulas tab: AutoSum, Insert Function, names, auditing, calculation.
 
+mod dependency_tree;
+
 use std::collections::{HashMap, HashSet};
 
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
@@ -68,6 +70,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{name?: \"Sales\" (one of the names listed; OK: puts the name at the caret of the cell being edited, or starts `=Sales` in the active cell), list?: true (Paste List: writes each name and what it refers to in two columns, from `at`), at?: cell (default the active cell)} → {names: [{name, refersTo}]}: the names the Paste Name dialog lists (workbook names and the active sheet's own, hidden names left out, in alphabetical order). With neither nothing changes; the menu opens the dialog.",
             has_doc,
             paste_name
+        ),
+        cmd!(
+            query "formulas.dependencyTree",
+            "Formula Dependency Tree",
+            [],
+            None,
+            "{sheet?, cell?, direction?: precedents|dependents, maxDepth?: 0..8 (default 3), maxNodes?: 1..200 (default 50)} → {root, truncated}; see docs/mcp.md",
+            has_doc,
+            dependency_tree::query
         ),
         cmd!(query "formulas.tracePrecedents", "Trace Precedents", ["Formulas", "Formula Auditing"], None, "{cell?} → ranges", has_doc, trace_precedents),
         cmd!(query "formulas.traceDependents", "Trace Dependents", ["Formulas", "Formula Auditing"], None, "{cell?} → cells", has_doc, trace_dependents),
