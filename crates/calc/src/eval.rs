@@ -303,7 +303,7 @@ pub struct Evaluator<'h> {
     env: Vec<(String, Ev)>,
     depth: usize,
     /// Mark unavailable inputs before ordinary error handling so a formula can catch them.
-    track_unavailable: bool,
+    track_unavailable: Option<SavedInputs>,
     /// LAMBDA calls in progress.
     calls: usize,
     /// `stack_position()` at the outermost `eval`.
@@ -325,6 +325,13 @@ pub struct Evaluator<'h> {
     active_criteria: Vec<(usize, CellRef)>,
 }
 
+/// Newly eligible regional calls must not enable fallback for unrelated add-ins or workbooks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SavedInputs {
+    All,
+    RegionalOnly,
+}
+
 struct FnCtx<'a, 'h> {
     ev: &'a mut Evaluator<'h>,
     /// The criteria argument of a database function, when it is a reference.
@@ -337,9 +344,11 @@ impl Ctx for FnCtx<'_, '_> {
     fn date_system(&self) -> gridcraft_core::DateSystem {
         self.ev.host.workbook().date_system
     }
-    /// Expose the workbook runtime region to DATEVALUE and TIMEVALUE.
     fn region(&self) -> &gridcraft_core::Region {
         self.ev.host.workbook().region
+    }
+    fn unavailable_function(&self) -> CellError {
+        if self.ev.track_unavailable.is_some() { CellError::UnavailableFunction } else { CellError::Name }
     }
     fn now_serial(&self) -> f64 {
         self.ev.host.now_serial()
@@ -378,7 +387,7 @@ impl Ctx for FnCtx<'_, '_> {
             at,
             env,
             depth: self.ev.depth,
-            track_unavailable: false,
+            track_unavailable: None,
             calls: self.ev.calls,
             stack_top: self.ev.stack_top,
             fuel: self.ev.fuel,
@@ -423,7 +432,7 @@ impl<'h> Evaluator<'h> {
             at,
             env: Vec::new(),
             depth: 0,
-            track_unavailable: false,
+            track_unavailable: None,
             calls: 0,
             stack_top: 0,
             fuel: LAMBDA_FUEL,
@@ -433,8 +442,12 @@ impl<'h> Evaluator<'h> {
         }
     }
 
-    pub(crate) fn track_unavailable(&mut self) {
-        self.track_unavailable = true;
+    pub(crate) fn track_unavailable(&mut self, inputs: SavedInputs) {
+        self.track_unavailable = Some(inputs);
+    }
+
+    fn unavailable_function(&self) -> CellError {
+        if self.track_unavailable == Some(SavedInputs::All) { CellError::UnavailableFunction } else { CellError::Name }
     }
 
     /// Gives this evaluation `work` units instead of [`EVAL_WORK`] (never more than that).
@@ -514,7 +527,7 @@ impl<'h> Evaluator<'h> {
         let range = r.range();
         let sheets = self.resolve_sheet(&r.sheet).map_err(|error| {
             let external = gridcraft_formula::is_external_workbook_qualifier;
-            if self.track_unavailable
+            if self.track_unavailable == Some(SavedInputs::All)
                 && match &r.sheet {
                     SheetSel::Current => false,
                     SheetSel::Named(s) => external(s),
@@ -772,7 +785,7 @@ impl<'h> Evaluator<'h> {
     /// qualifier names a workbook that isn't available.
     fn missing_name_error(&self, n: &str, missing: CellError) -> CellError {
         let external = n.rsplit_once('!').is_some_and(|(qualifier, _)| gridcraft_formula::is_external_workbook_qualifier(qualifier));
-        if self.track_unavailable && external { CellError::UnavailableWorkbook } else { missing }
+        if self.track_unavailable == Some(SavedInputs::All) && external { CellError::UnavailableWorkbook } else { missing }
     }
 
     fn structured(&mut self, s: &StructRef) -> Ev {

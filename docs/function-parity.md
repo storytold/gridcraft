@@ -17,7 +17,8 @@ Excel's worksheet functions, category by category, against GridCraft's function 
   OFFSET, INDIRECT, INDEX, GETPIVOTDATA, SUBTOTAL, AGGREGATE, TEXT, LET, LAMBDA, MAP, REDUCE, SCAN, BYROW, BYCOL,
   MAKEARRAY…), excluding the test-only `ADD2`. Every one is an Excel name.
 - **Not on Microsoft's list:** USDOLLAR and ECMA.CEILING, legacy functions Excel still evaluates (like DOLLAR),
-  are in our library as Compatibility functions for files that use them. They are not counted above.
+  are in our library as Compatibility functions for files that use them. These and the regional
+  text function NUMBERSTRING are not counted above.
 - **Working** excludes stubs that return an error by design: the 7 CUBE functions (`#N/A`, no
   cube connections) and WEBSERVICE and FILTERXML (`#VALUE!`). Excel for Mac also lacks
   WEBSERVICE and FILTERXML; Excel for Windows has them.
@@ -116,6 +117,14 @@ XIRR, YIELD) are the highest-risk for last-digit differences. RATE follows Excel
 stop within 1e-7 by step and value, a looser 1e-4 check after 200 steps), so it returns the same
 iterate as Excel where convergence is slow (about -100% for `RATE(n,0,-pv,0)`) and `#NUM!` where
 Excel's solver gives up (very large rates); roots at 0% differ only by rounding noise (under 1e-7). XIRR follows Excel's own solver, reconstructed from observation: a sign-only search that brackets the root from the guess (doubling, halving towards 0, or stepping halfway to -100%) and bisects until half the bracket is under 1e-8 x (|rate| + 0.5) and XNPV is under 2e-8 x the first value, so its answer is the same midpoint as Excel's, about 1e-8 from the exact root, bit for bit in 888 of 910 synthetic cases with an answer (97.7% agreement on 1,283 cases including `#NUM!`). A 0 or blank first flow gives the tiny value Excel gives (the guess halved until the step is under the tolerance: about 2.98e-9 for the default guess, `#NUM!` for a negative guess). Known differences: flows with several sign changes where Excel returns about 3e-9 (a halving that reached 0), or `#NUM!` for two roots close to the guess. IRR uses Newton on the discount factor 1/(1+rate), at most 100 steps, stopping at a step under 1e-8; Excel's last digits differ by about 1e-12 (its exact iteration is not reconstructed) and a few far-from-guess cases differ in `#NUM!` (93.5% agreement on 708 cases, from 88%).
+
+With the Korean workbook region, `NUMBERSTRING(amount,1)` spells whole amounts from 0 to
+999,999,999,999 in Hangul. It keeps explicit ones as in the [published amount examples](https://codeup.kr/problem.php?id=2024).
+Other regions, styles and amounts remain unavailable (`#NAME?` without a saved result).
+Errors in either argument propagate even when a saved result exists.
+As with other built-ins, a direct call takes precedence over a same-named LAMBDA in every region.
+To call a custom LAMBDA named NUMBERSTRING, use a different name or bind the bare name
+to an alias, for example `=LET(custom,NUMBERSTRING,custom(A1,1))`.
 
 TEXT() and cell display share `crates/numfmt`; checked against Excel-cached results in
 number- and text-format test workbooks (352 TEXT cells), all match:
