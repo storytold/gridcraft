@@ -11160,3 +11160,36 @@ fn get_data_without_a_file_asks_for_one_with_the_import_options() {
     let [crate::UiRequest::Dialog(name, p)] = requests.as_slice() else { panic!("expected one dialog request") };
     assert_eq!((name.as_str(), &p["delimiter"], &p["sheet"]), ("getData", &json!(";"), &json!("Sales")));
 }
+
+#[test]
+fn unsaved_actions_count_what_one_undo_takes_back() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let set = |s: &mut Session, cell: &str, input: &str| s.execute("cell.set", json!({"cell": cell, "input": input})).map(|_| ());
+    let count = |s: &Session| s.doc().unwrap().unsaved_actions();
+    for (cell, input) in [("A1", "a"), ("A2", "b"), ("A3", "c"), ("B1", "1"), ("B2", "2"), ("B3", "3")] {
+        set(&mut s, cell, input).unwrap();
+    }
+    assert_eq!(count(&s), 6);
+    let subtotal = json!({"range": "A1:B3", "groupBy": "A", "function": "sum", "columns": ["B"], "header": false});
+    s.execute("data.subtotal", subtotal).unwrap();
+    assert_eq!(count(&s), 7, "a command that runs many others is one action");
+    s.grouped("Fill", |s| (1..=5).try_for_each(|row| set(s, &format!("E{row}"), "1"))).unwrap();
+    assert_eq!(count(&s), 8, "an undo group is one action");
+    s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+    assert_eq!(count(&s), 8, "a query is none");
+    s.execute("app.region", json!({"region": "it-IT"})).unwrap();
+    assert_eq!(count(&s), 8, "nor is an application option");
+
+    let d = s.doc_mut().unwrap();
+    d.saved = d.wb.clone();
+    assert_eq!(count(&s), 0);
+    set(&mut s, "A1", "after").unwrap();
+    assert_eq!(count(&s), 1, "the count starts again after a save");
+    let run = s.doc().unwrap().unsaved_run();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(count(&s), 0, "undone back to the saved workbook");
+    set(&mut s, "A1", "again").unwrap();
+    assert_eq!(count(&s), 1, "and after such an Undo");
+    assert_ne!(s.doc().unwrap().unsaved_run(), run);
+}

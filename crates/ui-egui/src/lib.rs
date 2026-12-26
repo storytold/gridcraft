@@ -252,6 +252,35 @@ pub struct Perf {
 /// The folders an agent's requests may use (`gridcraft_engine::file_access`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>;
+/// An agent's unsaved changes to a workbook.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct AgentChange {
+    pub roots: AgentRoots,
+    /// `DocState::saves` when they were made: a later save has them.
+    pub saves: u64,
+}
+/// A draft an agent opened or typed into.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct AgentDraft {
+    pub roots: AgentRoots,
+    /// Its workbook before it was typed.
+    pub before: Option<std::sync::Arc<gridcraft_engine::model::Workbook>>,
+    pub place: DraftPlace,
+}
+/// Where a cell or text box is being edited. Each window can have a draft of its own, also in the
+/// same cell.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DraftPlace {
+    pub window: Option<u64>,
+    pub doc: u64,
+    pub sheet: u64,
+    /// The cell or the text box.
+    pub object: String,
+}
+/// An open draft: where it is and its text.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type OpenDraft = (DraftPlace, String);
 /// Each open workbook by document uid, to tell later which ones changed.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
@@ -305,21 +334,22 @@ pub struct SheetApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_input: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     /// Workbooks an agent changed since they were last saved, with that agent's folders: AutoSave
-    /// writes them only inside those folders (`autosave`).
+    /// writes them only inside those folders (`agent_roots`). An Undo keeps the entry, since a Redo
+    /// brings the change back.
     #[cfg(not(target_arch = "wasm32"))]
-    pub agent_changed: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    pub(crate) agent_changed: std::collections::HashMap<u64, AgentChange>,
     /// Each workbook as it was when the agent's queued input last started a frame, to see what
     /// that input changed.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_seen: WorkbookSnapshot,
-    /// A cell draft an agent's input opened or typed into, with that agent's folders and the
-    /// workbooks as they were then: whoever commits it later, the change is the agent's for AutoSave.
+    /// The open drafts an agent's input opened or typed into, in any window: whoever commits one
+    /// later, the change is the agent's for AutoSave.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_draft: Option<(AgentRoots, WorkbookSnapshot)>,
-    /// The cell draft's text when the agent's queued input last started a frame (`None`: no draft),
+    pub(crate) agent_drafts: Vec<AgentDraft>,
+    /// The open draft when the agent's queued input last started a frame (`None`: no draft),
     /// so only a draft that input opens or changes becomes the agent's.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_seen_draft: Option<String>,
+    pub(crate) agent_seen_draft: Option<OpenDraft>,
     pub grid: grid::GridState,
     pub(crate) tab_strip_ratio_request: Option<tabs::TabStripRatioRequest>,
     pub perf: Perf,
@@ -376,8 +406,18 @@ pub struct SheetApp {
     cut_text: Option<String>,
     /// Save losses the user said yes to, per document uid: saving asks again only about others.
     accepted_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
-    /// The losses AutoSave last held back for, per document uid, so it says so once.
-    held_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
+    /// What AutoSave last held back for, per document uid, so it says so once.
+    autosave_holds: std::collections::HashMap<u64, state::AutosaveHold>,
+    /// Workbooks whose file another workbook was saved to, with their `DocState::saves` then: until
+    /// the person saves one, AutoSave would replace the other's version, also once that is closed.
+    replaced_files: std::collections::HashMap<u64, u64>,
+    /// How many times AutoSave was turned off, so a request to turn it on that waited for a
+    /// question meanwhile is dropped.
+    autosave_offs: u64,
+    /// The unsaved changes AutoSave is collecting, per document uid. Kept with the workbook rather
+    /// than with a window, so a second window on it, or another workbook in front, leaves the
+    /// batch as it was (`autosave`).
+    pub autosave_batches: std::collections::HashMap<u64, grid::AutosaveBatch>,
     /// What follows the save being run, until a question holds that save back and takes it along.
     after_save: Option<state::AfterSave>,
     /// A run of Tabs: (doc uid, sheet, column it started in, cell the last Tab landed on).

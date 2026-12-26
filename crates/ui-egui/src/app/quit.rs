@@ -42,21 +42,28 @@ impl SheetApp {
     }
 
     /// Asks about the next unsaved workbook before quitting, in its window, or closes the app
-    /// once none is left.
+    /// once none is left. With AutoSave on, a workbook that has an .xlsx file is saved instead of
+    /// asked about; one AutoSave cannot save is still asked about.
     pub(crate) fn continue_quit(&mut self, ctx: &egui::Context) {
-        let dirty = self.session.documents().iter().find(|d| d.is_dirty()).map(|d| d.uid);
-        match dirty.and_then(|uid| self.session.doc_window(uid)) {
-            Some(window) => {
-                // Its window comes forward (the native window too: see `doc_windows`).
-                self.enter_window(window);
-                let title = self.session.active().map(|d| d.display_title()).unwrap_or_default();
-                self.open_dialog("saveChanges", json!({"title": title, "quit": true}));
-                self.bring_forward = true;
+        loop {
+            let dirty = self.session.documents().iter().find(|d| d.is_dirty()).map(|d| d.uid);
+            match dirty.and_then(|uid| self.session.doc_window(uid)) {
+                Some(window) => {
+                    // Its window comes forward (the native window too: see `doc_windows`).
+                    self.enter_window(window);
+                    if self.autosave_before_close() {
+                        continue;
+                    }
+                    let title = self.session.active().map(|d| d.display_title()).unwrap_or_default();
+                    self.open_dialog("saveChanges", json!({"title": title, "quit": true}));
+                    self.bring_forward = true;
+                }
+                None => {
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+                }
             }
-            None => {
-                self.allow_close = true;
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
-            }
+            return;
         }
     }
 
@@ -78,8 +85,24 @@ impl SheetApp {
                 if !self.commit_edit(0, 0, false, false) {
                     return false;
                 }
+                // So are those in its other windows, which close with it. One the workbook refuses
+                // keeps the question open, with that window in front.
+                let (home, uid) = (self.ui_window(), self.session.active().map(|d| d.uid));
+                while let Some(window) = uid.and_then(|uid| self.other_window_with_draft(uid)) {
+                    self.enter_window(window);
+                    if let Err(e) = self.settle_drafts() {
+                        // A refused cell already shows its own message.
+                        if self.message.as_ref().is_none_or(|(_, shown)| *shown != e) {
+                            self.alert(e);
+                        }
+                        return false;
+                    }
+                }
+                if let Some(home) = home.filter(|home| self.ui_window() != Some(*home)) {
+                    self.enter_window(home);
+                }
                 let request = SaveRequest::Command { id: "file.save".into(), params: json!({}) };
-                self.save_then(request, AfterSave { close: true, quit: quitting }, ctx);
+                self.save_then(request, AfterSave { close: true, quit: quitting, ..AfterSave::default() }, ctx);
             }
         }
         true
@@ -98,17 +121,26 @@ impl SheetApp {
     /// may lose, the question takes `after` along and the answer goes on with it.
     fn save_then(&mut self, request: SaveRequest, after: AfterSave, ctx: &egui::Context) {
         self.after_save = Some(after);
+        let mut saved = true;
         match request {
-            SaveRequest::Command { id, params } => self.run_or_alert(&id, params),
+            SaveRequest::Command { id, params } => {
+                if !self.hold_save(SaveRequest::Command { id: id.clone(), params: params.clone() }) {
+                    saved = self.run_alerting(&id, params);
+                }
+            }
             SaveRequest::Download { save_as } => {
                 if !self.hold_save(SaveRequest::Download { save_as }) {
                     self.download_workbook("xlsx", save_as);
                 }
             }
         }
-        if let Some(after) = self.after_save.take()
-            && after.close
-        {
+        let Some(after) = self.after_save.take() else { return };
+        // A save as JSON, a failed one or one that asks again leaves AutoSave off, and so does turning
+        // it off while the save waited for an answer.
+        if saved && after.autosave == Some(self.autosave_offs) && self.active_has_xlsx_file() {
+            self.ui.autosave = true;
+        }
+        if after.close {
             self.close_if_saved(after.quit, ctx);
         }
     }

@@ -1261,6 +1261,13 @@ mod agents_support {
     use super::*;
     use craft_control::agents::{AgentSettings, AgentSwitch, read_connection};
 
+    /// AutoSave's batch waits for more changes or its delay: let the delay pass, so the next
+    /// `logic` saves (or holds) the active workbook's changes.
+    pub(super) fn make_autosave_batch_due(app: &mut SheetApp) {
+        let d = app.session.active().unwrap();
+        app.autosave_batches.insert(d.uid, crate::grid::AutosaveBatch { run: d.unsaved_run(), since: f64::MIN });
+    }
+
     pub(super) fn temp(label: &str) -> std::path::PathBuf {
         #[allow(clippy::disallowed_methods)] // native-only fixture
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -1398,17 +1405,267 @@ mod agent_autosave {
         let replies =
             agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "agent"}}))]);
         assert!(replies[0].is_ok(), "{:?}", replies[0]);
-        // AutoSave's two seconds have passed.
-        app.grid.last_autosave = f64::MIN;
+        // AutoSave's delay has passed.
+        make_autosave_batch_due(&mut app);
         app.logic(&ctx);
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote an agent's change outside the agent folders");
+        assert!(app.ui.autosave, "the agent's change waits for the person's Save: AutoSave stays on");
         assert!(app.session.active().unwrap().is_dirty());
         // The person's own Save still writes it, and the workbook is theirs again.
         app.run("file.save", json!({})).unwrap();
         assert_ne!(std::fs::read(&outside).unwrap(), saved);
-        app.grid.last_autosave = f64::MIN;
         app.logic(&ctx);
         assert!(app.agent_changed.is_empty());
+    }
+
+    /// Closing commits the open draft and saves at once: a draft an agent opened stays within the
+    /// agent's folders then too, so the person is asked instead.
+    #[test]
+    fn closing_does_not_autosave_an_agents_draft_outside_its_folders() {
+        let dir = temp("close-draft");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.edit.begin", json!({"text": "by the agent"}))]);
+        assert!(replies[0].is_ok(), "{replies:?}");
+        app.run("file.close", json!({})).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "closing wrote the agent's draft outside its folders");
+        assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    }
+
+    /// Changes two agents made are saved together, so neither one's folders answer for the other's.
+    #[test]
+    fn a_later_agents_change_does_not_release_an_earlier_ones() {
+        let dir = temp("two-grants");
+        let (narrow, wide) = (dir.join("narrow"), dir.join("wide"));
+        std::fs::create_dir_all(&narrow).unwrap();
+        std::fs::create_dir_all(&wide).unwrap();
+        let mut app = test_app();
+        let path = wide.join("book.xlsx");
+        app.run("file.saveAs", json!({"path": path})).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        app.ui.autosave = true;
+        let ctx = egui::Context::default();
+        for (folder, cell) in [(&narrow, "A1"), (&wide, "A2")] {
+            app.agents = Some(agents(&dir, true, folder));
+            poll_agents(&mut app, &ctx);
+            let set = json!({"command": "cell.set", "params": {"cell": cell, "input": "agent"}});
+            let replies = agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", set)]);
+            assert!(replies[0].is_ok(), "{replies:?}");
+        }
+        make_autosave_batch_due(&mut app);
+        app.logic(&ctx);
+        app.run("file.close", json!({})).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), saved, "the first agent may not write there");
+        assert!(app.notice.is_some(), "the person is told that AutoSave waits for them");
+    }
+
+    /// An agent's change the person undoes and then redoes is still the agent's, also when the
+    /// workbook was saved without it.
+    #[test]
+    fn a_redone_agents_change_stays_the_agents() {
+        for save_between in [false, true] {
+            let dir = temp(if save_between { "redo-saved" } else { "redo" });
+            let folder = dir.join("agents");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut app = test_app();
+            let outside = dir.join("person.xlsx");
+            app.run("file.saveAs", json!({"path": outside})).unwrap();
+            app.ui.autosave = true;
+            app.agents = Some(agents(&dir, true, &folder));
+            let ctx = egui::Context::default();
+            poll_agents(&mut app, &ctx);
+            let set = json!({"command": "cell.set", "params": {"cell": "A1", "input": "agent"}});
+            assert!(agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", set)])[0].is_ok());
+            app.run("edit.undo", json!({})).unwrap();
+            app.logic(&ctx);
+            if save_between {
+                app.run("file.save", json!({})).unwrap();
+            }
+            let saved = std::fs::read(&outside).unwrap();
+            app.run("edit.redo", json!({})).unwrap();
+            app.run("file.close", json!({})).unwrap();
+            assert_eq!(std::fs::read(&outside).unwrap(), saved, "save_between: {save_between}");
+        }
+    }
+
+    /// An agent's draft left open in a window that is no longer in front is still the agent's when
+    /// the person comes back and commits it, whatever drafts other windows have, and only its own
+    /// workbook is the agent's.
+    #[test]
+    fn an_agents_draft_in_another_window_stays_the_agents() {
+        // What the other window shows meanwhile: nothing, the person's draft in the same cell of the
+        // same workbook, or a draft the agent opened there too.
+        for other_draft in ["none", "same cell", "agent"] {
+            let dir = temp(&format!("parked-draft-{}", other_draft.replace(' ', "-")));
+            let folder = dir.join("agents");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut app = test_app();
+            let outside = dir.join("person.xlsx");
+            app.run("file.saveAs", json!({"path": outside})).unwrap();
+            let window = app.session.active_window().unwrap();
+            app.run(if other_draft == "same cell" { "view.newWindow" } else { "file.new" }, json!({})).unwrap();
+            let other = app.session.active_window().unwrap();
+            let saved = std::fs::read(&outside).unwrap();
+            app.ui.autosave = true;
+            app.agents = Some(agents(&dir, true, &folder));
+            let ctx = egui::Context::default();
+            poll_agents(&mut app, &ctx);
+            let begin = || vec![("ui.edit.begin", json!({"text": "agent"}))];
+            // The agent's first draft is in the other window for "agent", so the one that counts is its second.
+            if other_draft == "agent" {
+                assert!(agent_calls(&mut app, &ctx, &dir, begin())[0].is_ok());
+            }
+            app.show_window(window);
+            assert!(agent_calls(&mut app, &ctx, &dir, begin())[0].is_ok());
+            app.show_window(other);
+            if other_draft == "same cell" {
+                app.begin_edit(Some("person".into()), false);
+            } else if other_draft == "none" {
+                // The person's own change to the other workbook stays theirs.
+                app.run("cell.set", json!({"cell": "A1", "input": "person"})).unwrap();
+            }
+            poll_agents(&mut app, &ctx);
+            app.show_window(window);
+            assert!(app.editor.is_some(), "the draft is still open there");
+            let uid = app.session.active().unwrap().uid;
+            assert!(app.commit_edit(1, 0, false, false));
+            app.run("window.close", json!({"window": window})).unwrap();
+            crate::control::attribute_agent_changes(&mut app);
+            assert!(app.agent_changed.contains_key(&uid), "{other_draft}");
+            assert_eq!(app.agent_changed.len(), 1, "{other_draft}");
+            assert_eq!(std::fs::read(&outside).unwrap(), saved, "{other_draft}");
+        }
+    }
+
+    /// A draft two agents typed into is in neither one's folders; once the first agent's changes
+    /// are saved, they no longer count against the second's.
+    #[test]
+    fn a_draft_of_two_agents_waits_and_saved_changes_do_not() {
+        for saved_between in [false, true] {
+            let dir = temp(if saved_between { "grants-saved" } else { "grants-draft" });
+            let (first, second) = (dir.join("first"), dir.join("second"));
+            std::fs::create_dir_all(&first).unwrap();
+            std::fs::create_dir_all(&second).unwrap();
+            let mut app = test_app();
+            let path = if saved_between { &second } else { &first }.join("book.xlsx");
+            app.run("file.saveAs", json!({"path": path})).unwrap();
+            app.ui.autosave = true;
+            let ctx = egui::Context::default();
+            for folder in [&first, &second] {
+                app.agents = Some(agents(&dir, true, folder));
+                poll_agents(&mut app, &ctx);
+                let text = folder.file_name().unwrap().to_str().unwrap().to_owned();
+                let calls = if saved_between {
+                    vec![("engine.execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": text}}))]
+                } else {
+                    vec![("ui.edit.begin", json!({"text": text}))]
+                };
+                let replies = agent_calls(&mut app, &ctx, &dir, calls);
+                assert!(replies[0].is_ok(), "{replies:?}");
+                if saved_between && folder == &first {
+                    app.run("file.save", json!({})).unwrap();
+                }
+            }
+            let before = std::fs::read(&path).unwrap();
+            app.run("file.close", json!({})).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap() != before, saved_between);
+        }
+    }
+
+    /// An agent's draft is its own also when its text is the one the person was typing elsewhere.
+    #[test]
+    fn an_agents_draft_with_the_same_text_as_the_persons_is_still_the_agents() {
+        let dir = temp("same-text");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        app.begin_edit(Some("same".into()), false);
+        let saved = std::fs::read(&outside).unwrap();
+        let select = json!({"command": "selection.set", "params": {"range": "D9"}});
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", select), ("ui.edit.begin", json!({"text": "same"}))]);
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        app.run("file.close", json!({})).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), saved);
+    }
+
+    /// An agent's request to close saves only within that agent's own folders, also a workbook
+    /// that another agent, whose folders hold the file, changed.
+    #[test]
+    fn an_agents_close_does_not_save_within_another_agents_folders() {
+        use gridcraft_engine::file_access::{AutomationRoots, confine};
+        let dir = temp("close-scope");
+        let (one, other) = (dir.join("one"), dir.join("other"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let roots = |folder: &std::path::Path| AutomationRoots::new(Some(folder), Some(folder)).unwrap().unwrap();
+        let (one_roots, other_roots) = (roots(&one), roots(&other));
+        for (asking, saves) in [(&other_roots, false), (&one_roots, true)] {
+            let mut app = test_app();
+            let path = one.join("book.xlsx");
+            app.run("file.saveAs", json!({"path": path})).unwrap();
+            let saved = std::fs::read(&path).unwrap();
+            app.ui.autosave = true;
+            app.run("cell.set", json!({"cell": "A1", "input": "changed"})).unwrap();
+            let d = app.session.active().unwrap();
+            app.agent_changed.insert(d.uid, crate::AgentChange { roots: one_roots.clone(), saves: d.saves });
+            confine(Some(asking), || app.run("file.close", json!({}))).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap() != saved, saves, "saves: {saves}");
+            assert_eq!(app.session.documents().is_empty(), saves);
+        }
+    }
+
+    /// The person's own change falls due while an agent's queued input confines the pass to the
+    /// agent's folders: AutoSave waits for a pass without that input, rather than failing and
+    /// turning itself off, and saves it then.
+    #[test]
+    fn autosave_waits_for_a_pass_without_an_agents_queued_input() {
+        let dir = temp("input-scope");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.run("cell.set", json!({"cell": "A1", "input": "mine"})).unwrap();
+        app.agents = Some(agents(&dir, true, &folder));
+        // The agent's input is queued after the person's change, which stays theirs.
+        app.agent_seen = workbooks(&app);
+        app.agent_input = gridcraft_engine::file_access::AutomationRoots::new(Some(&folder), Some(&folder)).unwrap();
+        let ctx = egui::Context::default();
+        make_autosave_batch_due(&mut app);
+        app.synthetic_pending = true;
+        app.with_agent_input(|app| app.logic(&ctx));
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "nothing is written while the agent's folders are in force");
+        assert!(app.ui.autosave && app.message.is_none(), "the save waits: AutoSave stays on and says nothing");
+        // The queue empties: `poll_agents` lets the input go during the pass, which still runs
+        // confined to the agent's folders, so the save still waits.
+        app.synthetic.clear();
+        app.synthetic_pending = false;
+        let roots = app.agent_input.clone();
+        app.with_agent_input(|app| app.logic(&ctx));
+        assert!(app.agent_input.is_none(), "the pass let the agent's input go");
+        // The hold ends with the pass: AutoSave asks to check again soon, also in an idle app.
+        let recheck = gridcraft_engine::file_access::confine(roots.as_ref(), || app.autosave_active_batch());
+        assert!(recheck, "a hold by the pass's confinement is checked again soon");
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "the pass that empties the queue is still confined");
+        assert!(app.ui.autosave && app.message.is_none(), "and AutoSave stays on");
+        app.with_agent_input(|app| app.logic(&ctx));
+        assert_ne!(std::fs::read(&outside).unwrap(), saved, "a pass without the agent's input saves the person's change");
     }
 }
 
@@ -1461,9 +1718,10 @@ mod agent_writes {
                 app.synthetic.clear();
                 app.synthetic_pending = false;
             }
-            app.grid.last_autosave = f64::MIN;
+            make_autosave_batch_due(&mut app);
             app.logic(&ctx);
             assert_eq!(std::fs::read(&outside).unwrap(), saved, "pending={pending}: AutoSave wrote the agent's input outside its folders");
+            assert!(app.ui.autosave, "pending={pending}: the agent's change waits, AutoSave stays on");
             assert!(app.session.active().unwrap().is_dirty(), "pending={pending}");
         }
     }
@@ -1561,7 +1819,7 @@ mod agent_input_frames {
         assert!(replies.iter().all(Result::is_ok), "{replies:?}");
         let mut applied = false;
         for _ in 0..40 {
-            app.grid.last_autosave = f64::MIN;
+            make_autosave_batch_due(&mut app);
             frame(&mut app, &ctx);
             assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's typed input outside its folders");
             applied |= app.run("cell.get", json!({"cell": "C3"})).is_ok_and(|c| c["input"] == json!("typed by the agent"));
@@ -1573,11 +1831,12 @@ mod agent_input_frames {
         assert!(app.agent_input.is_none(), "the queue emptied and the frames are the person's again");
         // After the queue emptied, AutoSave still keeps the agent's change inside its folders.
         for _ in 0..3 {
-            app.grid.last_autosave = f64::MIN;
+            make_autosave_batch_due(&mut app);
             frame(&mut app, &ctx);
         }
         assert_eq!(std::fs::read(&outside).unwrap(), saved);
         assert!(app.session.active().unwrap().is_dirty());
+        assert!(app.ui.autosave, "the agent's change waits for the person's Save: AutoSave stays on");
     }
 
     /// The agent types into a cell and stops before Enter; the person commits the draft later.
@@ -1615,11 +1874,12 @@ mod agent_input_frames {
         // The person commits the draft (Enter in their own frame).
         assert!(app.commit_edit(1, 0, false, false));
         for _ in 0..3 {
-            app.grid.last_autosave = f64::MIN;
+            make_autosave_batch_due(&mut app);
             frame(&mut app, &ctx);
         }
         assert!(app.run("cell.get", json!({"cell": "D4"})).is_ok_and(|c| c["input"] == json!("left open")));
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's draft outside its folders");
+        assert!(app.ui.autosave, "the agent's change waits for the person's Save: AutoSave stays on");
     }
 
     /// A draft an agent opens directly (`ui.edit.begin` with text, no queued keys) and the person
@@ -1652,11 +1912,12 @@ mod agent_input_frames {
         assert!(app.editor.is_some() && app.agent_input.is_none(), "a direct draft, no queued input");
         assert!(app.commit_edit(1, 0, false, false));
         for _ in 0..3 {
-            app.grid.last_autosave = f64::MIN;
+            make_autosave_batch_due(&mut app);
             frame(&mut app, &ctx);
         }
         assert!(app.run("cell.get", json!({"cell": "D5"})).is_ok_and(|c| c["input"] == json!("opened directly")));
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's direct draft outside its folders");
+        assert!(app.ui.autosave, "the agent's change waits for the person's Save: AutoSave stays on");
     }
 
     /// The person's own draft is saved by AutoSave as before, also when an agent request that
@@ -1679,7 +1940,7 @@ mod agent_input_frames {
         let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.edit.unknown", json!({})), ("engine.commands", json!({}))]);
         assert!(replies[0].is_err(), "{replies:?}");
         assert!(app.commit_edit(1, 0, false, false));
-        app.grid.last_autosave = f64::MIN;
+        make_autosave_batch_due(&mut app);
         frame(&mut app, &ctx);
         assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own edit must still be autosaved");
     }
@@ -1710,7 +1971,7 @@ mod agent_input_frames {
         }
         assert!(app.editor.is_some(), "the person's draft is still open");
         assert!(app.commit_edit(1, 0, false, false));
-        app.grid.last_autosave = f64::MIN;
+        make_autosave_batch_due(&mut app);
         frame(&mut app, &ctx);
         assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own commit must still be autosaved");
     }
