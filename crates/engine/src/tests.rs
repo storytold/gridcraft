@@ -2818,6 +2818,57 @@ fn clearing_a_filtered_selection_leaves_the_rows_the_filter_hides() {
     assert_eq!(v(&s, "A5"), Value::Empty);
 }
 
+#[test]
+fn clearing_whole_rows_and_columns_clears_their_format() {
+    let all = "A1:XFD1048576";
+    let formats = |s: &Session| {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        [&sh.rows, &sh.cols].map(|lines| lines.iter().filter(|(_, line)| line.style.is_some()).map(|(n, _)| *n).collect::<Vec<_>>())
+    };
+    for command in ["edit.clearFormats", "edit.clearAll"] {
+        for (formatted, cleared) in [("B:B", "B:B"), ("2:2", "2:2"), (all, all), ("2:2", all), ("B:B", "A:C")] {
+            let mut s = s();
+            s.execute("home.bold", json!({"range": formatted, "on": true})).unwrap();
+            s.execute("home.columnWidth", json!({"cols": "B:B", "width": 160})).unwrap();
+            s.execute(command, json!({"range": cleared})).unwrap();
+            let sh = s.doc().unwrap().wb.active().unwrap();
+            assert!(formats(&s).iter().all(Vec::is_empty), "{command}: {formatted}, {cleared}");
+            assert_eq!((sh.rows.len(), sh.cols.len(), sh.col_width(1)), (0, 1, 160.0), "{command}: {formatted}, {cleared}");
+        }
+        // The other lines keep theirs, and so do the rows an applied filter hides.
+        let mut s = s();
+        let mut normal = gridcraft_model::Style::default();
+        normal.font.size = 20.0;
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).styles = gridcraft_model::StyleTable::with_default(normal);
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Head"], ["x"], ["y"], ["z"]]})).unwrap();
+        s.execute("home.bold", json!({"range": "2:4", "on": true})).unwrap();
+        s.execute("home.bold", json!({"range": "D:F", "on": true})).unwrap();
+        s.execute("data.filterBy", json!({"column": "A", "values": ["y", "z"]})).unwrap();
+        s.execute(command, json!({"range": "2:3"})).unwrap();
+        s.execute(command, json!({"range": "E:E"})).unwrap();
+        assert_eq!(formats(&s), [vec![1, 3], vec![3, 5]], "{command}");
+        // On a protected sheet the open column stays open, and the locked row that crosses it stays
+        // locked. With the permission to format cells the rest becomes the workbook's own plain format.
+        s.execute("home.bold", json!({"range": "G:G", "on": true})).unwrap();
+        s.execute("home.lockCell", json!({"range": "G:G", "on": false})).unwrap();
+        s.execute("home.lockCell", json!({"range": "6:6", "on": true})).unwrap();
+        let before = formats(&s);
+        for (allowed, open) in [(false, "G9"), (true, "G10")] {
+            s.execute("review.protectSheet", json!({"formatCells": allowed})).unwrap();
+            for range in ["G:G", "6:6", "A1:XFD1048576"] {
+                let _ = s.execute(command, json!({"range": range}));
+            }
+            assert_eq!(formats(&s), before, "{command}, formatting allowed: {allowed}");
+            let wb = &s.doc().unwrap().wb;
+            let font = &wb.styles.get(wb.active().unwrap().style_id(CellRef::parse("G20").unwrap())).font;
+            assert_eq!((font.bold, font.size), (!allowed, 20.0), "{command}, formatting allowed: {allowed}");
+            s.execute("cell.set", json!({"cell": open, "input": "typed"})).unwrap();
+            assert!(s.execute("cell.set", json!({"cell": "G6", "input": "typed"})).is_err(), "{command}, formatting allowed: {allowed}");
+            s.execute("review.unprotectSheet", json!({})).unwrap();
+        }
+    }
+}
+
 /// Top 10 keeps the top or bottom N items or percent, ties at the threshold included.
 #[test]
 fn filter_top10_items_and_percent() {
