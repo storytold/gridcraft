@@ -29,6 +29,11 @@ fn locale(language: Language) -> &'static str {
     }
 }
 
+/// Whether this build embeds a GridCraft catalog for `language`.
+pub(super) fn has(language: Language) -> bool {
+    CATALOGS.from_code(locale(language)).is_some()
+}
+
 /// The shared translation of `label`: in each locale of the language's chain, its row under
 /// `context`, else its plain row, so `pt-br`'s plain row beats `pt`'s context row.
 pub(super) fn translate<'a>(language: Language, context: &str, label: &'a str) -> Option<&'a str> {
@@ -59,6 +64,26 @@ mod tests {
         assert_eq!(find(&catalogs, "fr", "", "Cell"), Some("Cellule"));
         assert_eq!(find(&catalogs, "fr", "", "Row"), None);
         assert_eq!(find(&catalogs, "de", "", "Open"), None);
+    }
+
+    /// A language translated only in craft-i18n is offered when the build embeds its catalog. In a
+    /// build without it, a saved choice is kept and shows English.
+    #[test]
+    fn a_language_without_a_catalog_is_not_offered() {
+        for language in Language::INDIAN {
+            let code = language.code();
+            let embedded = CRAFT_I18N.iter().any(|(locale, _, app)| *locale == code && !app.is_empty());
+            assert_eq!(Language::for_picker().contains(&language), embedded, "{code}");
+            assert_eq!(Language::code_list("|").contains(&format!("\"{code}\"")), embedded, "{code}");
+            let mut app = crate::SheetApp::new(gridcraft_engine::Session::default(), Default::default());
+            assert_eq!(app.run("app.language.set", serde_json::json!({"language": code})).is_ok(), embedded, "{code}");
+            let saved: crate::UiState = serde_json::from_value(serde_json::json!({"language": code})).unwrap();
+            assert_eq!(saved.language, language, "{code}");
+            let label = "Page Layout|Orientation";
+            if !embedded || !language.may_lack(label) {
+                assert_eq!(language.tr(label) == "Orientation", !embedded, "{code}");
+            }
+        }
     }
 
     /// From #3663.
