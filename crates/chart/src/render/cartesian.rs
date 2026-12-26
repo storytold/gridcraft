@@ -3,7 +3,7 @@ use super::lines::{decimate_area, draw_markers, draw_runs};
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
     Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_POINTS, MIN_BAR_PX, Prim, Rgba, Scale,
-    SeriesData, TEXT, VAlign, WHITE, clean, nice_scale,
+    SeriesData, TEXT, VAlign, WHITE, clean, nice_scale, value_axis_scale,
 };
 
 // ---------------------------------------------------------------- cartesian (column/bar/line/area/combo)
@@ -252,29 +252,35 @@ fn series_spans(data: &ChartData, fams: &[Fam], sec: &[bool], ncat: usize) -> Ve
     spans
 }
 
-fn axis_scales(data: &ChartData, fams: &[Fam], sec: &[bool], spans: &[Vec<Option<(f64, f64)>>]) -> Vec<(Scale, Fmt)> {
+/// Each value axis's scale and format, and whether `value_axis_scale` built it (see `ValAxis`).
+fn axis_scales(data: &ChartData, fams: &[Fam], sec: &[bool], spans: &[Vec<Option<(f64, f64)>>]) -> Vec<(Scale, Fmt, bool)> {
     // Axis scales.
-    let mut axes: Vec<(Scale, Fmt)> = Vec::new();
+    let mut axes: Vec<(Scale, Fmt, bool)> = Vec::new();
     for axis in [false, true] {
         let members: Vec<usize> = (0..data.series.len()).filter(|i| sec.get(*i).copied().unwrap_or(false) == axis).collect();
         if members.is_empty() {
             continue;
         }
-        let force_zero = members.iter().any(|i| fams.get(*i).is_some_and(|f| !is_line(*f)));
         let all100 = members.iter().all(|i| fams.get(*i).is_some_and(|f| is_100(*f)));
-        let range = value_range(members.iter().flat_map(|i| {
-            let line = fams.get(*i).is_some_and(|f| is_line(*f));
-            // Lines contribute only their top value, bars both ends (no per-point `Vec`).
-            spans.get(*i).into_iter().flatten().flatten().flat_map(move |(b, t)| [*b, *t].into_iter().skip(usize::from(line)))
-        }));
+        // The plotted values: the top of each point, bar or stack segment. The 0 a bar or stack
+        // starts from doesn't count, so bars far from 0 don't force it onto the axis (#1688). A
+        // blank cell in a stacked line or area is drawn at the running total, so it counts.
+        let range = value_range(members.iter().flat_map(|i| spans.get(*i).into_iter().flatten().flatten().map(|(_, t)| *t)));
         let (lo, hi) = range.unwrap_or((0.0, 0.0));
-        let (scale, fmt) = if all100 {
-            (Scale { min: if lo < -1e-9 { -1.0 } else { 0.0 }, max: if hi > 1e-9 || lo >= -1e-9 { 1.0 } else { 0.0 }, step: 0.2 }, Fmt::new("0%"))
+        let lines_only = members.iter().all(|i| fams.get(*i).is_some_and(|f| is_line(*f)));
+        let (scale, fmt, bars) = if all100 {
+            (
+                Scale { min: if lo < -1e-9 { -1.0 } else { 0.0 }, max: if hi > 1e-9 || lo >= -1e-9 { 1.0 } else { 0.0 }, step: 0.2 },
+                Fmt::new("0%"),
+                false,
+            )
         } else {
             let code = members.first().and_then(|i| data.series.get(*i)).map(|s| s.number_format.as_str()).unwrap_or("General");
-            (nice_scale(lo, hi, force_zero), Fmt::new(code))
+            // Line-only axes keep their own rule; bars, columns and areas use the one for #1688.
+            let scale = if lines_only { nice_scale(lo, hi, false) } else { value_axis_scale(lo, hi) };
+            (scale, Fmt::new(code), !lines_only)
         };
-        axes.push((scale, fmt));
+        axes.push((scale, fmt, bars));
         if !axis && sec.iter().all(|s| !s) {
             break;
         }
@@ -326,9 +332,9 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let spans = series_spans(data, &fams, &sec, ncat);
 
     let axes = axis_scales(data, &fams, &sec, &spans);
-    let Some((s1, f1)) = axes.first() else { return };
-    let y1 = ValAxis { scale: *s1, fmt: f1 };
-    let y2 = axes.get(1).map(|(s, f)| ValAxis { scale: *s, fmt: f });
+    let Some((s1, f1, b1)) = axes.first() else { return };
+    let y1 = ValAxis { scale: *s1, fmt: f1, cross_nearest_zero: *b1 };
+    let y2 = axes.get(1).map(|(s, f, b)| ValAxis { scale: *s, fmt: f, cross_nearest_zero: *b });
     // A forward forecast on a category axis adds empty category slots after the data.
     let fwd = data
         .series
@@ -354,6 +360,9 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let cw = cat_len / ncat_slots as f32;
     let center = |j: usize| if horizontal { plot.bottom() - (j as f32 + 0.5) * cw } else { plot.x + (j as f32 + 0.5) * cw };
     let vpos = |v: f64, sc: &Scale| if horizontal { plot.x + sc.frac(v) * plot.w } else { plot.bottom() - sc.frac(v) * plot.h };
+    // Bars and areas are cut off at the axis bounds: on an axis that leaves 0 out, a bar runs from
+    // the axis minimum (or hangs from the maximum of an all-negative axis), not from 0 off the plot.
+    let in_axis = |v: f64, sc: &Scale| if sc.min < sc.max { v.clamp(sc.min, sc.max) } else { v };
 
     let (slot_of, nslots) = column_slots(&fams, &sec);
     let bw = cw / (nslots + 1.5);
@@ -385,6 +394,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                     let mut base = Vec::with_capacity(ncat);
                     for (j, sp) in row.iter().enumerate() {
                         let (b, t) = sp.unwrap_or((0.0, 0.0));
+                        let (b, t) = (in_axis(b, &sc), in_axis(t, &sc));
                         let c = center(j);
                         top.push([c, vpos(t, &sc)]);
                         base.push([c, vpos(b, &sc)]);
@@ -416,7 +426,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                     let mut sink = BarSink::new(bw, horizontal, s.color, stroke, nslots, k);
                     for (j, sp) in row.iter().enumerate() {
                         let Some((b, t)) = sp else { continue };
-                        let (pb, pt) = (vpos(*b, &sc), vpos(*t, &sc));
+                        let (pb, pt) = (vpos(in_axis(*b, &sc), &sc), vpos(in_axis(*t, &sc), &sc));
                         let c = center(j);
                         let lo = pb.min(pt);
                         let len = (pb - pt).abs();
@@ -524,7 +534,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     let ys = nice_scale(ylo, yhi, false);
     let fx = Fmt::new("General");
     let fy = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
-    let plot = frame(ctx, area, CatAxis::Numeric(xs, &fx), &ValAxis { scale: ys, fmt: &fy }, None, false, chart.gridlines);
+    let plot = frame(ctx, area, CatAxis::Numeric(xs, &fx), &ValAxis { scale: ys, fmt: &fy, cross_nearest_zero: false }, None, false, chart.gridlines);
     if !plot.ok() {
         return;
     }
