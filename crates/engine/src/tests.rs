@@ -9958,6 +9958,10 @@ fn protected_sheet_refuses_layout_commands_its_permissions_do_not_allow() {
         ("data.clearFilter", json!({})),
         ("data.reapply", json!({})),
         ("insert.picture", json!({"base64": "iVBORw0KGgo="})),
+        ("home.defaultWidth", json!({"width": 90})),
+        ("data.outlineSettings", json!({"summaryBelow": false})),
+        ("data.outlineSettings", json!({"summaryRight": false})),
+        ("insert.sparkline", json!({"range": "A2:A3", "location": "C2"})),
     ] {
         let err = s.execute(id, params).expect_err(id).to_string();
         assert!(err.contains("protected"), "{id}: {err}");
@@ -9969,9 +9973,16 @@ fn protected_sheet_refuses_layout_commands_its_permissions_do_not_allow() {
         ("home.rowHeight", json!({"rows": "1:1", "height": 40})),
         ("home.columnWidth", json!({"cols": "A:A", "width": 80})),
         ("data.reapply", json!({})),
+        ("home.defaultWidth", json!({"width": 90})),
+        ("data.outlineSettings", json!({"summaryBelow": false, "summaryRight": false})),
     ] {
         s.execute(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
+    // The outline's dialog sends both settings. One that stays as it is needs no permission.
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("review.protectSheet", json!({"formatRows": true})).unwrap();
+    s.execute("data.outlineSettings", json!({"summaryBelow": true, "summaryRight": false})).unwrap();
+    assert!(s.execute("data.outlineSettings", json!({"summaryBelow": true, "summaryRight": true})).is_err());
 }
 
 #[test]

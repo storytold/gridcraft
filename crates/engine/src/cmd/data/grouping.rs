@@ -192,10 +192,18 @@ fn move_marks(map: &mut std::collections::BTreeMap<u32, LineInfo>, was_before: b
 }
 
 pub(super) fn outline_settings(s: &mut Session, p: &Json) -> Result<Json> {
+    const SETTINGS: [(bool, &str); 2] = [(true, "summaryBelow"), (false, "summaryRight")];
     let si = target_sheet(s, p)?;
+    for (rows, key) in SETTINGS {
+        // The dialog sends both, also the one that stays as it is.
+        let now = s.doc()?.wb.sheet(si).map(|sh| if rows { sh.summary_below } else { sh.summary_right });
+        if bool_param(p, key).is_some_and(|on| now != Some(on)) {
+            refuse_unless_outline_allowed(s, si, rows)?;
+        }
+    }
     edit(s, |cx| {
         let sh = cx.sheet_mut(si)?;
-        for (rows, key) in [(true, "summaryBelow"), (false, "summaryRight")] {
+        for (rows, key) in SETTINGS {
             let Some(on) = bool_param(p, key) else { continue };
             let was_before = outline::summary_before(sh, rows);
             if rows {
