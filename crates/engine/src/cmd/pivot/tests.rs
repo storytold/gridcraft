@@ -309,6 +309,34 @@ fn show_values_as() {
     assert_eq!(text(&s, "B3"), "Biggest sale");
 }
 
+#[test]
+fn variance_functions_match_the_worksheet_functions() {
+    let mut s = Session::new();
+    s.new_workbook();
+    // The values of `far` are large compared with their spread; one of them comes first.
+    let rows = json!([
+        ["Key", "Amount"],
+        ["far", 1000000000.1],
+        ["near", 4],
+        ["far", 1000000000.2],
+        ["near", 7],
+        ["far", 1000000000.4],
+        ["near", 12],
+        ["far", 1000000000.8]
+    ]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:B8", "destination": "Sheet1!F1", "rows": ["Key"], "values": ["Amount"]})).unwrap();
+    for (func, worksheet) in [("stdDev", "STDEV.S"), ("stdDevP", "STDEV.P"), ("var", "VAR.S"), ("varP", "VAR.P")] {
+        s.execute("pivot.valueSettings", json!({"index": 0, "func": func})).unwrap();
+        for (label, cells) in [("far", "B2,B4,B6,B8"), ("near", "B3,B5,B7"), ("Grand Total", "B2:B8")] {
+            s.execute("cell.set", json!({"cell": "D1", "input": format!("={worksheet}({cells})")})).unwrap();
+            let want = val(&s, "D1").as_f64().unwrap();
+            let got = val(&s, &format!("G{}", find_row(&s, label).unwrap() + 1)).as_f64().unwrap();
+            assert!(want > 0.0 && (got - want).abs() <= want * 1e-12, "{func} of {label}: {got}, {worksheet} gives {want}");
+        }
+    }
+}
+
 /// Running Total over nested rows adds up each child's value across the top-level items, in the
 /// order they appear: the same value as summing the plain values of the earlier items' rows.
 #[test]

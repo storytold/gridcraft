@@ -177,6 +177,9 @@ pub(super) struct Acc {
     prod: f64,
     min: f64,
     max: f64,
+    /// The first number, and the running mean and sum of squared deviations of the differences from
+    /// it: the mean of the values themselves would lose digits when they are large.
+    first: f64,
     mean: f64,
     m2: f64,
     err: Option<CellError>,
@@ -217,6 +220,7 @@ impl Acc {
                 self.nums += 1;
                 self.sum += n;
                 if self.nums == 1 {
+                    self.first = n;
                     self.prod = n;
                     self.min = n;
                     self.max = n;
@@ -225,9 +229,10 @@ impl Acc {
                     self.min = self.min.min(n);
                     self.max = self.max.max(n);
                 }
-                let d = n - self.mean;
+                let x = n - self.first;
+                let d = x - self.mean;
                 self.mean += d / self.nums as f64;
-                self.m2 += d * (n - self.mean);
+                self.m2 += d * (x - self.mean);
             }
             Value::Error(e) => {
                 self.count += 1;
