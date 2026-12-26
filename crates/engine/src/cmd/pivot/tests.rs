@@ -1,5 +1,5 @@
 use gridcraft_core::{CellError, CellRef, Value};
-use gridcraft_model::{PivotLayout, PivotSort};
+use gridcraft_model::{Cell, NumFmt, PivotLayout, PivotSort, StyleId};
 use serde_json::{Value as Json, json};
 
 use crate::Session;
@@ -2433,4 +2433,55 @@ fn source_follows_a_renamed_sheet() {
     let pts = &back.sheet(si).unwrap().pivots;
     assert_eq!(pts.len(), 1);
     assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
+}
+
+/// A report cell takes its number format from the PivotTable field or from the source list. A
+/// built-in bracket format (37-40) stays the built-in one, and a custom code stays custom (#5894).
+#[test]
+fn report_cells_keep_a_built_in_bracket_format_apart_from_the_same_custom_code() {
+    const CODE: &str = "#,##0.00;(#,##0.00)";
+    let format = |built_in: bool| {
+        let format = NumFmt::new(CODE);
+        if built_in { format.with_xlsx_builtin_id(39) } else { format }
+    };
+    let format_of = |s: &Session, cell: CellRef| {
+        let wb = &s.doc().unwrap().wb;
+        wb.styles.get(wb.active().unwrap().style_id(cell)).num_fmt.clone()
+    };
+    for built_in in [true, false] {
+        // The Units (Rows) and Date (Columns) labels and the Sales values take the format of their source column.
+        let mut s = sales();
+        {
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            let style = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = format(built_in));
+            let sheet = wb.sheet_mut(0).unwrap();
+            for (row, col) in (1..=12).flat_map(|row| [(row, 2), (row, 3), (row, 4)]) {
+                let cell = CellRef::new(row, col);
+                let value = sheet.value(cell);
+                sheet.set_cell(cell, Cell { value, formula: None, style, py: None });
+            }
+        }
+        // The record of 1 unit, sold for 15 on its own date.
+        let record = [Value::number(1.0), val(&s, "C11"), Value::number(15.0)];
+        s.execute("insert.pivotTable", json!({"rows": ["Units"], "columns": ["Date"], "values": ["Sales"]})).unwrap();
+        let body = pt(&s).last_range.unwrap();
+        let cells = record.map(|v| body.iter().find(|cell| val(&s, &cell.a1()) == v).unwrap());
+        assert_eq!(cells.map(|cell| format_of(&s, cell)), [(); 3].map(|_| format(built_in)), "from the source");
+
+        // The fields state the other kind, and a refresh rewrites the cells.
+        edit_pt(&mut s, |p| {
+            let id = (!built_in).then_some(39);
+            p.rows[0].number_format = Some(CODE.into());
+            p.rows[0].xlsx_builtin_num_fmt = id;
+            p.columns[0].number_format = Some(CODE.into());
+            p.columns[0].xlsx_builtin_num_fmt = id;
+            p.values[0].number_format = Some(CODE.into());
+            p.values[0].xlsx_builtin_num_fmt = id;
+        });
+        assert_eq!(cells.map(|cell| format_of(&s, cell)), [(); 3].map(|_| format(!built_in)), "from the fields");
+
+        // Show Details copies the records with the source's formats.
+        s.execute("pivot.showDetails", json!({"cell": cells[2].a1()})).unwrap();
+        assert_eq!(format_of(&s, CellRef::new(1, 4)), format(built_in), "Show Details");
+    }
 }

@@ -291,7 +291,7 @@ fn num_fmt_code(id: u32, custom: &HashMap<u32, NumFmt>) -> NumFmt {
     if let Some(c) = custom.get(&id) {
         return c.clone();
     }
-    NumFmt::new(builtin_format(id).unwrap_or("General"))
+    NumFmt::new(builtin_format(id).unwrap_or("General")).with_xlsx_builtin_id(id)
 }
 
 fn read_xf(xf: &El, fonts: &[Font], fills: &[Fill], borders: &[Borders], fmts: &HashMap<u32, NumFmt>, checkboxes: &[bool]) -> Style {
@@ -394,12 +394,19 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
     // Inline dxf format codes are interned: a code repeated by many dxfs is one allocation.
     let mut inline_fmts = HashMap::new();
     let dxfs: Vec<_> =
-        root.child("dxfs").map(|d| d.kids("dxf").map(|x| read_dxf(x, &palette, &shared_fmts, &mut inline_fmts)).collect()).unwrap_or_default();
+        root.child("dxfs").map(|d| d.kids("dxf").map(|x| read_dxf(x, &palette, &fmts, &shared_fmts, &mut inline_fmts)).collect()).unwrap_or_default();
     StylesIn { xfs, dxfs, palette, named, num_fmts: fmts }
 }
 
 /// One differential format (`dxf`): the style it sets over a cell's own.
-fn read_dxf<'a>(x: &'a El, palette: &[u32], fmts: &HashMap<u32, NumFmt>, inline_fmts: &mut HashMap<&'a str, NumFmt>) -> Style {
+/// `declared` holds every code the file declares; `fmts` the shared formats of the ids in use.
+fn read_dxf<'a>(
+    x: &'a El,
+    palette: &[u32],
+    declared: &HashMap<u32, String>,
+    fmts: &HashMap<u32, NumFmt>,
+    inline_fmts: &mut HashMap<&'a str, NumFmt>,
+) -> Style {
     let mut s = Style::default();
     if let Some(e) = x.child("font") {
         let shared = craft_xlsx::Font::read(&crate::chart::to_craft_el(e));
@@ -429,6 +436,10 @@ fn read_dxf<'a>(x: &'a El, palette: &[u32], fmts: &HashMap<u32, NumFmt>, inline_
     if let Some(n) = x.child("numFmt") {
         if let Some(code) = n.attr("formatCode") {
             s.num_fmt = inline_fmts.entry(code).or_insert_with(|| NumFmt::new(code)).clone();
+            // An id the file declares itself is a custom format.
+            if let Some(id) = n.attr_u32("numFmtId").filter(|id| !declared.contains_key(id)) {
+                s.num_fmt = s.num_fmt.with_xlsx_builtin_id(id);
+            }
         } else if let Some(id) = n.attr_u32("numFmtId") {
             s.num_fmt = num_fmt_code(id, fmts);
         }
@@ -454,7 +465,7 @@ pub fn read_x14_dxf(x: &El, palette: &[u32], fmts: &HashMap<u32, String>) -> Sty
     let shared: HashMap<u32, NumFmt> =
         x.child("numFmt").and_then(|n| n.attr_u32("numFmtId")).and_then(|id| fmts.get(&id).map(|c| (id, NumFmt::new(c)))).into_iter().collect();
     let mut inline_fmts = HashMap::new();
-    read_dxf(x, palette, &shared, &mut inline_fmts)
+    read_dxf(x, palette, fmts, &shared, &mut inline_fmts)
 }
 
 // ---------------------------------------------------------------- writing
@@ -670,7 +681,8 @@ pub struct NumFmts {
 }
 
 impl NumFmts {
-    fn xf_id(&mut self, format: &NumFmt) -> u32 {
+    /// The id for a cell's or a differential format's number format.
+    pub fn format_id(&mut self, format: &NumFmt) -> u32 {
         format.xlsx_builtin_id().unwrap_or_else(|| self.id(format.as_str()))
     }
 
@@ -711,7 +723,7 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         let border = intern(&mut borders, &mut border_map, &st.borders);
         // A checkbox is General plus the feature-property-bag complement (see `feature_bags`).
         let checkbox = st.num_fmt.as_str() == "checkbox";
-        let fmt = if checkbox { 0 } else { nf.xf_id(&st.num_fmt) };
+        let fmt = if checkbox { 0 } else { nf.format_id(&st.num_fmt) };
         let _ = write!(xfs, "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\" xfId=\"0\"");
         if fmt != 0 {
             xfs.push_str(" applyNumberFormat=\"1\"");
@@ -758,7 +770,7 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         let font = intern(&mut fonts, &mut font_map, &st.font);
         let fill = intern(&mut fills, &mut fill_map, &st.fill);
         let border = intern(&mut borders, &mut border_map, &st.borders);
-        let fmt = nf.xf_id(&st.num_fmt);
+        let fmt = nf.format_id(&st.num_fmt);
         let _ = write!(style_xfs, "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\"");
         let al = alignment_xml(&st.align);
         let pr = protection_xml(&st.protection);
@@ -860,7 +872,7 @@ pub fn dxf_xml(tag: &str, d: &Style, nf: &mut NumFmts) -> String {
         dx.push_str(&font_xml(&d.font, Some(&d.dxf_stated), false));
     }
     if d.num_fmt.as_str() != def.num_fmt.as_str() {
-        let id = nf.id(d.num_fmt.as_str());
+        let id = nf.format_id(&d.num_fmt);
         let _ = write!(dx, "<numFmt numFmtId=\"{id}\" formatCode=\"{}\"/>", esc_attr(d.num_fmt.as_str()));
     }
     if d.fill != def.fill {

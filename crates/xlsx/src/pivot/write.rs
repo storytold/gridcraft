@@ -848,6 +848,13 @@ fn axis_field<'a>(pt: &'a PivotTable, c: &Cache, i: usize) -> Option<&'a PivotFi
     pt.rows.iter().chain(pt.columns.iter()).nth(p)
 }
 
+/// The styles id of a pivot field's number format: the bare built-in id the file gave it while the
+/// code is still that id's, else the id `fmt_id` has for the code.
+fn number_format_id(code: Option<&str>, builtin: Option<u32>, fmt_id: &dyn Fn(&str) -> Option<u32>) -> Option<u32> {
+    let code = code?;
+    builtin.filter(|&id| NumFmt::xlsx_builtin_code(id) == Some(code)).or_else(|| fmt_id(code))
+}
+
 fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &PivotTableLayout<'_>, fmt_id: &dyn Fn(&str) -> Option<u32>) {
     let vals = &layout.values;
     let _ = write!(s, "<pivotFields count=\"{}\">", c.fields.len());
@@ -878,7 +885,7 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         }
         if f.group.is_some() {
             s.push_str(" numFmtId=\"14\"");
-        } else if let Some(id) = axis_field(pt, c, i).and_then(|f| f.number_format.as_deref()).and_then(fmt_id) {
+        } else if let Some(id) = axis_field(pt, c, i).and_then(|f| number_format_id(f.number_format.as_deref(), f.xlsx_builtin_num_fmt, fmt_id)) {
             let _ = write!(s, " numFmtId=\"{id}\"");
         }
         let filter = layout.hidden_fields.get(&i).copied();
@@ -1043,7 +1050,7 @@ fn write_data_fields(s: &mut String, c: &Cache, layout: &PivotTableLayout<'_>, f
                 let _ = write!(s, " baseField=\"{base_field}\" baseItem=\"0\"");
             }
         }
-        if let Some(id) = value.number_format.as_deref().and_then(fmt_id) {
+        if let Some(id) = number_format_id(value.number_format.as_deref(), value.xlsx_builtin_num_fmt, fmt_id) {
             let _ = write!(s, " numFmtId=\"{id}\"");
         }
         let mut ext = String::new();

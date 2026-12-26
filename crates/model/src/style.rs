@@ -467,12 +467,12 @@ pub struct NumFmt {
     xlsx_builtin_num_fmt: Option<u8>,
 }
 
-/// Reads the kept XLSX ID, refusing one outside the locale-dependent set (27–36, 50–58).
+/// Reads the kept XLSX ID, refusing one outside the locale-dependent set (27–40, 50–58).
 fn locale_builtin_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
     let id = Option::<u8>::deserialize(d)?;
     match id {
-        Some(id) if !NumFmt::is_locale_xlsx_builtin(id) => {
-            Err(serde::de::Error::custom(format!("xlsx_builtin_num_fmt must be a locale-dependent XLSX ID (27–36 or 50–58), not {id}")))
+        Some(id) if NumFmt::xlsx_builtin_code(id.into()).is_none() => {
+            Err(serde::de::Error::custom(format!("xlsx_builtin_num_fmt must be a locale-dependent XLSX ID (27–40 or 50–58), not {id}")))
         }
         _ => Ok(id),
     }
@@ -498,18 +498,29 @@ impl NumFmt {
         &self.code
     }
 
-    fn is_locale_xlsx_builtin(id: u8) -> bool {
-        matches!(id, 27..=36 | 50..=58)
+    /// The code shown for a built-in XLSX format whose look the reader's locale decides (ECMA-376
+    /// Part 1, 18.8.30): General for the East Asian dates, the en-US code for the bracket formats
+    /// 37–40. `None` for every other ID.
+    pub fn xlsx_builtin_code(id: u32) -> Option<&'static str> {
+        match id {
+            27..=36 | 50..=58 => Some("General"),
+            37 => Some("#,##0 ;(#,##0)"),
+            38 => Some("#,##0 ;[Red](#,##0)"),
+            39 => Some("#,##0.00;(#,##0.00)"),
+            40 => Some("#,##0.00;[Red](#,##0.00)"),
+            _ => None,
+        }
     }
 
-    /// Keep the file's implied locale-dependent format independently of its display fallback.
+    /// Keep the file's implied locale-dependent format independently of its display fallback. An ID
+    /// that doesn't show as this code is not kept.
     pub fn with_xlsx_builtin_id(mut self, id: u32) -> Self {
-        self.xlsx_builtin_num_fmt = u8::try_from(id).ok().filter(|&id| Self::is_locale_xlsx_builtin(id));
+        self.xlsx_builtin_num_fmt = u8::try_from(id).ok().filter(|_| Self::xlsx_builtin_code(id) == Some(self.as_str()));
         self
     }
 
     pub fn xlsx_builtin_id(&self) -> Option<u32> {
-        self.xlsx_builtin_num_fmt.filter(|&id| Self::is_locale_xlsx_builtin(id)).map(u32::from)
+        self.xlsx_builtin_num_fmt.map(u32::from).filter(|&id| Self::xlsx_builtin_code(id) == Some(self.as_str()))
     }
 
     /// Whether this is ordinary General. An explicit XLSX format may also display as General.
@@ -603,7 +614,7 @@ mod tests {
         assert_eq!(styles.derive(id, |s| s.num_fmt = NumFmt::new("General")), StyleId::DEFAULT);
 
         // An ID outside the locale-dependent set is refused rather than stored and echoed.
-        for bad in [14, 0, 26, 37, 49, 59, 164] {
+        for bad in [14, 0, 26, 41, 49, 59, 164] {
             json["xlsx_builtin_num_fmt"] = bad.into();
             assert!(serde_json::from_value::<Style>(json.clone()).is_err(), "{bad}");
         }

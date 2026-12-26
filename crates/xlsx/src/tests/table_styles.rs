@@ -220,6 +220,12 @@ fn locale_number_formats_without_a_code_keep_their_id_in_table_styles() {
         (r#"numFmtId="30""#, "165", Some("yyyy/m/d")),
         (r#"numFmtId="57" formatCode="0.0000""#, "166", Some("0.0000")),
         (r#"numFmtId="10""#, "10", Some("0.00%")),
+        // The bracket formats 37–40 follow the reader's locale too: a bare id and a code stay apart (#5894).
+        (r#"numFmtId="39""#, "39", Some("#,##0.00;(#,##0.00)")),
+        (r##"numFmtId="191" formatCode="#,##0.00;(#,##0.00)""##, "167", Some("#,##0.00;(#,##0.00)")),
+        // So does an id of theirs that the file declares itself.
+        (r#"numFmtId="38""#, "168", Some("#,##0 ;[Red](#,##0)")),
+        (r#"numFmtId="31""#, "0", Some("General")),
         // Ids outside the locale ranges that nothing resolves still become General.
         (r#"numFmtId="26""#, "0", Some("General")),
         (r#"numFmtId="190""#, "0", Some("General")),
@@ -227,11 +233,12 @@ fn locale_number_formats_without_a_code_keep_their_id_in_table_styles() {
     let dxfs: String = cases.iter().map(|(attrs, ..)| format!("<dxf><numFmt {attrs}/></dxf>")).collect();
     let elements: String = (0..cases.len()).map(|i| format!(r#"<tableStyleElement type="wholeTable" dxfId="{i}"/>"#)).collect();
     let styles = format!(
-        r#"<styleSheet xmlns="{MAIN}">
-        <numFmts count="2"><numFmt numFmtId="177" formatCode="0.000"/><numFmt numFmtId="30" formatCode="yyyy/m/d"/></numFmts>
+        r##"<styleSheet xmlns="{MAIN}">
+        <numFmts count="4"><numFmt numFmtId="177" formatCode="0.000"/><numFmt numFmtId="30" formatCode="yyyy/m/d"/>
+        <numFmt numFmtId="31" formatCode="General"/><numFmt numFmtId="38" formatCode="#,##0 ;[Red](#,##0)"/></numFmts>
         <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs>
         <dxfs count="{0}">{dxfs}</dxfs>
-        <tableStyles count="1"><tableStyle name="LocaleDates" count="{0}">{elements}</tableStyle></tableStyles></styleSheet>"#,
+        <tableStyles count="1"><tableStyle name="LocaleDates" count="{0}">{elements}</tableStyle></tableStyles></styleSheet>"##,
         cases.len()
     );
     let mut bytes = super::minimal(
@@ -255,6 +262,10 @@ fn locale_number_formats_without_a_code_keep_their_id_in_table_styles() {
         }
         let declared: Vec<_> =
             styles.child("numFmts").unwrap().children("numFmt").map(|f| (f.attr("numFmtId").unwrap(), f.attr("formatCode").unwrap())).collect();
-        assert_eq!(declared, [("164", "0.000"), ("165", "yyyy/m/d"), ("166", "0.0000")], "{save}");
+        assert_eq!(
+            declared,
+            [("164", "0.000"), ("165", "yyyy/m/d"), ("166", "0.0000"), ("167", "#,##0.00;(#,##0.00)"), ("168", "#,##0 ;[Red](#,##0)")],
+            "{save}"
+        );
     }
 }
