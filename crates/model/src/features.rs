@@ -1,6 +1,8 @@
 //! Sheet features beyond cells: tables, conditional formatting, data validation, comments,
 //! hyperlinks, charts, images, autofilter, print settings.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use gridcraft_core::{CellRef, RangeRef};
 use serde::{Deserialize, Serialize};
 
@@ -9,11 +11,13 @@ use crate::style::{Color, Style};
 mod pivot;
 mod print;
 
+pub use print::ErrorPrintMode;
+
 pub use pivot::{
     PIVOT_INDEXER, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotIndexer, PivotItemRef, PivotLayout,
     PivotLookup, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue, pivot_key,
 };
-pub use print::{EditRange, HfPage, LineInfo, Orientation, PageOrder, PrintSettings, SheetProtection, password_hash};
+pub use print::{EditRange, HfPage, LineInfo, NotePrintMode, Orientation, PageOrder, PrintSettings, SheetProtection, password_hash};
 
 // ---------------------------------------------------------------- tables
 
@@ -412,13 +416,44 @@ impl Default for Validation {
 
 // ---------------------------------------------------------------- comments, links
 
+/// A comment root's identity during this workbook session. Clones and promotion keep it,
+/// and reading a file gives the root a fresh one.
+#[derive(Clone, Copy, Debug)]
+pub struct CommentThreadUid(u64);
+
+impl CommentThreadUid {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for CommentThreadUid {
+    fn default() -> Self {
+        static NEXT_UID: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_UID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for CommentThreadUid {
+    fn eq(&self, _other: &Self) -> bool {
+        // A session identity does not participate in workbook content equality.
+        true
+    }
+}
+
 /// A note (classic comment) or a threaded comment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Comment {
+    #[serde(skip)]
+    pub uid: CommentThreadUid,
     pub author: String,
     pub text: String,
     /// Replies of a threaded comment (author, text).
     pub replies: Vec<(String, String)>,
+    /// Earlier top-level threads imported for this cell. Cell editing continues to target
+    /// the primary thread above, and XLSX export preserves each earlier thread separately.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_threads: Vec<CommentThread>,
     pub threaded: bool,
     pub resolved: bool,
     pub visible: bool,
@@ -430,6 +465,23 @@ pub struct Comment {
     /// here, or a file without the shape) writes the default box next to the cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_box: Option<NoteBox>,
+    /// Formatted XLSX text attached to the imported note while it moves with its cell.
+    #[serde(skip)]
+    pub preserved_note_text: Option<std::sync::Arc<crate::preserved::PreservedNoteText>>,
+}
+
+/// One other independent thread attached to a cell with a threaded comment.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommentThread {
+    #[serde(skip)]
+    pub uid: CommentThreadUid,
+    pub author: String,
+    pub text: String,
+    pub replies: Vec<(String, String)>,
+    pub resolved: bool,
+    /// The root date followed by reply dates, with empty entries for unknown dates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dates: Vec<String>,
 }
 
 /// A note box's place and size, from the note's VML shape: Excel's `<x:Anchor>` with its corners
@@ -466,6 +518,9 @@ pub struct Hyperlink {
     /// the file, not a `location`. A bare file name can't be told from a defined name by its text.
     #[serde(default)]
     pub external: bool,
+    /// Created by pasting a bare address. Imported links without this provenance are explicit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_pasted: bool,
 }
 
 // ---------------------------------------------------------------- drawing objects
@@ -791,6 +846,9 @@ fn regroup(k: ChartKind, first: ChartKind) -> ChartKind {
 }
 
 impl Chart {
+    /// The theme-based style for new charts and imports without a valid explicit style.
+    pub const DEFAULT_STYLE: u32 = 2;
+
     /// The kind series `i` is drawn as, and saved as (the one rule the renderer and every file
     /// format share).
     ///
@@ -1277,8 +1335,14 @@ pub enum ShapeTextAnchor {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShapeFormat {
+    /// Write an explicit no-fill when `Shape::fill` is Auto.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_fill: bool,
     /// No outline (`a:ln/a:noFill`), whatever `Shape::line` says.
     pub no_line: bool,
+    /// Outline width in points. Absent for shapes with the existing default outline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_width_pt: Option<f64>,
     /// Text size in points (`a:rPr sz` / 100); `None` is the default size.
     pub font_size: Option<f32>,
     pub bold: bool,
@@ -1299,6 +1363,12 @@ pub struct ShapeFormat {
     pub rtl: bool,
 }
 
+impl ShapeFormat {
+    pub fn stroke_width_pt(&self) -> Option<f64> {
+        self.line_width_pt.filter(|w| w.is_finite()).map(|w| w.clamp(0.0, 1584.0))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SparklineKind {
     #[default]
@@ -1314,6 +1384,34 @@ pub struct Sparkline {
     pub kind: SparklineKind,
     pub color: Color,
     pub markers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<SparklineGroup>,
+}
+
+/// Saved settings for one XLSX sparkline group (MS-XLSX CT_SparklineGroup).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SparklineGroup {
+    /// Sheet-local identity. Two groups can have identical settings but different scales.
+    pub id: usize,
+    pub minimum: Option<SparklineAxis>,
+    pub maximum: Option<SparklineAxis>,
+    pub empty: Option<SparklineEmpty>,
+    pub display_hidden: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SparklineAxis {
+    Individual,
+    Group,
+    /// An explicit custom axis can omit its manual bound in XLSX.
+    Custom(Option<f64>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SparklineEmpty {
+    Gap,
+    Zero,
+    Span,
 }
 
 // ---------------------------------------------------------------- filter & sort

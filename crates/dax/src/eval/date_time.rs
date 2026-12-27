@@ -5,7 +5,6 @@
 //! documented results (`WEEKNUM` return types, `YEARFRAC` day-count bases, `NETWORKDAYS` weekend
 //! codes), and the table functions build date tables from literal bounds or from the model's
 //! DateTime columns.
-#![allow(unused_imports)]
 
 use std::collections::BTreeSet;
 
