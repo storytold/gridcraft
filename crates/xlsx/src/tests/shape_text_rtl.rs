@@ -247,3 +247,28 @@ fn shape_text_list_defaults_follow_the_paragraph_level() {
     assert_eq!(size(r#"<a:pPr lvl="-5"/>"#), Some(12.0));
     assert_eq!(size(r#"<a:pPr lvl="9223372036854775807"/>"#), Some(9.0));
 }
+
+/// The format read from one run with `rpr`, in a paragraph whose `a:defRPr` is `def_rpr`.
+fn format_with_defaults(def_rpr: &str, rpr: &str) -> ShapeFormat {
+    let wb = read_drawing(&text_box_body("", &format!("<a:p><a:pPr>{def_rpr}</a:pPr><a:r>{rpr}<a:t>x</a:t></a:r></a:p>")));
+    wb.sheet(0).unwrap().shapes[0].format.clone()
+}
+
+#[test]
+fn an_empty_effect_list_on_the_run_stops_shadow_inheritance() {
+    let def = r#"<a:defRPr><a:effectLst><a:outerShdw><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst></a:defRPr>"#;
+    assert_eq!(format_with_defaults(def, "<a:rPr/>").text_shadow, Some(Color::Rgb(0xFF0000)), "no effect list inherits");
+    assert_eq!(format_with_defaults(def, "<a:rPr><a:effectLst/></a:rPr>").text_shadow, None);
+}
+
+#[test]
+fn shape_text_outline_width_and_fill_inherit_separately() {
+    let red = Color::Rgb(0xFF0000);
+    let def = r#"<a:defRPr><a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></a:defRPr>"#;
+    let outline = |rpr: &str| format_with_defaults(def, rpr).text_outline;
+    assert_eq!(outline("<a:rPr/>"), Some((red, 1.0)));
+    assert_eq!(outline(r#"<a:rPr><a:ln w="25400"/></a:rPr>"#), Some((red, 2.0)), "the run's width, the default's fill");
+    let blue = r#"<a:rPr><a:ln><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln></a:rPr>"#;
+    assert_eq!(outline(blue), Some((Color::Rgb(0x0000FF), 1.0)), "the run's fill, the default's width");
+    assert_eq!(outline(r#"<a:rPr><a:ln w="25400"><a:noFill/></a:ln></a:rPr>"#), None);
+}

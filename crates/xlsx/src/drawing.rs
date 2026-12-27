@@ -327,7 +327,12 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
             r.child("solidFill").and_then(dml_color).map(Some)
         })
         .flatten();
-    f.text_shadow = rprs.into_iter().flatten().find_map(|r| r.child("effectLst").and_then(|e| e.child("outerShdw")).and_then(dml_color));
+    // The nearest effect list applies as a whole: an empty one means no shadow.
+    f.text_shadow = rprs.into_iter().flatten().find_map(|r| r.child("effectLst")).and_then(|e| e.child("outerShdw")).and_then(dml_color);
+    // An outline's width inherits apart from its fill. Width in EMU (12700 per point); Excel's
+    // default hairline is 0.75 pt.
+    let outline_width =
+        rprs.into_iter().flatten().find_map(|r| r.child("ln")?.attr_f64("w")).map_or(0.75, |w| (w / 12700.0).clamp(0.0, 100.0)) as f32;
     f.text_outline = rprs
         .into_iter()
         .flatten()
@@ -340,10 +345,7 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
             if fill.children.iter().any(|c| c.child("alpha").and_then(|a| a.attr_i64("val")).is_some_and(|v| v <= 0)) {
                 return Some(None);
             }
-            let c = dml_color(fill)?;
-            // Width in EMU (12700 per point); Excel's default hairline is 0.75 pt.
-            let w = l.attr_f64("w").map_or(0.75, |w| (w / 12700.0).clamp(0.0, 100.0)) as f32;
-            Some(Some((c, w)))
+            Some(Some((dml_color(fill)?, outline_width)))
         })
         .flatten();
     f
