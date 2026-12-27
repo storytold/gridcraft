@@ -671,7 +671,19 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     } else {
         let divisor = values.len() as f64;
         let sum: f64 = values.iter().sum();
-        let mean = if sum.is_finite() { sum / divisor } else { values.into_iter().map(|value| value / divisor).sum() };
+        // A plain sum overflows even when the mean is finite, and dividing each observation first
+        // overflows again, so the fallback scales every value by the largest magnitude before
+        // adding and scales the result back.
+        let mean = if sum.is_finite() {
+            sum / divisor
+        } else {
+            let scale = values.iter().fold(0.0f64, |largest, value| largest.max(value.abs()));
+            if scale > 0.0 {
+                (values.iter().map(|value| value / scale).sum::<f64>() / divisor) * scale
+            } else {
+                0.0
+            }
+        };
         Ok(Scalar::Decimal(mean))
     }
 }

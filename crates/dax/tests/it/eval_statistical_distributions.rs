@@ -842,4 +842,15 @@ mod inner {
         assert!(left.is_finite() && left < 0.0, "T.INV = {left}");
         assert!((left - right).abs() <= right.abs() * 1e-9, "T.INV = {left}, -T.INV.2T = {right}");
     }
+
+    #[test]
+    fn beta_distribution_reflection_takes_the_logarithms_separately() {
+        // A tiny first parameter sends the reflection formula to `PI / sin(PI * x)`, whose quotient
+        // overflows even though its logarithm is finite. The CDF stays at one and the density keeps
+        // its subnormal value.
+        let cdf = number("BETA.DIST(0.25, 1e-310, 0.5, TRUE())");
+        assert!((cdf - 1.0).abs() <= 1e-9, "BETA.DIST CDF = {cdf}");
+        let density = number("BETA.DIST(0.25, 1e-310, 0.5, FALSE())");
+        assert!((density - 4.61880215352e-310).abs() <= 1e-320, "BETA.DIST density = {density}");
+    }
 }

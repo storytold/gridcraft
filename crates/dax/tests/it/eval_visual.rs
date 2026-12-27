@@ -258,6 +258,24 @@ mod inner {
     }
 
     #[test]
+    fn moving_average_keeps_the_mean_finite_for_three_maximal_values() {
+        // Three equal `f64::MAX` values overflow both the plain sum and the per-value fallback,
+        // so the mean is scaled by the largest magnitude before it is added.
+        let mut model = model();
+        model.tables[0].rows = vec![
+            vec![Scalar::String("Jan".into()), Scalar::Decimal(f64::MAX)],
+            vec![Scalar::String("Feb".into()), Scalar::Decimal(f64::MAX)],
+            vec![Scalar::String("Mar".into()), Scalar::Decimal(f64::MAX)],
+        ];
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Sales, \"Result\", MOVINGAVERAGE(Sales[Amount], 3))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("moving average");
+        assert_eq!(table.rows[2][2], Scalar::Decimal(f64::MAX), "the mean of three maximal values is maximal");
+    }
+
+    #[test]
     fn moving_average_can_exclude_the_current_row() {
         // Previous two rows only: none, [10], [10, 20].
         assert_eq!(visual_column("MOVINGAVERAGE(Sales[Amount], 2, FALSE)"), vec![None, Some(10.0), Some(15.0)]);

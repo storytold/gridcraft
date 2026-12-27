@@ -790,4 +790,64 @@ mod inner {
         assert!(result.rows.is_empty());
         assert_eq!(result.columns.len(), 1001);
     }
+
+    /// A model whose `Left` and `Right` tables both carry a NaN key, so the join key is a NaN.
+    /// The two tables share the key column through a relationship, so `K` is one join key.
+    fn nan_key_model() -> DataModel {
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "Left".into(),
+            columns: vec![
+                ModelColumn { name: "K".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "A".into(), data_type: Some("String".into()) },
+            ],
+            rows: vec![vec![Scalar::Decimal(f64::NAN), Scalar::String("a".into())]],
+        });
+        model.tables.push(ModelTable {
+            name: "Right".into(),
+            columns: vec![
+                ModelColumn { name: "K".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("String".into()) },
+            ],
+            rows: vec![vec![Scalar::Decimal(f64::NAN), Scalar::String("b".into())]],
+        });
+        model.relationships.push(Relationship {
+            from_table: "Left".into(),
+            from_column: "K".into(),
+            to_table: "Right".into(),
+            to_column: "K".into(),
+            bidirectional: false,
+            inactive: false,
+        });
+        model.parse_formulas().expect("model parses");
+        model
+    }
+
+    fn table_in(model: &DataModel, src: &str) -> Result<TableValue, String> {
+        let evaluator = Evaluator::new(model).map_err(|error| error.to_string())?;
+        let expr = parse_expression(src).map_err(|error| error.to_string())?;
+        let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+        evaluator.evaluate_table(&bound).map_err(|error| error.message)
+    }
+
+    #[test]
+    fn a_nan_key_never_joins_a_natural_join() {
+        // A NaN key has no ordering and never joins, so a left row carrying the same NaN bits stays
+        // unmatched: the inner join drops it and the left outer join keeps it with blanks.
+        let model = nan_key_model();
+        let inner = table_in(&model, "NATURALINNERJOIN(Left, Right)").expect("inner join");
+        assert!(inner.rows.is_empty(), "the NaN key must not match: {:?}", inner.rows);
+        let outer = table_in(&model, "NATURALLEFTOUTERJOIN(Left, Right)").expect("left outer join");
+        assert_eq!(outer.rows.len(), 1, "the unmatched left row is kept: {:?}", outer.rows);
+        assert_eq!(outer.rows[0][2], Scalar::Blank, "the unmatched right columns are blank: {:?}", outer.rows);
+    }
+
+    #[test]
+    fn a_nan_key_receives_no_substitute_with_index_position() {
+        // The NaN key is not in the index table's position map, so the row that carries it gets no
+        // index and is left out of the result.
+        let model = nan_key_model();
+        let result = table_in(&model, "SUBSTITUTEWITHINDEX(Right, \"Idx\", Right, Right[K])").expect("substitute with index");
+        assert!(result.rows.is_empty(), "the NaN key gets no index: {:?}", result.rows);
+    }
 }

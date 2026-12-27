@@ -589,6 +589,10 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
     let mut matches: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
     for (index, row) in right.rows.iter().enumerate() {
         let key: Vec<ScalarKey> = common.iter().map(|(_, right_column)| row.get(*right_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
+        // A NaN key never joins, so it must not match a left row carrying the same bits.
+        if key.iter().any(crate::value::is_nan_key) {
+            continue;
+        }
         matches.entry(key).or_default().push(index);
     }
 
@@ -965,6 +969,10 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     for (position, row_index) in order.iter().enumerate() {
         let Some(row) = index_table.rows.get(*row_index) else { continue };
         let key: Vec<ScalarKey> = common.iter().map(|(_, right_column)| row.get(*right_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
+        // A NaN key never joins, so it must not receive an index.
+        if key.iter().any(crate::value::is_nan_key) {
+            continue;
+        }
         positions.entry(key).or_insert(position);
     }
 

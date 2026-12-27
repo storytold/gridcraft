@@ -1191,7 +1191,9 @@ fn ln_gamma(x: f64) -> f64 {
     }
     if x < 0.5 {
         let sine = (PI * x).sin().abs();
-        return (PI / sine).ln() - ln_gamma(1.0 - x);
+        // `PI / sine` overflows for a tiny argument even though its logarithm is finite, so the
+        // two logarithms are taken separately.
+        return PI.ln() - sine.ln() - ln_gamma(1.0 - x);
     }
     if x < 15.0 && x == x.floor() {
         let mut factorial = 1.0;
