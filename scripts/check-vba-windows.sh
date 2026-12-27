@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ! -f crates/vba-bridge/Cargo.toml ]]; then
+  echo 'VBA integration is absent from this tree; there are no VBA Windows tests yet.'
+  exit 0
+fi
+case "${OS:-$(uname -s)}" in
+  Windows_NT|MINGW*|MSYS*) ;;
+  *) echo 'The VBA Windows acceptance command requires a Windows runner.' >&2; exit 1 ;;
+esac
+# Scripting providers are required in this job. Excel/owned OLE documents remain
+# optional, with visible skip reasons unless their *_REQUIRED flags are enabled.
+export GRIDCRAFT_WINDOWS_COM_REQUIRED=1
+export RUST_MIN_STACK=33554432
+cargo test --locked -p gridcraft-vba-bridge -p gridcraft-com-broker
+cargo test --locked -p gridcraft-engine --lib cmd::vba::tests:: -- --test-threads=3
+cargo test --locked -p gridcraft-engine --lib vba::files:: -- --test-threads=3
