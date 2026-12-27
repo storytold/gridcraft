@@ -481,13 +481,26 @@ impl FilterContext {
         self.sibling_columns.retain(|(t, _)| *t != table);
     }
 
+    /// Removes inherited filters on one column: its derived membership, its scalar filter when no
+    /// sibling scalar argument pins it, and only the inherited tuple groups' restriction on it.
+    /// Tuple groups installed by sibling arguments (`TREATAS`, multi-column predicate arguments)
+    /// keep their rows and columns.
+    fn remove_inherited_column(&mut self, table: usize, column: usize) {
+        let target = (table, column);
+        self.drop_membership_key(target);
+        self.drop_membership_origins(|_, origin| origin == target);
+        if !self.sibling_columns.contains(&target) {
+            self.filters.remove(&target);
+            self.sibling_columns.remove(&target);
+        }
+        self.drop_column_from_tuples(table, column, true);
+    }
+
     /// Removes inherited filters on `columns`, leaving filters a sibling argument installed in
     /// the same call untouched, for `REMOVEFILTERS` filter arguments of `SUMMARIZECOLUMNS`.
     pub(crate) fn remove_inherited_columns(&mut self, columns: &[(usize, usize)]) {
         for &(table, column) in columns {
-            if !self.sibling_columns.contains(&(table, column)) {
-                self.remove_column(table, column);
-            }
+            self.remove_inherited_column(table, column);
         }
     }
 
@@ -509,9 +522,7 @@ impl FilterContext {
             }
         }
         for (filter_table, column) in targets {
-            if !self.sibling_columns.contains(&(filter_table, column)) {
-                self.remove_column(filter_table, column);
-            }
+            self.remove_inherited_column(filter_table, column);
         }
     }
 
@@ -528,9 +539,7 @@ impl FilterContext {
             }
         }
         for (table, column) in targets {
-            if !self.sibling_columns.contains(&(table, column)) {
-                self.remove_column(table, column);
-            }
+            self.remove_inherited_column(table, column);
         }
     }
 
@@ -1753,29 +1762,40 @@ impl<'a> Evaluator<'a> {
     /// once per evaluator.
     fn column_key_set(&self, table: usize, column: usize, filters: &FilterContext) -> std::sync::Arc<BTreeSet<ScalarKey>> {
         use std::sync::Arc;
-        type KeySets = Arc<std::sync::Mutex<BTreeMap<(usize, usize), Arc<BTreeSet<ScalarKey>>>>>;
+        type KeySets = Arc<std::sync::Mutex<BTreeMap<(usize, usize, bool), Arc<BTreeSet<ScalarKey>>>>>;
         let cache: KeySets = self.memoized("column_key_sets", || Arc::new(std::sync::Mutex::new(BTreeMap::new())), Arc::clone);
-        if filters.relationships.is_empty() {
-            let existing = cache.lock().unwrap_or_else(|poison| poison.into_inner()).get(&(table, column)).cloned();
-            if let Some(set) = existing {
-                return set;
-            }
+        // The physical domain does not depend on relationship flow, so it stays cached even when
+        // the cell carries CROSSFILTER/USERELATIONSHIP overrides; only virtual-BLANK membership
+        // varies, and each of its two answers is cached separately.
+        let with_virtual_blank = self.has_virtual_blank_member(table, filters);
+        if let Some(set) = cache.lock().unwrap_or_else(|poison| poison.into_inner()).get(&(table, column, with_virtual_blank)).cloned() {
+            return set;
         }
-        let mut set: BTreeSet<ScalarKey> = match self.model.tables.get(table).filter(|model_table| column < model_table.columns.len()) {
-            Some(model_table) => {
-                model_table.rows.iter().map(|row| folded_key(&ScalarKey::from(&row.get(column).cloned().unwrap_or(Scalar::Blank)))).collect()
+        let physical = cache.lock().unwrap_or_else(|poison| poison.into_inner()).get(&(table, column, false)).cloned();
+        let physical = match physical {
+            Some(set) => set,
+            None => {
+                let set: BTreeSet<ScalarKey> = match self.model.tables.get(table).filter(|model_table| column < model_table.columns.len()) {
+                    Some(model_table) => {
+                        model_table.rows.iter().map(|row| folded_key(&ScalarKey::from(&row.get(column).cloned().unwrap_or(Scalar::Blank)))).collect()
+                    }
+                    None => BTreeSet::new(),
+                };
+                let set = Arc::new(set);
+                cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert((table, column, false), Arc::clone(&set));
+                set
             }
-            None => BTreeSet::new(),
         };
-        // A dimension with an active relationship has the virtual all-BLANK member on every
+        // A dimension with an effective relationship has the virtual all-BLANK member on every
         // column: `{BLANK}` on it selects a real value even when no physical row carries it.
-        if self.has_virtual_blank_member(table, filters) {
-            set.insert(ScalarKey::Blank);
-        }
-        let set = Arc::new(set);
-        if filters.relationships.is_empty() {
-            cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert((table, column), Arc::clone(&set));
-        }
+        let set = if with_virtual_blank && !physical.contains(&ScalarKey::Blank) {
+            let mut with_blank = (*physical).clone();
+            with_blank.insert(ScalarKey::Blank);
+            Arc::new(with_blank)
+        } else {
+            physical
+        };
+        cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert((table, column, with_virtual_blank), Arc::clone(&set));
         set
     }
 
@@ -4516,6 +4536,45 @@ mod memo_tests {
         let rows = (0..100).map(|index| vec![ScalarKey::Integer(index), ScalarKey::Integer(index % 3)]);
         filters.push_tuples(0, vec![0, 1], rows).expect("a well-formed tuple filter");
         filters
+    }
+
+    #[test]
+    fn column_domains_stay_cached_under_relationship_overrides() {
+        use crate::model::{ModelColumn, ModelTable, Relationship};
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)]],
+                },
+                ModelTable {
+                    name: "Dim".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+            ],
+            relationships: vec![Relationship {
+                from_table: "Fact".into(),
+                from_column: "K".into(),
+                to_table: "Dim".into(),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let dim = model.table_index("Dim").expect("Dim");
+        let mut filters = FilterContext::default();
+        filters.relationships.insert(0, RelationshipFlow::NONE);
+        let first = evaluator.column_key_set(dim, 0, &filters);
+        let second = evaluator.column_key_set(dim, 0, &filters);
+        assert!(std::sync::Arc::ptr_eq(&first, &second), "the physical domain is reused under relationship overrides");
+        assert!(!first.contains(&ScalarKey::Blank), "CROSSFILTER NONE removes the virtual BLANK member");
+        let plain = evaluator.column_key_set(dim, 0, &FilterContext::default());
+        assert!(plain.contains(&ScalarKey::Blank), "an active relationship adds the virtual BLANK member");
     }
 
     #[test]

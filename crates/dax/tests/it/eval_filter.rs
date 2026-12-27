@@ -419,6 +419,26 @@ mod inner {
     }
 
     #[test]
+    fn filtercluster_bounds_the_payload_retained_before_an_empty_scan() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let big = "x".repeat(16 * 1024 * 1024);
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "G".into(), columns: vec![column("K")], rows: vec![vec![Scalar::String("a".into())]] },
+                ModelTable { name: "W".into(), columns: vec![column("K")], rows: vec![vec![Scalar::String(big)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let scans = std::iter::repeat_n("W", 17).collect::<Vec<_>>().join(", ");
+        let source = format!("FILTERCLUSTER(G[K], \"\", {scans})");
+        let bound = Binder::new(&model).bind_expression(&parse_expression(&source).expect("parses")).expect("binds");
+        let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("retained scan payload cap");
+        assert!(error.message.contains("too large"), "{error}");
+    }
+
+    #[test]
     fn offset_crossjoin_identity_resolves_columns_from_the_whole_frame_stack() {
         // `CROSSJOIN(A, B)` carries both column origins: A[K] comes from the outer frame and B[J]
         // from the inner one, so identity lookup must search the active frames by origin instead

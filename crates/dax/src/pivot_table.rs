@@ -715,6 +715,12 @@ impl<'a> Plan<'a> {
                 if let (Some(keys), Some(first)) = (self.related_source_key_sets.get(&key).and_then(|sets| sets.get(&folded)), field.hops.first()) {
                     context.set_membership(self.table, first.from_column, key, keys, &folded);
                 }
+                // Keep the last-hop dimension restriction too: a source-table restriction cannot
+                // propagate backwards through a one-way relationship, so a measure over the
+                // dimension must still see only the label's keyed rows.
+                if let Some(keys) = self.related_key_sets.get(&key).and_then(|sets| sets.get(&folded)) {
+                    context.set_membership(field.field.table, hop.to_column, key, keys, &folded);
+                }
                 return;
             } else if hop.to_column != field.field.column {
                 narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));

@@ -161,6 +161,28 @@ mod inner {
     }
 
     #[test]
+    fn rownumber_evaluates_an_expression_orderby_key_once() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: (1..=2000i64).map(|id| vec![Scalar::Integer(id), Scalar::Integer(1)]).collect(),
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SUMX(FILTER(T, T[Id] = 1), ROWNUMBER(T, ORDERBY(RUNNINGSUM(T[Amount]))))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let value = evaluator.evaluate(&bound).expect("one evaluation pass stays within the visual budget");
+        assert_eq!(value.to_number(), Some(1.0), "Id=1 numbers first: {value:?}");
+    }
+
+    #[test]
     fn rownumber_expression_key_extension_leaves_an_already_unique_expression_unchanged() {
         let mut model = DataModel {
             tables: vec![ModelTable {

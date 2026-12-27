@@ -2310,11 +2310,18 @@ fn join_scans(
     work: &mut usize,
 ) -> Result<TableValue, EvalError> {
     let mut tables = Vec::with_capacity(scans.len());
+    let mut retained_bytes = 0usize;
     for scan in scans {
         let table = eval_table_with(ev, scan, ctx, filters, window_selection)?;
         // Materializing the scan and indexing it for the join is per-group work even when the
         // keys never match and no output row is produced: charge it against the call's allowance.
         charge_apply_work(work, table.rows.len(), "FILTERCLUSTER")?;
+        // Scans are retained until a later empty scan is found, so bound the owned payload they
+        // hold before storing each one instead of waiting for the join's own byte guard.
+        retained_bytes = table.rows.iter().fold(retained_bytes, |total, row| total.saturating_add(row_bytes(row)));
+        if retained_bytes > MAX_APPLY_BYTES {
+            return Err(EvalError::new("FILTERCLUSTER retained scan payload is too large"));
+        }
         tables.push(table);
     }
     // An empty scan makes the whole natural join empty: stop before materializing any join

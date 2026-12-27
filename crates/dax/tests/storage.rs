@@ -413,7 +413,10 @@ fn relationship_index_keeps_exact_buckets_and_normalized_join_lookups() {
     assert_eq!(relationship.rows_from(&upper), &[0], "an exact stored key selects its own bucket");
     assert_eq!(relationship.rows_from(&lower), &[1]);
     assert_eq!(relationship.rows_from_normalized(&upper), &[0, 1], "the normalized bucket joins every spelling");
-    assert_eq!(relationship.rows_from(&ScalarKey::from(&Scalar::String("EAST".into()))), &[0, 1], "a missing exact key falls back to normalized");
+    assert!(
+        relationship.rows_from(&ScalarKey::from(&Scalar::String("EAST".into()))).is_empty(),
+        "an unstored text spelling is a miss; callers needing collation use rows_from_normalized"
+    );
     assert_eq!(relationship.from_key_count(), 2, "the raw maps keep each stored spelling");
     assert_eq!(relationship.rows_to(&upper), &[0]);
     assert_eq!(relationship.rows_to_normalized(&lower), &[0, 1]);

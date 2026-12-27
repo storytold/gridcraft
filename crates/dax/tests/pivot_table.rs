@@ -1509,6 +1509,59 @@ fn intermediate_blank_key_does_not_leak_orphans_into_a_nonblank_hop_label() {
 }
 
 #[test]
+fn multi_hop_label_keeps_the_last_hop_dimension_membership() {
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+        from_table: from.into(),
+        from_column: from_column.into(),
+        to_table: to.into(),
+        to_column: to_column.into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![column("ProductKey", "Int64"), column("CategoryKey", "Int64")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Category".into(),
+                columns: vec![column("CategoryKey", "Int64"), column("Name", "String")],
+                rows: vec![vec![Scalar::Blank, Scalar::String("X".into())], vec![Scalar::Integer(1), Scalar::String("X".into())]],
+            },
+        ],
+        relationships: vec![
+            relationship("Sales", "ProductKey", "Product", "ProductKey"),
+            relationship("Product", "CategoryKey", "Category", "CategoryKey"),
+        ],
+        measures: vec![
+            Measure { name: "Total Sales".into(), formula: "SUM(Sales[Amount])".into(), table: Some("Sales".into()), format: None, expr: None },
+            Measure { name: "Categories".into(), formula: "COUNTROWS(Category)".into(), table: Some("Sales".into()), format: None, expr: None },
+        ],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = PivotTable::new("hop", "Total Sales")
+        .with_row_fields(vec!["Category[Name]".into()])
+        .with_values(vec!["Total Sales".into(), "Categories".into()])
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("render");
+    assert_eq!(
+        table.rows,
+        vec![vec![Scalar::String("X".into()), Scalar::Decimal(10.0), Scalar::Integer(1)]],
+        "the multi-hop X cell keeps the last-hop CategoryKey={{1}} membership: {:?}",
+        table.rows
+    );
+}
+
+#[test]
 fn pivot_measures_do_not_inherit_another_measures_active_path_scratch() {
     let rows: Vec<Vec<Scalar>> = (0..=1_000_000).map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank]).collect();
     let mut model = DataModel {

@@ -598,29 +598,44 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
     if order.is_empty() {
         order = default_order_keys(ev, &table, &spec.partition);
     }
+    // Evaluate the supplied keys and partition values once in each relation row's context. The
+    // frame carries the relation's per-column model origins (including a relation spanning several
+    // model tables) and the table's fingerprint, so a qualified ORDERBY and a nested visual lookup
+    // trust the position. `ROWNUMBER`'s disambiguation reuses these values instead of evaluating
+    // the expression keys a second time.
+    let fingerprint = table_fingerprint(&table.rows);
+    let partition_order: Vec<OrderKey<'_>> =
+        spec.partition.iter().map(|expr| OrderKey { source: KeySource::Expr(expr), descending: false, blanks: None }).collect();
+    let mut evaluated: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
+    for (position, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for_at(ev, &table, row, position, fingerprint));
+        let keys = evaluate_keys(ev, &order, ctx);
+        let partition = evaluate_keys(ev, &partition_order, ctx);
+        ctx.rows.pop();
+        evaluated.push((keys?, partition?));
+    }
+    let base_key_count = order.len();
     // `ROWNUMBER` without `MATCHBY` appends the least distinguishing relation columns when the
     // supplied keys leave rows tied, so tied rows receive the documented order instead of the
     // relation's incidental row order. `RANK` keeps its ties and `MATCHBY` already identifies the row.
     if !rank && spec.match_by.is_empty() {
-        disambiguate_rownumber_order(ev, &table, &mut order, &spec.partition, ctx);
+        let base_keys: Vec<&[Scalar]> = evaluated.iter().map(|(keys, _)| keys.as_slice()).collect();
+        disambiguate_rownumber_order(ev, &table, &mut order, &spec.partition, &base_keys, ctx);
     }
-
-    // Evaluate the key and partition values in each relation row's context. The frame carries the
-    // relation's per-column model origins (including a relation spanning several model tables) and
-    // the table's fingerprint, so a qualified ORDERBY and a nested visual lookup trust the position.
-    let fingerprint = table_fingerprint(&table.rows);
+    // Distinguishing columns are direct relation columns evaluated from the row itself.
+    let appended: Vec<usize> = order[base_key_count..]
+        .iter()
+        .filter_map(|key| match key.source {
+            KeySource::Column(position) => Some(position),
+            _ => None,
+        })
+        .collect();
     let mut rows: Vec<WindowRow> = Vec::with_capacity(table.rows.len());
-    for (position, row) in table.rows.iter().enumerate() {
-        let index = rows.len();
-        ctx.rows.push(frame_for_at(ev, &table, row, position, fingerprint));
-        let keys = evaluate_keys(ev, &order, ctx);
-        let partition = evaluate_keys(
-            ev,
-            &spec.partition.iter().map(|expr| OrderKey { source: KeySource::Expr(expr), descending: false, blanks: None }).collect::<Vec<_>>(),
-            ctx,
-        );
-        ctx.rows.pop();
-        rows.push(WindowRow { index, keys: keys?, partition: partition? });
+    for (index, ((mut keys, partition), row)) in evaluated.into_iter().zip(table.rows.iter()).enumerate() {
+        for &position in &appended {
+            keys.push(row.get(position).cloned().unwrap_or(Scalar::Blank));
+        }
+        rows.push(WindowRow { index, keys, partition });
     }
 
     let current = match current_row_index(ev, &table, relation_table, &spec.match_by, &spec.partition, ctx)? {
@@ -808,55 +823,36 @@ fn default_order_keys<'a>(ev: &Evaluator<'_>, table: &TableValue, partition: &[&
 /// `INDEX`/`OFFSET`/`WINDOW` clause applies. Tied rows then number by the extended key instead of
 /// the relation's incidental order. An expression key already identifies its row, and rows no
 /// relation column can distinguish are left for the relation order (the documented tie error is a
-/// separate rule).
-fn disambiguate_rownumber_order<'a>(ev: &Evaluator<'_>, table: &TableValue, order: &mut Vec<OrderKey<'a>>, partition: &[&BoundExpr], ctx: &Context) {
+/// separate rule). `base_keys` holds the already-evaluated supplied keys per relation row, so an
+/// expression key's work is charged only once.
+fn disambiguate_rownumber_order<'a>(
+    ev: &Evaluator<'_>,
+    table: &TableValue,
+    order: &mut Vec<OrderKey<'a>>,
+    partition: &[&BoundExpr],
+    base_keys: &[&[Scalar]],
+    ctx: &Context,
+) {
     let mut positions: Vec<usize> = Vec::new();
-    let mut expression_keys: Vec<&'a BoundExpr> = Vec::new();
-    for key in order.iter() {
+    let mut expression_indices: Vec<usize> = Vec::new();
+    for (index, key) in order.iter().enumerate() {
         match key.source {
             KeySource::Column(position) => positions.push(position),
             KeySource::Expr(BoundExpr::Column { table: table_index, column }) => {
                 let Some(position) = relation_model_position(ev, table, *table_index, *column) else { return };
                 positions.push(position);
             }
-            KeySource::Expr(expr) => expression_keys.push(expr),
+            KeySource::Expr(_) => expression_indices.push(index),
         }
     }
-    // Expression keys participate in the extension the same way direct-column keys do: evaluate
-    // them once per relation row so tied expression values still get distinguishing columns.
-    let mut expression_values: Vec<Vec<ScalarKey>> = Vec::new();
-    if !expression_keys.is_empty() {
-        let fingerprint = table_fingerprint(&table.rows);
-        let mut eval_ctx = Context {
-            filters: ctx.filters.clone(),
-            rows: ctx.rows.clone(),
-            vars: ctx.vars.clone(),
-            grouping_scope: ctx.grouping_scope.clone(),
-            window_filters: ctx.window_filters.clone(),
-            depth: ctx.depth,
-        };
-        for (position, row) in table.rows.iter().enumerate() {
-            eval_ctx.rows.push(frame_for_at(ev, table, row, position, fingerprint));
-            let mut values = Vec::with_capacity(expression_keys.len());
-            let mut failure = None;
-            for expr in &expression_keys {
-                match ev.eval(expr, &mut eval_ctx) {
-                    Ok(value) => values.push(folded_key(&ScalarKey::from(&value))),
-                    Err(error) => {
-                        failure = Some(error);
-                        break;
-                    }
-                }
-            }
-            eval_ctx.rows.pop();
-            if failure.is_some() {
-                // The main pass evaluates the keys again and reports the error; leave the clause
-                // unchanged so it does not append columns to an unreadable expression.
-                return;
-            }
-            expression_values.push(values);
-        }
-    }
+    let expression_values: Vec<Vec<ScalarKey>> = (0..table.rows.len())
+        .map(|row_index| {
+            base_keys
+                .get(row_index)
+                .map(|keys| expression_indices.iter().filter_map(|&index| keys.get(index)).map(|value| folded_key(&ScalarKey::from(value))).collect())
+                .unwrap_or_default()
+        })
+        .collect();
     let unique = |positions: &[usize]| {
         let mut seen = BTreeSet::new();
         table.rows.iter().enumerate().all(|(row_index, row)| {

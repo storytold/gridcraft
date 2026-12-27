@@ -1495,17 +1495,19 @@ impl RelationshipIndex {
     /// Row ids in the `from` table whose key equals `key`; empty when there is no match.
     ///
     /// An exact stored key selects its own representation-specific bucket, matching the raw map
-    /// that [`Self::from_key_count`] counts; keys the normalized rule folds and the exact map does
-    /// not hold fall back to the normalized collation bucket. Callers joining with the model's
-    /// folded key (`value::relationship_key`) use [`Self::rows_from_normalized`] so a case-folded
-    /// probe joins every spelling of the key.
+    /// that [`Self::from_key_count`] counts. A numeric variant still falls back to the normalized
+    /// bucket (`Integer(2)` finds `Decimal(2.0)`); an unstored text spelling is a miss, so callers
+    /// requiring collation joins use [`Self::rows_from_normalized`] explicitly.
     pub fn rows_from(&self, key: &ScalarKey) -> &[usize] {
         if crate::value::is_nan_key(key) {
             return &[];
         }
         match self.from_rows.get(key) {
             Some(rows) => rows.as_slice(),
-            None => self.rows_from_normalized(key),
+            None if !matches!(key, ScalarKey::String(_)) => {
+                self.from_rows_normalized.get(&crate::value::relationship_key_of(key)).map(Vec::as_slice).unwrap_or(&[])
+            }
+            None => &[],
         }
     }
 
@@ -1519,15 +1521,19 @@ impl RelationshipIndex {
 
     /// Row ids in the `to` table whose key equals `key`; empty when there is no match.
     ///
-    /// Exact stored keys select their own bucket; other keys fall back to the normalized bucket.
-    /// Use [`Self::rows_to_normalized`] for model-collation joins with a folded probe.
+    /// Exact stored keys select their own bucket; numeric variants fall back to the normalized
+    /// bucket, and an unstored text spelling is a miss. Use [`Self::rows_to_normalized`] for
+    /// model-collation joins with a folded probe.
     pub fn rows_to(&self, key: &ScalarKey) -> &[usize] {
         if crate::value::is_nan_key(key) {
             return &[];
         }
         match self.to_rows.get(key) {
             Some(rows) => rows.as_slice(),
-            None => self.rows_to_normalized(key),
+            None if !matches!(key, ScalarKey::String(_)) => {
+                self.to_rows_normalized.get(&crate::value::relationship_key_of(key)).map(Vec::as_slice).unwrap_or(&[])
+            }
+            None => &[],
         }
     }
 

@@ -1663,12 +1663,12 @@ mod inner {
 
     #[test]
     fn summarize_columns_removefilters_removes_only_the_inherited_filter() {
-        let table = eval_table(
+        let removed = eval_table(
             "CALCULATETABLE(SUMMARIZECOLUMNS(Sales[Region], REMOVEFILTERS(Sales[Region]), \"N\", COUNTROWS(Sales)), \
              Sales[Region] = \"East\")",
         )
         .expect("REMOVEFILTERS filter argument");
-        assert_eq!(table.rows.len(), 4, "the inherited East filter no longer restricts the groups: {:?}", table.rows);
+        assert_eq!(removed.rows.len(), 4, "the inherited East filter no longer restricts the groups: {:?}", removed.rows);
 
         // A sibling filter argument on the same column is not inherited: REMOVEFILTERS must leave
         // it in place whichever order the arguments appear in.
@@ -1684,6 +1684,42 @@ mod inner {
         )
         .expect("sibling filter before REMOVEFILTERS survives");
         assert_eq!(ordered.rows, vec![vec![text("East"), int(3)]]);
+
+        // A sibling TREATAS tuple group is not inherited: REMOVEFILTERS must keep its restriction
+        // even though the tuple group has no per-column sibling mark.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let grid_model = |rows: Vec<Vec<Scalar>>| {
+            let mut model =
+                DataModel { tables: vec![table("Grid", vec![column("A"), column("B")], rows)], relationships: Vec::new(), measures: Vec::new() };
+            model.parse_formulas().expect("model parses");
+            model
+        };
+        let run = |model: &DataModel, source: &str| {
+            let bound = Binder::new(model).bind_expression(&parse_expression(source).expect("parses")).expect("binds");
+            Evaluator::new(model).expect("evaluator").evaluate_table(&bound).expect("evaluates")
+        };
+        let model = grid_model(vec![vec![int(1), int(1)], vec![int(2), int(2)]]);
+        let groups = run(
+            &model,
+            "SUMMARIZECOLUMNS(Grid[A], Grid[B], TREATAS(ROW(\"A\", 1, \"B\", 1), Grid[A], Grid[B]), REMOVEFILTERS(Grid), \"N\", COUNTROWS(Grid))",
+        );
+        assert_eq!(groups.rows, vec![vec![int(1), int(1), int(1)]], "REMOVEFILTERS(Grid) keeps a sibling TREATAS tuple group");
+        let model = grid_model(vec![vec![int(1), int(1)], vec![int(2), int(1)]]);
+        let values = run(
+            &model,
+            "SUMMARIZECOLUMNS(Grid[A], TREATAS(ROW(\"A\", 1, \"B\", 1), Grid[A], Grid[B]), REMOVEFILTERS(Grid[A]), \"N\", COUNTROWS(Grid))",
+        );
+        assert_eq!(values.rows, vec![vec![int(1), int(1)]], "REMOVEFILTERS(Grid[A]) keeps a sibling TREATAS tuple group");
+    }
+
+    #[test]
+    fn summarize_columns_applies_removal_modifiers_before_other_filters() {
+        let table = eval_table(
+            "CALCULATETABLE(SUMMARIZECOLUMNS(Sales[Region], KEEPFILTERS(TREATAS({\"West\"}, Sales[Region])), \
+             REMOVEFILTERS(Sales[Region]), \"N\", COUNTROWS(Sales)), Sales[Region] = \"East\")",
+        )
+        .expect("removal before keepfilters");
+        assert_eq!(table.rows, vec![vec![text("West"), int(1)]], "REMOVEFILTERS runs before the KEEPFILTERS intersection: {:?}", table.rows);
     }
 
     #[test]
@@ -1721,6 +1757,28 @@ mod inner {
         let expr = parse_expression("SUMMARIZECOLUMNS(Big[K], \"Payload\", Big[Payload])").expect("parses");
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("payload budget");
+        assert!(error.to_string().contains("too large to materialize"), "{error}");
+        // Table-only early returns are charged too: SUMMARIZE(Big) and GROUPBY(Big) copy the 70 MiB.
+        let bound = Binder::new(&model).bind_expression(&parse_expression("SUMMARIZE(Big)").expect("parses")).expect("binds");
+        let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("SUMMARIZE(Big) payload budget");
+        assert!(error.to_string().contains("too large to materialize"), "{error}");
+        let bound = Binder::new(&model).bind_expression(&parse_expression("GROUPBY(Big)").expect("parses")).expect("binds");
+        let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("GROUPBY(Big) payload budget");
+        assert!(error.to_string().contains("too large to materialize"), "{error}");
+        // An aggregate-only SUMMARIZE returning one row with 65 one-MiB strings exceeds 64 MiB too.
+        let mut small = DataModel {
+            tables: vec![table("Big", vec![column("K", "Int64"), column("Payload", "String")], vec![vec![int(0), Scalar::String(payload.clone())]])],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        small.parse_formulas().expect("model parses");
+        let mut source = String::from("SUMMARIZE(Big");
+        for index in 0..65 {
+            source.push_str(&format!(", \"E{index}\", MAXX(Big, Big[Payload])"));
+        }
+        source.push(')');
+        let bound = Binder::new(&small).bind_expression(&parse_expression(&source).expect("parses")).expect("binds");
+        let error = Evaluator::new(&small).expect("evaluator").evaluate_table(&bound).expect_err("aggregate-only payload budget");
         assert!(error.to_string().contains("too large to materialize"), "{error}");
     }
 }

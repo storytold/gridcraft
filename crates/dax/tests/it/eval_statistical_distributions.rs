@@ -828,6 +828,14 @@ mod inner {
     }
 
     #[test]
+    fn t_inv_one_degree_subnormal_probability_keeps_the_cauchy_closed_form() {
+        let left = number("T.INV(1e-308, 1)");
+        let right = -number("T.INV.2T(2e-308, 1)");
+        assert!(left.is_finite() && left < -1e307, "T.INV = {left}");
+        assert!((left - right).abs() <= right.abs() * 1e-9, "T.INV = {left}, -T.INV.2T = {right}");
+    }
+
+    #[test]
     fn t_inv_subnormal_probability_uses_the_log_tail_inverse() {
         let left = number("T.INV(1e-323, 3)");
         let right = -number("T.INV.2T(2e-323, 3)");

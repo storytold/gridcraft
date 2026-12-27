@@ -42,6 +42,16 @@ fn charge_summarize_bytes(retained: &mut usize, row: &[Scalar], name: &str) -> R
     Ok(())
 }
 
+/// Charges a table returned through an early (table-only or aggregate-only) path against the same
+/// retained-payload budget the row loops use.
+fn check_table_payload(table: &TableValue, name: &str) -> Result<(), EvalError> {
+    let mut retained = 0usize;
+    for row in &table.rows {
+        charge_summarize_bytes(&mut retained, row, name)?;
+    }
+    Ok(())
+}
+
 thread_local! {
     /// Group rows pushed by `GROUPBY` while its added expressions are evaluated. `CURRENTGROUP()`
     /// is only valid there; evaluation is single-threaded, so a thread-local stack is enough. The
@@ -999,7 +1009,9 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     let layout = group_layout(&parsed.group)?;
     if layout.columns.is_empty() {
         if parsed.expressions.is_empty() {
-            return Ok(table.distinct_rows());
+            let result = table.distinct_rows();
+            check_table_payload(&result, "SUMMARIZE")?;
+            return Ok(result);
         }
         // Without a group-by column the whole table is one group, and the name/expression pairs
         // still have to be evaluated: returning the source rows would drop them silently. Only
@@ -1016,7 +1028,9 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
         let columns = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
         let origins = parsed.expressions.iter().map(|_| None).collect();
-        return Ok(TableValue::new(columns, vec![row]).with_column_origins(origins));
+        let result = TableValue::new(columns, vec![row]).with_column_origins(origins);
+        check_table_payload(&result, "SUMMARIZE")?;
+        return Ok(result);
     }
     let details = group_details(ev, &table, &layout.columns, &ctx.filters)?;
     let mut rows: Vec<SummaryRow> =
@@ -1089,7 +1103,9 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     }
     if columns.is_empty() {
         if parsed.expressions.is_empty() {
-            return Ok(table.distinct_rows());
+            let result = table.distinct_rows();
+            check_table_payload(&result, "GROUPBY")?;
+            return Ok(result);
         }
         // Without a group-by column the whole table is one group; `GROUPBY`'s extensions iterate
         // `CURRENTGROUP()`, which is the whole table here.
@@ -2180,11 +2196,25 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     group_filters.mark_inherited();
     let mut measure_filters = group_filters.clone();
     measure_filters.mark_inherited();
+    let mut evaluated_filters = Vec::with_capacity(parsed.filters.len());
     for (expr, non_visual) in &parsed.filters {
-        let evaluated = evaluate_filter_arg(ev, expr, ctx)?;
-        apply_evaluated_filter(ev, &evaluated, &mut group_filters, &inherited)?;
-        if !*non_visual {
-            apply_evaluated_filter(ev, &evaluated, &mut measure_filters, &inherited)?;
+        evaluated_filters.push((evaluate_filter_arg(ev, expr, ctx)?, *non_visual));
+    }
+    // Removal modifiers apply before the other filter arguments whichever order they appear in
+    // (the CALCULATE contract), so a KEEPFILTERS intersection before a later REMOVEFILTERS cannot
+    // leave an empty sibling filter behind. Each expression is still evaluated exactly once.
+    let is_removal = |evaluated: &EvaluatedFilter| {
+        matches!(evaluated, EvaluatedFilter::RemoveAll | EvaluatedFilter::RemoveTable(_) | EvaluatedFilter::RemoveColumns(_))
+    };
+    for removals_first in [true, false] {
+        for (evaluated, non_visual) in &evaluated_filters {
+            if is_removal(evaluated) != removals_first {
+                continue;
+            }
+            apply_evaluated_filter(ev, evaluated, &mut group_filters, &inherited)?;
+            if !*non_visual {
+                apply_evaluated_filter(ev, evaluated, &mut measure_filters, &inherited)?;
+            }
         }
     }
     let columns = summarize_output_columns(&parsed);
