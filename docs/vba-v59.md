@@ -1,5 +1,9 @@
 # VBA v59 — small language additions and MCP module deletion
 
+> Milestone contract. Later work, including v60 aggregate fixes and the shared-library
+> move, supersedes older future-work/layout statements. Use the current integration
+> inventory and resource contract for current setup and acceptance.
+
 This increment builds on the paired v58 integration in Matheus-TestUser1/craft-vba
 and Matheus-TestUser1/gridcraft. The runtime checkpoint remains 22. Build the two
 components from this increment together. All examples and tests are original,
@@ -56,9 +60,15 @@ CountA over actual cells, including a formula that returns an empty string.
 
 The interpreter regressions are in src/vba/easy_v59_tests.rs. The host regressions
 are in crates/engine/src/cmd/vba/tests/easy_v59.rs. Run the normal interpreter tests
-and the VBA host selection described in docs/vba-integration-v58.md with the matching
-binary. Repeating the easy_v59 host selection with GRIDCRAFT_VBA_LOCALE=pt-BR validates
-Portuguese names in a separate process. Editor intelligence tests cover completion
+and the current resource-aware host group with the matching binary and fixtures:
+
+```sh
+GRIDCRAFT_VBA_LOCALE=pt-BR GRIDCRAFT_VBA_REQUIRED=1 GRIDCRAFT_VBA_TEST_FILTER=live_v59 cargo test --locked -p gridcraft-engine --lib live_vba_runtime_regressions
+```
+
+The outer group is selected by Cargo; the inner filter matches registered case
+names. Filtering Cargo by easy_v59 alone does not select the live group. This is
+a reproduction command, not a newly executed test. Editor intelligence tests cover completion
 and named/variadic parameter hints without running macros.
 
 ## Public behavior references

@@ -1,7 +1,8 @@
 # Textual files: `Write #`, `Input #`, `Width #` and `Open` locks
 
 > Current installation: matching GridCraft + craft-vba, documentEvents 2, debugger 4,
-> UserForms 14, runtime checkpoint 21.
+> UserForms 14, runtime checkpoint 22. The v43 behavior below is a milestone contract;
+> later file sharing/range-lock changes supersede the earlier implementation details.
 
 Last reviewed: 2026-12-05.
 
@@ -71,13 +72,17 @@ below as pending Excel comparison.
   existing lock denies the new access or the new lock denies an existing access →
   error 70. Sequential write modes (`Output`/`Append`) keep their exclusive association
   with the path across all workbooks (error 55).
-- The locks are also real at the OS level: the host takes the matching advisory lock
-  (`std::fs::File::try_lock`/`try_lock_shared`) on the authorized handle, so other
-  processes observe it. The platform offers two lock kinds: `Lock Write` maps to the
-  shared OS lock and `Lock Read`/`Lock Read Write` map to the exclusive one (the only way
-  to deny cooperating readers also denies writers — documented approximation). If the
-  system cannot provide the lock, `Open` fails with error 70.
-- `Lock #`/`Unlock #` (byte-range locking statements) remain unimplemented.
+- Current Unix behavior uses an exclusive data-file advisory lock for
+  `Lock Read Write`, and a shared advisory lock for the other Open lock modes,
+  including Shared and Lock Read. Exact read/write denials between cooperating
+  clients are enforced by lifetime-held sidecar sharing leases, not solely by
+  the shared/exclusive data-file lock. A foreign reader that only observes
+  data-file advisory locks can therefore acquire a shared lock despite Lock Read.
+  On Windows the data-file probe is used for Lock Read Write; other modes retain
+  the documented shared-layer checks. Native behavior still needs platform acceptance.
+- Byte-range `Lock #`/`Unlock #` were added after v43. See
+  [the v48 contract](vba-file-locks-v48.md) for their supported range/lease/native
+  behavior and remaining limitations; they are not entirely unimplemented.
 
 ## Divergences recorded for Excel comparison
 

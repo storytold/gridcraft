@@ -57,9 +57,16 @@ in src/excel/reliability_v60_tests.rs in craft-vba.
 
 Run the normal craft-vba test suite and the VBA host tests with GRIDCRAFT_TEST_VBA
 pointing to the freshly built executable, as in docs/vba-integration-v58.md.
-The live regressions follow the repository's ignored-by-default convention and must
-be run explicitly with --include-ignored. Repeat the reliability_v60 host selection
-with GRIDCRAFT_VBA_LOCALE=pt-BR to check the same cases in Portuguese locale.
+The live cases now run through the ordinary resource-aware outer group, without
+--include-ignored. For a Portuguese-locale run with required resources:
+
+```sh
+GRIDCRAFT_VBA_LOCALE=pt-BR GRIDCRAFT_VBA_REQUIRED=1 GRIDCRAFT_VBA_TEST_FILTER=live_v60 cargo test --locked -p gridcraft-engine --lib live_vba_runtime_regressions
+```
+
+The registered names begin with live_v60; reliability_v60 is the source module
+name, not a Cargo outer-group selector. See vba-test-resources.md for fixtures.
+This is a reproduction command, not a newly executed test.
 
 ## Public behavior references
 

@@ -119,7 +119,8 @@ cargo +1.95.0 build --workspace --all-targets
 GRIDCRAFT_WINDOWS_COM_REQUIRED=1 cargo test --locked -p gridcraft-com-broker --test windows
 ```
 
-The second command requires the registered VBScript.RegExp class. It creates the real Windows
+The second command requires both registered VBScript.RegExp and Scripting.Dictionary
+classes for the scripting-provider acceptance cases. It creates the real Windows
 class, sets Pattern, tests/replaces text, obtains the native MatchCollection and reads a Match.
 The class is optional on some Windows installations. Same-process DLL providers must match the
 broker architecture. No provider/Office installation is bundled or downloaded by the app.
