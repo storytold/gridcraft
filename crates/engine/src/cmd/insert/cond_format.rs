@@ -401,6 +401,8 @@ pub(super) fn insert_icon(s: &mut Session, p: &Json) -> Result<Json> {
         text: name,
         format: Default::default(),
         rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
         math: Default::default(),
     };
     let sheet = d.wb.active_sheet();

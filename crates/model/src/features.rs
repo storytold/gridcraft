@@ -1005,6 +1005,12 @@ pub struct Shape {
     /// Degrees clockwise about the anchor rect's centre, in `[0, 360)`.
     #[serde(default)]
     pub rotation: f32,
+    /// Mirrored left-to-right within the anchor rect (`a:xfrm flipH`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_h: bool,
+    /// Mirrored top-to-bottom within the anchor rect (`a:xfrm flipV`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_v: bool,
     /// An equation's layout, rebuilt from `text` and never saved.
     #[serde(skip)]
     pub math: EquationCache,
