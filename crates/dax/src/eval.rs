@@ -561,13 +561,13 @@ impl FilterContext {
     /// them would keep rejecting the transitioned row. Each table's tuple groups are projected
     /// once for all of the row's columns, not once per column. `cleared` names the columns
     /// whose filter the row's source table removed (`ALL`/`ALLEXCEPT`): a transition from such a
-    /// table drops membership derived from the cleared column unless the row stays on the cell's
-    /// own label. A row from the current filtered selection (`VALUES`, an ordinary table) keeps
-    /// membership when its value is admitted by the origin column's current filter, so a BLANK
-    /// leaf under a slicer keeps its source-key restriction for the slicer member it iterates. A
-    /// transition that moves a key column but not the label columns its restriction came from
-    /// (`ALL(Item[ItemKey])`) keeps the restriction and takes the row's key as the explicit
-    /// choice; a whole-row transition replaces it.
+    /// table drops the membership derived from the cleared column, because that column's filter is
+    /// what produced the membership. A row from the current filtered selection (`VALUES`, an
+    /// ordinary table) keeps membership when its value is admitted by the origin column's current
+    /// filter, so a BLANK leaf under a slicer keeps its source-key restriction for the slicer
+    /// member it iterates. A transition that moves a key column but not the label columns its
+    /// restriction came from (`ALL(Item[ItemKey])`) keeps the restriction and takes the row's key
+    /// as the explicit choice; a whole-row transition replaces it.
     pub(crate) fn override_row(&mut self, cells: impl IntoIterator<Item = (usize, usize, ScalarKey)>, cleared: &BTreeSet<(usize, usize)>) {
         let cells: Vec<(usize, usize, ScalarKey)> = cells.into_iter().collect();
         let transitioned: BTreeMap<(usize, usize), ScalarKey> =
@@ -593,7 +593,12 @@ impl FilterContext {
             for (origin, _, label) in &entry.origins {
                 let Some(value) = transitioned.get(origin) else { continue };
                 let admitted = self.filters.get(origin).is_some_and(|allowed| allowed.iter().any(|key| folded_key(key) == *value));
-                let keep = *value == *label || (!cleared.contains(origin) && admitted);
+                // A transition from a table that cleared the origin column's filter (`ALL(label)`,
+                // `ALL(table)`) drops the membership that column produced, so the transition
+                // evaluates the whole label domain instead of the cell's own label. A transition
+                // from the current selection (`VALUES`, an ordinary table) keeps the membership
+                // for the cell's own label and for every label the origin's filter admits.
+                let keep = !cleared.contains(origin) && (*value == *label || admitted);
                 if !keep {
                     moved.insert(*origin);
                 }

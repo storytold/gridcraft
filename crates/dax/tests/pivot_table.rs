@@ -662,6 +662,11 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
     // narrows ItemKey to {1}. Clearing Item[Name] in a measure must drop that derived key filter
     // (restoring only an explicit key slicer), and the derived key filter must never show up as a
     // direct filter to ISFILTERED / HASONEFILTER / FILTERS.
+    //
+    // `ALL(Item[Name])` clears the label filter, so the derived key restriction goes with it and
+    // the measure evaluates the whole label domain (90) in every leaf, the Widget leaf included.
+    // `VALUES(Item[Name])` keeps the current selection instead, so the Widget leaf stays on its own
+    // key (10) and the BLANK leaf keeps its source-key membership (60).
     let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
     let build = |ragged: bool| {
         let mut tables = vec![
@@ -786,7 +791,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                     Scalar::Decimal(10.0),
                     Scalar::Decimal(20.0),
                     Scalar::Decimal(10.0),
-                    Scalar::Decimal(30.0),
+                    Scalar::Decimal(90.0),
                     Scalar::Decimal(90.0),
                 ],
             ],
@@ -836,7 +841,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
         );
         let widget_leaf = table.rows.iter().find(|row| row[0] == Scalar::String("Widget".into())).expect("Widget leaf");
         assert_eq!(widget_leaf[1], Scalar::Decimal(90.0), "ALL(Item) in the Widget leaf: {widget_leaf:?} (row_scan={row_scan})");
-        assert_eq!(widget_leaf[2], Scalar::Decimal(30.0), "ALL(label) in the Widget leaf: {widget_leaf:?} (row_scan={row_scan})");
+        assert_eq!(widget_leaf[2], Scalar::Decimal(90.0), "ALL(label) in the Widget leaf: {widget_leaf:?} (row_scan={row_scan})");
         assert_eq!(widget_leaf[3], Scalar::Decimal(10.0), "VALUES(label) in the Widget leaf: {widget_leaf:?} (row_scan={row_scan})");
 
         // An explicit key slicer is not derived: clearing the label keeps it.
