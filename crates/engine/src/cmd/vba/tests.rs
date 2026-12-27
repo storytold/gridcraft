@@ -877,6 +877,51 @@ fn live_vba_form_load_flushes_pending_cells_before_initialize_without_document_h
     assert_eq!(sh.value(CellRef::parse("N1").unwrap()), Value::text("second"));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn live_worksheet_index_and_recreated_identity_across_runs() {
+    let mut s = session();
+    s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("set GRIDCRAFT_TEST_VBA").into());
+    let source = r#"Option Explicit
+Private oldSheet As Worksheet
+Private oldRange As Range
+Private report As Worksheet
+Private runCount As Long
+Sub Main()
+    Dim current As Worksheet, i As Long, observed As Variant
+    runCount = runCount + 1
+    Set report = ThisWorkbook.Worksheets("Sheet1")
+    For i = 1 To 2
+        Set current = ThisWorkbook.Worksheets.Add
+        current.Name = "Recreated"
+        If Not (current Is ThisWorkbook.Worksheets("Recreated")) Then Err.Raise 5
+        If Not (current Is ThisWorkbook.Worksheets(current.Index)) Then Err.Raise 5
+        If Not (report Is ThisWorkbook.Worksheets(report.Index)) Then Err.Raise 5
+        If Not (oldSheet Is Nothing) Then
+            If oldSheet Is current Then Err.Raise 5
+            On Error Resume Next
+            Err.Clear
+            observed = oldRange.Value
+            If Err.Number <> 1004 Then
+                On Error GoTo 0
+                Err.Raise 5
+            End If
+            On Error GoTo 0
+        End If
+        current.Range("A1").Value = 42
+        Set oldSheet = current
+        Set oldRange = current.Range("A1")
+        current.Delete
+    Next i
+    report.Range("A1").Value = runCount
+End Sub"#;
+    s.execute("vba.saveModule", json!({"name":"Identity","source":source})).unwrap();
+    for expected in [1., 2.] {
+        s.execute("vba.run", json!({"name":"Identity.Main"})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.sheets.len(), 1);
+        assert_eq!(s.doc().unwrap().wb.sheets[0].value(CellRef::new(0, 0)), Value::Number(expected));
+    }
+}
+
 #[test]
 fn runtime_sheet_handles_follow_identity_and_reject_deleted_namesakes() {
     let mut s = session();
@@ -954,6 +999,7 @@ pub(crate) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
         live_vba_scripting_dictionary_without_com_keeps_items_and_aliases => [],
         live_vba_form_bindings_read_write_refresh_events_undo_and_modal_cancel => [],
         live_vba_form_load_flushes_pending_cells_before_initialize_without_document_handlers => [],
+        live_worksheet_index_and_recreated_identity_across_runs => [],
     );
     ado::runtime_cases(out);
     advanced_v58::runtime_cases(out);

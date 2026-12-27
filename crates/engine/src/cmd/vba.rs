@@ -809,7 +809,11 @@ fn action(s: &mut Session, a: &Json) -> Result<Json> {
                 s.execute("home.insertSheet", json!({"name": name, "before": before}))
             }
             (Target::Sheet(si), Some("activate" | "select")) => s.execute("sheet.activate", json!({"sheet":si})),
-            (Target::Sheet(si), Some("delete")) => s.execute("home.deleteSheet", json!({"sheet":si})),
+            (Target::Sheet(si), Some("delete")) => {
+                let uid = s.doc()?.wb.sheet(si).ok_or(EngineError::NoDocument)?.uid.get();
+                s.execute("home.deleteSheet", json!({"sheet":si}))?;
+                Ok(json!({"sheetUid":uid}))
+            }
             (Target::Range(si, r), Some("clear")) => {
                 let mode = a.get("args").and_then(Json::as_array).and_then(|a| a.first()).and_then(Json::as_str).unwrap_or("All");
                 let command = match mode {
@@ -845,6 +849,7 @@ fn load(s: &Session, t: Target, props: &Json) -> Result<Json> {
             (Target::Sheet(si), "visible" | "protectcontents" | "autofiltermode" | "filtermode") => sheet_objects::load(s, si, p)?,
             (Target::Sheets, "items") => json!(wb.sheets.iter().map(|sh| json!({"name":sh.name})).collect::<Vec<_>>()),
             (Target::Sheet(si), "name") => json!(wb.sheet(si).ok_or(EngineError::NoDocument)?.name),
+            (Target::Sheet(si), "position") => json!(si),
             (Target::Range(si, r), "address") => json!(format!("{}!{}", quote_sheet(&wb.sheet(si).ok_or(EngineError::NoDocument)?.name), r.a1())),
             (Target::Range(si, r), "hasFormula") => {
                 let sheet = wb.sheet(si).ok_or(EngineError::NoDocument)?;
