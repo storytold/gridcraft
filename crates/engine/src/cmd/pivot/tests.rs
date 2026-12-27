@@ -2434,3 +2434,192 @@ fn source_follows_a_renamed_sheet() {
     assert_eq!(pts.len(), 1);
     assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
 }
+
+/// #5857: a report that is moved whole takes its PivotTable along. Formulas on it keep their
+/// results, and a refresh writes the report where it is.
+#[test]
+fn a_moved_report_takes_its_pivot_table_along() {
+    let book = || {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"destination": "Sheet1!H3", "rows": ["Region"], "values": ["Sales"], "filters": ["Product"]})).unwrap();
+        s.execute("cell.set", json!({"cell": "A20", "input": "=GETPIVOTDATA(\"Sales\",$H$3,\"Region\",\"East\")"})).unwrap();
+        assert_eq!(pt(&s).last_range.unwrap().a1(), "H1:I7");
+        s
+    };
+    for (steps, anchor, report) in [
+        (vec![("edit.cut", json!({"range": "H1:I7"})), ("edit.paste", json!({"at": "K4"}))], "K6", "K4:L10"),
+        (vec![("range.move", json!({"range": "G1:J9", "to": "G4"}))], "H6", "H4:I10"),
+        (vec![("edit.cut", json!({"range": "H:I"})), ("home.insertCopiedCells", json!({"at": "G1"}))], "G3", "G1:H7"),
+        (vec![("sheet.moveColumns", json!({"cols": "H:I", "before": 11}))], "J3", "J1:K7"),
+        (vec![("home.insertCells", json!({"range": "G1:G9", "shift": "right"}))], "I3", "I1:J7"),
+        (vec![("home.deleteCells", json!({"range": "F1:G9", "shift": "left"}))], "F3", "F1:G7"),
+    ] {
+        let mut s = book();
+        for (command, params) in &steps {
+            s.execute(command, params.clone()).unwrap();
+        }
+        for refresh in [false, true] {
+            if refresh {
+                s.execute("pivot.refresh", json!({})).unwrap();
+            }
+            assert_eq!(val(&s, "A20"), Value::Number(415.0), "{steps:?}, refreshed: {refresh}");
+            assert_eq!((pt(&s).anchor.a1(), pt(&s).last_range.unwrap().a1()), (anchor.into(), report.into()), "{steps:?}, refreshed: {refresh}");
+        }
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sheet.cells.iter().filter(|(_, c)| c.value == Value::text("Row Labels")).count(), 1, "{steps:?}");
+    }
+    // Part of a report leaves the PivotTable where it is.
+    let mut s = book();
+    s.execute("edit.cut", json!({"range": "H1:H7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "K1"})).unwrap();
+    assert_eq!(pt(&s).last_range.unwrap().a1(), "H1:I7");
+}
+
+/// #5857: a report isn't moved to a place where a refresh can't write it. What is in the cut block goes
+/// along, so it isn't in the way.
+#[test]
+fn a_report_is_not_moved_where_a_refresh_cannot_write_it() {
+    let another = "A PivotTable report cannot overlap another PivotTable report.";
+    let source = "The PivotTable report can't overlap its source data. Choose a different location.";
+    let locked = "The cell or chart you're trying to change is on a protected sheet.";
+    let table = "A PivotTable report cannot overlap a table.";
+    for (block, sheet, at, refused) in [
+        ("H1:I5", "Sheet1", "L5", Some(another)),
+        ("H1:I5", "Sheet1", "Q3", Some(table)),
+        // The table stays where it is, though its cells are cut too.
+        ("H1:R5", "Sheet1", "Q1", Some(table)),
+        ("H1:I5", "Sheet1", "E13", Some(source)),
+        ("H1:I5", "Two", "A1", Some(locked)),
+        ("H1:I5", "Sheet1", "H3", None),
+        // Below the table, and right of it: a table that grew over the report would stop the refresh.
+        ("H1:I5", "Sheet1", "Q5", None),
+        ("H1:I5", "Sheet1", "S1", None),
+        ("H1:M5", "Sheet1", "K2", None),
+        ("G1:R9", "Sheet1", "H2", None),
+        ("A1:I13", "Sheet1", "B1", None),
+    ] {
+        let mut s = sales();
+        for at in ["H1", "L1"] {
+            let to = format!("Sheet1!{at}");
+            s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E13", "destination": to, "rows": ["Region"], "values": ["Sales"]})).unwrap();
+        }
+        s.execute("insert.table", json!({"range": "Q1:R3"})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("home.lockCell", json!({"range": "A1:F20", "on": false})).unwrap();
+        s.execute("review.protectSheet", json!({})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("edit.cut", json!({"range": block})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": sheet})).unwrap();
+        let pasted = s.execute("edit.paste", json!({"at": at}));
+        assert_eq!(pasted.as_ref().err().map(|e| e.to_string()).as_deref(), refused, "{block} to {sheet}!{at}");
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        let first = s.doc().unwrap().wb.active().unwrap().pivots[0].clone();
+        if refused.is_some() {
+            assert_eq!(first.last_range.unwrap().a1(), "H1:I5", "{block} to {sheet}!{at}");
+        } else {
+            s.execute("pivot.refresh", json!({"pivot": first.name})).unwrap();
+        }
+    }
+    // Whole columns take in what is put below the data, so the report would be in its own source.
+    for destination in ["Sheet1!H1", "Two!H1"] {
+        let mut s = sales();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E13", "destination": destination, "rows": ["Region"], "values": ["Sales"]}))
+            .unwrap();
+        s.execute("sheet.activate", json!({"sheet": destination.split('!').next()})).unwrap();
+        edit_pt(&mut s, |pt| pt.source = "Sheet1!A:E".into());
+        s.execute("edit.cut", json!({"range": "H1:I5"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        assert_eq!(s.execute("edit.paste", json!({"at": "A20"})).unwrap_err().to_string(), source, "{destination}");
+        s.execute("edit.paste", json!({"at": "F20"})).unwrap();
+        s.execute("pivot.refresh", json!({})).unwrap();
+        assert_eq!(pt(&s).last_range.unwrap().a1(), "F20:G24", "{destination}");
+    }
+    // On a protected sheet a refresh can't write it anyway. It moves there as before.
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E13", "destination": "Sheet1!H1", "rows": ["Region"], "values": ["Sales"]})).unwrap();
+    s.execute("home.lockCell", json!({"range": "H1:M20", "on": false})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    s.execute("edit.cut", json!({"range": "H1:I5"})).unwrap();
+    s.execute("edit.paste", json!({"at": "K2"})).unwrap();
+    assert_eq!(pt(&s).last_range.unwrap().a1(), "K2:L6");
+}
+
+/// #5857: cells inserted or deleted in a report change its area and move its values. What comes up
+/// into the place of deleted ones isn't the report's, so a refresh asks before it overwrites that.
+#[test]
+fn a_report_that_loses_or_gets_cells_has_another_area() {
+    for (command, range, report, total, note) in [
+        ("home.deleteCells", "H2:I3", Some("H2:I5"), Value::Number(TOTAL), "H6"),
+        ("home.insertCells", "H5:I6", Some("H3:I9"), Value::Number(TOTAL), "H10"),
+        ("home.deleteCells", "H3:I7", None, Value::Error(CellError::Ref), "H3"),
+    ] {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"destination": "Sheet1!H3", "rows": ["Region"], "values": ["Sales"]})).unwrap();
+        s.execute("cell.set", json!({"cell": "A20", "input": "=GETPIVOTDATA(\"Sales\",$H$7)"})).unwrap();
+        s.execute("cell.set", json!({"cell": "H8", "input": "Note"})).unwrap();
+        let shift = if command == "home.insertCells" { "down" } else { "up" };
+        s.execute(command, json!({"range": range, "shift": shift})).unwrap();
+        assert_eq!((pt(&s).last_range.map(|r| r.a1()).as_deref(), val(&s, "A20")), (report, total), "{command} {range}");
+        assert_eq!(s.execute("pivot.refresh", json!({})).is_err(), shift == "up", "{command} {range}");
+        assert_eq!(text(&s, note), "Note", "{command} {range}");
+        if shift == "down" {
+            assert_eq!((pt(&s).last_range.unwrap().a1(), text(&s, "H9")), ("H3:I7".into(), String::new()));
+        }
+    }
+}
+
+/// #5857: moved to another sheet, a PivotTable keeps its source and its PivotChart, and gives up
+/// a name that is taken there.
+#[test]
+fn a_report_moved_to_another_sheet_takes_its_pivot_table_along() {
+    let mut s = sales();
+    s.execute("formulas.defineName", json!({"name": "Data", "refersTo": "=Sheet1!$A$1:$E$13", "scope": "Sheet1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"destination": "Sheet1!H1", "rows": ["Region"], "values": ["Sales"]})).unwrap();
+    edit_pt(&mut s, |pt| pt.source = "Data".into());
+    s.execute("insert.pivotChart", json!({"pivot": "H1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A20", "input": "=GETPIVOTDATA(\"Sales\",$H$1,\"Region\",\"East\")"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E13", "destination": "Two!A1", "rows": ["Region"], "values": ["Units"]})).unwrap();
+    // In a file, each sheet can have a PivotTable of this name.
+    edit_pt(&mut s, |pt| pt.name = "PivotTable1".into());
+
+    s.execute("edit.cut", json!({"range": "H1:I5", "sheet": "Sheet1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D2"})).unwrap();
+    let moved = pt(&s);
+    assert_eq!((moved.name.as_str(), moved.source.as_str()), ("PivotTable2", "Sheet1!$A$1:$E$13"));
+    s.execute("pivot.filter", json!({"pivot": "PivotTable2", "field": "Region", "selected": ["East", "West"]})).unwrap();
+    assert_eq!(pt(&s).last_range.unwrap().a1(), "D2:E5");
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().pivots.is_empty());
+    assert_eq!((val(&s, "A20"), text(&s, "H1")), (Value::Number(415.0), String::new()));
+    assert_eq!(plotted(&s), [[Some(415.0), Some(285.0)]]);
+}
+
+/// #5857: a source that is written out for the other sheet still takes in the rows added later.
+#[test]
+fn a_report_moved_to_another_sheet_still_takes_in_new_rows() {
+    let columns = "Sheet1!$A$1:$E$1048576";
+    for (source, refers_to, after) in [("Data", "=Sheet1!$A:$E", columns), ("Data", "=Table1", "Table1"), ("A:E", "", columns)] {
+        let mut s = sales();
+        s.execute("insert.table", json!({"range": "A1:E13"})).unwrap();
+        if !refers_to.is_empty() {
+            s.execute("formulas.defineName", json!({"name": "Data", "refersTo": refers_to, "scope": "Sheet1"})).unwrap();
+        }
+        s.execute("insert.pivotTable", json!({"destination": "Sheet1!H1", "rows": ["Region"], "values": ["Sales"]})).unwrap();
+        edit_pt(&mut s, |pt| pt.source = source.into());
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        // The same cells now, but not the rows added later.
+        s.execute("formulas.defineName", json!({"name": "Data", "refersTo": "=Sheet1!$A$1:$E$13", "scope": "Two"})).unwrap();
+        s.execute("edit.cut", json!({"range": "H1:I5", "sheet": "Sheet1"})).unwrap();
+        s.execute("edit.paste", json!({"at": "D2"})).unwrap();
+        assert_eq!(pt(&s).source, after);
+
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("range.setValues", json!({"range": "A14", "values": [["East", "Plums", "12/31/2026", 1, 1000]]})).unwrap();
+        s.execute("table.resize", json!({"table": "Table1", "range": "A1:E14"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+        s.execute("pivot.refresh", json!({})).unwrap();
+        assert_eq!(val(&s, "E6"), Value::Number(TOTAL + 1000.0), "{source} {refers_to}");
+    }
+}
