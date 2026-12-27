@@ -57,3 +57,6 @@ features = ["bundled", "hooks", "limits", "extra_check"]
 [target.'cfg(windows)'.dependencies.winsafe]
 version = "=0.0.29"
 features = ["kernel"]
+
+[target.'cfg(windows)'.dependencies.craft-win32]
+path = "../../../craft-libs/crates/win32"

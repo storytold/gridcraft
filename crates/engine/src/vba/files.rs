@@ -489,7 +489,7 @@ impl Grant {
         #[cfg(windows)]
         if !self.os_locked {
             // Open Lock Read Write already owns an exclusive native whole-file lock.
-            winsafe::LockFileRegion(&self.file, lease.start, lease.end - lease.start)
+            craft_win32::vba::lock_file_region(&self.file, lease.start, lease.end - lease.start)
                 .map_err(|_| err(70, "Cannot acquire native byte-range lock"))?;
             lease.native = true;
         }
@@ -543,7 +543,8 @@ impl Drop for Grant {
 fn release_range(file: &File, lease: &mut ranges::Lease) -> R<()> {
     #[cfg(windows)]
     if lease.native {
-        winsafe::UnlockFileRegion(file, lease.start, lease.end - lease.start).map_err(|_| err(70, "Cannot release native byte-range lock"))?;
+        craft_win32::vba::unlock_file_region(file, lease.start, lease.end - lease.start)
+            .map_err(|_| err(70, "Cannot release native byte-range lock"))?;
         lease.native = false;
     }
     let _ = (file, lease);

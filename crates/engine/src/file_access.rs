@@ -676,3 +676,21 @@ mod tests {
         assert!(error.contains("only regular files"), "{error}");
     }
 }
+
+// Preserve agent origin independently of optional filesystem roots.
+thread_local! { static AGENT_REQUEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// Whether this dispatch originates from AI automation.
+pub fn is_agent_request() -> bool {
+    AGENT_REQUEST.with(std::cell::Cell::get) || current().is_some()
+}
+/// Tag nested commands as agent requests, restoring origin even during unwinding.
+pub fn agent_request<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AGENT_REQUEST.with(|v| v.set(self.0));
+        }
+    }
+    let _restore = Restore(AGENT_REQUEST.with(|v| v.replace(true)));
+    f()
+}

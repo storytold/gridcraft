@@ -46,7 +46,8 @@ impl Headless {
 
     fn execute(&mut self, target: Target, id: &str, params: Value) -> Result<Value, String> {
         // Programmatic calls never open dialogs; anything a command queued for a UI is dropped.
-        file_access::confine(self.roots.as_ref(), || self.session.execute_headless_in(target, id, params)).map_err(|e| e.to_string())
+        file_access::agent_request(|| file_access::confine(self.roots.as_ref(), || self.session.execute_headless_in(target, id, params)))
+            .map_err(|e| e.to_string())
     }
 
     fn commands(&self, params: &Value) -> Value {

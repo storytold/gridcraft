@@ -42,7 +42,7 @@ retain their attribution and licences. Upstream acceptance is pending.
 | ADO / COM / Declare | SQLite-backed ADO subset, isolated Windows COM broker and a limited verified native-call registry | No arbitrary ABI; real Windows SAFEARRAY/ByRef/BSTR and external providers need acceptance testing |
 | Editor | Tabs, syntax editing/search, completion/signature help, object browser, recovery and debugger/inspection facilities | Progressive improvements and accessibility/platform acceptance remain; source-folder synchronization is not implemented |
 | Debugger | Breakpoints, stepping/execution control, watches/locals/Immediate, stored arrays/records/classes inspection and cooperative cancellation | See inherited limits; inspection does not execute arbitrary VBA properties |
-| Automation | Engine commands and headless MCP for module create/read/update/delete/run and debugger/form operations within trust restrictions | Document modules/designers have deletion restrictions; standalone source validation and external-folder sync remain work |
+| Automation | Engine commands for interactive use; MCP module create/read/update/delete with AI-origin execution refused | Document modules/designers have deletion restrictions; standalone source validation and external-folder sync remain work |
 
 ## Recent increments and reproducible contracts
 

@@ -135,7 +135,8 @@ pub struct Pending {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub fn wraps(s: &Session, id: &str) -> bool {
-    !s.vba.driving
+    !crate::file_access::is_agent_request()
+        && !s.vba.driving
         && !s.vba.busy()
         && vba::enabled(s)
         && matches!(
@@ -227,6 +228,9 @@ pub fn edit(s: &mut Session, id: &str, p: Json) -> Result<Json> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub fn queue_open(s: &mut Session) -> Result<()> {
+    if crate::file_access::is_agent_request() {
+        return Ok(());
+    }
     let d = s.doc()?;
     if d.trust == crate::Trust::Local || d.wb.code_name.is_none() || s.vba.opened.get(&d.uid) == Some(&d.wb.vba_project) {
         return Ok(());

@@ -1,3 +1,5 @@
+> Local shared-VBA proposal: AI automation may inspect/edit source but must not execute VBA, drive its debugger/events or grant its capabilities. See vba-shared-migration.md.
+
 # Macros
 
 > **Last updated:** 2026-11-09 · **Change:** minor (VBA v5 classes, document events, native Dictionary and persistent sheet identities; earlier: experimental cooperative VBA runtime and persistent state documented; earlier: form buttons run macros, `macro.run` takes `output`, and a button action kept in a hidden name comes back on reopen only while the file still agrees with it; earlier: a close that waits on the step editor's question runs in the editor's window, and a further close asked meanwhile waits for the answer or is refused; earlier: closing a workbook or quitting asks about the step editor's unsaved draft first; recording macros and the management commands; Record Macro takes a name, shortcut and description; the macro interface: Automate › Macros, the Macros and Record Macro dialogs, the step editor, shortcuts)

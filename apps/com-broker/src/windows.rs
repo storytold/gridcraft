@@ -1,4 +1,5 @@
 //! Safe WinSafe APIs only. All interfaces are created, invoked and released in this STA.
+use craft_win32::vba as a;
 use gridcraft_vba_bridge::automation::{Backend, Error, OBJECTS, Result};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,43 +55,43 @@ impl Windows {
         self.objects.insert(self.next, o);
         Ok(json!({"remote":self.next}))
     }
-    fn input(&self, v: &Json) -> Result<w::Variant> {
+    fn input(&self, v: &Json) -> Result<a::Value> {
         Ok(match v {
-            Json::Bool(v) => w::Variant::Bool(*v),
-            Json::String(s) => w::Variant::Bstr(s.clone()),
+            Json::Bool(v) => a::Value::Bool(*v),
+            Json::String(s) => a::Value::Bstr(s.clone()),
             Json::Number(n) => {
                 if let Some(n) = n.as_i64() {
-                    if let Ok(n) = i32::try_from(n) { w::Variant::I4(n) } else { w::Variant::I8(n) }
+                    if let Ok(n) = i32::try_from(n) { a::Value::I4(n) } else { a::Value::I8(n) }
                 } else {
-                    w::Variant::R8(n.as_f64().ok_or_else(|| Error::new(13, "Invalid COM number"))?)
+                    a::Value::R8(n.as_f64().ok_or_else(|| Error::new(13, "Invalid COM number"))?)
                 }
             }
-            Json::Object(o) if o.get("empty") == Some(&json!(true)) => w::Variant::Empty,
-            Json::Object(o) if o.get("nothing") == Some(&json!(true)) => w::Variant::nothing(),
+            Json::Object(o) if o.get("empty") == Some(&json!(true)) => a::Value::Empty,
+            Json::Object(o) if o.get("nothing") == Some(&json!(true)) => a::Value::nothing(),
             Json::Object(o) if o.get("remote").and_then(Json::as_u64).is_some() => {
-                w::Variant::Dispatch(self.object(o["remote"].as_u64().ok_or_else(|| Error::new(91, "Invalid COM handle"))?)?.clone())
+                a::Value::Dispatch(self.object(o["remote"].as_u64().ok_or_else(|| Error::new(91, "Invalid COM handle"))?)?.clone())
             }
             _ => return Err(Error::new(13, "Unsupported COM value")),
         })
     }
-    fn output(&mut self, v: w::Variant) -> Result<Json> {
+    fn output(&mut self, v: a::Value) -> Result<Json> {
         let value = match v {
-            w::Variant::Empty => json!({"empty":true}),
-            w::Variant::Nothing => json!({"nothing":true}),
-            w::Variant::Bool(v) => json!(v),
-            w::Variant::Bstr(v) => json!(v),
-            w::Variant::I1(v) => json!(v),
-            w::Variant::I2(v) => json!(v),
-            w::Variant::I4(v) => json!(v),
-            w::Variant::I8(v) => json!(v),
-            w::Variant::UI1(v) => json!(v),
-            w::Variant::UI2(v) => json!(v),
-            w::Variant::UI4(v) => json!(v),
-            w::Variant::UI8(v) => json!(v),
-            w::Variant::R4(v) if v.is_finite() => json!(v),
-            w::Variant::R8(v) if v.is_finite() => json!(v),
-            w::Variant::Dispatch(v) => return self.store(v),
-            w::Variant::Unknown(v) if !v.ptr().is_null() => return self.store(v.QueryInterface::<w::IDispatch>().map_err(hr)?),
+            a::Value::Empty => json!({"empty":true}),
+            a::Value::Nothing => json!({"nothing":true}),
+            a::Value::Bool(v) => json!(v),
+            a::Value::Bstr(v) => json!(v),
+            a::Value::I1(v) => json!(v),
+            a::Value::I2(v) => json!(v),
+            a::Value::I4(v) => json!(v),
+            a::Value::I8(v) => json!(v),
+            a::Value::UI1(v) => json!(v),
+            a::Value::UI2(v) => json!(v),
+            a::Value::UI4(v) => json!(v),
+            a::Value::UI8(v) => json!(v),
+            a::Value::R4(v) if v.is_finite() => json!(v),
+            a::Value::R8(v) if v.is_finite() => json!(v),
+            a::Value::Dispatch(v) => return self.store(v),
+            a::Value::Unknown(v) if !v.ptr().is_null() => return self.store(v.QueryInterface::<w::IDispatch>().map_err(hr)?),
             _ => return Err(Error::new(13, "COM result type is outside the supported scalar/object subset")),
         };
         gridcraft_vba_bridge::automation::scalar(&value)?;
@@ -114,14 +115,14 @@ impl Backend for Windows {
             return Err(Error::new(7, "COM object budget exceeded"));
         }
         let clsid = w::CLSIDFromProgID(progid).map_err(hr)?;
-        let unknown = w::GetActiveObject(&clsid).map_err(|e| Error::new(429, format!("No running COM object for {progid}: {e}")))?;
+        let unknown = a::get_active_object(&clsid).map_err(|e| Error::new(429, format!("No running COM object for {progid}: {e}")))?;
         let object = unknown.QueryInterface::<w::IDispatch>().map_err(hr)?;
         self.store(object)
     }
     fn bind(&mut self, path: &str, progid: Option<&str>, allowed: &BTreeSet<String>) -> Result<Json> {
         // Discover the class without activating it. Path authorization was checked
         // in both the document host and the broker before reaching this backend.
-        let file_class = w::GetClassFile(path).map_err(hr)?;
+        let file_class = a::get_class_file(path).map_err(hr)?;
         let requested = if let Some(name) = progid {
             w::CLSIDFromProgID(name).map_err(hr)?
         } else {
@@ -158,7 +159,7 @@ impl Backend for Windows {
         let args = args.iter().map(|v| self.input(v)).collect::<Result<Vec<_>>>()?;
         let borrowed = args.iter().collect::<Vec<_>>();
         let result = if let Some(value) = value {
-            object.invoke_put_indexed(member, &borrowed, &self.input(value)?, kind == Some("set"))
+            a::invoke_put_indexed(&object, member, &borrowed, &self.input(value)?, kind == Some("set"))
         } else {
             let default_name = if member.is_empty() {
                 object.GetTypeInfo(0, w::LCID::USER_DEFAULT).and_then(|info| info.GetDocumentation(0)).ok().map(|v| v.0).filter(|s| !s.is_empty())
@@ -167,10 +168,10 @@ impl Backend for Windows {
             };
             let name = default_name.as_deref().unwrap_or(if member.is_empty() { "Item" } else { member });
             match kind {
-                Some("get") => object.invoke_get(name, &borrowed),
-                Some("method") => object.invoke_method(name, &borrowed),
-                _ => match object.invoke_get(name, &borrowed) {
-                    Err(e) if absent(e.as_ref()) => object.invoke_method(name, &borrowed),
+                Some("get") => a::invoke_get(&object, name, &borrowed),
+                Some("method") => a::invoke_method(&object, name, &borrowed),
+                _ => match a::invoke_get(&object, name, &borrowed) {
+                    Err(e) if absent(e.as_ref()) => a::invoke_method(&object, name, &borrowed),
                     other => other,
                 },
             }

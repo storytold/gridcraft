@@ -13,9 +13,11 @@ mod binary;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod books;
 mod borders;
+#[cfg(any(not(target_arch = "wasm32"), test))]
 mod cell_features;
 #[cfg(any(not(target_arch = "wasm32"), test))]
 mod charts;
+#[cfg(any(not(target_arch = "wasm32"), test))]
 mod conditional_advanced;
 #[cfg(any(not(target_arch = "wasm32"), test))]
 mod conditional_formats;
@@ -43,6 +45,7 @@ mod range_ops;
 mod range_query;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod runtime;
+#[cfg(any(not(target_arch = "wasm32"), test))]
 mod shapes;
 #[cfg(any(not(target_arch = "wasm32"), test))]
 mod sheet_objects;

@@ -8,12 +8,14 @@ description = "Isolated Windows IDispatch automation broker for GridCraft"
 [lints]
 workspace = true
 [dependencies]
-gridcraft-vba-bridge.workspace = true
-serde_json.workspace = true
 [target.'cfg(windows)'.dependencies]
+serde_json.workspace = true
+gridcraft-vba-bridge.workspace = true
 winsafe = { version = "=0.0.29", features = ["oleaut"] }
 
 [dev-dependencies]
+serde_json.workspace = true
+gridcraft-vba-bridge.workspace = true
 # MIT OR Apache-2.0; lists unavailable optional resources as actual skipped tests.
 libtest-mimic = "=0.8.2"
 
@@ -21,3 +23,6 @@ libtest-mimic = "=0.8.2"
 name = "windows"
 path = "tests/windows.rs"
 harness = false
+
+[target.'cfg(windows)'.dependencies.craft-win32]
+path = "../../../craft-libs/crates/win32"

@@ -98,6 +98,9 @@ pub fn definitions(s: &Session) -> Result<Vec<Form>> {
 }
 
 pub fn prepare(s: &mut Session) -> Result<Json> {
+    if crate::file_access::is_agent_request() {
+        return Err(crate::EngineError::Other("VBA execution is unavailable to AI automation.".into()));
+    }
     let uid = s.doc()?.uid;
     let live: BTreeSet<u64> = s.documents().iter().map(|d| d.uid).collect();
     s.vba.forms.retain(|(doc, _), _| live.contains(doc));

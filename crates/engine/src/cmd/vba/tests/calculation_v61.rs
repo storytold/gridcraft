@@ -80,13 +80,16 @@ fn live_v61_failure_and_cancellation_restore_all_workbooks_and_cached_results() 
         let before = s.documents().iter().map(|d| (d.uid, d.wb.clone())).collect::<Vec<_>>();
         if cancel {
             s.execute("vba.start", json!({"name":"Calculation61.WaitForCancel"})).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             let changed = |s: &Session| {
                 s.documents().iter().all(|d| d.wb.calc.mode == CalcMode::Manual)
                     && s.documents().iter().find(|d| d.uid == owner).unwrap().wb.sheet(0).unwrap().value(CellRef::parse("B1").unwrap())
                         == Value::Number(1998.0)
             };
-            while !changed(&s) && std::time::Instant::now() < deadline {
+            // Bounded polling; retains every state and rollback assertion.
+            for _ in 0..5_000 {
+                if changed(&s) {
+                    break;
+                }
                 s.execute("vba.poll", json!({})).unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }

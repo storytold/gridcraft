@@ -1082,6 +1082,27 @@ impl Session {
     /// unless an undo group is open on the document (the group then makes the step).
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
+        if file_access::is_agent_request()
+            && id.starts_with("vba.")
+            && !matches!(
+                id,
+                "vba.status"
+                    | "vba.list"
+                    | "vba.modules"
+                    | "vba.saveModule"
+                    | "vba.deleteModule"
+                    | "vba.formDesign"
+                    | "vba.formDiagnostics"
+                    | "vba.filesStatus"
+                    | "vba.databaseStatus"
+                    | "vba.comStatus"
+                    | "vba.cancel"
+            )
+        {
+            return Err(EngineError::Other(
+                "AI automation may edit VBA source but cannot enable or execute VBA, dispatch events or grant VBA capabilities.".into(),
+            ));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.depth == 0 && cmd::vba::events::wraps(self, id) {
             return cmd::vba::events::edit(self, id, params);

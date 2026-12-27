@@ -11163,3 +11163,15 @@ fn get_data_without_a_file_asks_for_one_with_the_import_options() {
     let [crate::UiRequest::Dialog(name, p)] = requests.as_slice() else { panic!("expected one dialog request") };
     assert_eq!((name.as_str(), &p["delimiter"], &p["sheet"]), ("getData", &json!(";"), &json!("Sales")));
 }
+
+#[test]
+fn ai_dispatch_cannot_enable_or_run_vba_even_with_approval() {
+    let mut session = s();
+    for command in ["vba.enable", "vba.run", "vba.start", "vba.documentEvent", "vba.formEvent", "vba.com", "vba.files", "vba.database", "vba.debug"] {
+        let error = crate::file_access::agent_request(|| session.execute(command, json!({"approve":true,"enabled":true}))).unwrap_err();
+        assert!(error.to_string().contains("AI automation"), "{command}: {error}");
+    }
+    let status = crate::file_access::agent_request(|| session.execute("vba.status", json!({})));
+    assert!(status.is_ok(), "read-only source/project inspection stays available");
+    assert!(!crate::file_access::is_agent_request(), "request scope must be restored");
+}

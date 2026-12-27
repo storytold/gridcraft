@@ -1899,6 +1899,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-vba-bridge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-web-api"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436#d525cf04982a102cd219b437c96f4823b831d436"
@@ -1924,6 +1932,14 @@ dependencies = [
 [[package]]
 name = "craft-win32"
 version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+ "winsafe",
+]
+
+[[package]]
+name = "craft-win32"
+version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436#d525cf04982a102cd219b437c96f4823b831d436"
 dependencies = [
  "windows-sys 0.61.2",
@@ -1940,7 +1956,7 @@ dependencies = [
  "craft-behavior",
  "craft-host",
  "craft-settings",
- "craft-win32",
+ "craft-win32 0.1.0 (git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436)",
  "egui",
  "muda",
  "objc2 0.6.5",
@@ -3241,7 +3257,8 @@ dependencies = [
 name = "gridcraft-com-broker"
 version = "0.20.0"
 dependencies = [
- "gridcraft-vba-bridge",
+ "craft-vba-bridge",
+ "craft-win32 0.1.0",
  "libtest-mimic",
  "serde_json",
  "winsafe",
@@ -3279,6 +3296,8 @@ dependencies = [
  "craft-gridcraft-format",
  "craft-html",
  "craft-pages",
+ "craft-vba-bridge",
+ "craft-win32 0.1.0",
  "encoding_rs",
  "getrandom 0.4.3",
  "gridcraft-calc",
@@ -3290,7 +3309,6 @@ dependencies = [
  "gridcraft-model",
  "gridcraft-numfmt",
  "gridcraft-pdf",
- "gridcraft-vba-bridge",
  "gridcraft-xlsx",
  "image",
  "libtest-mimic",
@@ -3426,14 +3444,6 @@ dependencies = [
  "web-sys",
  "web-time",
  "zbus",
-]
-
-[[package]]
-name = "gridcraft-vba-bridge"
-version = "0.20.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -8156,7 +8166,8 @@ dependencies = [
 [[package]]
 name = "winsafe"
 version = "0.0.29"
-source = "git+https://github.com/Matheus-TestUser1/winsafe.git?rev=218684b13b39991b90abc0814ee159029e4e35a2#218684b13b39991b90abc0814ee159029e4e35a2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
 
 [[package]]
 name = "winx"

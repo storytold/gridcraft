@@ -1,3 +1,5 @@
+> Historical fork audit. Superseded locally by the shared wrapper migration in vba-shared-migration.md. Old vendor patch/manifest references below now live under docs/history/winsafe-fork.
+
 # WinSafe 0.0.29 dependency migration
 
 ## Scope and publication status
