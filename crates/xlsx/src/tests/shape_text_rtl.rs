@@ -208,3 +208,42 @@ fn shape_text_inherits_def_rpr_and_skips_zero_alpha_outline() {
     assert_eq!(f.font.as_deref(), Some("맑은 고딕"));
     assert_eq!(f.text_outline, None, "alpha=0 outline is not imported as an opaque line");
 }
+
+/// `ARABIC_TEXT_BOX` with its list style and paragraphs replaced.
+fn text_box_body(lst_style: &str, paragraphs: &str) -> String {
+    let (head, rest) = ARABIC_TEXT_BOX.split_once("<a:lstStyle/>").unwrap();
+    let (_, tail) = rest.split_once("</xdr:txBody>").unwrap();
+    format!("{head}<a:lstStyle>{lst_style}</a:lstStyle>{paragraphs}</xdr:txBody>{tail}")
+}
+
+#[test]
+fn shape_text_defaults_come_from_the_selected_runs_paragraph() {
+    // The first paragraph is empty, so the run is the second's, and so are its defaults.
+    let drawing = text_box_body(
+        "",
+        r#"<a:p><a:pPr algn="ctr"><a:defRPr sz="800" i="1"/></a:pPr></a:p><a:p><a:pPr algn="r"><a:defRPr sz="2400"/></a:pPr><a:r><a:rPr b="1"/><a:t>x</a:t></a:r></a:p>"#,
+    );
+    let wb = read_drawing(&drawing);
+    let f = &wb.sheet(0).unwrap().shapes[0].format;
+    assert_eq!(f.font_size, Some(24.0));
+    assert!(f.bold);
+    assert!(!f.italic, "the empty first paragraph's defaults do not apply");
+    assert_eq!(f.align, Some(ShapeTextAlign::Center), "alignment is still the first paragraph's");
+}
+
+#[test]
+fn shape_text_list_defaults_follow_the_paragraph_level() {
+    let styles =
+        r#"<a:defPPr><a:defRPr sz="900"/></a:defPPr><a:lvl1pPr><a:defRPr sz="1200"/></a:lvl1pPr><a:lvl2pPr><a:defRPr sz="2400"/></a:lvl2pPr>"#;
+    let size = |ppr: &str| {
+        let wb = read_drawing(&text_box_body(styles, &format!(r#"<a:p>{ppr}<a:r><a:rPr lang="en-US"/><a:t>x</a:t></a:r></a:p>"#)));
+        wb.sheet(0).unwrap().shapes[0].format.font_size
+    };
+    assert_eq!(size(""), Some(12.0), "no level is the first level");
+    assert_eq!(size(r#"<a:pPr lvl="0"/>"#), Some(12.0));
+    assert_eq!(size(r#"<a:pPr lvl="1"/>"#), Some(24.0), "lvl=\"1\" is lvl2pPr");
+    assert_eq!(size(r#"<a:pPr lvl="2"/>"#), Some(9.0), "a level without its own style falls back to defPPr");
+    // Out-of-range levels from a hostile file are clamped to the schema's 0..=8.
+    assert_eq!(size(r#"<a:pPr lvl="-5"/>"#), Some(12.0));
+    assert_eq!(size(r#"<a:pPr lvl="9223372036854775807"/>"#), Some(9.0));
+}

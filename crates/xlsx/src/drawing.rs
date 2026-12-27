@@ -279,8 +279,9 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
 
 /// A shape's text formatting: vertical anchor (`a:bodyPr anchor`), the first paragraph's
 /// alignment and direction (`a:pPr algn`, `rtl`) and the first run's properties (`a:rPr`,
-/// falling back to `a:pPr/a:defRPr` and `a:lstStyle`'s `a:lvl1pPr/a:defRPr` and
-/// `a:defPPr/a:defRPr`: size, bold, italic, fill, outline, and `a:latin`/`a:ea`/`a:cs` typeface).
+/// falling back to its own paragraph's `a:pPr/a:defRPr`, then `a:lstStyle`'s `a:defRPr` for that
+/// paragraph's level (`a:lvl1pPr` to `a:lvl9pPr`) and `a:defPPr/a:defRPr`: size, bold, italic,
+/// fill, outline, and `a:latin`/`a:ea`/`a:cs` typeface).
 fn read_text_format(body: Option<&El>) -> ShapeFormat {
     let mut f = ShapeFormat::default();
     let Some(body) = body else { return f };
@@ -296,10 +297,15 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
         _ => ShapeTextAlign::Left,
     });
     f.rtl = ppr.is_some_and(|p| p.flag("rtl", false));
+    // The run's defaults are those of the paragraph that holds it, which need not be the first.
+    let run = body.kids("p").find_map(|p| p.kids("r").find_map(|r| r.child("rPr")).map(|rpr| (p, rpr)));
+    let run_ppr = run.map_or(ppr, |(p, _)| p.child("pPr"));
+    // `lvl` is 0-based (0..=8 in the schema); level 0 is `a:lvl1pPr`.
+    let level = run_ppr.and_then(|p| p.attr_i64("lvl")).unwrap_or(0).clamp(0, 8) + 1;
     let rprs = [
-        body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr")),
-        ppr.and_then(|p| p.child("defRPr")),
-        body.path(&["lstStyle", "lvl1pPr", "defRPr"]),
+        run.map(|(_, rpr)| rpr),
+        run_ppr.and_then(|p| p.child("defRPr")),
+        body.path(&["lstStyle", &format!("lvl{level}pPr"), "defRPr"]),
         body.path(&["lstStyle", "defPPr", "defRPr"]),
     ];
     // `sz` is in hundredths of a point (100..=400000 in the schema).
