@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if ! rg -q 'craft-vba-bridge' Cargo.toml; then
+if ! python -c 'import sys; sys.exit("craft-vba-bridge" not in open("Cargo.toml").read())'; then
   echo 'VBA integration is absent from this tree; there are no VBA Windows tests yet.'
   exit 0
 fi

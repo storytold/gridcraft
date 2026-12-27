@@ -3,7 +3,7 @@
 set -euo pipefail
 repo_root="$(pwd -P)"
 # This CI change can land before the feature that adds the bridge and broker.
-if ! rg -q 'craft-vba-bridge' "$repo_root/Cargo.toml"; then
+if ! python -c 'import sys; sys.exit("craft-vba-bridge" not in open(sys.argv[1]).read())' "$repo_root/Cargo.toml"; then
   echo 'VBA integration is absent from this tree.'
   exit 0
 fi
