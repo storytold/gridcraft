@@ -1781,4 +1781,45 @@ mod inner {
         let error = Evaluator::new(&small).expect("evaluator").evaluate_table(&bound).expect_err("aggregate-only payload budget");
         assert!(error.to_string().contains("too large to materialize"), "{error}");
     }
+
+    #[test]
+    fn summarize_columns_charges_every_candidate_before_it_is_cloned() {
+        // One wide value crossed with many values of a second column clones the wide payload once
+        // per candidate, so the candidates are charged against the budget as they are built.
+        let payload = "x".repeat(1024 * 1024);
+        let mut model = DataModel {
+            tables: vec![
+                table("Wide", vec![column("Payload", "String")], vec![vec![Scalar::String(payload.clone())]]),
+                table("Keys", vec![column("K", "Int64")], (0..1000i64).map(|value| vec![int(value)]).collect()),
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let expr = parse_expression("SUMMARIZECOLUMNS(Wide[Payload], Keys[K])").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("candidate payload budget");
+        assert!(error.to_string().contains("too large to materialize"), "{error}");
+    }
+
+    #[test]
+    fn add_missing_items_charges_the_restored_rows() {
+        // The restored rows join the retained ones, so a wide table whose restored rows push the
+        // result past the budget is refused before the rows are retained.
+        let payload = "x".repeat(1024 * 1024);
+        let mut model = DataModel {
+            tables: vec![table(
+                "Big",
+                vec![column("K", "Int64"), column("Payload", "String")],
+                (0..70i64).map(|value| vec![int(value), Scalar::String(payload.clone())]).collect(),
+            )],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let expr = parse_expression("ADDMISSINGITEMS(Big[K], Big)").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("restored payload budget");
+        assert!(error.to_string().contains("too large to materialize"), "{error}");
+    }
 }

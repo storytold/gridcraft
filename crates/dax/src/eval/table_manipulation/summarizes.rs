@@ -1984,10 +1984,11 @@ fn domain_representatives(domains: &[Vec<Option<Scalar>>]) -> Vec<BTreeMap<Scala
 /// Same-table candidates: each projection is one existing tuple, so it is the candidate row. The
 /// projection key folds text to the model collation, while the output row keeps the spelling the
 /// column's domain retained as the representative of that folded value.
-fn projection_products(width: usize, projection: &TupleProjection, domains: &[Vec<Option<Scalar>>]) -> Vec<Candidate> {
+fn projection_products(width: usize, projection: &TupleProjection, domains: &[Vec<Option<Scalar>>]) -> Result<Vec<Candidate>, EvalError> {
     let (varying, projections) = projection;
     let representatives = domain_representatives(domains);
     let mut products = Vec::with_capacity(projections.len());
+    let mut retained = 0usize;
     for key in projections {
         let mut values = vec![None; width];
         let mut resolved = true;
@@ -2001,10 +2002,21 @@ fn projection_products(width: usize, projection: &TupleProjection, domains: &[Ve
             values[index] = Some(value.clone());
         }
         if resolved {
+            retained = retained.saturating_add(candidate_bytes(&values));
+            if retained > MAX_SUMMARIZE_BYTES {
+                return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
+            }
             products.push(values);
         }
     }
-    products
+    Ok(products)
+}
+
+/// The payload one candidate row carries. A wide value repeated across the candidates of a
+/// disconnected layout is charged before the next candidate is built, so the expansion cannot
+/// retain far more than the output budget allows.
+fn candidate_bytes(row: &[Option<Scalar>]) -> usize {
+    row.iter().flatten().fold(0usize, |total, value| total.saturating_add(crate::eval::scalar_bytes(value)))
 }
 
 /// The candidates of each table, built directly from its existing projection tuples, never from
@@ -2040,6 +2052,7 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
     let mut pending: Vec<usize> = (0..width).filter(|index| !per_table.iter().any(|(indices, _)| indices.contains(index))).collect();
     pending.sort_unstable();
     let mut products: Vec<Candidate> = vec![vec![None; width]];
+    let mut retained = 0usize;
     for candidates in table_tuple_candidates(per_table, domains) {
         if candidates.is_empty() || products.is_empty() {
             return Ok(Vec::new());
@@ -2054,6 +2067,12 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
                 let mut combination = prefix.clone();
                 for (index, value) in values {
                     combination[*index] = Some(value.clone());
+                }
+                // The combination copies the prefix's values, so its payload is charged before the
+                // next candidate is built.
+                retained = retained.saturating_add(candidate_bytes(&combination));
+                if retained > MAX_SUMMARIZE_BYTES {
+                    return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
                 }
                 next.push(combination);
             }
@@ -2074,6 +2093,10 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
             for value in domain {
                 let mut values = prefix.clone();
                 values[index] = value.clone();
+                retained = retained.saturating_add(candidate_bytes(&values));
+                if retained > MAX_SUMMARIZE_BYTES {
+                    return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
+                }
                 next.push(values);
             }
         }
@@ -2262,7 +2285,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
         }
         let products = match &auto_exist {
-            Some(projection) => projection_products(parsed.columns.len(), projection, &domains),
+            Some(projection) => projection_products(parsed.columns.len(), projection, &domains)?,
             None => per_table_products(parsed.columns.len(), &per_table, &domains)?,
         };
         // A single-table layout always checks existence, whether or not an extension decides
@@ -2523,6 +2546,12 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     for (entry, _) in &flag_positions {
         has_flag[*entry] = true;
     }
+    // The restored rows join the retained ones, so both are charged against the same budget: the
+    // retained rows are charged once, and a restored row is charged before it is inserted.
+    let mut retained = table.rows.iter().fold(0usize, |total, row| total.saturating_add(crate::eval::row_bytes(row)));
+    if retained > MAX_SUMMARIZE_BYTES {
+        return Err(EvalError::new("ADDMISSINGITEMS result is too large to materialize"));
+    }
     let groups: Vec<Vec<usize>> =
         if subtotal_groups.is_empty() { if subtotal_count == 0 { Vec::new() } else { vec![(0..subtotal_count).collect()] } } else { subtotal_groups };
     let levels = rollup_level_states(subtotal_count, &groups, &has_flag)?;
@@ -2592,6 +2621,13 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 {
                     *slot = Scalar::Blank;
                 }
+            }
+            // The restored row joins the retained ones, so its payload is charged before it is
+            // inserted: a wide row that would push the result past the budget is refused instead
+            // of being retained first.
+            retained = retained.saturating_add(crate::eval::row_bytes(&row));
+            if retained > MAX_SUMMARIZE_BYTES {
+                return Err(EvalError::new("ADDMISSINGITEMS result is too large to materialize"));
             }
             missing.push(row);
         }
