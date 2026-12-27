@@ -483,18 +483,14 @@ impl<'a> Plan<'a> {
             let orphan_labels = orphan_admitting_labels(model, field);
             // Only the label column is read: a dimension with many columns and many surviving rows
             // would otherwise be materialized in full for every grouped field.
-            let members: BTreeSet<ScalarKey> = if orphan_labels.is_empty() {
-                BTreeSet::new()
-            } else {
-                evaluator
-                    .visible_column_values(field.field.table, field.field.column, &slicer_context, false)
-                    .into_iter()
-                    .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
-                    // A row with a blank label is an orphan member of its own: the slicer context
-                    // left it visible, so the leaf keeps it.
-                    .filter(|label| *label == blank || orphan_labels.contains(label))
-                    .collect()
-            };
+            let members: BTreeSet<ScalarKey> = evaluator
+                .visible_column_values(field.field.table, field.field.column, &slicer_context, false)
+                .into_iter()
+                .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
+                // A row with a blank label is an orphan member of its own: the slicer context
+                // left it visible, so the leaf keeps it.
+                .filter(|label| *label == blank || orphan_labels.contains(label))
+                .collect();
             if !members.is_empty() {
                 let lookups = hop_key_lookups(model, std::iter::once(field));
                 blank_source_keys.insert(key, blank_source_keys_for(model, table, field, &lookups));

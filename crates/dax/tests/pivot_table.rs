@@ -1735,6 +1735,76 @@ fn another_columns_slicer_preserves_the_orphan_blank_leaf_membership() {
 }
 
 #[test]
+fn another_columns_slicer_keeps_a_blank_label_row_in_the_blank_leaf() {
+    // The keyed row (2, BLANK, "Red") carries a blank label: the Color=Red slicer leaves it
+    // visible, so the BLANK leaf keeps it and the fact that joins it (20).
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let build = |ragged: bool| {
+        let mut tables = vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("Key", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "Item".into(),
+                columns: vec![column("Key", "Int64"), column("Name", "String"), column("Color", "String")],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::String("Widget".into()), Scalar::String("Red".into())],
+                    vec![Scalar::Integer(2), Scalar::Blank, Scalar::String("Red".into())],
+                ],
+            },
+        ];
+        if ragged {
+            tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        let mut model = DataModel {
+            tables,
+            relationships: vec![Relationship {
+                from_table: "Sales".into(),
+                from_column: "Key".into(),
+                to_table: "Item".into(),
+                to_column: "Key".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: vec![Measure {
+                name: "Total Sales".into(),
+                formula: "SUM(Sales[Amount])".into(),
+                table: Some("Sales".into()),
+                format: None,
+                expr: None,
+            }],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for row_scan in [false, true] {
+        let model = build(row_scan);
+        let table = PivotTable::new("blank-label", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_filter(PivotFilter::new("Item[Color]", [Scalar::String("Red".into())]))
+            .with_grand_totals(true)
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(20.0)],
+                vec![Scalar::String("Widget".into()), Scalar::Decimal(10.0)],
+                vec![Scalar::String("Grand Total".into()), Scalar::Decimal(30.0)],
+            ],
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
 fn pivot_measures_do_not_inherit_another_measures_active_path_scratch() {
     let rows: Vec<Vec<Scalar>> = (0..=1_000_000).map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank]).collect();
     let mut model = DataModel {
