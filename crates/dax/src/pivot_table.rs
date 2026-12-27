@@ -494,7 +494,7 @@ impl<'a> Plan<'a> {
             let orphan_labels = orphan_admitting_labels(model, field);
             // Only the label column is read: a dimension with many columns and many surviving rows
             // would otherwise be materialized in full for every grouped field.
-            let members: BTreeSet<ScalarKey> = evaluator
+            let mut members: BTreeSet<ScalarKey> = evaluator
                 .visible_column_values(field.field.table, field.field.column, &slicer_context, false)
                 .into_iter()
                 .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
@@ -502,6 +502,13 @@ impl<'a> Plan<'a> {
                 // left it visible, so the leaf keeps it.
                 .filter(|label| *label == blank || orphan_labels.contains(label))
                 .collect();
+            // A slicer on an intermediate hop table lacks BLANK, but the field's own table has no
+            // slicer rejecting its virtual all-BLANK row: the orphans that reach the BLANK group
+            // through that hop are admitted by that virtual row, so the leaf must keep it next to
+            // any orphan-admitting labels.
+            if virtual_row_survives {
+                members.insert(blank.clone());
+            }
             if !members.is_empty() {
                 let lookups = hop_key_lookups(model, std::iter::once(field));
                 blank_source_keys.insert(key, blank_source_keys_for(model, table, field, &lookups));

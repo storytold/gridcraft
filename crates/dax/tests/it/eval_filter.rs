@@ -3445,10 +3445,11 @@ mod inner {
     }
 
     #[test]
-    fn a_fact_derived_filter_does_not_approve_a_crossed_grouping_domain() {
+    fn a_fact_derived_filter_bounds_a_crossed_grouping_domain() {
         // The filter table holds only the diagonal pairs the fact holds, so projecting it per
-        // table cannot widen the fact's rows; a summary grouping by A[K] and B[J] would still
-        // cross the two grouping domains and build combinations the filter never held.
+        // table cannot widen the fact's rows. The summary groups by both filtered tables, so its
+        // crossed candidates are restricted to the pairs the filter table lists instead of being
+        // refused or widened into all four combinations.
         let model = diagonal_fact_model();
         let evaluator = evaluator(&model);
         let run = |src: &str| {
@@ -3457,11 +3458,23 @@ mod inner {
             evaluator.evaluate(&bound).map_err(|error| error.message)
         };
         assert_eq!(run("CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, A[K], B[J]))"), Ok(Scalar::Integer(2)));
-        let src = r#"SUMMARIZECOLUMNS(A[K], B[J], SUMMARIZE(Fact, A[K], B[J]), "N", 1)"#;
-        let expr = parse_expression(src).expect("parses");
-        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
-        let error = evaluator.evaluate_table(&bound).expect_err("the crossed grouping domains lose the pairing");
-        assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+        for src in [
+            r#"SUMMARIZECOLUMNS(A[K], B[J], SUMMARIZE(Fact, A[K], B[J]), "N", 1)"#,
+            r#"SUMMARIZECOLUMNS(A[K], B[J], SUMMARIZE(Fact, A[K], B[J]), "Rows", COUNTROWS(Fact))"#,
+            r#"SUMMARIZECOLUMNS(A[K], B[J], TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[K], B[J]), "N", 1)"#,
+        ] {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{src}: {error}"));
+            assert_eq!(
+                table.rows,
+                vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(1)],
+                ],
+                "{src}"
+            );
+        }
     }
 
     #[test]

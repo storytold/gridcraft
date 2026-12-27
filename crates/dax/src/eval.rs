@@ -289,9 +289,6 @@ pub(crate) struct CorrelationCheck<'a> {
     /// The relationship overrides the call installs beside the filter. A sibling `USERELATIONSHIP`
     /// decides which link a consumer reaches a filtered table through.
     pub relationships: &'a BTreeMap<usize, RelationshipFlow>,
-    /// The tables whose grouping domains a summary crosses. A summary that groups by columns of
-    /// two filtered tables observes their pairing through the crossed domains.
-    pub grouped_tables: &'a [usize],
 }
 
 /// A filter table's columns on several tables cannot be projected table by table when the rows
@@ -301,11 +298,10 @@ pub(crate) struct CorrelationCheck<'a> {
 /// rather than silently widened.
 ///
 /// The rejection is precise. The filter is accepted when the projection is lossless (the table
-/// holds every combination of its per-table values), when a summary does not cross the grouping
-/// domains of two filtered tables, and when every table the filter restricts resolves the values
-/// of the filtered tables that restrict it, so no row it can see carries an unlisted combination.
-/// The context the projections are installed into replaces the filters it inherited on the columns
-/// it names, so those are cleared before the row check.
+/// holds every combination of its per-table values) and when every table the filter restricts
+/// resolves the values of the filtered tables that restrict it, so no row it can see carries an
+/// unlisted combination. The context the projections are installed into replaces the filters it
+/// inherited on the columns it names, so those are cleared before the row check.
 pub(crate) fn reject_correlated_table_filter(
     ev: &Evaluator<'_>,
     check: &CorrelationCheck<'_>,
@@ -317,13 +313,6 @@ pub(crate) fn reject_correlated_table_filter(
     }
     if table_filter_projection_is_lossless(table, groups) {
         return Ok(());
-    }
-    // A summary that groups by columns of two filtered tables crosses their grouping domains, so
-    // the per-table projections admit combinations the filter never listed. No row-level proof
-    // can settle that, so such a filter is refused.
-    let crossing: Vec<usize> = groups.keys().copied().filter(|filtered| check.grouped_tables.contains(filtered)).collect();
-    if crossing.len() >= 2 && !table_filter_projection_is_lossless_over(table, groups, &crossing) {
-        return Err(correlated_filter_error());
     }
     // The projection is only exact when no row the calling context can see carries an unlisted
     // combination: a table that reaches two filtered tables holds combinations the filter table
@@ -416,6 +405,23 @@ fn reaches_without(links: &[EffectiveLink], from: usize, to: usize, skip: usize)
         }
     }
     false
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Model-wide correlation scans computed in this thread. A test pins that the scan is
+    /// memoized and not repeated per group.
+    static CORRELATED_FILTER_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_correlated_filter_checks() {
+    CORRELATED_FILTER_CHECKS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn correlated_filter_checks() -> usize {
+    CORRELATED_FILTER_CHECKS.with(|count| count.get())
 }
 
 /// Whether projecting `table`'s columns per table would widen the rows of a model table.
@@ -540,6 +546,8 @@ fn correlated_filter_widens(
     let model_wide = match cached {
         Some(verdict) => verdict,
         None => {
+            #[cfg(test)]
+            CORRELATED_FILTER_CHECKS.with(|count| count.set(count.get() + 1));
             let verdict = verify(RowScope::ModelWide);
             cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert(key, verdict);
             verdict
@@ -4411,7 +4419,7 @@ impl<'a> Evaluator<'a> {
             }
             FilterOp::CorrelationCheck { table, groups } => {
                 let scope: &FilterContext = filters;
-                let check = CorrelationCheck { filters: scope, relationships: &scope.relationships, grouped_tables: &[] };
+                let check = CorrelationCheck { filters: scope, relationships: &scope.relationships };
                 reject_correlated_table_filter(self, &check, table, groups)
             }
             FilterOp::KeepFilters(inner_ops) => {

@@ -142,6 +142,107 @@ struct SummarizeColumnsArgs<'a> {
     expressions: Vec<(String, &'a BoundExpr, bool)>,
 }
 
+/// A correlated cross-table filter's combinations, kept to bound a summary's crossed group
+/// domain: the per-table projections alone admit combinations the filter never listed.
+#[derive(Clone)]
+struct CrossTableDomain {
+    /// The filter table's columns per model table: `(filter table position, model column)`.
+    groups: BTreeMap<usize, Vec<(usize, usize)>>,
+    /// Every listed row folded over `groups` in table/column order.
+    listed: BTreeSet<Vec<ScalarKey>>,
+}
+
+impl CrossTableDomain {
+    /// The domain a table filter imposes when its per-table projection is correlated.
+    fn new(table: &TableValue, groups: BTreeMap<usize, Vec<(usize, usize)>>) -> Option<Self> {
+        if groups.len() < 2 || crate::eval::table_filter_projection_is_lossless(table, &groups) {
+            return None;
+        }
+        let listed = table
+            .rows
+            .iter()
+            .map(|row| {
+                groups.values().flatten().map(|(position, _)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect()
+            })
+            .collect();
+        Some(Self { groups, listed })
+    }
+
+    /// The projection of this domain onto the selection's active group columns that the filter
+    /// table names. `None` when fewer than two crossing tables remain active (the per-table
+    /// projections already bound that domain) or a crossing table's grouped column is not named
+    /// by the filter table, so the candidate cannot be checked directly.
+    fn compile(&self, columns: &[ColumnRef], rolled: &BTreeSet<usize>) -> Option<CrossTableProjection> {
+        let mut flat_positions = Vec::new();
+        let mut column_indices = Vec::new();
+        let mut active_tables = 0usize;
+        let mut offset = 0usize;
+        for (table, entries) in &self.groups {
+            let mut matched = Vec::new();
+            for (index, column) in columns.iter().enumerate() {
+                if rolled.contains(&index) || column.table != *table {
+                    continue;
+                }
+                if let Some(entry_index) = entries.iter().position(|(_, model_column)| *model_column == column.column) {
+                    matched.push((index, offset + entry_index));
+                }
+            }
+            if !matched.is_empty() {
+                active_tables += 1;
+                for (index, position) in matched {
+                    column_indices.push(index);
+                    flat_positions.push(position);
+                }
+            } else if columns.iter().enumerate().any(|(index, column)| !rolled.contains(&index) && column.table == *table) {
+                return None;
+            }
+            offset += entries.len();
+        }
+        if active_tables < 2 {
+            return None;
+        }
+        let allowed = self.listed.iter().map(|row| flat_positions.iter().map(|position| row[*position].clone()).collect()).collect();
+        Some(CrossTableProjection { column_indices, allowed })
+    }
+}
+
+/// One cross-table domain projected onto a selection's active group columns.
+struct CrossTableProjection {
+    column_indices: Vec<usize>,
+    allowed: BTreeSet<Vec<ScalarKey>>,
+}
+
+impl CrossTableProjection {
+    /// Whether the candidate's projection onto the crossing tables' group columns is listed.
+    fn admits(&self, combination: &[Option<Scalar>]) -> bool {
+        let key: Vec<ScalarKey> = self
+            .column_indices
+            .iter()
+            .map(|index| {
+                combination.get(*index).and_then(Option::as_ref).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
+            })
+            .collect();
+        self.allowed.contains(&key)
+    }
+}
+
+/// The cross-table domain a filter argument contributes, if it spans two tables with a correlated
+/// projection. `KEEPFILTERS` keeps its inner filter's domain; removal modifiers contribute none.
+fn cross_table_domain_of_filter(ev: &Evaluator<'_>, evaluated: &EvaluatedFilter) -> Option<CrossTableDomain> {
+    match evaluated {
+        EvaluatedFilter::KeepFilters(inner) => cross_table_domain_of_filter(ev, inner),
+        EvaluatedFilter::Treatas { table, targets } => {
+            let mut groups: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+            for (position, (table_index, column_index)) in targets.iter().enumerate() {
+                groups.entry(*table_index).or_default().push((position, *column_index));
+            }
+            CrossTableDomain::new(table, groups)
+        }
+        EvaluatedFilter::Table(table) => CrossTableDomain::new(table, table_value_groups(ev, table, true)),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct LevelDef {
     visible: Vec<String>,
@@ -851,7 +952,9 @@ fn prepare_group(
             .with_column_origins(group.source.origins.clone());
         filters.mark_inherited();
         let inherited = filters.clone();
-        group_sets.extend(apply_table_values(ev, &rows, &mut filters, Some(&inherited), false, true, &[])?);
+        // The table argument was validated once for the whole call; a group's rows are a subset
+        // of it and must not repeat the model-wide correlation scan.
+        group_sets.extend(apply_table_values(ev, &rows, &mut filters, Some(&inherited), false, false)?);
     }
     for ((column, value), active) in group.columns.iter().zip(group.values).zip(group.active) {
         if !*active {
@@ -1026,7 +1129,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         let mut group_filters = ctx.filters.clone();
         group_filters.mark_inherited();
         let inherited = group_filters.clone();
-        apply_table_values(ev, &table, &mut group_filters, Some(&inherited), false, true, &[])?;
+        apply_table_values(ev, &table, &mut group_filters, Some(&inherited), false, true)?;
         let window_filters = Some(Rc::new(group_filters.clone()));
         let mut row = Vec::with_capacity(parsed.expressions.len());
         for (_, expression) in &parsed.expressions {
@@ -1037,6 +1140,16 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         let result = TableValue::new(columns, vec![row]).with_column_origins(origins);
         check_table_payload(&result, "SUMMARIZE")?;
         return Ok(result);
+    }
+    // The table argument's own rows are installed as filters for every group, which projects its
+    // multi-table columns per table. Validate that projection once for the whole call: every
+    // group's rows are a subset of the argument's, so validating per group would rerun the
+    // model-wide correlation scan for each group.
+    if !parsed.expressions.is_empty() {
+        let mut validation_filters = ctx.filters.clone();
+        validation_filters.mark_inherited();
+        let inherited = validation_filters.clone();
+        apply_table_values(ev, &table, &mut validation_filters, Some(&inherited), false, true)?;
     }
     let details = group_details(ev, &table, &layout.columns, &ctx.filters)?;
     let mut rows: Vec<SummaryRow> =
@@ -1320,13 +1433,16 @@ fn apply_level_filter(
     selection_filters: &mut FilterContext,
     level_filters: &mut FilterContext,
     inherited: &FilterContext,
-    grouped: &[usize],
+    domains: &mut Vec<CrossTableDomain>,
     ctx: &mut Context,
 ) -> Result<(), EvalError> {
     let evaluated = evaluate_filter_arg(ev, expr, ctx)?;
-    apply_evaluated_filter(ev, &evaluated, level_filters, inherited, grouped)?;
+    if let Some(domain) = cross_table_domain_of_filter(ev, &evaluated) {
+        domains.push(domain);
+    }
+    apply_evaluated_filter(ev, &evaluated, level_filters, inherited)?;
     if !matches!(expr, BoundExpr::Call { spec, .. } if spec.name == "NONVISUAL") {
-        apply_evaluated_filter(ev, &evaluated, selection_filters, inherited, grouped)?;
+        apply_evaluated_filter(ev, &evaluated, selection_filters, inherited)?;
     }
     Ok(())
 }
@@ -1357,7 +1473,7 @@ fn apply_filter_arg(
     ctx: &mut Context,
 ) -> Result<(), EvalError> {
     let evaluated = evaluate_filter_arg(ev, expr, ctx)?;
-    apply_evaluated_filter(ev, &evaluated, filters, inherited, &[])
+    apply_evaluated_filter(ev, &evaluated, filters, inherited)
 }
 
 /// Evaluates a filter argument once: every table, key set or predicate is computed here, so the
@@ -1431,7 +1547,6 @@ fn apply_evaluated_filter(
     evaluated: &EvaluatedFilter,
     filters: &mut FilterContext,
     inherited: &FilterContext,
-    grouped: &[usize],
 ) -> Result<(), EvalError> {
     match evaluated {
         EvaluatedFilter::KeepFilters(inner) => {
@@ -1441,7 +1556,7 @@ fn apply_evaluated_filter(
             // inner argument added are merged; re-appending the inherited ones would multiply
             // them with every filter argument.
             let mut applied = filters.clone();
-            apply_evaluated_filter(ev, inner, &mut applied, inherited, grouped)?;
+            apply_evaluated_filter(ev, inner, &mut applied, inherited)?;
             filters.intersect_scalar_filters(&applied);
             filters.merge_new_tuples(&applied.tuples);
         }
@@ -1459,7 +1574,7 @@ fn apply_evaluated_filter(
             let relationships = BTreeMap::new();
             crate::eval::reject_correlated_table_filter(
                 ev,
-                &crate::eval::CorrelationCheck { filters, relationships: &relationships, grouped_tables: grouped },
+                &crate::eval::CorrelationCheck { filters, relationships: &relationships },
                 table,
                 &by_table,
             )?;
@@ -1484,7 +1599,7 @@ fn apply_evaluated_filter(
             filters.set_argument(inherited, *table, *column, keys.iter().cloned());
         }
         EvaluatedFilter::Table(table) => {
-            apply_table_values(ev, table, filters, Some(inherited), true, true, grouped)?;
+            apply_table_values(ev, table, filters, Some(inherited), true, true)?;
         }
         EvaluatedFilter::RemoveAll => filters.clear_inherited(),
         EvaluatedFilter::RemoveTable(table) => filters.remove_inherited_table(*table),
@@ -1501,6 +1616,32 @@ fn filter_table_names_a_model_column(ev: &Evaluator<'_>, table: &TableValue) -> 
             || table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name)).is_some()
             || ev.model().tables_with_column(&column.name).len() == 1
     })
+}
+
+/// The model columns of `table` grouped per model table: `(table-row position, model column)`.
+fn table_value_groups(ev: &Evaluator<'_>, table: &TableValue, allow_name_fallback: bool) -> BTreeMap<usize, Vec<(usize, usize)>> {
+    let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    for (position, column) in table.columns.iter().enumerate() {
+        // The recorded origin names the model column exactly. The name lookup cannot: two tables
+        // may carry a column of that name, and the restriction would then land on the wrong one.
+        let recorded = table.origins.iter().any(Option::is_some);
+        let target = table.column_origin(position).or_else(|| {
+            if recorded {
+                return None;
+            }
+            match table.lineage {
+                Some(lineage) => ev.model().column_index(lineage, &column.name).map(|index| (lineage, index)),
+                None if allow_name_fallback => {
+                    let tables = ev.model().tables_with_column(&column.name);
+                    if tables.len() == 1 { ev.model().column_index(tables[0], &column.name).map(|index| (tables[0], index)) } else { None }
+                }
+                None => None,
+            }
+        });
+        let Some((table_index, column_index)) = target else { continue };
+        by_table.entry(table_index).or_default().push((position, column_index));
+    }
+    by_table
 }
 
 /// Turns a table filter into column filters. When the table keeps its lineage, its columns are
@@ -1523,32 +1664,11 @@ fn apply_table_values(
     inherited: Option<&FilterContext>,
     allow_name_fallback: bool,
     validate_correlation: bool,
-    grouped: &[usize],
 ) -> Result<Vec<(usize, usize, BTreeSet<ScalarKey>)>, EvalError> {
     // A table with several columns on one table is a set of *rows*, so its columns stay together as
     // a tuple filter; the per-column form below would admit value combinations the table never
     // held (`(A=1,B=1)` and `(A=2,B=2)` must not admit `(A=1,B=2)`).
-    let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    for (position, column) in table.columns.iter().enumerate() {
-        // The recorded origin names the model column exactly. The name lookup cannot: two tables
-        // may carry a column of that name, and the restriction would then land on the wrong one.
-        let recorded = table.origins.iter().any(Option::is_some);
-        let target = table.column_origin(position).or_else(|| {
-            if recorded {
-                return None;
-            }
-            match table.lineage {
-                Some(lineage) => ev.model().column_index(lineage, &column.name).map(|index| (lineage, index)),
-                None if allow_name_fallback => {
-                    let tables = ev.model().tables_with_column(&column.name);
-                    if tables.len() == 1 { ev.model().column_index(tables[0], &column.name).map(|index| (tables[0], index)) } else { None }
-                }
-                None => None,
-            }
-        });
-        let Some((table_index, column_index)) = target else { continue };
-        by_table.entry(table_index).or_default().push((position, column_index));
-    }
+    let by_table = table_value_groups(ev, table, allow_name_fallback);
     // Columns from several tables stay correlated only when the table holds every combination of
     // its per-table projections; a diagonal filter table would otherwise widen into independent
     // per-table filters. Reject it instead of installing the widened filter. An internal caller
@@ -1556,12 +1676,7 @@ fn apply_table_values(
     // projected per table either.
     if validate_correlation {
         let relationships = BTreeMap::new();
-        crate::eval::reject_correlated_table_filter(
-            ev,
-            &crate::eval::CorrelationCheck { filters, relationships: &relationships, grouped_tables: grouped },
-            table,
-            &by_table,
-        )?;
+        crate::eval::reject_correlated_table_filter(ev, &crate::eval::CorrelationCheck { filters, relationships: &relationships }, table, &by_table)?;
     }
     let mut applied = Vec::new();
     for (table_index, columns) in by_table {
@@ -1625,7 +1740,7 @@ fn window_selection_filters(ev: &Evaluator<'_>, table: &TableValue, base: &Filte
     let mut selection = base.clone();
     selection.mark_inherited();
     let inherited = selection.clone();
-    apply_table_values(ev, table, &mut selection, Some(&inherited), false, false, &[])?;
+    apply_table_values(ev, table, &mut selection, Some(&inherited), false, false)?;
     Ok(selection)
 }
 
@@ -1871,15 +1986,15 @@ fn selection_level_filters(
     selection: &[usize],
     base: (&FilterContext, &FilterContext),
     inherited: &FilterContext,
+    domains: &mut Vec<CrossTableDomain>,
     ctx: &mut Context,
 ) -> Result<(FilterContext, FilterContext), EvalError> {
     let mut selection_filters = base.0.clone();
     let mut level_filters = base.1.clone();
     for (dimension, depth) in parsed.dimensions.iter().zip(selection) {
-        let grouped: Vec<usize> = parsed.columns.iter().map(|column| column.table).collect();
         for expr in &dimension.grandtotal {
             if *depth == dimension.levels.len() {
-                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, &grouped, ctx)?;
+                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, domains, ctx)?;
             }
         }
         for (level, expr) in &dimension.filters {
@@ -1887,7 +2002,7 @@ fn selection_level_filters(
             // start: a filter after level L applies exactly to the selection that retains L
             // as its deepest level, and never to the grand total.
             if *depth + *level + 1 == dimension.levels.len() {
-                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, &grouped, ctx)?;
+                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, domains, ctx)?;
             }
         }
     }
@@ -2284,17 +2399,18 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     let is_removal = |evaluated: &EvaluatedFilter| {
         matches!(evaluated, EvaluatedFilter::RemoveAll | EvaluatedFilter::RemoveTable(_) | EvaluatedFilter::RemoveColumns(_))
     };
-    // The tables the summary groups by: a filter that correlates columns of two of them loses
-    // the pairing when the grouping domains are crossed.
-    let grouped: Vec<usize> = parsed.columns.iter().map(|column| column.table).collect();
+    // A correlated table filter cannot stay a per-table projection here: the summary's crossed
+    // group candidates must be restricted to the combinations the filter table lists.
+    let cross_domains: Vec<CrossTableDomain> =
+        evaluated_filters.iter().filter_map(|(evaluated, _)| cross_table_domain_of_filter(ev, evaluated)).collect();
     for removals_first in [true, false] {
         for (evaluated, non_visual) in &evaluated_filters {
             if is_removal(evaluated) != removals_first {
                 continue;
             }
-            apply_evaluated_filter(ev, evaluated, &mut group_filters, &inherited, &grouped)?;
+            apply_evaluated_filter(ev, evaluated, &mut group_filters, &inherited)?;
             if !*non_visual {
-                apply_evaluated_filter(ev, evaluated, &mut measure_filters, &inherited, &grouped)?;
+                apply_evaluated_filter(ev, evaluated, &mut measure_filters, &inherited)?;
             }
         }
     }
@@ -2315,8 +2431,10 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     let mut retained_bytes = 0usize;
     for selection in rollup_selections(&parsed.dimensions)? {
         let rolled = rolled_columns(&parsed.dimensions, &selection);
+        let mut selection_domains = cross_domains.clone();
         let (selection_filters, level_filters) =
-            selection_level_filters(ev, &parsed, &selection, (&measure_filters, &group_filters), &inherited, ctx)?;
+            selection_level_filters(ev, &parsed, &selection, (&measure_filters, &group_filters), &inherited, &mut selection_domains, ctx)?;
+        let crossing: Vec<CrossTableProjection> = selection_domains.iter().filter_map(|domain| domain.compile(&parsed.columns, &rolled)).collect();
         let (domains, combinations) = group_domains(ev, &parsed, &rolled, &level_filters);
         let flags = selection_flags(&parsed, &selection);
         let auto_exist = single_table.and_then(|table| single_table_projection(ev, &parsed, &rolled, table, &level_filters));
@@ -2360,6 +2478,9 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             flags: &flags,
         };
         for combination in products {
+            if !crossing.iter().all(|projection| projection.admits(&combination)) {
+                continue;
+            }
             if !candidate_exists(ev, &scope, &combination) {
                 continue;
             }
@@ -3434,5 +3555,44 @@ mod tests {
     fn a_missing_inner_flag_never_rolls_on_its_own() {
         let states = rollup_level_states(2, &[vec![0, 1]], &[false, true]).expect("levels");
         assert_eq!(states, vec![vec![false, false], vec![false, true]]);
+    }
+
+    /// A `SUMMARIZE` whose table argument spans several tables validates the argument once, not
+    /// once per group: per-group validation reran the model-wide correlation scan for every group.
+    #[test]
+    fn summarize_validates_a_multi_table_argument_once() {
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from_table: &str, from_column: &str, to_table: &str, to_column: &str| Relationship {
+            from_table: from_table.into(),
+            from_column: from_column.into(),
+            to_table: to_table.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let mut rows = Vec::new();
+        for z in 0..3i64 {
+            for key in 1..=2i64 {
+                rows.push(vec![Scalar::Integer(key), Scalar::Integer(key), Scalar::Integer(z)]);
+            }
+        }
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![int("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![int("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "C".into(), columns: vec![int("Z")], rows: (0..3i64).map(|z| vec![Scalar::Integer(z)]).collect() },
+                ModelTable { name: "Fact".into(), columns: vec![int("AK"), int("BJ"), int("CZ")], rows },
+            ],
+            relationships: vec![relationship("Fact", "AK", "A", "K"), relationship("Fact", "BJ", "B", "J"), relationship("Fact", "CZ", "C", "Z")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression(r#"SUMMARIZE(SUMMARIZE(Fact, A[K], B[J], C[Z]), C[Z], "N", 1)"#).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        crate::eval::reset_correlated_filter_checks();
+        let table = evaluator.evaluate_table(&bound).expect("evaluate");
+        assert_eq!(table.rows.len(), 3, "one row per C value");
+        assert_eq!(crate::eval::correlated_filter_checks(), 1, "the multi-table argument is validated once, not per group");
     }
 }

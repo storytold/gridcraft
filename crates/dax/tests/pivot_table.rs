@@ -1916,6 +1916,84 @@ fn blank_leaf_preparation_checks_the_whole_context() {
 }
 
 #[test]
+fn an_intermediate_table_slicer_keeps_orphans_in_the_blank_row() {
+    // Row field Category[Name] (Sales -> Product -> Category) with a Product[Color] slicer. A Red
+    // product's CategoryKey matches no Category row, and no table has a BLANK key. The field's own
+    // table has no slicer, so its virtual all-BLANK row admits the orphan into the BLANK row even
+    // though the intermediate Product slicer lacks BLANK.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+        from_table: from.into(),
+        from_column: from_column.into(),
+        to_table: to.into(),
+        to_column: to_column.into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    let build = |ragged: bool| {
+        let mut tables = vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(60)], vec![Scalar::Integer(2), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![column("Key", "Int64"), column("CategoryKey", "Int64"), column("Color", "String")],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(99), Scalar::String("Red".into())],
+                    vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::String("Red".into())],
+                ],
+            },
+            ModelTable {
+                name: "Category".into(),
+                columns: vec![column("Key", "Int64"), column("Name", "String")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("X".into())], vec![Scalar::Integer(2), Scalar::String("Y".into())]],
+            },
+        ];
+        if ragged {
+            tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        let mut model = DataModel {
+            tables,
+            relationships: vec![relationship("Sales", "ProductKey", "Product", "Key"), relationship("Product", "CategoryKey", "Category", "Key")],
+            measures: vec![Measure {
+                name: "Total Sales".into(),
+                formula: "SUM(Sales[Amount])".into(),
+                table: Some("Sales".into()),
+                format: None,
+                expr: None,
+            }],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for row_scan in [false, true] {
+        let model = build(row_scan);
+        let table = PivotTable::new("blank leaf", "Total Sales")
+            .with_row_fields(vec!["Category[Name]".into()])
+            .with_filter(PivotFilter::new("Product[Color]", [Scalar::String("Red".into())]))
+            .with_grand_totals(true)
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0)],
+                vec![Scalar::String("X".into()), Scalar::Decimal(10.0)],
+                vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+            ],
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
 fn blank_leaf_preparation_considers_intermediate_table_slicers() {
     // The grouped field lies on Category; the Product slicer admits orphan Sales key 99 through the
     // physical BLANK-key Product row, so the BLANK leaf must be prepared from the hop path too.
