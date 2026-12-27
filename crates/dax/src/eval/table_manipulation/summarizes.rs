@@ -1440,24 +1440,27 @@ fn apply_evaluated_filter(
             // Targets on one table describe row pairs, not independent value sets: installing
             // `{1,2}` on A and B would admit `(A=1,B=2)` when the source only held `(1,1)` and
             // `(2,2)`.
-            let mut by_table: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-            for (position, (target_table, _)) in targets.iter().enumerate() {
-                by_table.entry(*target_table).or_default().push(position);
+            let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+            for (position, (target_table, target_column)) in targets.iter().enumerate() {
+                by_table.entry(*target_table).or_default().push((position, *target_column));
             }
-            for (target_table, positions) in by_table {
-                if positions.len() == 1 {
-                    let position = positions[0];
-                    let column = targets[position].1;
+            // Targets on different tables drop the tuples that tie the columns together, so each
+            // table's columns become independent filters: exact only when the table holds every
+            // combination of its per-table projections.
+            crate::eval::reject_correlated_table_filter(table, &by_table)?;
+            for (target_table, entries) in by_table {
+                if entries.len() == 1 {
+                    let (position, column) = entries[0];
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
                     filters.set_argument(inherited, target_table, column, keys);
                 } else {
-                    let columns: Vec<usize> = positions.iter().map(|position| targets[*position].1).collect();
+                    let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
                     // The tuple filter replaces the inherited filter on its own columns, but a
                     // sibling argument's restriction on them stays: the arguments of a call are
                     // ANDed, so `Grid[A] = 1` and a `TREATAS` on `Grid[A]` leave no row,
                     // whichever order they come in.
                     filters.replace_columns(inherited, target_table, &columns);
-                    let rows = table.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect());
+                    let rows = table.rows.iter().map(|row| entries.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect());
                     filters.push_tuples(target_table, columns, rows)?;
                 }
             }
@@ -1529,6 +1532,10 @@ fn apply_table_values(
         let Some((table_index, column_index)) = target else { continue };
         by_table.entry(table_index).or_default().push((position, column_index));
     }
+    // Columns from several tables stay correlated only when the table holds every combination of
+    // its per-table projections; a diagonal filter table would otherwise widen into independent
+    // per-table filters. Reject it instead of installing the widened filter.
+    crate::eval::reject_correlated_table_filter(table, &by_table)?;
     let mut applied = Vec::new();
     for (table_index, columns) in by_table {
         if columns.len() > 1 {

@@ -1579,6 +1579,156 @@ fn multi_hop_label_keeps_the_last_hop_dimension_membership() {
 }
 
 #[test]
+fn crossfilter_disables_the_derived_source_membership() {
+    // "X" is reached through Category key 2 (the intermediate BLANK-key Product row) and key 1:
+    // the source-side membership Sales[ProductKey]={1} keeps the orphan 60 out of the X cell.
+    // `CROSSFILTER(Sales[ProductKey], Product[ProductKey], NONE)` turns that path off, so the
+    // derived restriction must give way to the unrestricted total (70) instead of answering 10.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+        from_table: from.into(),
+        from_column: from_column.into(),
+        to_table: to.into(),
+        to_column: to_column.into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    let build = |ragged: bool| {
+        let mut tables = vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(99), Scalar::Integer(60)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![column("ProductKey", "Int64"), column("CategoryKey", "Int64")],
+                rows: vec![vec![Scalar::Blank, Scalar::Integer(2)], vec![Scalar::Integer(1), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Category".into(),
+                columns: vec![column("CategoryKey", "Int64"), column("Name", "String")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("X".into())], vec![Scalar::Integer(2), Scalar::String("X".into())]],
+            },
+        ];
+        if ragged {
+            tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        let measure =
+            |name: &str, formula: &str| Measure { name: name.into(), formula: formula.into(), table: Some("Sales".into()), format: None, expr: None };
+        let mut model = DataModel {
+            tables,
+            relationships: vec![
+                relationship("Sales", "ProductKey", "Product", "ProductKey"),
+                relationship("Product", "CategoryKey", "Category", "CategoryKey"),
+            ],
+            measures: vec![
+                measure("Total Sales", "SUM(Sales[Amount])"),
+                measure("NoFlow", "CALCULATE(SUM(Sales[Amount]), CROSSFILTER(Sales[ProductKey], Product[ProductKey], NONE))"),
+            ],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for row_scan in [false, true] {
+        let model = build(row_scan);
+        let table = PivotTable::new("hop", "Total Sales")
+            .with_row_fields(vec!["Category[Name]".into()])
+            .with_values(vec!["Total Sales".to_string(), "NoFlow".to_string()])
+            .with_grand_totals(true)
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0), Scalar::Decimal(70.0)],
+                vec![Scalar::String("X".into()), Scalar::Decimal(10.0), Scalar::Decimal(70.0)],
+                vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0), Scalar::Decimal(70.0)],
+            ],
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
+fn another_columns_slicer_preserves_the_orphan_blank_leaf_membership() {
+    // The slicer is on Item[Color], not on the grouped Item[Name]. Color="Red" selects the
+    // physical BLANK-key row ("Unknown", "Red"), which admits the orphan fact 60, yet the cell's
+    // own Name=BLANK filter excluded that row and returned an empty BLANK leaf. The leaf is now
+    // narrowed to the orphan-admitting member ("Unknown") so the BLANK cell keeps 60 and the
+    // grand total stays 70.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let build = |ragged: bool| {
+        let mut tables = vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("Key", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(99), Scalar::Integer(60)]],
+            },
+            ModelTable {
+                name: "Item".into(),
+                columns: vec![column("Key", "Int64"), column("Name", "String"), column("Color", "String")],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::String("Widget".into()), Scalar::String("Red".into())],
+                    vec![Scalar::Blank, Scalar::String("Unknown".into()), Scalar::String("Red".into())],
+                ],
+            },
+        ];
+        if ragged {
+            tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        let mut model = DataModel {
+            tables,
+            relationships: vec![Relationship {
+                from_table: "Sales".into(),
+                from_column: "Key".into(),
+                to_table: "Item".into(),
+                to_column: "Key".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: vec![Measure {
+                name: "Total Sales".into(),
+                formula: "SUM(Sales[Amount])".into(),
+                table: Some("Sales".into()),
+                format: None,
+                expr: None,
+            }],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for row_scan in [false, true] {
+        let model = build(row_scan);
+        let table = PivotTable::new("orphan", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_filter(PivotFilter::new("Item[Color]", [Scalar::String("Red".into())]))
+            .with_grand_totals(true)
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0)],
+                vec![Scalar::String("Widget".into()), Scalar::Decimal(10.0)],
+                vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+            ],
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
 fn pivot_measures_do_not_inherit_another_measures_active_path_scratch() {
     let rows: Vec<Vec<Scalar>> = (0..=1_000_000).map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank]).collect();
     let mut model = DataModel {

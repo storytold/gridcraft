@@ -220,6 +220,46 @@ pub(crate) fn row_bytes(row: &[Scalar]) -> usize {
     row.iter().map(scalar_bytes).sum()
 }
 
+/// Whether projecting a filter `table`'s columns onto their model tables loses a cross-table
+/// correlation.
+///
+/// `groups` maps each model table to its `(table row position, model column)` pairs. Installing
+/// each table's columns as an independent filter admits every combination of the per-table
+/// projections, so that projection is exact only when the table's distinct folded rows are the
+/// full product of its per-table projections: a single combination or an uncorrelated grid stays
+/// valid, while a diagonal or otherwise constrained cross-table table would silently widen and is
+/// rejected. One table (or none) keeps its own row tuples and is always lossless here.
+pub(crate) fn table_filter_projection_is_lossless(table: &TableValue, groups: &BTreeMap<usize, Vec<(usize, usize)>>) -> bool {
+    if groups.len() < 2 {
+        return true;
+    }
+    let cells = |row: &[Scalar], entries: &[(usize, usize)]| -> Vec<ScalarKey> {
+        entries.iter().map(|(position, _)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect()
+    };
+    let distinct: BTreeSet<Vec<ScalarKey>> = table.rows.iter().map(|row| groups.values().flat_map(|entries| cells(row, entries)).collect()).collect();
+    if distinct.len() <= 1 {
+        return true;
+    }
+    let product = groups
+        .values()
+        .map(|entries| table.rows.iter().map(|row| cells(row, entries)).collect::<BTreeSet<Vec<ScalarKey>>>().len())
+        .try_fold(1usize, usize::checked_mul);
+    product == Some(distinct.len())
+}
+
+/// A filter table's columns on several tables cannot be projected table by table when the rows
+/// correlate them: installing each table's value sets independently would admit combinations the
+/// filter never held (for example the two diagonal pairs of `FILTER(CROSSJOIN(A, B), A = B)`).
+/// The evaluator does not carry a cross-table tuple constraint yet, so such a filter is rejected
+/// rather than silently widened.
+pub(crate) fn reject_correlated_table_filter(table: &TableValue, groups: &BTreeMap<usize, Vec<(usize, usize)>>) -> Result<(), EvalError> {
+    if table_filter_projection_is_lossless(table, groups) {
+        return Ok(());
+    }
+    Err(EvalError::new(
+        "a CALCULATE filter table that draws columns from several tables must hold every combination of its per-table values; a correlated cross-table filter cannot be applied",
+    ))
+}
 /// Projects a multi-column filter onto the columns an `ALLEXCEPT` keeps: the restriction on the
 /// kept columns survives, and a group that constrains none of them goes away.
 fn project_onto(group: &TupleGroup, keep: &BTreeSet<usize>) -> Option<TupleGroup> {
@@ -291,14 +331,31 @@ pub(crate) struct ColumnFilterSnapshot {
     sibling: bool,
 }
 
+/// One originating label column's derived key set and the provenance of that derivation.
+#[derive(Clone, Debug, PartialEq)]
+struct MembershipOrigin {
+    /// The label column whose filter produced the restriction.
+    column: (usize, usize),
+    /// The key set on the restricted column derived from the origin's filter.
+    keys: BTreeSet<ScalarKey>,
+    /// The (folded) label the cell holds: a context transition keeps the restriction when it
+    /// stays on that label or comes from the current filtered selection (`VALUES(label)`), and
+    /// drops it for any other label reached from a filter-clearing table (`ALL(label)`,
+    /// `ALL(table)`).
+    label: ScalarKey,
+    /// The model relationships whose filtering path carries the origin's label filter to the
+    /// restricted column. The derived restriction is installed as a source-table filter, so it is
+    /// only valid while every one of those paths filters one-to-many: disabling one
+    /// (`CROSSFILTER(..., NONE)`, or a `USERELATIONSHIP` that turns the pair's other link off)
+    /// drops the derivation and restores the explicit filter. A restriction derived from the
+    /// label column's own table has no propagation step and depends on no relationship.
+    relationships: BTreeSet<usize>,
+}
+
 /// One membership restriction on a key column and the label filters it was derived from.
 #[derive(Clone, Debug, PartialEq)]
 struct Membership {
-    /// Each originating label column with the key set derived from it and the (folded) label the
-    /// cell holds: a context transition keeps the restriction when it stays on that label or
-    /// comes from the current filtered selection (`VALUES(label)`), and drops it for any other
-    /// label reached from a filter-clearing table (`ALL(label)`, `ALL(table)`).
-    origins: Vec<((usize, usize), BTreeSet<ScalarKey>, ScalarKey)>,
+    origins: Vec<MembershipOrigin>,
     /// The explicit filter on the key column before any derived restriction was applied.
     explicit: Option<BTreeSet<ScalarKey>>,
 }
@@ -307,10 +364,10 @@ impl Membership {
     /// The stored filter: the explicit filter intersected with every origin's key set.
     fn merged(&self) -> BTreeSet<ScalarKey> {
         let mut merged = self.explicit.clone();
-        for (_, keys, _) in &self.origins {
+        for origin in &self.origins {
             merged = Some(match merged {
-                Some(current) => fold_intersect(&current, keys),
-                None => keys.clone(),
+                Some(current) => fold_intersect(&current, &origin.keys),
+                None => origin.keys.clone(),
             });
         }
         merged.unwrap_or_default()
@@ -329,16 +386,25 @@ impl FilterContext {
     /// stored filter is the explicit filter that was on the column intersected with every origin's
     /// key set; direct-filter readers see only the explicit part, and removing or replacing an
     /// origin drops its key set (restoring the explicit filter once no origin remains).
-    pub(crate) fn set_membership(&mut self, table: usize, column: usize, origin: (usize, usize), keys: &BTreeSet<ScalarKey>, label: &ScalarKey) {
+    pub(crate) fn set_membership(
+        &mut self,
+        table: usize,
+        column: usize,
+        origin: (usize, usize),
+        keys: &BTreeSet<ScalarKey>,
+        label: &ScalarKey,
+        relationships: &BTreeSet<usize>,
+    ) {
         let key = (table, column);
         let label = folded_key(label);
         let entry = self.membership.entry(key).or_insert_with(|| Membership { origins: Vec::new(), explicit: self.filters.get(&key).cloned() });
-        match entry.origins.iter_mut().find(|(existing, _, _)| *existing == origin) {
-            Some((_, existing, existing_label)) => {
-                *existing = keys.clone();
-                *existing_label = label;
+        match entry.origins.iter_mut().find(|existing| existing.column == origin) {
+            Some(existing) => {
+                existing.keys = keys.clone();
+                existing.label = label;
+                existing.relationships = relationships.clone();
             }
-            None => entry.origins.push((origin, keys.clone(), label)),
+            None => entry.origins.push(MembershipOrigin { column: origin, keys: keys.clone(), label, relationships: relationships.clone() }),
         }
         let merged = entry.merged();
         self.filters.insert(key, merged);
@@ -347,12 +413,12 @@ impl FilterContext {
 
     /// Drops the origins `matches` selects and recomputes each affected key column's stored
     /// filter, restoring the explicit filter (or removing the filter) when no origin remains.
-    fn drop_membership_origins(&mut self, mut matches: impl FnMut((usize, usize), (usize, usize)) -> bool) {
+    fn drop_membership_origins(&mut self, mut matches: impl FnMut((usize, usize), &MembershipOrigin) -> bool) {
         let keys: Vec<(usize, usize)> = self.membership.keys().copied().collect();
         for key in keys {
             let Some(entry) = self.membership.get_mut(&key) else { continue };
             let before = entry.origins.len();
-            entry.origins.retain(|(origin, _, _)| !matches(key, *origin));
+            entry.origins.retain(|origin| !matches(key, origin));
             if entry.origins.len() == before {
                 continue;
             }
@@ -374,6 +440,33 @@ impl FilterContext {
                 self.filters.insert(key, merged);
             }
         }
+    }
+
+    /// Drops the derived origins whose propagation path includes a relationship that no longer
+    /// filters one-to-many under the current relationship overrides (`CROSSFILTER(..., NONE)` or
+    /// a `USERELATIONSHIP` that deactivates the link). The restriction was installed as a
+    /// source-table filter, so while the path is off it must give way to the explicit filter,
+    /// exactly as the relationship-propagated label filter it was derived from does.
+    pub(crate) fn drop_disabled_relationship_memberships(&mut self, relationships: &[crate::model::Relationship]) {
+        let disabled: BTreeSet<usize> = self
+            .membership
+            .values()
+            .flat_map(|entry| entry.origins.iter())
+            .flat_map(|origin| origin.relationships.iter().copied())
+            .filter(|index| {
+                let Some(relationship) = relationships.get(*index) else { return true };
+                let flow = self
+                    .relationships
+                    .get(index)
+                    .copied()
+                    .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+                !flow.one_to_many
+            })
+            .collect();
+        if disabled.is_empty() {
+            return;
+        }
+        self.drop_membership_origins(|_, origin| origin.relationships.iter().any(|index| disabled.contains(index)));
     }
 
     /// Drops any membership entry stored on `key` without restoring its explicit filter; used when
@@ -427,7 +520,7 @@ impl FilterContext {
         let mut keys: BTreeSet<(usize, usize)> = BTreeSet::new();
         keys.insert(target);
         for (key, entry) in &self.membership {
-            if entry.origins.iter().any(|(origin, _, _)| *origin == target) {
+            if entry.origins.iter().any(|origin| origin.column == target) {
                 keys.insert(*key);
             }
         }
@@ -464,7 +557,7 @@ impl FilterContext {
 
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
         let target = (table, column);
-        self.drop_membership_origins(|_, origin| origin == target);
+        self.drop_membership_origins(|_, origin| origin.column == target);
         self.drop_membership_key(target);
         self.filters.insert(target, values.into_iter().collect());
         self.sibling_columns.remove(&target);
@@ -475,7 +568,7 @@ impl FilterContext {
         for key in dropped {
             self.membership.remove(&key);
         }
-        self.drop_membership_origins(|_, origin| origin.0 == table);
+        self.drop_membership_origins(|_, origin| origin.column.0 == table);
         self.filters.retain(|(t, _), _| *t != table);
         self.tuples.remove(&table);
         self.sibling_columns.retain(|(t, _)| *t != table);
@@ -488,7 +581,7 @@ impl FilterContext {
     fn remove_inherited_column(&mut self, table: usize, column: usize) {
         let target = (table, column);
         self.drop_membership_key(target);
-        self.drop_membership_origins(|_, origin| origin == target);
+        self.drop_membership_origins(|_, origin| origin.column == target);
         if !self.sibling_columns.contains(&target) {
             self.filters.remove(&target);
             self.sibling_columns.remove(&target);
@@ -549,7 +642,7 @@ impl FilterContext {
     pub(crate) fn remove_column(&mut self, table: usize, column: usize) {
         let target = (table, column);
         self.drop_membership_key(target);
-        self.drop_membership_origins(|_, origin| origin == target);
+        self.drop_membership_origins(|_, origin| origin.column == target);
         self.filters.remove(&target);
         self.sibling_columns.remove(&target);
         self.drop_column_from_tuples(table, column, false);
@@ -581,7 +674,7 @@ impl FilterContext {
             .membership
             .iter()
             .filter(|(position, entry)| {
-                transitioned.contains_key(position) && entry.origins.iter().all(|(origin, _, _)| transitioned.contains_key(origin))
+                transitioned.contains_key(position) && entry.origins.iter().all(|origin| transitioned.contains_key(&origin.column))
             })
             .map(|(position, _)| *position)
             .collect();
@@ -590,22 +683,22 @@ impl FilterContext {
         }
         let mut moved: BTreeSet<(usize, usize)> = BTreeSet::new();
         for entry in self.membership.values() {
-            for (origin, _, label) in &entry.origins {
-                let Some(value) = transitioned.get(origin) else { continue };
-                let admitted = self.filters.get(origin).is_some_and(|allowed| allowed.iter().any(|key| folded_key(key) == *value));
+            for origin in &entry.origins {
+                let Some(value) = transitioned.get(&origin.column) else { continue };
+                let admitted = self.filters.get(&origin.column).is_some_and(|allowed| allowed.iter().any(|key| folded_key(key) == *value));
                 // A transition from a table that cleared the origin column's filter (`ALL(label)`,
                 // `ALL(table)`) drops the membership that column produced, so the transition
                 // evaluates the whole label domain instead of the cell's own label. A transition
                 // from the current selection (`VALUES`, an ordinary table) keeps the membership
                 // for the cell's own label and for every label the origin's filter admits.
-                let keep = !cleared.contains(origin) && (*value == *label || admitted);
+                let keep = !cleared.contains(&origin.column) && (*value == origin.label || admitted);
                 if !keep {
-                    moved.insert(*origin);
+                    moved.insert(origin.column);
                 }
             }
         }
         if !moved.is_empty() {
-            self.drop_membership_origins(|_, origin| moved.contains(&origin));
+            self.drop_membership_origins(|_, origin| moved.contains(&origin.column));
         }
         let mut by_table: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         for (table, column, key) in &cells {
@@ -692,7 +785,7 @@ impl FilterContext {
         let values: BTreeSet<ScalarKey> = values.into_iter().collect();
         let target = (table, column);
         self.drop_membership_key(target);
-        self.drop_membership_origins(|_, origin| origin == target);
+        self.drop_membership_origins(|_, origin| origin.column == target);
         // The arguments of a call are ANDed. The entry is a sibling argument's filter when this
         // call installed it (tracked per call, not by comparing values, because a sibling may
         // install the same set as the outer context); otherwise it is inherited and replaced.
@@ -718,7 +811,7 @@ impl FilterContext {
         for key in dropped {
             self.membership.remove(&key);
         }
-        self.drop_membership_origins(|_, origin| origin.0 == table && !keep.contains(&origin.1));
+        self.drop_membership_origins(|_, origin| origin.column.0 == table && !keep.contains(&origin.column.1));
         self.filters.retain(|(filter_table, column), _| *filter_table != table || keep.contains(column));
         self.sibling_columns.retain(|(filter_table, column)| *filter_table != table || keep.contains(column));
         let Some(groups) = self.tuples.get_mut(&table) else { return };
@@ -746,7 +839,7 @@ impl FilterContext {
         for key in &supplied {
             self.drop_membership_key(*key);
         }
-        self.drop_membership_origins(|_, origin| supplied.contains(&origin));
+        self.drop_membership_origins(|_, origin| supplied.contains(&origin.column));
         for column in columns {
             // Only an inherited entry gives way: a filter a sibling argument installed stays, so
             // the row scan intersects the two instead of the later argument deleting the earlier.
@@ -3509,6 +3602,7 @@ impl<'a> Evaluator<'a> {
                     };
                     by_table.entry(target_table).or_default().push((index, target_column));
                 }
+                reject_correlated_table_filter(&table, &by_table)?;
                 let mut ops = Vec::new();
                 for (target_table, targets) in by_table {
                     // Filtering a date dimension's relationship key clears the other inherited
@@ -3611,6 +3705,7 @@ impl<'a> Evaluator<'a> {
                 if by_table.is_empty() {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 }
+                reject_correlated_table_filter(&table, &by_table)?;
                 let mut ops = Vec::new();
                 for (table_index, entries) in by_table {
                     let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
@@ -3754,6 +3849,12 @@ impl<'a> Evaluator<'a> {
                 for (index, flow) in overrides {
                     filters.relationships.insert(*index, *flow);
                 }
+                // A pivot's derived source-key membership was installed because the path from the
+                // label's dimension to the source table filters one-to-many; a modifier that turns
+                // one of those relationships off (`CROSSFILTER(..., NONE)`, `USERELATIONSHIP`
+                // switching the pair) invalidates it, restoring the explicit filter so the cell
+                // answers the unrestricted rows instead of the stale derived key set.
+                filters.drop_disabled_relationship_memberships(&self.model.relationships);
                 if let Some((pair, index)) = selected {
                     filters.lookup_selection.insert(*pair, *index);
                 }
@@ -3768,6 +3869,7 @@ impl<'a> Evaluator<'a> {
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
                 }
+                filters.drop_disabled_relationship_memberships(&self.model.relationships);
                 for (pair, chosen) in narrowed.lookup_selection {
                     filters.lookup_selection.insert(pair, chosen);
                 }

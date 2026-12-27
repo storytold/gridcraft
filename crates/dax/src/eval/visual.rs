@@ -680,11 +680,7 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
             sum / divisor
         } else {
             let scale = values.iter().fold(0.0f64, |largest, value| largest.max(value.abs()));
-            if scale > 0.0 {
-                (values.iter().map(|value| value / scale).sum::<f64>() / divisor) * scale
-            } else {
-                0.0
-            }
+            if scale > 0.0 { (values.iter().map(|value| value / scale).sum::<f64>() / divisor) * scale } else { 0.0 }
         };
         Ok(Scalar::Decimal(mean))
     }

@@ -449,6 +449,12 @@ impl<'a> Plan<'a> {
                 related_source_key_sets.entry(key).or_insert_with(|| field_source_key_sets(model, table, field, &hop_lookups));
             }
         }
+        let evaluator = Evaluator::new(model).map_err(PivotError::from)?;
+        let blank = crate::value::folded_key(&ScalarKey::Blank);
+        let mut slicer_context = FilterContext::default();
+        for ((filter_table, column), allowed) in &merged_slicers {
+            slicer_context.set(*filter_table, *column, allowed.clone());
+        }
         let mut blank_leaves: BTreeMap<(usize, usize), BlankLeaf> = BTreeMap::new();
         let mut blank_source_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
         for field in row_fields.iter().chain(&column_fields) {
@@ -456,20 +462,38 @@ impl<'a> Plan<'a> {
             if field.hops.is_empty() || blank_leaves.contains_key(&key) {
                 continue;
             }
-            let Some(slicer) = merged_slicers.get(&key) else { continue };
-            if slicer.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::folded_key(&ScalarKey::Blank)) {
+            // A slicer on the grouped column that already selects the BLANK member needs no
+            // derived leaf: the virtual BLANK group matches it directly.
+            if merged_slicers.get(&key).is_some_and(|slicer| slicer.iter().any(|allowed| crate::value::folded_key(allowed) == blank)) {
                 continue;
             }
+            // A slicer on another column of the same table can also admit orphan facts through a
+            // physical BLANK-key row: the cell's own label filter would exclude that row, so the
+            // BLANK leaf must be prepared from the whole slicer context too.
+            let same_table_slicer_lacks_blank = merged_slicers.iter().any(|((filter_table, _), allowed)| {
+                *filter_table == field.field.table && !allowed.iter().any(|member| crate::value::folded_key(member) == blank)
+            });
+            if !merged_slicers.contains_key(&key) && !same_table_slicer_lacks_blank {
+                continue;
+            }
+            // The labels the complete slicer context leaves visible on the field's table that can
+            // admit orphans: a label whose dimension row has a BLANK key at some hop of the
+            // field's path (or is reached through one) qualifies. Every other selected member must
+            // stay out of the BLANK leaf.
             let orphan_labels = orphan_admitting_labels(model, field);
-            let members: BTreeSet<ScalarKey> =
-                slicer.iter().filter(|allowed| orphan_labels.contains(&crate::value::folded_key(allowed))).cloned().collect();
+            let members: BTreeSet<ScalarKey> = evaluator
+                .table(field.field.table, &slicer_context)
+                .column(field.field.column)
+                .into_iter()
+                .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
+                .filter(|label| orphan_labels.contains(label))
+                .collect();
             if !members.is_empty() {
                 let lookups = hop_key_lookups(model, std::iter::once(field));
                 blank_source_keys.insert(key, blank_source_keys_for(model, table, field, &lookups));
             }
             blank_leaves.insert(key, BlankLeaf { members });
         }
-        let evaluator = Evaluator::new(model).map_err(PivotError::from)?;
         Ok(Plan {
             model,
             evaluator,
@@ -686,6 +710,10 @@ impl<'a> Plan<'a> {
     ) {
         let key = (field.field.table, field.field.column);
         let folded = crate::value::folded_key(&ScalarKey::from(value));
+        // The source table's derived key membership depends on every relationship along the
+        // field's path still filtering one-to-many: a `CROSSFILTER(..., NONE)` on one of them must
+        // drop the derived part. The dimension's own key membership has no propagation step.
+        let source_relationships: BTreeSet<usize> = field.hops.iter().map(|hop| hop.relationship).collect();
         if let Some(hop) = field.hops.last() {
             match narrowed.get(&key) {
                 Some(existing) if *existing == folded => return,
@@ -703,7 +731,7 @@ impl<'a> Plan<'a> {
                 if let Some(leaf) = self.blank_leaves.get(&key) {
                     context.set(key.0, key.1, leaf.members.iter().cloned());
                     if let (Some(source_keys), Some(first)) = (self.blank_source_keys.get(&key), field.hops.first()) {
-                        context.set_membership(self.table, first.from_column, key, source_keys, &ScalarKey::Blank);
+                        context.set_membership(self.table, first.from_column, key, source_keys, &ScalarKey::Blank, &source_relationships);
                     }
                     return;
                 }
@@ -713,13 +741,13 @@ impl<'a> Plan<'a> {
                 // first-hop source key to the complete chains that end in this label, so an
                 // intermediate BLANK-key row cannot admit orphan source rows into the cell.
                 if let (Some(keys), Some(first)) = (self.related_source_key_sets.get(&key).and_then(|sets| sets.get(&folded)), field.hops.first()) {
-                    context.set_membership(self.table, first.from_column, key, keys, &folded);
+                    context.set_membership(self.table, first.from_column, key, keys, &folded, &source_relationships);
                 }
                 // Keep the last-hop dimension restriction too: a source-table restriction cannot
                 // propagate backwards through a one-way relationship, so a measure over the
                 // dimension must still see only the label's keyed rows.
                 if let Some(keys) = self.related_key_sets.get(&key).and_then(|sets| sets.get(&folded)) {
-                    context.set_membership(field.field.table, hop.to_column, key, keys, &folded);
+                    context.set_membership(field.field.table, hop.to_column, key, keys, &folded, &BTreeSet::new());
                 }
                 return;
             } else if hop.to_column != field.field.column {
@@ -727,7 +755,7 @@ impl<'a> Plan<'a> {
                 // Only a label a BLANK-key row shares needs its row identity; an ordinary label
                 // keeps the label-only filter.
                 if let Some(keys) = self.related_key_sets.get(&key).and_then(|sets| sets.get(&folded)) {
-                    context.set_membership(field.field.table, hop.to_column, key, keys, &folded);
+                    context.set_membership(field.field.table, hop.to_column, key, keys, &folded, &BTreeSet::new());
                 }
                 return;
             }

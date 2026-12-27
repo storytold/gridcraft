@@ -3182,4 +3182,65 @@ mod inner {
         let table = evaluator(&model).evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {error}"));
         assert!(table.rows.is_empty());
     }
+
+    /// Two disconnected dimensions and a Fact carrying all four `(A, B)` combinations.
+    fn cross_table_filter_model() -> DataModel {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BJ")],
+                    rows: (1..=2i64).flat_map(|a| (1..=2i64).map(move |b| vec![Scalar::Integer(a), Scalar::Integer(b)])).collect(),
+                },
+            ],
+            relationships: vec![relationship("Fact", "AK", "A", "K"), relationship("Fact", "BJ", "B", "J")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    }
+
+    #[test]
+    fn correlated_cross_table_filter_tables_are_rejected_not_widened() {
+        let model = cross_table_filter_model();
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        // The diagonal keeps only (1,1) and (2,2): installing A[K]={1,2} and B[J]={1,2} independently
+        // would admit all four Fact rows, so the correlated filter table is rejected instead.
+        let diagonal = r#"FILTER(CROSSJOIN(VALUES(A[K]), VALUES(B[J])), A[K] = B[J])"#;
+        for src in [format!("CALCULATE(COUNTROWS(Fact), {diagonal})"), format!("CALCULATE(COUNTROWS(Fact), TREATAS({diagonal}, A[K], B[J]))")] {
+            let error = run(&src).expect_err("a correlated cross-table filter cannot be applied");
+            assert!(error.contains("correlated cross-table filter"), "{src}: {error}");
+        }
+        // A single combination and the full product stay accepted and exact.
+        assert_eq!(run("CALCULATE(COUNTROWS(Fact), FILTER(CROSSJOIN(VALUES(A[K]), VALUES(B[J])), A[K] = 1 && B[J] = 1))"), Ok(Scalar::Integer(1)));
+        assert_eq!(run("CALCULATE(COUNTROWS(Fact), FILTER(CROSSJOIN(VALUES(A[K]), VALUES(B[J])), TRUE()))"), Ok(Scalar::Integer(4)));
+
+        // SUMMARIZECOLUMNS' table filter (`apply_table_values`) and its TREATAS form reject the
+        // same correlated table instead of building the four crossed groups.
+        for src in [
+            format!(r#"SUMMARIZECOLUMNS(A[K], B[J], {diagonal}, "N", 1)"#),
+            format!(r#"SUMMARIZECOLUMNS(A[K], B[J], TREATAS({diagonal}, A[K], B[J]), "N", 1)"#),
+        ] {
+            let expr = parse_expression(&src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let error = evaluator.evaluate_table(&bound).expect_err("a correlated SUMMARIZECOLUMNS filter cannot be applied");
+            assert!(error.message.contains("correlated cross-table filter"), "{src}: {}", error.message);
+        }
+    }
 }
