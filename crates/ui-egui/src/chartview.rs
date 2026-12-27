@@ -447,13 +447,14 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         done(start, r);
     }
     // Every selected object's frame goes over every object, and moves with it on a right-to-left
-    // sheet. Handles show only for a single selection, as in Excel.
+    // sheet. Every selected object shows its handles, so a multi-selection stays visible; the
+    // rotation handle shows only for a single selection.
     let single = app.selected_objects.len() == 1;
     for o in &app.selected_objects {
         let Some(r) = object_rect(geo, sh, *o).filter(|r| r.intersects(p.clip_rect())) else { continue };
         let start = p.add(egui::Shape::Noop);
         let (deg, rotates, resizes) = frame_of(sh, *o);
-        crate::frame::paint(p, r, deg, single && rotates, single && resizes);
+        crate::frame::paint(p, r, deg, single && rotates, resizes);
         done(start, r);
     }
     painted
