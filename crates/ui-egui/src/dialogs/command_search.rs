@@ -91,6 +91,8 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
         app.dialog = None;
         if matches!(id.as_str(), "edit.copy" | "edit.cut" | "edit.copyMarkdown") {
             app.copy_to_clipboard(ui.ctx(), &id);
+        } else if id == "edit.paste" {
+            app.paste_from_clipboard();
         } else {
             app.run_or_alert(&id, json!({}));
         }

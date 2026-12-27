@@ -729,3 +729,21 @@ fn a_picture_copied_elsewhere_after_an_object_copy_wins_the_paste() {
     let sh = h.state().session.doc().unwrap().wb.active().unwrap();
     assert_eq!(sh.images.len(), 2, "the new picture pasted, not the copied shape");
 }
+
+#[test]
+fn paste_from_command_search_pastes_copied_objects() {
+    let (mut h, o) = fixture();
+    h.state_mut().selected_objects = vec![o.shape];
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    let before = object_count(&h);
+    h.state_mut().open_dialog("commandSearch", json!({}));
+    h.run_steps(6);
+    h.input_mut().events.push(Event::Text("paste".into()));
+    h.run_steps(3);
+    h.key_down(Key::Enter);
+    h.step();
+    h.key_up(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before + 1, "command-search Paste pastes the copied shape");
+}
