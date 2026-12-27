@@ -129,9 +129,11 @@ fn shift_anchor(
     let far = if axis == Axis::Rows { tr } else { tc };
     let nfar = map_line(far).unwrap_or(at);
     let (near_offset, far_offset) = if axis == Axis::Rows { (&mut dy, &mut tdy) } else { (&mut dx, &mut tdx) };
-    if map_line(main).is_none() {
-        // The corner can stand in a line that stays, above or below the deleted one.
-        let (line, offset) = if axis == Axis::Rows { (near.1, near.3) } else { (near.0, near.2) };
+    // The corner can stand in another line than the anchor's, above or below it, and it is that
+    // line it goes with. Where both lines move alike, the anchor says so already.
+    let (line, offset) = if axis == Axis::Rows { (near.1, near.3) } else { (near.0, near.2) };
+    let moved = |line: u32| map_line(line).map(|to| i64::from(to) - i64::from(line));
+    if moved(line).is_none() || moved(line) != moved(main) {
         let (line, offset) = map_line(line).map_or((at, 0.0), |line| (line, offset));
         (nr, nc) = place(line);
         *near_offset = offset;
