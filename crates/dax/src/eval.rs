@@ -263,8 +263,9 @@ pub(crate) fn rows_are_product_of_projections(rows: &[&[Scalar]], groups: &[Vec<
 /// The evaluator does not carry a cross-table tuple constraint yet, so such a filter is rejected
 /// rather than silently widened.
 ///
-/// `filters` is the context the filter table was evaluated in: the rows it leaves visible are the
-/// rows the installed projections can widen.
+/// `filters` is the context the projections are installed into. The filter replaces the filters
+/// that context inherited on the columns it names, so those are cleared before the check: the
+/// rows that remain visible are the rows the installed projections can widen.
 pub(crate) fn reject_correlated_table_filter(
     ev: &Evaluator<'_>,
     table: &TableValue,
@@ -296,8 +297,9 @@ type CandidatePath = (usize, Option<(usize, RelatedRows)>);
 ///
 /// A table that reaches every filtered table (a filtered table reaches itself) holds rows whose
 /// combinations the filter table may not list: the per-table projection would admit them. Only
-/// the rows `filters` leaves visible count, since the installed filter narrows that same context;
-/// the rows the per-table projections already exclude do not count either. A table that reaches
+/// the rows `filters` leaves visible once the filter has replaced its own columns' inherited
+/// filters count, since the installed filter narrows that same context; the rows the per-table
+/// projections already exclude do not count either. A table that reaches
 /// no filtered table (or not all of them) proves nothing, so the widening stays unproven.
 fn correlated_filter_widens(ev: &Evaluator<'_>, table: &TableValue, groups: &BTreeMap<usize, Vec<(usize, usize)>>, filters: &FilterContext) -> bool {
     let filtered_tables: Vec<usize> = groups.keys().copied().collect();
@@ -327,6 +329,12 @@ fn correlated_filter_widens(ev: &Evaluator<'_>, table: &TableValue, groups: &BTr
                 .collect(),
         );
     }
+    // The filter replaces the filters the context inherited on the columns it names, so the rows
+    // those filters hid come back once the projections are installed.
+    let mut scope = filters.clone();
+    let replaced: Vec<(usize, usize)> =
+        groups.iter().flat_map(|(filtered, entries)| entries.iter().map(|(_, column)| (*filtered, *column))).collect();
+    scope.remove_inherited_columns(&replaced);
     let mut proved = false;
     for candidate in 0..ev.model.tables.len() {
         // The candidate must be, or reach through a many-to-one relationship, every filtered table.
@@ -352,7 +360,7 @@ fn correlated_filter_widens(ev: &Evaluator<'_>, table: &TableValue, groups: &BTr
             continue;
         }
         proved = true;
-        let visible = ev.table(candidate, filters);
+        let visible = ev.table(candidate, &scope);
         for row in &visible.rows {
             let mut combination = Vec::new();
             let mut survives = true;
@@ -1184,15 +1192,38 @@ struct FilteredRows {
 /// restrictions and relationship overrides then apply to both the effective context and the
 /// saved window selection.
 enum FilterOp {
-    Scalar { table: usize, column: usize, keys: BTreeSet<ScalarKey> },
-    Tuples { table: usize, columns: Vec<usize>, rows: Vec<Vec<ScalarKey>> },
+    Scalar {
+        table: usize,
+        column: usize,
+        keys: BTreeSet<ScalarKey>,
+    },
+    Tuples {
+        table: usize,
+        columns: Vec<usize>,
+        rows: Vec<Vec<ScalarKey>>,
+    },
     ClearAll,
     RemoveColumns(Vec<(usize, usize)>),
     RemoveTable(usize),
-    KeepColumns { table: usize, keep: BTreeSet<usize> },
-    AllCrossFiltered { table: usize },
-    Relationships { overrides: Vec<(usize, RelationshipFlow)>, selected: Option<((usize, usize), usize)> },
+    KeepColumns {
+        table: usize,
+        keep: BTreeSet<usize>,
+    },
+    AllCrossFiltered {
+        table: usize,
+    },
+    Relationships {
+        overrides: Vec<(usize, RelationshipFlow)>,
+        selected: Option<((usize, usize), usize)>,
+    },
     KeepFilters(Vec<FilterOp>),
+    /// The projection of a multi-table filter table that holds fewer rows than the product of its
+    /// per-table values: refused when it would widen a fact table's rows in the context the
+    /// operation is applied to. It precedes the operations that install the projections.
+    CorrelationCheck {
+        table: TableValue,
+        groups: BTreeMap<usize, Vec<(usize, usize)>>,
+    },
 }
 
 /// One row of the evaluation row context.
@@ -3774,7 +3805,9 @@ impl<'a> Evaluator<'a> {
                     };
                     by_table.entry(target_table).or_default().push((index, target_column));
                 }
-                reject_correlated_table_filter(self, &table, &by_table, &ctx.filters)?;
+                // Whether the per-table projection widens the fact rows depends on the context the
+                // filter lands in, so a lossy projection is checked when the operation is applied.
+                let check = (!table_filter_projection_is_lossless(&table, &by_table)).then(|| by_table.clone());
                 let mut ops = Vec::new();
                 for (target_table, targets) in by_table {
                     // Filtering a date dimension's relationship key clears the other inherited
@@ -3794,6 +3827,9 @@ impl<'a> Evaluator<'a> {
                         let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
                         ops.push(FilterOp::Scalar { table: target_table, column: *target_column, keys });
                     }
+                }
+                if let Some(groups) = check {
+                    ops.insert(0, FilterOp::CorrelationCheck { table, groups });
                 }
                 Ok(ops)
             }
@@ -3877,7 +3913,9 @@ impl<'a> Evaluator<'a> {
                 if by_table.is_empty() {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 }
-                reject_correlated_table_filter(self, &table, &by_table, &ctx.filters)?;
+                // The check runs when the operation is applied, in the context that remains once
+                // the removal modifiers and the columns this filter replaces are cleared.
+                let check = (!table_filter_projection_is_lossless(&table, &by_table)).then(|| by_table.clone());
                 let mut ops = Vec::new();
                 for (table_index, entries) in by_table {
                     let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
@@ -3901,6 +3939,9 @@ impl<'a> Evaluator<'a> {
                         let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
                         ops.push(FilterOp::Scalar { table: table_index, column: *model_column, keys });
                     }
+                }
+                if let Some(groups) = check {
+                    ops.insert(0, FilterOp::CorrelationCheck { table, groups });
                 }
                 Ok(ops)
             }
@@ -4034,6 +4075,7 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(())
             }
+            FilterOp::CorrelationCheck { table, groups } => reject_correlated_table_filter(self, table, groups, filters),
             FilterOp::KeepFilters(inner_ops) => {
                 let mut narrowed = filters.clone();
                 for inner in inner_ops {

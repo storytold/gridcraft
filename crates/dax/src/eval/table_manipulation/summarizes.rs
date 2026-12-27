@@ -1447,7 +1447,7 @@ fn apply_evaluated_filter(
             // Targets on different tables drop the tuples that tie the columns together, so each
             // table's columns become independent filters: exact only when the table holds every
             // combination of its per-table projections.
-            crate::eval::reject_correlated_table_filter(ev, table, &by_table, inherited)?;
+            crate::eval::reject_correlated_table_filter(ev, table, &by_table, filters)?;
             for (target_table, entries) in by_table {
                 if entries.len() == 1 {
                     let (position, column) = entries[0];
@@ -1538,7 +1538,7 @@ fn apply_table_values(
     // per-table filters. Reject it instead of installing the widened filter. Only a filter the
     // caller wrote is checked: the internal callers install a table's own rows.
     if user_filter {
-        crate::eval::reject_correlated_table_filter(ev, table, &by_table, inherited.unwrap_or(filters))?;
+        crate::eval::reject_correlated_table_filter(ev, table, &by_table, filters)?;
     }
     let mut applied = Vec::new();
     for (table_index, columns) in by_table {

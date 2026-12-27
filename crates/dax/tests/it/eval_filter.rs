@@ -3318,6 +3318,31 @@ mod inner {
         let error = run("CALCULATE(COUNTROWS(Fact), FILTER(SUMMARIZE(Fact, A[K], B[J]), A[K] = B[J]))").expect_err("the visible fact is widened");
         assert!(error.contains("correlated cross-table filter"), "{error}");
         assert_eq!(run("CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, Fact[AK], B[J]))"), Ok(Scalar::Integer(3)));
+        // A sibling removal brings the hidden Store 2 row back, so the same summary now widens it.
+        let error = run("CALCULATE(CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, A[K], B[J]), REMOVEFILTERS(Fact[Store])), Fact[Store] = 1)")
+            .expect_err("the removal restores the hidden fact row");
+        assert!(error.contains("correlated cross-table filter"), "{error}");
+    }
+
+    #[test]
+    fn a_correlated_filter_is_checked_without_the_filters_it_replaces() {
+        // The filter table lists the diagonal of the full (A, B) grid. The outer A[K] = 1 and
+        // B[J] = 1 hide every Fact row but (1, 1), yet the filter replaces both of those filters
+        // with {1, 2} each, which brings (1, 2) and (2, 1) back: the call is refused.
+        let model = cross_table_filter_model();
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        let diagonal = "FILTER(CROSSJOIN(ALL(A[K]), ALL(B[J])), A[K] = B[J])";
+        let error = run(&format!("CALCULATE(CALCULATE(COUNTROWS(Fact), {diagonal}), A[K] = 1, B[J] = 1)"))
+            .expect_err("the replaced outer filters hid the rows the projection admits");
+        assert!(error.contains("correlated cross-table filter"), "{error}");
+        let error = run(&format!("CALCULATE(CALCULATE(COUNTROWS(Fact), TREATAS({diagonal}, A[K], B[J])), A[K] = 1, B[J] = 1)"))
+            .expect_err("the TREATAS form is refused too");
+        assert!(error.contains("correlated cross-table filter"), "{error}");
     }
 
     /// Two disconnected dimensions and a Fact carrying all four `(A, B)` combinations.
