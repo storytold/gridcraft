@@ -283,8 +283,10 @@ pub struct FilterContext {
 /// One membership restriction on a key column and the label filters it was derived from.
 #[derive(Clone, Debug, PartialEq)]
 struct Membership {
-    /// Each originating label column with the key set derived from it.
-    origins: Vec<((usize, usize), BTreeSet<ScalarKey>)>,
+    /// Each originating label column with the key set derived from it and the (folded) label the
+    /// cell holds: a context transition to that label keeps the restriction, a transition to any
+    /// other label (iterating `ALL(label)`) drops it.
+    origins: Vec<((usize, usize), BTreeSet<ScalarKey>, ScalarKey)>,
     /// The explicit filter on the key column before any derived restriction was applied.
     explicit: Option<BTreeSet<ScalarKey>>,
 }
@@ -293,7 +295,7 @@ impl Membership {
     /// The stored filter: the explicit filter intersected with every origin's key set.
     fn merged(&self) -> BTreeSet<ScalarKey> {
         let mut merged = self.explicit.clone();
-        for (_, keys) in &self.origins {
+        for (_, keys, _) in &self.origins {
             merged = Some(match merged {
                 Some(current) => fold_intersect(&current, keys),
                 None => keys.clone(),
@@ -315,12 +317,16 @@ impl FilterContext {
     /// stored filter is the explicit filter that was on the column intersected with every origin's
     /// key set; direct-filter readers see only the explicit part, and removing or replacing an
     /// origin drops its key set (restoring the explicit filter once no origin remains).
-    pub(crate) fn set_membership(&mut self, table: usize, column: usize, origin: (usize, usize), keys: &BTreeSet<ScalarKey>) {
+    pub(crate) fn set_membership(&mut self, table: usize, column: usize, origin: (usize, usize), keys: &BTreeSet<ScalarKey>, label: &ScalarKey) {
         let key = (table, column);
+        let label = folded_key(label);
         let entry = self.membership.entry(key).or_insert_with(|| Membership { origins: Vec::new(), explicit: self.filters.get(&key).cloned() });
-        match entry.origins.iter_mut().find(|(existing, _)| *existing == origin) {
-            Some((_, existing)) => *existing = keys.clone(),
-            None => entry.origins.push((origin, keys.clone())),
+        match entry.origins.iter_mut().find(|(existing, _, _)| *existing == origin) {
+            Some((_, existing, existing_label)) => {
+                *existing = keys.clone();
+                *existing_label = label;
+            }
+            None => entry.origins.push((origin, keys.clone(), label)),
         }
         let merged = entry.merged();
         self.filters.insert(key, merged);
@@ -334,7 +340,7 @@ impl FilterContext {
         for key in keys {
             let Some(entry) = self.membership.get_mut(&key) else { continue };
             let before = entry.origins.len();
-            entry.origins.retain(|(origin, _)| !matches(key, *origin));
+            entry.origins.retain(|(origin, _, _)| !matches(key, *origin));
             if entry.origins.len() == before {
                 continue;
             }
@@ -440,17 +446,26 @@ impl FilterContext {
     /// once for all of the row's columns, not once per column.
     pub(crate) fn override_row(&mut self, cells: impl IntoIterator<Item = (usize, usize, ScalarKey)>) {
         let cells: Vec<(usize, usize, ScalarKey)> = cells.into_iter().collect();
-        // A transition to a value the current column filter does not admit (iterating
-        // `ALL(label)`) must drop the label's derived membership instead of carrying it to the
-        // other label; a transition to an admitted (same) label keeps it.
-        let moved: BTreeSet<(usize, usize)> = cells
-            .iter()
-            .filter_map(|(table, column, key)| {
-                let position = (*table, *column);
-                let admitted = self.filters.get(&position).is_some_and(|allowed| allowed.iter().any(|value| folded_key(value) == folded_key(key)));
-                (!admitted).then_some(position)
-            })
-            .collect();
+        // A transitioned key column takes the row's own key: the row identity replaces the derived
+        // restriction on it.
+        for (table, column, _) in &cells {
+            self.drop_membership_key((*table, *column));
+        }
+        // A transition to the label the cell holds (iterating `VALUES(label)`) keeps the label's
+        // derived membership. A transition to any other label (iterating `ALL(label)` or
+        // `ALL(table)`, or a BLANK cell moving to a real member) drops it, so the other label is
+        // evaluated unrestricted. The cell's label is recorded with each origin: the column's
+        // current filter is not enough, because a BLANK leaf's label filter holds its slicer members.
+        let transitioned: BTreeMap<(usize, usize), ScalarKey> =
+            cells.iter().map(|(table, column, key)| ((*table, *column), folded_key(key))).collect();
+        let mut moved: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for entry in self.membership.values() {
+            for (origin, _, label) in &entry.origins {
+                if transitioned.get(origin).is_some_and(|value| value != label) {
+                    moved.insert(*origin);
+                }
+            }
+        }
         if !moved.is_empty() {
             self.drop_membership_origins(|_, origin| moved.contains(&origin));
         }
@@ -462,17 +477,6 @@ impl FilterContext {
         }
         for (table, columns) in by_table {
             self.drop_columns_from_tuples(table, &columns, false);
-        }
-        // A transitioned membership-backed key column keeps its origins and takes the row's value
-        // as its explicit choice; a transitioned label column leaves the derived membership alone
-        // (only the label filter is replaced by the row's value).
-        for (table, column, key) in cells {
-            let position = (table, column);
-            if let Some(entry) = self.membership.get_mut(&position) {
-                entry.explicit = Some(BTreeSet::from([key]));
-                let merged = entry.merged();
-                self.filters.insert(position, merged);
-            }
         }
     }
 

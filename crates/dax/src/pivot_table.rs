@@ -689,7 +689,7 @@ impl<'a> Plan<'a> {
                 if let Some(leaf) = self.blank_leaves.get(&key) {
                     context.set(key.0, key.1, leaf.members.iter().cloned());
                     if let (Some(source_keys), Some(first)) = (self.blank_source_keys.get(&key), field.hops.first()) {
-                        context.set_membership(self.table, first.from_column, key, source_keys);
+                        context.set_membership(self.table, first.from_column, key, source_keys, &ScalarKey::Blank);
                     }
                     return;
                 }
@@ -698,7 +698,7 @@ impl<'a> Plan<'a> {
                 // Only a label a BLANK-key row shares needs its row identity; an ordinary label
                 // keeps the label-only filter.
                 if let Some(keys) = self.related_key_sets.get(&key).and_then(|sets| sets.get(&folded)) {
-                    context.set_membership(field.field.table, hop.to_column, key, keys);
+                    context.set_membership(field.field.table, hop.to_column, key, keys, &folded);
                 }
                 return;
             }

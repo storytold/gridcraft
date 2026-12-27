@@ -716,6 +716,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 measure("Iterated", "SUMX(VALUES(Item[Name]), CALCULATE(SUM(Sales[Amount])))"),
                 measure("AllLabels", "SUMX(ALL(Item[Name]), CALCULATE(SUM(Sales[Amount])))"),
                 measure("KeepOther", "CALCULATE(CALCULATE(SUM(Sales[Amount]), REMOVEFILTERS(Item[Name])), KEEPFILTERS(Sales[Amount] > 0))"),
+                measure("AllItem", "SUMX(ALL(Item), CALCULATE(SUM(Sales[Amount])))"),
             ],
         };
         model.parse_formulas().expect("model parses");
@@ -790,6 +791,32 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
             ],
             "row_scan={row_scan}"
         );
+
+        // Iterating whole dimension rows moves to every row's own key and label: the Widget leaf's
+        // hidden key filter gives way to each row's key, so every leaf totals all rows (60 + 10 +
+        // 20), and the BLANK leaf of a Widget slicer (whose label members and hidden source key
+        // restriction belong to the BLANK label) evaluates Widget and Gadget unrestricted too.
+        let model = build(row_scan);
+        let table = PivotTable::new("membership", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_values(vec!["AllItem".to_string(), "AllLabels".to_string()])
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render all items (row_scan={row_scan}): {error}"));
+        for row in &table.rows {
+            assert_eq!(row[1], Scalar::Decimal(90.0), "SUMX(ALL(Item)) evaluates every dimension row: {row:?} (row_scan={row_scan})");
+        }
+        let model = build(row_scan);
+        let table = PivotTable::new("membership", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_values(vec!["AllItem".to_string(), "AllLabels".to_string()])
+            .with_filter(PivotFilter::new("Item[Name]", [Scalar::String("Widget".into())]))
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render slicer all labels (row_scan={row_scan}): {error}"));
+        let blank_leaf = table.rows.iter().find(|row| row[0].is_blank()).expect("BLANK leaf");
+        assert_eq!(blank_leaf[1], Scalar::Decimal(90.0), "ALL(Item) in the BLANK leaf: {blank_leaf:?} (row_scan={row_scan})");
+        assert_eq!(blank_leaf[2], Scalar::Decimal(90.0), "ALL(label) in the BLANK leaf: {blank_leaf:?} (row_scan={row_scan})");
 
         // An explicit key slicer is not derived: clearing the label keeps it.
         let model = build(row_scan);
