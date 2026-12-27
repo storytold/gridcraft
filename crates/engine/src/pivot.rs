@@ -270,8 +270,9 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     let h = out.height().max(1);
     let w = out.width.max(1);
     let k = out.body_offset;
-    let origin_row = if pt.anchor.row >= k { pt.anchor.row - k } else { pt.anchor.row };
-    let origin = CellRef::new(origin_row, pt.anchor.col);
+    // Report filters go above the body. Where they don't fit, the report keeps its first row.
+    let first = pt.last_range.map_or(pt.anchor.row, |r| r.start.row);
+    let origin = CellRef::new(pt.anchor.row.checked_sub(k).unwrap_or(first), pt.anchor.col);
     let end_row = origin.row as u64 + h as u64 - 1;
     let end_col = origin.col as u64 + w as u64 - 1;
     if end_row >= MAX_ROWS as u64 || end_col >= MAX_COLS as u64 {
@@ -381,6 +382,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     }
     if let Some(p) = shm.pivots.get_mut(idx) {
         p.last_range = Some(area);
+        p.anchor.row = origin.row + k;
     }
     let sheet_name = shm.name.clone();
     rebind_charts(wb, &sheet_name, &pt.name, origin, &out);

@@ -607,6 +607,25 @@ fn repeated_pivot_fields_are_used_once() {
     assert_eq!(pt.last_range, Some(rr("D3:F9")));
 }
 
+/// #5854: a refresh clears the area read here, so it mustn't reach above the report's filters.
+#[test]
+fn a_report_starts_at_its_filters() {
+    for (location, area) in [
+        // One row for each filter, then two filters side by side in one row.
+        (r#"ref="D6:F9" rowPageCount="2" colPageCount="1""#, "D3:F9"),
+        (r#"ref="D6:F9" rowPageCount="1" colPageCount="2""#, "D4:F9"),
+        // Two filters and a blank row don't fit above D3: they are in the area.
+        (r#"ref="D3:F9" rowPageCount="2" colPageCount="1""#, "D3:F9"),
+    ] {
+        let table = format!(
+            r#"<pivotTableDefinition name="P" cacheId="1"><location {location}/><pivotFields count="2"><pivotField axis="axisPage"/><pivotField axis="axisPage"/></pivotFields><pageFields count="2"><pageField fld="0"/><pageField fld="1"/></pageFields></pivotTableDefinition>"#
+        );
+        let (wb, report) = read_xlsx(&with_pivot(&table, Some(GOOD_CACHE))).unwrap();
+        let pt = &wb.sheet(0).unwrap().pivots[0];
+        assert_eq!(pt.last_range, Some(rr(area)), "{location}: {:?}", report.warnings);
+    }
+}
+
 /// #2159: a field list cut at the 16,384-entry cap is reported, so an incomplete PivotTable can be
 /// told apart from a complete one.
 #[test]

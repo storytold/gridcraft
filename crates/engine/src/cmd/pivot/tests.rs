@@ -1930,6 +1930,46 @@ fn inserting_or_deleting_lines_moves_the_pivot_with_its_cells() {
     assert_eq!(val(&s, "H16"), Value::Number(TOTAL));
 }
 
+/// #5854: report filters that don't fit above the body push it down. A refresh leaves the cells
+/// above the report alone then, also in a reopened workbook and after rows were inserted.
+#[test]
+fn a_refresh_keeps_the_cells_above_a_report_with_filters() {
+    // Files hold the body's area. That of the whole report is in those saved before #5854.
+    for area in ["A6:B10", "A3:B10"] {
+        let mut s = sales();
+        // A report on a new sheet starts in A3, with room for one filter.
+        s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"], "filters": ["Product", "Units"]})).unwrap();
+        for (cell, input) in [("A1", "Title"), ("B2", "Note"), ("D1", "=GETPIVOTDATA(\"Sales\",$A$6,\"Region\",\"East\")")] {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        let (wb, _) = reopen_patched(&s, |x| {
+            assert!(x.contains(r#"ref="A6:B10""#), "{x}");
+            x.replace("A6:B10", area)
+        });
+        s.add_document(crate::DocState::new(wb, None, "Reopened".into(), crate::Trust::FromFile));
+        assert_eq!(val(&s, "D1"), Value::Number(415.0), "{area}");
+        for (title, note, report) in [("A1", "B2", "A3:B10"), ("A4", "B5", "A6:B13")] {
+            s.execute("pivot.refresh", json!({})).unwrap();
+            assert_eq!((text(&s, title), text(&s, note)), ("Title".into(), "Note".into()), "{area}");
+            assert_eq!(pt(&s).last_range.unwrap().a1(), report, "{area}");
+            assert_eq!(text(&s, &report[..2]), "Product");
+            s.execute("home.insertRows", json!({"rows": "1:3"})).unwrap();
+        }
+    }
+}
+
+#[test]
+fn filters_added_to_a_report_in_the_first_row_push_its_body_down() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"destination": "Sheet1!H1", "rows": ["Region"], "values": ["Sales"]})).unwrap();
+    for (field, report) in [("Product", "H1:I7"), ("Units", "H1:I8")] {
+        s.execute("pivot.addField", json!({"field": field, "area": "filters"})).unwrap();
+        assert_eq!(pt(&s).last_range.unwrap().a1(), report);
+    }
+    assert_eq!(pt(&s).anchor.a1(), "H4");
+    assert_eq!(text(&s, "H4"), "Row Labels");
+}
+
 #[test]
 fn inserting_rows_on_the_source_sheet_moves_another_sheets_pivot_source() {
     let mut s = sales();
