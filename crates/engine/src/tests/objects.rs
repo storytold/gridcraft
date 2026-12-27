@@ -833,3 +833,88 @@ fn rolling_back_a_group_cancels_a_cut_made_inside_it() {
     assert!(sheet(&s, 0).has_object(objs[2]), "the rollback brought the shape back");
     assert!(s.execute("object.paste", json!({})).is_err(), "the rolled-back cut does not paste a duplicate");
 }
+
+#[test]
+fn undoing_a_later_edit_keeps_the_cut_pending_and_a_discarded_branch_drops_it() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    s.execute("object.copy", json!({"kind": "shape", "id": objs[2].id, "cut": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A10", "input": "later"})).unwrap();
+    // Undoing the later edit leaves the cut applied and pending.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!sheet(&s, 0).has_object(objs[2]), "the cut is still applied");
+    assert!(s.object_clipboard.is_some(), "the cut is still pending");
+    // Undoing the cut itself suspends it; a new edit discards the redo branch, so the
+    // suspended cut is gone for good and no later Redo revives it.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(sheet(&s, 0).has_object(objs[2]), "the original is back");
+    s.execute("cell.set", json!({"cell": "A11", "input": "branch"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the discarded cut does not paste a duplicate");
+    assert!(sheet(&s, 0).has_object(objs[2]));
+}
+
+#[test]
+fn rolling_back_a_group_restores_a_cut_it_spent_and_keeps_an_outer_cut() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    // A cut from before the group, spent by a paste inside it: the rollback brings both
+    // the sheet and the pending cut back.
+    s.execute("object.copy", json!({"kind": "shape", "id": objs[2].id, "cut": true})).unwrap();
+    let token = s.group_begin("Paste").unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    assert!(s.object_clipboard.is_none(), "the paste spent the cut");
+    s.group_rollback(token).unwrap();
+    assert!(!sheet(&s, 0).has_object(objs[2]), "the rollback took the paste back");
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(pasted.len(), 1, "the cut is pending again after the rollback");
+    // An inner group's rollback does not cancel a cut made in the outer group.
+    let outer = s.group_begin("Outer").unwrap();
+    s.execute("object.copy", json!({"kind": "image", "id": objs[1].id, "cut": true})).unwrap();
+    let inner = s.group_begin("Inner").unwrap();
+    s.execute("cell.set", json!({"cell": "A12", "input": "inner"})).unwrap();
+    s.group_rollback(inner).unwrap();
+    assert!(s.object_clipboard.is_some(), "the outer cut survives the inner rollback");
+    s.group_rollback(outer).unwrap();
+    assert!(sheet(&s, 0).has_object(objs[1]), "the outer rollback brought the picture back");
+    assert!(s.execute("object.paste", json!({})).is_err(), "the outer cut went with its rollback");
+}
+
+#[test]
+fn a_macro_preview_keeps_a_suspended_cut() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    s.execute("macro.save", json!({"name": "CopyCells", "steps": [{"command": "edit.copy", "params": {}}]})).unwrap();
+    s.execute("object.copy", json!({"kind": "shape", "id": objs[2].id, "cut": true})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(sheet(&s, 0).has_object(objs[2]), "the cut is suspended");
+    // The preview runs edit.copy on the live session; the suspended cut must survive it.
+    s.execute("macro.check", json!({"name": "CopyCells"})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(!sheet(&s, 0).has_object(objs[2]), "redo cut it again");
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(pasted.len(), 1, "the suspended cut still pastes after the preview and redo");
+}
+
+#[test]
+fn a_picture_or_equation_does_not_paste_onto_a_protected_sheet() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    // Copy a picture and a shape together, then protect the sheet: the set is refused
+    // whole, as inserting the picture there would be, and the copy is kept.
+    let picked = [objs[1], objs[2]];
+    s.execute("object.copy", json!({"objects": objects_json(&picked)})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let images = sheet(&s, 0).images.len();
+    let shapes = sheet(&s, 0).shapes.len();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the paste is refused");
+    assert_eq!(sheet(&s, 0).images.len(), images, "no picture was added");
+    assert_eq!(sheet(&s, 0).shapes.len(), shapes, "the shape was not added either");
+    assert!(s.object_clipboard.is_some(), "the copy is kept");
+    assert!(s.execute("object.duplicate", json!({"kind": "image", "id": objs[1].id})).is_err(), "duplicating the picture is refused");
+    assert!(s.execute("object.duplicate", json!({"kind": "equation", "id": objs[4].id})).is_err(), "duplicating the equation is refused");
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(pasted.len(), 2, "the kept copy pastes once unprotected");
+}

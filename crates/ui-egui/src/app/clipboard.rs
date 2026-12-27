@@ -52,6 +52,7 @@ impl SheetApp {
                 if let Some(ctx) = ctx {
                     ctx.copy_text(names.clone());
                     self.object_clipboard_text = Some(Some(names));
+                    self.object_clipboard_published = true;
                     self.object_clipboard_image = Some(None);
                     self.spent_object_cut_text = None;
                 }
@@ -99,6 +100,7 @@ impl SheetApp {
     /// to it, so Paste can tell whether it has moved on since.
     pub(crate) fn note_object_copy(&mut self) {
         self.object_clipboard_text = Some(self.system_clipboard_text());
+        self.object_clipboard_published = false;
         self.object_clipboard_image = Some(self.services.paste_image.as_mut().and_then(|read| read()).map(|image| picture_fingerprint(&image)));
         self.spent_object_cut_text = None;
         self.clipboard_text_at_copy = None;
@@ -109,6 +111,7 @@ impl SheetApp {
     /// copied elsewhere replaced it).
     pub(crate) fn forget_object_copy(&mut self) {
         self.object_clipboard_text = None;
+        self.object_clipboard_published = false;
         self.object_clipboard_image = None;
         self.session.object_clipboard = None;
     }
@@ -289,14 +292,17 @@ fn encode_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-/// A coarse fingerprint of a clipboard picture, to tell whether the picture there now is the
-/// one that was there when objects were copied. Channels are quantised so the same picture
-/// read through two host paths (premultiplied or not) still matches.
+/// A fingerprint of a clipboard picture, to tell whether the picture there now is the
+/// one that was there when objects were copied. Opaque pixels hash exactly, so a
+/// near-identical picture copied since is told apart; translucent channels are quantised
+/// so the same picture read through two host paths (premultiplied or not, which rounds
+/// differently) still matches.
 fn fingerprint(w: u32, h: u32, rgba: impl Iterator<Item = [u8; 4]>) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ (u64::from(w) << 32 | u64::from(h));
     for px in rgba {
+        let opaque = px[3] == 255;
         for channel in px {
-            hash ^= u64::from(channel >> 3);
+            hash ^= u64::from(if opaque { channel } else { channel >> 3 });
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
     }

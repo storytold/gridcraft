@@ -80,6 +80,11 @@ pub struct HistoryEntry {
     pub selection: Selection,
     /// Estimate of storage this snapshot retains beyond the next workbook version.
     pub retained_bytes: usize,
+    /// The object cut this step made, if any: undoing this step cancels that pending cut
+    /// (the originals are back), redoing it makes the cut pending again. Recovery follows
+    /// this specific step, not the undo depth, so undoing a later edit leaves the cut
+    /// pending and discarding the redo branch drops it for good.
+    pub(crate) object_cut: Option<u64>,
 }
 
 /// An undo group opened with [`Session::group_begin`]. Hand it back to [`Session::group_end`]
@@ -113,6 +118,11 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
+    /// The object clipboard (and a suspended cut) as they were when the group began: a
+    /// rollback puts them back, so a cut made inside goes with its edits and a cut from
+    /// before that the group spent is pending again.
+    object_clipboard: Option<ObjectClipboard>,
+    undone_object_cut: Option<ObjectClipboard>,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -179,10 +189,11 @@ pub struct ObjectClipboard {
     /// whose action came from a file leaves the destination untrusted, so pressing it asks
     /// first just as it would have in the source.
     pub(crate) trust: Trust,
-    /// For a cut: the document it was cut from and that document's undo depth before the cut's
-    /// own step lands. Undoing back past the cut restores the originals, so the pending cut is
-    /// cancelled rather than pasting duplicates of them; redoing the cut brings it back.
-    pub(crate) cut_from: Option<(u64, usize)>,
+    /// For a cut: the document it was cut from and the cut's identity, which the undo step
+    /// that removed the originals also carries ([`HistoryEntry::object_cut`]). Undoing that
+    /// step restores the originals, so the pending cut is cancelled rather than pasting
+    /// duplicates of them; redoing it brings the cut back.
+    pub(crate) cut_from: Option<(u64, u64)>,
 }
 
 impl Default for ObjectClipboard {
@@ -390,7 +401,7 @@ fn push_history_with_budget(
 /// command to collapse its steps (see [`Session::trim_history`]).
 fn push_entry(history: &mut Vec<HistoryEntry>, label: String, wb: Arc<Workbook>, next: &Workbook, selection: Selection) {
     let retained_bytes = history_retained_bytes(&wb, next);
-    history.push(HistoryEntry { label, wb, selection, retained_bytes });
+    history.push(HistoryEntry { label, wb, selection, retained_bytes, object_cut: None });
 }
 
 /// Drops the oldest steps past [`UNDO_LIMIT`] or `byte_budget`, always keeping the latest one
@@ -758,6 +769,8 @@ pub struct Session {
     /// Open undo groups, innermost last.
     groups: Vec<OpenGroup>,
     next_group: u64,
+    /// Last object-cut identity handed out (see [`HistoryEntry::object_cut`]).
+    next_object_cut: u64,
     /// Counts group begins and ends, so `execute` can tell that a command opened or closed one.
     group_epoch: u64,
     /// Where the last group ended, so `execute` can tell a command's own changes from its group's.
@@ -1125,6 +1138,7 @@ impl Session {
         let paused_before = self.journal_paused;
         let params = if params.is_null() { Json::Object(Default::default()) } else { params };
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
+        let cut_before = self.object_clipboard.as_ref().and_then(|c| c.cut_from).map(|(_, id)| id);
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
         // A command that panics leaves the history as it found it: the steps commands nested in it
@@ -1321,7 +1335,40 @@ impl Session {
         if let Some((before_zoom, before_writes)) = external_zoom {
             macros::debug::note_external_zoom(self, (before_zoom, before_writes));
         }
+        self.sync_object_cut(cut_before);
         result
+    }
+
+    /// Ties a pending object cut to the undo step that made it and drops a suspended cut
+    /// whose redo step is gone. `cut_before` is the pending cut's identity before the
+    /// command or group that just finished: a cut created inside it binds to that step
+    /// (the latest entry on its document), while an older cut keeps the step it has, even
+    /// when history trimming has since evicted that step — the originals are still gone,
+    /// so the cut stays pending and pasteable.
+    pub(crate) fn sync_object_cut(&mut self, cut_before: Option<u64>) {
+        if let Some((doc, id)) = self.object_clipboard.as_ref().and_then(|c| c.cut_from)
+            && cut_before != Some(id)
+            && !self.in_group(doc)
+            && let Some(d) = self.docs.iter_mut().find(|d| d.uid == doc)
+            && !d.undo.iter().any(|e| e.object_cut == Some(id))
+            && let Some(last) = d.undo.last_mut()
+        {
+            last.object_cut = Some(id);
+        }
+        // A suspended cut lives only while its step is on the redo stack: a new edit that
+        // discarded that branch (or closing the document) drops it, so a later Redo of
+        // unrelated edits cannot revive it and paste duplicates.
+        if let Some((doc, id)) = self.undone_object_cut.as_ref().and_then(|c| c.cut_from)
+            && !self.docs.iter().any(|d| d.uid == doc && d.redo.iter().any(|e| e.object_cut == Some(id)))
+        {
+            self.undone_object_cut = None;
+        }
+    }
+
+    /// The next object-cut identity.
+    pub(crate) fn next_object_cut_id(&mut self) -> u64 {
+        self.next_object_cut = self.next_object_cut.saturating_add(1);
+        self.next_object_cut
     }
 
     /// Runs `f` as one undo step labelled `label` on the active document: whatever commands `f`
@@ -1372,6 +1419,8 @@ impl Session {
             selection: d.selection.clone(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
+            object_clipboard: self.object_clipboard.clone(),
+            undone_object_cut: self.undone_object_cut.clone(),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1399,6 +1448,9 @@ impl Session {
             self.group_step =
                 Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: d.undo.len(), stepped: changed });
         }
+        let cut_before = g.object_clipboard.as_ref().and_then(|c| c.cut_from).map(|(_, id)| id);
+        // `d` borrow ends above; tie a cut made inside the group to the group's step.
+        self.sync_object_cut(cut_before);
         // Inside a command, the outermost command applies the history limit when it finishes.
         if self.depth == 0 {
             self.trim_history();
@@ -1492,11 +1544,11 @@ impl Session {
         if !kept && !self.groups.iter().any(|o| o.doc == g.doc) {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
-        // A cut made inside the group is rolled back with it: the originals are back, so
-        // the pending cut goes too rather than pasting duplicates of them.
-        if self.object_clipboard.as_ref().is_some_and(|c| c.cut_from.is_some_and(|(from, at)| from == g.doc && at >= g.start)) {
-            self.object_clipboard = None;
-        }
+        // The object clipboard goes back as it was when the group began: a cut made inside
+        // is rolled back with its edits (the originals are back, so it must not paste
+        // duplicates), and a cut from before that the group spent is pending again.
+        self.object_clipboard = g.object_clipboard;
+        self.undone_object_cut = g.undone_object_cut;
         Ok(())
     }
 

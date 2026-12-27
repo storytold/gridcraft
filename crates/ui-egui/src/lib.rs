@@ -375,6 +375,11 @@ pub struct SheetApp {
     /// the names are still there, and a second Paste must not write them into cells. Cleared
     /// by the next copy.
     spent_object_cut_text: Option<String>,
+    /// Whether `object_clipboard_text` is the names this window published for the object
+    /// copy, rather than text it merely sampled from the system clipboard when a script
+    /// copied: only published names become the spent-cut marker, so pre-existing host
+    /// text is never claimed as the cut's.
+    object_clipboard_published: bool,
     /// Rendered charts kept between frames ([`chartcache`]).
     pub(crate) chart_cache: std::sync::Mutex<chartcache::ChartCache>,
     /// Laid-out sparklines kept between frames ([`sparkcache`]).

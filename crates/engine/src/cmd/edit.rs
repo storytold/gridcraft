@@ -198,6 +198,7 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     let region = s.region();
     let d = s.doc_mut()?;
     let mut label = String::new();
+    let mut crossed_cuts = Vec::new();
     let now = d.wb.clone();
     for _ in 0..steps {
         let Some(e) = d.undo.pop() else { break };
@@ -215,6 +216,10 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         // to its snapshot only once it is undone, so the budget would drop the latest steps and
         // redoing everything would not give the workbook back (#3865). A new edit clears it.
         crate::push_history_with_budget(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, usize::MAX);
+        if let Some(top) = d.redo.last_mut() {
+            top.object_cut = e.object_cut;
+        }
+        crossed_cuts.extend(e.object_cut);
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
@@ -224,10 +229,10 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
     }
     d.revision += 1;
-    // Undoing back past an object cut restores the originals: the pending cut is cancelled
-    // (kept aside for redo) instead of pasting duplicates of what is back on the sheet.
-    let (uid, depth) = (d.uid, d.undo.len());
-    if s.object_clipboard.as_ref().is_some_and(|c| c.cut_from.is_some_and(|(from, at)| from == uid && depth <= at)) {
+    // Undoing the step that made a pending object cut restores the originals: the cut is
+    // suspended (kept for redo) instead of pasting duplicates of what is back. Undoing
+    // any other step leaves it pending.
+    if s.object_clipboard.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, id)| crossed_cuts.contains(&id)) {
         s.undone_object_cut = s.object_clipboard.take();
     }
     Ok(json!({"undone": label}))
@@ -239,6 +244,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let region = s.region();
     let d = s.doc_mut()?;
     let mut label = String::new();
+    let mut crossed_cuts = Vec::new();
     let now = d.wb.clone();
     for _ in 0..steps {
         let Some(e) = d.redo.pop() else { break };
@@ -250,6 +256,10 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
+        if let Some(top) = d.undo.last_mut() {
+            top.object_cut = e.object_cut;
+        }
+        crossed_cuts.extend(e.object_cut);
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
@@ -259,9 +269,9 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
     }
     d.revision += 1;
-    // Redoing the cut that cancelled a pending object cut makes it pending again.
-    let (uid, depth) = (d.uid, d.undo.len());
-    if s.object_clipboard.is_none() && s.undone_object_cut.as_ref().is_some_and(|c| c.cut_from.is_some_and(|(from, at)| from == uid && depth > at)) {
+    // Redoing the step that made a suspended object cut removes the originals again: the
+    // cut is pending again. Redoing any other step leaves it suspended.
+    if s.object_clipboard.is_none() && s.undone_object_cut.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, id)| crossed_cuts.contains(&id)) {
         s.object_clipboard = s.undone_object_cut.take();
     }
     Ok(json!({"redone": label}))

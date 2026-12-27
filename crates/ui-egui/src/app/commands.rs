@@ -12,14 +12,24 @@ impl SheetApp {
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
         // A cut pastes once: remember the names it published, so a second Paste does not
         // write them into cells after the object clipboard is spent.
-        let spent_cut_names = if id == "object.paste" && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut()) {
+        let published_cut_names = if self.object_clipboard_published && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut()) {
             self.object_clipboard_text.clone().flatten()
         } else {
             None
         };
+        let spent_cut_names = if id == "object.paste" { published_cut_names.clone() } else { None };
         let r = self.run_command(id, params);
         if r.is_ok() && spent_cut_names.is_some() {
             self.spent_object_cut_text = spent_cut_names;
+        }
+        // Undoing the cut suspends it with the originals back on the sheet: the published
+        // names are spent the same way, so Paste does not write them into cells. Redoing
+        // the cut makes them the live cut's names again.
+        if r.is_ok() && id == "edit.undo" && published_cut_names.is_some() && self.session.object_clipboard.is_none() {
+            self.spent_object_cut_text = published_cut_names;
+        }
+        if r.is_ok() && id == "edit.redo" && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut()) {
+            self.spent_object_cut_text = None;
         }
         if r.is_ok()
             && let Some(preset) = border_preset

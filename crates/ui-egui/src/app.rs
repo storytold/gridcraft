@@ -90,6 +90,7 @@ impl SheetApp {
             object_clipboard_text: None,
             object_clipboard_image: None,
             spent_object_cut_text: None,
+            object_clipboard_published: false,
             chart_cache: Default::default(),
             spark_cache: Default::default(),
             name_volatility: Default::default(),

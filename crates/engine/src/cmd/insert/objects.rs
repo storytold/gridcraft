@@ -322,6 +322,18 @@ fn insert_copies(s: &mut Session, sheet: usize, objects: &[crate::CopiedObject],
     // to a sheet without that table would be a dead card. Refuse the whole set before
     // anything is inserted; the clipboard keeps the copy for a paste on the right sheet.
     if let Some(dest) = s.doc()?.wb.sheet(sheet) {
+        // Sheet protection locks drawing objects: inserting a picture or an equation on a
+        // protected sheet is refused, so pasting or duplicating one there is too. The
+        // whole set is refused before anything is inserted, and the clipboard keeps it.
+        if dest.is_protected()
+            && objects.iter().any(|o| match o {
+                CopiedObject::Image(_) => true,
+                CopiedObject::Shape(shape) => shape.kind == ShapeKind::Equation,
+                _ => false,
+            })
+        {
+            return Err(EngineError::Other(PROTECTED.into()));
+        }
         for object in objects {
             if let CopiedObject::Slicer(slicer) = object
                 && !dest.tables.iter().any(|t| t.name.eq_ignore_ascii_case(&slicer.table) && t.column_index(&slicer.column).is_some())
@@ -427,7 +439,7 @@ pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
         })?;
     }
     let trust = s.doc()?.trust;
-    let cut_from = cut.then(|| s.doc().map(|d| (d.uid, d.undo.len()))).transpose()?;
+    let cut_from = if cut { Some((s.doc()?.uid, s.next_object_cut_id())) } else { None };
     s.clipboard = None;
     s.undone_object_cut = None;
     s.object_clipboard = Some(crate::ObjectClipboard { objects: copies, cut, pastes: 0, trust, cut_from });

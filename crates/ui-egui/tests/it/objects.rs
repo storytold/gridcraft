@@ -704,9 +704,10 @@ fn dragging_a_handle_of_one_of_several_selected_objects_resizes_it() {
 fn delete_with_a_stale_selection_falls_back_to_the_cells() {
     let (mut h, o) = fixture();
     // Selected in this window, deleted elsewhere: the reference is stale.
-    h.state_mut().run("object.delete", json!({"kind": "shape", "id": o.shape.id})).unwrap();
-    h.state_mut().selected_objects = vec![o.shape];
     h.state_mut().run("selection.set", json!({"cell": "R30"})).unwrap();
+    h.state_mut().run("object.delete", json!({"kind": "shape", "id": o.shape.id})).unwrap();
+    // Installed after every command that might prune it, so only Delete's own prune can.
+    h.state_mut().selected_objects = vec![o.shape];
     key(&mut h, Key::Delete);
     assert!(h.state().selected_objects.is_empty(), "the stale reference was pruned");
     assert_eq!(kept(&h), Value::Empty, "Delete cleared the cell instead of failing on the stale object");
@@ -721,8 +722,9 @@ fn a_picture_copied_elsewhere_after_an_object_copy_wins_the_paste() {
     h.state_mut().services.paste_image = Some(Box::new(move || Some(image::RgbaImage::from_pixel(6, 4, *read.borrow()))));
     h.state_mut().run("object.copy", json!({"kind": "shape", "id": o.shape.id})).unwrap();
     let before = object_count(&h);
-    // Image B replaces A elsewhere; Paste must bring the picture, not the objects.
-    *current.borrow_mut() = image::Rgba([0, 0, 200, 255]);
+    // Image B, near-identical to A, replaces it elsewhere; Paste must bring the
+    // picture, not the objects.
+    *current.borrow_mut() = image::Rgba([201, 0, 0, 255]);
     h.state_mut().paste_from_clipboard();
     h.run_steps(2);
     assert_eq!(object_count(&h), before + 1, "one thing pasted");
@@ -746,4 +748,36 @@ fn paste_from_command_search_pastes_copied_objects() {
     h.key_up(Key::Enter);
     h.run_steps(2);
     assert_eq!(object_count(&h), before + 1, "command-search Paste pastes the copied shape");
+}
+
+#[test]
+fn an_undone_object_cut_does_not_paste_its_names_into_cells() {
+    let (mut h, o) = fixture();
+    let p = rect(&h, o.shape).center();
+    click(&mut h, p);
+    let before = object_count(&h);
+    h.input_mut().events.push(Event::Cut);
+    h.step();
+    assert!(!exists(&h, o.shape), "the cut removed the shape");
+    let published: Vec<String> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(published.len(), 1, "the object name was published: {published:?}");
+    // Undo brings the shape back and suspends the cut; the published names are still on
+    // the system clipboard and must not paste into the selected cell.
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(exists(&h, o.shape), "undo brought the shape back");
+    h.state_mut().run("selection.set", json!({"cell": "R30"})).unwrap();
+    h.input_mut().events.push(Event::Paste(published[0].clone()));
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before, "nothing pasted");
+    assert_eq!(kept(&h), Value::text("keep me"), "the names were not written into the cell");
 }

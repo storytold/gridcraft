@@ -1053,6 +1053,7 @@ struct Saved {
     go_to_recent: Vec<String>,
     clipboard: Option<crate::Clipboard>,
     object_clipboard: Option<crate::ObjectClipboard>,
+    undone_object_cut: Option<crate::ObjectClipboard>,
     prefs: crate::Prefs,
     /// `Session::default_zoom_writes`, which goes with the preferences.
     default_zoom_writes: u64,
@@ -1086,6 +1087,7 @@ impl Saved {
             go_to_recent: d.map(|d| d.go_to_recent.clone()).unwrap_or_default(),
             clipboard: s.clipboard.clone(),
             object_clipboard: s.object_clipboard.clone(),
+            undone_object_cut: s.undone_object_cut.clone(),
             prefs: s.prefs.clone(),
             default_zoom_writes: s.default_zoom_writes,
             mode: s.mode,
@@ -1121,6 +1123,7 @@ impl Saved {
         s.active = self.active.min(s.docs.len().saturating_sub(1));
         s.clipboard = self.clipboard;
         s.object_clipboard = self.object_clipboard;
+        s.undone_object_cut = self.undone_object_cut;
         s.prefs = self.prefs;
         s.default_zoom_writes = self.default_zoom_writes;
         s.mode = self.mode;
