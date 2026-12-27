@@ -2489,15 +2489,11 @@ impl FilterCorrelation {
                         values.insert(key);
                     }
                 }
-                let key = (*table, *column);
                 // Keep the narrowed raw representatives: `existing` may hold several spellings of
                 // one folded value, while `values` already holds one key per folded value, which
-                // a direct column read requires.
-                let merged = match filters.filters.get(&key) {
-                    Some(existing) => fold_intersect(&values, existing),
-                    None => values,
-                };
-                filters.filters.insert(key, merged);
+                // a direct column read requires. The context folds the restriction into a
+                // membership on the column, when it has one.
+                filters.intersect_column((*table, *column), values);
             }
         }
         Ok(())

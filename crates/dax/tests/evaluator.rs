@@ -1081,6 +1081,19 @@ fn crossjoin_folds_every_input() {
 }
 
 #[test]
+fn crossjoin_builds_a_product_above_one_million_rows() {
+    // 2,000 x 600 = 1.2 million rows of two integers: well inside the byte budget, so the
+    // product is built instead of failing on a row ceiling.
+    assert_eq!(
+        eval(
+            "COUNTROWS(CROSSJOIN(SELECTCOLUMNS(GENERATESERIES(1, 2000), \"A\", [Value]), \
+             SELECTCOLUMNS(GENERATESERIES(1, 600), \"B\", [Value])))"
+        ),
+        Scalar::Integer(1_200_000)
+    );
+}
+
+#[test]
 fn relatedtable_without_a_row_frame_reads_the_current_filter_context() {
     assert_eq!(eval("COUNTROWS(RELATEDTABLE(Sales))"), Scalar::Integer(3));
     assert_eq!(eval("CALCULATE(COUNTROWS(RELATEDTABLE(Sales)), Sales[Region] = \"East\")"), Scalar::Integer(2));

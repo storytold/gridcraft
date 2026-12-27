@@ -198,13 +198,15 @@ impl RelationshipFlow {
 /// columns and the values a row must have on them.
 pub type RowTuples = BTreeSet<Vec<ScalarKey>>;
 
-/// The ceiling on the rows a `CROSSJOIN` product may materialize. The product is checked before
-/// the rows are allocated, so a fold of large inputs cannot exhaust memory.
-const MAX_CROSSJOIN_ROWS: usize = 1_000_000;
-
-/// The ceiling on the cell payload a `CROSSJOIN` fold may materialize. A row ceiling alone does
-/// not bound the bytes copied: a million rows of a 32 KiB string would clone tens of gigabytes.
+/// The ceiling on the memory a `CROSSJOIN` fold step may materialize: the copied cells plus the
+/// row headers, checked before the step's rows are allocated. It is the only limit on a product,
+/// so a wide product of small tables still works (a million-row product of integers is far below
+/// it) while a few large cells repeated across many rows cannot clone tens of gigabytes.
 const MAX_CROSSJOIN_BYTES: usize = 256 * 1024 * 1024;
+
+/// Memory of the vector that holds one product row, counted per row in the byte budget so that
+/// rows with no cells cannot slip past it.
+const CROSSJOIN_ROW_OVERHEAD: usize = std::mem::size_of::<Vec<Scalar>>();
 
 /// Approximate memory footprint of one scalar copied into a product row.
 pub(crate) fn scalar_bytes(value: &Scalar) -> usize {
@@ -660,6 +662,26 @@ impl FilterContext {
             }
         }
         self.sibling_columns = siblings;
+    }
+
+    /// Intersects `values` into the filter on `key`, keeping `values`' spellings. A key column
+    /// that carries a membership takes the restriction into its explicit part, so removing the
+    /// label filter the derived part came from does not lose it.
+    pub(crate) fn intersect_column(&mut self, key: (usize, usize), values: BTreeSet<ScalarKey>) {
+        if let Some(entry) = self.membership.get_mut(&key) {
+            entry.explicit = Some(match &entry.explicit {
+                Some(existing) => fold_intersect(&values, existing),
+                None => values,
+            });
+            let merged = entry.merged();
+            self.filters.insert(key, merged);
+            return;
+        }
+        let merged = match self.filters.get(&key) {
+            Some(existing) => fold_intersect(&values, existing),
+            None => values,
+        };
+        self.filters.insert(key, merged);
     }
 
     /// Narrows a membership-backed column's explicit filter choice to `key` (intersecting with any
@@ -2380,7 +2402,7 @@ impl<'a> Evaluator<'a> {
 
     /// `CROSSJOIN`: evaluates every operand once so a later empty operand yields an empty product,
     /// validates model-column identity across the combined schema, and folds the rows under the
-    /// row and byte budgets.
+    /// byte budget (there is no separate row ceiling).
     fn crossjoin(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
         if args.is_empty() {
             return Ok(TableValue::new(Vec::new(), Vec::new()));
@@ -2413,13 +2435,6 @@ impl<'a> Evaluator<'a> {
         if evaluated.iter().any(|table| table.rows.is_empty()) {
             return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins));
         }
-        let mut rows_total = 1usize;
-        for table in &evaluated {
-            rows_total = rows_total.saturating_mul(table.rows.len());
-        }
-        if rows_total > MAX_CROSSJOIN_ROWS {
-            return Err(EvalError::new("CROSSJOIN would produce too many rows"));
-        }
         let mut tables = evaluated.into_iter();
         let Some(mut result) = tables.next() else {
             return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins));
@@ -2428,14 +2443,21 @@ impl<'a> Evaluator<'a> {
         // the previous argument order and multiplies the current rows.
         for right in tables {
             // The byte budget is checked before rows are allocated: a million rows carrying large
-            // cells would otherwise clone tens of gigabytes of text.
+            // cells would otherwise clone tens of gigabytes of text. It also counts each product
+            // row's header, so the budget alone bounds the step whatever the cell sizes.
             let left_bytes: usize = result.rows.iter().map(|row| row_bytes(row)).sum();
             let right_bytes: usize = right.rows.iter().map(|row| row_bytes(row)).sum();
-            let bytes = result.rows.len().saturating_mul(right_bytes).saturating_add(right.rows.len().saturating_mul(left_bytes));
+            let product_rows = result.rows.len().saturating_mul(right.rows.len());
+            let bytes = result
+                .rows
+                .len()
+                .saturating_mul(right_bytes)
+                .saturating_add(right.rows.len().saturating_mul(left_bytes))
+                .saturating_add(product_rows.saturating_mul(CROSSJOIN_ROW_OVERHEAD));
             if bytes > MAX_CROSSJOIN_BYTES {
                 return Err(EvalError::new("CROSSJOIN result is too large to materialize"));
             }
-            let mut rows = Vec::with_capacity(result.rows.len().saturating_mul(right.rows.len()));
+            let mut rows = Vec::with_capacity(product_rows);
             for left_row in &result.rows {
                 for right_row in &right.rows {
                     let mut row = left_row.clone();
