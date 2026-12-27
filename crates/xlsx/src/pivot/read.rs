@@ -39,6 +39,8 @@ struct CacheIn {
 pub enum KeptSource {
     /// A range or name in another workbook.
     OtherWorkbook,
+    /// A range, table or name that the workbook doesn't have, or one with too many cells.
+    Unusable,
     /// A data connection of the workbook (`xl/connections.xml`) other than its Data Model.
     Connection,
     /// The workbook's Data Model (Power Pivot), through its model connection.
@@ -49,14 +51,23 @@ impl KeptSource {
     pub(crate) fn describe(self) -> &'static str {
         match self {
             KeptSource::OtherWorkbook => "another workbook",
+            KeptSource::Unusable => "a range that is missing or too large",
             KeptSource::Connection => "a data connection",
             KeptSource::DataModel => "the workbook's Data Model",
         }
     }
+
+    /// Warns that a PivotTable is kept as it is.
+    pub(crate) fn tell(self, cx: &mut Ctx<'_>, name: &str, sheet: &str) {
+        let from = self.describe();
+        cx.warn(format!(
+            "PivotTable \"{name}\" on sheet \"{sheet}\" gets its data from {from}: it is kept for saving as it is, but can't be edited or refreshed here"
+        ));
+    }
 }
 
-/// A PivotTable GridCraft doesn't model (its data is in another workbook, a data connection or
-/// the Data Model), kept unchanged for saving.
+/// The parts of a PivotTable. One that GridCraft doesn't model (its data is in another workbook, a
+/// data connection or the Data Model, or isn't there) is kept unchanged for saving.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalPivot {
     /// The id of the sheet's relationship to the PivotTable part.
@@ -70,6 +81,8 @@ pub struct ExternalPivot {
 #[derive(Debug, Default)]
 pub struct SheetPivots {
     pub tables: Vec<PivotTable>,
+    /// The parts of each of `tables`, should its source turn out to be unusable.
+    pub table_parts: Vec<ExternalPivot>,
     pub external: Vec<ExternalPivot>,
 }
 
@@ -266,17 +279,14 @@ pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sh
         };
         let Some(cache) = cache else { continue };
         if let Some(source) = cache.kept {
-            let name = x.attr("name").unwrap_or("");
-            let from = source.describe();
-            cx.warn(format!(
-                "PivotTable \"{name}\" on sheet \"{sheet_name}\" gets its data from {from}: it is kept for saving as it is, but can't be edited or refreshed here"
-            ));
+            source.tell(cx, x.attr("name").unwrap_or(""), sheet_name);
             out.external.push(ExternalPivot { rel_id: rel.id.clone(), cache_part, source });
             continue;
         }
         if let Some(pt) = read_table(cx, &x, &cache, caches.next_id) {
             caches.next_id = caches.next_id.saturating_add(1);
             out.tables.push(pt);
+            out.table_parts.push(ExternalPivot { rel_id: rel.id.clone(), cache_part, source: KeptSource::Unusable });
         }
     }
     Ok(out)

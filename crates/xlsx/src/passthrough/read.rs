@@ -542,15 +542,66 @@ impl KeptReader {
         if rels.iter().any(|r| is_kind(r, SHEET_ELEMENT_KINDS)) || vml_drawings > notes || controls.vml_only_unmodelled {
             self.sheet_elements(cx, part, name, &rels, &mut p, &mut seen, controls);
         }
+        self.sheet_pivots(cx, name, &rels, pivots, &mut p, &mut seen);
+        (!p.is_empty()).then(|| Arc::new(p))
+    }
+
+    /// Keeps the PivotTables that the writer would leave out, because the workbook doesn't have
+    /// their source or it is too large. `sheets` has the index and the part of each sheet, and the
+    /// parts of its PivotTables in order.
+    pub fn pivots_without_source(&mut self, cx: &mut Ctx<'_>, wb: &mut Workbook, sheets: Vec<(usize, String, Vec<ExternalPivot>)>) {
+        for (si, part, tables) in sheets {
+            self.sheet_pivots_without_source(cx, wb, si, &part, tables);
+        }
+    }
+
+    fn sheet_pivots_without_source(&mut self, cx: &mut Ctx<'_>, wb: &mut Workbook, si: usize, part: &str, tables: Vec<ExternalPivot>) {
+        let Some(sheet) = wb.sheet(si) else { return };
+        let written: Vec<bool> = sheet.pivots.iter().map(|pt| crate::pivot::has_source(wb, pt, si)).collect();
+        if !written.contains(&false) {
+            return;
+        }
+        let name = &sheet.name;
+        let rels = match raw_rels(cx, part) {
+            Ok(rels) if self.on => rels,
+            _ => {
+                cx.warn(format!("sheet \"{name}\": PivotTables on {} are not kept on save in this file", KeptSource::Unusable.describe()));
+                return;
+            }
+        };
+        let mut pivots = vec![];
+        for ((pt, parts), _) in sheet.pivots.iter().zip(tables).zip(&written).filter(|(_, written)| !**written) {
+            parts.source.tell(cx, &pt.name, name);
+            pivots.push(parts);
+        }
+        let mut p = sheet.preserved.as_deref().cloned().unwrap_or_default();
+        let mut seen = p.parts.iter().map(|q| normalize(&q.name)).collect();
+        self.sheet_pivots(cx, name, &rels, &pivots, &mut p, &mut seen);
+        let Some(sheet) = wb.sheet_mut(si) else { return };
+        let mut written = written.into_iter();
+        sheet.pivots.retain(|_| written.next() == Some(true));
+        sheet.preserved = Some(Arc::new(p));
+    }
+
+    /// Keeps the parts of `pivots`, PivotTables of the sheet with the relationships `rels`.
+    fn sheet_pivots(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        name: &str,
+        rels: &[PreservedRel],
+        pivots: &[ExternalPivot],
+        p: &mut Preserved,
+        seen: &mut HashSet<String>,
+    ) {
         for ep in pivots {
             let Some(r) = rels.iter().find(|r| r.id == ep.rel_id && !r.external && is_kind(r, &["pivotTable"])) else { continue };
             // The cache is kept with the workbook, not followed from here.
             let mut scoped = seen.clone();
             scoped.insert(normalize(&ep.cache_part));
-            match self.keep_through(cx, &mut p, std::slice::from_ref(r), &mut scoped, PIVOT_TABLE_GRAPH) {
+            match self.keep_through(cx, p, std::slice::from_ref(r), &mut scoped, PIVOT_TABLE_GRAPH) {
                 Ok(()) => {
                     scoped.remove(&normalize(&ep.cache_part));
-                    seen = scoped;
+                    *seen = scoped;
                     if !self.pivot_caches.iter().any(|(c, _)| normalize(c) == normalize(&ep.cache_part)) {
                         self.pivot_caches.push((ep.cache_part.clone(), ep.source));
                     }
@@ -558,7 +609,6 @@ impl KeptReader {
                 Err(why) => cx.warn(format!("sheet \"{name}\": a PivotTable on {} was dropped: {why}", ep.source.describe())),
             }
         }
-        (!p.is_empty()).then(|| Arc::new(p))
     }
 
     #[allow(clippy::too_many_arguments)]

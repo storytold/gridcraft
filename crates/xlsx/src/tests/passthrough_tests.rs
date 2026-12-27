@@ -1487,6 +1487,36 @@ fn written_pivot_caches_do_not_reuse_kept_cache_ids() {
     assert_eq!(written_pivot_tables(&Unpacked::new(&write_xlsx(&back).unwrap()), "Report").len(), 1);
 }
 
+/// A PivotTable whose source the workbook doesn't have, or can't use, was gone after a save (#5866).
+#[test]
+fn pivot_tables_without_their_source_survive_a_save() {
+    const NAMES: &str = "</sheets><definedNames><definedName name=\"Broken\">#REF!$A$1:$B$2</definedName><definedName name=\"Data\">More!$A$4:$B$5</definedName></definedNames>";
+    for (source, there) in [
+        (r#"ref="A1:B2" sheet="Gone""#, false),
+        (r#"name="Gone""#, false),
+        (r#"name="Broken""#, false),
+        // More cells than a cache is made from.
+        (r#"ref="A1:J1048575" sheet="More""#, false),
+        (r#"name="Data""#, true),
+    ] {
+        let mut parts = Unpacked::new(&ext_pivot_package(false, false, "externalLinkPath")).parts;
+        let cache = ext_cache(&format!("<worksheetSource {source}/>"));
+        parts.insert("xl/pivotCache/pivotCacheDefinition1.xml".into(), cache.clone().into_bytes());
+        let workbook = String::from_utf8(parts.remove("xl/workbook.xml").unwrap()).unwrap().replace("</sheets>", NAMES);
+        parts.insert("xl/workbook.xml".into(), workbook.into_bytes());
+        let list: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+        let (wb, rep) = read_xlsx(&make_zip(&list)).unwrap();
+        assert_eq!(wb.sheet(0).unwrap().pivots.len(), usize::from(there), "{source}");
+        assert_eq!(rep.warnings.iter().any(|w| w.contains("Ext1") && w.contains("kept for saving")), !there, "{source}: {:?}", rep.warnings);
+        let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+        u.assert_valid();
+        assert_eq!(written_pivot_tables(&u, "Report").len(), 1, "{source}");
+        let caches = written_pivot_caches(&u);
+        assert_eq!(caches.len(), 1, "{source}");
+        assert_eq!(u.text(&caches[0].1) == cache, !there, "{source}");
+    }
+}
+
 #[test]
 fn a_pivot_cache_naming_no_linked_workbook_is_not_kept() {
     // The source `r:id` resolves to something other than a link to a workbook's path.
