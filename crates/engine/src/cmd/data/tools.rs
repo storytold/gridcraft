@@ -137,6 +137,14 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
                     if let Some(cell) = cell.as_mut()
                         && let Some(f) = cell.formula.clone()
                     {
+                        // Cells outside the table don't move with its rows, so what the total should
+                        // read there afterwards isn't known: refuse rather than guess.
+                        if f.with_expr(|x| reads_outside(&cx.wb, sheet, x, src, old_range)).unwrap_or(false) {
+                            return Err(bad(
+                                "data.removeDuplicates",
+                                "the totals row can't be moved up, because a formula in it refers to cells outside the table",
+                            ));
+                        }
                         let adjusted = f.with_expr(|x| adjust_within_table(x, &host, &removed_rows, old_range)).flatten();
                         // The legacy array range moves with its formula.
                         let array = f.array.and_then(|a| Some(RangeRef::new(a.start.offset(shift, 0)?, a.end.offset(shift, 0)?)));
@@ -144,8 +152,8 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
                             Some(new) => gridcraft_model::Formula { array, dynamic: f.dynamic, ..gridcraft_model::Formula::from_expr(new) },
                             None => gridcraft_model::Formula { array, ..(*f).clone() },
                         };
-                        // A reference reaching past the table's columns keeps its rows, so after the
-                        // move it can cover the totals cell itself: refuse rather than make it circular.
+                        // What a defined name reads keeps its rows, so after the move it can cover
+                        // the totals cell itself: refuse rather than make it circular.
                         if moved.with_expr(|x| refers_to(&cx.wb, sheet, x, dst)).unwrap_or(false) {
                             return Err(bad("data.removeDuplicates", "moving the totals row would make a totals formula refer to itself"));
                         }
@@ -197,9 +205,8 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"removed": removed, "remaining": remaining}))
 }
 
-/// Adjusts a moved totals-row formula for the actual rows compaction removed (`removed_rows`,
-/// strictly increasing), leaving references outside the table's columns or reaching below
-/// `table.end.row` as they are: those cells don't move when table duplicates are compacted away.
+/// Adjusts a moved totals-row formula, which reads nothing outside `table` ([`reads_outside`]), for
+/// the actual rows compaction removed (`removed_rows`, strictly increasing).
 fn adjust_within_table(e: &gridcraft_formula::Expr, host: &str, removed_rows: &[u32], table: RangeRef) -> Option<gridcraft_formula::Expr> {
     use gridcraft_formula::{Expr, SheetSel};
 
@@ -228,16 +235,54 @@ fn adjust_within_table(e: &gridcraft_formula::Expr, host: &str, removed_rows: &[
 /// Whether `e`, the formula of cell `at` on sheet `sheet`, reads that cell itself, directly, through
 /// a sheet span or through the defined names it uses.
 fn refers_to(wb: &gridcraft_model::Workbook, sheet: usize, e: &gridcraft_formula::Expr, at: CellRef) -> bool {
+    any_read(wb, sheet, e, at, &|_, area| area.is_some_and(|a| a.sheet == sheet && a.range.contains(at)))
+}
+
+/// Whether `e`, the formula of cell `at` on sheet `sheet`, refers to any cell outside `table` there,
+/// directly or through the defined names it uses, a range that only partly lies in it included. So
+/// does a reference to another table, a sheet span, and INDIRECT and OFFSET, whose cells are known
+/// only once calculated.
+fn reads_outside(wb: &gridcraft_model::Workbook, sheet: usize, e: &gridcraft_formula::Expr, at: CellRef, table: RangeRef) -> bool {
+    use gridcraft_formula::{Expr, SheetSel};
+
+    let other_table = |name: &str| {
+        let found = wb.table(name).and_then(|(si, ti)| Some((si, wb.sheet(si)?.tables.get(ti)?.range)));
+        found.is_some_and(|found| found != (sheet, table))
+    };
+    any_read(wb, sheet, e, at, &|x, area| match (x, area) {
+        (_, Some(a)) => a.sheet != sheet || !table.contains_range(&a.range),
+        (Expr::Ref(r), None) => matches!(r.sheet, SheetSel::Span(..)),
+        // Without a table name (`[Amount]`) it is the formula's own table.
+        (Expr::Struct(r), None) => !r.table.is_empty() && other_table(&r.table),
+        // A table's name alone is its data.
+        (Expr::Name(n), None) => wb.name(n, sheet).is_none() && other_table(n),
+        (Expr::Call(n, _), None) => ["INDIRECT", "OFFSET"].iter().any(|f| n.eq_ignore_ascii_case(f)),
+        _ => false,
+    })
+}
+
+/// Whether `test` holds for any area that `e`, the formula of cell `at` on sheet `sheet`, reads
+/// (given with the whole formula) or for any part of it (given with no area), the definitions of the
+/// names it uses included.
+fn any_read(
+    wb: &gridcraft_model::Workbook,
+    sheet: usize,
+    e: &gridcraft_formula::Expr,
+    at: CellRef,
+    test: &dyn Fn(&gridcraft_formula::Expr, Option<&gridcraft_calc::eval::Area>) -> bool,
+) -> bool {
     use gridcraft_formula::{Expr, adjust};
 
     // Each name is followed once per sheet it is read on, so names that use each other end.
     let mut seen = std::collections::HashSet::new();
     let mut pending = vec![(std::borrow::Cow::Borrowed(e), sheet)];
     while let Some((e, on)) = pending.pop() {
-        if gridcraft_calc::eval::precedents(wb, on, &e).0.iter().any(|a| a.sheet == sheet && a.range.contains(at)) {
+        if gridcraft_calc::eval::precedents(wb, on, &e).0.iter().any(|a| test(&e, Some(a))) {
             return true;
         }
+        let mut found = false;
         e.walk(&mut |x| {
+            found |= test(x, None);
             let n = match x {
                 Expr::Name(n) => n,
                 // A name holding a LAMBDA is called like a function.
@@ -259,6 +304,9 @@ fn refers_to(wb: &gridcraft_model::Workbook, sheet: usize, e: &gridcraft_formula
                 pending.push((std::borrow::Cow::Owned(target), on));
             }
         });
+        if found {
+            return true;
+        }
     }
     false
 }
