@@ -678,16 +678,22 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         // magnitude before adding and scales the result back. The recovery applies to finite
         // observations only: a NaN stays a NaN and an infinity stays infinite.
         let mean = if !sum.is_finite() && values.iter().all(|value| value.is_finite()) {
-            // The observations are finite but their sum overflowed. Dividing each observation
-            // first keeps every term below the largest magnitude, so the residual of the small
-            // values survives the cancellation of the large ones; the magnitude-scaled mean is
-            // the last resort, for the case where even that sum overflows.
-            let divided: f64 = values.iter().map(|value| value / divisor).sum();
-            if divided.is_finite() {
-                divided
+            // Equal observations have an exact mean: dividing each observation by the count can
+            // round it (nine `1e308` values would average to `1.0000000000000002e308`).
+            if values.iter().all(|value| *value == values[0]) {
+                values[0]
             } else {
-                let scale = values.iter().fold(0.0f64, |largest, value| largest.max(value.abs()));
-                if scale > 0.0 { (values.iter().map(|value| value / scale).sum::<f64>() / divisor) * scale } else { 0.0 }
+                // The observations are finite but their sum overflowed. Dividing each observation
+                // first keeps every term below the largest magnitude, so the residual of the small
+                // values survives the cancellation of the large ones; the magnitude-scaled mean is
+                // the last resort, for the case where even that sum overflows.
+                let divided: f64 = values.iter().map(|value| value / divisor).sum();
+                if divided.is_finite() {
+                    divided
+                } else {
+                    let scale = values.iter().fold(0.0f64, |largest, value| largest.max(value.abs()));
+                    if scale > 0.0 { (values.iter().map(|value| value / scale).sum::<f64>() / divisor) * scale } else { 0.0 }
+                }
             }
         } else {
             sum / divisor

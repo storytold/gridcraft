@@ -533,12 +533,15 @@ fn parse_order_by<'a>(inner: &'a [BoundExpr], order: &mut Vec<OrderKey<'a>>) -> 
 }
 
 /// The documented direction spellings beyond `ASC`/`DESC`: `1`/`TRUE` sorts ascending and
-/// `0`/`FALSE` descending.
+/// `0`/`FALSE` descending. `TRUE()`/`FALSE()` are the function spellings of the same constants and
+/// stay calls rather than literals after binding.
 fn direction_literal(expr: &BoundExpr) -> Option<bool> {
     match expr {
         BoundExpr::Literal(Literal::Boolean(value)) => Some(*value),
         BoundExpr::Literal(Literal::Integer(value)) => Some(*value != 0),
         BoundExpr::Literal(Literal::Decimal(value)) => Some(*value != 0.0),
+        BoundExpr::Call { spec, args } if args.is_empty() && spec.name.eq_ignore_ascii_case("TRUE") => Some(true),
+        BoundExpr::Call { spec, args } if args.is_empty() && spec.name.eq_ignore_ascii_case("FALSE") => Some(false),
         _ => None,
     }
 }
@@ -564,7 +567,9 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
                 let mut sources = sources.into_iter();
                 match (sources.next(), sources.next()) {
                     (Some(source), None) => Some(source),
-                    (None, _) => return Err(EvalError::new(format!("{name} needs a relation table with model lineage"))),
+                    // A relation without model lineage (a table constructor, for instance) has no
+                    // model origin to match: its own columns identify the current row instead.
+                    (None, _) => None,
                     (Some(_), Some(_)) => None,
                 }
             }
@@ -997,6 +1002,11 @@ fn current_row_index(
     ctx: &Context,
 ) -> Result<CurrentRow, EvalError> {
     let origins = relation_origin_columns(ev, table);
+    // A relation with no model origin (a table constructor, for instance) carries no model column
+    // to identify the current row with: its own columns match the current row context by name.
+    if origins.is_empty() {
+        return Ok(relation_local_row(table, ctx));
+    }
     let sources: BTreeSet<usize> = origins.iter().map(|&(source, _)| source).collect();
     // A mixed-origin frame has no single lineage; select it by its per-column table origins.
     let relation_frame = ctx.rows.iter().rev().find(|frame| {
@@ -1110,6 +1120,29 @@ fn current_row_index(
     let Some(first) = matches.next() else { return Ok(CurrentRow::Missing) };
     let candidates: Vec<usize> = std::iter::once(first).chain(matches).collect();
     Ok(if candidates.len() > 1 { CurrentRow::Ambiguous(candidates) } else { CurrentRow::Unique(first) })
+}
+
+/// The relation row a relation without model lineage identifies: the current row context's values
+/// for the relation's own columns, matched by name against the relation's rows.
+fn relation_local_row(table: &TableValue, ctx: &Context) -> CurrentRow {
+    let wanted: Vec<(usize, Scalar)> = table
+        .columns
+        .iter()
+        .enumerate()
+        .filter_map(|(position, column)| ctx.rows.iter().rev().find_map(|frame| frame.get_name(&column.name)).map(|value| (position, value)))
+        .collect();
+    if wanted.is_empty() {
+        return CurrentRow::Missing;
+    }
+    let mut matches = table
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| wanted.iter().all(|(position, value)| row.get(*position).is_some_and(|candidate| identity_match(candidate, value))))
+        .map(|(index, _)| index);
+    let Some(first) = matches.next() else { return CurrentRow::Missing };
+    let candidates: Vec<usize> = std::iter::once(first).chain(matches).collect();
+    if candidates.len() > 1 { CurrentRow::Ambiguous(candidates) } else { CurrentRow::Unique(first) }
 }
 
 /// The relation position of a model column, or `None` when the relation does not carry it.

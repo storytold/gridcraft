@@ -762,6 +762,23 @@ mod inner {
     }
 
     #[test]
+    fn moving_average_of_equal_overflowing_observations_is_exact() {
+        // Nine 1e308 observations overflow the direct sum; dividing each observation by the count
+        // first rounded the mean to `1.0000000000000002e308`, larger than every observation.
+        let mut model = model();
+        model.tables[0].rows = (0..9).map(|index| vec![Scalar::String(format!("M{index}")), Scalar::Decimal(1e308)]).collect();
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Sales, \"R\", MOVINGAVERAGE(Sales[Amount], 9))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let index = table.column_index("R").expect("R column");
+        for row in &table.rows {
+            assert_eq!(row[index], Scalar::Decimal(1e308), "nine equal 1e308 observations average to exactly 1e308");
+        }
+    }
+
+    #[test]
     fn navigation_prefers_the_validated_source_axis_over_a_sorted_position() {
         let mut model = DataModel {
             tables: vec![ModelTable {

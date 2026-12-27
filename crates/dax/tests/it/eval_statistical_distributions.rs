@@ -146,6 +146,22 @@ mod inner {
                         vec![Scalar::Decimal(2e-170), Scalar::Decimal(3.0)],
                     ],
                 },
+                ModelTable {
+                    name: "MixedExponent".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    // The column magnitude is 1e100 while two observations are 1e-230: normalizing
+                    // by the magnitude flushes them to zero, yet their products with the 1e150
+                    // responses are still representable.
+                    rows: vec![
+                        vec![Scalar::Decimal(1e100), Scalar::Decimal(0.0)],
+                        vec![Scalar::Decimal(-1e100), Scalar::Decimal(0.0)],
+                        vec![Scalar::Decimal(1e-230), Scalar::Decimal(1e150)],
+                        vec![Scalar::Decimal(-1e-230), Scalar::Decimal(-1e150)],
+                    ],
+                },
             ],
             relationships: Vec::new(),
             measures: Vec::new(),
@@ -505,6 +521,28 @@ mod inner {
         let table = eval_table("LINEST(Mixed[Y], Mixed[X])").expect("LINEST evaluates");
         let slope = cell(&table, "Slope1");
         assert!(slope.is_finite() && (slope / 1e-80 - 1.0).abs() < 1e-9, "mixed-magnitude slope = {slope}");
+    }
+
+    #[test]
+    fn linest_preserves_small_predictor_contributions_through_normalization() {
+        // The ±1e-230 predictors normalize to zero beside the 1e100 column magnitude; their
+        // products with the ±1e150 responses (1e-180 each) still carry the whole slope.
+        let table = eval_table("LINEST(MixedExponent[Y], MixedExponent[X])").expect("LINEST evaluates");
+        let slope = cell(&table, "Slope1");
+        assert!(slope.is_finite() && (slope / 1e-280 - 1.0).abs() < 1e-9, "tiny-predictor slope = {slope}");
+        let linestx = eval_table("LINESTX(MixedExponent, MixedExponent[Y], MixedExponent[X])").expect("LINESTX evaluates");
+        close(cell(&linestx, "Slope1"), slope);
+    }
+
+    #[test]
+    fn beta_cumulative_handles_subnormal_shapes() {
+        // Equal subnormal shapes concentrate the beta distribution on the endpoints, so every
+        // interior probability is 1/2: the shape normalization underflowed to zero before the
+        // continued fraction and the shape division could bring the exponent back.
+        close(number("BETA.DIST(0.25, 5e-324, 5e-324, TRUE)"), 0.5);
+        close(number("BETA.DIST(0.75, 5e-324, 5e-324, TRUE)"), 0.5);
+        close(number("BETA.DIST(0.25, 1e-310, 1e-310, TRUE)"), 0.5);
+        close(number("BETA.DIST(0.75, 1e-310, 1e-310, TRUE)"), 0.5);
     }
 
     #[test]

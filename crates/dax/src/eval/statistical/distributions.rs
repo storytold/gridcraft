@@ -872,18 +872,25 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         let mut xtx = vec![vec![0.0; k]; k];
         let mut xty = vec![0.0; k];
         for (index, y_value) in y.iter().enumerate() {
-            let centered: Vec<f64> = xs
+            let raw: Vec<f64> = xs
                 .iter()
                 .enumerate()
-                .map(|(column, values)| {
-                    let scale = scales.get(column).copied().unwrap_or(1.0);
-                    (values.get(index).copied().unwrap_or(0.0) - x_bar.get(column).copied().unwrap_or(0.0)) / scale
-                })
+                .map(|(column, values)| values.get(index).copied().unwrap_or(0.0) - x_bar.get(column).copied().unwrap_or(0.0))
                 .collect();
+            let centered: Vec<f64> = raw.iter().enumerate().map(|(column, value)| value / scales.get(column).copied().unwrap_or(1.0)).collect();
             let y_centered = y_value - y_bar;
             for (i, di) in centered.iter().enumerate() {
                 if let Some(total) = xty.get_mut(i) {
-                    *total += di * y_centered;
+                    // A normalized predictor that underflows to zero (or a subnormal) would erase
+                    // its contribution to the response cross-product even though that product is
+                    // representable: `(1e-230 / 1e100) * 1e150` is `1e-180`, not zero.
+                    *total += if di.abs() >= f64::MIN_POSITIVE {
+                        di * y_centered
+                    } else {
+                        let centered = raw.get(i).copied().unwrap_or(0.0);
+                        let scale = scales.get(i).copied().unwrap_or(1.0);
+                        normalized_response_product(centered, y_centered, scale).unwrap_or(di * y_centered)
+                    };
                 }
                 for (j, dj) in centered.iter().enumerate() {
                     if let Some(row) = xtx.get_mut(i)
@@ -1100,6 +1107,15 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     Ok(Fit { slopes, intercept, slope_se, intercept_se, r2, standard_error: residual_error, f, degrees, ssreg, ssresid })
 }
 
+/// The product `(centered / scale) * response` of a predictor whose normalized value is zero or
+/// subnormal, evaluated from the factors' binary exponents so the representable product survives.
+fn normalized_response_product(centered: f64, response: f64, scale: f64) -> Option<f64> {
+    let (centered_mantissa, centered_exponent) = split_power_of_two(centered)?;
+    let (response_mantissa, response_exponent) = split_power_of_two(response)?;
+    let (scale_mantissa, scale_exponent) = split_power_of_two(scale)?;
+    Some(scale_power_of_two(centered_mantissa * response_mantissa / scale_mantissa, centered_exponent + response_exponent - scale_exponent))
+}
+
 /// Gauss-Jordan inverse of a symmetric positive semi-definite matrix, zeroing collinear columns.
 fn inverse_symmetric(matrix: &[Vec<f64>]) -> (Vec<Vec<f64>>, Vec<bool>) {
     let size = matrix.len();
@@ -1190,6 +1206,13 @@ fn ln_gamma(x: f64) -> f64 {
         return f64::NAN;
     }
     if x < 0.5 {
+        // `PI * x` is subnormal for a tiny argument, and its sine then keeps only a few bits: the
+        // reflection formula `ln pi - ln sin(pi x) - ln Gamma(1 - x)` would lose them. There
+        // `sin(pi x) = pi x (1 + O(x^2))` is exact to working precision, so the formula reduces
+        // to `-ln x - ln Gamma(1 - x)`.
+        if x > 0.0 && x < f64::MIN_POSITIVE / PI {
+            return -x.ln() - ln_gamma(1.0 - x);
+        }
         let sine = (PI * x).sin().abs();
         // `PI / sine` overflows for a tiny argument even though its logarithm is finite, so the
         // two logarithms are taken separately.
@@ -1397,8 +1420,18 @@ fn reg_inc_beta(x: f64, a: f64, b: f64) -> f64 {
     if a.max(b) > 1.0e6 && a.min(b) > 100.0 {
         return f64::NAN;
     }
-    let front = (-ln_beta(a, b) + a * x.ln() + b * (-x).ln_1p()).exp();
-    if x < (a + 1.0) / (a + b + 2.0) { front * beta_cf(a, b, x) / a } else { 1.0 - front * beta_cf(b, a, 1.0 - x) / b }
+    let log_front = -ln_beta(a, b) + a * x.ln() + b * (-x).ln_1p();
+    let front = log_front.exp();
+    // When the shape normalization underflows into the subnormal range (subnormal shapes), the
+    // continued fraction and the shape division carry the exponent: combine those terms in log
+    // space before exponentiating.
+    if x < (a + 1.0) / (a + b + 2.0) {
+        let cf = beta_cf(a, b, x);
+        if front >= f64::MIN_POSITIVE { front * cf / a } else { (log_front + cf.ln() - a.ln()).exp() }
+    } else {
+        let cf = beta_cf(b, a, 1.0 - x);
+        if front >= f64::MIN_POSITIVE { 1.0 - front * cf / b } else { 1.0 - (log_front + cf.ln() - b.ln()).exp() }
+    }
 }
 
 fn beta_cf(a: f64, b: f64, x: f64) -> f64 {

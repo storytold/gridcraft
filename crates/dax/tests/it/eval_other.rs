@@ -525,6 +525,37 @@ mod inner {
     }
 
     #[test]
+    fn function_form_boolean_directions_sort_the_preceding_key() {
+        // `FALSE()`/`TRUE()` bind as calls, not literals: the direction must still apply to the
+        // preceding key instead of becoming a constant sort key.
+        let descending = scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], FALSE())) * Sales[Amount])");
+        assert_eq!(descending, Scalar::Decimal(290.0));
+        assert_eq!(descending, scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], DESC)) * Sales[Amount])"));
+        let ascending = scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], TRUE())) * Sales[Amount])");
+        assert_eq!(ascending, scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], 1)) * Sales[Amount])"));
+        assert_eq!(
+            scalar("SUMX(Sales, RANK(SKIP, Sales, ORDERBY(Sales[Amount], FALSE())) * Sales[Amount])"),
+            Scalar::Decimal(270.0),
+            "FALSE() ranks descending"
+        );
+        assert_eq!(
+            scalar("SUMX(Sales, RANK(SKIP, Sales, ORDERBY(Sales[Amount], TRUE())) * Sales[Amount])"),
+            Scalar::Decimal(410.0),
+            "TRUE() ranks ascending"
+        );
+    }
+
+    #[test]
+    fn rank_and_rownumber_identify_constructor_relation_rows() {
+        // A constructor relation has no model lineage: the current row is identified by the
+        // relation's own `[Value]` column, so each row ranks by the value it carries (2 + 1).
+        assert_eq!(scalar("SUMX({2,1}, RANK(SKIP, {2,1}, ORDERBY([Value])))"), Scalar::Decimal(3.0));
+        assert_eq!(scalar("SUMX({2,1}, ROWNUMBER({2,1}, ORDERBY([Value])))"), Scalar::Decimal(3.0));
+        // Without a current row that matches, the rank is blank rather than an error.
+        assert_eq!(eval("RANK(SKIP, {2,1}, ORDERBY([Value]))"), Ok(Scalar::Blank));
+    }
+
+    #[test]
     fn rank_defaults_to_the_ordering_columns_not_the_whole_table() {
         // Without a `Relation` argument the default relation is ALLSELECTED of the ORDERBY (and
         // PARTITIONBY) columns, so the two Amount=20 rows share one relation row and both rank 2:
