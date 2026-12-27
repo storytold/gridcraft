@@ -1803,6 +1803,48 @@ mod inner {
     }
 
     #[test]
+    fn summarize_columns_releases_the_charge_of_a_discarded_stage() {
+        // A hundred disconnected tables each hold one 16 KiB value: the result is a single row of
+        // about 1.6 MiB, so the charge of the discarded candidate stages must not accumulate.
+        let payload = "x".repeat(16 * 1024);
+        let mut model = DataModel {
+            tables: (0..100).map(|index| table(&format!("T{index}"), vec![column("V", "String")], vec![vec![text(&payload)]])).collect(),
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let columns = (0..100).map(|index| format!("T{index}[V]")).collect::<Vec<_>>().join(", ");
+        let expr = parse_expression(&format!("SUMMARIZECOLUMNS({columns})")).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect("one staged row");
+        assert_eq!(table.rows.len(), 1, "{:?}", table.rows.len());
+        assert_eq!(table.columns.len(), 100, "{:?}", table.columns.len());
+    }
+
+    #[test]
+    fn add_missing_items_refuses_the_restoration_product_before_it_is_retained() {
+        // The inner summary is empty, so every combination of the wide value and the thousand
+        // keys is missing and has to be restored: the product is refused before it is built.
+        let payload = "x".repeat(1024 * 1024);
+        let mut model = DataModel {
+            tables: vec![
+                table("Wide", vec![column("Payload", "String")], vec![vec![text(&payload)]]),
+                table("Keys", vec![column("K", "Int64")], (0..1000i64).map(|value| vec![int(value)]).collect()),
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let expr = parse_expression(
+            "ADDMISSINGITEMS(Wide[Payload], Keys[K], SUMMARIZECOLUMNS(Wide[Payload], Keys[K], TREATAS({0}, Keys[K]), \"N\", BLANK()))",
+        )
+        .expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("restoration product budget");
+        assert!(error.to_string().contains("too large to materialize"), "{error}");
+    }
+
+    #[test]
     fn add_missing_items_charges_the_restored_rows() {
         // The restored rows join the retained ones, so a wide table whose restored rows push the
         // result past the budget is refused before the rows are retained.

@@ -2560,6 +2560,16 @@ impl FilterCorrelation {
     /// Several remaining columns of one table stay together as one tuple filter, so a pair the
     /// matching rows never held is not admitted.
     fn restrict_matching(&self, index: &CorrelationIndex, matching: &[&Vec<Scalar>], filters: &mut FilterContext) -> Result<(), EvalError> {
+        // The correlation ties the columns of several tables together, and the restriction below
+        // can only keep one table's columns together (a tuple filter) or restrict a single column.
+        // When the groups leave columns of two tables unpinned, the pairing between the tables is
+        // lost: the per-table restrictions would admit combinations the filter never held, so
+        // the call is refused instead of answering outside the correlation it was given.
+        if index.by_table.len() > 1 && !matching.is_empty() {
+            return Err(EvalError::new(
+                "a filter table that correlates columns of several tables cannot be applied while the groups leave columns of more than one table open",
+            ));
+        }
         for (table, columns) in &index.by_table {
             if columns.len() > 1 {
                 let model_columns: Vec<usize> = columns.iter().map(|(_, column)| *column).collect();

@@ -674,13 +674,23 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         let divisor = values.len() as f64;
         let sum: f64 = values.iter().sum();
         // A plain sum overflows even when the mean is finite, and dividing each observation first
-        // overflows again, so the fallback scales every value by the largest magnitude before
-        // adding and scales the result back.
-        let mean = if sum.is_finite() {
-            sum / divisor
+        // can overflow again through rounding, so the fallback scales every value by the largest
+        // magnitude before adding and scales the result back. The recovery applies to finite
+        // observations only: a NaN stays a NaN and an infinity stays infinite.
+        let mean = if !sum.is_finite() && values.iter().all(|value| value.is_finite()) {
+            // The observations are finite but their sum overflowed. Dividing each observation
+            // first keeps every term below the largest magnitude, so the residual of the small
+            // values survives the cancellation of the large ones; the magnitude-scaled mean is
+            // the last resort, for the case where even that sum overflows.
+            let divided: f64 = values.iter().map(|value| value / divisor).sum();
+            if divided.is_finite() {
+                divided
+            } else {
+                let scale = values.iter().fold(0.0f64, |largest, value| largest.max(value.abs()));
+                if scale > 0.0 { (values.iter().map(|value| value / scale).sum::<f64>() / divisor) * scale } else { 0.0 }
+            }
         } else {
-            let scale = values.iter().fold(0.0f64, |largest, value| largest.max(value.abs()));
-            if scale > 0.0 { (values.iter().map(|value| value / scale).sum::<f64>() / divisor) * scale } else { 0.0 }
+            sum / divisor
         };
         Ok(Scalar::Decimal(mean))
     }

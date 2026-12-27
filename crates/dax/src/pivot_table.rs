@@ -481,13 +481,18 @@ impl<'a> Plan<'a> {
             // field's path (or is reached through one) qualifies. Every other selected member must
             // stay out of the BLANK leaf.
             let orphan_labels = orphan_admitting_labels(model, field);
-            let members: BTreeSet<ScalarKey> = evaluator
-                .table(field.field.table, &slicer_context)
-                .column(field.field.column)
-                .into_iter()
-                .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
-                .filter(|label| orphan_labels.contains(label))
-                .collect();
+            // Only the label column is read: a dimension with many columns and many surviving rows
+            // would otherwise be materialized in full for every grouped field.
+            let members: BTreeSet<ScalarKey> = if orphan_labels.is_empty() {
+                BTreeSet::new()
+            } else {
+                evaluator
+                    .visible_column_values(field.field.table, field.field.column, &slicer_context, false)
+                    .into_iter()
+                    .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
+                    .filter(|label| orphan_labels.contains(label))
+                    .collect()
+            };
             if !members.is_empty() {
                 let lookups = hop_key_lookups(model, std::iter::once(field));
                 blank_source_keys.insert(key, blank_source_keys_for(model, table, field, &lookups));

@@ -276,6 +276,45 @@ mod inner {
     }
 
     #[test]
+    fn moving_average_keeps_a_small_residual_when_large_values_cancel() {
+        // The plain sum of the five observations overflows; dividing each observation first keeps
+        // the small value's residual, which the magnitude normalization would drop to zero.
+        let mut model = model();
+        model.tables[0].rows = vec![
+            vec![Scalar::String("Jan".into()), Scalar::Decimal(1e308)],
+            vec![Scalar::String("Feb".into()), Scalar::Decimal(1e308)],
+            vec![Scalar::String("Mar".into()), Scalar::Decimal(-1e308)],
+            vec![Scalar::String("Apr".into()), Scalar::Decimal(-1e308)],
+            vec![Scalar::String("May".into()), Scalar::Decimal(1e-20)],
+        ];
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Sales, \"Result\", MOVINGAVERAGE(Sales[Amount], 5))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("moving average");
+        let mean = table.rows[4][2].to_number().expect("a number");
+        assert!((mean / 2e-21 - 1.0).abs() < 1e-12, "the residual survives the cancellation: {mean}");
+    }
+
+    #[test]
+    fn moving_average_keeps_a_non_finite_observation_unnormalized() {
+        // An infinite observation keeps the plain result: the overflow recovery applies to finite
+        // observations only.
+        let mut model = model();
+        model.tables[0].rows =
+            vec![vec![Scalar::String("Jan".into()), Scalar::Decimal(f64::INFINITY)], vec![Scalar::String("Feb".into()), Scalar::Decimal(10.0)]];
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Sales, \"Result\", MOVINGAVERAGE(Sales[Amount], 2))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("moving average");
+        match &table.rows[1][2] {
+            Scalar::Decimal(value) if value.is_infinite() => {}
+            other => panic!("the infinite observation is not normalized: {other:?}"),
+        }
+    }
+
+    #[test]
     fn moving_average_can_exclude_the_current_row() {
         // Previous two rows only: none, [10], [10, 20].
         assert_eq!(visual_column("MOVINGAVERAGE(Sales[Amount], 2, FALSE)"), vec![None, Some(10.0), Some(15.0)]);

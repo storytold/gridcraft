@@ -1629,6 +1629,12 @@ fn crossfilter_disables_the_derived_source_membership() {
             measures: vec![
                 measure("Total Sales", "SUM(Sales[Amount])"),
                 measure("NoFlow", "CALCULATE(SUM(Sales[Amount]), CROSSFILTER(Sales[ProductKey], Product[ProductKey], NONE))"),
+                // The inner `ONE` turns the path on again, so the derived membership the outer
+                // `NONE` suspended is restored and the cell keeps its own rows.
+                measure(
+                    "Restored",
+                    "CALCULATE(CALCULATE(SUM(Sales[Amount]), CROSSFILTER(Sales[ProductKey], Product[ProductKey], ONE)), CROSSFILTER(Sales[ProductKey], Product[ProductKey], NONE))",
+                ),
             ],
         };
         model.parse_formulas().expect("model parses");
@@ -1638,7 +1644,7 @@ fn crossfilter_disables_the_derived_source_membership() {
         let model = build(row_scan);
         let table = PivotTable::new("hop", "Total Sales")
             .with_row_fields(vec!["Category[Name]".into()])
-            .with_values(vec!["Total Sales".to_string(), "NoFlow".to_string()])
+            .with_values(vec!["Total Sales".to_string(), "NoFlow".to_string(), "Restored".to_string()])
             .with_grand_totals(true)
             .with_layout(PivotLayout::Tabular)
             .render(&model)
@@ -1646,9 +1652,9 @@ fn crossfilter_disables_the_derived_source_membership() {
         assert_eq!(
             table.rows,
             vec![
-                vec![Scalar::Blank, Scalar::Decimal(60.0), Scalar::Decimal(70.0)],
-                vec![Scalar::String("X".into()), Scalar::Decimal(10.0), Scalar::Decimal(70.0)],
-                vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0), Scalar::Decimal(70.0)],
+                vec![Scalar::Blank, Scalar::Decimal(60.0), Scalar::Decimal(70.0), Scalar::Decimal(60.0)],
+                vec![Scalar::String("X".into()), Scalar::Decimal(10.0), Scalar::Decimal(70.0), Scalar::Decimal(10.0)],
+                vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0), Scalar::Decimal(70.0), Scalar::Decimal(70.0)],
             ],
             "row_scan={row_scan}"
         );

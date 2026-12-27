@@ -347,9 +347,13 @@ struct MembershipOrigin {
     /// restricted column. The derived restriction is installed as a source-table filter, so it is
     /// only valid while every one of those paths filters one-to-many: disabling one
     /// (`CROSSFILTER(..., NONE)`, or a `USERELATIONSHIP` that turns the pair's other link off)
-    /// drops the derivation and restores the explicit filter. A restriction derived from the
+    /// stops the derivation from restricting anything. A restriction derived from the
     /// label column's own table has no propagation step and depends on no relationship.
     relationships: BTreeSet<usize>,
+    /// Whether the derivation still holds. A relationship whose path no longer filters
+    /// one-to-many invalidates the origin, but the origin keeps its provenance: a nested
+    /// calculation that turns the path on again restores the restriction.
+    active: bool,
 }
 
 /// One membership restriction on a key column and the label filters it was derived from.
@@ -361,16 +365,17 @@ struct Membership {
 }
 
 impl Membership {
-    /// The stored filter: the explicit filter intersected with every origin's key set.
-    fn merged(&self) -> BTreeSet<ScalarKey> {
+    /// The stored filter: the explicit filter intersected with every active origin's key set.
+    /// `None` when nothing restricts the column any more.
+    fn merged(&self) -> Option<BTreeSet<ScalarKey>> {
         let mut merged = self.explicit.clone();
-        for origin in &self.origins {
+        for origin in self.origins.iter().filter(|origin| origin.active) {
             merged = Some(match merged {
                 Some(current) => fold_intersect(&current, &origin.keys),
                 None => origin.keys.clone(),
             });
         }
-        merged.unwrap_or_default()
+        merged
     }
 }
 
@@ -404,11 +409,26 @@ impl FilterContext {
                 existing.label = label;
                 existing.relationships = relationships.clone();
             }
-            None => entry.origins.push(MembershipOrigin { column: origin, keys: keys.clone(), label, relationships: relationships.clone() }),
+            None => {
+                entry.origins.push(MembershipOrigin { column: origin, keys: keys.clone(), label, relationships: relationships.clone(), active: true })
+            }
         }
         let merged = entry.merged();
-        self.filters.insert(key, merged);
+        self.store_merged(key, merged);
         self.sibling_columns.remove(&key);
+    }
+
+    /// Stores a membership column's merged filter: the restriction when one remains, and no
+    /// filter at all when nothing restricts the column any more.
+    fn store_merged(&mut self, key: (usize, usize), merged: Option<BTreeSet<ScalarKey>>) {
+        match merged {
+            Some(merged) => {
+                self.filters.insert(key, merged);
+            }
+            None => {
+                self.filters.remove(&key);
+            }
+        }
     }
 
     /// Drops the origins `matches` selects and recomputes each affected key column's stored
@@ -437,36 +457,44 @@ impl FilterContext {
                 }
             } else if let Some(entry) = self.membership.get(&key) {
                 let merged = entry.merged();
-                self.filters.insert(key, merged);
+                self.store_merged(key, merged);
             }
         }
     }
 
-    /// Drops the derived origins whose propagation path includes a relationship that no longer
-    /// filters one-to-many under the current relationship overrides (`CROSSFILTER(..., NONE)` or
-    /// a `USERELATIONSHIP` that deactivates the link). The restriction was installed as a
-    /// source-table filter, so while the path is off it must give way to the explicit filter,
-    /// exactly as the relationship-propagated label filter it was derived from does.
-    pub(crate) fn drop_disabled_relationship_memberships(&mut self, relationships: &[crate::model::Relationship]) {
-        let disabled: BTreeSet<usize> = self
-            .membership
-            .values()
-            .flat_map(|entry| entry.origins.iter())
-            .flat_map(|origin| origin.relationships.iter().copied())
-            .filter(|index| {
-                let Some(relationship) = relationships.get(*index) else { return true };
-                let flow = self
-                    .relationships
-                    .get(index)
-                    .copied()
-                    .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-                !flow.one_to_many
-            })
-            .collect();
-        if disabled.is_empty() {
+    /// Recomputes which derived memberships still hold after a relationship modifier changed the
+    /// filtering paths. An origin whose dependency relationship no longer filters one-to-many
+    /// stops restricting anything, but keeps its provenance: a nested calculation that turns the
+    /// path on again (a `CROSSFILTER(..., ONE)` inside a `CROSSFILTER(..., NONE)`) restores the
+    /// restriction, while a standalone `NONE` leaves the column unrestricted by it.
+    pub(crate) fn refresh_relationship_memberships(&mut self, relationships: &[crate::model::Relationship]) {
+        if self.membership.is_empty() {
             return;
         }
-        self.drop_membership_origins(|_, origin| origin.relationships.iter().any(|index| disabled.contains(index)));
+        let overrides = self.relationships.clone();
+        let mut changed: Vec<(usize, usize)> = Vec::new();
+        for (key, entry) in &mut self.membership {
+            for origin in &mut entry.origins {
+                let active = origin.relationships.iter().all(|index| {
+                    let Some(relationship) = relationships.get(*index) else { return false };
+                    let flow = overrides
+                        .get(index)
+                        .copied()
+                        .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+                    flow.one_to_many
+                });
+                if origin.active != active {
+                    origin.active = active;
+                    changed.push(*key);
+                }
+            }
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        for key in changed {
+            let merged = self.membership.get(&key).and_then(|entry| entry.merged());
+            self.store_merged(key, merged);
+        }
     }
 
     /// Drops any membership entry stored on `key` without restoring its explicit filter; used when
@@ -716,7 +744,7 @@ impl FilterContext {
             if let Some(entry) = self.membership.get_mut(&position) {
                 entry.explicit = Some(BTreeSet::from([key]));
                 let merged = entry.merged();
-                self.filters.insert(position, merged);
+                self.store_merged(position, merged);
             }
         }
     }
@@ -891,7 +919,7 @@ impl FilterContext {
                     });
                 }
                 let merged = entry.merged();
-                self.filters.insert(*key, merged);
+                self.store_merged(*key, merged);
                 if narrowed.sibling_columns.contains(key) {
                     siblings.insert(*key);
                 }
@@ -919,7 +947,7 @@ impl FilterContext {
                 None => values,
             });
             let merged = entry.merged();
-            self.filters.insert(key, merged);
+            self.store_merged(key, merged);
             return;
         }
         let merged = match self.filters.get(&key) {
@@ -942,7 +970,7 @@ impl FilterContext {
             None => BTreeSet::from([key.clone()]),
         });
         let merged = entry.merged();
-        self.filters.insert(target, merged);
+        self.store_merged(target, merged);
         true
     }
 
@@ -3853,8 +3881,10 @@ impl<'a> Evaluator<'a> {
                 // label's dimension to the source table filters one-to-many; a modifier that turns
                 // one of those relationships off (`CROSSFILTER(..., NONE)`, `USERELATIONSHIP`
                 // switching the pair) invalidates it, restoring the explicit filter so the cell
-                // answers the unrestricted rows instead of the stale derived key set.
-                filters.drop_disabled_relationship_memberships(&self.model.relationships);
+                // answers the unrestricted rows instead of the stale derived key set. The
+                // provenance stays, so a nested calculation that turns the path on again restores
+                // the restriction.
+                filters.refresh_relationship_memberships(&self.model.relationships);
                 if let Some((pair, index)) = selected {
                     filters.lookup_selection.insert(*pair, *index);
                 }
@@ -3869,7 +3899,7 @@ impl<'a> Evaluator<'a> {
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
                 }
-                filters.drop_disabled_relationship_memberships(&self.model.relationships);
+                filters.refresh_relationship_memberships(&self.model.relationships);
                 for (pair, chosen) in narrowed.lookup_selection {
                     filters.lookup_selection.insert(pair, chosen);
                 }

@@ -3183,6 +3183,30 @@ mod inner {
         assert!(table.rows.is_empty());
     }
 
+    #[test]
+    fn a_correlated_filter_table_across_two_tables_is_refused_when_the_groups_leave_both_open() {
+        // The TREATAS filter table correlates A[K] with B[J], but the group is a third table's
+        // column: the per-table restrictions cannot keep the pairing, so the call is refused
+        // instead of answering rows the filter never held.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "G".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"GROUPCROSSAPPLY(G[K], TREATAS(UNION(ROW("A",1,"B",1), ROW("A",2,"B",2)), A[K], B[J]), "Mark", 1)"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("the correlation cannot be preserved");
+        assert!(error.message.contains("correlates columns of several tables"), "{error:?}");
+    }
+
     /// Two disconnected dimensions and a Fact carrying all four `(A, B)` combinations.
     fn cross_table_filter_model() -> DataModel {
         let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };

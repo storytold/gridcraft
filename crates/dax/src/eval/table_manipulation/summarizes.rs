@@ -2026,13 +2026,21 @@ fn candidate_bytes(row: &[Option<Scalar>]) -> usize {
     row.iter().flatten().fold(0usize, |total, value| total.saturating_add(crate::eval::scalar_bytes(value)))
 }
 
+/// The staged candidates of every table: each candidate lists the `(column index, value)` pairs
+/// of one table's projection.
+type TableCandidates = Vec<Vec<Vec<(usize, Scalar)>>>;
+
 /// The candidates of each table, built directly from its existing projection tuples, never from
 /// the cross product of its individual column domains: a sparse same-table projection can pass
 /// the tuple cap while its column-domain cross product is far larger, and that staging allocation
 /// must not happen before pruning.
-fn table_tuple_candidates(per_table: &[TupleProjection], domains: &[Vec<Option<Scalar>>]) -> Vec<Vec<Vec<(usize, Scalar)>>> {
+fn table_tuple_candidates(per_table: &[TupleProjection], domains: &[Vec<Option<Scalar>>]) -> Result<(TableCandidates, usize), EvalError> {
     let representatives = domain_representatives(domains);
-    let mut table_candidates: Vec<Vec<Vec<(usize, Scalar)>>> = Vec::new();
+    let mut table_candidates: TableCandidates = Vec::new();
+    // The staged candidates stay alive while the product is built, so their payload is charged as
+    // it is staged: a wide value repeated across many candidates cannot be allocated before the
+    // budget refuses the request.
+    let mut retained = 0usize;
     for (indices, tuples) in per_table {
         let mut candidates = Vec::with_capacity(tuples.len());
         for tuple in tuples {
@@ -2046,12 +2054,16 @@ fn table_tuple_candidates(per_table: &[TupleProjection], domains: &[Vec<Option<S
                 values.push((index, value.clone()));
             }
             if resolved {
+                retained = retained.saturating_add(values.iter().map(|(_, value)| crate::eval::scalar_bytes(value)).sum::<usize>());
+                if retained > MAX_SUMMARIZE_BYTES {
+                    return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
+                }
                 candidates.push(values);
             }
         }
         table_candidates.push(candidates);
     }
-    table_candidates
+    Ok((table_candidates, retained))
 }
 
 /// Crosses the per-table candidates, then the domains of the group columns no table covers.
@@ -2059,8 +2071,8 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
     let mut pending: Vec<usize> = (0..width).filter(|index| !per_table.iter().any(|(indices, _)| indices.contains(index))).collect();
     pending.sort_unstable();
     let mut products: Vec<Candidate> = vec![vec![None; width]];
-    let mut retained = 0usize;
-    for candidates in table_tuple_candidates(per_table, domains) {
+    let (table_candidates, staged) = table_tuple_candidates(per_table, domains)?;
+    for candidates in &table_candidates {
         if candidates.is_empty() || products.is_empty() {
             return Ok(Vec::new());
         }
@@ -2069,16 +2081,21 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
             return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
         }
         let mut next = Vec::with_capacity(size);
+        // Each stage's own payload is charged: the previous stage's candidates are released when
+        // `products` is replaced, so the counter measures the bytes still retained rather than the
+        // cumulative allocation. The staged per-table candidates stay alive throughout and are
+        // charged as well.
+        let mut stage = 0usize;
         for prefix in &products {
-            for values in &candidates {
+            for values in candidates {
                 let mut combination = prefix.clone();
                 for (index, value) in values {
                     combination[*index] = Some(value.clone());
                 }
                 // The combination copies the prefix's values, so its payload is charged before the
                 // next candidate is built.
-                retained = retained.saturating_add(candidate_bytes(&combination));
-                if retained > MAX_SUMMARIZE_BYTES {
+                stage = stage.saturating_add(candidate_bytes(&combination));
+                if staged.saturating_add(stage) > MAX_SUMMARIZE_BYTES {
                     return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
                 }
                 next.push(combination);
@@ -2096,12 +2113,15 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
             return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
         }
         let mut next = Vec::with_capacity(size);
+        // The pending domain is one more stage: its own payload is charged, and the previous
+        // stage's charge is released with it.
+        let mut stage = 0usize;
         for prefix in &products {
             for value in domain {
                 let mut values = prefix.clone();
                 values[index] = value.clone();
-                retained = retained.saturating_add(candidate_bytes(&values));
-                if retained > MAX_SUMMARIZE_BYTES {
+                stage = stage.saturating_add(candidate_bytes(&values));
+                if staged.saturating_add(stage) > MAX_SUMMARIZE_BYTES {
                     return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
                 }
                 next.push(values);
@@ -2472,24 +2492,35 @@ fn missing_item_positions(table: &TableValue, show_all: &[ColumnRef]) -> Vec<Opt
         .collect()
 }
 
-/// The cross product of the column domains; empty when any domain is.
-fn cross_domains(domains: &[Vec<Scalar>]) -> Vec<Vec<Scalar>> {
-    let mut products: Vec<Vec<Scalar>> = vec![Vec::new()];
-    for domain in domains {
-        if domain.is_empty() {
-            return Vec::new();
+/// The cross product of the column domains, one combination at a time; empty when any domain is.
+///
+/// The product is never materialized: a wide value is cloned for one combination only, so the
+/// restoration budget can refuse the request before the product is retained.
+fn cross_domains(domains: &[Vec<Scalar>]) -> impl Iterator<Item = Vec<Scalar>> + '_ {
+    let mut counters = vec![0usize; domains.len()];
+    let mut done = domains.iter().any(|domain| domain.is_empty());
+    std::iter::from_fn(move || {
+        if done {
+            return None;
         }
-        let mut next = Vec::with_capacity(products.len() * domain.len());
-        for prefix in &products {
-            for value in domain {
-                let mut values = prefix.clone();
-                values.push(value.clone());
-                next.push(values);
+        let values: Vec<Scalar> = domains.iter().zip(&counters).map(|(domain, &index)| domain[index].clone()).collect();
+        // Advance the odometer over the domains; a domain that runs out restarts and carries into
+        // the previous one, and a carry past the first domain ends the product.
+        let mut position = domains.len();
+        loop {
+            if position == 0 {
+                done = true;
+                break;
             }
+            position -= 1;
+            counters[position] += 1;
+            if counters[position] < domains[position].len() {
+                break;
+            }
+            counters[position] = 0;
         }
-        products = next;
-    }
-    products
+        Some(values)
+    })
 }
 
 fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -2598,6 +2629,13 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         }
         if combinations > MAX_GROUP_ROWS || missing.len().saturating_add(combinations) > MAX_GROUP_ROWS {
             return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
+        }
+        // The restoration product is built one combination at a time, but its payload is known
+        // before the first combination is: a wide value crossed with many keys is refused before
+        // anything is retained.
+        let combination_bytes = domains.iter().map(|domain| domain.iter().map(crate::eval::scalar_bytes).sum::<usize>()).sum::<usize>();
+        if retained.saturating_add(combination_bytes.saturating_mul(combinations)) > MAX_SUMMARIZE_BYTES {
+            return Err(EvalError::new("ADDMISSINGITEMS result is too large to materialize"));
         }
         for values in cross_domains(&domains) {
             let mut key: Vec<ScalarKey> = group_key(&values);
