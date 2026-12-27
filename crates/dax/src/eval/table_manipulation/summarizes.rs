@@ -1447,7 +1447,7 @@ fn apply_evaluated_filter(
             // Targets on different tables drop the tuples that tie the columns together, so each
             // table's columns become independent filters: exact only when the table holds every
             // combination of its per-table projections.
-            crate::eval::reject_correlated_table_filter(ev, table, &by_table)?;
+            crate::eval::reject_correlated_table_filter(ev, table, &by_table, inherited)?;
             for (target_table, entries) in by_table {
                 if entries.len() == 1 {
                     let (position, column) = entries[0];
@@ -1538,7 +1538,7 @@ fn apply_table_values(
     // per-table filters. Reject it instead of installing the widened filter. Only a filter the
     // caller wrote is checked: the internal callers install a table's own rows.
     if user_filter {
-        crate::eval::reject_correlated_table_filter(ev, table, &by_table)?;
+        crate::eval::reject_correlated_table_filter(ev, table, &by_table, inherited.unwrap_or(filters))?;
     }
     let mut applied = Vec::new();
     for (table_index, columns) in by_table {
@@ -2634,13 +2634,8 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         if combinations > MAX_GROUP_ROWS || missing.len().saturating_add(combinations) > MAX_GROUP_ROWS {
             return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
         }
-        // The restoration product is built one combination at a time, but its payload is known
-        // before the first combination is: a wide value crossed with many keys is refused before
-        // anything is retained.
-        let combination_bytes = domains.iter().map(|domain| domain.iter().map(crate::eval::scalar_bytes).sum::<usize>()).sum::<usize>();
-        if retained.saturating_add(combination_bytes.saturating_mul(combinations)) > MAX_SUMMARIZE_BYTES {
-            return Err(EvalError::new("ADDMISSINGITEMS result is too large to materialize"));
-        }
+        // The product is walked one combination at a time and each restored row is charged below
+        // before it is kept, so the retained payload stays bounded without estimating it up front.
         for values in cross_domains(&domains) {
             let mut key: Vec<ScalarKey> = group_key(&values);
             for (entry, _) in &flag_positions {

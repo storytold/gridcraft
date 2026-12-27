@@ -3208,6 +3208,34 @@ mod inner {
     }
 
     #[test]
+    fn a_lossless_filter_table_across_two_tables_is_applied_when_the_groups_leave_both_open() {
+        // A full product of two tables and a single combination are exact under independent
+        // per-table restrictions, so only the diagonal above is refused.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "G".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        for source in [
+            r#"GROUPCROSSAPPLY(G[K], CROSSJOIN(VALUES(A[K]), VALUES(B[J])), "Mark", 1)"#,
+            r#"GROUPCROSSAPPLY(G[K], TREATAS(ROW("A", 1, "B", 1), A[K], B[J]), "Mark", 1)"#,
+            r#"GROUPCROSSAPPLYTABLE(G[K], CROSSJOIN(VALUES(A[K]), VALUES(B[J])))"#,
+        ] {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+            assert_eq!(table.rows.len(), 1, "{source}: {:?}", table.rows);
+        }
+    }
+
+    #[test]
     fn a_fact_derived_filter_table_keeps_the_fact_rows_combinations() {
         // The filter table is the fact table's own summary: it holds the combinations the fact
         // holds, so projecting its columns per table cannot widen the fact.
@@ -3247,6 +3275,49 @@ mod inner {
         let table = evaluator.evaluate_table(&bound).expect("the inner summary keeps its combinations");
         assert_eq!(table.rows.len(), 2, "{:?}", table.rows);
         assert!(table.rows.iter().all(|row| row[1] == Scalar::Integer(1)), "{:?}", table.rows);
+    }
+
+    #[test]
+    fn a_fact_derived_filter_table_is_checked_under_the_context_and_with_a_fact_column() {
+        // Fact rows (AK, BJ, Store): (1,1,1), (2,2,1) and (1,2,2). Unfiltered, the summary of
+        // (A, B) lists only two of the three pairs while a Store 2 row has an allowed value in
+        // each column, but the Store filter hides that row, so the projection is exact. A filter
+        // table that carries a fact column is checked against the fact's own rows.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let int = Scalar::Integer;
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![int(1)], vec![int(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![int(1)], vec![int(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BJ"), column("Store")],
+                    rows: vec![vec![int(1), int(1), int(1)], vec![int(2), int(2), int(1)], vec![int(1), int(2), int(2)]],
+                },
+            ],
+            relationships: vec![relationship("Fact", "AK", "A", "K"), relationship("Fact", "BJ", "B", "J")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        assert_eq!(run("CALCULATE(CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, A[K], B[J])), Fact[Store] = 1)"), Ok(Scalar::Integer(2)));
+        // A summary that drops a pair the visible fact holds would admit that row: refused.
+        let error = run("CALCULATE(COUNTROWS(Fact), FILTER(SUMMARIZE(Fact, A[K], B[J]), A[K] = B[J]))").expect_err("the visible fact is widened");
+        assert!(error.contains("correlated cross-table filter"), "{error}");
+        assert_eq!(run("CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, Fact[AK], B[J]))"), Ok(Scalar::Integer(3)));
     }
 
     /// Two disconnected dimensions and a Fact carrying all four `(A, B)` combinations.

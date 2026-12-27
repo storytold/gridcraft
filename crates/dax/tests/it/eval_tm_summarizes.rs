@@ -1824,7 +1824,8 @@ mod inner {
     #[test]
     fn add_missing_items_refuses_the_restoration_product_before_it_is_retained() {
         // The inner summary is empty, so every combination of the wide value and the thousand
-        // keys is missing and has to be restored: the product is refused before it is built.
+        // keys is missing and has to be restored: each restored row is charged before it is kept,
+        // so the product is refused part-way through instead of being retained.
         let payload = "x".repeat(1024 * 1024);
         let mut model = DataModel {
             tables: vec![
@@ -1842,6 +1843,27 @@ mod inner {
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("restoration product budget");
         assert!(error.to_string().contains("too large to materialize"), "{error}");
+    }
+
+    #[test]
+    fn add_missing_items_restores_a_product_of_small_domains() {
+        // 365 dates by 20 stores are 7,300 small combinations: the restored rows hold well under
+        // the payload budget, so the call returns them instead of refusing the product.
+        let mut model = DataModel {
+            tables: vec![
+                table("Dates", vec![column("D", "Int64")], (0..365i64).map(|value| vec![int(value)]).collect()),
+                table("Stores", vec![column("S", "Int64")], (0..20i64).map(|value| vec![int(value)]).collect()),
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let expr =
+            parse_expression("ADDMISSINGITEMS(Dates[D], Stores[S], SUMMARIZECOLUMNS(Dates[D], Stores[S], TREATAS({0}, Stores[S]), \"N\", BLANK()))")
+                .expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect("the small product is restored");
+        assert_eq!(table.rows.len(), 365 * 20, "{}", table.rows.len());
     }
 
     #[test]
