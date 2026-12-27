@@ -39,7 +39,9 @@ use find::go_to_entries;
 pub(crate) use names::insert_name;
 use names::pasteable_names;
 pub(crate) use ref_edit::SHEET_DELETED;
+#[cfg(test)]
 pub(crate) use show::build_params;
+pub(crate) use show::confirm_params;
 pub use show::show;
 pub(crate) use sort_dialog::{grid_sense, refuse_sheet_change};
 use zoom::zoom_preset;
@@ -181,6 +183,9 @@ impl Dialog {
         // Typing a separator in From Clipboard's Other box chooses Other.
         if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
             self.values.insert("separator".into(), json!("other"));
+        }
+        if self.name == "series" && key == "type" && value.as_str() == Some("date") && self.values.get("dateUnit").is_none_or(Json::is_null) {
+            self.values.insert("dateUnit".into(), json!("day"));
         }
         self.values.insert(key.into(), value);
     }
@@ -661,11 +666,12 @@ impl Dialog {
                 json!({"what": "all", "operation": "none"}),
             ),
             "series" => {
-                let date = app
-                    .session
-                    .active()
-                    .is_some_and(|d| gridcraft_engine::fill::starts_with_date(&d.wb, d.wb.active_sheet(), d.selection.current()));
+                let date = app.session.active().is_some_and(|d| {
+                    let range = d.selection.ranges.first().copied().unwrap_or_default();
+                    gridcraft_engine::fill::starts_with_date(&d.wb, d.wb.active_sheet(), range)
+                });
                 let kind = if date { "date" } else { "linear" };
+                let date_unit = date.then_some("day");
                 Dialog::form(
                     "series",
                     "Series",
@@ -681,7 +687,7 @@ impl Dialog {
                         Number { key: "step", label: "Step value:" },
                         Text { key: "stop", label: "Stop value:" },
                     ],
-                    json!({"direction": if p("direction") == "rows" { "rows" } else { "columns" }, "type": kind, "dateUnit": "day", "step": 1}),
+                    json!({"direction": if p("direction") == "rows" { "rows" } else { "columns" }, "type": kind, "dateUnit": date_unit, "step": 1}),
                 )
             }
             "comment" => {
@@ -1413,16 +1419,61 @@ mod tests {
     }
 
     #[test]
-    fn series_dialog_defaults_to_date_only_for_a_date_seed() {
+    fn series_dialog_defaults_to_date_only_for_the_first_area_seed() {
         let mut session = gridcraft_engine::Session::default();
         session.new_workbook();
         let mut app = SheetApp::new(session, Default::default());
-        for (input, kind) in [("42", "linear"), ("1/30/2026", "date")] {
-            app.run("cell.set", json!({"cell": "A1", "input": input})).unwrap();
-            app.run("selection.set", json!({"cell": "A1"})).unwrap();
-            let dialog = Dialog::open(&mut app, "series", json!({})).unwrap();
+        app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+        app.run("cell.set", json!({"cell": "C1", "input": "1/30/2026"})).unwrap();
+        for (range, kind, unit) in [("A1:A3,C1:C3", "linear", Json::Null), ("C1:C3,A1:A3", "date", json!("day"))] {
+            app.run("selection.set", json!({"range": range})).unwrap();
+            let mut dialog = Dialog::open(&mut app, "series", json!({})).unwrap();
             assert_eq!(dialog.values["type"], kind);
+            assert_eq!(dialog.values["dateUnit"], unit);
+            dialog.set_value("type", json!("date"));
+            assert_eq!(dialog.values["dateUnit"], "day");
+            dialog.set_value("dateUnit", json!("month"));
+            dialog.set_value("type", json!("linear"));
+            dialog.set_value("type", json!("date"));
+            assert_eq!(dialog.values["dateUnit"], "month");
         }
+    }
+
+    #[test]
+    fn series_dialog_confirms_calendar_stop_and_refuses_invalid_nonblank_text() {
+        use gridcraft_engine::core::{CellRef, Value};
+        let mut session = gridcraft_engine::Session::default();
+        session.set_system_region(&gridcraft_engine::core::region::EN_US);
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("cell.set", json!({"cell": "A1", "input": "1/30/2026"})).unwrap();
+        app.run("selection.set", json!({"cell": "A1"})).unwrap();
+        let mut dialog = Dialog::open(&mut app, "series", json!({})).unwrap();
+        dialog.set_value("dateUnit", json!("weekday"));
+        dialog.set_value("stop", json!("   "));
+        assert!(confirm_params(&app, &dialog).unwrap().get("stop").is_none());
+        for invalid in ["tomorrowish", "NaN", "1/32/2026"] {
+            dialog.set_value("stop", json!(invalid));
+            assert!(confirm_params(&app, &dialog).is_err(), "{invalid}");
+        }
+        // The control channel confirms the same form as the window, leaving it open on error.
+        app.dialog = Some(dialog);
+        let ctx = egui::Context::default();
+        let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &ctx, "ui.dialog.confirm", &json!({})) else {
+            panic!("dialog confirmation must return immediately");
+        };
+        assert_eq!(reply["ok"], false, "{reply}");
+        app.dialog.as_mut().unwrap().set_value("stop", json!("2/2/2026"));
+        let params = confirm_params(&app, app.dialog.as_ref().unwrap()).unwrap();
+        assert_eq!(params["stop"], 46055.0);
+        let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &ctx, "ui.dialog.confirm", &json!({})) else {
+            panic!("dialog confirmation must return immediately");
+        };
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(app.dialog.is_none());
+        let sh = app.session.active().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::new(1, 0)), Value::number(46055.0));
+        assert_eq!(sh.value(CellRef::new(2, 0)), Value::Empty);
     }
 
     #[test]
