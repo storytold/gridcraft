@@ -4590,6 +4590,39 @@ fn moving_part_of_a_legacy_array_or_onto_part_of_one_is_refused() {
     assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3"), v(&s, "G1")], [Value::Number(7.0), Value::Empty, Value::Empty, Value::Empty]);
 }
 
+/// The cut cells' tab may have moved since the cut: the arrays that count are its own, not those of
+/// the sheet in its old position.
+#[test]
+fn a_cut_array_is_checked_on_its_own_sheet_after_the_tabs_moved() {
+    let cut = |range: &str, other_array: bool| {
+        let mut s = legacy_array_c1_c3();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("sheet.move", json!({"sheet": "Two", "to": 1})).unwrap();
+        if other_array {
+            s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+            s.execute("selection.set", json!({"range": "C1:C5"})).unwrap();
+            s.execute("cell.set", json!({"cell": "C1", "input": "=ROW(A1:A5)", "array": true})).unwrap();
+        }
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("edit.cut", json!({"range": range})).unwrap();
+        s.execute("sheet.move", json!({"sheet": "Sheet1", "to": 1})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.sheet(1).unwrap().name, "Sheet1", "the tab moved");
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s
+    };
+    // The whole array moves over part of its old place, whatever the other sheet holds there.
+    for other_array in [false, true] {
+        let mut s = cut("C1:C3", other_array);
+        s.execute("edit.paste", json!({"at": "C2"})).unwrap();
+        assert_eq!(["C1", "C2", "C3", "C4"].map(|c| v(&s, c)), [Value::Empty, Value::Number(20.0), Value::Number(40.0), Value::Number(60.0)]);
+    }
+    // Part of it doesn't move.
+    let mut s = cut("C1:C2", false);
+    let before = s.doc().unwrap().wb.clone();
+    let e = s.execute("edit.paste", json!({"at": "E1"})).unwrap_err();
+    assert!(e.to_string().contains("part of an array") && s.doc().unwrap().wb == before, "{e}");
+}
+
 #[test]
 fn a_fill_replaces_a_whole_legacy_array_also_with_blanks_but_not_part_of_one() {
     let fill = |s: &mut Session, range: &str| match range.split_once('>') {

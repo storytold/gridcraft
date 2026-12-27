@@ -457,7 +457,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             (false, true) => Vec::new(),
             (false, false) => without_rows(pasted, &skip_rows),
         };
-        if cut_move && crate::cmd::moves_part_of_array(cx.before, (clip.sheet, src), dest_sheet, &wrote) {
+        if cut_move && crate::cmd::moves_part_of_array(cx.before, (src_index, src), dest_sheet, &wrote) {
             return Err(EngineError::Other(crate::cmd::PART_OF_ARRAY.into()));
         }
         cx.written.extend(wrote.into_iter().map(|r| (dest_sheet, r)));
