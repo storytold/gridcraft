@@ -318,6 +318,21 @@ fn offset_param(p: &Json) -> (f32, f32) {
 /// their order within each kind. One undo step. Returns the new objects in the order given.
 fn insert_copies(s: &mut Session, sheet: usize, objects: &[crate::CopiedObject], dx: f32, dy: f32, cmd: &str) -> Result<Vec<ObjRef>> {
     use crate::CopiedObject;
+    // A slicer binds to a table on its own sheet (it holds no source sheet), so one copied
+    // to a sheet without that table would be a dead card. Refuse the whole set before
+    // anything is inserted; the clipboard keeps the copy for a paste on the right sheet.
+    if let Some(dest) = s.doc()?.wb.sheet(sheet) {
+        for object in objects {
+            if let CopiedObject::Slicer(slicer) = object
+                && !dest.tables.iter().any(|t| t.name.eq_ignore_ascii_case(&slicer.table) && t.column_index(&slicer.column).is_some())
+            {
+                return Err(bad(
+                    cmd,
+                    format!("the slicer for table `{}` can't go on this sheet: paste it on the sheet with that table", slicer.table),
+                ));
+            }
+        }
+    }
     let ids = s.doc()?.wb.free_object_ids(objects.len());
     if ids.len() < objects.len() {
         return Err(bad(cmd, "no free object ids left in this workbook"));
@@ -359,6 +374,14 @@ fn insert_copies(s: &mut Session, sheet: usize, objects: &[crate::CopiedObject],
         for copy in copies {
             match copy {
                 CopiedObject::Chart { chart, preserved } => {
+                    // A kept chart part left behind by a removed chart can hold this id:
+                    // free ids count live objects only. It is orphaned (the id was free),
+                    // and the writer takes the first record with the id, so drop it rather
+                    // than let it shadow the copied chart's own record (or be resurrected
+                    // for a copied chart that brought none).
+                    if let Some(p) = sh.preserved.as_mut().map(std::sync::Arc::make_mut) {
+                        p.charts.retain(|k| k.id != chart.id);
+                    }
                     if let Some(k) = preserved {
                         std::sync::Arc::make_mut(sh.preserved.get_or_insert_with(Default::default)).charts.push(k);
                     }
@@ -403,8 +426,11 @@ pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
             Ok(())
         })?;
     }
+    let trust = s.doc()?.trust;
+    let cut_from = cut.then(|| s.doc().map(|d| (d.uid, d.undo.len()))).transpose()?;
     s.clipboard = None;
-    s.object_clipboard = Some(crate::ObjectClipboard { objects: copies, cut, pastes: 0 });
+    s.undone_object_cut = None;
+    s.object_clipboard = Some(crate::ObjectClipboard { objects: copies, cut, pastes: 0, trust, cut_from });
     Ok(json!({"objects": refs, "cut": cut}))
 }
 
@@ -425,6 +451,13 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
         (dx * step, dy * step)
     };
     let made = insert_copies(s, sheet, &clip.objects, dx, dy, "object.paste")?;
+    // A pasted form button carries its action: from an untrusted file it leaves the
+    // destination untrusted, as a non-passive cell paste does. Passive objects (a picture,
+    // a shape, a chart) carry nothing that runs and leave the trust alone.
+    if clip.objects.iter().any(|o| matches!(o, crate::CopiedObject::Control(c) if c.action.is_some())) {
+        let d = s.doc_mut()?;
+        d.trust = d.trust.receive(clip.trust);
+    }
     if clip.cut {
         s.object_clipboard = None;
     } else if let Some(clip) = &mut s.object_clipboard {
@@ -454,11 +487,17 @@ pub(super) fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
     // A group drag sends this, so the whole selection moves as one undo step. Size and rotation
     // stay single-object changes.
     if let Some(list) = p.get("objects") {
-        let refs = objects_param(p, "object.move")?;
-        let sheet = check_objects(s, &refs, "object.move")?;
-        let entries = list.as_array().cloned().unwrap_or_default();
-        let mut moves: Vec<ObjectMove> = Vec::with_capacity(refs.len());
-        for entry in &entries {
+        let entries = list.as_array().ok_or_else(|| bad("object.move", "`objects` must be a non-empty array of {kind, id}"))?;
+        if entries.is_empty() {
+            return Err(bad("object.move", "`objects` must be a non-empty array of {kind, id}"));
+        }
+        // Parse each entry once and validate exactly the references that will move: a nested
+        // `objects` list must not smuggle an unvalidated reference past the protection check.
+        let mut moves: Vec<ObjectMove> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if entry.get("objects").is_some() {
+                return Err(bad("object.move", "each entry names one object; nested `objects` lists are not accepted"));
+            }
             if entry.get("width").is_some() || entry.get("height").is_some() || entry.get("rotation").is_some() {
                 return Err(bad("object.move", "width, height and rotation move one object at a time"));
             }
@@ -470,6 +509,8 @@ pub(super) fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
                 None => moves.push(mv),
             }
         }
+        let refs: Vec<ObjRef> = moves.iter().map(|m| m.0).collect();
+        let sheet = check_objects(s, &refs, "object.move")?;
         return edit(s, |cx| {
             let sh = cx.sheet_mut(sheet)?;
             for (o, at, dx, dy) in &moves {

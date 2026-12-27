@@ -212,6 +212,7 @@ impl SheetApp {
     /// Deletes the selected objects as one undo step (Delete and Backspace). False when nothing
     /// on the active sheet is selected, so the key clears cells instead.
     pub fn delete_selected_objects(&mut self) -> bool {
+        self.prune_selected_objects();
         if self.selected_objects.is_empty() {
             return false;
         }
@@ -230,6 +231,7 @@ impl SheetApp {
     /// Duplicates the selected objects (Ctrl/Cmd+D) and selects the copies. False when nothing
     /// is selected, so the key fills down instead.
     pub fn duplicate_selected_objects(&mut self) -> bool {
+        self.prune_selected_objects();
         if self.selected_objects.is_empty() {
             return false;
         }

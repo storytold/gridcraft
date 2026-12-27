@@ -705,3 +705,131 @@ fn a_locked_control_on_a_protected_sheet_blocks_the_whole_set() {
     assert!(sheet(&s, 0).has_object(objs[2]) && sheet(&s, 0).has_object(objs[5]), "nothing changed");
     assert_eq!(cell_of(&s, objs[2]), "H18", "the shape did not move either");
 }
+
+#[test]
+fn a_pasted_button_carries_its_source_trust() {
+    let mut s = s();
+    let button = id_of(
+        &s.execute("insert.button", json!({"at": "B2", "text": "Run", "command": "cell.set", "params": {"cell": "A1", "input": "7"}})).unwrap(),
+        "control",
+    );
+    let shape = id_of(&s.execute("insert.shape", json!({"kind": "rectangle", "at": "B6"})).unwrap(), "shape");
+    // As if this workbook had been opened from a file someone else made.
+    s.doc_mut().unwrap().trust = crate::Trust::FromFile;
+    // A passive object carries nothing that runs: the destination stays trusted.
+    s.execute("object.copy", json!({"kind": "shape", "id": shape})).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().trust, crate::Trust::Local, "a pasted shape leaves the trust alone");
+    // The button's action came from the file: pressing the pasted copy asks first.
+    s.set_active(0);
+    s.execute("object.copy", json!({"kind": "control", "id": button})).unwrap();
+    s.new_workbook();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(s.doc().unwrap().trust, crate::Trust::FromFile, "a pasted button carries its source trust");
+    assert!(
+        matches!(s.execute("control.press", json!({"id": pasted[0].id})), Err(crate::EngineError::Approve(_))),
+        "pressing it asks before running"
+    );
+}
+
+#[test]
+fn a_nested_objects_list_cannot_smuggle_a_move_past_validation() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    s.execute("review.protectSheet", json!({})).unwrap();
+    // The outer reference is a shape; the nested list names the locked control.
+    let nested = json!({"objects": [{"kind": "shape", "id": objs[2].id, "objects": [{"kind": "control", "id": objs[5].id}], "at": "Z9"}]});
+    assert!(s.execute("object.move", nested).is_err(), "a nested objects list is refused");
+    assert_eq!(cell_of(&s, objs[5]), "P18", "the locked control did not move");
+    assert_eq!(cell_of(&s, objs[2]), "H18", "the shape did not move either");
+}
+
+#[test]
+fn a_slicer_pastes_only_onto_the_sheet_with_its_table() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    let picked = [objs[3], objs[2]]; // the slicer and a shape
+    s.execute("object.copy", json!({"objects": objects_json(&picked)})).unwrap();
+    s.execute("home.insertSheet", json!({})).unwrap();
+    let err = s.execute("object.paste", json!({})).unwrap_err().to_string();
+    assert!(err.contains("Sales"), "the refusal names the table: {err}");
+    let dest = sheet(&s, s.doc().unwrap().wb.active_sheet());
+    assert!(dest.slicers.is_empty() && dest.shapes.is_empty(), "nothing of the set was pasted");
+    assert!(s.object_clipboard.is_some(), "the copy is kept for the right sheet");
+    // Back on the table's sheet the same copy pastes, and duplicating there works too.
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(pasted.len(), 2);
+    let dup = refs_of(&s.execute("object.duplicate", json!({"kind": "slicer", "id": objs[3].id})).unwrap());
+    assert!(sheet(&s, 0).has_object(dup[0]), "a duplicate on the table's sheet is fine");
+}
+
+#[test]
+fn a_pasted_chart_does_not_inherit_a_removed_charts_kept_part() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Qty"], [3], [5]]})).unwrap();
+    let first = id_of(&s.execute("insert.chart", json!({"range": "A1:A3", "type": "column", "at": "C2"})).unwrap(), "chart");
+    let second = id_of(&s.execute("insert.chart", json!({"range": "A1:A3", "type": "column", "at": "C18"})).unwrap(), "chart");
+    // As if both charts came from a file, each with its kept chart part.
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        let kept: Vec<_> = sh
+            .charts
+            .iter()
+            .map(|c| gridcraft_model::PreservedChart { id: c.id, chart: c.clone(), part: format!("charts/chart{}.xml", c.id), parts: Vec::new() })
+            .collect();
+        std::sync::Arc::make_mut(sh.preserved.get_or_insert_with(Default::default)).charts = kept;
+    }
+    s.execute("object.copy", json!({"kind": "chart", "id": first})).unwrap();
+    // Removing the second chart leaves its kept part behind, and its id is the next free one.
+    s.execute("object.delete", json!({"kind": "chart", "id": second})).unwrap();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(pasted[0].id, second, "the freed id is reused");
+    let records: Vec<_> = sheet(&s, 0).preserved.as_ref().unwrap().charts.iter().filter(|k| k.id == pasted[0].id).map(|k| k.part.clone()).collect();
+    assert_eq!(records, [format!("charts/chart{first}.xml")], "only the copied chart's own kept part holds the id");
+}
+
+#[test]
+fn a_macro_preview_does_not_spend_a_cut_object_copy() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    s.execute("macro.save", json!({"name": "CopyCells", "steps": [{"command": "edit.copy", "params": {}}]})).unwrap();
+    s.execute("object.copy", json!({"kind": "shape", "id": objs[2].id, "cut": true})).unwrap();
+    assert!(!sheet(&s, 0).has_object(objs[2]), "the cut removed the shape");
+    // The preview runs edit.copy on the live session; it must put the cut back.
+    s.execute("macro.check", json!({"name": "CopyCells"})).unwrap();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(pasted.len(), 1, "the cut objects still paste after the preview");
+    assert!(sheet(&s, 0).has_object(pasted[0]));
+}
+
+#[test]
+fn undoing_an_object_cut_cancels_the_pending_cut_and_redo_restores_it() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    s.execute("object.copy", json!({"kind": "shape", "id": objs[2].id, "cut": true})).unwrap();
+    assert!(!sheet(&s, 0).has_object(objs[2]));
+    // Undo brings the shape back; the pending cut must not paste a duplicate of it.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(sheet(&s, 0).has_object(objs[2]), "the original is back");
+    assert!(s.execute("object.paste", json!({})).is_err(), "the cut was cancelled with its undo");
+    // Redo cuts it again and the paste is pending again.
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(!sheet(&s, 0).has_object(objs[2]), "redo removed it again");
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(pasted.len(), 1);
+    assert!(sheet(&s, 0).has_object(pasted[0]));
+}
+
+#[test]
+fn rolling_back_a_group_cancels_a_cut_made_inside_it() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    let token = s.group_begin("Cut").unwrap();
+    s.execute("object.copy", json!({"kind": "shape", "id": objs[2].id, "cut": true})).unwrap();
+    assert!(!sheet(&s, 0).has_object(objs[2]));
+    s.group_rollback(token).unwrap();
+    assert!(sheet(&s, 0).has_object(objs[2]), "the rollback brought the shape back");
+    assert!(s.execute("object.paste", json!({})).is_err(), "the rolled-back cut does not paste a duplicate");
+}

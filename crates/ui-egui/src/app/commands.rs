@@ -10,7 +10,17 @@ impl SheetApp {
         // after the engine accepts it. Without a preset, the engine uses "bottom".
         let border_preset =
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
+        // A cut pastes once: remember the names it published, so a second Paste does not
+        // write them into cells after the object clipboard is spent.
+        let spent_cut_names = if id == "object.paste" && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut()) {
+            self.object_clipboard_text.clone().flatten()
+        } else {
+            None
+        };
         let r = self.run_command(id, params);
+        if r.is_ok() && spent_cut_names.is_some() {
+            self.spent_object_cut_text = spent_cut_names;
+        }
         if r.is_ok()
             && let Some(preset) = border_preset
         {
@@ -21,6 +31,7 @@ impl SheetApp {
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
             self.clipboard_text_at_copy = self.system_clipboard_text();
             self.cut_text = if id == "edit.cut" { self.clipboard_text_at_copy.clone() } else { None };
+            self.spent_object_cut_text = None;
             self.forget_object_copy();
         }
         if id == "object.copy" && r.is_ok() {

@@ -64,6 +64,7 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     s.clipboard = Some(clip);
     // One copy at a time: copying cells replaces any copied objects.
     s.object_clipboard = None;
+    s.undone_object_cut = None;
     let mut result = json!({"range": range.a1(), "text": text});
     if let Some(html) = html {
         result["html"] = Json::String(html);
@@ -313,6 +314,7 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn clear_clipboard(s: &mut Session, _: &Json) -> Result<Json> {
     s.clipboard = None;
     s.object_clipboard = None;
+    s.undone_object_cut = None;
     s.format_painter = None;
     ok()
 }

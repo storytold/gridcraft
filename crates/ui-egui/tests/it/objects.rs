@@ -637,3 +637,95 @@ fn dragging_one_of_several_selected_objects_moves_them_all() {
     assert!((rect(&h, o.shape).min - shape.min).length() < 1.0, "one undo puts both back");
     assert!((rect(&h, o.image).min - image.min).length() < 1.0);
 }
+
+#[test]
+fn a_spent_object_cut_does_not_paste_its_names_into_cells() {
+    let (mut h, o) = fixture();
+    let p = rect(&h, o.shape).center();
+    click(&mut h, p);
+    let before = object_count(&h);
+    h.input_mut().events.push(Event::Cut);
+    h.step();
+    assert!(!exists(&h, o.shape), "the cut removed the shape");
+    let published: Vec<String> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(published.len(), 1, "the object name was published: {published:?}");
+    h.input_mut().events.push(Event::Paste(published[0].clone()));
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before, "the cut pasted back");
+    // The names are still on the system clipboard; a second Paste must not write them
+    // into the selected cell.
+    h.state_mut().run("selection.set", json!({"cell": "R30"})).unwrap();
+    h.input_mut().events.push(Event::Paste(published[0].clone()));
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before, "nothing pasted the second time");
+    assert_eq!(kept(&h), Value::text("keep me"), "the names were not written into the cell");
+}
+
+#[test]
+fn ribbon_paste_uses_the_object_clipboard_when_the_host_cannot_be_read() {
+    // The harness services cannot read the clipboard, as on the web.
+    let (mut h, o) = fixture();
+    let p = rect(&h, o.shape).center();
+    click(&mut h, p);
+    let before = object_count(&h);
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    h.state_mut().paste_from_clipboard();
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before + 1, "the copied object pasted without a readable clipboard");
+}
+
+#[test]
+fn dragging_a_handle_of_one_of_several_selected_objects_resizes_it() {
+    let (mut h, o) = fixture();
+    let p = rect(&h, o.shape).center();
+    click(&mut h, p);
+    let p = rect(&h, o.image).center();
+    click_with(&mut h, p, Modifiers::SHIFT);
+    assert_eq!(h.state().selected_objects, [o.shape, o.image]);
+    let (shape, image) = (rect(&h, o.shape), rect(&h, o.image));
+    drag(&mut h, shape.right_bottom(), shape.right_bottom() + vec2(30.0, 20.0));
+    let shape_after = rect(&h, o.shape);
+    assert!(shape_after.width() > shape.width() + 20.0, "the shape grew: {shape:?} -> {shape_after:?}");
+    assert!(shape_after.height() > shape.height() + 10.0, "the shape grew taller: {shape:?} -> {shape_after:?}");
+    assert_eq!(rect(&h, o.image), image, "the other selected object is unchanged");
+}
+
+#[test]
+fn delete_with_a_stale_selection_falls_back_to_the_cells() {
+    let (mut h, o) = fixture();
+    // Selected in this window, deleted elsewhere: the reference is stale.
+    h.state_mut().run("object.delete", json!({"kind": "shape", "id": o.shape.id})).unwrap();
+    h.state_mut().selected_objects = vec![o.shape];
+    h.state_mut().run("selection.set", json!({"cell": "R30"})).unwrap();
+    key(&mut h, Key::Delete);
+    assert!(h.state().selected_objects.is_empty(), "the stale reference was pruned");
+    assert_eq!(kept(&h), Value::Empty, "Delete cleared the cell instead of failing on the stale object");
+}
+
+#[test]
+fn a_picture_copied_elsewhere_after_an_object_copy_wins_the_paste() {
+    let (mut h, o) = fixture();
+    // Image A sits on the system clipboard when the objects are copied by a script.
+    let current = std::rc::Rc::new(std::cell::RefCell::new(image::Rgba([200, 0, 0, 255])));
+    let read = current.clone();
+    h.state_mut().services.paste_image = Some(Box::new(move || Some(image::RgbaImage::from_pixel(6, 4, *read.borrow()))));
+    h.state_mut().run("object.copy", json!({"kind": "shape", "id": o.shape.id})).unwrap();
+    let before = object_count(&h);
+    // Image B replaces A elsewhere; Paste must bring the picture, not the objects.
+    *current.borrow_mut() = image::Rgba([0, 0, 200, 255]);
+    h.state_mut().paste_from_clipboard();
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before + 1, "one thing pasted");
+    let sh = h.state().session.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.images.len(), 2, "the new picture pasted, not the copied shape");
+}

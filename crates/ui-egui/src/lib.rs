@@ -367,10 +367,14 @@ pub struct SheetApp {
     /// text, Paste pastes the objects; other text means something was copied elsewhere since,
     /// and Paste pastes that text into the cells instead.
     object_clipboard_text: Option<Option<String>>,
-    /// Whether the system clipboard held a picture when objects were last copied, set and
-    /// cleared with `object_clipboard_text`: a picture pasted while none was there then was
-    /// copied elsewhere since and wins over the objects.
-    object_clipboard_image: Option<bool>,
+    /// A fingerprint of the picture the system clipboard held when objects were last copied
+    /// (`Some(None)` for no picture), set and cleared with `object_clipboard_text`: a different
+    /// picture pasted since was copied elsewhere and wins over the objects.
+    object_clipboard_image: Option<Option<u64>>,
+    /// The object names a cut published to the system clipboard, kept after the cut pasted:
+    /// the names are still there, and a second Paste must not write them into cells. Cleared
+    /// by the next copy.
+    spent_object_cut_text: Option<String>,
     /// Rendered charts kept between frames ([`chartcache`]).
     pub(crate) chart_cache: std::sync::Mutex<chartcache::ChartCache>,
     /// Laid-out sparklines kept between frames ([`sparkcache`]).

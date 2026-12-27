@@ -18,6 +18,7 @@ impl SheetApp {
         let Some(text) = result.get("text").and_then(Json::as_str) else { return };
         // The system clipboard gets this copy, so its text decides what Paste pastes.
         self.clipboard_text_at_copy = None;
+        self.spent_object_cut_text = None;
         self.forget_object_copy();
         self.cut_text = (command == "edit.cut").then(|| text.replace("\r\n", "\n"));
         if markdown {
@@ -51,7 +52,8 @@ impl SheetApp {
                 if let Some(ctx) = ctx {
                     ctx.copy_text(names.clone());
                     self.object_clipboard_text = Some(Some(names));
-                    self.object_clipboard_image = Some(false);
+                    self.object_clipboard_image = Some(None);
+                    self.spent_object_cut_text = None;
                 }
                 if cut {
                     self.selected_objects.clear();
@@ -97,7 +99,8 @@ impl SheetApp {
     /// to it, so Paste can tell whether it has moved on since.
     pub(crate) fn note_object_copy(&mut self) {
         self.object_clipboard_text = Some(self.system_clipboard_text());
-        self.object_clipboard_image = Some(self.services.paste_image.as_mut().is_some_and(|read| read().is_some()));
+        self.object_clipboard_image = Some(self.services.paste_image.as_mut().and_then(|read| read()).map(|image| picture_fingerprint(&image)));
+        self.spent_object_cut_text = None;
         self.clipboard_text_at_copy = None;
         self.cut_text = None;
     }
@@ -142,6 +145,10 @@ impl SheetApp {
         if self.session.object_clipboard.is_some() {
             self.forget_object_copy();
         }
+        // The names a spent object cut published are not cell text to paste.
+        if Self::same_clipboard_text(Some(&text), self.spent_object_cut_text.as_deref()) {
+            return self.run_or_alert("edit.paste", json!({}));
+        }
         if Self::same_clipboard_text(Some(&text), self.cut_text.as_deref()) {
             if self.session.clipboard.is_none() {
                 return self.run_or_alert("edit.paste", json!({}));
@@ -162,14 +169,20 @@ impl SheetApp {
     /// the text that was there when GridCraft last copied without publishing, GridCraft's own
     /// clipboard is pasted.
     pub fn paste_from_clipboard(&mut self) {
+        // A host that cannot read the clipboard at all (the web) cannot say the copy moved
+        // on, so the internal object clipboard is what Paste has.
+        if self.services.paste_text.is_none() && self.services.paste_image.is_none() && self.session.object_clipboard.is_some() {
+            return self.paste_objects();
+        }
         match self.system_clipboard_text() {
             Some(text) if self.object_copy_is_current(Some(&text)) => self.paste_objects(),
+            Some(text) if Self::same_clipboard_text(Some(&text), self.spent_object_cut_text.as_deref()) => self.run_or_alert("edit.paste", json!({})),
             Some(text) if self.session.clipboard.is_none() || self.clipboard_text_at_copy.as_ref() != Some(&text) => self.paste_external(text),
             Some(_) => self.run_or_alert("edit.paste", json!({})),
             None => match self.services.paste_image.as_mut().and_then(|read| read()) {
                 // A picture that was not there when the objects were copied was copied
                 // elsewhere since; otherwise the object copy is the newer one.
-                Some(image) if self.object_clipboard_image == Some(false) => {
+                Some(image) if self.object_clipboard_image.is_some_and(|at_copy| at_copy != Some(picture_fingerprint(&image))) => {
                     self.forget_object_copy();
                     self.paste_picture(image);
                 }
@@ -211,7 +224,7 @@ impl SheetApp {
         // A picture with no text, when the clipboard held text or no picture at the object
         // copy, was copied elsewhere since and wins; otherwise the objects paste.
         if self.session.object_clipboard.is_some() {
-            let picture_is_newer = self.object_clipboard_image == Some(false) || matches!(&self.object_clipboard_text, Some(Some(_)));
+            let picture_is_newer = self.object_clipboard_image.is_some_and(|at_copy| at_copy != Some(color_picture_fingerprint(image)));
             if picture_is_newer {
                 self.forget_object_copy();
             } else {
@@ -274,4 +287,28 @@ fn encode_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|e| format!("The picture on the clipboard can't be pasted: {e}"))?;
     Ok(png)
+}
+
+/// A coarse fingerprint of a clipboard picture, to tell whether the picture there now is the
+/// one that was there when objects were copied. Channels are quantised so the same picture
+/// read through two host paths (premultiplied or not) still matches.
+fn fingerprint(w: u32, h: u32, rgba: impl Iterator<Item = [u8; 4]>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ (u64::from(w) << 32 | u64::from(h));
+    for px in rgba {
+        for channel in px {
+            hash ^= u64::from(channel >> 3);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+fn picture_fingerprint(image: &image::RgbaImage) -> u64 {
+    let (w, h) = image.dimensions();
+    fingerprint(w, h, image.pixels().map(|p| p.0))
+}
+
+fn color_picture_fingerprint(image: &egui::ColorImage) -> u64 {
+    let [w, h] = image.size;
+    fingerprint(w as u32, h as u32, image.pixels.iter().map(|c| c.to_srgba_unmultiplied()))
 }

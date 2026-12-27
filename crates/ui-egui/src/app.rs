@@ -89,6 +89,7 @@ impl SheetApp {
             selected_objects: Vec::new(),
             object_clipboard_text: None,
             object_clipboard_image: None,
+            spent_object_cut_text: None,
             chart_cache: Default::default(),
             spark_cache: Default::default(),
             name_volatility: Default::default(),

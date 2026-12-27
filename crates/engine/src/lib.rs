@@ -168,13 +168,34 @@ pub enum CopiedObject {
 /// The object clipboard: floating objects copied or cut with `object.copy`, pasted with
 /// `object.paste`. Separate from the cell [`Clipboard`]: copying cells replaces it and copying
 /// objects replaces that, as the host clipboard holds one copy at a time.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ObjectClipboard {
     pub(crate) objects: Vec<CopiedObject>,
     /// A cut pastes once, as in Excel; a copy pastes as often as asked.
     pub(crate) cut: bool,
     /// Pastes so far: each paste lands one step further from where the objects were copied.
     pub(crate) pastes: u32,
+    /// Trust of the source document, as the cell clipboard carries: pasting a form button
+    /// whose action came from a file leaves the destination untrusted, so pressing it asks
+    /// first just as it would have in the source.
+    pub(crate) trust: Trust,
+    /// For a cut: the document it was cut from and that document's undo depth before the cut's
+    /// own step lands. Undoing back past the cut restores the originals, so the pending cut is
+    /// cancelled rather than pasting duplicates of them; redoing the cut brings it back.
+    pub(crate) cut_from: Option<(u64, usize)>,
+}
+
+impl Default for ObjectClipboard {
+    fn default() -> Self {
+        ObjectClipboard { objects: Vec::new(), cut: false, pastes: 0, trust: Trust::Local, cut_from: None }
+    }
+}
+
+impl ObjectClipboard {
+    /// Whether this copy is a cut, which pastes once and is then spent.
+    pub fn is_cut(&self) -> bool {
+        self.cut
+    }
 }
 
 impl Clipboard {
@@ -669,6 +690,9 @@ pub struct Session {
     pub clipboard: Option<Clipboard>,
     /// Floating objects copied or cut with `object.copy`, for `object.paste`.
     pub object_clipboard: Option<ObjectClipboard>,
+    /// A cut object copy whose cut was undone: redoing the cut restores it as the pending
+    /// cut. Replaced by the next copy of cells or objects.
+    pub(crate) undone_object_cut: Option<ObjectClipboard>,
     pub prefs: Prefs,
     /// Per-launch selection; serialized preferences retain the user's deliberate choice.
     region_override: Option<&'static gridcraft_core::Region>,
@@ -1467,6 +1491,11 @@ impl Session {
         let kept = self.group_step.as_ref().is_some_and(|st| st.doc == g.doc && st.len == g.start && Arc::ptr_eq(&st.after, &d.wb));
         if !kept && !self.groups.iter().any(|o| o.doc == g.doc) {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
+        }
+        // A cut made inside the group is rolled back with it: the originals are back, so
+        // the pending cut goes too rather than pasting duplicates of them.
+        if self.object_clipboard.as_ref().is_some_and(|c| c.cut_from.is_some_and(|(from, at)| from == g.doc && at >= g.start)) {
+            self.object_clipboard = None;
         }
         Ok(())
     }

@@ -224,6 +224,12 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
     }
     d.revision += 1;
+    // Undoing back past an object cut restores the originals: the pending cut is cancelled
+    // (kept aside for redo) instead of pasting duplicates of what is back on the sheet.
+    let (uid, depth) = (d.uid, d.undo.len());
+    if s.object_clipboard.as_ref().is_some_and(|c| c.cut_from.is_some_and(|(from, at)| from == uid && depth <= at)) {
+        s.undone_object_cut = s.object_clipboard.take();
+    }
     Ok(json!({"undone": label}))
 }
 
@@ -253,6 +259,11 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
     }
     d.revision += 1;
+    // Redoing the cut that cancelled a pending object cut makes it pending again.
+    let (uid, depth) = (d.uid, d.undo.len());
+    if s.object_clipboard.is_none() && s.undone_object_cut.as_ref().is_some_and(|c| c.cut_from.is_some_and(|(from, at)| from == uid && depth > at)) {
+        s.object_clipboard = s.undone_object_cut.take();
+    }
     Ok(json!({"redone": label}))
 }
 
