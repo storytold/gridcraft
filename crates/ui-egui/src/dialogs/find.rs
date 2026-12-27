@@ -1,6 +1,7 @@
 use egui::Modifiers;
+use gridcraft_engine::model::Visibility;
 
-use super::show::ok_cancel;
+use super::show::ok_cancel_with_button_priority;
 use super::{Dialog, Json, Key, SheetApp, json};
 
 /// Draws the Find/Replace form with case, whole-cell and workbook options, requests field focus once, and runs find/replace with the current parameters.
@@ -139,7 +140,27 @@ pub(super) fn go_to_entries(app: &SheetApp) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Draws a virtualized name/reference list and editable reference field, links to Go To Special, and confirms with `edit.goTo`.
+/// Lists visible worksheets in workbook order. Keep the button and its action tied to the open
+/// workbook and sheet, even if an automation command moves a sheet while the dialog is open.
+fn go_to_sheets(app: &SheetApp, ui: &mut egui::Ui, row_height: f32) -> Option<(u64, u64)> {
+    let doc = app.session.active()?;
+    let sheets: Vec<_> = doc.wb.sheets.iter().filter(|sheet| sheet.visibility == Visibility::Visible).collect();
+    ui.label(app.ui.language.tr("Visible sheets"));
+    let mut target = None;
+    egui::ScrollArea::vertical().id_salt("go-to-sheets").max_height(100.0).show_rows(ui, row_height, sheets.len(), |ui, rows| {
+        for sheet in sheets.get(rows).unwrap_or_default() {
+            let id = (doc.uid, sheet.uid.get());
+            let scope = egui::UiBuilder::new().scope_id(ui.scope_id().with(id));
+            if ui.scope_builder(scope, |ui| ui.button(&sheet.name)).inner.clicked() {
+                target = Some(id);
+            }
+        }
+    });
+    target
+}
+
+/// Draws the workbook's sheets and its virtualized name/reference list, with the existing reference
+/// field and Go To Special route.
 pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
     let lang = app.ui.language;
     let entries: Vec<String> =
@@ -147,21 +168,53 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
     let current = d.values.get("reference").and_then(Json::as_str).unwrap_or("").to_string();
     // A workbook can hold thousands of names: only the rows in view are laid out.
     let row_height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
-    egui::ScrollArea::vertical().max_height(160.0).auto_shrink([false, true]).show_rows(ui, row_height, entries.len(), |ui, rows| {
-        for n in entries.get(rows).unwrap_or_default() {
-            let resp = ui.selectable_label(current == *n, n);
-            if resp.clicked() || resp.double_clicked() {
-                d.values.insert("reference".into(), json!(n));
-            }
-            if resp.double_clicked() {
+    if let Some((doc_id, sheet_id)) = go_to_sheets(app, ui, row_height) {
+        // A sheet button owns Enter, even if committing the edit opens a validation alert.
+        ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+        if app.editor.as_ref().is_some_and(|edit| !edit.can_point()) && !app.commit_edit(0, 0, false, false) {
+            return;
+        }
+        let sheet = app
+            .session
+            .active()
+            .filter(|doc| doc.uid == doc_id)
+            .and_then(|doc| doc.wb.sheets.iter().position(|sheet| sheet.uid.get() == sheet_id && sheet.visibility == Visibility::Visible));
+        if let Some(sheet) = sheet {
+            if let Err(error) = app.run("sheet.activate", json!({"sheet": sheet})) {
+                app.message = Some((lang.tr("Go To").into(), crate::clean_error(&error)));
+            } else {
                 *confirm = true;
             }
         }
-    });
+        return;
+    }
+    ui.label(lang.tr("Named ranges and recent references"));
+    let mut refocus = false;
+    egui::ScrollArea::vertical().id_salt("go-to-references").max_height(160.0).auto_shrink([false, true]).show_rows(
+        ui,
+        row_height,
+        entries.len(),
+        |ui, rows| {
+            for n in entries.get(rows).unwrap_or_default() {
+                let resp = ui.selectable_label(current == *n, n);
+                if resp.clicked() || resp.double_clicked() {
+                    d.values.insert("reference".into(), json!(n));
+                    refocus = true;
+                }
+                if resp.double_clicked() {
+                    *confirm = true;
+                }
+            }
+        },
+    );
     let mut r = d.values.get("reference").and_then(Json::as_str).unwrap_or("").to_string();
     ui.horizontal(|ui| {
         let label = ui.label(lang.tr("Reference:"));
-        ui.text_edit_singleline(&mut r).labelled_by(label.id).request_focus();
+        let response = ui.text_edit_singleline(&mut r).labelled_by(label.id);
+        if refocus || !d.focus_initialized {
+            d.focus_initialized = response.has_focus();
+            response.request_focus();
+        }
     });
     d.values.insert("reference".into(), json!(r.clone()));
     if ui.button("Special…").clicked() {
@@ -169,7 +222,7 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         return;
     }
     let mut open = true;
-    ok_cancel(ui, confirm, &mut open);
+    ok_cancel_with_button_priority(ui, confirm, &mut open);
     if *confirm {
         app.run_or_alert("edit.goTo", json!({"reference": r, "record": true}));
         app.grid.ensure_visible = true;
