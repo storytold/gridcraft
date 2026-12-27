@@ -10,12 +10,15 @@ description = "GridCraft workspace tooling: cargo xtask ci | layers | assets | w
 workspace = true
 
 [features]
-# `cargo xtask parity` reads the command catalog from the engine. CI steps that only need the
+# `cargo xtask parity` reads the command catalog from the engine, and `i18n-report` reads the craft-i18n
+# catalogs as the app's build and lookup do. CI steps that only need the
 # version or the layer/asset checks run with --no-default-features and skip compiling it.
 default = ["engine"]
-engine = ["dep:gridcraft-engine"]
+engine = ["dep:gridcraft-engine", "dep:craft-i18n", "dep:craft-i18n-build"]
 
 [dependencies]
 craft-fonts-build = { workspace = true }
+craft-i18n = { workspace = true, optional = true }
+craft-i18n-build = { workspace = true, optional = true }
 serde_json = { workspace = true }
 gridcraft-engine = { workspace = true, optional = true }
