@@ -1409,6 +1409,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
                 search_table,
                 target_table: *table,
                 target_column: *column,
+                name,
                 filters: &filters,
                 related_table: &related,
                 related_indexes: BTreeMap::new(),
@@ -1458,9 +1459,13 @@ struct RelatedLookup<'a> {
     search_table: usize,
     target_table: usize,
     target_column: usize,
+    /// The name of the call, for the ambiguity message.
+    name: &'a str,
     filters: &'a FilterContext,
     related_table: &'a TableValue,
-    related_indexes: BTreeMap<usize, BTreeMap<ScalarKey, usize>>,
+    /// The related rows of each relationship, by the key they join on. Every row is kept: a key
+    /// with two different results is ambiguous, and the first row alone would hide it.
+    related_indexes: BTreeMap<usize, BTreeMap<ScalarKey, Vec<usize>>>,
 }
 
 impl RelatedLookup<'_> {
@@ -1520,25 +1525,35 @@ impl RelatedLookup<'_> {
             // First matching row in table order wins, and a NaN key joins nothing: build the bucket
             // once per relationship and keep the first non-NaN row for each key.
             let index = self.related_indexes.entry(index).or_insert_with(|| {
-                let mut index: BTreeMap<ScalarKey, usize> = BTreeMap::new();
+                let mut index: BTreeMap<ScalarKey, Vec<usize>> = BTreeMap::new();
                 for (position, related) in self.related_table.rows.iter().enumerate() {
                     if let Some(value) = related.get(other_key) {
                         let candidate = relationship_key(value);
                         if !crate::value::is_nan_key(&candidate) {
-                            index.entry(candidate).or_insert(position);
+                            index.entry(candidate).or_default().push(position);
                         }
                     }
                 }
                 index
             });
-            if let Some(&position) = index.get(&lookup) {
-                return self
-                    .related_table
-                    .rows
-                    .get(position)
-                    .and_then(|related| related.get(self.target_column))
-                    .cloned()
-                    .ok_or_else(|| EvalError::new("lookup result column is out of range"));
+            if let Some(positions) = index.get(&lookup) {
+                // Every related row that joins on the key is a candidate result: two rows with
+                // different results make the lookup ambiguous, and the first row alone would
+                // answer with a row order dependency.
+                let mut result: Option<Scalar> = None;
+                for position in positions {
+                    let Some(value) = self.related_table.rows.get(*position).and_then(|related| related.get(self.target_column)).cloned() else {
+                        return Err(EvalError::new("lookup result column is out of range"));
+                    };
+                    match &result {
+                        Some(previous) if !lookup_results_equal(previous, &value) => {
+                            return Err(EvalError::new(format!("{} result column matches more than one row", self.name)));
+                        }
+                        Some(_) => {}
+                        None => result = Some(value),
+                    }
+                }
+                return result.ok_or_else(|| EvalError::new("lookup result column is out of range"));
             }
         }
         // A relationship that reaches no related row answers BLANK, the way `RELATED` does; only
@@ -1962,9 +1977,13 @@ fn group_domain(
         (groups.iter().map(|(table, _)| *table).collect::<Vec<_>>(), (0..groups.len()).map(|index| vec![index]).collect::<Vec<_>>())
     };
     let mut domains: Vec<Vec<Vec<Scalar>>> = Vec::with_capacity(sources.len());
+    // The retained domains are kept until the candidates are expanded, so their payload is
+    // charged as it is stored: a wide value repeated over many domains must not be allocated
+    // before a limit stops it.
+    let mut domain_bytes = 0usize;
     for (table, positions) in sources.iter().zip(&positions) {
         let columns: Vec<(usize, usize)> = positions.iter().map(|&index| groups[index]).collect();
-        let domain = distinct_group_values(ev, *table, &columns, filters, name, work)?;
+        let domain = distinct_group_values(ev, *table, &columns, filters, name, work, &mut domain_bytes)?;
         // Any empty domain makes the product empty: stop before materializing the remaining
         // sources, so no domain allocation is retained once the result is known to be empty.
         if domain.is_empty() {
@@ -2236,6 +2255,7 @@ fn distinct_group_values(
     filters: &FilterContext,
     name: &str,
     work: &mut usize,
+    bytes: &mut usize,
 ) -> Result<Vec<Vec<Scalar>>, EvalError> {
     // The materialized source is transient and already bounded by the model; what a later empty
     // domain or candidate cap does not govern is the retained clone of every distinct group tuple.
@@ -2256,6 +2276,13 @@ fn distinct_group_values(
         let key: Vec<ScalarKey> = group.iter().map(|value| folded_key(&ScalarKey::from(value))).collect();
         if !seen.contains(&key) {
             charge_apply_work(work, 1, name)?;
+            // The retained domain is kept until the candidates are expanded, so its payload is
+            // charged as each value is retained: a wide value repeated over many domains must
+            // not be allocated before a limit stops it.
+            *bytes = bytes.saturating_add(crate::eval::row_bytes(&group));
+            if *bytes > MAX_APPLY_BYTES {
+                return Err(EvalError::new(format!("{name} result is too large to materialize")));
+            }
             seen.insert(key);
             values.push(group);
         }

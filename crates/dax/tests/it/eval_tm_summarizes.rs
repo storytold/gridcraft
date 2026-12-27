@@ -1886,4 +1886,72 @@ mod inner {
         let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("restored payload budget");
         assert!(error.to_string().contains("too large to materialize"), "{error}");
     }
+
+    #[test]
+    fn add_missing_items_restores_many_small_combinations() {
+        // A 2,000-key domain restores 1,999 small rows: the product estimate over the whole domain
+        // must not refuse a payload that is far below the budget.
+        let mut model = DataModel {
+            tables: vec![table("Keys", vec![column("K", "Int64")], (0..2000i64).map(|value| vec![int(value)]).collect())],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let expr = parse_expression("ADDMISSINGITEMS(Keys[K], SUMMARIZECOLUMNS(Keys[K], TREATAS({1}, Keys[K])))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect("restores the missing keys");
+        assert_eq!(table.rows.len(), 2000, "the summary held one key and the domain holds 2,000");
+    }
+
+    #[test]
+    fn topnperlevel_charges_the_rows_it_retains() {
+        // 300 levels each retaining a 1 MiB row would hold 300 MiB; the payload budget refuses the
+        // result before the copied strings accumulate.
+        let payload = "x".repeat(1024 * 1024);
+        let levels: Vec<Vec<Scalar>> = (1..=300i64).map(|level| vec![int(level), text(""), text("Item"), int(1)]).collect();
+        let nodes: Vec<Vec<Scalar>> = (1..=300i64).map(|level| vec![int(0), int(level), text("Item"), Scalar::String(payload.clone())]).collect();
+        let mut model = DataModel {
+            tables: vec![
+                table("Items", vec![column("Item", "String"), column("Rank", "Int64")], vec![vec![Scalar::String(payload.clone()), int(1)]]),
+                table(
+                    "Levels",
+                    vec![
+                        column("LevelNumber", "Int64"),
+                        column("TotalColumnName", "String"),
+                        column("ColumnName", "String"),
+                        column("FlagOrder", "Int64"),
+                    ],
+                    levels,
+                ),
+                table(
+                    "Nodes",
+                    vec![
+                        column("Unknown", "Int64"),
+                        column("LevelNumber", "Int64"),
+                        column("ColumnName", "String"),
+                        column("ItemSelected", "String"),
+                    ],
+                    nodes,
+                ),
+                table(
+                    "Bounds",
+                    vec![
+                        column("Unknown", "Int64"),
+                        column("LevelNumber", "Int64"),
+                        column("ColumnName", "String"),
+                        column("BoundaryItemValue", "String"),
+                        column("BoundaryType", "Int64"),
+                    ],
+                    Vec::new(),
+                ),
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let expr = parse_expression("TOPNPERLEVEL(1, Items, Levels, Nodes, Bounds, \"Restart\")").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("retained payload budget");
+        assert!(error.to_string().contains("too large to materialize"), "{error}");
+    }
 }

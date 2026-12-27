@@ -781,4 +781,28 @@ mod inner {
         let values: Vec<Scalar> = table.rows.iter().map(|row| row.get(index).cloned().unwrap()).collect();
         assert_eq!(values, vec![Scalar::Blank, Scalar::Integer(5), Scalar::Integer(5)], "{values:?}");
     }
+
+    #[test]
+    fn a_row_preserving_extension_keeps_the_axis_identity() {
+        // The outer ADDCOLUMNS iterates a widened table, whose fingerprint differs from the axis.
+        // The row-preserving extension of the model table carries the axis mapping, so the
+        // duplicate 5s still resolve by position instead of by value.
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Axis".into(),
+                columns: vec![ModelColumn { name: "V".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(5)], vec![Scalar::Integer(5)], vec![Scalar::Integer(9)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(ADDCOLUMNS(Axis, \"X\", 1), \"N\", NEXT(Axis[V]))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("the round-tripped axis keeps its positions");
+        let index = table.column_index("N").expect("N column");
+        let values: Vec<Scalar> = table.rows.iter().map(|row| row.get(index).cloned().unwrap()).collect();
+        assert_eq!(values, vec![Scalar::Integer(5), Scalar::Integer(9), Scalar::Blank], "{values:?}");
+    }
 }

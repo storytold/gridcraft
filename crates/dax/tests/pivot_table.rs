@@ -1857,3 +1857,121 @@ fn pivot_measures_do_not_inherit_another_measures_active_path_scratch() {
         vec![vec![Scalar::Integer(1), expected_p2.clone(), expected_p1.clone()], vec![Scalar::Integer(2), expected_p2, expected_p1],]
     );
 }
+
+#[test]
+fn blank_leaf_preparation_checks_the_whole_context() {
+    // The Name slicer selects the BLANK member, so the virtual BLANK group would normally answer
+    // directly. The Color slicer rejects the virtual all-BLANK row, so the BLANK leaf has to be
+    // prepared from the physical BLANK-key Item row the Color slicer admits.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("Key", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(99), Scalar::Integer(60)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Item".into(),
+                columns: vec![column("Key", "Int64"), column("Name", "String"), column("Color", "String")],
+                rows: vec![
+                    vec![Scalar::Blank, Scalar::String("Widget".into()), Scalar::String("Red".into())],
+                    vec![Scalar::Integer(1), Scalar::String("Widget".into()), Scalar::String("Red".into())],
+                ],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "Key".into(),
+            to_table: "Item".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![Measure {
+            name: "Total Sales".into(),
+            formula: "SUM(Sales[Amount])".into(),
+            table: Some("Sales".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = PivotTable::new("blank leaf", "Total Sales")
+        .with_row_fields(vec!["Item[Name]".into()])
+        .with_filter(PivotFilter::new("Item[Name]", [Scalar::String("Widget".into()), Scalar::Blank]))
+        .with_filter(PivotFilter::new("Item[Color]", [Scalar::String("Red".into())]))
+        .with_grand_totals(true)
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("render");
+    assert_eq!(
+        table.rows,
+        vec![
+            vec![Scalar::Blank, Scalar::Decimal(60.0)],
+            vec![Scalar::String("Widget".into()), Scalar::Decimal(10.0)],
+            vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+        ]
+    );
+}
+
+#[test]
+fn blank_leaf_preparation_considers_intermediate_table_slicers() {
+    // The grouped field lies on Category; the Product slicer admits orphan Sales key 99 through the
+    // physical BLANK-key Product row, so the BLANK leaf must be prepared from the hop path too.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+        from_table: from.into(),
+        from_column: from_column.into(),
+        to_table: to.into(),
+        to_column: to_column.into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(99), Scalar::Integer(60)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![column("Key", "Int64"), column("CategoryKey", "Int64"), column("Color", "String")],
+                rows: vec![
+                    vec![Scalar::Blank, Scalar::Integer(2), Scalar::String("Red".into())],
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::String("Red".into())],
+                ],
+            },
+            ModelTable {
+                name: "Category".into(),
+                columns: vec![column("Key", "Int64"), column("Name", "String")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("X".into())], vec![Scalar::Integer(2), Scalar::String("Y".into())]],
+            },
+        ],
+        relationships: vec![relationship("Sales", "ProductKey", "Product", "Key"), relationship("Product", "CategoryKey", "Category", "Key")],
+        measures: vec![Measure {
+            name: "Total Sales".into(),
+            formula: "SUM(Sales[Amount])".into(),
+            table: Some("Sales".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = PivotTable::new("blank leaf", "Total Sales")
+        .with_row_fields(vec!["Category[Name]".into()])
+        .with_filter(PivotFilter::new("Product[Color]", [Scalar::String("Red".into())]))
+        .with_grand_totals(true)
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("render");
+    assert_eq!(
+        table.rows,
+        vec![
+            vec![Scalar::Blank, Scalar::Decimal(60.0)],
+            vec![Scalar::String("X".into()), Scalar::Decimal(10.0)],
+            vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+        ]
+    );
+}

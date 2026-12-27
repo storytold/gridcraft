@@ -462,18 +462,29 @@ impl<'a> Plan<'a> {
             if field.hops.is_empty() || blank_leaves.contains_key(&key) {
                 continue;
             }
+            // The tables the field's path passes through, the field's own included: a slicer on any
+            // of them can admit orphan facts through a physical BLANK-key row on the path.
+            let path_tables: BTreeSet<usize> = field.hops.iter().map(|hop| hop.to_table).collect();
             // A slicer on the grouped column that already selects the BLANK member needs no
-            // derived leaf: the virtual BLANK group matches it directly.
-            if merged_slicers.get(&key).is_some_and(|slicer| slicer.iter().any(|allowed| crate::value::folded_key(allowed) == blank)) {
+            // derived leaf only when the virtual all-BLANK row survives the complete applicable
+            // context: another slicer of the same table can still reject it.
+            let label_selects_blank =
+                merged_slicers.get(&key).is_some_and(|slicer| slicer.iter().any(|allowed| crate::value::folded_key(allowed) == blank));
+            let virtual_row_survives = merged_slicers
+                .iter()
+                .filter(|((filter_table, _), _)| *filter_table == field.field.table)
+                .all(|(_, allowed)| allowed.iter().any(|member| crate::value::folded_key(member) == blank));
+            if label_selects_blank && virtual_row_survives {
                 continue;
             }
-            // A slicer on another column of the same table can also admit orphan facts through a
-            // physical BLANK-key row: the cell's own label filter would exclude that row, so the
-            // BLANK leaf must be prepared from the whole slicer context too.
-            let same_table_slicer_lacks_blank = merged_slicers.iter().any(|((filter_table, _), allowed)| {
-                *filter_table == field.field.table && !allowed.iter().any(|member| crate::value::folded_key(member) == blank)
+            // A slicer on the field's table or on a table along its hop path that lacks the BLANK
+            // member can also admit orphan facts through a physical BLANK-key row: the cell's own
+            // label filter would exclude that row, so the BLANK leaf must be prepared from the
+            // whole slicer context too.
+            let path_slicer_lacks_blank = merged_slicers.iter().any(|((filter_table, _), allowed)| {
+                path_tables.contains(filter_table) && !allowed.iter().any(|member| crate::value::folded_key(member) == blank)
             });
-            if !merged_slicers.contains_key(&key) && !same_table_slicer_lacks_blank {
+            if !merged_slicers.contains_key(&key) && !path_slicer_lacks_blank {
                 continue;
             }
             // The labels the complete slicer context leaves visible on the field's table that can

@@ -700,23 +700,27 @@ fn group_key(values: &[Scalar]) -> Vec<ScalarKey> {
     values.iter().map(|value| folded_key(&ScalarKey::from(value))).collect()
 }
 
-/// One group: its key values and the source rows that fall in it.
-type GroupDetail = (Vec<Scalar>, Vec<Vec<Scalar>>);
+/// One group: its key values and the indices of the source rows that fall in it.
+///
+/// The rows stay in the source table and the group only keeps their indices, so a wide source row
+/// is not copied into every group and every subtotal that covers it.
+type GroupDetail = (Vec<Scalar>, Vec<usize>);
 
-/// Groups the rows of `table` by `columns`; each entry holds the group values and the source rows.
+/// Groups the rows of `table` by `columns`; each entry holds the group values and the source row
+/// indices.
 fn group_details(ev: &Evaluator<'_>, table: &TableValue, columns: &[ColumnRef], filters: &FilterContext) -> Result<Vec<GroupDetail>, EvalError> {
     // Resolve every column and the related-table key maps once, then read them per row instead of
     // re-resolving relationships and scanning the related table for each row.
     let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column, filters)).collect();
     let mut related_keys: RelatedKeyCache = BTreeMap::new();
     let mut groups: BTreeMap<Vec<ScalarKey>, GroupDetail> = BTreeMap::new();
-    for row in &table.rows {
+    for (row_index, row) in table.rows.iter().enumerate() {
         let mut values = Vec::with_capacity(accesses.len());
         for access in &accesses {
             values.push(group_value(ev, row, access, &mut related_keys)?);
         }
         let key: Vec<ScalarKey> = group_key(&values);
-        groups.entry(key).or_insert_with(|| (values, Vec::new())).1.push(row.clone());
+        groups.entry(key).or_insert_with(|| (values, Vec::new())).1.push(row_index);
     }
     if groups.len() > MAX_GROUP_ROWS {
         return Err(EvalError::new("grouping produced too many groups"));
@@ -776,14 +780,14 @@ fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout) -> Result<Vec<Su
 
 /// One summarised row: its group values, which columns stay active, and the table-argument rows
 /// the group covers (a rollup subtotal covers the union of its groups).
-type SummaryRow = (Vec<Scalar>, Vec<bool>, Vec<Vec<Scalar>>);
+type SummaryRow = (Vec<Scalar>, Vec<bool>, Vec<usize>);
 
 struct GroupContext<'a> {
     columns: &'a [ColumnRef],
     values: &'a [Scalar],
     active: &'a [bool],
     source: &'a TableValue,
-    rows: &'a [Vec<Scalar>],
+    rows: &'a [usize],
     /// The table argument is the whole lineage table as the outer filters show it, so the group's
     /// rows are exactly the ones its per-column value sets select.
     source_is_visible_table: bool,
@@ -841,12 +845,13 @@ fn prepare_group(
             .is_some_and(|lineage| group.columns.iter().zip(group.active).all(|(column, active)| !*active || column.table == lineage));
     let rows_filter_installed = (group.source.lineage.is_some() || has_origins) && !group.rows.is_empty() && !value_sets_select_the_group;
     if rows_filter_installed {
-        let rows = TableValue::new(group.source.columns.clone(), group.rows.to_vec())
+        let covered: Vec<Vec<Scalar>> = group.rows.iter().filter_map(|index| group.source.rows.get(*index).cloned()).collect();
+        let rows = TableValue::new(group.source.columns.clone(), covered)
             .with_lineage_if(group.source.lineage)
             .with_column_origins(group.source.origins.clone());
         filters.mark_inherited();
         let inherited = filters.clone();
-        group_sets.extend(apply_table_values(ev, &rows, &mut filters, Some(&inherited), false, false)?);
+        group_sets.extend(apply_table_values(ev, &rows, &mut filters, Some(&inherited), false, true, &[])?);
     }
     for ((column, value), active) in group.columns.iter().zip(group.values).zip(group.active) {
         if !*active {
@@ -916,6 +921,7 @@ fn prepare_group(
             let owned: BTreeSet<Vec<ScalarKey>> = group
                 .rows
                 .iter()
+                .filter_map(|index| group.source.rows.get(*index))
                 .map(|row| group_key(&mapped.iter().map(|(position, _)| row.get(*position).cloned().unwrap_or(Scalar::Blank)).collect::<Vec<_>>()))
                 .collect();
             // The evaluation's own filters are already applied to the base table, so the group
@@ -1020,7 +1026,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         let mut group_filters = ctx.filters.clone();
         group_filters.mark_inherited();
         let inherited = group_filters.clone();
-        apply_table_values(ev, &table, &mut group_filters, Some(&inherited), false, false)?;
+        apply_table_values(ev, &table, &mut group_filters, Some(&inherited), false, true, &[])?;
         let window_filters = Some(Rc::new(group_filters.clone()));
         let mut row = Vec::with_capacity(parsed.expressions.len());
         for (_, expression) in &parsed.expressions {
@@ -1137,8 +1143,9 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     }
     let mut rows = Vec::with_capacity(details.len());
     for (values, group_rows) in &details {
-        let current =
-            TableValue::new(table.columns.clone(), group_rows.clone()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone());
+        let current = TableValue::new(table.columns.clone(), group_rows.iter().filter_map(|index| table.rows.get(*index).cloned()).collect())
+            .with_lineage_if(table.lineage)
+            .with_column_origins(table.origins.clone());
         let mut row = values.clone();
         {
             let _guard = CurrentGroupGuard::push(current);
@@ -1313,12 +1320,13 @@ fn apply_level_filter(
     selection_filters: &mut FilterContext,
     level_filters: &mut FilterContext,
     inherited: &FilterContext,
+    grouped: &[usize],
     ctx: &mut Context,
 ) -> Result<(), EvalError> {
     let evaluated = evaluate_filter_arg(ev, expr, ctx)?;
-    apply_evaluated_filter(ev, &evaluated, level_filters, inherited)?;
+    apply_evaluated_filter(ev, &evaluated, level_filters, inherited, grouped)?;
     if !matches!(expr, BoundExpr::Call { spec, .. } if spec.name == "NONVISUAL") {
-        apply_evaluated_filter(ev, &evaluated, selection_filters, inherited)?;
+        apply_evaluated_filter(ev, &evaluated, selection_filters, inherited, grouped)?;
     }
     Ok(())
 }
@@ -1349,7 +1357,7 @@ fn apply_filter_arg(
     ctx: &mut Context,
 ) -> Result<(), EvalError> {
     let evaluated = evaluate_filter_arg(ev, expr, ctx)?;
-    apply_evaluated_filter(ev, &evaluated, filters, inherited)
+    apply_evaluated_filter(ev, &evaluated, filters, inherited, &[])
 }
 
 /// Evaluates a filter argument once: every table, key set or predicate is computed here, so the
@@ -1423,6 +1431,7 @@ fn apply_evaluated_filter(
     evaluated: &EvaluatedFilter,
     filters: &mut FilterContext,
     inherited: &FilterContext,
+    grouped: &[usize],
 ) -> Result<(), EvalError> {
     match evaluated {
         EvaluatedFilter::KeepFilters(inner) => {
@@ -1432,7 +1441,7 @@ fn apply_evaluated_filter(
             // inner argument added are merged; re-appending the inherited ones would multiply
             // them with every filter argument.
             let mut applied = filters.clone();
-            apply_evaluated_filter(ev, inner, &mut applied, inherited)?;
+            apply_evaluated_filter(ev, inner, &mut applied, inherited, grouped)?;
             filters.intersect_scalar_filters(&applied);
             filters.merge_new_tuples(&applied.tuples);
         }
@@ -1447,7 +1456,13 @@ fn apply_evaluated_filter(
             // Targets on different tables drop the tuples that tie the columns together, so each
             // table's columns become independent filters: exact only when the table holds every
             // combination of its per-table projections.
-            crate::eval::reject_correlated_table_filter(ev, table, &by_table, filters)?;
+            let relationships = BTreeMap::new();
+            crate::eval::reject_correlated_table_filter(
+                ev,
+                &crate::eval::CorrelationCheck { filters, relationships: &relationships, grouped_tables: grouped },
+                table,
+                &by_table,
+            )?;
             for (target_table, entries) in by_table {
                 if entries.len() == 1 {
                     let (position, column) = entries[0];
@@ -1469,7 +1484,7 @@ fn apply_evaluated_filter(
             filters.set_argument(inherited, *table, *column, keys.iter().cloned());
         }
         EvaluatedFilter::Table(table) => {
-            apply_table_values(ev, table, filters, Some(inherited), true, true)?;
+            apply_table_values(ev, table, filters, Some(inherited), true, true, grouped)?;
         }
         EvaluatedFilter::RemoveAll => filters.clear_inherited(),
         EvaluatedFilter::RemoveTable(table) => filters.remove_inherited_table(*table),
@@ -1507,7 +1522,8 @@ fn apply_table_values(
     filters: &mut FilterContext,
     inherited: Option<&FilterContext>,
     allow_name_fallback: bool,
-    user_filter: bool,
+    validate_correlation: bool,
+    grouped: &[usize],
 ) -> Result<Vec<(usize, usize, BTreeSet<ScalarKey>)>, EvalError> {
     // A table with several columns on one table is a set of *rows*, so its columns stay together as
     // a tuple filter; the per-column form below would admit value combinations the table never
@@ -1535,10 +1551,17 @@ fn apply_table_values(
     }
     // Columns from several tables stay correlated only when the table holds every combination of
     // its per-table projections; a diagonal filter table would otherwise widen into independent
-    // per-table filters. Reject it instead of installing the widened filter. Only a filter the
-    // caller wrote is checked: the internal callers install a table's own rows.
-    if user_filter {
-        crate::eval::reject_correlated_table_filter(ev, table, &by_table, filters)?;
+    // per-table filters. Reject it instead of installing the widened filter. An internal caller
+    // that installs a table's own rows is checked too: the rows of a correlated table cannot be
+    // projected per table either.
+    if validate_correlation {
+        let relationships = BTreeMap::new();
+        crate::eval::reject_correlated_table_filter(
+            ev,
+            &crate::eval::CorrelationCheck { filters, relationships: &relationships, grouped_tables: grouped },
+            table,
+            &by_table,
+        )?;
     }
     let mut applied = Vec::new();
     for (table_index, columns) in by_table {
@@ -1602,7 +1625,7 @@ fn window_selection_filters(ev: &Evaluator<'_>, table: &TableValue, base: &Filte
     let mut selection = base.clone();
     selection.mark_inherited();
     let inherited = selection.clone();
-    apply_table_values(ev, table, &mut selection, Some(&inherited), false, false)?;
+    apply_table_values(ev, table, &mut selection, Some(&inherited), false, false, &[])?;
     Ok(selection)
 }
 
@@ -1853,9 +1876,10 @@ fn selection_level_filters(
     let mut selection_filters = base.0.clone();
     let mut level_filters = base.1.clone();
     for (dimension, depth) in parsed.dimensions.iter().zip(selection) {
+        let grouped: Vec<usize> = parsed.columns.iter().map(|column| column.table).collect();
         for expr in &dimension.grandtotal {
             if *depth == dimension.levels.len() {
-                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, ctx)?;
+                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, &grouped, ctx)?;
             }
         }
         for (level, expr) in &dimension.filters {
@@ -1863,7 +1887,7 @@ fn selection_level_filters(
             // start: a filter after level L applies exactly to the selection that retains L
             // as its deepest level, and never to the grand total.
             if *depth + *level + 1 == dimension.levels.len() {
-                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, ctx)?;
+                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, &grouped, ctx)?;
             }
         }
     }
@@ -2260,14 +2284,17 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     let is_removal = |evaluated: &EvaluatedFilter| {
         matches!(evaluated, EvaluatedFilter::RemoveAll | EvaluatedFilter::RemoveTable(_) | EvaluatedFilter::RemoveColumns(_))
     };
+    // The tables the summary groups by: a filter that correlates columns of two of them loses
+    // the pairing when the grouping domains are crossed.
+    let grouped: Vec<usize> = parsed.columns.iter().map(|column| column.table).collect();
     for removals_first in [true, false] {
         for (evaluated, non_visual) in &evaluated_filters {
             if is_removal(evaluated) != removals_first {
                 continue;
             }
-            apply_evaluated_filter(ev, evaluated, &mut group_filters, &inherited)?;
+            apply_evaluated_filter(ev, evaluated, &mut group_filters, &inherited, &grouped)?;
             if !*non_visual {
-                apply_evaluated_filter(ev, evaluated, &mut measure_filters, &inherited)?;
+                apply_evaluated_filter(ev, evaluated, &mut measure_filters, &inherited, &grouped)?;
             }
         }
     }
@@ -2930,6 +2957,7 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
 
     let mut output: Vec<Vec<Scalar>> = Vec::new();
     let mut output_indices: Vec<usize> = Vec::new();
+    let mut retained_bytes = 0usize;
     for (level_number, definition) in &levels {
         let mut criteria: Vec<(usize, Vec<Scalar>)> = Vec::new();
         for ((level, column), values) in &selected {
@@ -2964,7 +2992,9 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
                 })
             })
         };
-        let mut candidates: Vec<(Vec<Scalar>, usize, Vec<Scalar>)> = Vec::new();
+        // The candidates and the window hold row indices only, so no row payload is copied until
+        // the row is charged and kept.
+        let mut candidates: Vec<(Vec<Scalar>, usize)> = Vec::new();
         let mut matching: Vec<(Vec<Scalar>, usize)> = Vec::new();
         for (row_index, row) in table.rows.iter().enumerate() {
             if !matches(row) {
@@ -2974,21 +3004,19 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
             matching.push((key.clone(), row_index));
             let inside = limits.iter().all(|(position, first, last)| within_boundaries(row.get(*position), first, last));
             if inside {
-                candidates.push((key, row_index, row.clone()));
+                candidates.push((key, row_index));
             }
         }
         candidates.sort_by(|left, right| compare_values(&left.0, &right.0));
         matching.sort_by(|left, right| compare_values(&left.0, &right.0));
-        let window: Vec<(usize, Vec<Scalar>)> = candidates.iter().take(rows).map(|(_, row_index, row)| (*row_index, row.clone())).collect();
+        let window: Vec<usize> = candidates.iter().take(rows).map(|(_, row_index)| *row_index).collect();
         let start_truncated =
-            window.first().and_then(|(row_index, _)| matching.iter().position(|(_, index)| index == row_index)).is_some_and(|position| position > 0);
+            window.first().and_then(|row_index| matching.iter().position(|(_, index)| index == row_index)).is_some_and(|position| position > 0);
         let end_truncated = window
             .last()
-            .and_then(|(row_index, _)| matching.iter().rposition(|(_, index)| index == row_index))
+            .and_then(|row_index| matching.iter().rposition(|(_, index)| index == row_index))
             .is_some_and(|position| position + 1 < matching.len());
-        for (index, (row_index, row)) in window.iter().enumerate() {
-            output_indices.push(*row_index);
-            let mut output_row = row.clone();
+        for (index, row_index) in window.iter().enumerate() {
             let indicator = if index == 0 && start_truncated {
                 Scalar::Integer(1)
             } else if index + 1 == window.len() && end_truncated {
@@ -2996,6 +3024,15 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
             } else {
                 Scalar::Blank
             };
+            let Some(source_row) = table.rows.get(*row_index) else { continue };
+            // Charge the retained row, including its indicator cell, before it is cloned.
+            let bytes = crate::eval::row_bytes(source_row).saturating_add(crate::eval::scalar_bytes(&indicator));
+            if retained_bytes.saturating_add(bytes) > MAX_SUMMARIZE_BYTES {
+                return Err(EvalError::new("TOPNPERLEVEL result is too large to materialize"));
+            }
+            retained_bytes = retained_bytes.saturating_add(bytes);
+            output_indices.push(*row_index);
+            let mut output_row = source_row.clone();
             output_row.push(indicator);
             output.push(output_row);
         }
@@ -3114,8 +3151,9 @@ mod tests {
         // A ROLLUP row keeps Region and rolls Product up.
         let active = vec![true, false];
         let source = evaluator.table(0, &FilterContext::default());
+        let rows: Vec<usize> = (0..source.rows.len()).collect();
         let group =
-            GroupContext { columns: &columns, values: &values, active: &active, source: &source, rows: &source.rows, source_is_visible_table: false };
+            GroupContext { columns: &columns, values: &values, active: &active, source: &source, rows: &rows, source_is_visible_table: false };
         let (_, scope) = prepare_group(&evaluator, &ctx, &group, "SUMMARIZE", &mut None).expect("prepare");
         assert_eq!(scope, vec![(0, 0)], "only the active group-by column is in scope");
     }

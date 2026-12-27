@@ -3205,6 +3205,16 @@ mod inner {
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let error = evaluator.evaluate_table(&bound).expect_err("the correlation cannot be preserved");
         assert!(error.message.contains("correlates columns of several tables"), "{error:?}");
+        // A singleton and the full product keep the pairing when split per table, so they stay
+        // accepted.
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).map_err(|error| error.message).map(|table| table.rows.len())
+        };
+        assert_eq!(run(r#"GROUPCROSSAPPLY(G[K], TREATAS(ROW("A",1,"B",1), A[K], B[J]), "Mark", 1)"#), Ok(1), "a singleton is lossless");
+        // The full product is lossless and stays accepted; the only group is G[K]'s single value.
+        assert_eq!(run(r#"GROUPCROSSAPPLY(G[K], CROSSJOIN(VALUES(A[K]), VALUES(B[J])), "Mark", 1)"#), Ok(1), "the full product is lossless");
     }
 
     #[test]
@@ -3404,5 +3414,410 @@ mod inner {
             let error = evaluator.evaluate_table(&bound).expect_err("a correlated SUMMARIZECOLUMNS filter cannot be applied");
             assert!(error.message.contains("correlated cross-table filter"), "{src}: {}", error.message);
         }
+    }
+
+    /// `A`, `B` and a `Fact` whose rows carry only the diagonal pairs.
+    fn diagonal_fact_model() -> DataModel {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BJ")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+                },
+            ],
+            relationships: vec![relationship("Fact", "AK", "A", "K"), relationship("Fact", "BJ", "B", "J")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    }
+
+    #[test]
+    fn a_fact_derived_filter_does_not_approve_a_crossed_grouping_domain() {
+        // The filter table holds only the diagonal pairs the fact holds, so projecting it per
+        // table cannot widen the fact's rows; a summary grouping by A[K] and B[J] would still
+        // cross the two grouping domains and build combinations the filter never held.
+        let model = diagonal_fact_model();
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        assert_eq!(run("CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, A[K], B[J]))"), Ok(Scalar::Integer(2)));
+        let src = r#"SUMMARIZECOLUMNS(A[K], B[J], SUMMARIZE(Fact, A[K], B[J]), "N", 1)"#;
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("the crossed grouping domains lose the pairing");
+        assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_multi_hop_consumer_keeps_the_correlation_gate_closed() {
+        // Hub carries only the diagonal pairs; OtherFact reaches A and B through the bridges X and
+        // Y and holds all four, so projecting the filter per table admits two rows it never listed.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let build = |with_other: bool| {
+            let mut tables = vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Hub".into(),
+                    columns: vec![column("AK"), column("BJ")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "X".into(),
+                    columns: vec![column("XK"), column("AK")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "Y".into(),
+                    columns: vec![column("YJ"), column("BJ")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+                },
+            ];
+            let mut relationships = vec![
+                relationship("Hub", "AK", "A", "K"),
+                relationship("Hub", "BJ", "B", "J"),
+                relationship("X", "AK", "A", "K"),
+                relationship("Y", "BJ", "B", "J"),
+            ];
+            if with_other {
+                tables.push(ModelTable {
+                    name: "OtherFact".into(),
+                    columns: vec![column("XK"), column("YJ")],
+                    rows: (1..=2i64).flat_map(|x| (1..=2i64).map(move |y| vec![Scalar::Integer(x), Scalar::Integer(y)])).collect(),
+                });
+                relationships.push(relationship("OtherFact", "XK", "X", "XK"));
+                relationships.push(relationship("OtherFact", "YJ", "Y", "YJ"));
+            }
+            let mut model = DataModel { tables, relationships, measures: Vec::new() };
+            model.parse_formulas().expect("model parses");
+            model
+        };
+        // With only the direct Hub fact the projection is exact.
+        let model = build(false);
+        let direct = evaluator(&model);
+        let run = |model: &DataModel, evaluator: &Evaluator<'_>, src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        assert_eq!(run(&model, &direct, "CALCULATE(COUNTROWS(Hub), SUMMARIZE(Hub, A[K], B[J]))"), Ok(Scalar::Integer(2)));
+        // With OtherFact in the model its unlisted combinations are reachable through two hops and
+        // cannot be proved exact, so the correlated filter is refused.
+        let model = build(true);
+        let evaluator = evaluator(&model);
+        let error = run(&model, &evaluator, "CALCULATE(COUNTROWS(OtherFact), SUMMARIZE(Hub, A[K], B[J]))")
+            .expect_err("the two-hop consumer holds all four combinations");
+        assert!(error.contains("correlated cross-table filter"), "{error}");
+    }
+
+    #[test]
+    fn a_userrelationship_override_decides_the_correlation_check() {
+        // PrimaryA is the active link, whose pairs are diagonal; USERELATIONSHIP activates AltA
+        // (turning PrimaryA off), and AltA pairs with B in all four combinations.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str, inactive: bool| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("PrimaryA"), column("AltA"), column("BJ")],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(2)],
+                        vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1)],
+                        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(2)],
+                    ],
+                },
+            ],
+            relationships: vec![
+                relationship("Fact", "PrimaryA", "A", "K", false),
+                relationship("Fact", "AltA", "A", "K", true),
+                relationship("Fact", "BJ", "B", "J", false),
+            ],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        let pairs = r#"UNION(ROW("X",1,"Y",1), ROW("X",2,"Y",2))"#;
+        assert_eq!(run(&format!("CALCULATE(COUNTROWS(Fact), TREATAS({pairs}, A[K], B[J]))")), Ok(Scalar::Integer(4)));
+        let nested = format!("CALCULATE(CALCULATE(COUNTROWS(Fact), TREATAS({pairs}, A[K], B[J])), USERELATIONSHIP(Fact[AltA], A[K]))");
+        let error = run(&nested).expect_err("the AltA link pairs all four combinations");
+        assert!(error.contains("correlated cross-table filter"), "{error}");
+    }
+
+    #[test]
+    fn sibling_userrelationship_arguments_validate_the_correlation() {
+        // FirstFact holds only the diagonal; SecondFact holds all four over links that are inactive
+        // in the model and activated by the sibling USERELATIONSHIP arguments of the same call.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str, inactive: bool| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "FirstFact".into(),
+                    columns: vec![column("AK"), column("BJ")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "SecondFact".into(),
+                    columns: vec![column("AK"), column("BJ")],
+                    rows: (1..=2i64).flat_map(|a| (1..=2i64).map(move |b| vec![Scalar::Integer(a), Scalar::Integer(b)])).collect(),
+                },
+            ],
+            relationships: vec![
+                relationship("FirstFact", "AK", "A", "K", false),
+                relationship("FirstFact", "BJ", "B", "J", false),
+                relationship("SecondFact", "AK", "A", "K", true),
+                relationship("SecondFact", "BJ", "B", "J", true),
+            ],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        let diagonal = r#"FILTER(CROSSJOIN(VALUES(A[K]), VALUES(B[J])), A[K] = B[J])"#;
+        // Without the overrides SecondFact's links stay off, so FirstFact proves the projection.
+        assert_eq!(run(&format!("CALCULATE(COUNTROWS(FirstFact), {diagonal})")), Ok(Scalar::Integer(2)));
+        let src =
+            format!("CALCULATE(COUNTROWS(SecondFact), USERELATIONSHIP(SecondFact[AK], A[K]), USERELATIONSHIP(SecondFact[BJ], B[J]), {diagonal})");
+        let error = run(&src).expect_err("the activated links admit all four rows");
+        assert!(error.contains("correlated cross-table filter"), "{error}");
+    }
+
+    #[test]
+    fn a_fact_derived_filter_keeps_the_rows_the_context_leaves_visible() {
+        // A third dimension slices the fact; another store's row carries an unlisted pair but the
+        // calling context already excludes it, so the per-table projection stays exact.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "Store".into(), columns: vec![column("Key")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BJ"), column("StoreKey")],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(1)],
+                        vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(2)],
+                    ],
+                },
+            ],
+            relationships: vec![
+                relationship("Fact", "AK", "A", "K"),
+                relationship("Fact", "BJ", "B", "J"),
+                relationship("Fact", "StoreKey", "Store", "Key"),
+            ],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        // Store 1's summary lists only its own pairs, and only its rows are visible.
+        assert_eq!(run("CALCULATE(CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, A[K], B[J])), Store[Key] = 1)"), Ok(Scalar::Integer(2)));
+        // Store 2's summary lists only its own visible pair, so the projection stays exact.
+        assert_eq!(run("CALCULATE(CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, A[K], B[J])), Store[Key] = 2)"), Ok(Scalar::Integer(1)));
+        // Without the slice, the summary lists every visible fact pair including (1, 2), so the
+        // projection stays exact and all three fact rows count.
+        assert_eq!(run("CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, A[K], B[J]))"), Ok(Scalar::Integer(3)));
+    }
+
+    #[test]
+    fn a_filter_table_with_a_fact_column_keeps_the_facts_own_pairs() {
+        // The filter table spans the fact and a dimension: the fact resolves its own column, and
+        // its pairs are exactly the ones its rows hold.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Product".into(),
+                    columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }, column("Color")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::String("Red".into())], vec![Scalar::Integer(2), Scalar::String("Blue".into())]],
+                },
+                ModelTable {
+                    name: "Sales".into(),
+                    columns: vec![column("Region"), ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::String("East".into()), Scalar::Integer(1)], vec![Scalar::String("West".into()), Scalar::Integer(2)]],
+                },
+            ],
+            relationships: vec![Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductKey".into(),
+                to_table: "Product".into(),
+                to_column: "Key".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        assert_eq!(run("CALCULATE(COUNTROWS(Sales), SUMMARIZE(Sales, Sales[Region], Product[Color]))"), Ok(Scalar::Integer(2)));
+    }
+
+    #[test]
+    fn an_internal_summary_filter_keeps_the_correlation_check() {
+        // The aggregate-only caller and the rollup grand total install the table argument's rows
+        // as filters, so a correlated table argument must be refused there too.
+        let model = cross_table_filter_model();
+        let evaluator = evaluator(&model);
+        let diagonal = r#"FILTER(CROSSJOIN(VALUES(A[K]), VALUES(B[J])), A[K] = B[J])"#;
+        for src in
+            [format!(r#"SUMMARIZE({diagonal}, "N", COUNTROWS(Fact))"#), format!(r#"SUMMARIZE({diagonal}, ROLLUP(A[K]), "N", COUNTROWS(Fact))"#)]
+        {
+            let expr = parse_expression(&src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let error = evaluator.evaluate_table(&bound).expect_err("the internal filter widens the fact");
+            assert!(error.message.contains("correlated cross-table filter"), "{src}: {}", error.message);
+        }
+    }
+
+    #[test]
+    fn nested_row_frames_all_transition_in_calculate() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let int = Scalar::Integer;
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![int(1)], vec![int(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![int(10)], vec![int(20)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BJ"), column("V")],
+                    rows: vec![
+                        vec![int(1), int(10), int(1)],
+                        vec![int(1), int(20), int(2)],
+                        vec![int(2), int(10), int(4)],
+                        vec![int(2), int(20), int(8)],
+                    ],
+                },
+            ],
+            relationships: vec![relationship("Fact", "AK", "A", "K"), relationship("Fact", "BJ", "B", "J")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        assert_eq!(run("SUMX(A, SUMX(B, CALCULATE(SUM(Fact[V]))))"), Ok(Scalar::Decimal(15.0)));
+        assert_eq!(run(r#"SUMX(A, SUMX(B, SUMX(CALCULATETABLE(ROW("V", SUM(Fact[V]))), [V])))"#), Ok(Scalar::Decimal(15.0)));
+    }
+
+    #[test]
+    fn an_effective_relationship_decides_a_fact_candidate_correlation() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str, inactive: bool| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive,
+        };
+        let int = Scalar::Integer;
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![int(1)], vec![int(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BK"), column("AltBK")],
+                    rows: vec![vec![int(1), int(1), int(1)], vec![int(2), int(2), int(2)], vec![int(1), int(1), int(2)]],
+                },
+            ],
+            relationships: vec![relationship("Fact", "BK", "B", "J", false), relationship("Fact", "AltBK", "B", "J", true)],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"CALCULATE(
+            CALCULATE(
+                COUNTROWS(Fact),
+                TREATAS(UNION(ROW("A", 1, "B", 1), ROW("A", 2, "B", 2)), Fact[AK], B[J])
+            ),
+            USERELATIONSHIP(Fact[AltBK], B[J])
+        )"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate(&bound).expect_err("the activated link admits the unlisted pair");
+        assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
     }
 }
