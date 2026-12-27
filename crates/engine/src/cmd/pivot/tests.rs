@@ -2620,6 +2620,24 @@ fn a_number_filter_in_a_column_with_date_cells_keeps_its_item() {
 }
 
 #[test]
+fn a_date_styled_number_in_a_number_column_keeps_its_filter_through_xlsx() {
+    // The column's format is `0,` (its first cell's), so the file keeps the 1000 in a `yyyy` cell
+    // as `<n v="1000"/>`, like any number of the column. Reopened, the filter on the 1 it shows
+    // must not become the 1000 that 1000000 shows.
+    let mut s = pivot_with_filter(
+        json!([["Units", "Region", "Amount"], [1, "East", 100], [1000, "West", 200], [1_000_000, "North", 400]]),
+        "0,",
+        "A2:A4",
+        "Units",
+        gridcraft_core::DateSystem::D1900,
+    );
+    s.execute("home.numberFormat", json!({"range": "A3", "format": "yyyy"})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Units", "selected": ["1"]})).unwrap();
+    assert_filter_and_round_trip(&s, "1", 200.0);
+}
+
+#[test]
 fn text_items_that_look_like_numbers_or_dates_stay_text() {
     let d1900 = gridcraft_core::DateSystem::D1900;
     let set_text = |s: &mut Session, row: u32, t: &str| {

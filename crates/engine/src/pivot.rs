@@ -201,13 +201,15 @@ pub fn labels_for_file_values(wb: &mut Workbook) {
             }
             let Ok(src) = read_source(wb, &pt.source, si) else { continue };
             // The label of each number value that isn't a date item, keyed by the text the file
-            // reader gives the value, in the format `fmt` the items show in. A number in a
-            // date-formatted cell is a date item (a file keeps it as a date, which the reader
-            // gives as its date), decided cell by cell: a column can hold both. In a column that
-            // also holds text, a value whose text is one of those texts is left alone: the file's
-            // text can't tell the two apart.
+            // reader gives the value, in the format `fmt` the items show in. In a date-formatted
+            // column, a number in a date-formatted cell is a date item (a file keeps it as a date,
+            // which the reader gives as its date), decided cell by cell: a column can hold both.
+            // In any other column a file keeps every number as a number, whatever its cell's
+            // format. In a column that also holds text, a value whose text is one of those texts
+            // is left alone: the file's text can't tell the two apart.
             let labels_of = |col: usize, fmt: &str| -> HashMap<String, String> {
-                let date_cells = src.date_cells(wb, col);
+                let date_column = src.formats.get(col).is_some_and(|f| crate::display::number_format(f).is_date());
+                let date_cells = if date_column { src.date_cells(wb, col) } else { vec![false; src.rows.len()] };
                 let texts: HashSet<&str> = src.rows.iter().filter_map(|r| r.get(col).and_then(Value::as_text)).collect();
                 src.rows
                     .iter()
