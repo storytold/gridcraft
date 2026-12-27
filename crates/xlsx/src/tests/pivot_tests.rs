@@ -151,6 +151,7 @@ fn workbook() -> Workbook {
         classic_layout: true,
         calculated_fields: vec![],
         data_index: Default::default(),
+        stored_report: false,
         values_on_rows: false,
         values_position: None,
     };

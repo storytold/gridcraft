@@ -14,8 +14,8 @@ mod print;
 pub use print::ErrorPrintMode;
 
 pub use pivot::{
-    PIVOT_INDEXER, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotIndexer, PivotItemRef, PivotLayout,
-    PivotLookup, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue, pivot_key,
+    KeptPivot, PIVOT_INDEXER, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotIndexer, PivotItemRef,
+    PivotLayout, PivotLookup, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue, pivot_key,
 };
 pub use print::{EditRange, HfPage, LineInfo, NotePrintMode, Orientation, PageOrder, PrintSettings, SheetProtection, password_hash};
 

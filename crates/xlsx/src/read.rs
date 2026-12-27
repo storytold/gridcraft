@@ -36,6 +36,8 @@ pub struct Ctx<'a> {
     /// Threaded-comment person id → display name.
     pub persons: std::collections::HashMap<String, String>,
     pub next_id: u32,
+    /// What is left of the memory for the stored reports of the workbook's PivotTables.
+    pub(crate) pivot_bytes: usize,
     /// Custom number formats from the styles part, by id.
     pub num_fmts: std::collections::HashMap<u32, String>,
     /// Value metadata blocks, indexed by the worksheet's one-based `vm` attribute.
@@ -447,6 +449,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         styles: StyleTable::default(),
         persons: Default::default(),
         next_id: 1,
+        pivot_bytes: crate::pivot::STORED_REPORTS_BYTES,
         num_fmts: Default::default(),
         cell_pictures: vec![],
         cf_ext_ids: vec![],
@@ -560,9 +563,10 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         };
         let mut external_pivots = vec![];
         legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
-        match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
+        match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &sheet) {
             Ok(p) => {
                 sheet.pivots = p.tables;
+                sheet.kept_pivots = p.readable;
                 external_pivots = p.external;
             }
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),

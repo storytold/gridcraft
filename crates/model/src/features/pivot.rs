@@ -1,3 +1,5 @@
+use std::hash::BuildHasher as _;
+
 use gridcraft_core::Value;
 
 use super::{CellRef, RangeRef};
@@ -205,6 +207,12 @@ pub struct PivotTable {
     /// with the report, so a reopened unrefreshed pivot still reads the report it stored. Only a
     /// pivot loaded without one (XLSX) builds it on first use, checked against the stored report.
     pub data_index: PivotLookup,
+    /// `data_index` describes the report as a file stored it, or with lines inserted or deleted in
+    /// it, not refreshed since. Its captions may be ones GridCraft wouldn't write (another
+    /// language) and its cells elsewhere, so the index can't be built from the source again: the
+    /// XLSX writer keeps it with the report.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stored_report: bool,
     /// The Σ Values pseudo-field (it exists with two or more value fields) sits in Rows rather
     /// than Columns (Excel's "values on rows").
     pub values_on_rows: bool,
@@ -235,6 +243,17 @@ pub struct PivotDataCell {
     /// Row and column of the cell, counted from the report's top-left cell.
     pub row: u32,
     pub col: u32,
+}
+
+/// A PivotTable that is kept as the file has it (see [`crate::Sheet::kept_pivots`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeptPivot {
+    /// Its part's name in the source file, as [`crate::PreservedPart::name`].
+    pub part: String,
+    pub report: PivotTable,
+    /// Inserted or deleted rows or columns moved its cells, so its part no longer says where they
+    /// are: the XLSX writer brings that part up to date.
+    pub moved: bool,
 }
 
 /// Builds a PivotTable's value cells from its source (`sheet` is the pivot's sheet). The engine
@@ -281,7 +300,15 @@ pub fn pivot_key(data_field: &str, items: &[(&str, &str, bool)]) -> String {
 #[derive(Default)]
 struct LookupInner {
     cells: std::sync::OnceLock<Vec<PivotDataCell>>,
-    keys: std::sync::OnceLock<std::collections::HashMap<String, usize>>,
+    keys: std::sync::OnceLock<LookupKeys>,
+}
+
+/// The cells by the hash of their [`pivot_key`]s, sorted. The keys themselves aren't kept: the
+/// cells have their texts.
+#[derive(Default)]
+struct LookupKeys {
+    hasher: std::hash::RandomState,
+    cells: Vec<(u64, usize)>,
 }
 
 /// A PivotTable's GETPIVOTDATA index. Clones share it, so `Workbook` clones per command stay
@@ -304,17 +331,26 @@ impl PivotLookup {
     /// The cell with this value field and exactly these items, by hash.
     pub fn find(&self, data_field: &str, items: &[(&str, &str, bool)]) -> Option<&PivotDataCell> {
         let cells = self.0.cells.get()?;
+        let keys_of = |c: &PivotDataCell| {
+            let items: Vec<(&str, &str, bool)> =
+                c.items.iter().map(|it| (it.field.as_str(), it.label.as_str(), matches!(it.value, Value::Bool(_)))).collect();
+            [pivot_key(&c.data_field, &items), pivot_key(&c.source_col, &items)]
+        };
         let keys = self.0.keys.get_or_init(|| {
-            let mut m = std::collections::HashMap::with_capacity(cells.len());
+            let mut k = LookupKeys::default();
             for (i, c) in cells.iter().enumerate() {
-                let items: Vec<(&str, &str, bool)> =
-                    c.items.iter().map(|it| (it.field.as_str(), it.label.as_str(), matches!(it.value, Value::Bool(_)))).collect();
-                m.entry(pivot_key(&c.data_field, &items)).or_insert(i);
-                m.entry(pivot_key(&c.source_col, &items)).or_insert(i);
+                k.cells.extend(keys_of(c).map(|key| (k.hasher.hash_one(key), i)));
             }
-            m
+            k.cells.sort_unstable();
+            k.cells.dedup();
+            k
         });
-        keys.get(&pivot_key(data_field, items)).and_then(|i| cells.get(*i))
+        // The first cell with the key itself, not only its hash.
+        let key = pivot_key(data_field, items);
+        let hash = keys.hasher.hash_one(&key);
+        let from = keys.cells.partition_point(|(h, _)| *h < hash);
+        let same_hash = keys.cells.iter().skip(from).take_while(|(h, _)| *h == hash);
+        same_hash.filter_map(|(_, i)| cells.get(*i)).find(|c| keys_of(c).contains(&key))
     }
 }
 
@@ -389,6 +425,7 @@ impl Default for PivotTable {
             classic_layout: false,
             calculated_fields: vec![],
             data_index: PivotLookup::default(),
+            stored_report: false,
             values_on_rows: false,
             values_position: None,
         }
@@ -426,6 +463,19 @@ mod pivot_lookup_tests {
         l.set_cells(vec![cell("Flag", "TRUE", Value::Text("TRUE".into()), 1), cell("Flag", "TRUE", Value::Bool(true), 2)]);
         assert_eq!(l.find("Sales", &[("Flag", "TRUE", true)]).unwrap().row, 2);
         assert_eq!(l.find("Sales", &[("Flag", "TRUE", false)]).unwrap().row, 1);
+    }
+
+    #[test]
+    fn a_value_field_named_twice_is_found_in_its_first_cell() {
+        let l = PivotLookup::default();
+        let east = |row| cell("Region", "East", Value::Text("East".into()), row);
+        let average = PivotDataCell { data_field: "Average of Sales".into(), ..east(3) };
+        l.set_cells(vec![cell("Region", "West", Value::Text("West".into()), 1), east(2), average]);
+        let find = |field: &str, item: &str| l.find(field, &[("region", item, false)]).map(|c| c.row);
+        assert_eq!(find("sales", "EAST"), Some(2), "both of its value fields are of this source");
+        assert_eq!(find("Sum of Sales", "East"), Some(2));
+        assert_eq!(find("Average of Sales", "East"), Some(3));
+        assert_eq!(find("Average of Sales", "West"), None);
     }
 
     #[test]
