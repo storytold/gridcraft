@@ -19,8 +19,11 @@ of Windows and not a claim of complete COM, ActiveX, VBA or Excel compatibility.
 | apps/com-broker | Windows STA initialization, activation, invocation and release via safe WinSafe APIs; no interface/pointer crosses a process/thread boundary |
 | UI workbench | authorize/revoke/query COM through engine commands, with accessible named inputs |
 
-The Windows binary uses the commit-pinned WinSafe 0.0.29 SDK fork (MIT), documented in [the migration audit](winsafe-migration.md). Application crates retain `unsafe_code = "forbid"`. Native FFI resides in the
-separately pinned SDK dependency, including the documented local SDK extensions. Native IDispatch objects stay on the main STA thread
+The Windows binary uses original crates.io WinSafe 0.0.29 plus added APIs proposed
+in craft-libs' existing craft-win32 boundary, with SAFETY contracts. Application
+crates retain `unsafe_code = "forbid"`. The former fork is
+[historical](winsafe-migration.md), not an active dependency; see
+[the current shared setup](vba-shared-migration.md). Native IDispatch objects stay on the main STA thread
 of one broker per workbook. IUnknown identity deduplicates returned references inside that
 broker; globally unique engine handle IDs prevent cross-document/expired reference reuse.
 Native HRESULT/EXCEPINFO errors reach VBA Err. Unknown member failures may switch from property

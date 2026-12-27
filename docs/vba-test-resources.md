@@ -1,7 +1,7 @@
 # Native VBA test resources
 
 The normal engine/UI unit-test binaries run the live cases through two
-resource-aware groups, `live_vba_runtime_regressions`: 137 host cases and 24 UI
+resource-aware groups, `live_vba_runtime_regressions`: 138 host cases and 24 UI
 cases. The individual cases retain their original bodies and assertions. The
 groups use libtest-mimic 0.8.2 to report an actual runtime skip with its reason;
 an unavailable case does not return an empty successful result. A failure in an
@@ -56,7 +56,8 @@ GRIDCRAFT_VBA_REQUIRED=1 cargo test --locked -p gridcraft-ui-egui --lib live_vba
 ```
 
 Those commands require the matching interpreter and the fixture variables above.
-The separate CI proposal's setup script builds/fetches the exact pinned runtime,
+The separate CI proposal's setup script builds the matching runtime from the same
+craft-libs source as the bridge,
 builds the synthetic broker, defines all fixture paths, exports
 `GRIDCRAFT_VBA_REQUIRED=1` and clears `GRIDCRAFT_VBA_TEST_FILTER`. Its Windows
 acceptance script also sets required mode explicitly. The feature PR still

@@ -4,16 +4,20 @@
 
 Last reviewed: 2026-11-09. Last updated: 2026-11-20.
 
-This prototype connects GridCraft to a separately installed **modified craft-vba** interpreter.
+This beta connects GridCraft to a matching native **craft-vba** interpreter,
+proposed with the reusable bridge in sibling craft-libs crates. The standalone
+repository is a compatibility-launcher proposal. See [current ownership/build](vba-shared-migration.md).
 It requires UserForms capability version 14; older interpreter builds are rejected before a
 form macro runs. It does not provide complete Excel VBA compatibility. A supported hierarchical binary MS-OFORMS subset
 is now discovered inside the workbook; see [native form import](vba-binary-forms.md). Existing unmodified VBA projects remain
-byte-preserved. No VBA runs on open. Execution is native-only; the web build keeps file support
+byte-preserved. Reading project bytes does not itself execute VBA. Supported Open events run
+only through documented user consent; agent-origin automatic events are suppressed. Execution is native-only; the web build keeps file support
 and reports that execution requires the native application.
 
 ## Architecture and ownership
 
-`gridcraft-vba-bridge` (L4) contains the bounded JSON-RPC process client and portable text-form
+The dependency alias `gridcraft-vba-bridge` selects proposed shared
+`craft-vba-bridge`. This engine/UI-independent bridge contains the bounded JSON-RPC process client and portable text-form
 model and MSForms list state, with no engine or UI dependency. `engine::cmd::vba` (L5) translates host requests into
 existing commands. `ui-egui::vba_ui` (L6) renders forms and dispatches events through commands.
 The interpreter owns its AST, variables and object paths. GridCraft owns `Session`, workbook
@@ -76,10 +80,11 @@ never workbook data. Each open workbook has its own forms and approvals.
 
 ## Running the prototype
 
-Build the sibling modified craft-vba checkout with `cargo +1.95.0 build`. Then launch GridCraft:
+Build the matching interpreter in sibling craft-libs using
+[the current staging setup](vba-shared-migration.md), then launch GridCraft:
 
 ```sh
-GRIDCRAFT_VBA_EXECUTABLE=/absolute/path/craft-vba/target/debug/craft-vba cargo run -p gridcraft
+GRIDCRAFT_VBA_EXECUTABLE=/absolute/path/to/matching/craft-vba cargo run -p gridcraft
 ```
 
 Open Automate > VBA. Save `examples/vba/Demo.bas` as module `Module1`, import
@@ -99,8 +104,8 @@ The text subset accepts VB.UserForm/MSForms.UserForm and Label, TextBox, Command
 CheckBox, ComboBox, ListBox, OptionButton and ToggleButton controls, plus Frame/MultiPage/Page containers.
 OptionButton groups are scoped by their direct container and GroupName. Additional text control properties include MultiLine,
 MaxLength, masked PasswordChar, Tag and ControlTipText. Runtime control coordinates and
-form Width/Height use points; Name is read-only. Native binary import retains its separate
-six-control subset. Coordinates use twips (20 per point); properties,
+form Width/Height use points; Name is read-only. Native import has its own supported-control subset in
+[vba-binary-forms.md](vba-binary-forms.md). Coordinates use twips (20 per point); properties,
 names, finite dimensions, source size and duplicates are checked. Control state supports
 Value/Text, Caption, Enabled and Visible. The ListBox/ComboBox implementation now includes:
 
@@ -144,19 +149,27 @@ To try the product picker, enter three product rows in A1:C3 (ID, name, price), 
 standard module, and run it. Changing Catalog writes the selected ID/price to E2:F2; Save writes
 the category and selected-tag count to G2:H2. Tags deliberately includes duplicate labels.
 
-Missing list features include RowSource/ControlSource data binding, ColumnHeads, MatchEntry,
-full keyboard/accessibility behavior, editable ComboBox typing in egui, column widths in cm/in,
-exact VBA error-number compatibility and comprehensive property/event ordering.
+[The binding increment](vba-bindings.md) added RowSource/ControlSource,
+ColumnHeads and editable/list-only ComboBox subsets; these are not wholly missing.
+Broader binding/reference-shift/matching semantics, keyboard/accessibility and
+complete property/event/error parity remain work.
 
 Form Hide preserves state; Unload resets it for the next Initialize. Unsupported properties
 and nested controls return errors rather than silently disappearing.
 
-**Not implemented:** complete MS-OFORMS coverage, standalone `.frm`/`.frx` import,
-nested containers and controls/properties outside the native subset; COM/ActiveX, third-party controls, complete application/document events, routing existing worksheet-button VBA assignments, full class/interface semantics, a visual form designer, or the
-complete Excel object model. This host covers sheets, cell values, formulas, selection and the formatting/clearing subset
-described below; other Excel methods return explicit errors. MsgBox currently
-queues an informational message and returns vbOK; it does not implement other button sets.
-TextBox Change handlers should tolerate temporary empty/non-numeric input while typing.
+**Remaining:** full MS-OFORMS/Excel coverage, additional native controls/FRX formats,
+binary designer editing/export, real-file acceptance, complete application/document
+events, third-party visual ActiveX controls and external class/interface/event parity.
+Text designers, supported native containers and standalone FRM/FRX import exist as
+bounded subsets. Approved scalar Windows COM exists through [the broker](vba-com.md),
+not full ActiveX/COM parity; remaining SAFEARRAY/ByRef/out marshalling requires
+implementation and acceptance. MsgBox queues an informational message and returns
+vbOK; other button sets remain work. TextBox Change handlers must tolerate temporary
+empty/non-numeric input while typing.
+
+AI-origin requests may inspect/edit source but cannot enable/run VBA, grant
+capabilities or drive execution/debugger events. Normal user consent/grants apply
+separately. Workbook rollback does not undo external COM/database effects.
 
 ## Verification
 
@@ -164,7 +177,7 @@ See [native VBA test resources](vba-test-resources.md) for runtime skips,
 `GRIDCRAFT_VBA_REQUIRED=1`, fixture setup and filtering the live cases.
 
 ```sh
-cargo test -p gridcraft-vba-bridge
+cargo test --locked --manifest-path ../craft-libs/Cargo.toml -p craft-vba-bridge
 cargo test -p gridcraft-engine cmd::vba::tests
 GRIDCRAFT_TEST_VBA=/absolute/path/craft-vba/target/debug/craft-vba cargo test -p gridcraft-engine live_vba_
 cargo xtask ci

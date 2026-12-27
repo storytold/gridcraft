@@ -87,11 +87,14 @@ the workbench until a real cell changes. The native wgpu harness can capture the
 Portuguese with `GRIDCRAFT_EDITOR_SNAPSHOTS=<directory>`. Optional tests are labelled and are not
 substituted with a fake Windows COM server.
 
-Still planned: native binary form editing/writing and the remaining designer properties/controls; procedure/object/event selectors;
-code refactoring/renaming, references and an Object Browser; conditional breakpoints, break-on-error, expression Watches,
-Locals, Call Stack and Immediate evaluation; full docking/native editor windows; draft recovery;
-full MSForms/Excel/VBA conformance and original-PDV/Windows acceptance. The new layout is one
-implemented milestone in the [compatibility mission](vba-mission.md), not completion of it.
+Current remaining work includes binary form editing/writing, additional controls/
+properties/events, external references/type libraries, semantic refactoring, native
+docking and platform/real-workbook acceptance. Basic procedure navigation, Locals/
+Call Stack/Immediate, conditional breakpoints/Watches, project Object Browser and
+contextual completion were implemented in the later milestones below.
+[v25](vba-editor-recovery-v25.md) adds saved-workbook code/tab/breakpoint recovery;
+untitled-workbook/designer recovery remains open. This is a supported beta subset,
+not complete MSForms/Excel/VBA compatibility.
 
 ## v12 debugger extension
 

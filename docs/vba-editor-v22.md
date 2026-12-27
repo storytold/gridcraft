@@ -61,7 +61,9 @@ invoke a getter or access an external service. Invalid previewDepth preserves th
 
 ## Still open
 
-Full VBA IntelliSense/signature help, rename/refactoring, external references/type libraries,
-binary form editing, native docking and draft/breakpoint recovery across restarts. This
-increment does not establish full VBA/VBE/Excel compatibility or target-platform acceptance.
+Full semantic IntelliSense, rename/refactoring, external references/type libraries,
+binary forms and native docking remain incomplete. [v24](vba-editor-v24.md) added
+supported chained/With completion and signature help; [v25](vba-editor-recovery-v25.md)
+added saved-workbook code/tab/breakpoint recovery. Untitled/designer recovery and
+complete compatibility/platform acceptance remain open.
 See the packaged VALIDATION.md for the exact tests and builds that ran.

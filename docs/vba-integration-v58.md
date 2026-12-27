@@ -1,51 +1,41 @@
-# VBA v58 integration for standalone forks
+# VBA integration setup and historical v58 scope
 
-This repository carries the VBA v58 implementation from the reviewed source bundle.
-The paired repositories are Matheus-TestUser1/gridcraft and Matheus-TestUser1/craft-vba.
-Build both at the v58 integration commits. Checkpoint format remains 22.
+The original v58 import is a historical milestone, extended by v59–v63 and later
+shared-library/policy and regression fixes. Its missing-MCP-delete and copied-SDK
+statements are not current status. See [the inventory](vba-community-status.md)
+and [current staging setup](vba-shared-migration.md).
 
-## Scope
+## Current review layout
 
-This imports the existing v58 language/runtime, object bridge, editor, debugger,
-forms, file I/O, ADO/COM subset, advanced conditional formats and geometric shapes.
-Known limitations from the v58 audit remain open. This integration does not implement
-future v59 fixes, folder synchronization or the missing public MCP delete command.
+GridCraft keeps workbook policy/commands, editor/forms/debugger UI and COM broker.
+Reusable runtime/bridge and added safe Windows APIs are proposed in sibling
+craft-libs crates. Standalone craft-vba is a launcher/re-export proposal. WinSafe
+is original crates.io 0.0.29; former fork metadata is archived, not selected.
+Matching sibling checkouts remain required until final dependency integration.
 
-## Standalone layout
+Sources and companions are published drafts, not approved releases. Current checks
+require documentEvents 2, debugger 4, UserForms 14 and checkpoint 22. Use the review
+index linked from the inventory for exact stages; historical counts are not fresh runs.
 
-The initial v58 import copied its WinSafe SDK extension into each repository.
-The current checkout instead selects a commit-pinned shared SDK fork; see
-[winsafe-migration.md](winsafe-migration.md) for provenance, publication status and
-validation. No parent vendor directory is required.
-GridCraft contains its VBA test inputs in validation and examples/vba. It preserves
-changes on its fork main after the v58 bundle upstream base, including page-range PDF
-printing. The VBA PDF adapter shares that newer renderer.
+## Reproduction
 
-## Build
+The recorded toolchain is Rust 1.100.1. Follow the shared staging build commands;
+set GRIDCRAFT_VBA_EXECUTABLE to the matching absolute native interpreter path and
+GRIDCRAFT_TEST_VBA for tests. Opened workbooks require normal user consent;
+AI-origin VBA execution/grants are refused. Save XLSM to persist supported projects.
 
-Install Rust 1.100.1. In craft-vba, run cargo build --locked. In gridcraft, run
-cargo build --locked -p gridcraft -p gridcraft-cli -p gridcraft-com-broker.
-Set GRIDCRAFT_VBA_EXECUTABLE to the absolute path of the matching craft-vba binary
-or place that executable on PATH. A workbook opened from disk still requires consent
-before executing its macros. See docs/vba-v58.md and docs/vba-audit-v58.md.
+Fixture paths, required flags, filters and test commands are in
+[vba-test-resources.md](vba-test-resources.md). Original synthetic inputs remain in
+validation and examples/vba. These instructions are not checks rerun for this update.
 
-## Verification
+## Evidence and acceptance
 
-In craft-vba, run cargo test --locked. From the gridcraft repository, set
-GRIDCRAFT_TEST_VBA to the absolute path of that binary and CARGO_TARGET_DIR to
-an absolute directory outside the repository, then run the following commands.
-
-```sh
-export RUST_MIN_STACK=33554432
-export GRIDCRAFT_VBA_LOCALE=en-US
-export GRIDCRAFT_TEST_COM_BROKER="$CARGO_TARGET_DIR/debug/examples/test_broker"
-export GRIDCRAFT_TEST_NATIVE_PROJECT="$PWD/validation/v33/fixtures/native.bin"
-export GRIDCRAFT_TEST_UNSUPPORTED_PROJECT="$PWD/validation/v33/fixtures/unsupported.bin"
-export GRIDCRAFT_TEST_FRM_FRX_DIR="$PWD/validation/v33/fixtures/containers"
-cargo build --locked -p gridcraft-com-broker --example test_broker
-cargo test --locked -p gridcraft-engine --lib cmd::vba::tests:: -- --test-threads=3
-GRIDCRAFT_VBA_LOCALE=pt-BR cargo test --locked -p gridcraft-engine --lib cmd::vba::tests::advanced_v58::
-```
-
-Linux tests do not establish Windows/Excel interoperability or complete Excel API parity.
-The SDK fork and runtime limits are documented in vendor/README.md and docs/vba-v58.md.
+The v58 import carried existing language/runtime, object adapters, forms/editor,
+files/ADO/COM, conditional formats and shapes. Its audit is historical: later work
+added module deletion, calculation modes, selected worksheet functions, Date
+literals and targeted UTF-16/byte corrections. Use
+[the corrected-source record](vba-verification-2026-12-27.md), with its explicit
+source revisions, rather than historical counts as current validation.
+Linux synthetic tests and cross-compilation do not establish native Windows/Excel/
+COM/ADO/printer, real-workbook or full GUI/accessibility acceptance. See
+[the review gates](vba-review-followup.md).

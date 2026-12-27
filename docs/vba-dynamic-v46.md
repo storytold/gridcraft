@@ -31,13 +31,18 @@ These grants control activation entry points, not all effects of an authorized C
 
 ## SDK and codec
 
-The commit-pinned MIT WinSafe 0.0.29 fork exposes safe GetActiveObject/GetClassFile and indexed PUT/PUTREF wrappers. Variant::Nothing represents a null dispatch without cloning a null COM interface. Native FFI stays in this documented SDK dependency; application crates retain unsafe_code=forbid. See [the SDK provenance](../vendor/README.md), [migration audit](winsafe-migration.md) and [complete patch](../vendor/winsafe-gridcraft.patch) for the upstream delta.
+Original crates.io WinSafe 0.0.29 is retained. Added GetActiveObject/GetClassFile,
+indexed PUT/PUTREF and Nothing APIs are proposed in the existing craft-win32
+boundary with SAFETY contracts; application/runtime/bridge crates forbid unsafe.
+See [the current setup](vba-shared-migration.md). The former
+[migration audit](winsafe-migration.md) and
+[patch](history/winsafe-fork/winsafe-gridcraft.patch) are historical, not selected dependencies.
 
 The wire adds a distinct {"nothing":true} scalar. Indexed setters send their value first and reversed indexes to IDispatch, with DISPID_PROPERTYPUT and the explicit PUT/PUTREF flag. Arguments remain limited to 32; object handles remain document-scoped. SAFEARRAY, Null, Date/Currency/Decimal, VT_ERROR/Missing and ByRef/out are still outside the COM codec. Native interpreter types are independent of that transport restriction.
 
 ## Evidence and remaining acceptance
 
-The focused native suite passed 458 tests (302 interpreter, 111 engine VBA, 15 file backend, 30 bridge). Synthetic protocol tests cover attach/create distinction, file/class grants, indexed PUT/PUTREF, Nothing, error propagation and identity. They do not prove Windows OLE/ROT behavior. Windows-only ignored acceptance tests cover RegExp, Dictionary PUTREF/Nothing, an already-running Excel and an explicitly supplied disposable file. Their executables were cross-compiled; native execution remains pending.
+The focused native suite passed 458 tests (302 interpreter, 111 engine VBA, 15 file backend, 30 bridge). Synthetic protocol tests cover attach/create distinction, file/class grants, indexed PUT/PUTREF, Nothing, error propagation and identity. They do not prove Windows OLE/ROT behavior. Windows-only resource-aware acceptance tests cover RegExp, Dictionary PUTREF/Nothing, an already-running Excel and an explicitly supplied disposable file. Their executables were cross-compiled; native execution remains pending.
 
 Public specifications consulted on 2026-12-10:
 

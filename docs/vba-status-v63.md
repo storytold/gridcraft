@@ -1,12 +1,11 @@
-# GridCraft / craft-vba — current development status — v63
+# GridCraft / craft-vba — historical v63 roadmap
 
-> Historical validation note: this document records the increment before publication.
-> See the [current integration inventory](vba-community-status.md) for publication,
-> support boundaries and the remaining roadmap.
+> Historical milestone snapshot, not current publication/build status. The v61–v63
+> sources are now published for review. Current ownership, supported behavior and
+> recorded tests are in [the integration inventory](vba-community-status.md).
 
-The paired community forks contain the published v58–v60 integration and local
-v61–v63 increments. These local increments have not been sent to GitHub or accepted
-by the original maintainers. This is a supported-subset roadmap, not a percentage
+At the v63 milestone, v58–v60 had been published and v61–v63 were local. The latter
+have since been published for review; original-maintainer acceptance remains pending. This is a supported-subset roadmap, not a percentage
 of Excel/VBA compatibility. Older README and audit statements must be read alongside
 the increment contracts, especially [v63 behavior and limits](vba-v63.md).
 
@@ -35,11 +34,11 @@ should be reported precisely rather than treated as unimplemented categories.
 | Charts / shapes | Broader axes, labels, points, trendlines, error bars and representative round-trips; persistent editable shape names, images/groups/z-order/OnAction and richer text. |
 | Conditional formatting / pivots | Broader icon sets and theme/border/multi-area behavior; advanced pivot layouts, pivot charts, slicers and timelines. |
 | Forms / COM / ADO | More controls, events, designer/binding and FRM/FRX compatibility; validate real Windows SAFEARRAY/ByRef transport and extend ADO beyond SQLite. |
-| Community tools | External source-folder import/export/synchronization for Git and VS Code, watching/conflicts, standalone code validation via MCP and progressive editor improvements. Existing MCP module CRUD/run and editor/debugger facilities remain available. |
+| Community tools | External source-folder import/export/synchronization for Git and VS Code, watching/conflicts, standalone code validation via MCP and progressive editor improvements. Module CRUD and user-consented execution/editor facilities exist; agent-origin VBA execution and grants are refused. |
 | Releases | Representative XLSM save/reopen and platform acceptance, packaging and CI after functional validation. |
 
 Suggested next language increment: implement direct-formula financial functions
 before iterative Rate/IRR solvers, then conditional compilation. Regional behavior
 and namespace binding can proceed as separate, tested increments. Community
-regressions can change the order. All v61–v63 changes remain local until publication
-is requested; no new patch package is delivered by this increment.
+regressions can change the order. The former local-only publication status is superseded by the current
+integration inventory.

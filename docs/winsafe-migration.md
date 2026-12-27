@@ -1,4 +1,8 @@
-> Historical fork audit. Superseded locally by the shared wrapper migration in vba-shared-migration.md. Old vendor patch/manifest references below now live under docs/history/winsafe-fork.
+> Archived SDK-fork audit, not current dependency/build instructions. “Current”,
+> “now” and “local” below refer to that former migration stage. It was superseded
+> by the published [shared-wrapper proposal](vba-shared-migration.md). Current
+> manifests use original crates.io WinSafe plus proposed craft-win32 APIs: do not
+> add the patch below. Old vendor records live under docs/history/winsafe-fork.
 
 # WinSafe 0.0.29 dependency migration
 

@@ -166,9 +166,10 @@ are unchanged. Older debugger builds are refused. `pauseRequested` reports a que
 ## Still open
 
 Full inspection of host/COM properties and paging beyond bounded stored-value trees; cross-block/cross-procedure relocation; interrupting
-uninterruptible native/COM/database calls; breakpoints or
-drafts recovered after restart; Object Browser/references, completion, refactoring and
-full language/Excel object model support. Modeless event runs started independently use
+uninterruptible native/COM/database calls; full references/type-library support,
+semantic refactoring and full language/Excel object parity. Project Object Browser
+and bounded completion exist (v22/v24); saved-workbook code/tab/breakpoint recovery
+exists (v25), with untitled/designer limitations. Modeless event runs started independently use
 the existing event runner; start their procedures in the debugger for manual debugging.
 The Windows executables require actual Windows acceptance in addition to cross-compilation.
 

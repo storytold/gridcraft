@@ -213,6 +213,11 @@ egui frontend is a separate crate, so the UI can be swapped without touching the
 
 ## Roadmap
 
+This mainline summary is inherited upstream context with dated estimates, not a
+fresh audit or a completion claim for this fork. See the current contribution
+inventory linked below. Where old summaries disagree with area contracts, check
+the current area contract/source revision before treating a heading as a missing feature.
+
 GridCraft is in **alpha**: the core workflow works end to end, but depth, fidelity and file
 compatibility are still rough. It covers 89% of standard ribbon commands in our catalog
 ([`docs/parity-checklist.md`](docs/parity-checklist.md)) and 514 standard worksheet functions
@@ -404,25 +409,39 @@ Forks and modified versions must remove them.
   <sub>Made by the <a href="https://getartcraft.com/">ArtCraft</a> team and community.</sub>
 </p>
 
-The current VBA mission and remaining adapters are tracked in [docs/vba-mission.md](docs/vba-mission.md).
+## Community VBA integration — current status
 
-Experimental VBA editor: the modified v11 host adds a text UserForm designer with toolbox, move/resize and property editing, alongside the maximized workbench, project/source navigation and native form preview. See [vba-editor.md](docs/vba-editor.md) for its supported scope.
+The upstream GridCraft application is alpha. This fork's native VBA integration
+is beta: implemented language/host/editor subsets coexist with missing APIs and
+pending acceptance. It is not a finished Excel/VBE replacement.
 
+Start with [the current implementation/gap inventory](docs/vba-community-status.md),
+[shared staging/ownership](docs/vba-shared-migration.md),
+[recorded corrected-source verification](docs/vba-verification-2026-12-27.md) and
+[review follow-up](docs/vba-review-followup.md). Scope includes the runtime, workbook
+object bridge, editor/debugger/forms and external adapters, not only editing.
 
-## VBA community development
+- Upstream integration: [GridCraft #5892](https://github.com/storytold/gridcraft/pull/5892).
+- Split/source/test map: [review index](https://github.com/Matheus-TestUser1/gridcraft/pull/6).
+- Architecture: [RFC-0158](https://github.com/storytold/craft-contrib/pull/158).
+- Separate companions: [wrappers](https://github.com/storytold/craft-libs/pull/12224),
+  [CI](https://github.com/storytold/gridcraft/pull/6030),
+  [translations](https://github.com/storytold/craft-i18n/pull/1081) and
+  [standalone launcher](https://github.com/sirmmo/craft-vba/pull/4).
 
-This fork receives community contributions to the VBA integration, with the aim of
-preparing improvements for review by the original project. The paired repositories are
-[GridCraft](https://github.com/Matheus-TestUser1/gridcraft) and
-[craft-vba](https://github.com/Matheus-TestUser1/craft-vba).
-Read the [VBA contribution guide](docs/vba-contributing.md). The latest increment is
-[VBA v63](docs/vba-v63.md), adding Date literals, UTF-16 fixes, six byte functions and
-QBColor. [v62](docs/vba-v62.md) adds range/worksheet functions and SLN/SYD;
-[v61](docs/vba-v61.md) implements calculation modes and scopes.
-See the [current inventory, test evidence and remaining work](docs/vba-community-status.md).
-VBA language work remains the focus. These paired forks are being prepared for upstream review.
-The [v60 fixes](docs/vba-v60.md) cover aggregate rules, matrix lookups and Formula reads.
-The [v59 additions](docs/vba-v59.md) include small language functions and MCP module deletion.
+Runtime/bridge ownership and release are proposed in craft-libs; GridCraft keeps
+workbook policy, commands, UI and broker. The standalone repository is a launcher
+proposal. Staging needs matching sibling checkouts; the former SDK fork is inactive
+and original crates.io WinSafe is retained. Published drafts are not merged releases;
+some dependent stages exist only in community forks.
 
-See [standalone setup and validation](docs/vba-integration-v58.md), the
-[supported v58 subset](docs/vba-v58.md) and [known compatibility gaps](docs/vba-audit-v58.md).
+The subset includes v58–v63 and the subsequent recursion, Worksheet.Index and
+deleted-sheet identity corrections. Versioned documents retain milestone history;
+this inventory supersedes older planned-feature/publication statements. AI-origin
+requests may inspect/edit source but cannot enable/run VBA or grant file/database/
+COM capabilities. Normal user consent is separate.
+
+See [the contribution guide](docs/vba-contributing.md). Missing APIs, integrated
+remote CI, five clock-policy exceptions, final dependency integration and native
+Windows/Excel/COM/ADO/printer plus corpus/UI/accessibility acceptance remain open.
+No runtime test was rerun for this documentation alignment.

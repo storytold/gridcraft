@@ -58,8 +58,9 @@ receive a type suggestion. Suggestions are not a compile or runtime availability
 - Completion retains the existing limits of 512 candidate entries and 32 displayed results.
 - Signature results are cached per buffer text/caret. Suggestions and hints are disabled
   while a macro runs or is paused. No runtime or workbook state is changed.
-- Existing editor tasks still include full reference/type-library support, refactoring,
-  restart recovery for drafts/tabs/breakpoints, a binary UserForm designer and native docking.
+- Existing tasks include full reference/type-library support, refactoring, a binary
+  UserForm designer and native docking. [v25](vba-editor-recovery-v25.md) subsequently
+  added saved-workbook code/tab/breakpoint recovery; untitled/designer recovery remains open.
 - Windows binaries are cross-built; real Windows/Excel/PDV acceptance is a separate gate.
 
 See VALIDATION.md in the package for checks actually executed and screenshots inspected.

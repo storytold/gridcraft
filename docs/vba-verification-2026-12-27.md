@@ -82,3 +82,18 @@ contract for limits. Tests cover selected behaviours, not arbitrary workbooks.
 
 The publication includes architecture review branches; creating or linking them
 does not imply maintainer approval or completion of all review requests.
+
+## Later declaration/documentation-only maintenance
+
+The corrected shared runtime was at 7114d12881cb2abe93f72beb6fbf839ad9096369;
+the paired GridCraft regression record is anchored by integration checkpoint
+1dbde08a6e61750aaf90871a8cd35dbb0d57a623. Commit
+e413434546f01d92112d3566e1b0a9617f2b2134 then resolved the two engine/snapshot
+conflicts by relocating VbaPrintJob without changing its bytes and adjusting
+English help. Repository rustfmt and real three-way merges against upstream
+d9eafe113e208b201d84011b4f2a1b250763a7cf passed for that maintenance; runtime/
+Windows suites were not repeated.
+
+Subsequent documentation alignment changes no executable source, assertion or test
+body. It corrects publication/dependency/editor history and links this record;
+it does not turn earlier results into fresh full-suite or remote CI acceptance.

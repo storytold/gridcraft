@@ -1,19 +1,39 @@
-# VBA community integration — v63 status
+# VBA community integration — current beta status
 
-The verification counts below describe the original v63 checkpoint. For the
-review follow-up, required test resources and remaining clock-policy decision,
-see [vba-review-followup.md](vba-review-followup.md).
+Updated 2026-12-27. The upstream GridCraft application is alpha; this contribution's
+native VBA integration is beta and incomplete. Implemented behavior, recorded local
+tests, source publication, maintainer acceptance and release are separate states.
+This is the current contribution inventory; versioned contracts retain milestone
+history and do not override later additions.
 
-This document describes the paired community forks at the v63 integration checkpoint.
+Published draft proposals: [GridCraft #5892](https://github.com/storytold/gridcraft/pull/5892),
+[review index](https://github.com/Matheus-TestUser1/gridcraft/pull/6),
+[RFC-0158](https://github.com/storytold/craft-contrib/pull/158),
+[wrappers](https://github.com/storytold/craft-libs/pull/12224),
+[CI](https://github.com/storytold/gridcraft/pull/6030) and
+[translations](https://github.com/storytold/craft-i18n/pull/1081).
+Dependent fork review units are not all submitted upstream. Publication does not
+mean approval/merge. See [review follow-up](vba-review-followup.md).
+
+This document covers the v63 subset and subsequent shared-library, agent-policy
+and recursion/worksheet-identity corrections.
 It is an inventory of the current subset, not a claim that every item was introduced
 by this contribution or that arbitrary Excel workbooks run unchanged. The runtime
 extends sirmmo/craft-vba; the host extends storytold/gridcraft. Existing contributors
 retain their attribution and licences. Upstream acceptance is pending.
 
-- Runtime: https://github.com/Matheus-TestUser1/craft-vba
-- Host/editor: https://github.com/Matheus-TestUser1/gridcraft
-- Runtime upstream: https://github.com/sirmmo/craft-vba
+- Shared runtime/bridge staging: https://github.com/Matheus-TestUser1/craft-libs/tree/review/vba-shared
+- Host/editor: https://github.com/Matheus-TestUser1/gridcraft/tree/community/vba-v63-integration
+- Standalone launcher proposal: https://github.com/sirmmo/craft-vba/pull/4
+- Proposed shared owner/release repository: https://github.com/storytold/craft-libs
 - Host upstream: https://github.com/storytold/gridcraft
+
+The sources are published for review; ownership/release and final dependency
+integration remain pending. The proposed bridge/wrappers use sibling craft-libs
+staging paths while other Craft dependencies retain their existing pins. This is
+not yet one accepted release dependency set. WinSafe is original crates.io 0.0.29;
+added APIs are proposed in the existing craft-win32 boundary. The former SDK fork
+is inactive.
 
 ## Implemented subset
 
@@ -48,7 +68,7 @@ retain their attribution and licences. Upstream acceptance is pending.
 
 | Increment | Changes | Detailed behavior and limitations |
 | --- | --- | --- |
-| v58 integration | Imported the language/host/editor work through advanced conditional formats and geometric shapes into standalone paired forks; disclosed the local MIT WinSafe SDK extension | [Integration](vba-integration-v58.md), [v58](vba-v58.md), [historical audit](vba-audit-v58.md), [follow-up review](vba-review-v58.md), vendor/README.md |
+| v58 integration | Imported the language/host/editor work through advanced conditional formats and geometric shapes into standalone paired forks; disclosed the local MIT WinSafe SDK extension | [Integration](vba-integration-v58.md), [v58](vba-v58.md), [historical audit](vba-audit-v58.md), [follow-up review](vba-review-v58.md), [archived SDK records](history/winsafe-fork/upstream.json) |
 | v59 | Weekday/date names, Switch/Filter/Partition/Error, CountA correction, undoable public MCP module deletion, editor assistance | [v59](vba-v59.md) |
 | v60 | Aggregate errors/coercions, lookup matrix shape, typed Formula reads and original host regressions | [v60](vba-v60.md) |
 | v61 | Real calculation modes, explicit calculation scopes, sparse selection and rollback/undo coverage | [v61](vba-v61.md) |
@@ -75,34 +95,29 @@ statements about work being local describe their pre-publication validation stat
 7. Community workflow: source import/export/synchronization with an external Git folder,
    file watching/conflicts and non-executing source validation through MCP.
 
-## Verification recorded before the upstream merge
+## Recorded verification and remaining acceptance
 
-On Linux, Rust 1.100.1, paired v63 source/executables:
+Use [the corrected-source verification record](vba-verification-2026-12-27.md):
+345 runtime library tests, 14 process tests, 30 bridge tests, 1,614 engine library
+tests (3 existing ignores), 138 inner live VBA cases in required mode and 118/118
+in each of two original battery runs. Inner and outer selections overlap and must
+not be added. Shared runtime/bridge all-target Clippy passed with warnings denied;
+existing clock allowances remain disclosed. Passing Clippy does not mean the
+original import added no allowances.
 
-| Selection | Result |
-| --- | --- |
-| Interpreter unit and process tests | 343 unit + 14 process passed |
-| VBA engine/host selection, including opt-in live tests | 165 passed |
-| Default engine selection | 1594 passed; 140 opt-in tests not executed by that selection |
-| Editor intelligence selection | 27 passed |
-| New v63 interpreter / host cases with pt-BR | 6 / 3 passed |
-| MCP with rebuilt executables | Date/type/defaults, UTF-16/byte persistence, casing, QBColor and rejection checks passed |
-| Formatting, historical clippy selections, layering and attribution | Passed with unchanged historical command-line lint exceptions |
-
-These selections overlap. Counts include existing tests and are not a count of newly
-implemented features. v61 also validated native calculation with the repository's
-default optimization profile (264 unit + 1 integration passed; 3 pre-existing ignored).
-The forced opt-level=0 small-stack failure was reproduced on the old v60 baseline;
-no test was removed or weakened. The latest checks after bringing in upstream will
-be reported in the PR, separately from this pre-merge evidence.
-
-Not established: complete VBA/Excel compatibility, Windows/Excel interactive
-acceptance, real external COM/ADO services, full GUI/screen-reader acceptance or a
-v63 WASM build. Platform builds from older increments do not certify this checkpoint.
+Those Linux runs precede later declaration/documentation-only maintenance.
+Historical v63/SDK counts describe their own source stages, not a new run of the
+current head. No runtime tests were rerun for this documentation alignment.
+Integrated remote CI, corrected native Windows/Excel/COM/ADO/printer acceptance,
+real FRM/FRX/XLSM corpus and GUI/keyboard/screen-reader acceptance remain pending.
+Cross-compilation or an earlier portable build opening does not establish them.
+No percentage of VBA/Excel compatibility is asserted.
 
 ## How to build and report a problem
 
-Build both repositories from the paired integration branches. Set
+Use the matching GridCraft and sibling craft-libs sources in
+[the current staging setup](vba-shared-migration.md). The standalone repository
+is an optional launcher proposal, not the interpreter's proposed owner. Set
 GRIDCRAFT_VBA_EXECUTABLE to the matching native craft-vba executable. Workbook consent,
 automation read/write roots and existing file grants still apply. Follow
 [vba-integration-v58.md](vba-integration-v58.md) for the live-test environment;
@@ -118,6 +133,7 @@ member. Original maintainers decide integration and release policy.
 Behavior comes from public Microsoft Learn/MS-VBAL/MS-OVBA documentation linked by
 the increment contracts. Test macros are original synthetic examples. No Office
 installation, proprietary source, proprietary screenshots or third-party workbook
-content was used for this validation. The pinned WinSafe SDK fork and its MIT licence
-are disclosed in vendor/README.md. Development used AI assistance; reported checks
-are actual command runs, with platform and coverage limits stated above.
+content was used for the recorded synthetic validation. Original WinSafe and
+shared-wrapper provenance/notices are retained. Former fork records are archived
+under docs/history/winsafe-fork, not selected dependencies. Development used AI
+assistance; recorded checks have explicit source-stage and coverage limits.
