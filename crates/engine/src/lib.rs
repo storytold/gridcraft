@@ -80,22 +80,37 @@ pub struct HistoryEntry {
     pub selection: Selection,
     /// Estimate of storage this snapshot retains beyond the next workbook version.
     pub retained_bytes: usize,
-    /// The object cut this step made, if any: undoing this step cancels that pending cut
-    /// (the originals are back), redoing it makes the cut pending again. Recovery follows
-    /// this specific step, not the undo depth, so undoing a later edit leaves the cut
-    /// pending and discarding the redo branch drops it for good.
-    pub(crate) object_cut: Option<u64>,
-    /// The object cut this step pasted, if any: undoing this step makes the cut pending
-    /// again (the destination objects are gone), redoing it spends it again. Only while
-    /// the clipboard is still as the paste left it ([`ObjectPaste::after`]): a copy made
-    /// since is the person's current copy and is not replaced.
-    pub(crate) object_paste: Option<ObjectPaste>,
+    /// This step's identity, handed out in creation order across every document: a
+    /// deferred paste record attaches only to a step created by the command or group
+    /// that pasted, never to whatever step happens to be latest later.
+    pub(crate) id: u64,
+    /// The object cuts this step made, each with the clipboard sequence at the cut:
+    /// undoing this step suspends a still-pending one (the originals are back),
+    /// redoing it makes it pending again. Recovery follows this specific step, not
+    /// the undo depth, so undoing a later edit leaves the cut pending and discarding
+    /// the redo branch drops it for good. A step can hold several (a macro that cut,
+    /// pasted and cut again); they apply in sequence order.
+    pub(crate) object_cuts: Vec<(u64, u64, u64)>,
+    /// The object cuts this step pasted: undoing this step makes a spent cut pending
+    /// again (the destination objects are gone), redoing it spends it again. Only
+    /// while no copy or transfer since the paste has replaced it (the clipboard
+    /// sequence): a copy made since is the person's current copy and is not replaced.
+    pub(crate) object_pastes: Vec<ObjectPaste>,
+}
+
+/// The next history-step identity (see [`HistoryEntry::id`]).
+static NEXT_HISTORY_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The last history-step identity handed out.
+fn history_id_now() -> u64 {
+    NEXT_HISTORY_ID.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(1)
 }
 
 impl HistoryEntry {
     /// A step with no object cut or paste tied to it.
     pub fn new(label: String, wb: Arc<Workbook>, selection: Selection, retained_bytes: usize) -> HistoryEntry {
-        HistoryEntry { label, wb, selection, retained_bytes, object_cut: None, object_paste: None }
+        let id = NEXT_HISTORY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        HistoryEntry { label, wb, selection, retained_bytes, id, object_cuts: Vec::new(), object_pastes: Vec::new() }
     }
 }
 
@@ -103,8 +118,27 @@ impl HistoryEntry {
 #[derive(Clone, Debug)]
 pub(crate) struct ObjectPaste {
     pub(crate) clip: ObjectClipboard,
-    /// The clipboard identities as the paste left them.
-    pub(crate) after: ClipboardIds,
+    /// The clipboard sequence just after the paste spent the cut: an intervening
+    /// copy or transfer moves the sequence on, so undoing this paste later does not
+    /// re-arm its cut over (or as) a newer transfer's clipboard state. Undo and
+    /// redo replaying the paste move it to the sequence they leave behind.
+    pub(crate) seq: u64,
+    /// The sequence at the paste itself, never rewritten: the order cut and paste
+    /// events of a step apply in.
+    pub(crate) ord: u64,
+}
+
+/// A cut a paste spent, waiting to be tied to the paste's undo step. It belongs to
+/// the command frame and undo groups that were running when it pasted: a rollback of
+/// one of those groups discards it with the insertion, and it attaches only to a
+/// step that frame or group created.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingPaste {
+    pub(crate) doc: u64,
+    pub(crate) clip: ObjectClipboard,
+    pub(crate) seq: u64,
+    /// Undo groups open on `doc` when the paste ran.
+    pub(crate) groups: Vec<u64>,
 }
 
 /// The identities of what the session clipboard holds: the cell copy, the object copy
@@ -153,6 +187,9 @@ struct OpenGroup {
     undone_object_cut: Option<ObjectClipboard>,
     clipboard_ids: ClipboardIds,
     clipboard_owner: Option<(u64, u64)>,
+    /// The last history-step identity when the group began: the group's own step is
+    /// the first one created after it.
+    history_id: u64,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -231,7 +268,7 @@ pub struct ObjectClipboard {
     /// first just as it would have in the source.
     pub(crate) trust: Trust,
     /// For a cut: the document it was cut from and the cut's identity, which the undo step
-    /// that removed the originals also carries ([`HistoryEntry::object_cut`]). Undoing that
+    /// that removed the originals also carries ([`HistoryEntry::object_cuts`]). Undoing that
     /// step restores the originals, so the pending cut is cancelled rather than pasting
     /// duplicates of them; redoing it brings the cut back.
     pub(crate) cut_from: Option<(u64, u64)>,
@@ -247,6 +284,13 @@ impl ObjectClipboard {
     /// Whether this copy is a cut, which pastes once and is then spent.
     pub fn is_cut(&self) -> bool {
         self.cut
+    }
+
+    /// This copy's identity: a front end binds what it published for a copy (the
+    /// object names on the host clipboard) to this, so a marker left by one transfer
+    /// is never taken for another's.
+    pub fn copy_id(&self) -> u64 {
+        self.id
     }
 }
 
@@ -810,7 +854,7 @@ pub struct Session {
     /// Open undo groups, innermost last.
     groups: Vec<OpenGroup>,
     next_group: u64,
-    /// Last object-cut identity handed out (see [`HistoryEntry::object_cut`]).
+    /// Last object-cut identity handed out (see [`HistoryEntry::object_cuts`]).
     next_object_cut: u64,
     /// Last clipboard-copy identity handed out (see [`ClipboardIds`]).
     next_clipboard_id: u64,
@@ -820,9 +864,26 @@ pub struct Session {
     clipboard_owner: Option<(u64, u64)>,
     /// The clipboard identities as last noted, to tell a change from a restore.
     clipboard_seen: ClipboardIds,
-    /// A cut a paste just spent, with the destination document, waiting to be tied to
-    /// the paste's undo step by [`Session::sync_object_cut`].
-    pending_paste_cut: Option<(u64, ObjectClipboard)>,
+    /// Cuts pastes just spent, waiting to be tied to their undo steps by
+    /// [`Session::sync_object_cut`].
+    pub(crate) pending_paste_cuts: Vec<PendingPaste>,
+    /// Moves on at every copy, cut, object paste and clipboard replacement, so a
+    /// paste step can tell whether the clipboard still stands as it left it even
+    /// when both states are "empty" (two transfers in a row).
+    pub(crate) clipboard_seq: u64,
+    /// Object cuts (by cut identity) a committed paste spent, or whose originals an
+    /// undo restored, while another document's redo step could still recreate them:
+    /// redoing that step is refused until the spending paste is undone or the cut is
+    /// redone, so one transfer never lands in two destinations. Kept only while a
+    /// redo step references the cut.
+    pub(crate) spent_object_cuts: std::collections::HashSet<u64>,
+    /// The last history-step identity when the outermost command began, so a
+    /// deferred paste attaches only to a step that command created.
+    frame_history_id: u64,
+    /// The document a workbook macro step is running on, while it runs: a macro may
+    /// paste only objects copied from its own workbook, never import the session
+    /// clipboard's current contents from another one.
+    pub(crate) macro_doc: Option<u64>,
     /// The group that last ended, so a command that opened and closed it can own the
     /// clipboard change it made inside.
     last_ended_group: Option<(u64, u64)>,
@@ -1186,6 +1247,7 @@ impl Session {
         // independent of any open group: a rollback must not undo it.
         if self.depth == 0 {
             self.note_clipboard_change(None);
+            self.frame_history_id = history_id_now();
         }
         let (spec, query) = self.prepare_command(id)?;
         // Independent preference commands during a paused debug run must survive
@@ -1199,6 +1261,10 @@ impl Session {
         let params = if params.is_null() { Json::Object(Default::default()) } else { params };
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
         let cut_before = self.object_clipboard.as_ref().and_then(|c| c.cut_from).map(|(_, id)| id);
+        // A panic takes back the deferred paste records and spent-cut marks this
+        // command made, with the workbook and history it restores.
+        let pending_before = self.pending_paste_cuts.len();
+        let spent_before = self.spent_object_cuts.clone();
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
         // A command that panics leaves the history as it found it: the steps commands nested in it
@@ -1273,6 +1339,8 @@ impl Session {
                 // Restore the workbook and its history as they were, and drop the undo groups the
                 // command opened.
                 self.groups.retain(|g| g.id < first_group);
+                self.pending_paste_cuts.truncate(pending_before);
+                self.spent_object_cuts = spent_before;
                 self.journal_nesting = nesting_before;
                 let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
                 let region = self.region();
@@ -1395,7 +1463,7 @@ impl Session {
         if let Some((before_zoom, before_writes)) = external_zoom {
             macros::debug::note_external_zoom(self, (before_zoom, before_writes));
         }
-        self.sync_object_cut(cut_before);
+        self.sync_object_cut(cut_before, self.frame_history_id);
         // Who changed the clipboard, for a later group rollback: the innermost group
         // open on this command's document, a group this command opened and closed on
         // it, or nobody (an independent change, even while a group is open elsewhere).
@@ -1436,41 +1504,87 @@ impl Session {
         self.next_clipboard_id
     }
 
-    /// Ties a pending object cut to the undo step that made it and drops a suspended cut
-    /// whose redo step is gone. `cut_before` is the pending cut's identity before the
-    /// command or group that just finished: a cut created inside it binds to that step
-    /// (the latest entry on its document), while an older cut keeps the step it has, even
-    /// when history trimming has since evicted that step — the originals are still gone,
-    /// so the cut stays pending and pasteable.
-    pub(crate) fn sync_object_cut(&mut self, cut_before: Option<u64>) {
+    /// Whether some document's redo step pasted the cut `cut_id`, so recreating it
+    /// by redo is still possible and its spent state must be remembered.
+    pub(crate) fn redo_references_cut(&self, cut_id: u64) -> bool {
+        self.docs.iter().any(|d| d.redo.iter().any(|e| e.object_pastes.iter().any(|p| p.clip.cut_from.is_some_and(|(_, id)| id == cut_id))))
+    }
+
+    /// Remembers that the cut `cut_id` is spent (or its originals restored) while a
+    /// redo step elsewhere could still recreate it; see
+    /// [`Session::spent_object_cuts`].
+    pub(crate) fn mark_cut_spent(&mut self, cut_id: u64) {
+        if self.redo_references_cut(cut_id) {
+            self.spent_object_cuts.insert(cut_id);
+        }
+    }
+
+    /// The clipboard was replaced outside the copy commands (a front end publishing
+    /// other text, say): transfers recorded before it no longer stand as they left
+    /// the clipboard, and a suspended cut goes with the copy it replaced.
+    pub fn note_clipboard_replaced(&mut self) {
+        self.clipboard_seq = self.clipboard_seq.saturating_add(1);
+        self.undone_object_cut = None;
+    }
+
+    /// Clears the object clipboard and any suspended cut, as a copy of something
+    /// else does. Deferred paste records stay: undoing a paste still re-arms its
+    /// cut. The sequence moves only when something was actually cleared, so the
+    /// front end forgetting a just-spent cut does not block that re-arming.
+    pub fn clear_object_clipboard(&mut self) {
+        if self.object_clipboard.is_some() || self.undone_object_cut.is_some() {
+            self.clipboard_seq = self.clipboard_seq.saturating_add(1);
+        }
+        self.object_clipboard = None;
+        self.undone_object_cut = None;
+    }
+
+    /// Ties a pending object cut to the undo step that made it, ties cuts pastes
+    /// spent to the steps that pasted them, and drops a suspended cut whose redo
+    /// step is gone. `cut_before` is the pending cut's identity before the command
+    /// or group that just finished: a cut created inside it binds to that step (the
+    /// latest entry on its document), while an older cut keeps the step it has,
+    /// even when history trimming has since evicted that step — the originals are
+    /// still gone, so the cut stays pending and pasteable. `created_after` is the
+    /// last history-step identity before that command or group began: a deferred
+    /// paste attaches only to a step created after it, the final entry once nested
+    /// steps have collapsed, and is discarded rather than carried to an unrelated
+    /// step when no such step committed the insertion. Inside a command or a group
+    /// on the destination it waits for that command or group to finish.
+    pub(crate) fn sync_object_cut(&mut self, cut_before: Option<u64>, created_after: u64) {
         if let Some((doc, id)) = self.object_clipboard.as_ref().and_then(|c| c.cut_from)
             && cut_before != Some(id)
             && !self.in_group(doc)
             && let Some(d) = self.docs.iter_mut().find(|d| d.uid == doc)
-            && !d.undo.iter().any(|e| e.object_cut == Some(id))
+            && !d.undo.iter().any(|e| e.object_cuts.iter().any(|(cut, _, _)| *cut == id))
             && let Some(last) = d.undo.last_mut()
         {
-            last.object_cut = Some(id);
+            last.object_cuts.push((id, self.clipboard_seq, self.clipboard_seq));
         }
-        // A cut a paste spent binds to the paste's step the same way, so undoing that
-        // step re-arms it. Inside a group it waits for the group's step.
-        if let Some((doc, clip)) = self.pending_paste_cut.take() {
-            if self.in_group(doc) {
-                self.pending_paste_cut = Some((doc, clip));
-            } else {
-                let after = self.clipboard_ids();
-                if let Some(d) = self.docs.iter_mut().find(|d| d.uid == doc)
-                    && let Some(last) = d.undo.last_mut()
+        if self.depth == 0 {
+            let mut waiting = Vec::new();
+            for pending in std::mem::take(&mut self.pending_paste_cuts) {
+                if self.in_group(pending.doc) {
+                    waiting.push(pending);
+                    continue;
+                }
+                // Attach to the destination's latest step only when this command or
+                // group created it; otherwise the insertion was rolled back or
+                // undone within the same frame and the record is discarded, never
+                // left for an unrelated step to carry out.
+                if let Some(d) = self.docs.iter_mut().find(|d| d.uid == pending.doc)
+                    && let Some(last) = d.undo.last_mut().filter(|e| e.id > created_after)
                 {
-                    last.object_paste = Some(ObjectPaste { clip, after });
+                    last.object_pastes.push(ObjectPaste { clip: pending.clip, seq: pending.seq, ord: pending.seq });
                 }
             }
+            self.pending_paste_cuts = waiting;
         }
         // A suspended cut lives only while its step is on the redo stack: a new edit that
         // discarded that branch (or closing the document) drops it, so a later Redo of
         // unrelated edits cannot revive it and paste duplicates.
         if let Some((doc, id)) = self.undone_object_cut.as_ref().and_then(|c| c.cut_from)
-            && !self.docs.iter().any(|d| d.uid == doc && d.redo.iter().any(|e| e.object_cut == Some(id)))
+            && !self.docs.iter().any(|d| d.uid == doc && d.redo.iter().any(|e| e.object_cuts.iter().any(|(cut, _, _)| *cut == id)))
         {
             self.undone_object_cut = None;
         }
@@ -1535,6 +1649,7 @@ impl Session {
             undone_object_cut: self.undone_object_cut.clone(),
             clipboard_ids: self.clipboard_ids(),
             clipboard_owner: self.clipboard_owner,
+            history_id: history_id_now(),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1565,7 +1680,8 @@ impl Session {
         }
         let cut_before = g.object_clipboard.as_ref().and_then(|c| c.cut_from).map(|(_, id)| id);
         // `d` borrow ends above; tie a cut made inside the group to the group's step.
-        self.sync_object_cut(cut_before);
+        // Inside a command the paste records wait for its final entry instead.
+        self.sync_object_cut(cut_before, g.history_id);
         // Inside a command, the outermost command applies the history limit when it finishes.
         if self.depth == 0 {
             self.trim_history();
@@ -1675,11 +1791,45 @@ impl Session {
         // debugger paused, say) is not the group's to undo and stays.
         let group_changed_it = self.clipboard_owner.is_some_and(|(id, doc)| doc == g.doc && id >= g.id);
         if self.clipboard_ids() == g.clipboard_ids || group_changed_it {
+            let ids_before = self.clipboard_ids();
             self.clipboard = g.clipboard;
             self.object_clipboard = g.object_clipboard;
             self.undone_object_cut = g.undone_object_cut;
             self.clipboard_seen = g.clipboard_ids;
             self.clipboard_owner = g.clipboard_owner;
+            if self.clipboard_ids() != ids_before {
+                self.clipboard_seq = self.clipboard_seq.saturating_add(1);
+            }
+        }
+        // Deferred paste records the group created go with its insertion: left
+        // behind, the next command would tie the rolled-back paste to an unrelated
+        // step, whose redo would then spend the restored cut without inserting
+        // anything. Records from independent work in another workbook stay.
+        let mut discarded = Vec::new();
+        self.pending_paste_cuts.retain(|pending| {
+            let owned = pending.groups.contains(&g.id);
+            if owned {
+                discarded.push(pending.clip.clone());
+            }
+            !owned
+        });
+        for clip in discarded {
+            if let Some((_, cut_id)) = clip.cut_from {
+                if self.object_clipboard.as_ref().is_some_and(|c| c.id == clip.id) {
+                    // The rollback made the cut pending again: it is not spent.
+                    self.spent_object_cuts.remove(&cut_id);
+                } else {
+                    // The insertion is gone and the cut is not pending (its
+                    // originals are back, or an independent copy replaced it): a
+                    // redo step elsewhere must not recreate it.
+                    self.mark_cut_spent(cut_id);
+                }
+            }
+        }
+        // A cut the rollback made pending again is not spent, however it was spent
+        // inside the group.
+        if let Some((_, cut_id)) = self.object_clipboard.as_ref().and_then(|c| c.cut_from) {
+            self.spent_object_cuts.remove(&cut_id);
         }
         Ok(())
     }
@@ -1724,6 +1874,11 @@ impl Session {
     /// Whether an undo group is open on the document with this uid.
     pub fn in_group(&self, doc: u64) -> bool {
         self.groups.iter().any(|g| g.doc == doc)
+    }
+
+    /// The undo groups open on the document with this uid, outermost first.
+    pub(crate) fn groups_on(&self, doc: u64) -> Vec<u64> {
+        self.groups.iter().filter(|g| g.doc == doc).map(|g| g.id).collect()
     }
 
     /// Removes the token's group and any group on the same document opened after it.

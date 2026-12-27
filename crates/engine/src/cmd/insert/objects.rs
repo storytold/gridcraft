@@ -362,25 +362,34 @@ fn insert_copies(
     let mut installs: Vec<crate::model::Macro> = Vec::new();
     let mut renames: Vec<(String, String)> = Vec::new();
     {
-        let dest_macros = &s.doc()?.wb.macros;
+        let dest_wb = &s.doc()?.wb;
+        let dest_macros = &dest_wb.macros;
+        // A name kept in a newer format is taken too: installing a readable macro
+        // with it would leave the workbook holding two macros of one name.
+        let taken = |name: &str, installs: &[crate::model::Macro]| {
+            dest_macros.iter().chain(installs).any(|m| m.name.eq_ignore_ascii_case(name)) || crate::macros::kept_name(dest_wb, name).is_some()
+        };
         for mac in macros {
-            if let Some(existing) = dest_macros.iter().chain(&installs).find(|m| m.name.eq_ignore_ascii_case(&mac.name)) {
+            // Already held identically, under its own name or a conflict name an
+            // earlier paste installed it under: reuse that copy instead of
+            // installing another identical macro on every paste.
+            if let Some(existing) = dest_macros.iter().chain(&installs).find(|m| {
                 let mut same = mac.clone();
-                same.name = existing.name.clone();
-                if same == *existing {
-                    if existing.name != mac.name {
-                        renames.push((mac.name.clone(), existing.name.clone()));
-                    }
-                    continue;
+                same.name = m.name.clone();
+                same == **m
+            }) {
+                if existing.name != mac.name {
+                    renames.push((mac.name.clone(), existing.name.clone()));
                 }
+                continue;
             }
             let mut name = mac.name.clone();
-            if dest_macros.iter().chain(&installs).any(|m| m.name.eq_ignore_ascii_case(&name)) {
+            if taken(&name, &installs) {
                 for n in 2.. {
                     let suffix = format!(" ({n})");
                     let base: String = mac.name.chars().take(crate::model::MAX_MACRO_NAME.saturating_sub(suffix.chars().count())).collect();
                     name = format!("{base}{suffix}");
-                    if !dest_macros.iter().chain(&installs).any(|m| m.name.eq_ignore_ascii_case(&name)) {
+                    if !taken(&name, &installs) {
                         break;
                     }
                 }
@@ -390,9 +399,16 @@ fn insert_copies(
             }
             let mut installed = mac.clone();
             installed.name = name;
+            // Validate as installed, under its conflict name: a macro that only
+            // just fitted under its own name can exceed the size a save can hold
+            // once renamed, and installing it would make the next save fail. The
+            // whole paste is refused before anything is inserted.
+            crate::macros::check(&installed).map_err(|e| bad(cmd, format!("the button's macro `{}` can't come with it: {e}", mac.name)))?;
             installs.push(installed);
         }
-        if dest_macros.len() + installs.len() > crate::model::MAX_MACROS {
+        // Macros kept in a newer format count towards the limit too: a save writes
+        // them with the readable ones, and the next open keeps only the limit.
+        if crate::macros::count(dest_wb) + installs.len() > crate::model::MAX_MACROS {
             return Err(bad(cmd, "this workbook already holds the most macros it can; the buttons' macros can't come with them"));
         }
     }
@@ -510,6 +526,7 @@ pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let cut_from = if cut { Some((source_doc, s.next_object_cut_id())) } else { None };
     let id = s.next_clipboard_id();
+    s.clipboard_seq = s.clipboard_seq.saturating_add(1);
     s.clipboard = None;
     s.undone_object_cut = None;
     s.object_clipboard = Some(crate::ObjectClipboard { id, source_doc, macros, objects: copies, cut, pastes: 0, trust, cut_from });
@@ -524,6 +541,15 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(clip) = s.object_clipboard.clone() else {
         return Err(EngineError::Other("Nothing to paste.".into()));
     };
+    // A workbook macro pastes only what was copied from its own workbook: the
+    // session clipboard may hold another workbook's objects, and approving the
+    // macro never authorised importing whatever happens to be copied on a later
+    // run. The copy stays pending for the person to paste themselves.
+    if let Some(macro_doc) = s.macro_doc
+        && clip.source_doc != macro_doc
+    {
+        return Err(bad("object.paste", "a macro can't paste objects copied from another workbook; copy them in this workbook first"));
+    }
     let sheet = s.doc()?.wb.active_sheet();
     let step = clip.pastes.saturating_add(1) as f32;
     let (dx, dy) = if clip.cut && p.get("dx").is_none() && p.get("dy").is_none() {
@@ -543,11 +569,19 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
         let d = s.doc_mut()?;
         d.trust = d.trust.receive(clip.trust);
     }
+    s.clipboard_seq = s.clipboard_seq.saturating_add(1);
     if clip.cut {
         s.object_clipboard = None;
+        if let Some((_, cut_id)) = clip.cut_from {
+            s.mark_cut_spent(cut_id);
+        }
         // Kept with the paste's undo step: undoing the paste re-arms the cut, so the
         // move can continue to another destination instead of losing the objects.
-        s.pending_paste_cut = Some((s.doc()?.uid, clip));
+        // The record belongs to the groups open on the destination now, so rolling
+        // one back discards it with the insertion.
+        let doc = s.doc()?.uid;
+        let groups = s.groups_on(doc);
+        s.pending_paste_cuts.push(crate::PendingPaste { doc, clip, seq: s.clipboard_seq, groups });
     } else if let Some(clip) = &mut s.object_clipboard {
         clip.pastes = clip.pastes.saturating_add(1);
     }

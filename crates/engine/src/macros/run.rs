@@ -841,7 +841,11 @@ impl Machine {
         // Only an approved file step reaches the file system: any other step runs as a script's
         // does, so a command that reads or writes a file under another parameter name can't.
         let sandbox = (!file_step).then(crate::io::ScriptSandbox::enter);
+        // The step runs as this workbook's macro, so `object.paste` can refuse to
+        // import another workbook's copied objects (see `Session::macro_doc`).
+        let outer_macro_doc = s.macro_doc.replace(self.doc);
         let r = s.execute(id, resolved);
+        s.macro_doc = outer_macro_doc;
         drop(sandbox);
         let edits = s.docs.iter_mut().find(|d| d.uid == self.doc).and_then(|d| d.edits.take()).unwrap_or_default();
         // Macros never open dialogs or web pages, and never start editing a cell; messages for
@@ -1054,6 +1058,9 @@ struct Saved {
     clipboard: Option<crate::Clipboard>,
     object_clipboard: Option<crate::ObjectClipboard>,
     undone_object_cut: Option<crate::ObjectClipboard>,
+    clipboard_seq: u64,
+    spent_object_cuts: std::collections::HashSet<u64>,
+    pending_paste_cuts: Vec<crate::PendingPaste>,
     prefs: crate::Prefs,
     /// `Session::default_zoom_writes`, which goes with the preferences.
     default_zoom_writes: u64,
@@ -1088,6 +1095,9 @@ impl Saved {
             clipboard: s.clipboard.clone(),
             object_clipboard: s.object_clipboard.clone(),
             undone_object_cut: s.undone_object_cut.clone(),
+            clipboard_seq: s.clipboard_seq,
+            spent_object_cuts: s.spent_object_cuts.clone(),
+            pending_paste_cuts: s.pending_paste_cuts.clone(),
             prefs: s.prefs.clone(),
             default_zoom_writes: s.default_zoom_writes,
             mode: s.mode,
@@ -1124,6 +1134,9 @@ impl Saved {
         s.clipboard = self.clipboard;
         s.object_clipboard = self.object_clipboard;
         s.undone_object_cut = self.undone_object_cut;
+        s.clipboard_seq = self.clipboard_seq;
+        s.spent_object_cuts = self.spent_object_cuts;
+        s.pending_paste_cuts = self.pending_paste_cuts;
         s.prefs = self.prefs;
         s.default_zoom_writes = self.default_zoom_writes;
         s.mode = self.mode;

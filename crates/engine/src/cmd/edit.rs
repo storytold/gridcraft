@@ -192,14 +192,38 @@ fn coalesce(cells: &[CellRef]) -> Vec<RangeRef> {
 
 // ---------------------------------------------------------------- history
 
+/// One object cut or paste a history step carries, with the clipboard sequence at
+/// which it happened, so a multi-step undo or redo applies them in the order they
+/// happened (undo in reverse) rather than all cuts before all pastes.
+enum CutEvent {
+    Cut(u64),
+    Paste(crate::ObjectPaste),
+}
+
+/// The cut events `entries` carry, each with its sequence: a cut's sequence is
+/// stored with it, a paste's with the paste.
+fn cut_events(entries: &[crate::HistoryEntry]) -> Vec<(u64, CutEvent)> {
+    let mut events = Vec::new();
+    for e in entries {
+        for (id, _, ord) in &e.object_cuts {
+            events.push((*ord, CutEvent::Cut(*id)));
+        }
+        for paste in &e.object_pastes {
+            events.push((paste.ord, CutEvent::Paste(paste.clone())));
+        }
+    }
+    events
+}
+
 /// Restore prior content and selection while keeping the active formula region and save-point identity.
 fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
     let region = s.region();
+    let ids_before = s.clipboard_ids();
+    let seq_before = s.clipboard_seq;
     let d = s.doc_mut()?;
     let mut label = String::new();
-    let mut crossed_cuts = Vec::new();
-    let mut crossed_pastes = Vec::new();
+    let mut crossed = Vec::new();
     let now = d.wb.clone();
     for _ in 0..steps {
         let Some(e) = d.undo.pop() else { break };
@@ -207,8 +231,8 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         // Redo goes back to the undone edit's cells, not wherever the user clicked before undoing (#1855).
         let cur_selection = e.selection.clone();
         label = e.label.clone();
-        d.wb = e.wb;
-        d.selection = e.selection;
+        d.wb = e.wb.clone();
+        d.selection = e.selection.clone();
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
@@ -218,11 +242,10 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         // redoing everything would not give the workbook back (#3865). A new edit clears it.
         crate::push_history_with_budget(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, usize::MAX);
         if let Some(top) = d.redo.last_mut() {
-            top.object_cut = e.object_cut;
-            top.object_paste = e.object_paste.clone();
+            top.object_cuts = e.object_cuts.clone();
+            top.object_pastes = e.object_pastes.clone();
         }
-        crossed_cuts.extend(e.object_cut);
-        crossed_pastes.extend(e.object_paste);
+        crossed.push(e);
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
@@ -232,18 +255,55 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
     }
     d.revision += 1;
-    // Undoing the step that made a pending object cut restores the originals: the cut is
-    // suspended (kept for redo) instead of pasting duplicates of what is back. Undoing
-    // any other step leaves it pending.
-    if s.object_clipboard.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, id)| crossed_cuts.contains(&id)) {
-        s.undone_object_cut = s.object_clipboard.take();
+    // Apply the crossed steps' cut transitions in reverse order, as they happened:
+    // undoing a paste re-arms its cut, and undoing the cut that made it (in the
+    // same call, say) then suspends it again with the originals back, instead of
+    // leaving it pasteable beside them.
+    let mut events = cut_events(&crossed);
+    events.sort_by_key(|(seq, _)| std::cmp::Reverse(*seq));
+    let event_seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
+    for (_, event) in events {
+        match event {
+            CutEvent::Cut(id) => {
+                if s.object_clipboard.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, cut)| cut == id) {
+                    s.undone_object_cut = s.object_clipboard.take();
+                    s.mark_cut_spent(id);
+                }
+            }
+            CutEvent::Paste(paste) => {
+                if let Some((_, cut_id)) = paste.clip.cut_from {
+                    s.spent_object_cuts.remove(&cut_id);
+                }
+                // Re-arm only while the clipboard still stands as the paste left
+                // it: the sequence has not moved on through a copy or transfer
+                // this undo does not itself cross. Two empty clipboards from two
+                // transfers are told apart by the sequence, so undoing the older
+                // destination does not re-arm its cut as the newer one's.
+                let accounted = event_seqs.iter().filter(|ord| **ord > paste.ord).count() as u64;
+                let standing = seq_before == paste.seq || seq_before.saturating_sub(paste.seq) == accounted;
+                if s.object_clipboard.is_none() && s.clipboard.is_none() && standing {
+                    s.object_clipboard = Some(paste.clip);
+                }
+            }
+        }
     }
-    // Undoing the paste that spent a cut removes the destination objects: the cut is
-    // pending again, so the move can continue elsewhere — unless a copy made since
-    // the paste is what the clipboard holds now, which is not replaced.
-    for paste in crossed_pastes {
-        if s.clipboard_ids() == paste.after {
-            s.object_clipboard = Some(paste.clip);
+    if s.clipboard_ids() != ids_before {
+        s.clipboard_seq = s.clipboard_seq.saturating_add(1);
+    }
+    // The crossed events now stand at the sequence this undo left behind, so
+    // redoing and undoing them again still tells their clipboard state apart
+    // from a newer transfer's.
+    let crossed_len = crossed.len();
+    let seq_now = s.clipboard_seq;
+    if let Ok(d) = s.doc_mut() {
+        let start = d.redo.len().saturating_sub(crossed_len);
+        for e in &mut d.redo[start..] {
+            for (_, seq, _) in &mut e.object_cuts {
+                *seq = seq_now;
+            }
+            for paste in &mut e.object_pastes {
+                paste.seq = seq_now;
+            }
         }
     }
     Ok(json!({"undone": label}))
@@ -253,27 +313,66 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
 fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
     let region = s.region();
+    let ids_before = s.clipboard_ids();
+    // A paste step whose cut a committed paste elsewhere already spent (the move
+    // was redirected after Undo) must not recreate its copy: both destinations
+    // would hold the transferred objects. Stop before such a step; the steps
+    // before it still redo. Simulating the crossed cut events in order lets a
+    // cut redone in the same call clear the way for its own paste.
+    let allowed = {
+        let d = s.doc()?;
+        let mut spent = s.spent_object_cuts.clone();
+        let mut allowed = 0usize;
+        for e in d.redo.iter().rev().take(steps as usize) {
+            let mut events = cut_events(std::slice::from_ref(e));
+            events.sort_by_key(|(seq, _)| *seq);
+            let mut blocked = false;
+            for (_, event) in &events {
+                match event {
+                    CutEvent::Cut(id) => {
+                        spent.remove(id);
+                    }
+                    CutEvent::Paste(paste) => {
+                        if let Some((_, cut_id)) = paste.clip.cut_from {
+                            if spent.contains(&cut_id) {
+                                blocked = true;
+                            }
+                            spent.insert(cut_id);
+                        }
+                    }
+                }
+            }
+            if blocked {
+                break;
+            }
+            allowed += 1;
+        }
+        allowed
+    };
+    if allowed == 0 && s.doc().is_ok_and(|d| !d.redo.is_empty()) {
+        return Err(EngineError::Other(
+            "That paste can't be redone: the cut objects were pasted into another workbook, or the originals are back.".into(),
+        ));
+    }
     let d = s.doc_mut()?;
     let mut label = String::new();
-    let mut crossed_cuts = Vec::new();
-    let mut crossed_pastes = Vec::new();
+    let mut crossed = Vec::new();
     let now = d.wb.clone();
-    for _ in 0..steps {
+    for _ in 0..allowed {
         let Some(e) = d.redo.pop() else { break };
         let cur_wb = d.wb.clone();
         let cur_selection = d.selection.clone();
         label = e.label.clone();
-        d.wb = e.wb;
-        d.selection = e.selection;
+        d.wb = e.wb.clone();
+        d.selection = e.selection.clone();
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
         if let Some(top) = d.undo.last_mut() {
-            top.object_cut = e.object_cut;
-            top.object_paste = e.object_paste.clone();
+            top.object_cuts = e.object_cuts.clone();
+            top.object_pastes = e.object_pastes.clone();
         }
-        crossed_cuts.extend(e.object_cut);
-        crossed_pastes.extend(e.object_paste);
+        crossed.push(e);
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
@@ -283,15 +382,42 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
     }
     d.revision += 1;
-    // Redoing the step that made a suspended object cut removes the originals again: the
-    // cut is pending again. Redoing any other step leaves it suspended.
-    if s.object_clipboard.is_none() && s.undone_object_cut.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, id)| crossed_cuts.contains(&id)) {
-        s.object_clipboard = s.undone_object_cut.take();
+    // In the order they happened: redoing a cut makes it pending again, redoing
+    // its paste spends it again.
+    let mut events = cut_events(&crossed);
+    events.sort_by_key(|(seq, _)| *seq);
+    for (_, event) in events {
+        match event {
+            CutEvent::Cut(id) => {
+                s.spent_object_cuts.remove(&id);
+                if s.object_clipboard.is_none() && s.undone_object_cut.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, cut)| cut == id) {
+                    s.object_clipboard = s.undone_object_cut.take();
+                }
+            }
+            CutEvent::Paste(paste) => {
+                if s.object_clipboard.as_ref().is_some_and(|c| c.id == paste.clip.id) {
+                    s.object_clipboard = None;
+                }
+                if let Some((_, cut_id)) = paste.clip.cut_from {
+                    s.mark_cut_spent(cut_id);
+                }
+            }
+        }
     }
-    // Redoing a paste spends its cut again, when the pending cut is that paste's.
-    for paste in crossed_pastes {
-        if s.object_clipboard.as_ref().is_some_and(|c| c.id == paste.clip.id) {
-            s.object_clipboard = None;
+    if s.clipboard_ids() != ids_before {
+        s.clipboard_seq = s.clipboard_seq.saturating_add(1);
+    }
+    let crossed_len = crossed.len();
+    let seq_now = s.clipboard_seq;
+    if let Ok(d) = s.doc_mut() {
+        let start = d.undo.len().saturating_sub(crossed_len);
+        for e in &mut d.undo[start..] {
+            for (_, seq, _) in &mut e.object_cuts {
+                *seq = seq_now;
+            }
+            for paste in &mut e.object_pastes {
+                paste.seq = seq_now;
+            }
         }
     }
     Ok(json!({"redone": label}))

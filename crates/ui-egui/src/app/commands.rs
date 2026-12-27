@@ -10,56 +10,68 @@ impl SheetApp {
         // after the engine accepts it. Without a preset, the engine uses "bottom".
         let border_preset =
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
-        // A cut pastes once: remember the names it published, so a second Paste does not
-        // write them into cells after the object clipboard is spent.
-        let mut published_cut_names = if self.object_clipboard_published && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut()) {
-            self.object_clipboard_text.clone().flatten()
-        } else {
-            None
+        // A cut pastes once: remember the names it published, bound to that copy's
+        // identity, so a second Paste does not write them into cells after the
+        // object clipboard is spent, and the marker is only ever restored for the
+        // very transfer that left it. This follows the copy identity across any
+        // command — a macro step that copies or pastes objects included, not only
+        // a top-level `object.copy`/`object.paste`.
+        let clip_before = self.session.object_clipboard.as_ref().map(|c| (c.copy_id(), c.is_cut()));
+        let published_cut = match clip_before {
+            Some((copy_id, true)) if self.object_clipboard_published && self.object_clipboard_id == Some(copy_id) => {
+                self.object_clipboard_text.clone().flatten().map(|names| (copy_id, names))
+            }
+            _ => None,
         };
-        let spent_cut_names = if id == "object.paste" { published_cut_names.clone() } else { None };
         let r = self.run_command(id, params);
-        if r.is_ok() && spent_cut_names.is_some() {
-            self.spent_object_cut_text = spent_cut_names;
-        }
-        // Undoing the cut suspends it with the originals back on the sheet: the published
-        // names are spent the same way, so Paste does not write them into cells. Redoing
-        // the cut makes them the live cut's names again.
-        if r.is_ok() && id == "edit.undo" && published_cut_names.is_some() && self.session.object_clipboard.is_none() {
-            self.spent_object_cut_text = published_cut_names.take();
-        }
-        if r.is_ok() && id == "edit.redo" && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut()) {
-            self.spent_object_cut_text = None;
-        }
-        // Undoing the paste that spent a cut makes it pending again: the names it
-        // published are the live cut's again, not spent. Redoing that paste spends it.
-        if r.is_ok()
-            && id == "edit.undo"
-            && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut())
-            && self.spent_object_cut_text.is_some()
-        {
-            self.object_clipboard_text = Some(self.spent_object_cut_text.take());
-            self.object_clipboard_published = true;
-            self.object_clipboard_image = Some(None);
-        }
-        if r.is_ok() && id == "edit.redo" && published_cut_names.is_some() && self.session.object_clipboard.is_none() {
-            self.spent_object_cut_text = published_cut_names;
-        }
-        if r.is_ok()
-            && let Some(preset) = border_preset
-        {
-            self.grid.last_border = preset;
-        }
-        // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
-        // that GridCraft's copy is newer while that text is still there.
-        if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
-            self.clipboard_text_at_copy = self.system_clipboard_text();
-            self.cut_text = if id == "edit.cut" { self.clipboard_text_at_copy.clone() } else { None };
-            self.spent_object_cut_text = None;
-            self.forget_object_copy();
-        }
-        if id == "object.copy" && r.is_ok() {
-            self.note_object_copy();
+        if r.is_ok() {
+            let clip_after = self.session.object_clipboard.as_ref().map(|c| (c.copy_id(), c.is_cut()));
+            // The pending cut this command spent or suspended (a paste, a macro
+            // running one, undoing the cut, redoing its paste): its published
+            // names become the spent marker.
+            if let Some((copy_id, names)) = published_cut
+                && clip_after.map(|(id, _)| id) != Some(copy_id)
+            {
+                self.spent_object_cut_text = Some(names);
+                self.spent_object_cut_id = Some(copy_id);
+            }
+            // A cut pending again with the spent marker's identity (undoing its
+            // paste, redoing the cut): the names are the live cut's again. A
+            // different cut pending after an undo keeps the marker spent, so the
+            // newer transfer's host text is never claimed for the older payload.
+            if let Some((copy_id, true)) = clip_after
+                && self.spent_object_cut_id == Some(copy_id)
+                && self.spent_object_cut_text.is_some()
+            {
+                self.object_clipboard_text = Some(self.spent_object_cut_text.take());
+                self.spent_object_cut_id = None;
+                self.object_clipboard_published = true;
+                self.object_clipboard_image = Some(None);
+                self.object_clipboard_id = Some(copy_id);
+            }
+            if let Some(preset) = border_preset {
+                self.grid.last_border = preset;
+            }
+            // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
+            // that GridCraft's copy is newer while that text is still there.
+            if matches!(id, "edit.copy" | "edit.cut") {
+                self.clipboard_text_at_copy = self.system_clipboard_text();
+                self.cut_text = if id == "edit.cut" { self.clipboard_text_at_copy.clone() } else { None };
+                self.spent_object_cut_text = None;
+                self.spent_object_cut_id = None;
+                self.forget_object_copy();
+            } else if let Some((copy_id, _)) = clip_after
+                && clip_before.map(|(id, _)| id) != Some(copy_id)
+                && self.object_clipboard_id != Some(copy_id)
+            {
+                // A new object copy this command made without publishing it — a
+                // top-level `object.copy`, or a macro or script step running one:
+                // note what the system clipboard holds, so Paste pastes the
+                // objects while that text is still there instead of treating the
+                // copy as stale and clearing it. A cut re-armed by undo keeps its
+                // earlier note (its identity is already the noted one).
+                self.note_object_copy();
+            }
         }
         r
     }

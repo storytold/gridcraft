@@ -781,3 +781,82 @@ fn an_undone_object_cut_does_not_paste_its_names_into_cells() {
     assert_eq!(object_count(&h), before, "nothing pasted");
     assert_eq!(kept(&h), Value::text("keep me"), "the names were not written into the cell");
 }
+
+#[test]
+fn a_macro_object_copy_is_noted_for_paste() {
+    let (mut h, o) = fixture();
+    // The system clipboard holds text when the macro copies: Paste must still
+    // paste the macro's cut objects, not write that text into cells and drop them.
+    h.state_mut().services.paste_text = Some(Box::new(|| Some("host text".to_string())));
+    h.state_mut()
+        .run(
+            "macro.save",
+            json!({ "name": "CutShape", "steps": [{ "command": "object.copy", "params": { "kind": "shape", "id": o.shape.id, "cut": true } }] }),
+        )
+        .unwrap();
+    let before = object_count(&h);
+    h.state_mut().run("macro.run", json!({ "name": "CutShape", "overwrite": true })).unwrap();
+    assert!(!exists(&h, o.shape), "the macro cut the shape");
+    h.state_mut().run("selection.set", json!({ "cell": "R30" })).unwrap();
+    h.state_mut().paste_external("host text".to_string());
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before, "the cut objects pasted back");
+    assert_eq!(kept(&h), Value::text("keep me"), "the host text was not written into the cell");
+}
+
+#[test]
+fn a_macro_object_paste_tracks_the_spent_cut() {
+    let (mut h, o) = fixture();
+    let p = rect(&h, o.shape).center();
+    click(&mut h, p);
+    let before = object_count(&h);
+    h.input_mut().events.push(Event::Cut);
+    h.step();
+    assert!(!exists(&h, o.shape), "the cut removed the shape");
+    let published: Vec<String> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(published.len(), 1, "the object name was published: {published:?}");
+    // A macro spends the cut: the published names are spent with it, so the next
+    // Paste does not write them into cells.
+    h.state_mut().run("macro.save", json!({ "name": "PasteIt", "steps": [{ "command": "object.paste", "params": {} }] })).unwrap();
+    h.state_mut().run("macro.run", json!({ "name": "PasteIt" })).unwrap();
+    assert_eq!(object_count(&h), before, "the macro pasted the cut back");
+    h.state_mut().run("selection.set", json!({ "cell": "R30" })).unwrap();
+    h.input_mut().events.push(Event::Paste(published[0].clone()));
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before, "nothing pasted the second time");
+    assert_eq!(kept(&h), Value::text("keep me"), "the names were not written into the cell");
+}
+
+#[test]
+fn copy_as_markdown_clears_a_suspended_object_cut() {
+    let (mut h, o) = fixture();
+    let p = rect(&h, o.shape).center();
+    click(&mut h, p);
+    let before = object_count(&h);
+    h.input_mut().events.push(Event::Cut);
+    h.step();
+    assert!(!exists(&h, o.shape), "the cut removed the shape");
+    // Undo suspends the cut with the original back; Copy as Markdown then
+    // replaces the clipboard, so Redo must not revive the cut over it.
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert!(exists(&h, o.shape), "undo brought the shape back");
+    h.state_mut().run("selection.set", json!({ "cell": "R30" })).unwrap();
+    let ctx = egui::Context::default();
+    h.state_mut().copy_to_clipboard(&ctx, "edit.copyMarkdown");
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert!(!exists(&h, o.shape), "redo cut the shape again");
+    // No clipboard readers in this harness: Paste uses the internal clipboard,
+    // which the Markdown copy replaced — the cut does not paste.
+    h.state_mut().paste_from_clipboard();
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before - 1, "the suspended cut was not revived");
+}

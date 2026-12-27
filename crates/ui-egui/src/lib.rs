@@ -375,6 +375,12 @@ pub struct SheetApp {
     /// the names are still there, and a second Paste must not write them into cells. Cleared
     /// by the next copy.
     spent_object_cut_text: Option<String>,
+    /// The copy identity `spent_object_cut_text` belongs to, and the one
+    /// `object_clipboard_text` was noted or published for: a marker is only ever
+    /// restored for the very transfer that left it, never assigned to a different
+    /// cut that happens to be pending after an undo.
+    spent_object_cut_id: Option<u64>,
+    object_clipboard_id: Option<u64>,
     /// Whether `object_clipboard_text` is the names this window published for the object
     /// copy, rather than text it merely sampled from the system clipboard when a script
     /// copied: only published names become the spent-cut marker, so pre-existing host

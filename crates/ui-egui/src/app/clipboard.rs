@@ -19,11 +19,14 @@ impl SheetApp {
         // The system clipboard gets this copy, so its text decides what Paste pastes.
         self.clipboard_text_at_copy = None;
         self.spent_object_cut_text = None;
+        self.spent_object_cut_id = None;
         self.forget_object_copy();
         self.cut_text = (command == "edit.cut").then(|| text.replace("\r\n", "\n"));
         if markdown {
-            // Plain Markdown replaces the prior host copy, including a pending GridCraft cut.
+            // Plain Markdown replaces the prior host copy, including a pending or
+            // suspended GridCraft cut: a later Redo must not revive the cut over it.
             self.session.clipboard = None;
+            self.session.note_clipboard_replaced();
             self.toast = Some(("Copied as Markdown".into(), crate::now_ms()));
         }
         if let Some(html) = result.get("html").and_then(Json::as_str)
@@ -54,7 +57,9 @@ impl SheetApp {
                     self.object_clipboard_text = Some(Some(names));
                     self.object_clipboard_published = true;
                     self.object_clipboard_image = Some(None);
+                    self.object_clipboard_id = self.session.object_clipboard.as_ref().map(|c| c.copy_id());
                     self.spent_object_cut_text = None;
+                    self.spent_object_cut_id = None;
                 }
                 if cut {
                     self.selected_objects.clear();
@@ -102,7 +107,9 @@ impl SheetApp {
         self.object_clipboard_text = Some(self.system_clipboard_text());
         self.object_clipboard_published = false;
         self.object_clipboard_image = Some(self.services.paste_image.as_mut().and_then(|read| read()).map(|image| picture_fingerprint(&image)));
+        self.object_clipboard_id = self.session.object_clipboard.as_ref().map(|c| c.copy_id());
         self.spent_object_cut_text = None;
+        self.spent_object_cut_id = None;
         self.clipboard_text_at_copy = None;
         self.cut_text = None;
     }
@@ -113,13 +120,21 @@ impl SheetApp {
         self.object_clipboard_text = None;
         self.object_clipboard_published = false;
         self.object_clipboard_image = None;
-        self.session.object_clipboard = None;
+        self.object_clipboard_id = None;
+        // The suspended cut goes too: whatever replaced this copy replaced it as
+        // well, so a later Redo cannot revive it over the newer clipboard.
+        self.session.clear_object_clipboard();
     }
 
     /// Whether Paste should paste the copied objects rather than the system clipboard's
     /// `text`: the object copy is current and the clipboard still holds what it held then.
     fn object_copy_is_current(&self, text: Option<&str>) -> bool {
-        if self.session.object_clipboard.is_none() {
+        let Some(clip) = &self.session.object_clipboard else {
+            return false;
+        };
+        // A note taken for a different copy (one made since, by a macro step or a
+        // script this window did not note) does not vouch for this one.
+        if self.object_clipboard_text.is_some() && self.object_clipboard_id != Some(clip.copy_id()) {
             return false;
         }
         match (&self.object_clipboard_text, text) {
@@ -306,29 +321,38 @@ fn encode_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
 /// Translucent colours cannot hash exactly: the same picture read through two host
 /// paths (straight alpha, or premultiplied and rounded back) differs by a step or
 /// two per channel, and any quantisation bucket has a boundary such a step crosses.
-/// They are summed premultiplied instead and compared within a step per pixel, so a
-/// translucent picture that differs only within that tolerance is taken for the same
-/// one — the objects paste instead of it, as with a newly copied identical picture.
-#[derive(Clone, Copy, Debug)]
+/// Their premultiplied colours are summed by row and by column instead, each sum
+/// compared within a step per translucent pixel in that row or column: the sums
+/// keep where the colours are (reversing two pixels moves them between columns),
+/// while a rearrangement that preserves every row and column sum, or a translucent
+/// picture differing only within that tolerance, is taken for the same one — the
+/// objects paste instead of it, as with a newly copied identical picture.
+#[derive(Clone, Debug)]
 pub(crate) struct PictureFingerprint {
     hash: u64,
     translucent: u64,
-    sums: [u64; 3],
+    rows: Vec<([u32; 3], u32)>,
+    cols: Vec<([u32; 3], u32)>,
 }
 
 impl PictureFingerprint {
     pub(crate) fn matches(&self, other: &PictureFingerprint) -> bool {
-        self.hash == other.hash
-            && self.translucent == other.translucent
-            && self.sums.iter().zip(&other.sums).all(|(a, b)| a.abs_diff(*b) <= self.translucent)
+        fn sums_match(a: &[([u32; 3], u32)], b: &[([u32; 3], u32)]) -> bool {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|((sums, count), (other_sums, other_count))| {
+                    count == other_count && sums.iter().zip(other_sums).all(|(x, y)| x.abs_diff(*y) <= *count)
+                })
+        }
+        self.hash == other.hash && self.translucent == other.translucent && sums_match(&self.rows, &other.rows) && sums_match(&self.cols, &other.cols)
     }
 }
 
 fn fingerprint(w: u32, h: u32, rgba: impl Iterator<Item = [u8; 4]>) -> PictureFingerprint {
     let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ (u64::from(w) << 32 | u64::from(h));
     let mut translucent = 0u64;
-    let mut sums = [0u64; 3];
-    for px in rgba {
+    let mut rows = vec![([0u32; 3], 0u32); h as usize];
+    let mut cols = vec![([0u32; 3], 0u32); w as usize];
+    for (i, px) in rgba.enumerate() {
         hash ^= u64::from(px[3]);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         if px[3] == 255 {
@@ -338,12 +362,18 @@ fn fingerprint(w: u32, h: u32, rgba: impl Iterator<Item = [u8; 4]>) -> PictureFi
             }
         } else {
             translucent += 1;
-            for (sum, channel) in sums.iter_mut().zip(&px[..3]) {
-                *sum += (u64::from(*channel) * u64::from(px[3]) + 127) / 255;
+            let (x, y) = if w == 0 { (0, 0) } else { (i % w as usize, i / w as usize) };
+            for (sum, channel) in rows[y].0.iter_mut().zip(&px[..3]) {
+                *sum += (u32::from(*channel) * u32::from(px[3]) + 127) / 255;
             }
+            rows[y].1 += 1;
+            for (sum, channel) in cols[x].0.iter_mut().zip(&px[..3]) {
+                *sum += (u32::from(*channel) * u32::from(px[3]) + 127) / 255;
+            }
+            cols[x].1 += 1;
         }
     }
-    PictureFingerprint { hash, translucent, sums }
+    PictureFingerprint { hash, translucent, rows, cols }
 }
 
 fn picture_fingerprint(image: &image::RgbaImage) -> PictureFingerprint {
@@ -372,5 +402,10 @@ mod tests {
         // A clearly different translucent picture is told apart.
         let other = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 128]));
         assert!(!picture_fingerprint(&straight).matches(&picture_fingerprint(&other)));
+        // Where the colours are counts: the same two translucent pixels reversed
+        // are a different picture, not the one that was there at the copy.
+        let a = image::RgbaImage::from_fn(2, 1, |x, _| if x == 0 { image::Rgba([255, 0, 0, 128]) } else { image::Rgba([0, 0, 255, 128]) });
+        let b = image::RgbaImage::from_fn(2, 1, |x, _| if x == 0 { image::Rgba([0, 0, 255, 128]) } else { image::Rgba([255, 0, 0, 128]) });
+        assert!(!picture_fingerprint(&a).matches(&picture_fingerprint(&b)), "reversed translucent pixels differ");
     }
 }

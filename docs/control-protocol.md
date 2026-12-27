@@ -116,7 +116,9 @@ of `object.delete`, `object.move`, `object.setAnchorMode` and the `arrange.*` co
 `{objects: [{kind, id}...]}` to act on several objects at once; the ones that change the
 workbook (`object.duplicate`, `object.delete`, `object.move`, and `object.copy` with
 `cut: true`) do so as one undo step, while a plain `object.copy` only fills the clipboard.
-`object.paste` pastes what `object.copy` copied. An
+`object.paste` pastes what `object.copy` copied; a cut pastes once. Inside a workbook
+macro, `object.paste` pastes only objects copied from that macro's own workbook, never
+whatever another workbook last copied. An
 equation is a shape too, so its id works under `shape`; a plain shape's id given as `equation`,
 a `kind` that is present but not one of these names (`null` included), or an id of no object of
 the kind, is an error. `arrange.align` and `arrange.group` check every id in `ids` the same way;

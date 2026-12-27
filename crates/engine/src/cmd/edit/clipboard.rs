@@ -63,6 +63,7 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let (doc_uid, trust) = (d.uid, d.trust);
     let id = s.next_clipboard_id();
     let clip = Clipboard { id, wb, sheet, range, cut, doc_uid, text: text.clone(), areas, selected, trust };
+    s.clipboard_seq = s.clipboard_seq.saturating_add(1);
     s.clipboard = Some(clip);
     // One copy at a time: copying cells replaces any copied objects.
     s.object_clipboard = None;
@@ -314,6 +315,7 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 pub(super) fn clear_clipboard(s: &mut Session, _: &Json) -> Result<Json> {
+    s.clipboard_seq = s.clipboard_seq.saturating_add(1);
     s.clipboard = None;
     s.object_clipboard = None;
     s.undone_object_cut = None;
@@ -355,7 +357,12 @@ pub(super) fn paste(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let to = cell_param_on(s, p, "to", sheet)?.ok_or_else(|| bad("range.move", "missing `to`"))?;
+    // The temporary cut below replaces the whole clipboard, objects included: a
+    // refused move puts all of it back, not only the cells.
     let kept = s.clipboard.take();
+    let kept_objects = s.object_clipboard.clone();
+    let kept_undone = s.undone_object_cut.clone();
+    let kept_seq = s.clipboard_seq;
     let moved = cut(s, p).and_then(|_| {
         let src = s.clipboard.as_ref().map(|c| c.range).unwrap_or_default();
         let dest = to.offset(i64::from(src.height()) - 1, i64::from(src.width()) - 1).map(|end| RangeRef::new(to, end));
@@ -378,6 +385,9 @@ pub(super) fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
     });
     if moved.is_err() {
         s.clipboard = kept;
+        s.object_clipboard = kept_objects;
+        s.undone_object_cut = kept_undone;
+        s.clipboard_seq = kept_seq;
     }
     moved
 }

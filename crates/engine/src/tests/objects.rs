@@ -1028,3 +1028,258 @@ fn a_pasted_button_brings_its_macro_with_it() {
     let names: Vec<_> = s.doc().unwrap().wb.macros.iter().map(|m| m.name.clone()).collect();
     assert_eq!(names, ["Mark"], "installed once, under its own name");
 }
+
+fn insert_shape(s: &mut Session, at: &str) -> u32 {
+    id_of(&s.execute("insert.shape", json!({ "kind": "rectangle", "at": at })).unwrap(), "shape")
+}
+
+fn shape_count(s: &Session) -> usize {
+    sheet(s, 0).shapes.len()
+}
+
+#[test]
+fn undoing_a_cut_and_its_paste_together_leaves_the_cut_suspended() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the cut pasted back");
+    // Undoing both steps restores the original; the cut must not also be pending
+    // beside it.
+    s.execute("edit.undo", json!({ "steps": 2 })).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    assert!(s.object_clipboard.is_none(), "the cut is suspended, not pending");
+    assert!(s.execute("object.paste", json!({})).is_err(), "no duplicate pastes beside the original");
+    // Redoing both cuts and pastes again, still one shape.
+    s.execute("edit.redo", json!({ "steps": 2 })).unwrap();
+    assert_eq!(shape_count(&s), 1);
+    assert!(s.execute("object.paste", json!({})).is_err(), "the cut was spent by the redo");
+}
+
+#[test]
+fn a_rolled_back_paste_leaves_no_record_for_an_unrelated_step() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    let token = s.group_begin("Paste").unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    s.group_rollback(token).unwrap();
+    assert_eq!(shape_count(&s), 0, "the rollback took the paste back");
+    assert!(s.object_clipboard.is_some(), "the cut is pending again");
+    // An unrelated edit, undone and redone, must not spend the restored cut.
+    s.execute("cell.set", json!({ "cell": "A1", "input": "x" })).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(s.object_clipboard.is_some(), "the unrelated redo did not spend the cut");
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the cut still pastes");
+}
+
+#[test]
+fn redirecting_a_cut_after_undo_blocks_redo_in_the_first_destination() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "pasted into the first destination");
+    // Undo there re-arms the cut; pasting into a second destination spends it.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.object_clipboard.is_some(), "the cut is pending again");
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "pasted into the second destination");
+    // Redo in the first destination must not recreate its copy as well.
+    s.set_active(1);
+    assert!(s.execute("edit.redo", json!({})).is_err(), "the redirected paste cannot redo");
+    assert_eq!(shape_count(&s), 0, "the first destination stays empty");
+    // Undoing the second paste frees the transfer: the first redo works again.
+    s.set_active(2);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.set_active(1);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "redo pastes once the transfer is free");
+    s.set_active(2);
+    assert!(s.execute("edit.redo", json!({})).is_err(), "and now the second destination cannot redo");
+    assert_eq!(shape_count(&s), 0);
+}
+
+#[test]
+fn undoing_an_older_paste_does_not_re_arm_it_over_a_newer_transfer() {
+    let mut s = s();
+    let first = insert_shape(&mut s, "B2");
+    let second = insert_shape(&mut s, "B6");
+    s.execute("object.copy", json!({ "kind": "shape", "id": first, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    // A second cut, pasted into a third workbook: the clipboard is empty again,
+    // just as the first paste left it, but it is a newer transfer.
+    s.set_active(0);
+    s.execute("object.copy", json!({ "kind": "shape", "id": second, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1);
+    // Undoing the older destination does not re-arm the older cut.
+    s.set_active(1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the older paste is undone");
+    assert!(s.object_clipboard.is_none(), "the older cut is not pending again");
+    assert!(s.execute("object.paste", json!({})).is_err());
+    // Undoing the newer paste still re-arms its own cut.
+    s.set_active(2);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.object_clipboard.is_some(), "the newer cut is pending again");
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1);
+}
+
+#[test]
+fn a_macro_pastes_only_objects_copied_from_its_own_workbook() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    // Another workbook's macro must not import the pending cut: approving the
+    // macro never authorised whatever happens to be copied on a later run.
+    s.new_workbook();
+    s.execute("macro.save", json!({ "name": "PasteIt", "steps": [{ "command": "object.paste", "params": {} }] })).unwrap();
+    assert!(s.execute("macro.run", json!({ "name": "PasteIt" })).is_err(), "the macro cannot import the cut");
+    assert_eq!(shape_count(&s), 0, "nothing was pasted");
+    assert!(s.object_clipboard.is_some(), "the cut is still pending for the person");
+    // The person can still paste it there themselves.
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1);
+    // A copy made in the macro's own workbook pastes in the macro, and undoing
+    // the macro re-arms a cut it spent (the metadata is on the macro's step).
+    let own = insert_shape(&mut s, "B6");
+    s.execute("object.copy", json!({ "kind": "shape", "id": own, "cut": true })).unwrap();
+    s.execute("macro.run", json!({ "name": "PasteIt" })).unwrap();
+    assert_eq!(shape_count(&s), 2, "the macro pasted its own workbook's cut");
+    assert!(s.object_clipboard.is_none(), "the macro spent the cut");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "undoing the macro took its paste back");
+    assert!(s.object_clipboard.is_some(), "and re-armed the cut");
+    // A macro that copies and pastes in one run works too. `own` was cut and is
+    // pending, not on the sheet; paste it back first.
+    s.execute("object.paste", json!({})).unwrap();
+    let back = sheet(&s, 0).shapes.last().unwrap().id;
+    s.execute(
+        "macro.save",
+        json!({ "name": "CopyPaste", "steps": [
+            { "command": "object.copy", "params": { "kind": "shape", "id": back } },
+            { "command": "object.paste", "params": {} },
+        ] }),
+    )
+    .unwrap();
+    let before = shape_count(&s);
+    s.execute("macro.run", json!({ "name": "CopyPaste" })).unwrap();
+    assert_eq!(shape_count(&s), before + 1, "the macro copied and pasted within its workbook");
+}
+
+#[test]
+fn a_macro_preview_does_not_spend_a_cut_it_would_paste() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("macro.save", json!({ "name": "PasteIt", "steps": [{ "command": "object.paste", "params": {} }] })).unwrap();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.execute("macro.check", json!({ "name": "PasteIt" })).unwrap();
+    assert_eq!(shape_count(&s), 0, "the preview pasted nothing");
+    assert!(s.object_clipboard.is_some(), "the cut is still pending after the preview");
+    s.execute("macro.run", json!({ "name": "PasteIt" })).unwrap();
+    assert_eq!(shape_count(&s), 1, "the run pasted it");
+}
+
+#[test]
+fn a_refused_range_move_keeps_a_pending_object_cut() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "D2");
+    s.execute("range.setValues", json!({ "range": "A1", "values": [["a", "b"]] })).unwrap();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    // B1 is occupied: the move asks first and changes nothing, clipboard included.
+    assert!(s.execute("range.move", json!({ "range": "A1", "to": "B1" })).is_err());
+    assert!(s.object_clipboard.is_some(), "the pending cut survived the refused move");
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the cut still pastes");
+}
+
+fn button_with_macro(s: &mut Session, input: &str) -> u32 {
+    s.execute("macro.save", json!({ "name": "Mark", "steps": [{ "command": "cell.set", "params": { "cell": "A1", "input": input } }] })).unwrap();
+    id_of(&s.execute("insert.button", json!({ "at": "B2", "text": "Mark", "macro": "Mark" })).unwrap(), "control")
+}
+
+#[test]
+fn repeated_pastes_reuse_the_macro_installed_under_a_conflict_name() {
+    let mut s = s();
+    let button = button_with_macro(&mut s, "source");
+    s.execute("object.copy", json!({ "kind": "control", "id": button })).unwrap();
+    s.new_workbook();
+    s.execute("macro.save", json!({ "name": "Mark", "steps": [{ "command": "cell.set", "params": { "cell": "A1", "input": "destination" } }] }))
+        .unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    let names: Vec<_> = s.doc().unwrap().wb.macros.iter().map(|m| m.name.clone()).collect();
+    assert_eq!(names, ["Mark", "Mark (2)"], "the identical installed macro is reused, not installed again");
+    assert_eq!(sheet(&s, 0).controls.len(), 3, "every paste landed");
+}
+
+#[test]
+fn a_pasted_macro_avoids_a_name_kept_in_a_newer_format() {
+    let mut s = s();
+    let button = button_with_macro(&mut s, "source");
+    s.execute("object.copy", json!({ "kind": "control", "id": button })).unwrap();
+    s.new_workbook();
+    // As if this workbook held a macro called Mark in a format this build keeps
+    // unread: the name is taken, so the button's macro installs under a fresh one.
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).macros_unread = std::sync::Arc::new(vec![json!({ "name": "Mark", "v": 999 })]);
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    let names: Vec<_> = s.doc().unwrap().wb.macros.iter().map(|m| m.name.clone()).collect();
+    assert_eq!(names, ["Mark (2)"], "installed beside the kept macro, not over its name");
+    s.execute("control.press", json!({ "id": pasted[0].id })).unwrap();
+    assert_eq!(
+        s.doc().unwrap().wb.sheet(0).unwrap().cell(at("A1")).map(|c| c.value.clone()),
+        Some(gridcraft_core::Value::text("source")),
+        "pressing it ran the source macro"
+    );
+}
+
+#[test]
+fn macros_kept_in_a_newer_format_count_towards_the_paste_limit() {
+    let mut s = s();
+    let button = button_with_macro(&mut s, "source");
+    s.execute("object.copy", json!({ "kind": "control", "id": button })).unwrap();
+    s.new_workbook();
+    let kept: Vec<_> = (0..gridcraft_model::MAX_MACROS).map(|i| json!({ "name": format!("Future{i}"), "v": 999 })).collect();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).macros_unread = std::sync::Arc::new(kept);
+    assert!(s.execute("object.paste", json!({})).is_err(), "no room beside the kept macros");
+    assert!(sheet(&s, 0).controls.is_empty(), "nothing was pasted");
+    assert!(s.doc().unwrap().wb.macros.is_empty(), "no macro was installed");
+    assert!(s.object_clipboard.is_some(), "the copy is kept");
+}
+
+#[test]
+fn a_macro_that_only_fits_under_its_own_name_is_refused_on_rename() {
+    let mut s = s();
+    // A source macro serialising to exactly the largest item a save can hold:
+    // renaming it for a conflict would push it past the limit.
+    let step = |input: String| gridcraft_model::Step {
+        kind: gridcraft_model::StepKind::Command { id: "cell.set".into(), params: json!({ "cell": "A1", "input": input }) },
+        enabled: true,
+        breakpoint: false,
+        note: String::new(),
+    };
+    let mut mac = gridcraft_model::Macro { name: "Mark".into(), steps: vec![step(String::new())], ..Default::default() };
+    let base = crate::macros::macro_json(&mac).to_string().chars().count();
+    mac.steps = vec![step("x".repeat(crate::cmd::stash::MAX_ITEM_CHARS - base))];
+    assert_eq!(crate::macros::macro_json(&mac).to_string().chars().count(), crate::cmd::stash::MAX_ITEM_CHARS);
+    assert!(crate::macros::check(&mac).is_ok(), "it fits under its own name");
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).macros.push(mac);
+    let button = id_of(&s.execute("insert.button", json!({ "at": "B2", "text": "Mark", "macro": "Mark" })).unwrap(), "control");
+    s.execute("object.copy", json!({ "kind": "control", "id": button })).unwrap();
+    s.new_workbook();
+    s.execute("macro.save", json!({ "name": "Mark", "steps": [{ "command": "cell.set", "params": { "cell": "A1", "input": "destination" } }] }))
+        .unwrap();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the renamed macro would not save, so the paste is refused");
+    assert!(sheet(&s, 0).controls.is_empty(), "nothing was pasted");
+    assert_eq!(s.doc().unwrap().wb.macros.len(), 1, "no oversized macro was installed");
+    assert!(s.object_clipboard.is_some(), "the copy is kept");
+}
