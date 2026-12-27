@@ -123,7 +123,7 @@ fn cell_get(s: &mut Session, p: &Json) -> Result<Json> {
     let c = cell_param_on(s, p, "cell", sheet)?.unwrap_or(d.selection.active);
     let cell = sh.cell(c);
     let style = d.wb.styles.get(sh.style_id(c));
-    Ok(json!({
+    let mut result = json!({
         "cell": c.a1(),
         "value": value_json(&sh.value(c)),
         "type": if sh.cell_pictures.contains_key(&c) { "picture" } else { match sh.value(c) { Value::Empty => "empty", Value::Number(_) => "number", Value::Text(_) => "text", Value::Bool(_) => "boolean", Value::Error(_) => "error", Value::Array(_) => "array" } },
@@ -144,7 +144,11 @@ fn cell_get(s: &mut Session, p: &Json) -> Result<Json> {
             "preview": py.output.as_ref().map(|o| o.preview.as_str()),
             "stale": py.stale,
         })),
-    }))
+    });
+    if let Some(reason) = sh.cells.error_detail(c) {
+        result["errorDetail"] = json!(reason);
+    }
+    Ok(result)
 }
 
 fn sel_stats(s: &mut Session, _: &Json) -> Result<Json> {

@@ -131,11 +131,23 @@ pub enum PivotShowAs {
     Rank,
 }
 
+/// How a field in the Values area was selected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PivotValueOrigin {
+    /// Older workbooks stored names without recording what they referred to.
+    #[default]
+    Unknown,
+    Source,
+    Calculated,
+}
+
 /// A field in the Values area.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PivotValue {
     pub source_col: String,
+    /// The field's identity at selection or import, independent of later header edits.
+    pub origin: PivotValueOrigin,
     pub func: PivotFunc,
     /// Caption, e.g. "Sum of Sales".
     pub name: String,
@@ -211,6 +223,11 @@ pub struct PivotTable {
     /// Position of Σ Values among the row fields (`None` = after the last). Only used with
     /// `values_on_rows`: in Columns Σ Values always comes after the last column field.
     pub values_position: Option<usize>,
+    /// Raw header names proven when their role was selected: lowercase (ASCII) stored name to the
+    /// source column index and the header displayed at that time. Stored in the native format
+    /// and in GridCraft's XLSX pivot table extension when the cache still matches the proof.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub alias_proofs: std::collections::BTreeMap<String, (usize, String)>,
 }
 
 /// A calculated field: a formula over other fields (`=Sales*0.1`, `='Unit Price'*Units`). As in
@@ -221,6 +238,15 @@ pub struct PivotCalcField {
     pub name: String,
     /// Formula text, starting with `=`.
     pub formula: String,
+}
+
+impl PivotTable {
+    /// A possible name collision, not proof that the value selected this calculation.
+    /// Repair and XLSX export must agree even when imported names have outer spaces.
+    pub fn has_calculated_name_alias(&self, name: &str) -> bool {
+        let key = name.trim().to_lowercase();
+        self.calculated_fields.iter().any(|field| field.name.trim().to_lowercase() == key)
+    }
 }
 
 /// One value cell of a computed PivotTable report: the value field, the row and column items
@@ -391,6 +417,7 @@ impl Default for PivotTable {
             data_index: PivotLookup::default(),
             values_on_rows: false,
             values_position: None,
+            alias_proofs: Default::default(),
         }
     }
 }

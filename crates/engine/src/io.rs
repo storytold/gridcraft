@@ -604,6 +604,7 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         // the VBA project, so any other name saves without it, as Excel does.
         // Macros, and button actions xlsx has no place for, travel in hidden names.
         FileKind::Xlsx => {
+            crate::pivot::validate_xlsx_source_bindings(wb).map_err(EngineError::Other)?;
             let named = crate::macros::with_names(wb)?;
             let named = match crate::cmd::controls::with_action_names(named.as_ref().unwrap_or(wb))? {
                 Some(w) => Some(w),

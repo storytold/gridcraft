@@ -1060,9 +1060,12 @@ fn error_checking(s: &mut Session, _: &Json) -> Result<Json> {
     for sh in &d.wb.sheets {
         for (c, cell) in sh.cells.iter() {
             if let Some(e) = cell.value.as_error() {
-                out.push(
-                    json!({"sheet": sh.name, "cell": c.a1(), "error": e.as_str(), "formula": cell.formula.as_ref().map(|f| format!("={}", f.text))}),
-                );
+                let mut entry =
+                    json!({"sheet": sh.name, "cell": c.a1(), "error": e.as_str(), "formula": cell.formula.as_ref().map(|f| format!("={}", f.text))});
+                if let Some(reason) = sh.cells.error_detail(c) {
+                    entry["errorDetail"] = json!(reason);
+                }
+                out.push(entry);
             }
             if out.len() >= 10_000 {
                 break;

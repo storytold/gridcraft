@@ -7,8 +7,10 @@
 //! bare (`Sales`) or in single quotes (`'Unit Price'`); cell references and defined names are not
 //! allowed. A calculated field may use other calculated fields; a cycle evaluates to `#REF!`.
 
+use std::collections::{BTreeSet, HashMap};
+
 use gridcraft_core::{CellError, CellRef, Value};
-use gridcraft_formula::Expr;
+use gridcraft_formula::{Expr, RefKind, Reference, SheetSel, UnOp};
 use gridcraft_model::{PivotTable, Workbook};
 
 /// Longest formula accepted.
@@ -30,11 +32,30 @@ pub struct Compiled {
     pub body: Expr,
     /// Canonical names of the fields used.
     pub refs: Vec<String>,
+    /// Spellings exported to XLSX. Different spellings can
+    /// resolve to one slot even when they name different cache fields.
+    written: BTreeSet<String>,
+    /// Quoted field names, unescaped, with their character spans in the original formula.
+    /// The spans include the quotes and are in ascending order.
+    quoted: Vec<(std::ops::Range<usize>, String)>,
 }
 
 /// Parses a calculated-field formula. `field` maps a written name to the canonical name of a
 /// source or calculated field.
 pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<Compiled, String> {
+    compile_with_names(formula, field, &[])
+}
+
+fn compile_with_names(formula: &str, field: &dyn Fn(&str) -> Option<String>, names: &[String]) -> Result<Compiled, String> {
+    // Diagnose only unresolved field references. A bare token may still parse
+    // as a literal such as TRUE, even when two padded names resemble it.
+    let ambiguity = |name: &str| {
+        let trimmed = name.trim();
+        names.iter().filter(|n| n.trim().eq_ignore_ascii_case(trimmed)).nth(1)?;
+        Some(format!("The reference '{name}' is ambiguous. Use the exact field name in single quotes, including any outer spaces."))
+    };
+    let unresolved = |name: &str| ambiguity(name).unwrap_or_else(|| format!("There's no field named '{name}'."));
+    let invalid_ref = || "A calculated field can't refer to cells or tables; use field names.".to_string();
     let text = formula.trim();
     let text = text.strip_prefix('=').unwrap_or(text).trim();
     if text.is_empty() {
@@ -44,14 +65,19 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
         return Err("The formula is too long.".into());
     }
     let chars: Vec<char> = text.chars().collect();
+    // Characters before `text` in the original formula: only its end is aligned with `text`.
+    let lead = formula.trim_end().chars().count() - chars.len();
+    let mut quoted = Vec::new();
     let at = |i: usize| chars.get(i).copied();
     let mut out = String::with_capacity(text.len() + 16);
     let mut refs: Vec<String> = Vec::new();
-    let slot = |name: String, refs: &mut Vec<String>| -> String {
+    let mut written = BTreeSet::new();
+    let mut slot = |name: String, spelling: String| -> String {
         let i = refs.iter().position(|r| r.eq_ignore_ascii_case(&name)).unwrap_or_else(|| {
             refs.push(name);
             refs.len() - 1
         });
+        written.insert(spelling);
         placeholder(i)
     };
     let mut i = 0;
@@ -80,6 +106,7 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
                 }
             }
             '\'' => {
+                let start = i;
                 let mut name = String::new();
                 i += 1;
                 loop {
@@ -99,8 +126,9 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
                         }
                     }
                 }
-                let canon = field(&name).ok_or_else(|| format!("There's no field named '{name}'."))?;
-                out.push_str(&slot(canon, &mut refs));
+                let canon = field(&name).ok_or_else(|| unresolved(&name))?;
+                quoted.push((lead + start..lead + i, name.clone()));
+                out.push_str(&slot(canon, name));
             }
             c if c.is_ascii_digit() || (c == '.' && at(i + 1).is_some_and(|d| d.is_ascii_digit())) => {
                 while at(i).is_some_and(|d| d.is_ascii_digit() || d == '.') {
@@ -133,7 +161,7 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
                 }
                 let is_call = at(j) == Some('(');
                 match field(&word) {
-                    Some(canon) if !is_call => out.push_str(&slot(canon, &mut refs)),
+                    Some(canon) if !is_call => out.push_str(&slot(canon, word)),
                     _ => out.push_str(&word),
                 }
             }
@@ -151,8 +179,24 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
         }
         match e {
             Expr::Name(n) if n.starts_with(PREFIX) => {}
-            Expr::Name(n) => problem = Some(format!("There's no field named '{n}'.")),
-            Expr::Ref(_) | Expr::Struct(_) => problem = Some("A calculated field can't refer to cells or tables; use field names.".into()),
+            Expr::Name(n) => problem = Some(unresolved(n)),
+            // The spill operator requires a real address, even when a field
+            // has a similar name.
+            Expr::Unary(UnOp::Spill, arg) if matches!(arg.as_ref(), Expr::Ref(_)) => problem = Some(invalid_ref()),
+            // Bare fields like Q1 can also parse as local cell addresses.
+            Expr::Ref(Reference { sheet: SheetSel::Current, kind: RefKind::Cell(a) }) if !a.row_abs && !a.col_abs => {
+                // Only on failure, recover the original word. Q01 and Q1 are
+                // distinct names and a sheet qualifier is not a field.
+                use gridcraft_formula::lexer::{Tok, tokenize};
+                let written = tokenize(&out).ok().and_then(|tokens| {
+                    tokens.into_iter().find_map(|token| match token.tok {
+                        Tok::Word(word) if CellRef::parse(&word) == Some(a.cell()) => Some(word),
+                        _ => None,
+                    })
+                });
+                problem = Some(written.as_deref().and_then(ambiguity).unwrap_or_else(invalid_ref));
+            }
+            Expr::Ref(_) | Expr::Struct(_) => problem = Some(invalid_ref()),
             // Evaluated once per group and per report, with only the first value kept: Excel does not
             // allow functions that need arrays in a calculated field, and these build one from scalars.
             Expr::Call(f, _) if matches!(f.as_str(), "SEQUENCE" | "RANDARRAY" | "MAKEARRAY" | "EXPAND" | "MUNIT") => {
@@ -163,7 +207,7 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
     });
     match problem {
         Some(p) => Err(p),
-        None => Ok(Compiled { body, refs }),
+        None => Ok(Compiled { body, refs, written, quoted }),
     }
 }
 
@@ -180,6 +224,10 @@ fn literal(v: &Value) -> Expr {
 
 /// Evaluates a compiled formula with the given field values (in `refs` order).
 pub fn eval(wb: &Workbook, c: &Compiled, args: &[Value]) -> Value {
+    eval_at(wb, c, args, gridcraft_calc::now_serial())
+}
+
+fn eval_at(wb: &Workbook, c: &Compiled, args: &[Value], now: f64) -> Value {
     let expr = if c.refs.is_empty() {
         c.body.clone()
     } else {
@@ -191,7 +239,7 @@ pub fn eval(wb: &Workbook, c: &Compiled, args: &[Value]) -> Value {
         call.push(c.body.clone());
         Expr::Call("LET".into(), call)
     };
-    match gridcraft_calc::recalc::evaluate_expr(wb, 0, CellRef::default(), &expr).scalar() {
+    match gridcraft_calc::recalc::evaluate_expr_with_now(wb, 0, CellRef::default(), &expr, now).scalar() {
         Value::Empty => Value::Number(0.0),
         v => v,
     }
@@ -201,26 +249,186 @@ pub fn eval(wb: &Workbook, c: &Compiled, args: &[Value]) -> Value {
 pub struct CalcSet {
     names: Vec<String>,
     compiled: Vec<Result<Compiled, String>>,
+    source_columns: HashMap<String, usize>,
+    /// Source replacement renders and checks the same set of values at one instant.
+    pub(crate) fixed_now: Option<f64>,
+}
+
+/// Match a cache name including spaces before trying the historical trimmed spelling.
+fn calculation_index(names: &[String], name: &str) -> Option<usize> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let find = |key: &str| names.iter().position(|n| n.eq_ignore_ascii_case(key));
+    if name != trimmed
+        && let Some(i) = find(name)
+    {
+        return Some(i);
+    }
+    find(trimmed)
 }
 
 impl CalcSet {
     pub fn new(pt: &PivotTable, headers: &[String]) -> CalcSet {
         let names: Vec<String> = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| c.name.clone()).collect();
-        let lookup = |n: &str| -> Option<String> {
-            let n = n.trim();
-            headers.iter().chain(names.iter()).find(|h| h.trim().eq_ignore_ascii_case(n)).cloned()
+        // Preserve the compiler's first trimmed match, including when several headers
+        // differ only by spaces. Index it once for compilation and export checks.
+        let mut source_columns = HashMap::new();
+        if !names.is_empty() {
+            for (i, header) in headers.iter().enumerate() {
+                source_columns.entry(header.trim().to_ascii_lowercase()).or_insert(i);
+            }
+        }
+        let lookup = |written: &str| -> Option<String> {
+            let n = written.trim();
+            source_columns
+                .get(&n.to_ascii_lowercase())
+                .and_then(|i| headers.get(*i))
+                // Preserve both exact spellings ("Margin" and " Margin ").
+                // Other spellings still prefer "Margin" over a unique alias.
+                .or_else(|| calculation_index(&names, written).and_then(|i| names.get(i)))
+                .or_else(|| {
+                    let mut matches = names.iter().filter(|h| h.trim().eq_ignore_ascii_case(n));
+                    let field = matches.next()?;
+                    matches.next().is_none().then_some(field)
+                })
+                .cloned()
         };
-        let compiled = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| compile(&c.formula, &lookup)).collect();
-        CalcSet { names, compiled }
+        let compiled = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| compile_with_names(&c.formula, &lookup, &names)).collect();
+        CalcSet { names, compiled, source_columns, fixed_now: None }
     }
 
+    /// Index of a selected calculation, retaining the exact cache spelling when possible.
     pub fn index(&self, name: &str) -> Option<usize> {
-        self.names.iter().position(|n| n.eq_ignore_ascii_case(name.trim()))
+        calculation_index(&self.names, name)
+    }
+
+    /// If compilation found a column, keep the historical precedence of
+    /// unpadded calculations over that column. A newly recognized padded
+    /// calculation must not capture the column on refresh or XLSX export.
+    fn dependency_index(&self, name: &str) -> Option<usize> {
+        let trimmed = name.trim();
+        if name != trimmed && self.source_columns.contains_key(&trimmed.to_ascii_lowercase()) {
+            return self.index(trimmed);
+        }
+        self.index(name)
     }
 
     /// The compile error of a calculated field, if any.
     pub fn error(&self, i: usize) -> Option<&str> {
         self.compiled.get(i).and_then(|c| c.as_ref().err()).map(String::as_str)
+    }
+
+    /// Only explain a failure of this field itself. Dependent errors can be
+    /// caught by IFERROR or skipped entirely in a conditional.
+    pub(crate) fn error_detail(&self, index: usize) -> Option<String> {
+        Some(format!("Calculated field '{}'. {}", self.names.get(index)?, self.error(index)?))
+    }
+
+    /// Each written reference with its owning calculation and source column.
+    /// A reference to another calculation has no source column.
+    pub(crate) fn formula_bindings(&self) -> impl Iterator<Item = (&str, Option<usize>, &str)> {
+        self.names.iter().zip(&self.compiled).flat_map(move |(name, result)| {
+            result.iter().flat_map(|c| &c.written).map(move |token| {
+                // Match value_in: a later header edit can give a source column
+                // the displayed name of an existing calculated dependency.
+                let column =
+                    if self.dependency_index(token).is_some() { None } else { self.source_columns.get(&token.trim().to_ascii_lowercase()).copied() };
+                (name.as_str(), column, token.as_str())
+            })
+        })
+    }
+
+    /// Rewrites the quoted names in formula `i` that are bound to a source column and match
+    /// its header in `headers`, the headers this set was compiled from, or for which `stored`
+    /// confirms that a native field on that column is saved under the same name. `renamed` maps
+    /// an old header to its new spelling. All other text is kept. `formula` must be the text
+    /// compiled here. Returns `None` if nothing changes. The caller must compile the result,
+    /// which also checks its length.
+    pub(crate) fn rename_quoted_columns<'h>(
+        &self,
+        i: usize,
+        formula: &str,
+        headers: &[String],
+        renamed: impl Fn(&str) -> Option<&'h str>,
+        stored: impl Fn(usize, &str) -> bool,
+    ) -> Option<String> {
+        let compiled = self.compiled.get(i)?.as_ref().ok()?;
+        let chars: Vec<char> = formula.chars().collect();
+        let mut out = String::with_capacity(formula.len());
+        let mut copied = 0;
+        for (span, token) in &compiled.quoted {
+            if self.dependency_index(token).is_some() {
+                continue;
+            }
+            let Some(&column) = self.source_columns.get(&token.trim().to_ascii_lowercase()) else { continue };
+            let Some(header) = headers.get(column) else { continue };
+            // A match by the spacing fallback alone does not prove which column was meant.
+            if !header.eq_ignore_ascii_case(token) && !stored(column, token) {
+                continue;
+            }
+            let Some(new) = renamed(header) else { continue };
+            if new.eq_ignore_ascii_case(token) {
+                continue;
+            }
+            out.extend(chars.get(copied..span.start)?);
+            out.push('\'');
+            out.push_str(&new.replace('\'', "''"));
+            out.push('\'');
+            copied = span.end;
+        }
+        if copied == 0 {
+            return None;
+        }
+        out.extend(chars.get(copied..)?);
+        Some(out)
+    }
+
+    /// Quoted names, as written, that the compiled formulas resolve to source column `column`.
+    pub(crate) fn quoted_source_names(&self, column: usize) -> impl Iterator<Item = &str> {
+        self.compiled.iter().flatten().flat_map(|c| &c.quoted).map(|(_, token)| token.as_str()).filter(move |token| {
+            self.dependency_index(token).is_none() && self.source_columns.get(&token.trim().to_ascii_lowercase()).copied() == Some(column)
+        })
+    }
+
+    /// Distinct source columns read by the formulas that compiled. Visiting every formula
+    /// once also covers indirect dependencies, so references to calculations are skipped.
+    pub(crate) fn formula_source_columns(&self) -> std::collections::BTreeSet<usize> {
+        self.compiled
+            .iter()
+            .flatten()
+            .flat_map(|c| &c.refs)
+            .filter(|r| self.dependency_index(r).is_none())
+            .filter_map(|r| self.source_columns.get(&r.trim().to_ascii_lowercase()).copied())
+            .collect()
+    }
+
+    /// The first formula, with its token, whose evaluator bindings differ in `next`, a set
+    /// compiled from the same calculated fields. Covers a column that becomes a calculation
+    /// or a literal, and a literal that becomes a column. `same_column` compares an old and
+    /// a new column offset. A formula that did not compile before has no binding to keep.
+    pub(crate) fn changed_binding<'a>(&'a self, next: &'a CalcSet, same_column: impl Fn(usize, usize) -> bool) -> Option<(&'a str, &'a str)> {
+        let column = |set: &CalcSet, name: &str| set.source_columns.get(&name.trim().to_ascii_lowercase()).copied();
+        let same = |a: &str, b: &str| {
+            a.trim().eq_ignore_ascii_case(b.trim())
+                && match (self.dependency_index(a), next.dependency_index(b)) {
+                    (Some(i), Some(j)) => i == j,
+                    (None, None) => column(self, a).zip(column(next, b)).is_some_and(|(i, j)| same_column(i, j)),
+                    _ => false,
+                }
+        };
+        self.names.iter().zip(self.compiled.iter().zip(&next.compiled)).find_map(|(name, (old, new))| {
+            let old: &'a [String] = old.as_ref().ok()?.refs.as_slice();
+            let new: &'a [String] = match new {
+                Ok(c) => c.refs.as_slice(),
+                Err(_) => &[],
+            };
+            old.iter()
+                .find(|a| !new.iter().any(|b| same(a, b)))
+                .or_else(|| new.iter().find(|b| !old.iter().any(|a| same(a, b))))
+                .map(|token| (name.as_str(), token.as_str()))
+        })
     }
 
     /// Source fields a calculated field needs, directly or through other calculated fields.
@@ -235,7 +443,7 @@ impl CalcSet {
                 }
                 if let Some(Ok(c)) = self.compiled.get(j) {
                     for r in &c.refs {
-                        match self.index(r) {
+                        match self.dependency_index(r) {
                             Some(k) => stack.push(k),
                             None => {
                                 if !out.iter().any(|o| o.eq_ignore_ascii_case(r)) {
@@ -254,7 +462,7 @@ impl CalcSet {
     pub fn is_cyclic(&self, i: usize) -> bool {
         let mut seen = vec![false; self.names.len()];
         let mut stack: Vec<usize> = match self.compiled.get(i) {
-            Some(Ok(c)) => c.refs.iter().filter_map(|r| self.index(r)).collect(),
+            Some(Ok(c)) => c.refs.iter().filter_map(|r| self.dependency_index(r)).collect(),
             _ => vec![],
         };
         while let Some(j) = stack.pop() {
@@ -268,7 +476,7 @@ impl CalcSet {
                 *s = true;
             }
             if let Some(Ok(c)) = self.compiled.get(j) {
-                stack.extend(c.refs.iter().filter_map(|r| self.index(r)));
+                stack.extend(c.refs.iter().filter_map(|r| self.dependency_index(r)));
             }
         }
         false
@@ -296,12 +504,12 @@ impl CalcSet {
         let args: Vec<Value> = c
             .refs
             .iter()
-            .map(|r| match self.index(r) {
+            .map(|r| match self.dependency_index(r) {
                 Some(j) => self.value_in(wb, j, sum, memo, active, depth + 1),
                 None => sum(r),
             })
             .collect();
-        let v = eval(wb, c, &args);
+        let v = eval_at(wb, c, &args, self.fixed_now.unwrap_or_else(gridcraft_calc::now_serial));
         if let Some(a) = active.get_mut(i) {
             *a = false;
         }

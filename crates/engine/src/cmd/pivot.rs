@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::{
     Anchor, Cell, Chart, ChartKind, LegendPos, NumFmt, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotShowAs,
-    PivotSort, PivotTable, PivotValue, Sheet, StyleId, Workbook,
+    PivotSort, PivotTable, PivotValue, PivotValueOrigin, Sheet, StyleId, Workbook,
 };
 use serde_json::{Value as Json, json};
 

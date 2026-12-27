@@ -35,7 +35,7 @@ use gridcraft_core::{CellRef, DateSystem, RangeRef, Value, number_to_text};
 use gridcraft_formula::quote_sheet;
 use gridcraft_model::{
     PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    Workbook,
+    PivotValueOrigin, Workbook,
 };
 
 use crate::IoError;
@@ -47,7 +47,7 @@ mod read;
 mod write;
 
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
-pub use write::PivotWriter;
+pub use write::{PivotConflict, PivotWriter, pivot_source_cache_conflict, source_cache_headers, validate_pivot_replacement};
 pub const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
 pub const CT_PIVOT_CACHE_DEF: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
 pub const CT_PIVOT_CACHE_REC: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";
@@ -58,7 +58,7 @@ const MAX_SOURCE_CELLS: u64 = 10_000_000;
 const MAX_RECORD_CELLS: u64 = 2_000_000;
 /// Most shared items kept per field (Excel's limit is 1,048,576 unique items).
 const MAX_ITEMS: usize = 1_048_576;
-/// Most cache fields read.
+/// Most cache fields read or written, including date groups and calculated fields.
 const MAX_FIELDS: usize = 16_384;
 /// The `x14:dataField` extension (Excel 2010 show-values-as additions such as rank).
 const EXT_X14_DATA_FIELD: &str = "{E15A36E0-9728-4e99-A89B-3F7291B0FE68}";
@@ -91,6 +91,10 @@ const NS_X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/m
 /// GridCraft's `dataField` extension: `<gc:summary func="distinctCount"/>` marks a value field
 /// written as `subtotal="count"` as a Distinct Count (see the module documentation).
 const EXT_GC_DATA_FIELD: &str = "{80B1AD42-0C9F-45FF-B109-D57FB0F4F0B4}";
+/// GridCraft's `pivotTableDefinition` extension: `<gc:aliasProofs>` with one
+/// `<gc:aliasProof name col display/>` per raw header name proven when its role was selected
+/// (`PivotTable::alias_proofs`). A file without it has no proof.
+const EXT_GC_TABLE: &str = "{3D6C2B7E-51A4-4E0B-9C3F-7A8E15D2F960}";
 const NS_GC: &str = "https://github.com/storytold/gridcraft/ns/pivot/2026";
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
