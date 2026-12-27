@@ -1952,6 +1952,227 @@ fn save_model_counts_areas_outside_quoted_sheet_names() {
 }
 
 #[test]
+fn precision_as_displayed_does_not_certify_a_committed_constraint_violation() {
+    let cases = [
+        ("max", "=A1*2", "A1 <= 0.5", "0", "simplex"),
+        ("min", "=A1*2", "A1 >= 0.4", "0", "simplex"),
+        ("max", "=A1*3", "B1 <= 1", "0", "simplex"),
+        ("min", "=A1*2", "A1 >= 0.34", "0.0", "simplex"),
+        // Large values: a tolerance relative to the bound would be a whole displayed step.
+        ("min", "=A1*2", "B1 >= 2000000.06", "0.0", "simplex"),
+        ("min", "=A1*2", "A1 >= 1000000.04", "0.0", "simplex"),
+        ("max", "=A1*2", "A1 <= 0.5", "0", "grg"),
+        ("max", "=A1*2", "A1 <= 0.5", "0", "evolutionary"),
+    ];
+    for (goal, obj_formula, constraint, fmt, method) in cases {
+        let mut s = s();
+        set(&mut s, &[("A1", "0"), ("B1", "=A1*2"), ("C1", obj_formula), ("D1", &format!("={constraint}"))]);
+        s.execute("home.numberFormat", json!({"range": "A1", "code": fmt})).unwrap();
+        s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+        let r = s
+            .execute("data.solver", json!({"objective": "C1", "goal": goal, "variables": "A1", "constraints": [constraint], "method": method}))
+            .unwrap();
+        if r["changed"].as_bool() == Some(true) {
+            let check = s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("D1").unwrap());
+            assert_eq!(check, Value::Bool(true), "{method} {goal} {constraint}: {r}");
+            assert_ne!(method, "simplex", "{method} {goal} {constraint}: {r}");
+            let committed_a1 = n(&s, "A1");
+            let committed_c1 = n(&s, "C1");
+            assert_eq!(r["values"]["A1"].as_f64(), Some(committed_a1), "{method} {goal} {constraint}: {r}");
+            assert_eq!(r["objective"].as_f64(), Some(committed_c1), "{method} {goal} {constraint}: {r}");
+        } else {
+            // Simplex's optimum lies between displayed values and rounding it breaks a
+            // constraint, so the solve is refused and nothing is committed.
+            assert_eq!(r["status"], "infeasible", "{method} {goal} {constraint}: {r}");
+            assert_eq!(n(&s, "A1"), 0.0, "{method} {goal} {constraint}: {r}");
+        }
+    }
+    // Controls: 0.0 format allows 0.5, and Precision as Displayed off allows 0.5 under 0 format.
+    for (fmt, precision) in [("0.0", true), ("0", false)] {
+        let mut s = s();
+        set(&mut s, &[("A1", "0"), ("B1", "=A1*2"), ("C1", "=A1<=0.5")]);
+        s.execute("home.numberFormat", json!({"range": "A1", "code": fmt})).unwrap();
+        s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": precision})).unwrap();
+        let r = s
+            .execute("data.solver", json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 0.5"], "method": "simplex"}))
+            .unwrap();
+        assert_eq!(r["status"], "optimal", "{fmt} {precision}: {r}");
+        assert!((n(&s, "A1") - 0.5).abs() < 1e-9, "{fmt} {precision}: {r}");
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("C1").unwrap()), Value::Bool(true));
+    }
+}
+
+#[test]
+fn precision_as_displayed_methods_search_unrounded_values() {
+    // Rounded trial inputs would flatten GRG's small gradient steps and Simplex's one-unit
+    // linearisation step, so both would stop at the start point.
+    let cases = [
+        ("max", "=A1*2", "A1 <= 10", "0.00", "grg", 10.0),
+        ("min", "=(A1-0.37)^2", "A1 <= 10", "0.00", "grg", 0.37),
+        ("max", "=A1", "A1 <= 5000000", "0,,", "simplex", 5_000_000.0),
+    ];
+    for (goal, obj_formula, constraint, fmt, method, optimum) in cases {
+        let mut s = s();
+        set(&mut s, &[("A1", "0"), ("C1", obj_formula)]);
+        s.execute("home.numberFormat", json!({"range": "A1", "code": fmt})).unwrap();
+        s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+        let r = s
+            .execute("data.solver", json!({"objective": "C1", "goal": goal, "variables": "A1", "constraints": [constraint], "method": method}))
+            .unwrap();
+        let status = if method == "simplex" { "optimal" } else { "converged" };
+        assert_eq!(r["status"], status, "{method} {obj_formula}: {r}");
+        assert!((n(&s, "A1") - optimum).abs() < 1e-6 * optimum.max(1.0), "{method} {obj_formula}: {r}");
+    }
+}
+
+#[test]
+fn precision_as_displayed_verification_keeps_the_objective_when_the_budget_is_spent() {
+    let mut committed = 0;
+    for max_evals in [2, 3, 4, 5] {
+        let mut s = s();
+        set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+        s.execute("home.numberFormat", json!({"range": "A1", "code": "0.0"})).unwrap();
+        s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+        let r = s
+            .execute(
+                "data.solver",
+                json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 0.34"], "method": "simplex", "maxEvaluations": max_evals}),
+            )
+            .unwrap();
+        if r["changed"] == true {
+            committed += 1;
+            assert!(r["objective"].is_number(), "{max_evals}: {r}");
+            assert_eq!(r["objective"].as_f64(), Some(n(&s, "B1")), "{max_evals}: {r}");
+        }
+    }
+    assert!(committed > 0, "no budget committed a solution");
+}
+
+#[test]
+fn precision_as_displayed_evolutionary_ends_within_the_checked_tolerance() {
+    // The search must not treat a point past a limit as feasible by a looser tolerance than the
+    // one the rounded point is checked with: 10000.01 would be refused, 10000.00 is valid.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1"), ("D1", "=B1<=10000")]);
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0.00"})).unwrap();
+    s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+    let r = s
+        .execute(
+            "data.solver",
+            json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 20000", "B1 <= 10000"], "method": "evolutionary"}),
+        )
+        .unwrap();
+    assert_eq!(r["changed"], true, "{r}");
+    assert_eq!(n(&s, "A1"), 10000.0, "{r}");
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("D1").unwrap()), Value::Bool(true), "{r}");
+}
+
+#[test]
+fn precision_as_displayed_rounding_that_worsens_the_objective_is_not_called_optimal() {
+    // Simplex's vertex (0.4, 0.4, 0.2) rounds to (0, 0, 0), though (0, 0, 1) is a valid displayed
+    // point with a better objective: the solution is feasible but not certified as optimal.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("A2", "0"), ("A3", "0"), ("B1", "=1.1*A1+1.1*A2+A3"), ("B2", "=A1+A2+A3")]);
+    s.execute("home.numberFormat", json!({"range": "A1:A3", "code": "0"})).unwrap();
+    s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+    let model =
+        json!({"objective": "B1", "goal": "max", "variables": "A1:A3", "constraints": ["A1 <= 0.4", "A2 <= 0.4", "B2 <= 1"], "method": "simplex"});
+    let mut p = model.clone();
+    p["reports"] = json!(["sensitivity"]);
+    let r = s.execute("data.solver", p).unwrap();
+    assert_eq!(r["status"], "cannotImprove", "{r}");
+    assert!(r["message"].as_str().unwrap().contains("rounded"), "{r}");
+    assert_eq!(r["changed"], true, "{r}");
+    assert_eq!(r["skippedReports"][0]["report"], "sensitivity", "{r}");
+    assert!(r["skippedReports"][0]["reason"].as_str().unwrap().contains("rounded"), "{r}");
+    // Rounding that leaves the objective alone keeps the method's verdict.
+    let mut s = self::s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0.0"})).unwrap();
+    s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+    let r = s
+        .execute("data.solver", json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 0.5"], "method": "simplex"}))
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+}
+
+#[test]
+fn precision_as_displayed_keep_false_returns_the_unrounded_optimum() {
+    // Nothing is written with `keep: false`, so rounding to 1 (past the bound) cannot refuse it.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0"})).unwrap();
+    s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+    let r = s
+        .execute(
+            "data.solver",
+            json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 0.6"], "method": "simplex", "keep": false}),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert_eq!(r["changed"], false, "{r}");
+    assert!((r["values"]["A1"].as_f64().unwrap() - 0.6).abs() < 1e-9, "{r}");
+    assert_eq!(n(&s, "A1"), 0.0, "{r}");
+}
+
+#[test]
+fn precision_as_displayed_keeps_a_locked_editable_variable_cell_unrounded() {
+    // The commit does not round a locked cell on a protected sheet, so neither does the check:
+    // 0.6 is feasible as it is, where rounded to 1 it would break A1 <= 0.6.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0"})).unwrap();
+    s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+    s.execute("review.allowEditRanges", json!({"action": "add", "title": "Open", "range": "A1"})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let r = s
+        .execute("data.solver", json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 0.6"], "method": "simplex"}))
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert_eq!(r["changed"], true, "{r}");
+    assert!((n(&s, "A1") - 0.6).abs() < 1e-9, "{r}");
+    assert_eq!(r["values"]["A1"].as_f64(), Some(n(&s, "A1")), "{r}");
+}
+
+#[test]
+fn precision_as_displayed_bound_check_is_not_loosened_at_large_magnitudes() {
+    // 1e12 + 0.7 rounds to 1e12 + 1 under a `0` format: a bound violation of 0.3.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0"})).unwrap();
+    s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+    let r = s
+        .execute(
+            "data.solver",
+            json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 1000000000000.7"], "method": "simplex"}),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+    assert_eq!(r["changed"], false, "{r}");
+}
+
+#[test]
+fn precision_as_displayed_rounded_objective_must_reach_value_of_target() {
+    // A1 shows one decimal: 0.5 is reachable, while 0.54 rounds to 0.5 and misses the target.
+    for (target, reachable) in [(0.54, false), (0.5, true)] {
+        let mut s = s();
+        set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+        s.execute("home.numberFormat", json!({"range": "A1", "code": "0.0"})).unwrap();
+        s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+        let r =
+            s.execute("data.solver", json!({"objective": "B1", "goal": "value", "value": target, "variables": "A1", "method": "simplex"})).unwrap();
+        if reachable {
+            assert_eq!(r["status"], "optimal", "{target}: {r}");
+            assert!((n(&s, "B1") - target).abs() < 1e-9, "{target}: {r}");
+        } else {
+            assert_ne!(r["status"], "optimal", "{target}: {r}");
+            assert_eq!(r["changed"], false, "{target}: {r}");
+            assert_eq!(n(&s, "A1"), 0.0, "{target}: {r}");
+        }
+    }
+}
+
+#[test]
 fn solver_refuses_variables_in_merged_cells() {
     for var in ["A2", "A1", "A1:A2"] {
         let mut s = s();
