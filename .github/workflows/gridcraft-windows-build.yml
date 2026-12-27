@@ -5,6 +5,8 @@ name: Windows build (fork)
 # remove this file before opening one.
 on:
   workflow_dispatch:
+  push:
+    branches: [feature/object-multi-select-copy]
 
 permissions:
   contents: read
