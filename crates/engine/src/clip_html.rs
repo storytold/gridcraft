@@ -16,6 +16,9 @@ const MAX_ROW_SPAN: usize = gridcraft_core::MAX_ROWS as usize;
 /// Most cells, span placeholders included, one paste reads from the HTML. Past it the rest of the
 /// table is ignored: the HTML only refines cells of the tab-separated text, which stays the source.
 const MAX_HTML_CELLS: usize = 1_000_000;
+/// Deepest nested `<table>` stack we materialize; deeper tables are skipped so hostile markup
+/// cannot grow the frame stack without bound.
+const MAX_TABLE_DEPTH: usize = 64;
 
 /// One table cell: its visible text, the number the source recorded for it, if any, and whether
 /// it is a header cell (`<th>`).
@@ -29,25 +32,33 @@ pub(crate) struct HtmlCell {
 /// The cells of the first table in `html`, row by row, read no further than `max_rows` rows of
 /// `max_cols` cells (the pasted text's shape, itself clamped to the sheet) and [`MAX_HTML_CELLS`]
 /// in all. A cell spanning columns is followed by empty cells, and a column covered by a `rowspan`
-/// from above holds an empty cell, so positions line up with the tab-separated text. Empty when
-/// there is no table.
+/// from above holds an empty cell, so positions line up with the tab-separated text. A nested
+/// table's rows become rows of their own, placed after the outer row that holds it and starting in
+/// the first column; they get no `rowspan` padding, and outer rowspans count outer rows only.
+/// Empty when there is no table.
 pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<Vec<HtmlCell>> {
-    let mut grid = Grid::new(max_rows, max_cols);
     if html.len() > MAX_HTML {
-        return grid.rows;
+        return Vec::new();
     }
-    let mut cell: Option<OpenCell> = None;
-    let mut in_table = false;
+    let mut frames: Vec<TableFrame> = Vec::new();
+    let mut ignored_depth = 0usize;
     let mut rest = html;
-    while !rest.is_empty() && !grid.full {
+    while !rest.is_empty() {
+        if frames.len() == 1 && frames.first().is_some_and(|f| f.grid.full) {
+            break;
+        }
         let Some(lt) = rest.find('<') else {
-            if let Some(c) = cell.as_mut() {
-                c.cell.text.push_str(rest);
+            if ignored_depth == 0
+                && let Some(cell) = frames.last_mut().and_then(|f| f.cell.as_mut())
+            {
+                cell.cell.text.push_str(rest);
             }
             break;
         };
-        if let Some(c) = cell.as_mut() {
-            c.cell.text.push_str(rest.get(..lt).unwrap_or_default());
+        if ignored_depth == 0
+            && let Some(cell) = frames.last_mut().and_then(|f| f.cell.as_mut())
+        {
+            cell.cell.text.push_str(rest.get(..lt).unwrap_or_default());
         }
         rest = rest.get(lt..).unwrap_or_default();
         if let Some(after) = rest.strip_prefix("<!--") {
@@ -62,47 +73,152 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
         let name_end = body.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(body.len());
         let name = body.get(..name_end).unwrap_or_default().to_ascii_lowercase();
         let attrs = body.get(name_end..).unwrap_or_default();
+        if ignored_depth > 0 {
+            match (name.as_str(), closing) {
+                ("style" | "script", false) => {
+                    rest = find_end_tag(rest, &name).and_then(|i| rest.get(i..)).unwrap_or_default();
+                }
+                ("table", false) => ignored_depth = ignored_depth.saturating_add(1),
+                ("table", true) => ignored_depth -= 1,
+                _ => {}
+            }
+            continue;
+        }
         match (name.as_str(), closing) {
             ("style" | "script", false) => {
                 // Raw text: skip to the closing tag.
-                let end = format!("</{name}");
-                rest = find_ci(rest, &end).and_then(|i| rest.get(i..)).unwrap_or_default();
+                rest = find_end_tag(rest, &name).and_then(|i| rest.get(i..)).unwrap_or_default();
             }
             ("table", false) => {
-                if in_table {
-                    break; // a nested table: the outer one is the clipboard grid, stop here
+                // Keep the host cell's text before and after the nested table apart.
+                if let Some(cell) = frames.last_mut().and_then(|f| f.cell.as_mut()) {
+                    cell.cell.text.push(' ');
                 }
-                in_table = true;
+                if frames.len() >= MAX_TABLE_DEPTH {
+                    ignored_depth = 1;
+                } else if let Some(parent) = frames.last_mut() {
+                    // An open cell with no row yet will open one when it closes: reserve it.
+                    let host_row = usize::from(parent.grid.rows.is_empty() && parent.cell.is_some());
+                    let used_rows = parent.grid.rows.len().saturating_add(parent.pending_nested.len()).saturating_add(host_row);
+                    let rem_rows = parent.grid.max_rows.saturating_sub(used_rows);
+                    // Hold back what the open host cell still needs so the nested table can't drop it.
+                    // Its row, column and the rowspans above can't change while it stays open, so the
+                    // count is worked out once per host cell, not at every nested table. A full
+                    // table drops its host cell anyway, so it reserves nothing and counts nothing.
+                    let grid = &parent.grid;
+                    let reserve = match parent.cell.as_mut() {
+                        Some(c) if !grid.full => *c.reserve.get_or_insert_with(|| grid.cells_needed(c.colspan)),
+                        _ => 0,
+                    };
+                    let budget = parent.grid.budget.saturating_sub(reserve);
+                    frames.push(TableFrame::new(rem_rows, max_cols, budget));
+                } else {
+                    frames.push(TableFrame::new(max_rows, max_cols, MAX_HTML_CELLS));
+                }
             }
             ("table", true) => {
-                grid.finish(&mut cell);
-                if !grid.rows.is_empty() {
-                    break;
+                let Some(frame) = frames.pop() else { continue };
+                let rows = close_frame(frame, frames.last_mut());
+                if frames.is_empty() && !rows.is_empty() {
+                    return rows;
                 }
-                in_table = false;
             }
-            ("tr", false) if in_table => {
-                grid.finish(&mut cell);
-                grid.start_row();
+            ("tr", false) => {
+                if let Some(frame) = frames.last_mut() {
+                    frame.finish_cell();
+                    frame.flush_nested();
+                    frame.grid.start_row();
+                }
             }
-            ("td" | "th", false) if in_table => {
-                grid.finish(&mut cell);
-                let num = attr(attrs, "x:num").or_else(|| attr(attrs, "sdval")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
-                let colspan = span(attrs, "colspan", MAX_SPAN);
-                let rowspan = span(attrs, "rowspan", MAX_ROW_SPAN);
-                cell = Some(OpenCell { cell: HtmlCell { text: String::new(), num, header: name == "th" }, colspan, rowspan });
+            ("td" | "th", false) => {
+                if let Some(frame) = frames.last_mut() {
+                    frame.finish_cell();
+                    let num =
+                        attr(attrs, "x:num").or_else(|| attr(attrs, "sdval")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
+                    let colspan = span(attrs, "colspan", MAX_SPAN);
+                    let rowspan = span(attrs, "rowspan", MAX_ROW_SPAN);
+                    frame.cell =
+                        Some(OpenCell { cell: HtmlCell { text: String::new(), num, header: name == "th" }, colspan, rowspan, reserve: None });
+                }
             }
-            ("td" | "th", true) | ("tr", true) => grid.finish(&mut cell),
+            ("td" | "th", true) => {
+                if let Some(frame) = frames.last_mut() {
+                    frame.finish_cell();
+                }
+            }
+            ("tr", true) => {
+                // Nested rows wait for the next `<tr>` or the table's end, so a stray cell after
+                // `</tr>` still joins this outer row.
+                if let Some(frame) = frames.last_mut() {
+                    frame.finish_cell();
+                }
+            }
             ("br", _) => {
-                if let Some(c) = cell.as_mut() {
-                    c.cell.text.push(' ');
+                if let Some(cell) = frames.last_mut().and_then(|f| f.cell.as_mut()) {
+                    cell.cell.text.push(' ');
                 }
             }
             _ => {}
         }
     }
-    grid.finish(&mut cell);
-    grid.rows
+    while let Some(frame) = frames.pop() {
+        let rows = close_frame(frame, frames.last_mut());
+        if frames.is_empty() {
+            return rows;
+        }
+    }
+    Vec::new()
+}
+
+/// Closes `frame` and either merges its rows into `parent.pending_nested` (charging its cell
+/// budget against `parent`) or returns the finished outer-table rows.
+fn close_frame(mut frame: TableFrame, parent: Option<&mut TableFrame>) -> Vec<Vec<HtmlCell>> {
+    frame.finish_cell();
+    frame.flush_nested();
+    let used_budget = frame.initial_budget.saturating_sub(frame.grid.budget);
+    if let Some(parent) = parent {
+        parent.grid.budget = parent.grid.budget.saturating_sub(used_budget);
+        if parent.grid.budget == 0 {
+            parent.grid.full = true;
+        }
+        parent.pending_nested.extend(frame.grid.rows);
+        Vec::new()
+    } else {
+        frame.grid.rows
+    }
+}
+
+/// One open `<table>` on the parser stack, with its own open cell and any nested tables' rows
+/// waiting to be placed after the current row finishes.
+struct TableFrame {
+    grid: Grid,
+    cell: Option<OpenCell>,
+    pending_nested: Vec<Vec<HtmlCell>>,
+    initial_budget: usize,
+}
+
+impl TableFrame {
+    fn new(max_rows: usize, max_cols: usize, max_budget: usize) -> Self {
+        let grid = Grid::new(max_rows, max_cols, max_budget);
+        let initial_budget = grid.budget;
+        TableFrame { grid, cell: None, pending_nested: Vec::new(), initial_budget }
+    }
+
+    fn finish_cell(&mut self) {
+        self.grid.finish(&mut self.cell);
+    }
+
+    fn flush_nested(&mut self) {
+        // Rowspans are kept in outer-row numbers, so nothing needs shifting here.
+        for row in self.pending_nested.drain(..) {
+            if self.grid.rows.len() >= self.grid.max_rows {
+                self.grid.full = true;
+                break;
+            }
+            self.grid.rows.push(row);
+            self.grid.nested_rows = self.grid.nested_rows.saturating_add(1);
+        }
+    }
 }
 
 /// A `colspan`/`rowspan` attribute: at least 1, at most `max` (the sheet's extent), so a hostile
@@ -116,6 +232,8 @@ struct OpenCell {
     cell: HtmlCell,
     colspan: usize,
     rowspan: usize,
+    /// Cells it will take when it closes ([`Grid::cells_needed`]), counted at its first nested table.
+    reserve: Option<usize>,
 }
 
 /// The table being read, with its size limits.
@@ -125,18 +243,22 @@ struct Grid {
     max_cols: usize,
     /// Cells still allowed before the table is cut short.
     budget: usize,
-    /// Per column: the row index (exclusive) down to which a `rowspan` from above covers it.
+    /// Per column: the outer-row index (exclusive) down to which a `rowspan` from above covers it.
+    /// Outer-row indexes don't count the rows nested tables inserted.
     covered_until: Vec<usize>,
-    /// The row or cell budget ran out: nothing more is read.
+    /// Rows from nested tables placed in `rows` so far.
+    nested_rows: usize,
+    /// The row or cell budget ran out: this table takes no more cells. Reading stops only when the
+    /// outermost table is full; a full nested table is still read to its end.
     full: bool,
 }
 
 impl Grid {
-    fn new(max_rows: usize, max_cols: usize) -> Self {
+    fn new(max_rows: usize, max_cols: usize, max_budget: usize) -> Self {
         let max_rows = max_rows.min(MAX_ROW_SPAN);
         let max_cols = max_cols.min(MAX_SPAN);
-        let budget = MAX_HTML_CELLS.min(max_rows.saturating_mul(max_cols));
-        Grid { rows: Vec::new(), max_rows, max_cols, budget, covered_until: Vec::new(), full: false }
+        let budget = max_budget.min(MAX_HTML_CELLS).min(max_rows.saturating_mul(max_cols));
+        Grid { rows: Vec::new(), max_rows, max_cols, budget, covered_until: Vec::new(), nested_rows: 0, full: false }
     }
 
     /// Opens a new row, or marks the grid full when the pasted text has no more rows.
@@ -166,11 +288,15 @@ impl Grid {
     /// Closes the open cell (if any) into the current row, decoding its text: first past the
     /// columns a `rowspan` above still covers, then the cell, then a placeholder per extra column.
     fn finish(&mut self, open: &mut Option<OpenCell>) {
-        let Some(OpenCell { mut cell, colspan, rowspan }) = open.take() else { return };
+        let Some(OpenCell { mut cell, colspan, rowspan, .. }) = open.take() else { return };
+        if self.full {
+            // A rejected row's cells must not land in the last accepted row.
+            return;
+        }
         if self.rows.is_empty() {
             self.start_row();
         }
-        let Some(r) = self.rows.len().checked_sub(1) else { return };
+        let Some(r) = self.outer_row() else { return };
         while self.covered_until.get(self.col()).is_some_and(|&until| until > r) {
             if !self.push(HtmlCell::default()) {
                 return;
@@ -195,6 +321,22 @@ impl Grid {
                 *u = (*u).max(until);
             }
         }
+    }
+
+    /// The current row's index among outer rows (rows from nested tables not counted).
+    fn outer_row(&self) -> Option<usize> {
+        self.rows.len().checked_sub(1).map(|r| r.saturating_sub(self.nested_rows))
+    }
+
+    /// Cells an open cell of `colspan` columns will take when it closes: the columns a `rowspan`
+    /// above still covers before it, then its own columns, no more than the row has left.
+    fn cells_needed(&self, colspan: usize) -> usize {
+        #[cfg(test)]
+        RESERVE_SCANS.with(|n| n.set(n.get() + 1));
+        let start = self.col();
+        let r = self.outer_row().unwrap_or(0);
+        let covered = self.covered_until.get(start..).unwrap_or_default().iter().take_while(|&&until| until > r).count();
+        covered.saturating_add(colspan).min(self.max_cols.saturating_sub(start))
     }
 
     /// The column the next cell of the current row lands in.
@@ -226,6 +368,23 @@ fn find_ci(hay: &str, needle: &str) -> Option<usize> {
         return None;
     }
     (0..=h.len() - n.len()).find(|&i| h.get(i..i + n.len()).is_some_and(|w| w.eq_ignore_ascii_case(n)))
+}
+
+/// Byte index of the end tag `</name>` in `hay`: the name must end there (whitespace, `/` or `>`
+/// follows, or the input ends), so `</scripture>` does not end a `<script>`.
+fn find_end_tag(hay: &str, name: &str) -> Option<usize> {
+    let needle = format!("</{name}");
+    let mut from = 0usize;
+    while let Some(i) = hay.get(from..).and_then(|h| find_ci(h, &needle)) {
+        let at = from.saturating_add(i);
+        let after = at.saturating_add(needle.len());
+        match hay.as_bytes().get(after) {
+            None => return Some(at),
+            Some(b) if b.is_ascii_whitespace() || *b == b'/' || *b == b'>' => return Some(at),
+            Some(_) => from = after,
+        }
+    }
+    None
 }
 
 /// The value of attribute `name` in a tag's attribute text (quoted or bare). A bare attribute
@@ -367,6 +526,12 @@ pub(crate) fn format_for(shown: &str, n: f64) -> Option<String> {
     (normalized(&rendered) == shown).then_some(code)
 }
 
+// How many times this thread counted a host cell's reserve; tests assert it to catch a rescan.
+#[cfg(test)]
+thread_local! {
+    static RESERVE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,6 +588,8 @@ mod tests {
         }
         assert_eq!(table_cells("<table><td x:num='1e999'>1</td></table>", 1, 1)[0][0].num, None);
         assert!(table_cells("<table><tr><td colspan=999999999>a</td></tr></table>", 1, usize::MAX)[0].len() <= MAX_SPAN);
+        let deep = format!("{}<tr><td>deep</td></tr>{}", "<table>".repeat(100), "</table>".repeat(100));
+        assert!(table_cells(&format!("<table><tr><td>outer{}after</td></tr></table>", deep), 10, 10)[0][0].text.contains("outer"));
     }
 
     #[test]
@@ -457,6 +624,112 @@ mod tests {
         assert_eq!((rows[1][0].clone(), rows[1][1].clone()), (HtmlCell::default(), HtmlCell::default()));
         assert_eq!(rows[1][2].num, Some(2.0));
         assert_eq!(rows[2][0].num, Some(3.0), "the span ends after its second row");
+    }
+
+    fn texts(rows: &[Vec<HtmlCell>]) -> Vec<Vec<&str>> {
+        rows.iter().map(|r| r.iter().map(|c| c.text.as_str()).collect()).collect()
+    }
+
+    #[test]
+    fn a_full_nested_table_drops_the_rejected_rows_cells() {
+        // The 2x2 outer table leaves the nested table one row: its second row must not be
+        // appended to the first.
+        let html = "<table><tr><td>A<table><tr><td>X</td></tr><tr><td>Y</td></tr></table></td></tr></table>";
+        assert_eq!(texts(&table_cells(html, 2, 2)), [vec!["A"], vec!["X"]]);
+    }
+
+    #[test]
+    fn a_nested_table_leaves_room_for_its_implicit_host_row() {
+        // `<td>A` with no `<tr>` still opens a row of its own when it closes.
+        let html = "<table><td>A<table><tr><td>X</td></tr><tr><td>Y</td><td>Z</td></tr></table></td><td>B</td></table>";
+        assert_eq!(texts(&table_cells(html, 2, 2)), [vec!["A", "B"], vec!["X"]]);
+    }
+
+    #[test]
+    fn raw_text_ends_only_at_its_own_end_tag() {
+        let html = r#"<table><tr><td>a<script>s="</scripture><td>bad</td>"</script></td><td>b</td></tr></table>"#;
+        assert_eq!(texts(&table_cells(html, 1, 3)), [vec!["a", "b"]]);
+
+        // Inside a table too deep to read, a `</table>` in the script text doesn't end the skip.
+        let skipped = r#"<table><script>s="</scripture></table>"</script></table>"#;
+        let deep = format!("{}{skipped}{}", "<table>".repeat(MAX_TABLE_DEPTH - 1), "</table>".repeat(MAX_TABLE_DEPTH - 1));
+        let html = format!("<table><tr><td>A{deep}</td><td>B</td></tr><tr><td>C</td></tr></table>");
+        assert_eq!(texts(&table_cells(&html, 2, 2)), [vec!["A", "B"], vec!["C"]]);
+    }
+
+    #[test]
+    fn nested_rows_shift_only_rowspans_that_continue() {
+        // A continuing rowspan moves below the nested row and still covers the next outer row.
+        let html = "<table><tr><td rowspan=2>M</td><td>A<table><tr><td>X</td></tr></table></td></tr><tr><td>B</td></tr></table>";
+        assert_eq!(texts(&table_cells(html, 3, 2)), [vec!["M", "A"], vec!["X"], vec!["", "B"]]);
+
+        // An expired sheet-width rowspan has nothing to move: later nested rows skip the scan.
+        let row = "<tr><td>o<table><tr><td>n</td></tr></table></td></tr>";
+        let html = format!("<table><tr><td colspan=16384 rowspan=2>W</td></tr><tr><td>c</td></tr>{}</table>", row.repeat(50_000));
+        let rows = table_cells(&html, usize::MAX, usize::MAX);
+        assert_eq!(rows.len(), 2 + 100_000);
+        assert_eq!(rows[1].len(), MAX_SPAN, "the span covers its second row");
+        assert_eq!((texts(&rows[2..3]), texts(&rows[rows.len() - 1..])), (vec![vec!["o"]], vec![vec!["n"]]));
+    }
+
+    #[test]
+    fn nested_rows_under_an_open_sheet_wide_rowspan_need_no_rescan() {
+        // Spans count outer rows only, so each nested row costs the same while one stays open.
+        let html = format!("<table><tr><td colspan=16384 rowspan=1048576>W</td></tr>{}</table>", "<tr><table><tr></table>".repeat(100_000));
+        let rows = table_cells(&html, usize::MAX, usize::MAX);
+        assert_eq!(rows.len(), 1 + 200_000);
+        assert_eq!(rows[0][0].text, "W");
+    }
+
+    #[test]
+    fn nested_tables_in_one_open_host_cell_count_its_reserve_once() {
+        // The host cell sits past 16,383 covered columns; empty nested tables use no budget, so
+        // only the cached reserve keeps this from rescanning the coverage at every table.
+        let html =
+            format!("<table><tr><td colspan=16383 rowspan=1048576>W</td></tr><tr><td>H{}</td></tr></table>", "<table><tr></table>".repeat(100_000));
+        RESERVE_SCANS.with(|n| n.set(0));
+        let rows = table_cells(&html, usize::MAX, usize::MAX);
+        assert_eq!(RESERVE_SCANS.with(|n| n.get()), 1, "one host cell, one count");
+        assert_eq!(rows.len(), 2 + 100_000);
+        assert_eq!(rows[1].len(), 16_384);
+        assert_eq!(rows[1][16_383].text.trim(), "H");
+    }
+
+    #[test]
+    fn nested_tables_in_a_full_table_need_no_reserve_scan() {
+        // The inner table spends its budget on a sheet-wide rowspan, then goes on reading: its host
+        // cells are dropped, so none of the nested tables below them may rescan the coverage.
+        let filler = "<tr><td>x</td></tr>".repeat(70);
+        let hosts = "<tr><td>H<table></table></td></tr>".repeat(100_000);
+        let html = format!("<table><tr><td>O<table><tr><td colspan=16384 rowspan=1048576>W</td></tr>{filler}{hosts}</table></td></tr></table>");
+        RESERVE_SCANS.with(|n| n.set(0));
+        let rows = table_cells(&html, usize::MAX, usize::MAX);
+        assert_eq!(RESERVE_SCANS.with(|n| n.get()), 1, "only the open outer host cell counts a reserve; the full table's host cells count none");
+        assert_eq!(rows[0][0].text, "O");
+        assert_eq!(rows[1][0].text, "W");
+        assert!(rows.iter().map(Vec::len).sum::<usize>() <= MAX_HTML_CELLS);
+    }
+
+    #[test]
+    fn a_nested_table_leaves_budget_for_its_host_cell() {
+        let nested = "<tr><td colspan=16384>n</td></tr>".repeat(62);
+        let html = format!("<table><tr><td>first</td></tr><tr><td>HOST<table>{nested}</table></td></tr></table>");
+        let rows = table_cells(&html, usize::MAX, usize::MAX);
+        assert_eq!(texts(&rows[..2]), [vec!["first"], vec!["HOST"]]);
+        assert_eq!(rows[2][0].text, "n");
+        assert!(rows.iter().map(Vec::len).sum::<usize>() <= MAX_HTML_CELLS);
+    }
+
+    #[test]
+    fn text_around_a_nested_table_stays_apart() {
+        let html = "<table><tr><td>Total<table><tr><td>X</td></tr></table>100</td></tr></table>";
+        assert_eq!(texts(&table_cells(html, 2, 2)), [vec!["Total 100"], vec!["X"]]);
+    }
+
+    #[test]
+    fn a_cell_after_a_row_end_stays_in_the_outer_row() {
+        let html = "<table><tr><td>A<table><tr><td>X</td></tr></table></td></tr><td>B</td></table>";
+        assert_eq!(texts(&table_cells(html, 2, 2)), [vec!["A", "B"], vec!["X"]]);
     }
 
     #[test]
