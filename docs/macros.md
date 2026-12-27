@@ -64,6 +64,52 @@ This page describes the engine, its commands and the macro interface in the wind
   itself (`timeLimit` to change the time; the web build has no clock, so there only the step and
   parameter limits apply). The debugger gives each of its actions the time limit on its own.
 
+## Refresh an inventory sheet from a local workbook
+
+On desktop, `data.getData` can import saved values from a workbook such as an
+`.xls` or `.xlsx` report. This macro reads the used cells of the sheet named
+`Report` each time it runs. Create an `Inventory` sheet first and reserve
+`B2:E500` for the import, including any headers in the source.
+
+```json
+{
+  "name": "RefreshStock",
+  "v": 2,
+  "permissions": ["data.getData"],
+  "steps": [
+    {
+      "command": "data.getData",
+      "params": {
+        "path": "C:\\Reports\\stock.xls",
+        "sourceSheet": "Report",
+        "replaceRange": "Inventory!B2:E500"
+      }
+    }
+  ]
+}
+```
+
+Change the path and sheet names to match your files. Review the file access request and
+confirm overwriting existing data when prompted. **Every cell inside the reserved rectangle
+can be replaced or cleared**, including formulas. Shorter or narrower reports clear old
+values left over within that rectangle. The import preserves destination formatting.
+A report that does not fit fails before writing. The target must be on a visible,
+unprotected sheet and must avoid merged cells, spills, table headers and totals.
+
+To discover sheet names, used ranges and named tables, call `data.getData` with
+`{"path":"C:\\Reports\\stock.xls","navigator":true}`. This returns `sheets`
+and `warnings` without importing. Omit `sourceSheet` for a single-sheet report,
+or select a named table with `sourceTable`. To import a rectangle on a sheet,
+supply `sourceRange` such as `"A2:D20"` instead of `sourceTable`.
+
+For a one-time copy, use `at` such as `"Inventory!B2"` instead of `replaceRange`
+to leave surrounding values intact. With neither, the command adds a sheet
+and accepts an optional new `sheet` name. Source formulas and macros do not run.
+Formula results come from the file and may be stale. Missing cached results
+import as blanks with a warning. An entirely empty selection or a different workbook
+date system stops the import. Both source and replacement areas are limited to
+10,000,000 cells each.
+
 ## Tokens
 
 References in step parameters can be tokens, worked out when the step runs:
@@ -122,9 +168,10 @@ doesn't exist, a cell outside the grid), is refused before anything runs:
 2. **Footprint.** Unless the conflict rule is `overwrite`, the macro first runs in dry-run mode on
    the real workbook, and everything is put back. Cells it would write outside its inputs that
    hold data, and sheets and objects it would delete, are conflicts, handled by `onConflict` (or
-   the macro's `output.onConflict`): `ask` (the call fails with `confirm: …`; `overwrite: true`
-   answers it), `fail`, `overwrite`, `shiftDown` or `shiftRight` (Insert Cells makes room, then
-   the footprint is checked again). Steps that touch files, and Solver, end the dry run early;
+   the macro's `output.onConflict`): `ask` (the call fails with `confirm: …`), `fail`, `overwrite`,
+   `shiftDown` or `shiftRight` (Insert Cells makes room, then the footprint is checked again).
+   `overwrite: true` is not tied to an earlier `confirm: …`: it writes over whatever the cells
+   hold when the call runs, so a program should send it only when that is what it means. Steps that touch files, and Solver, end the dry run early;
    the footprint then says it is partial. Unless the rule is `overwrite`, the run also checks
    every step as it goes, since the footprint can miss a write: it is partial, or a value such as
    RAND or NOW sends the run another way than the dry run. A step that writes over cells, sheets
@@ -292,9 +339,16 @@ limits), which other spreadsheet applications keep but do not run. A visible nam
 is someone's own name: opening a file leaves it alone, and saving stores the macros under indices
 it does not use.
 
-Each macro carries its format version, `v` (1 in this version; a missing `v` reads as 1). When a
-file is opened, a macro in a newer format (a `v` above 1) is kept unread, with a warning: this
-version can't show or run it, and saving writes it back unchanged, so the newer
+Each macro carries its format version, `v`. A macro saved without one gets the current version,
+2, which a build that knows only format 1 can't read. Otherwise a macro with `v` 1 keeps it, so
+this build doesn't write every macro as format 2. The exception is a `data.getData` step that a
+format-1 build would run differently: one with an option that format 1 doesn't know, such as
+`replaceRange`, `sourceSheet`, `queryName`, `connectionOnly`, `steps` or `bytes`, or one whose
+`path` names a file that format 1 reads as plain text, such as a workbook, XML, JSON or Parquet
+file (or is known only when the macro runs). Saving that macro stamps it with `v` 2, so an older
+build refuses it instead of running a plain text import. CSV and other text imports keep `v` 1.
+When a file is opened, a macro in a newer format (a `v` above 2) is kept unread, with
+a warning: this version can't show or run it, and saving writes it back unchanged, so the newer
 version gets it back whole. It is never read in part. Kept macros count toward the 1,000-macro
 limit after the readable ones, and one too large for an xlsx file is left out. They count when a
 macro is added too (saving, or stopping a recording, is refused once readable and kept macros
@@ -358,7 +412,9 @@ other macros open; a macro that was left out is not in the saved file.
 - **Questions.** A macro that needs approval offers Run; a macro whose output would land on data
   offers Overwrite, Shift Down and Shift Right. Each button runs the command again with
   `approve: true` or the chosen `onConflict`, in the workbook that asked: an answer given while
-  another workbook is active does nothing and says why.
+  another workbook is active does nothing and says why. Overwrite answers only the question it
+  was shown for: if the workbook, the inputs, the output or the selection changed since, nothing
+  runs and the macro must be run again.
 - **Shortcuts.** Ctrl+Shift+letter (⌘⇧letter on a Mac) on the grid runs the macro with that
   letter. The letters GridCraft uses itself keep their own meaning.
 

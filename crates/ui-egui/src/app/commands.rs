@@ -10,7 +10,15 @@ impl SheetApp {
         // after the engine accepts it. Without a preset, the engine uses "bottom".
         let border_preset =
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
+        let source = if id == "data.getData" { params["path"].as_str().map(str::to_owned) } else { None };
         let r = self.run_command(id, params);
+        // Whoever ran the import named this file, so refreshing it from this workbook needs no
+        // question.
+        if r.is_ok()
+            && let Some(path) = source
+        {
+            crate::queries::approve(self, path);
+        }
         if r.is_ok()
             && let Some(preset) = border_preset
         {
@@ -154,6 +162,12 @@ impl SheetApp {
     }
 
     pub fn run_or_alert(&mut self, id: &str, params: Json) {
+        if id == "data.queriesConnections" {
+            return crate::queries::open(self, false);
+        }
+        if id == "data.refreshAll" && params.as_object().is_some_and(|p| p.is_empty()) {
+            return crate::queries::open(self, true);
+        }
         // A menu/shortcut opens the settings first; the Print page's button submits explicitly.
         if id == "file.print" {
             if self.services.print_native.is_some() {
@@ -482,6 +496,49 @@ impl SheetApp {
         self.session.active().and_then(|d| d.wb.active().map(|s| s.is_protected())).unwrap_or(false)
     }
 
+    /// The caller has confirmed access to this exact saved source.
+    pub fn edit_data_query(&mut self, query: &Json) {
+        if self.commit_edit(0, 0, false, false) {
+            self.replace_dialog(|_| Some(dialogs::Dialog::edit_query(query)));
+        }
+    }
+
+    fn import_file(&mut self, path: String) {
+        use gridcraft_engine::io::FileKind;
+        let kind = FileKind::from_path(&path);
+        let stem = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("Query").chars().take(60).collect::<String>();
+        let existing = self.run("data.queries", json!({})).unwrap_or_default();
+        let mut query = stem.clone();
+        let mut suffix = 2;
+        while existing["queries"].as_array().into_iter().flatten().any(|q| q["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&query))) {
+            query = format!("{stem} ({suffix})");
+            suffix += 1;
+        }
+        if !matches!(kind, Some(FileKind::Xlsx | FileKind::Xls | FileKind::Xlsb | FileKind::Ods | FileKind::Sylk)) {
+            return self.replace_dialog(|_| Some(dialogs::Dialog::data_source(path, vec![], query, kind == Some(FileKind::Parquet))));
+        }
+        let sources = match self.run("data.getData", json!({"path":path,"navigator":true})) {
+            Ok(v) => v,
+            Err(e) => return self.alert(e),
+        };
+        let mut choices = Vec::new();
+        for sheet in sources["sheets"].as_array().into_iter().flatten() {
+            let Some(name) = sheet["name"].as_str() else { continue };
+            if let Some(range) = sheet["range"].as_str() {
+                choices.push(json!({"label":format!("{name}  ·  {range}"), "sourceSheet":name}));
+            }
+            for table in sheet["tables"].as_array().into_iter().flatten() {
+                if let Some(t) = table["name"].as_str() {
+                    choices.push(json!({"label":format!("{name}  ›  {t}"),"sourceSheet":name,"sourceTable":t}));
+                }
+            }
+        }
+        if choices.is_empty() {
+            return self.alert("This workbook has no data to import.".into());
+        }
+        self.replace_dialog(|_| Some(dialogs::Dialog::data_source(path, choices, query, false)));
+    }
+
     pub fn open_dialog(&mut self, name: &str, params: Json) {
         if let Err(e) = self.commit_text_box_edit() {
             self.message = Some(("Text Box".into(), clean_error(&e)));
@@ -516,6 +573,25 @@ impl SheetApp {
             return;
         }
         match name {
+            "syncedLibrary" | "open" if name == "syncedLibrary" || params["getData"] == true || params["sourceKind"].is_string() => {
+                // The browser's asynchronous picker opens a document. An import must
+                // never route the selected file there and replace the current workbook.
+                if !self.commit_edit(0, 0, false, false) {
+                    return;
+                }
+                let path = if name == "syncedLibrary" {
+                    self.services.pick_synced_file.as_ref().and_then(|pick| pick())
+                } else if let (Some(kind), Some(pick)) = (params["sourceKind"].as_str(), &self.services.pick_source) {
+                    pick(kind)
+                } else if let Some(pick) = &self.services.pick_open {
+                    pick()
+                } else {
+                    return self.alert(self.ui.language.tr("Use the desktop app to import this file into the current workbook.").into());
+                };
+                if let Some(path) = path {
+                    self.import_file(path);
+                }
+            }
             "open" => {
                 if let Some(start) = &self.services.open_async {
                     start();
@@ -574,7 +650,7 @@ impl SheetApp {
     }
 
     /// Shows the dialog `make` builds in place of the one that is open.
-    pub(super) fn replace_dialog(&mut self, make: impl FnOnce(&mut SheetApp) -> Option<dialogs::Dialog>) {
+    pub(crate) fn replace_dialog(&mut self, make: impl FnOnce(&mut SheetApp) -> Option<dialogs::Dialog>) {
         // The macro step editor stays until it closes itself (its draft, overlays and debug
         // run go with it), so another dialog can't replace it.
         if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {

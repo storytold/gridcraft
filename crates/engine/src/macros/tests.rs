@@ -812,3 +812,43 @@ fn the_storage_rules_hold_together_through_both_formats() {
     let bytes = crate::io::save_bytes(&wb, "book.xlsx").unwrap();
     assert_eq!(names_of(&gridcraft_xlsx::read_xlsx(&bytes).unwrap().0), ["_gc_macro_0_0", "_gc_macro_1_0", "_gc_macro_2_0"]);
 }
+
+#[test]
+fn a_v1_macro_gaining_a_newer_import_option_is_stamped_with_the_current_format() {
+    let step = |params: serde_json::Value| json!({"name": "Refresh", "v": 1, "steps": [{"type": "command", "id": "data.getData", "params": params}]});
+    // Imports that every engine reads alike keep their format.
+    for params in [
+        json!({"path": "sales.csv"}),
+        json!({"path": "sales.txt"}),
+        json!({"path": "sales.dat"}),
+        json!({"path": {"$text": "sales.csv"}}),
+        json!({"path": "{{Input}}.csv"}),
+        json!({"path": "sales.xml", "text": "a,b"}),
+        json!({"text": "a,b"}),
+    ] {
+        assert_eq!(parse_macro(&step(params.clone())).unwrap().v, 1, "{params}");
+    }
+    // An older engine would read these files as plain text. A path known only
+    // at run time may name one.
+    for path in [
+        json!("report.xlsx"),
+        json!("report.XML"),
+        json!("rows.json"),
+        json!("rows.jsonl"),
+        json!("rows.parquet"),
+        json!("{{Input}}.xml"),
+        json!("{{Input}}"),
+        json!({"$text": "report.xml"}),
+        json!({"$ref": "Input"}),
+    ] {
+        assert_eq!(parse_macro(&step(json!({"path": path}))).unwrap().v, MACRO_VERSION, "{path}");
+    }
+    let nested = json!({"name": "Refresh", "v": 1, "steps": [{"type": "repeat", "over": "A1:A2", "body": [{"command": "data.getData", "params": {"path": "a.xml"}}]}]});
+    assert_eq!(parse_macro(&nested).unwrap().v, MACRO_VERSION);
+    // A bounded refresh is stamped current, so older engines refuse it.
+    for target in [json!("Inventory!B2:C3"), json!({"$text":"Inventory!B2:C3"}), json!({"$ref":"Input"})] {
+        assert_eq!(parse_macro(&step(json!({"path":"report.xlsx","replaceRange":target}))).unwrap().v, MACRO_VERSION, "{target}");
+    }
+    // An older engine would import the whole file into a new sheet instead.
+    assert_eq!(parse_macro(&step(json!({"path":"sales.csv","queryName":"Sales","connectionOnly":true}))).unwrap().v, MACRO_VERSION);
+}

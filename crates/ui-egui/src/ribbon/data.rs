@@ -1,4 +1,4 @@
-use super::controls::{act, control_keytip, keytip, menu_items, popup_command, sep};
+use super::controls::{act, control_keytip, keytip, menu_items, menu_items_after, popup_command, sep};
 use super::{Icon, SheetApp, Ui, big_button, big_split_button, json, keytip_table, small_button};
 
 pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
@@ -14,8 +14,58 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         act(app, "data.getData", json!({}));
     }
     egui::Popup::menu(&gd_menu).open_memory(popup_command(keyed, gd_menu.clicked())).show(|ui| {
-        menu_items(app, ui, &[("From Text/CSV…", "data.getData", json!({})), ("From Clipboard…", "dialog:fromClipboard", json!({}))]);
+        let lang = app.ui.language;
+        let from_file = app.services.pick_source.is_some().then(|| {
+            ui.menu_button(lang.tr("From File"), |ui| {
+                let item = |kind: &str| json!({"getData":true,"sourceKind":kind});
+                menu_items(
+                    app,
+                    ui,
+                    &[
+                        ("From Workbook…", "dialog:open", item("workbook")),
+                        ("Preview delimited text…", "dialog:open", item("csv")),
+                        ("From XML…", "dialog:open", item("xml")),
+                        ("From JSON…", "dialog:open", item("json")),
+                        ("From Parquet…", "dialog:open", item("parquet")),
+                    ],
+                );
+            })
+            .response
+        });
+        let mut items = vec![("From Text/CSV…", "data.getData", json!({}))];
+        if app.services.pick_synced_file.is_some() {
+            items.push(("From Synced Library…", "dialog:syncedLibrary", json!({})));
+        }
+        items.push(("From Clipboard…", "dialog:fromClipboard", json!({})));
+        items.push(("-", "", json!({})));
+        items.push(("Saved queries", "data.queriesConnections", json!({})));
+        items.push(("Pivot Report with Measures…", "dialog:modelReport", json!({})));
+        menu_items_after(app, ui, from_file, &items);
     });
+    ui.vertical(|ui| {
+        if app.services.pick_source.is_some() {
+            if small_button(ui, Icon::Table, "From Workbook", "Import a worksheet or table", false).clicked() {
+                app.open_dialog("open", json!({"getData":true,"sourceKind":"workbook"}));
+            }
+            if small_button(ui, Icon::TextColumns, "From Text/CSV", "Import delimited text", false).clicked() {
+                app.open_dialog("open", json!({"getData":true,"sourceKind":"csv"}));
+            }
+        }
+        if small_button(ui, Icon::PivotTable, "Model Report", "Pivot Report with Measures", false).clicked() {
+            app.open_dialog("modelReport", json!({}));
+        }
+    });
+    sep(ui);
+    let refresh = big_button(ui, Icon::Redo, "Refresh\nAll", "Refresh All (Ctrl+Alt+F5)", false);
+    control_keytip(app, ui, &refresh, "data.refreshAll");
+    if refresh.clicked() {
+        app.run_or_alert("data.refreshAll", json!({}));
+    }
+    let queries = big_button(ui, Icon::Table, "Saved\nqueries", "Saved queries", false);
+    control_keytip(app, ui, &queries, "data.queriesConnections");
+    if queries.clicked() {
+        app.run_or_alert("data.queriesConnections", json!({}));
+    }
     sep(ui);
     ui.vertical(|ui| {
         let __k = small_button(ui, Icon::SortAsc, "", "Sort A to Z", false);

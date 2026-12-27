@@ -174,23 +174,27 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
 pub struct ReadOptions<'a> {
     pub functions: FunctionInfo,
     pub known_function: Option<&'a dyn Fn(&str) -> bool>,
+    /// Keep every cached cell value as a plain value, including results that
+    /// fall inside a dynamic-array range but are not its anchor: the reader
+    /// for imports, which never recalculates the source.
+    pub values_only: bool,
 }
 
 impl<'a> From<FunctionInfo> for ReadOptions<'a> {
     fn from(functions: FunctionInfo) -> Self {
-        Self { functions, known_function: None }
+        Self { functions, known_function: None, values_only: false }
     }
 }
 
 impl<'a> From<(FunctionInfo, &'a dyn Fn(&str) -> bool)> for ReadOptions<'a> {
     fn from((functions, known): (FunctionInfo, &'a dyn Fn(&str) -> bool)) -> Self {
-        Self { functions, known_function: Some(known) }
+        Self { functions, known_function: Some(known), values_only: false }
     }
 }
 
 impl<'a, F: Fn(&str) -> bool> From<&'a F> for ReadOptions<'a> {
     fn from(known: &'a F) -> Self {
-        Self { functions: FunctionInfo::default(), known_function: Some(known) }
+        Self { functions: FunctionInfo::default(), known_function: Some(known), values_only: false }
     }
 }
 

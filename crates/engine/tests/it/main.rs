@@ -28,6 +28,7 @@ mod line_count_overflow;
 mod long_operator_chains;
 mod merged_selection_keys;
 mod offset_overflow;
+mod parquet_io;
 mod percent_entry;
 mod pivot_header_spaces;
 mod pivot_unknown_func;

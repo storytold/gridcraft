@@ -85,6 +85,9 @@ pub struct Debugger {
     shifted: Option<&'static str>,
     /// Where the run left its workbook after the last action.
     view: Option<View>,
+    /// The automation folder limits in force when the run started: steps
+    /// keep running under them, whoever continues the run.
+    roots: Option<Arc<crate::file_access::AutomationRoots>>,
 }
 
 /// The active sheet and the selections of the debugged workbook where the run left them.
@@ -329,6 +332,7 @@ fn start(s: &mut Session, p: &Json, only_listed: bool) -> Result<Json> {
         None => BTreeSet::new(),
     };
     let start_wb = s.doc()?.wb.clone();
+    let roots = crate::file_access::current();
     let default_zoom = s.prefs.default_zoom;
     let token = s.group_begin(&format!("Run Macro: {}", b.mac.name))?;
     // The run's machine: unless the rule is overwrite, it checks each step for writes over data.
@@ -360,6 +364,7 @@ fn start(s: &mut Session, p: &Json, only_listed: bool) -> Result<Json> {
         base,
         shifted: shifted.then(|| b.rule.name()),
         view: None,
+        roots,
     });
     if s.macro_debug.as_ref().and_then(|d| d.machine.as_ref()).is_some_and(Machine::is_done) {
         return finish(s, None);
@@ -392,6 +397,13 @@ fn advance(s: &mut Session, mode: Mode) -> Result<Json> {
     let (name, base) = (d.name.clone(), d.base);
     let breakpoints = d.breakpoints.clone();
     let only_listed = d.only_listed;
+    // An unconfined caller must still respect the starter's roots, and vice versa.
+    // Different directory capabilities cannot safely be intersected by path
+    // (a directory can be replaced), so allow only non-file steps in that case.
+    let roots = match (&d.roots, crate::file_access::current()) {
+        (Some(start), Some(now)) if !Arc::ptr_eq(start, &now) => Some(crate::file_access::AutomationRoots::none()),
+        (start, now) => start.clone().or(now),
+    };
     let mut machine = d.machine.take().ok_or_else(not_debugging)?;
     machine.restart_clock();
     let before = versions(s);
@@ -415,7 +427,7 @@ fn advance(s: &mut Session, mode: Mode) -> Result<Json> {
             }
         }
         first = false;
-        outcome = machine.step(s);
+        outcome = crate::file_access::confine(roots.as_ref(), || machine.step(s));
         if outcome.is_err() {
             break;
         }
@@ -463,7 +475,10 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
     let executed = d.executed();
     let machine = d.machine.take();
     let stopped = machine.as_ref().and_then(|m| m.stopped.clone());
-    let wrote = machine.map(|m| m.wrote_files).unwrap_or_default();
+    let (wrote, warnings) = match machine {
+        Some(m) => (m.wrote_files, m.warnings),
+        None => (Vec::new(), Vec::new()),
+    };
     let rollback = error.is_some() || matches!(stopped, Some((_, true)));
     let ended = match d.token.take() {
         Some(token) if rollback => s.group_rollback(token).is_ok(),
@@ -498,6 +513,9 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
         out["changedCells"] = json!(cells);
     }
     add_notes(&mut out, &d, &wrote);
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
     Ok(out)
 }
 
@@ -561,6 +579,9 @@ fn state(s: &mut Session) -> Result<Json> {
         "changedCells": cells,
     });
     add_notes(&mut out, d, &machine.wrote_files);
+    if !machine.warnings.is_empty() {
+        out["warnings"] = json!(machine.warnings);
+    }
     Ok(out)
 }
 
@@ -636,6 +657,49 @@ mod tests {
         .unwrap();
 
         s
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn debug_import_respects_both_start_and_resume_folders() {
+        use crate::file_access::{AutomationRoots, confine};
+        use gridcraft_core::{CellRef, Value};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        let mut report = Session::new();
+        report.new_workbook();
+        report.execute("cell.set", json!({"cell":"A1","input":"42"})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&report.doc().unwrap().wb).unwrap()).unwrap();
+        let allowed = AutomationRoots::new(Some(dir.path()), None).unwrap();
+        let denied = Some(AutomationRoots::none());
+        for (start, resume, succeeds) in
+            [(&denied, &None, false), (&None, &denied, false), (&allowed, &denied, false), (&denied, &allowed, false), (&allowed, &allowed, true)]
+        {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute(
+                "macro.save",
+                json!({"macro":{
+                    "name":"Import",
+                    "permissions":["data.getData"],
+                    "output":{"onConflict":"overwrite"},
+                    "steps":[{"command":"data.getData","params":{"path":path,"sourceSheet":"Sheet1","replaceRange":"Sheet1!A1:A1"}}]
+                }}),
+            )
+            .unwrap();
+            confine(start.as_ref(), || s.execute("macro.debug", json!({"name":"Import","approve":true}))).unwrap();
+            let out = confine(resume.as_ref(), || s.execute("macro.debug", json!({"action":"continue"}))).unwrap();
+            let value = s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("A1").unwrap());
+            if succeeds {
+                assert_eq!(out["state"], "finished", "{out}");
+                assert_eq!(value, Value::Number(42.));
+            } else {
+                assert_eq!(out["state"], "failed", "{out}");
+                assert!(out["message"].as_str().unwrap().contains("read authority"), "{out}");
+                assert_eq!(value, Value::Empty);
+            }
+        }
     }
 
     /// Discarding a debug run, including Stop Action, restores the preference.

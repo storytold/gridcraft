@@ -37,6 +37,7 @@ impl SheetApp {
             text_box_editor: None,
             dialog: None,
             backstage: None,
+            query_pane: Default::default(),
             message: None,
             toast: None,
             notice: None,

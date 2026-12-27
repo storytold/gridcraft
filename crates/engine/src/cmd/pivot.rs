@@ -24,6 +24,8 @@ mod charts;
 mod create;
 mod fields;
 mod layout;
+mod model_report;
+pub(super) use model_report::{delete_sheet as delete_report_sheet, query_removed, rename_sheet as rename_report_sheet, report_sheets};
 mod params;
 
 use charts::{insert_pivot_chart, recommended};
@@ -33,6 +35,34 @@ use layout::{change_source, collapse, delete, filter, grand_totals, group, layou
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(
+            "pivot.modelReport",
+            "Model Report",
+            [],
+            None,
+            "{source?: range or table, table?: model name (Data), lookup?: {source, table, foreignKey, key}, calculatedColumns?: [{name, formula}], measures: [{name, formula}], rows?: [field], columns?: [field], grandTotals?: bool} → static report on a new sheet. Supports row arithmetic and aggregate measures.",
+            has_doc,
+            model_report::run
+        ),
+        cmd!(query "data.modelList", "Report source tables", ["Data", "Report sources"], None, "{} → registered model tables {name, source}", has_doc, model_report::model_list),
+        cmd!(
+            "data.modelAdd",
+            "Add Model Table",
+            ["Data", "Report sources"],
+            None,
+            "{name, source: range or table} → registered model table",
+            has_doc,
+            model_report::model_add
+        ),
+        cmd!(
+            "data.modelRemove",
+            "Remove Model Table",
+            ["Data", "Report sources"],
+            None,
+            "{name} → forget the model table",
+            has_doc,
+            model_report::model_remove
+        ),
         cmd!(
             "insert.pivotTable",
             "PivotTable",

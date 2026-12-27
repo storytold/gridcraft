@@ -9,6 +9,7 @@
 //! steps a script run ran while it recorded, as the run reported them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Weak};
 
 use gridcraft_model::{DefinedName, Macro, Step, StepKind, Workbook};
 use serde_json::{Value as Json, json};
@@ -20,6 +21,72 @@ pub mod policy;
 pub mod recorder;
 pub mod resolve;
 pub mod run;
+
+/// Each prompt has its own identity. A weak snapshot avoids retaining old
+/// workbooks after edits. If the snapshot is gone, the retry must ask again.
+/// The `id` names this question alone: a reply must name it, so a delayed
+/// reply cannot consume a successor question for the same macro.
+#[derive(Clone, Debug)]
+pub struct OverwriteQuestion {
+    pub id: u64,
+    snapshot: Arc<Weak<Workbook>>,
+    inputs: Vec<run::Bound>,
+    output: Option<resolve::Place>,
+    /// Kept apart from the snapshot, which follows the active sheet as it changes.
+    sheet: usize,
+    selection: crate::Selection,
+}
+
+impl OverwriteQuestion {
+    pub(super) fn new_with_id(id: u64, wb: &Arc<Workbook>, run: &run::Prepared) -> Self {
+        Self {
+            id,
+            snapshot: Arc::new(Arc::downgrade(wb)),
+            inputs: run.inputs.clone(),
+            output: run.output,
+            sheet: run.sheet,
+            selection: run.selection.clone(),
+        }
+    }
+
+    pub(super) fn matches(&self, wb: &Workbook, run: &run::Prepared) -> bool {
+        self.inputs == run.inputs && self.output == run.output && self.sheet == run.sheet && self.selection == run.selection
+            // The workbook is still as it was when the question was asked.
+            && self.snapshot.upgrade().is_some_and(|asked| asked.as_ref() == wb)
+    }
+}
+
+impl crate::Session {
+    pub fn overwrite_question(&self, doc: u64, name: &str) -> Option<OverwriteQuestion> {
+        self.macro_confirmations.get(&(doc, name.trim().to_ascii_lowercase())).cloned()
+    }
+
+    /// The `id` of the pending question for this macro, for a reply to name.
+    pub fn overwrite_question_id(&self, doc: u64, name: &str) -> Option<u64> {
+        self.overwrite_question(doc, name).map(|question| question.id)
+    }
+
+    /// Mints a question for `wb` with the next id, which no question has had
+    /// before, for a caller about to store it as the pending entry.
+    pub(super) fn next_overwrite_question(&mut self, wb: &Arc<Workbook>, run: &run::Prepared) -> OverwriteQuestion {
+        let id = self.next_question_id;
+        self.next_question_id = self.next_question_id.wrapping_add(1);
+        OverwriteQuestion::new_with_id(id, wb, run)
+    }
+
+    /// Whether the stored question for this macro is still the one a
+    /// prompt displays: a newer question replaces the entry, so an older
+    /// prompt's answer must not run against it.
+    pub fn overwrite_question_matches(&self, doc: u64, name: &str, question: &OverwriteQuestion) -> bool {
+        self.overwrite_question(doc, name).is_some_and(|current| Arc::ptr_eq(&current.snapshot, &question.snapshot))
+    }
+
+    /// Dismissing an older window must not cancel a newer prompt, even
+    /// for the same macro. The handle also follows a rename.
+    pub fn dismiss_overwrite_question(&mut self, question: &OverwriteQuestion) {
+        self.macro_confirmations.retain(|_, pending| !Arc::ptr_eq(&question.snapshot, &pending.snapshot));
+    }
+}
 
 /// The hidden-data key prefix of a stored macro (`macro_<n>`).
 const MACRO_KEY: &str = "macro_";
@@ -43,7 +110,68 @@ pub fn parse_macro(v: &Json) -> Result<Macro, String> {
     let mut m: Macro = serde_json::from_value(v).map_err(|e| format!("This isn't a valid macro: {e}"))?;
     m.name = m.name.trim().to_string();
     check(&m)?;
+    // A macro saved with an import that format 1 engines read differently is
+    // stamped with the current format, so an older engine refuses it instead
+    // of importing the file as plain text. Other macros keep their v.
+    if m.v < gridcraft_model::MACRO_VERSION && uses_newer_import(&m.steps) {
+        m.v = gridcraft_model::MACRO_VERSION;
+    }
     Ok(m)
+}
+
+/// The `data.getData` parameters that format 1 engines ignore.
+const NEW_IMPORT_OPTIONS: &[&str] = &[
+    "replaceRange",
+    "navigator",
+    "preview",
+    "queryName",
+    "refreshQuery",
+    "connectionOnly",
+    "pivotTable",
+    "dataModel",
+    "steps",
+    "sourceSheet",
+    "sourceTable",
+    "sourceRange",
+    "sourceColumns",
+    "remote",
+    "bytes",
+];
+
+/// Whether a `data.getData` path may name a file that format 1 engines read as
+/// plain text and this one reads by its type, such as a workbook or XML.
+fn may_need_newer_reader(params: &Json) -> bool {
+    use crate::io::FileKind;
+    if !params["text"].is_null() {
+        return false; // Text is read in place of the path.
+    }
+    let path = match &params["path"] {
+        Json::Null => return false,
+        Json::Object(o) if o.len() == 1 => o.get("$text").and_then(Json::as_str),
+        path => path.as_str(),
+    };
+    // A path known only at run time may name any type.
+    let Some(path) = path else { return true };
+    match FileKind::from_path(path) {
+        Some(FileKind::Csv | FileKind::Tsv) => false,
+        Some(_) => true,
+        None => params["path"].is_string() && path.contains("{{"),
+    }
+}
+
+/// Whether any step, however deeply nested, calls `data.getData` in a way that
+/// format 1 engines ignore or read differently.
+fn uses_newer_import(steps: &[gridcraft_model::Step]) -> bool {
+    steps.iter().any(|step| match &step.kind {
+        gridcraft_model::StepKind::Command { id, params } => {
+            // Wrappers such as $ref and $text resolve only at run time.
+            // Older engines must refuse any supplied non-null option.
+            id == "data.getData" && (NEW_IMPORT_OPTIONS.iter().any(|key| !params[*key].is_null()) || may_need_newer_reader(params))
+        }
+        gridcraft_model::StepKind::Repeat { body, .. } => uses_newer_import(body),
+        gridcraft_model::StepKind::If { then, otherwise, .. } => uses_newer_import(then) || uses_newer_import(otherwise),
+        _ => false,
+    })
 }
 
 /// Every check a macro must pass before it is kept in a workbook: the model's limits

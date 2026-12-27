@@ -28,6 +28,36 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
         || app.macros.question.is_some()
 }
 
+/// Ctrl+Alt+F5 refreshes saved queries and pivot reports.
+fn refresh_all_key(cmd: bool, alt: bool, shift: bool) -> bool {
+    cmd && alt && !shift
+}
+
+/// F8 Extend Selection, Shift+F8 Add or Remove Selection: each toggles its mode.
+/// Extracted from the key match to keep its complexity down.
+fn function_key(app: &mut SheetApp, key: egui::Key, m: &egui::Modifiers, shift: bool) -> bool {
+    use egui::Key;
+    match key {
+        Key::F8 if m.alt => {
+            app.open_dialog("macros", json!({}));
+            true
+        }
+        Key::F8 if !m.command => {
+            toggle_selection_mode(app, shift);
+            true
+        }
+        Key::F5 if refresh_all_key(m.command, m.alt, shift) => {
+            app.run_or_alert("data.refreshAll", json!({}));
+            true
+        }
+        Key::F9 => {
+            app.run_or_alert("formulas.calculateNow", json!({}));
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Grid keyboard handling when no text field has focus.
 pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo: &Geo, sh: &Sheet) {
     if keyboard_elsewhere(app, ctx, resp) {
@@ -91,6 +121,9 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                 }
                 let cmd = m.command;
                 let shift = m.shift;
+                if function_key(app, key, &m, shift) {
+                    continue;
+                }
                 let mv = |app: &mut SheetApp, dr: i64, dc: i64| move_selection(app, dr, dc, shift, cmd);
                 match key {
                     Key::ArrowUp => mv(app, -1, 0),
@@ -148,12 +181,6 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                     Key::Escape if app.selected_object.is_some() => app.selected_object = None,
                     Key::Escape => cancel_pending_and_selection_mode(app),
                     Key::Space if !cmd && !shift && is_checkbox(sh, app) => app.run_or_alert("cell.toggleCheckbox", json!({})),
-                    // F8 Extend Selection, Shift+F8 Add or Remove Selection: each toggles its mode.
-                    Key::F8 if m.alt => {
-                        app.open_dialog("macros", json!({}));
-                    }
-                    Key::F8 if !cmd => toggle_selection_mode(app, shift),
-                    Key::F9 => app.run_or_alert("formulas.calculateNow", json!({})),
                     Key::F4 if !cmd => {}
                     // Ctrl+Shift+letter (⌘⇧letter) runs the macro with that shortcut, unless GridCraft uses it.
                     _ if cmd && shift && !m.alt && crate::macro_ui::run_shortcut(app, key) => {}
@@ -286,7 +313,7 @@ fn move_selection(app: &mut SheetApp, dr: i64, dc: i64, shift: bool, cmd: bool) 
 /// Add mode: Home and Ctrl+Home/Ctrl+End move the active cell as the arrows do, keeping the
 /// selected areas. Whether the key was one of those (and so was handled).
 fn add_mode_home_end(app: &mut SheetApp, sh: &Sheet, key: egui::Key, cmd: bool) -> bool {
-    if app.grid.selection_mode != SelectionMode::Add || !(cmd || key == egui::Key::Home) {
+    if app.grid.selection_mode != SelectionMode::Add || !(key == egui::Key::Home || (cmd && key == egui::Key::End)) {
         return false;
     }
     let a = app.session.active().map(|d| d.selection.active).unwrap_or_default();
