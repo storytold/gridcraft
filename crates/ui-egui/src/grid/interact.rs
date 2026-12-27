@@ -5,7 +5,7 @@ use super::geo::Geo;
 use super::keyboard::keyboard;
 use super::menus::set_fill_tag;
 use super::selection::{add_mode_base, select_ranges};
-use super::tables::{is_filter_button, table_headings};
+use super::tables::{column_selection_edge, is_filter_button, table_headings};
 use super::{
     CellRef, Color32, CursorIcon, Drag, EditState, MAX_COLS, MAX_ROWS, Painter, Pos2, RangeRef, Rect, SelectionMode, Sheet, SheetApp, Stroke, Tokens,
     Workbook, json, pos2, vec2,
@@ -26,6 +26,7 @@ struct InteractionInput<'a> {
     selection_modifiers: egui::Modifiers,
     position: Option<Pos2>,
     primary_clicked: bool,
+    label_hit: Option<CellRef>,
     in_cells: bool,
     in_column_header: bool,
     in_row_header: bool,
@@ -49,7 +50,16 @@ impl InteractionInput<'_> {
     }
 }
 
-pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &Geo, sh: &Sheet, wb: &Workbook) {
+/// Handles pointer and keyboard interaction for the worksheet grid and its overlays.
+pub(super) fn interact(
+    app: &mut SheetApp,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    geo: &Geo,
+    sh: &Sheet,
+    wb: &Workbook,
+    label_hit: Option<CellRef>,
+) {
     // Text selection and editing must not also move the object or edit worksheet cells.
     if app.text_box_editor.is_some() || app.grid.hf_edit.is_some() {
         return;
@@ -73,10 +83,12 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
     let in_corner = pos.is_some_and(|p| p.x < geo.cells.left() && p.y < geo.cells.top() && p.x >= geo.head_left() && p.y >= geo.head_top());
     // Insert › Controls places a control; a click works a form control (Ctrl or Cmd+click, or a
     // right-click, selects it instead).
-    if app.editor.is_none() && crate::control_ui::place(app, ui, resp, geo, sh) {
+    // Reference picking must select cells beneath worksheet controls and objects.
+    let picking_ref = app.dialog.as_ref().is_some_and(|d| d.ref_box_picks());
+    if app.editor.is_none() && !picking_ref && crate::control_ui::place(app, ui, resp, geo, sh) {
         return;
     }
-    if app.editor.is_none() && app.session.draw_tool.is_empty() && crate::form_controls::interact(app, &ctx, resp, geo, sh) {
+    if app.editor.is_none() && !picking_ref && app.session.draw_tool.is_empty() && crate::form_controls::interact(app, &ctx, resp, geo, sh) {
         keyboard(app, &ctx, resp, geo, sh);
         return;
     }
@@ -101,6 +113,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
         selection_modifiers,
         position: pos,
         primary_clicked,
+        label_hit,
         in_cells,
         in_column_header: in_col_header,
         in_row_header,
@@ -113,6 +126,11 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
         freeze_columns: freeze_cols,
         freeze_rows,
     };
+    // A RefEdit pick is selection-only: never activate worksheet objects or actions.
+    if picking_ref {
+        ref_edit_pick_interact(app, &input);
+        return;
+    }
     if handle_draw_tool(app, &input) {
         return;
     }
@@ -239,6 +257,160 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
     handle_release(app, &input);
 
     handle_context_menu_and_keyboard(app, &input);
+}
+
+/// Selects underlying worksheet cells, rows or columns while a dialog's RefEdit is picking.
+///
+/// This path deliberately bypasses worksheet controls, objects, hyperlinks,
+/// slicers, filter buttons, fill handles, move borders and double-click edits.
+/// A press on the grid commits an open cell draft first, as any press does; nothing else here
+/// edits the workbook.
+fn ref_edit_pick_interact(app: &mut SheetApp, input: &InteractionInput<'_>) {
+    let (resp, geo, sh, wb) = (input.response, input.geo, input.sheet, input.workbook);
+    // The sticky Extend and Add modes count like Shift and Ctrl/Cmd, as for a normal press.
+    let mods = input.selection_modifiers;
+    let clicked = input.primary_clicked;
+    let drag_started = resp.drag_started_by(egui::PointerButton::Primary);
+
+    app.grid.control = None;
+    app.grid.focused_control = None;
+
+    // A drag held when picking began (fill, move, object, resize) is dropped without being applied;
+    // only the selection drags this path starts itself continue.
+    if !app.grid.picker_drag && app.grid.drag != Drag::None {
+        app.grid.drag = Drag::None;
+        app.grid.drag_select = false;
+    }
+
+    if (drag_started || (clicked && app.grid.drag == Drag::None))
+        && let Some(p) = input.press_origin.map(|p| geo.mirror_pos(p)).or(input.position)
+    {
+        let in_corner = p.x < geo.cells.left() && p.y < geo.cells.top() && p.x >= geo.head_left() && p.y >= geo.head_top();
+        let in_cells = geo.in_cells(p);
+        let in_col_header = p.y < geo.cells.top() && p.y >= geo.head_top() && p.x >= geo.cells.left();
+        let in_row_header = p.x < geo.cells.left() && p.x >= geo.head_left() && p.y >= geo.cells.top();
+        if (in_corner || in_cells || in_col_header || in_row_header) && app.editor.is_some() && !app.commit_edit(0, 0, false, false) {
+            return;
+        }
+        if in_corner {
+            if app.session.run("selection.set", json!({"range": RangeRef::all().a1()})).is_ok() {
+                note_selecting_press(app);
+            }
+        } else if in_cells {
+            let c = geo.cell_at(sh, p);
+            let ok = if mods.shift {
+                let sel = &input.selection;
+                let area = RangeRef::new(sel.anchor, c);
+                let ok = app.session.run("selection.set", json!({"range": area.a1(), "active": sel.active.a1()})).is_ok();
+                if ok && let Some(doc) = app.session.active_mut() {
+                    doc.selection.anchor = sel.anchor;
+                }
+                ok
+            } else if mods.command {
+                select_ranges(app, RangeRef::cell(c), true, c)
+            } else {
+                app.session.run("selection.set", json!({"cell": c.a1()})).is_ok()
+            };
+            if ok {
+                note_selecting_press(app);
+                app.grid.drag = Drag::Select;
+                app.grid.drag_select = true;
+                app.grid.picker_drag = true;
+            }
+        } else if in_col_header {
+            let col = geo.col_at(sh, p.x);
+            let anchor = if mods.shift { input.selection.anchor.col } else { col };
+            let area = RangeRef::cols(anchor.min(col), anchor.max(col));
+            if select_ranges(app, area, mods.command && !mods.shift, CellRef::new(geo.row_at(sh, geo.cells.top() + 1.0), col)) {
+                if mods.shift
+                    && let Some(doc) = app.session.active_mut()
+                {
+                    doc.selection.anchor = input.selection.anchor;
+                }
+                note_selecting_press(app);
+                app.grid.drag = Drag::Cols(anchor);
+                app.grid.drag_select = true;
+                app.grid.picker_drag = true;
+            }
+        } else if in_row_header {
+            let row = geo.row_at(sh, p.y);
+            let anchor = if mods.shift { input.selection.anchor.row } else { row };
+            let area = RangeRef::rows(anchor.min(row), anchor.max(row));
+            if select_ranges(app, area, mods.command && !mods.shift, CellRef::new(row, geo.col_at(sh, geo.cells.left() + 1.0))) {
+                if mods.shift
+                    && let Some(doc) = app.session.active_mut()
+                {
+                    doc.selection.anchor = input.selection.anchor;
+                }
+                note_selecting_press(app);
+                app.grid.drag = Drag::Rows(anchor);
+                app.grid.drag_select = true;
+                app.grid.picker_drag = true;
+            }
+        }
+    }
+
+    // Only selection drags are admitted here; no Fill, Move or Object drags.
+    if (drag_started || resp.dragged() || resp.drag_stopped())
+        && let Some(p) = input.position
+    {
+        let auto = if resp.dragged() { drag_auto_scroll(geo, p, &app.grid.drag) } else { egui::Vec2::ZERO };
+        match app.grid.drag.clone() {
+            Drag::Select => {
+                select_to_pointer(app, geo, sh, wb, p);
+                scroll_by(app, auto);
+            }
+            Drag::Rows(anchor) => {
+                let row = geo.row_at(sh, p.y);
+                let area = RangeRef::rows(anchor.min(row), anchor.max(row));
+                let mut active = app.session.active().map(|d| d.selection.active).unwrap_or(input.selection.active);
+                if !area.contains(active) {
+                    active = CellRef::new(anchor, active.col);
+                }
+                drag_header_selection(app, area, active);
+                scroll_by(app, vec2(0.0, auto.y));
+            }
+            Drag::Cols(anchor) => {
+                let col = geo.col_at(sh, p.x);
+                let area = RangeRef::cols(anchor.min(col), anchor.max(col));
+                let mut active = app.session.active().map(|d| d.selection.active).unwrap_or(input.selection.active);
+                if !area.contains(active) {
+                    active = CellRef::new(active.row, anchor);
+                }
+                drag_header_selection(app, area, active);
+                scroll_by(app, vec2(auto.x, 0.0));
+            }
+            _ => {}
+        }
+    }
+
+    if app.grid.picker_drag && (resp.drag_stopped() || (!input.any_pointer_down && !resp.dragged())) {
+        app.grid.drag = Drag::None;
+        app.grid.drag_select = false;
+        app.grid.picker_drag = false;
+    }
+
+    crate::framework::host_canvas(&input.context, resp.id);
+    keyboard(app, &input.context, resp, geo, sh);
+}
+
+/// Replaces the last range of the active selection during a RefEdit header drag,
+/// preserving any earlier Cmd/Ctrl-selected areas and the current Shift anchor.
+fn drag_header_selection(app: &mut SheetApp, area: RangeRef, active: CellRef) {
+    let Some(doc) = app.session.active() else { return };
+    let anchor = doc.selection.anchor;
+    let mut ranges: Vec<String> = doc.selection.ranges.iter().map(|r| r.a1()).collect();
+    if ranges.is_empty() {
+        ranges.push(area.a1());
+    } else {
+        ranges.pop();
+        ranges.push(area.a1());
+    }
+    if app.session.run("selection.set", json!({"range": ranges.join(","), "active": active.a1()})).is_ok()
+        && let Some(doc) = app.session.active_mut()
+    {
+        doc.selection.anchor = anchor;
+    }
 }
 
 fn handle_draw_tool(app: &mut SheetApp, input: &InteractionInput<'_>) -> bool {
@@ -381,7 +553,6 @@ fn handle_column_header_press(app: &mut SheetApp, input: &InteractionInput<'_>, 
         }
         let range = if mods.shift { RangeRef::cols(sel.anchor.col.min(c), sel.anchor.col.max(c)) } else { RangeRef::cols(c, c) };
         app.grid.header_drag_base = add_mode_base(app);
-        note_selecting_press(app);
         select_ranges(app, range, mods.command, CellRef::new(geo.row_at(sh, geo.cells.top() + 1.0), c));
         app.grid.drag = Drag::Cols(if mods.shift { sel.anchor.col } else { c });
     }
@@ -404,7 +575,6 @@ fn handle_row_header_press(app: &mut SheetApp, input: &InteractionInput<'_>, p: 
         }
         let range = if mods.shift { RangeRef::rows(sel.anchor.row.min(r), sel.anchor.row.max(r)) } else { RangeRef::rows(r, r) };
         app.grid.header_drag_base = add_mode_base(app);
-        note_selecting_press(app);
         select_ranges(app, range, mods.command, CellRef::new(r, geo.col_at(sh, geo.cells.left() + 1.0)));
         app.grid.drag = Drag::Rows(if mods.shift { sel.anchor.row } else { r });
     }
@@ -417,6 +587,7 @@ fn current_cell_link(app: &SheetApp, c: CellRef) -> Option<gridcraft_engine::mod
     gridcraft_engine::links::cell_link(&d.wb, d.wb.active_sheet(), c)
 }
 
+/// Handles grid pointer presses and selection changes.
 fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
     let (geo, sh, wb, resp) = (input.geo, input.sheet, input.workbook, input.response);
     let (pos, mods, sel) = (input.position, input.modifiers, &input.selection);
@@ -444,7 +615,6 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         return;
     }
     if in_corner {
-        note_selecting_press(app);
         let _ = app.session.run("selection.set", json!({"range": RangeRef::all().a1()}));
         return;
     }
@@ -472,6 +642,9 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.filter_menu = Some((c.col, c.row, geo.mirror_pos(p)));
         return;
     }
+    if handle_table_column_click(app, input, p) {
+        return;
+    }
     // A dialog's formula box in point mode (New Formatting Rule) takes the reference; the
     // selection, which the dialog acts on, stays.
     if let Some(d) = app.dialog.as_mut().filter(|d| d.picks_references()) {
@@ -483,6 +656,9 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         {
             select_to_pointer(app, geo, sh, wb, p);
         }
+        return;
+    }
+    if app.editor.is_some() && app.function_arguments_open() {
         return;
     }
     // Point mode while editing a formula: clicking inserts a reference.
@@ -529,17 +705,12 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.drag = Drag::Move { grab: c, to: None };
         return;
     }
-    let now = crate::now_ms();
-    // While a reference box picks, a click only picks: a second click on a cell does not edit it,
-    // and a link is not followed nor a checkbox toggled.
-    let ref_box_picks = app.dialog.as_ref().is_some_and(|d| d.ref_box_picks());
-    let acts = primary_clicked && !ref_box_picks;
-    if !ref_box_picks && handle_cell_double_click(app, input, c, now) {
+    let now = input.context.input(|i| i.time);
+    if handle_cell_double_click(app, input, c, now) {
         return;
     }
     app.grid.last_click = Some((c, now));
     if sel_mods.shift {
-        note_selecting_press(app);
         app.grid.header_drag_base = add_mode_base(app);
         let mut ranges = app.grid.header_drag_base.clone();
         if let Some(pending) = app.grid.add_pending.take()
@@ -553,38 +724,33 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
             d.selection.anchor = sel.anchor;
         }
     } else if mods.shift {
-        note_selecting_press(app);
         let _ = app.session.run("selection.set", json!({"range": RangeRef::new(sel.anchor, c).a1(), "active": sel.active.a1()}));
         if let Some(d) = app.session.active_mut() {
             d.selection.anchor = sel.anchor;
         }
     } else if mods.command || sel_mods.command {
         // Ctrl+click (without Alt) on a hyperlink's text follows it instead of adding the cell to the selection.
-        if let Some(h) = current_cell_link(app, c)
-            && acts
+        if primary_clicked
             && !mods.alt
-            && p.x < geo.cell_rect(sh, c).left() + geo.cell_rect(sh, c).width() * 0.8
+            && input.label_hit == Some(c)
+            && let Some(h) = current_cell_link(app, c)
         {
             follow_link(app, &h.target);
         } else {
-            note_selecting_press(app);
             select_ranges(app, RangeRef::cell(c), true, c);
         }
     } else {
-        note_selecting_press(app);
         let _ = app.session.run("selection.set", json!({"cell": c.a1()}));
-        if acts && wb.styles.get(sh.style_id(c)).num_fmt.as_str() == "checkbox" {
+        if primary_clicked && wb.styles.get(sh.style_id(c)).num_fmt.as_str() == "checkbox" {
             let _ = app.run("cell.toggleCheckbox", json!({"cell": c.a1()}));
         }
         // A click on a hyperlink's text follows it (like Excel); elsewhere in the cell selects.
-        if let Some(h) = current_cell_link(app, c)
-            && acts
+        if primary_clicked
             && !mods.any()
+            && input.label_hit == Some(c)
+            && let Some(h) = current_cell_link(app, c)
         {
-            let r = geo.cell_rect(sh, c);
-            if p.x < r.left() + r.width() * 0.8 {
-                follow_link(app, &h.target);
-            }
+            follow_link(app, &h.target);
         }
     }
     app.grid.drag = Drag::Select;
@@ -595,6 +761,25 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         // The first recognised drag already includes movement away from the press.
         select_to_pointer(app, geo, sh, wb, p);
     }
+}
+
+fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p: Pos2) -> bool {
+    // The table edge yields to the selection's fill handle and border, as in hover.
+    if !input.primary_clicked || input.on_handle(p) || input.on_current_border(p) {
+        return false;
+    }
+    let Some((data, whole)) = column_selection_edge(app, &input.context, input.geo, input.sheet, p) else { return false };
+    let range = match input.selection.ranges.as_slice() {
+        [current] if *current == data || *current == whole => whole,
+        _ => data,
+    };
+    if app.session.run("selection.set", json!({"range": range.a1()})).is_ok() {
+        // The edge click selects an exact range, even when a table has only one data row.
+        format_painter_apply(app, true);
+    }
+    app.grid.last_click = None;
+    input.response.request_focus();
+    true
 }
 
 /// Tells the open dialog that a press on the grid selects: the reference box being picked into
@@ -610,12 +795,13 @@ fn handle_cell_double_click(app: &mut SheetApp, input: &InteractionInput<'_>, c:
     let (sh, mods) = (input.sheet, input.modifiers);
     if let Some((last, at)) = app.grid.last_click
         && last == c
-        && now - at < 450.0
+        && (0.0..0.45).contains(&(now - at))
         && !mods.shift
     {
         app.grid.last_click = None;
         // A PivotTable's value cell shows its source records on a new sheet (Excel's Show
-        // Details); its labels and headers still edit.
+        // Details). Its labels and headers edit when Edit cells on double-click is on; when it is
+        // off they follow precedents like any other cell, so a label with none opens no editor.
         if sh.pivots.iter().any(|pt| pt.last_range.is_some_and(|r| r.contains(c))) {
             let not_a_value_cell =
                 gridcraft_engine::EngineError::Disabled("pivot.showDetails".into(), gridcraft_engine::pivot::NOT_A_VALUE_CELL.into()).to_string();
@@ -628,8 +814,16 @@ fn handle_cell_double_click(app: &mut SheetApp, input: &InteractionInput<'_>, c:
                 }
             }
         }
-        // Following a hyperlink requires a single click in Excel; double-click edits.
-        app.begin_edit(None, false);
+        if app.ui.edit_directly_in_cells {
+            app.begin_edit(None, false);
+        } else {
+            let anchor = sh.merge_at(c).map_or(c, |range| range.start);
+            match app.run("formulas.selectPrecedents", json!({"cell": anchor.a1(), "allowEmpty": true})) {
+                Ok(serde_json::Value::Null) => {}
+                Ok(_) => app.grid.ensure_visible = true,
+                Err(e) => app.message = Some(("GridCraft".into(), crate::clean_error(&e))),
+            }
+        }
         return true;
     }
     false
@@ -698,6 +892,7 @@ fn spend_escape(ctx: &egui::Context) -> bool {
     in_egui || crate::framework::take_window_cancel(ctx)
 }
 
+/// Updates an active grid drag gesture (selection, resize, fill, move, or object drag).
 fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
     let (geo, sh, wb, sel, pos) = (input.geo, input.sheet, input.workbook, &input.selection, input.position);
     let resp = input.response;
@@ -725,21 +920,7 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
     if resp.dragged()
         && let Some(p) = pos
     {
-        // Auto-scroll near edges.
-        let edge = 24.0;
-        let mut auto = egui::Vec2::ZERO;
-        if p.y > geo.cells.bottom() - edge {
-            auto.y = 20.0;
-        }
-        if p.y < geo.cells.top() + edge * 0.5 && !matches!(app.grid.drag, Drag::ResizeRow { .. }) {
-            auto.y = -20.0;
-        }
-        if p.x > geo.cells.right() - edge {
-            auto.x = 30.0;
-        }
-        if p.x < geo.cells.left() + edge * 0.5 && !matches!(app.grid.drag, Drag::ResizeCol { .. }) {
-            auto.x = -30.0;
-        }
+        let auto = drag_auto_scroll(geo, p, &app.grid.drag);
         let pc = CellRef::new(
             geo.row_at(sh, p.y.clamp(geo.cells.top() + 1.0, geo.cells.bottom() - 1.0)),
             geo.col_at(sh, p.x.clamp(geo.cells.left() + 1.0, geo.cells.right() - 1.0)),
@@ -830,10 +1011,10 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 {
                     select_to_pointer(app, geo, sh, wb, p);
                 }
-                format_painter_apply(app);
+                format_painter_apply(app, false);
             }
             // Whole rows or columns clicked or dragged over by their headers.
-            Drag::Rows(_) | Drag::Cols(_) => format_painter_apply(app),
+            Drag::Rows(_) | Drag::Cols(_) => format_painter_apply(app, false),
             // The release may be the first frame to report the pointer's last position.
             drag @ (Drag::PointRows(_) | Drag::PointCols(_)) => {
                 if resp.drag_stopped()
@@ -923,14 +1104,14 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
 
 /// An armed Format Painter pastes onto the cells just clicked or dragged over (not while
 /// pointing a formula reference, which also drags a Select).
-fn format_painter_apply(app: &mut SheetApp) {
+fn format_painter_apply(app: &mut SheetApp, exact: bool) {
     if app.session.format_painter.is_some()
         && !app.editor.as_ref().is_some_and(|ed| ed.can_point())
         && !app.dialog.as_ref().is_some_and(|d| d.picks_references())
     {
         let dest = app.session.active().map(|d| d.selection.current().a1());
         if let Some(dest) = dest
-            && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest}))
+            && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest, "exact": exact}))
         {
             app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
         }
@@ -1108,6 +1289,25 @@ fn coalesce_resize_undo(app: &mut SheetApp) {
     {
         d.undo.pop();
     }
+}
+
+/// Computes edge auto-scroll velocity while dragging near the viewport bounds.
+fn drag_auto_scroll(geo: &Geo, p: Pos2, drag: &Drag) -> egui::Vec2 {
+    let edge = 24.0;
+    let mut auto = egui::Vec2::ZERO;
+    if p.y > geo.cells.bottom() - edge {
+        auto.y = 20.0;
+    }
+    if p.y < geo.cells.top() + edge * 0.5 && !matches!(drag, Drag::ResizeRow { .. }) {
+        auto.y = -20.0;
+    }
+    if p.x > geo.cells.right() - edge {
+        auto.x = 30.0;
+    }
+    if p.x < geo.cells.left() + edge * 0.5 && !matches!(drag, Drag::ResizeCol { .. }) {
+        auto.x = -30.0;
+    }
+    auto
 }
 
 fn scroll_by(app: &mut SheetApp, d: egui::Vec2) {
@@ -1380,10 +1580,23 @@ fn chart_data_target(geo: &Geo, sh: &Sheet, orig: RangeRef, corner: crate::objec
     let (sx, sy) = corner.sides();
     let (x, y) = (p.x.clamp(geo.cells.left() + 1.0, geo.cells.right() - 1.0), p.y.clamp(geo.cells.top() + 1.0, geo.cells.bottom() - 1.0));
     // Gridline `k` is the top (left) edge of row (column) `k`; the last one closes the sheet.
-    let row = geo.row_at(sh, y);
-    let row_line = nearest_line(geo.y(sh, row), sh.row_height(row) * geo.z, row, y, MAX_ROWS);
-    let col = geo.col_at(sh, x);
-    let col_line = nearest_line(geo.x(sh, col), sh.col_width(col) * geo.z, col, x, MAX_COLS);
+    // A frozen corner can sit exactly on the split. Hit-testing assigns that pixel to the
+    // scrolling pane, but the grabbed frozen edge still represents the frozen gridline.
+    let seam = |point: f32, split: f32| (point - split).abs() <= 0.01;
+    let grabbed_row = if sy < 0 { orig.start.row } else { orig.end.row };
+    let row_line = if grabbed_row < geo.fr && seam(y, geo.cells.top() + geo.frozen_h) {
+        geo.fr
+    } else {
+        let row = geo.row_at(sh, y);
+        nearest_line(geo.y(sh, row), sh.row_height(row) * geo.z, row, y, MAX_ROWS)
+    };
+    let grabbed_col = if sx < 0 { orig.start.col } else { orig.end.col };
+    let col_line = if grabbed_col < geo.fc && seam(x, geo.cells.left() + geo.frozen_w) {
+        geo.fc
+    } else {
+        let col = geo.col_at(sh, x);
+        nearest_line(geo.x(sh, col), sh.col_width(col) * geo.z, col, x, MAX_COLS)
+    };
     let (r0, r1) = between_lines(if sy < 0 { orig.end.row.saturating_add(1) } else { orig.start.row }, row_line, sy);
     let (c0, c1) = between_lines(if sx < 0 { orig.end.col.saturating_add(1) } else { orig.start.col }, col_line, sx);
     RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1))

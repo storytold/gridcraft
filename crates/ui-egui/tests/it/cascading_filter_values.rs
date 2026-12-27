@@ -344,3 +344,52 @@ fn dropdown_can_change_and_clear_a_column_while_another_filter_stays_active() {
         assert_eq!(hidden(&h), [false, false, true, false], "clearing Job keeps Company filtered");
     }
 }
+
+#[test]
+fn clear_filter_button_uses_the_interface_language_and_works_from_the_keyboard() {
+    for (language, label) in [("en", "Clear Filter"), ("pt-BR", "Limpar Filtro")] {
+        let mut session = Session::new();
+        session.new_workbook();
+        session
+            .execute(
+                "range.setValues",
+                json!({"range": "A1", "values": [
+                    ["Company", "Job"], ["East", "Alpha"], ["East", "Beta"], ["West", "Other"], ["East", null]
+                ]}),
+            )
+            .unwrap();
+        session.execute("data.filterBy", json!({"column": "A", "values": ["East"]})).unwrap();
+        session.execute("data.filterBy", json!({"column": "B", "values": ["Alpha"]})).unwrap();
+        session.execute("selection.set", json!({"cell": "B1"})).unwrap();
+        let mut h = common::os_harness(session, egui::os::OperatingSystem::Windows);
+        h.state_mut().run("app.language.set", json!({"code": language})).unwrap();
+        h.run_steps(2);
+
+        let hidden = |h: &common::Harness| {
+            let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+            (1..=4).map(|row| sheet.is_row_hidden(row)).collect::<Vec<_>>()
+        };
+        assert_eq!(hidden(&h), [false, true, true, true]);
+        key(&mut h, Key::ArrowDown, Modifiers::ALT);
+        let button = egui::accesskit::Role::Button;
+        assert!(h.query_by_role_and_label(button, label).is_some(), "missing accessible button: {label}");
+        assert!(
+            h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)),
+            "missing painted button label: {label}"
+        );
+        if language == "pt-BR" {
+            assert!(h.query_by_label("Clear Filter").is_none());
+        }
+
+        for _ in 0..8 {
+            if h.get_by_role_and_label(button, label).is_focused() {
+                break;
+            }
+            key(&mut h, Key::Tab, Modifiers::NONE);
+        }
+        assert!(h.get_by_role_and_label(button, label).is_focused(), "Tab did not focus {label}");
+        key(&mut h, Key::Enter, Modifiers::NONE);
+        assert!(h.state().grid.filter_menu.is_none());
+        assert_eq!(hidden(&h), [false, false, true, false], "clearing Job keeps Company filtered");
+    }
+}

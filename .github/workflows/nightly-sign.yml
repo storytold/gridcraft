@@ -34,9 +34,9 @@ jobs:
       checks: read
       attestations: write
       id-token: write
-    uses: storytold/craft-common-actions/.github/workflows/nightly-release.yml@f94a43818dabb2e85f2f4d5cd768bb8e5662600a
+    uses: storytold/craft-common-actions/.github/workflows/nightly-release.yml@main
     with:
-      tooling-revision: f94a43818dabb2e85f2f4d5cd768bb8e5662600a
+      tooling-revision: main
       app-name: gridcraft
       producer_run_id: ${{ inputs.producer_run_id }}
       producer_run_attempt: ${{ inputs.producer_run_attempt }}
