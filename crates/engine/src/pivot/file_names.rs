@@ -17,10 +17,10 @@ pub(super) fn item_name(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &s
 }
 
 /// `names`, naming items of column `col` one way (`from_file`), as they are named the other way.
-/// Items that share a label all count. A name of no item stays as it is, unless it would then name
-/// one: it is left out.
+/// Items that share a label all count, compared as the report compares them. A name of no item stays
+/// as it is, unless it would then name one: it is left out.
 fn renamed(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: &str, names: &[String], from_file: bool) -> Vec<String> {
-    let wanted: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let wanted: HashSet<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
     let mut other: HashMap<String, Vec<String>> = HashMap::new();
     let mut taken = HashSet::new();
     let mut seen = HashSet::new();
@@ -28,10 +28,10 @@ fn renamed(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: 
         if matches!(v, Value::Number(n) if !seen.insert(n.to_bits())) {
             continue;
         }
-        let name = item_name(wb, v, group, fmt, from_file).to_lowercase();
+        let name = item_name(wb, v, group, fmt, from_file).to_ascii_lowercase();
         let to = item_name(wb, v, group, fmt, !from_file);
-        if wanted.contains(&to.to_lowercase()) {
-            taken.insert(to.to_lowercase());
+        if wanted.contains(&to.to_ascii_lowercase()) {
+            taken.insert(to.to_ascii_lowercase());
         }
         if wanted.contains(&name) {
             let list = other.entry(name).or_default();
@@ -42,12 +42,12 @@ fn renamed(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: 
         }
     }
     let (mut had, mut asked) = (HashSet::new(), HashSet::new());
-    let each = names.iter().filter(|n| asked.insert(n.to_lowercase())).flat_map(|name| match other.get(&name.to_lowercase()) {
+    let each = names.iter().filter(|n| asked.insert(n.to_ascii_lowercase())).flat_map(|name| match other.get(&name.to_ascii_lowercase()) {
         Some(to) => to.as_slice(),
-        None if taken.contains(&name.to_lowercase()) => &[],
+        None if taken.contains(&name.to_ascii_lowercase()) => &[],
         None => std::slice::from_ref(name),
     });
-    each.filter(|n| had.insert(n.to_lowercase())).cloned().collect()
+    each.filter(|n| had.insert(n.to_ascii_lowercase())).cloned().collect()
 }
 
 pub(super) fn format_of<'a>(src: &'a Source, col: usize, field: Option<&'a PivotField>) -> &'a str {

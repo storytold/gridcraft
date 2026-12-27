@@ -2608,6 +2608,15 @@ fn collapsing_a_whole_field_collapses_every_item_whatever_its_format() {
     }
 }
 
+/// The report tells `É1` from `é1`, so saving does too.
+#[test]
+fn a_number_shown_like_a_selected_text_but_for_an_accented_letters_case_stays_out() {
+    let mut s = priced(json!(["É1", 1, 300]), "\"é\"0", json!({"rows": ["Price"]}));
+    filter_prices(&mut s, json!(["É1"]));
+    assert_eq!(units(&s), Value::Number(1.0));
+    assert_eq!(units(&reopened(&s)), units(&s));
+}
+
 /// A label no item has any more isn't taken for another item's number when saving.
 #[test]
 fn a_selected_label_of_no_item_does_not_select_another_in_the_file() {
