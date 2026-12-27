@@ -863,3 +863,29 @@ fn get_data_key_tips_open_its_menu_and_arrows_move_through_it() {
     let message = format!("{:?}", h.state().message);
     assert!(message.contains("can't read the clipboard"), "{message}");
 }
+
+/// Key tips move the break from the anchor, even when Shift extends toward earlier columns.
+#[test]
+fn move_page_break_by_keyboard() {
+    for (start, arrow, row) in [("B12", Key::ArrowDown, true), ("G2", Key::ArrowLeft, false)] {
+        let mut s = blank();
+        s.execute("pageLayout.pageSetup", json!({"printArea":"B2:L30", "rowBreaks":[12], "colBreaks":["G"]})).unwrap();
+        s.execute("view.pageBreakPreview", json!({})).unwrap();
+        s.execute("selection.set", json!({"range":start})).unwrap();
+        let mut h = harness(s);
+        let settings = |h: &Harness| h.state().session.active().unwrap().wb.active().unwrap().print.clone();
+        let before = settings(&h);
+        events(&mut h, [key_event(arrow, true, Modifiers::SHIFT), key_event(arrow, false, Modifiers::SHIFT)]);
+        sequence(&mut h, &[Key::P, Key::B, Key::M], false);
+        let after = settings(&h);
+        if row {
+            assert_eq!(after.row_breaks, vec![12]);
+            assert_eq!(after.col_breaks, before.col_breaks);
+        } else {
+            assert_eq!(after.col_breaks, vec![5]);
+            assert_eq!(after.row_breaks, before.row_breaks);
+        }
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(serde_json::to_value(settings(&h)).unwrap(), serde_json::to_value(before).unwrap());
+    }
+}

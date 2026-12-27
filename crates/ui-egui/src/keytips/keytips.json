@@ -1413,6 +1413,13 @@
    "note": "Insert Page Break"
   },
   {
+   "seq": "PBM",
+   "kind": "command",
+   "target": "pageLayout.movePageBreak",
+   "excel": "",
+   "note": "Move Page Break from the selection anchor to the opposite end"
+  },
+  {
    "seq": "PBR",
    "kind": "command",
    "target": "pageLayout.breaks",

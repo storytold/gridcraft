@@ -1498,6 +1498,16 @@ fn keytip_pbi_() {
 }
 
 #[test]
+fn keytip_pbm_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "PBM", false);
+    assert!(
+        h.state().message.is_some() || h.state().toast.is_some(),
+        "PBM must invoke pageLayout.movePageBreak and surface its missing-params error"
+    );
+}
+
+#[test]
 fn keytip_pbr_() {
     let mut h = harness(blank());
     sequence(&mut h, "PBR", false);
@@ -3096,7 +3106,7 @@ fn keytip_q_() {
 
 #[test]
 fn generated_test_count_matches_the_table() {
-    const EXPECTED: usize = 414;
+    const EXPECTED: usize = 415;
     assert_eq!(gridcraft_ui_egui::keytips::keytip_table::SEQUENCES.len(), EXPECTED);
 }
 

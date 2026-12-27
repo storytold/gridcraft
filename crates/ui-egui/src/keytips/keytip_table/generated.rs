@@ -206,6 +206,7 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("PAF", Entry::Finish(Action::Command("arrange.bringForward"))), // Excel: Bring Forward
     ("PB", Entry::Continue),                                    // Excel: Breaks; group level:
     ("PBI", Entry::Finish(Action::Command("pageLayout.breaks"))), // Excel: Insert Page Break; Insert Page Break
+    ("PBM", Entry::Finish(Action::Command("pageLayout.movePageBreak"))), // Move Page Break from the selection anchor to the opposite end
     ("PBR", Entry::Finish(Action::Command("pageLayout.breaks"))), // Excel: Remove Page Break; Remove Page Break
     ("PGB", Entry::Finish(Action::Command("pageLayout.background"))), // Excel: Background; Excel badge GB (Background in the Page Setup group)
     ("PI", Entry::Finish(Action::Command("pageLayout.printTitles"))), // Excel: Print Titles

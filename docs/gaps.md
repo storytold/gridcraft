@@ -171,6 +171,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 ### 14. Page Layout view and print polish (U, F)
 - Page Layout view landed (#329): paper view with rulers and in-place header/footer editing.
+  To move an internal page break without dragging, select the first cell below a horizontal break or to the right of a vertical break (the next column in sheet order). Extend the selection with Shift+Arrow along one axis to the new position. Choose Page Layout › Breaks › Move Page Break (Alt, P, B, M). For example, select B12 through B15 to move the break before row 12 to before row 15. Ctrl+Z undoes the move and its scaling adjustment together.
   Margins are dragged on the rulers (#792). Normal view shows dashed page breaks after Page Break Preview or with File › Options › Show page breaks (#2474). Remaining: pictures in headers/footers, Different First Page / Odd & Even pages. Desktop now submits directly through craft-print with printer choice, copies, duplex and grayscale; browser printing stays available. Print Selection landed (File › Print › Settings); Set Print Area is in Page Layout. Page ranges (Pages … to …) are in File › Print and Export › Create PDF (#3016). Driver tray/options UI remains. **Estimate:** 5–10 h.
 
 ### 15. Remaining functions and an oracle suite (F)

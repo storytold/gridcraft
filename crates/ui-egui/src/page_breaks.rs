@@ -101,6 +101,24 @@ fn snap(d: &BoundaryDrag, geo: &Geo, sh: &Sheet, p: Pos2) -> u32 {
     }
 }
 
+/// A one-dimensional selection points from the first cell after a break to its new boundary.
+/// Use the anchor, not the sorted range start, so moving up or left retains the direction.
+pub(crate) fn selection_move(app: &SheetApp) -> Option<serde_json::Value> {
+    let sel = &app.session.active()?.selection;
+    let range = sel.current();
+    if sel.ranges.len() != 1 || (sel.anchor != range.start && sel.anchor != range.end) {
+        return None;
+    }
+    let from = sel.anchor;
+    let to = sel.moving_end();
+    let (axis, from, to) = match (from.row != to.row, from.col != to.col) {
+        (true, false) => ("row", from.row, to.row),
+        (false, true) => ("column", from.col, to.col),
+        _ => return None,
+    };
+    Some(json!({"axis": axis, "from": from + 1, "to": to + 1}))
+}
+
 /// Sends one command on release; unrelated print settings and cell contents remain intact.
 fn commit(app: &mut SheetApp, d: BoundaryDrag) {
     if d.target == d.original {
