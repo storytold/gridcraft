@@ -140,6 +140,7 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
                 positions.get(position).copied().zip(table.row_position_axis).map(|(source, (fingerprint, rows))| (source, fingerprint, rows))
             })
         }),
+        cleared_filters: table.cleared_filters.clone(),
     }
 }
 
@@ -181,7 +182,17 @@ pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scal
     let names: Vec<String> =
         ev.model().tables.get(table).map(|table| table.columns.iter().map(|column| column.name.clone()).collect()).unwrap_or_default();
     let model_columns: Vec<Option<(usize, usize)>> = (0..names.len()).map(|column| Some((table, column))).collect();
-    RowFrame { lineage: Some(table), names, values, model_columns, position: None, table_rows: None, table_fingerprint: None, source_axis: None }
+    RowFrame {
+        lineage: Some(table),
+        names,
+        values,
+        model_columns,
+        position: None,
+        table_rows: None,
+        table_fingerprint: None,
+        source_axis: None,
+        cleared_filters: Vec::new(),
+    }
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
@@ -191,7 +202,17 @@ pub(crate) fn derived_row_frame(
     values: Vec<Scalar>,
     model_columns: Vec<Option<(usize, usize)>>,
 ) -> RowFrame {
-    RowFrame { lineage, names, values, model_columns, position: None, table_rows: None, table_fingerprint: None, source_axis: None }
+    RowFrame {
+        lineage,
+        names,
+        values,
+        model_columns,
+        position: None,
+        table_rows: None,
+        table_fingerprint: None,
+        source_axis: None,
+        cleared_filters: Vec::new(),
+    }
 }
 
 /// Eagerly evaluated scalar argument access for functions that already hold `Vec<Scalar>`.

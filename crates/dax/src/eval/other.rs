@@ -811,6 +811,7 @@ fn default_order_keys<'a>(ev: &Evaluator<'_>, table: &TableValue, partition: &[&
 /// separate rule).
 fn disambiguate_rownumber_order<'a>(ev: &Evaluator<'_>, table: &TableValue, order: &mut Vec<OrderKey<'a>>, partition: &[&BoundExpr], ctx: &Context) {
     let mut positions: Vec<usize> = Vec::new();
+    let mut expression_keys: Vec<&'a BoundExpr> = Vec::new();
     for key in order.iter() {
         match key.source {
             KeySource::Column(position) => positions.push(position),
@@ -818,15 +819,55 @@ fn disambiguate_rownumber_order<'a>(ev: &Evaluator<'_>, table: &TableValue, orde
                 let Some(position) = relation_model_position(ev, table, *table_index, *column) else { return };
                 positions.push(position);
             }
-            KeySource::Expr(_) => return,
+            KeySource::Expr(expr) => expression_keys.push(expr),
+        }
+    }
+    // Expression keys participate in the extension the same way direct-column keys do: evaluate
+    // them once per relation row so tied expression values still get distinguishing columns.
+    let mut expression_values: Vec<Vec<ScalarKey>> = Vec::new();
+    if !expression_keys.is_empty() {
+        let fingerprint = table_fingerprint(&table.rows);
+        let mut eval_ctx = Context {
+            filters: ctx.filters.clone(),
+            rows: ctx.rows.clone(),
+            vars: ctx.vars.clone(),
+            grouping_scope: ctx.grouping_scope.clone(),
+            window_filters: ctx.window_filters.clone(),
+            depth: ctx.depth,
+        };
+        for (position, row) in table.rows.iter().enumerate() {
+            eval_ctx.rows.push(frame_for_at(ev, table, row, position, fingerprint));
+            let mut values = Vec::with_capacity(expression_keys.len());
+            let mut failure = None;
+            for expr in &expression_keys {
+                match ev.eval(expr, &mut eval_ctx) {
+                    Ok(value) => values.push(folded_key(&ScalarKey::from(&value))),
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            eval_ctx.rows.pop();
+            if failure.is_some() {
+                // The main pass evaluates the keys again and reports the error; leave the clause
+                // unchanged so it does not append columns to an unreadable expression.
+                return;
+            }
+            expression_values.push(values);
         }
     }
     let unique = |positions: &[usize]| {
         let mut seen = BTreeSet::new();
-        table.rows.iter().all(|row| {
-            let key: Vec<ScalarKey> = positions
-                .iter()
-                .map(|position| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+        table.rows.iter().enumerate().all(|(row_index, row)| {
+            let key: Vec<ScalarKey> = expression_values
+                .get(row_index)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .chain(
+                    positions.iter().map(|position| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)),
+                )
                 .collect();
             seen.insert(key)
         })

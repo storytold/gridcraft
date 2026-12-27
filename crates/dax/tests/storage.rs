@@ -371,6 +371,55 @@ fn relationship_indexes_map_keys_to_row_ids() {
 }
 
 #[test]
+fn relationship_index_keeps_exact_buckets_and_normalized_join_lookups() {
+    // The public exact maps and key counts describe the stored spelling; model joins probe the
+    // normalized bucket so case-folded keys join every spelling.
+    let model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("East".into()), Scalar::Integer(1)], vec![Scalar::String("east".into()), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Region".into(),
+                columns: vec![
+                    ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::String("East".into()), Scalar::String("Upper".into())],
+                    vec![Scalar::String("east".into()), Scalar::String("Lower".into())],
+                ],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "Region".into(),
+            to_table: "Region".into(),
+            to_column: "Region".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    let storage = ModelStorage::from_model(&model).expect("model builds");
+    let relationship = storage.relationships().first().expect("relationship index");
+    let upper = ScalarKey::from(&Scalar::String("East".into()));
+    let lower = ScalarKey::from(&Scalar::String("east".into()));
+    assert_eq!(relationship.rows_from(&upper), &[0], "an exact stored key selects its own bucket");
+    assert_eq!(relationship.rows_from(&lower), &[1]);
+    assert_eq!(relationship.rows_from_normalized(&upper), &[0, 1], "the normalized bucket joins every spelling");
+    assert_eq!(relationship.rows_from(&ScalarKey::from(&Scalar::String("EAST".into()))), &[0, 1], "a missing exact key falls back to normalized");
+    assert_eq!(relationship.from_key_count(), 2, "the raw maps keep each stored spelling");
+    assert_eq!(relationship.rows_to(&upper), &[0]);
+    assert_eq!(relationship.rows_to_normalized(&lower), &[0, 1]);
+}
+
+#[test]
 fn values_round_trip_for_every_representation() {
     let columns = vec![
         "Integer".to_string(),

@@ -419,6 +419,27 @@ mod inner {
     }
 
     #[test]
+    fn offset_crossjoin_identity_resolves_columns_from_the_whole_frame_stack() {
+        // `CROSSJOIN(A, B)` carries both column origins: A[K] comes from the outer frame and B[J]
+        // from the inner one, so identity lookup must search the active frames by origin instead
+        // of trusting only the innermost frame.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let expr = parse_expression("SUMX(A, SUMX(B, COUNTROWS(OFFSET(0, CROSSJOIN(A, B), ORDERBY(A[K], B[J])))))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let value = Evaluator::new(&model).expect("evaluator").evaluate(&bound).expect("OFFSET resolves A[K] and B[J]");
+        assert_eq!(value, Scalar::Decimal(2.0));
+    }
+
+    #[test]
     fn offset_requires_a_row_context_of_the_relation_table() {
         // A `Products` row does not identify a `Sales` row, so the window cannot anchor at all; the
         // old code read a `Products` column through the `Sales` model index instead.

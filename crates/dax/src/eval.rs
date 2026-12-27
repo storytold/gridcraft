@@ -280,11 +280,14 @@ pub struct FilterContext {
     membership: BTreeMap<(usize, usize), Membership>,
 }
 
+/// One column's saved membership and scalar filter inside a [`ColumnFilterSnapshot`].
+type ColumnFilterEntry = ((usize, usize), Option<Membership>, Option<BTreeSet<ScalarKey>>);
+
 /// The filter state one `set` on a target column can touch, saved so a candidate evaluation can
 /// restore it without cloning unrelated filters.
 pub(crate) struct ColumnFilterSnapshot {
     target: (usize, usize),
-    entries: Vec<((usize, usize), Option<Membership>, Option<BTreeSet<ScalarKey>>)>,
+    entries: Vec<ColumnFilterEntry>,
     sibling: bool,
 }
 
@@ -292,8 +295,9 @@ pub(crate) struct ColumnFilterSnapshot {
 #[derive(Clone, Debug, PartialEq)]
 struct Membership {
     /// Each originating label column with the key set derived from it and the (folded) label the
-    /// cell holds: a context transition to that label keeps the restriction, a transition to any
-    /// other label (iterating `ALL(label)`) drops it.
+    /// cell holds: a context transition keeps the restriction when it stays on that label or
+    /// comes from the current filtered selection (`VALUES(label)`), and drops it for any other
+    /// label reached from a filter-clearing table (`ALL(label)`, `ALL(table)`).
     origins: Vec<((usize, usize), BTreeSet<ScalarKey>, ScalarKey)>,
     /// The explicit filter on the key column before any derived restriction was applied.
     explicit: Option<BTreeSet<ScalarKey>>,
@@ -427,10 +431,7 @@ impl FilterContext {
                 keys.insert(*key);
             }
         }
-        let entries = keys
-            .into_iter()
-            .map(|key| (key, self.membership.get(&key).cloned(), self.filters.get(&key).cloned()))
-            .collect();
+        let entries = keys.into_iter().map(|key| (key, self.membership.get(&key).cloned(), self.filters.get(&key).cloned())).collect();
         ColumnFilterSnapshot { target, entries, sibling: self.sibling_columns.contains(&target) }
     }
 
@@ -549,25 +550,28 @@ impl FilterContext {
     /// overrides that column inside every multi-column filter of its table: a context transition
     /// replaces the filters on the row's columns, so a tuple group that still constrained one of
     /// them would keep rejecting the transitioned row. Each table's tuple groups are projected
-    /// once for all of the row's columns, not once per column.
-    pub(crate) fn override_row(&mut self, cells: impl IntoIterator<Item = (usize, usize, ScalarKey)>) {
+    /// once for all of the row's columns, not once per column. `cleared` names the columns
+    /// whose filter the row's source table removed (`ALL`/`ALLEXCEPT`): a transition from such a
+    /// table drops membership derived from the cleared column unless the row stays on the cell's
+    /// own label. A row from the current filtered selection (`VALUES`, an ordinary table) keeps
+    /// membership when its value is admitted by the origin column's current filter, so a BLANK
+    /// leaf under a slicer keeps its source-key restriction for the slicer member it iterates.
+    pub(crate) fn override_row(&mut self, cells: impl IntoIterator<Item = (usize, usize, ScalarKey)>, cleared: &BTreeSet<(usize, usize)>) {
         let cells: Vec<(usize, usize, ScalarKey)> = cells.into_iter().collect();
         // A transitioned key column takes the row's own key: the row identity replaces the derived
         // restriction on it.
         for (table, column, _) in &cells {
             self.drop_membership_key((*table, *column));
         }
-        // A transition to the label the cell holds (iterating `VALUES(label)`) keeps the label's
-        // derived membership. A transition to any other label (iterating `ALL(label)` or
-        // `ALL(table)`, or a BLANK cell moving to a real member) drops it, so the other label is
-        // evaluated unrestricted. The cell's label is recorded with each origin: the column's
-        // current filter is not enough, because a BLANK leaf's label filter holds its slicer members.
         let transitioned: BTreeMap<(usize, usize), ScalarKey> =
             cells.iter().map(|(table, column, key)| ((*table, *column), folded_key(key))).collect();
         let mut moved: BTreeSet<(usize, usize)> = BTreeSet::new();
         for entry in self.membership.values() {
             for (origin, _, label) in &entry.origins {
-                if transitioned.get(origin).is_some_and(|value| value != label) {
+                let Some(value) = transitioned.get(origin) else { continue };
+                let admitted = self.filters.get(origin).is_some_and(|allowed| allowed.iter().any(|key| folded_key(key) == *value));
+                let keep = *value == *label || (!cleared.contains(origin) && admitted);
+                if !keep {
                     moved.insert(*origin);
                 }
             }
@@ -918,6 +922,10 @@ pub(crate) struct RowFrame {
     /// The original model row index plus source-axis fingerprint and row count when the iterated
     /// table carries a RANGE row-position map.
     pub(crate) source_axis: Option<(usize, u64, usize)>,
+    /// The model columns whose filter the iterated table removed (`ALL`/`ALLEXCEPT`), so a
+    /// context transition from its rows treats them as an explicit filter removal rather than
+    /// the current filtered selection.
+    pub(crate) cleared_filters: Vec<(usize, usize)>,
 }
 
 impl RowFrame {
@@ -1512,7 +1520,8 @@ impl<'a> Evaluator<'a> {
                 let ((table, column), value) = (cell.as_ref()?, frame.values.get(index)?);
                 self.model.tables.get(*table).is_some().then(|| (*table, *column, ScalarKey::from(value)))
             });
-            filters.override_row(cells);
+            let cleared: BTreeSet<(usize, usize)> = frame.cleared_filters.iter().copied().collect();
+            filters.override_row(cells, &cleared);
         }
         filters
     }
@@ -2656,7 +2665,10 @@ impl<'a> Evaluator<'a> {
                 }
                 // Keep the source lineage and its column origins: CALCULATE table filters and
                 // downstream iterators need to map each output column back to its model column.
-                let mut result = TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins);
+                let mut result = TableValue::new(table.columns, rows)
+                    .with_lineage_if(table.lineage)
+                    .with_column_origins(table.origins)
+                    .with_cleared_filters(table.cleared_filters.iter().copied());
                 if let Some((positions, (axis_fingerprint, axis_rows))) = metadata {
                     let projected = selected.iter().filter_map(|position| positions.get(*position).copied()).collect();
                     result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
@@ -2751,13 +2763,19 @@ impl<'a> Evaluator<'a> {
                         let column_name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
                         let rows =
                             source.column(*column).into_iter().map(|value| vec![value]).filter(|row| !drop_blanks || !row[0].is_blank()).collect();
-                        Ok(TableValue::new(vec![TableColumn { name: column_name }], rows).distinct_rows().with_lineage(*table))
+                        Ok(TableValue::new(vec![TableColumn { name: column_name }], rows)
+                            .distinct_rows()
+                            .with_lineage(*table)
+                            .with_cleared_filters([(*table, *column)]))
                     }
                     BoundExpr::Table(table) => {
                         filters.remove_table(*table);
                         // ALLNOBLANKROW drops the blank row a relationship adds; this model stores
                         // real rows only, so both return every row of the table.
-                        Ok(self.table(*table, &filters))
+                        let cleared: Vec<(usize, usize)> = (0..self.model.tables.get(*table).map_or(0, |model_table| model_table.columns.len()))
+                            .map(|column| (*table, column))
+                            .collect();
+                        Ok(self.table(*table, &filters).with_cleared_filters(cleared))
                     }
                     _ => Err(EvalError::new(format!("{name} needs a table or column reference"))),
                 }
@@ -2781,7 +2799,11 @@ impl<'a> Evaluator<'a> {
                     .collect();
                 let mut filters = ctx.filters.clone();
                 filters.keep_columns(*table, &keep);
-                Ok(self.table(*table, &filters))
+                let cleared: Vec<(usize, usize)> = (0..self.model.tables.get(*table).map_or(0, |model_table| model_table.columns.len()))
+                    .filter(|column| !keep.contains(column))
+                    .map(|column| (*table, column))
+                    .collect();
+                Ok(self.table(*table, &filters).with_cleared_filters(cleared))
             }
             "VALUES" | "DISTINCT" => {
                 let arg = args.first().ok_or_else(|| EvalError::new("VALUES needs a table or column"))?;
@@ -2883,6 +2905,9 @@ impl<'a> Evaluator<'a> {
                 };
                 let mut result =
                     TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }).with_column_origins(origins);
+                if !select {
+                    result.cleared_filters = table.cleared_filters.clone();
+                }
                 if let Some(positions) = table.row_positions.clone() {
                     result.row_positions = Some(positions);
                     result.row_position_axis = table.row_position_axis;
@@ -2978,7 +3003,10 @@ impl<'a> Evaluator<'a> {
                         selected.push(*original);
                     }
                 }
-                let mut result = TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins);
+                let mut result = TableValue::new(table.columns, rows)
+                    .with_lineage_if(table.lineage)
+                    .with_column_origins(table.origins)
+                    .with_cleared_filters(table.cleared_filters.iter().copied());
                 if let Some((positions, (axis_fingerprint, axis_rows))) = metadata {
                     let projected = selected.iter().filter_map(|position| positions.get(*position).copied()).collect();
                     result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
@@ -4502,10 +4530,10 @@ mod memo_tests {
         let filters = two_column_filter();
         let mut transitioned = filters.clone();
         // The row covers columns the group does not constrain: nothing is rebuilt.
-        transitioned.override_row([(0, 5, ScalarKey::Integer(1)), (0, 6, ScalarKey::Integer(2))]);
+        transitioned.override_row([(0, 5, ScalarKey::Integer(1)), (0, 6, ScalarKey::Integer(2))], &BTreeSet::new());
         assert!(std::sync::Arc::ptr_eq(&filters.tuples[&0][0].rows, &transitioned.tuples[&0][0].rows));
         // A row that covers every column of the group removes it.
-        transitioned.override_row([(0, 0, ScalarKey::Integer(1)), (0, 1, ScalarKey::Integer(1))]);
+        transitioned.override_row([(0, 0, ScalarKey::Integer(1)), (0, 1, ScalarKey::Integer(1))], &BTreeSet::new());
         assert!(!transitioned.tuples.contains_key(&0));
         assert_eq!(transitioned.filters[&(0, 0)], BTreeSet::from([ScalarKey::Integer(1)]));
     }
@@ -4513,7 +4541,7 @@ mod memo_tests {
     #[test]
     fn a_row_transition_projects_a_partly_covered_group_once() {
         let mut filters = two_column_filter();
-        filters.override_row([(0, 0, ScalarKey::Integer(4))]);
+        filters.override_row([(0, 0, ScalarKey::Integer(4))], &BTreeSet::new());
         // Only column 1 still constrains rows: the three residues remain.
         let group = &filters.tuples[&0][0];
         assert_eq!(group.columns, vec![1]);

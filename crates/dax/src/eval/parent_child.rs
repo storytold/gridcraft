@@ -1139,6 +1139,7 @@ mod tests {
                 table_rows: None,
                 table_fingerprint: None,
                 source_axis: None,
+                cleared_filters: Vec::new(),
             };
             let mut ctx = Context {
                 filters: FilterContext::default(),
@@ -1200,6 +1201,7 @@ mod tests {
                 table_rows: None,
                 table_fingerprint: None,
                 source_axis: None,
+                cleared_filters: Vec::new(),
             };
             let mut ctx = Context {
                 filters: FilterContext::default(),

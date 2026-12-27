@@ -145,12 +145,42 @@ mod inner {
         let table = evaluator.evaluate_table(&bound).expect("evaluates");
         let numbers: Vec<Scalar> = table.rows.iter().map(|row| row[2].clone()).collect();
         assert_eq!(numbers, vec![Scalar::Integer(2), Scalar::Integer(1)]);
+        // An expression key that ties gets the same distinguishing-column extension as a direct
+        // column key: `Amount + 0` is [10, 10], so Id breaks the tie and numbers (1,10) first.
+        let expr = parse_expression("ADDCOLUMNS(T, \"N\", ROWNUMBER(T, ORDERBY(T[Amount] + 0)))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let numbers: Vec<Scalar> = table.rows.iter().map(|row| row[2].clone()).collect();
+        assert_eq!(numbers, vec![Scalar::Integer(2), Scalar::Integer(1)]);
         // A matching RANK keeps its ties: both 10-point rows share the rank, distinct numbers.
         let expr = parse_expression("ADDCOLUMNS(T, \"R\", RANK(SKIP, T, ORDERBY(T[Amount])))").expect("parses");
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let table = evaluator.evaluate_table(&bound).expect("evaluates");
         let ranks: Vec<Scalar> = table.rows.iter().map(|row| row[2].clone()).collect();
         assert_eq!(ranks, vec![Scalar::Integer(1), Scalar::Integer(1)]);
+    }
+
+    #[test]
+    fn rownumber_expression_key_extension_leaves_an_already_unique_expression_unchanged() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(2), Scalar::Integer(10)], vec![Scalar::Integer(1), Scalar::Integer(20)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(T, \"N\", ROWNUMBER(T, ORDERBY(T[Amount] + 0)))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let numbers: Vec<Scalar> = table.rows.iter().map(|row| row[2].clone()).collect();
+        assert_eq!(numbers, vec![Scalar::Integer(1), Scalar::Integer(2)]);
     }
 
     #[test]

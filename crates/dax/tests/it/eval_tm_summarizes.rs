@@ -1669,6 +1669,21 @@ mod inner {
         )
         .expect("REMOVEFILTERS filter argument");
         assert_eq!(table.rows.len(), 4, "the inherited East filter no longer restricts the groups: {:?}", table.rows);
+
+        // A sibling filter argument on the same column is not inherited: REMOVEFILTERS must leave
+        // it in place whichever order the arguments appear in.
+        let sibling = eval_table(
+            "CALCULATETABLE(SUMMARIZECOLUMNS(Sales[Region], REMOVEFILTERS(Sales[Region]), Sales[Region] = \"East\", \"N\", COUNTROWS(Sales)), \
+             Sales[Region] = \"West\")",
+        )
+        .expect("sibling filter survives REMOVEFILTERS");
+        assert_eq!(sibling.rows, vec![vec![text("East"), int(3)]]);
+        let ordered = eval_table(
+            "CALCULATETABLE(SUMMARIZECOLUMNS(Sales[Region], Sales[Region] = \"East\", REMOVEFILTERS(Sales[Region]), \"N\", COUNTROWS(Sales)), \
+             Sales[Region] = \"West\")",
+        )
+        .expect("sibling filter before REMOVEFILTERS survives");
+        assert_eq!(ordered.rows, vec![vec![text("East"), int(3)]]);
     }
 
     #[test]

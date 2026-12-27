@@ -809,7 +809,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
         let model = build(row_scan);
         let table = PivotTable::new("membership", "Total Sales")
             .with_row_fields(vec!["Item[Name]".into()])
-            .with_values(vec!["AllItem".to_string(), "AllLabels".to_string()])
+            .with_values(vec!["AllItem".to_string(), "AllLabels".to_string(), "Iterated".to_string()])
             .with_filter(PivotFilter::new("Item[Name]", [Scalar::String("Widget".into())]))
             .with_layout(PivotLayout::Tabular)
             .render(&model)
@@ -817,6 +817,15 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
         let blank_leaf = table.rows.iter().find(|row| row[0].is_blank()).expect("BLANK leaf");
         assert_eq!(blank_leaf[1], Scalar::Decimal(90.0), "ALL(Item) in the BLANK leaf: {blank_leaf:?} (row_scan={row_scan})");
         assert_eq!(blank_leaf[2], Scalar::Decimal(90.0), "ALL(label) in the BLANK leaf: {blank_leaf:?} (row_scan={row_scan})");
+        assert_eq!(
+            blank_leaf[3],
+            Scalar::Decimal(60.0),
+            "VALUES(label) keeps the BLANK leaf's source-key membership: {blank_leaf:?} (row_scan={row_scan})"
+        );
+        let widget_leaf = table.rows.iter().find(|row| row[0] == Scalar::String("Widget".into())).expect("Widget leaf");
+        assert_eq!(widget_leaf[1], Scalar::Decimal(90.0), "ALL(Item) in the Widget leaf: {widget_leaf:?} (row_scan={row_scan})");
+        assert_eq!(widget_leaf[2], Scalar::Decimal(30.0), "ALL(label) in the Widget leaf: {widget_leaf:?} (row_scan={row_scan})");
+        assert_eq!(widget_leaf[3], Scalar::Decimal(10.0), "VALUES(label) in the Widget leaf: {widget_leaf:?} (row_scan={row_scan})");
 
         // An explicit key slicer is not derived: clearing the label keeps it.
         let model = build(row_scan);
