@@ -3207,6 +3207,48 @@ mod inner {
         assert!(error.message.contains("correlates columns of several tables"), "{error:?}");
     }
 
+    #[test]
+    fn a_fact_derived_filter_table_keeps_the_fact_rows_combinations() {
+        // The filter table is the fact table's own summary: it holds the combinations the fact
+        // holds, so projecting its columns per table cannot widen the fact.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BJ")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+                },
+            ],
+            relationships: vec![relationship("Fact", "AK", "A", "K"), relationship("Fact", "BJ", "B", "J")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        assert_eq!(run("CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, A[K], B[J]))"), Ok(Scalar::Integer(2)));
+        let source = "SUMMARIZE(SUMMARIZE(Fact, A[K], B[J]), A[K], \"N\", COUNTROWS(Fact))";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("the inner summary keeps its combinations");
+        assert_eq!(table.rows.len(), 2, "{:?}", table.rows);
+        assert!(table.rows.iter().all(|row| row[1] == Scalar::Integer(1)), "{:?}", table.rows);
+    }
+
     /// Two disconnected dimensions and a Fact carrying all four `(A, B)` combinations.
     fn cross_table_filter_model() -> DataModel {
         let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };

@@ -846,7 +846,7 @@ fn prepare_group(
             .with_column_origins(group.source.origins.clone());
         filters.mark_inherited();
         let inherited = filters.clone();
-        group_sets.extend(apply_table_values(ev, &rows, &mut filters, Some(&inherited), false)?);
+        group_sets.extend(apply_table_values(ev, &rows, &mut filters, Some(&inherited), false, false)?);
     }
     for ((column, value), active) in group.columns.iter().zip(group.values).zip(group.active) {
         if !*active {
@@ -1020,7 +1020,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         let mut group_filters = ctx.filters.clone();
         group_filters.mark_inherited();
         let inherited = group_filters.clone();
-        apply_table_values(ev, &table, &mut group_filters, Some(&inherited), false)?;
+        apply_table_values(ev, &table, &mut group_filters, Some(&inherited), false, false)?;
         let window_filters = Some(Rc::new(group_filters.clone()));
         let mut row = Vec::with_capacity(parsed.expressions.len());
         for (_, expression) in &parsed.expressions {
@@ -1447,7 +1447,7 @@ fn apply_evaluated_filter(
             // Targets on different tables drop the tuples that tie the columns together, so each
             // table's columns become independent filters: exact only when the table holds every
             // combination of its per-table projections.
-            crate::eval::reject_correlated_table_filter(table, &by_table)?;
+            crate::eval::reject_correlated_table_filter(ev, table, &by_table)?;
             for (target_table, entries) in by_table {
                 if entries.len() == 1 {
                     let (position, column) = entries[0];
@@ -1469,7 +1469,7 @@ fn apply_evaluated_filter(
             filters.set_argument(inherited, *table, *column, keys.iter().cloned());
         }
         EvaluatedFilter::Table(table) => {
-            apply_table_values(ev, table, filters, Some(inherited), true)?;
+            apply_table_values(ev, table, filters, Some(inherited), true, true)?;
         }
         EvaluatedFilter::RemoveAll => filters.clear_inherited(),
         EvaluatedFilter::RemoveTable(table) => filters.remove_inherited_table(*table),
@@ -1507,6 +1507,7 @@ fn apply_table_values(
     filters: &mut FilterContext,
     inherited: Option<&FilterContext>,
     allow_name_fallback: bool,
+    user_filter: bool,
 ) -> Result<Vec<(usize, usize, BTreeSet<ScalarKey>)>, EvalError> {
     // A table with several columns on one table is a set of *rows*, so its columns stay together as
     // a tuple filter; the per-column form below would admit value combinations the table never
@@ -1534,8 +1535,11 @@ fn apply_table_values(
     }
     // Columns from several tables stay correlated only when the table holds every combination of
     // its per-table projections; a diagonal filter table would otherwise widen into independent
-    // per-table filters. Reject it instead of installing the widened filter.
-    crate::eval::reject_correlated_table_filter(table, &by_table)?;
+    // per-table filters. Reject it instead of installing the widened filter. Only a filter the
+    // caller wrote is checked: the internal callers install a table's own rows.
+    if user_filter {
+        crate::eval::reject_correlated_table_filter(ev, table, &by_table)?;
+    }
     let mut applied = Vec::new();
     for (table_index, columns) in by_table {
         if columns.len() > 1 {
@@ -1598,7 +1602,7 @@ fn window_selection_filters(ev: &Evaluator<'_>, table: &TableValue, base: &Filte
     let mut selection = base.clone();
     selection.mark_inherited();
     let inherited = selection.clone();
-    apply_table_values(ev, table, &mut selection, Some(&inherited), false)?;
+    apply_table_values(ev, table, &mut selection, Some(&inherited), false, false)?;
     Ok(selection)
 }
 

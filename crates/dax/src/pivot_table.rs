@@ -490,7 +490,9 @@ impl<'a> Plan<'a> {
                     .visible_column_values(field.field.table, field.field.column, &slicer_context, false)
                     .into_iter()
                     .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
-                    .filter(|label| orphan_labels.contains(label))
+                    // A row with a blank label is an orphan member of its own: the slicer context
+                    // left it visible, so the leaf keeps it.
+                    .filter(|label| *label == blank || orphan_labels.contains(label))
                     .collect()
             };
             if !members.is_empty() {

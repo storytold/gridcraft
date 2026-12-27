@@ -252,13 +252,131 @@ pub(crate) fn table_filter_projection_is_lossless(table: &TableValue, groups: &B
 /// filter never held (for example the two diagonal pairs of `FILTER(CROSSJOIN(A, B), A = B)`).
 /// The evaluator does not carry a cross-table tuple constraint yet, so such a filter is rejected
 /// rather than silently widened.
-pub(crate) fn reject_correlated_table_filter(table: &TableValue, groups: &BTreeMap<usize, Vec<(usize, usize)>>) -> Result<(), EvalError> {
+pub(crate) fn reject_correlated_table_filter(
+    ev: &Evaluator<'_>,
+    table: &TableValue,
+    groups: &BTreeMap<usize, Vec<(usize, usize)>>,
+) -> Result<(), EvalError> {
     if table_filter_projection_is_lossless(table, groups) {
+        return Ok(());
+    }
+    // The projection is only exact when no table's rows would be widened by it: a table that
+    // reaches every filtered table holds combinations the filter table may not list.
+    if !correlated_filter_widens(ev, table, groups) {
         return Ok(());
     }
     Err(EvalError::new(
         "a CALCULATE filter table that draws columns from several tables must hold every combination of its per-table values; a correlated cross-table filter cannot be applied",
     ))
+}
+
+/// The rows of a table, keyed by the relationship key that finds them.
+type RelatedRows = BTreeMap<ScalarKey, Vec<Vec<Scalar>>>;
+
+/// Whether projecting `table`'s columns per table would widen the rows of a model table.
+///
+/// A table that reaches every filtered table through a many-to-one relationship holds rows whose
+/// combinations the filter table may not list: the per-table projection would admit them. The
+/// rows the per-table projections already exclude do not count, and a table that reaches no
+/// filtered table (or not all of them) proves nothing, so the widening stays unproven.
+fn correlated_filter_widens(ev: &Evaluator<'_>, table: &TableValue, groups: &BTreeMap<usize, Vec<(usize, usize)>>) -> bool {
+    let filtered_tables: Vec<usize> = groups.keys().copied().collect();
+    // The combinations the filter table holds, in the order of the filtered tables and their
+    // columns.
+    let listed: BTreeSet<Vec<ScalarKey>> = table
+        .rows
+        .iter()
+        .map(|row| {
+            filtered_tables
+                .iter()
+                .flat_map(|filtered| groups[filtered].iter())
+                .map(|(position, _)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank))))
+                .collect()
+        })
+        .collect();
+    // The value sets each filtered column is restricted to.
+    let mut allowed: BTreeMap<usize, Vec<BTreeSet<ScalarKey>>> = BTreeMap::new();
+    for (filtered, entries) in groups {
+        allowed.insert(
+            *filtered,
+            entries
+                .iter()
+                .map(|(position, _)| {
+                    table.rows.iter().map(|row| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect()
+                })
+                .collect(),
+        );
+    }
+    let mut proved = false;
+    for candidate in 0..ev.model.tables.len() {
+        // The candidate must reach every filtered table through a many-to-one relationship.
+        let mut paths = Vec::with_capacity(filtered_tables.len());
+        let mut reachable = true;
+        for filtered in &filtered_tables {
+            let Some((from_column, to_column)) = direct_many_to_one(ev.model, candidate, *filtered) else {
+                reachable = false;
+                break;
+            };
+            paths.push((*filtered, from_column, to_column));
+        }
+        if !reachable {
+            continue;
+        }
+        proved = true;
+        // The related rows of every filtered table, keyed by their key column.
+        let mut related: Vec<(usize, RelatedRows)> = Vec::with_capacity(paths.len());
+        for (filtered, _, to_column) in &paths {
+            let mut map: RelatedRows = BTreeMap::new();
+            for row in &ev.model.tables[*filtered].rows {
+                map.entry(crate::value::relationship_key(row.get(*to_column).unwrap_or(&Scalar::Blank))).or_default().push(row.clone());
+            }
+            related.push((*filtered, map));
+        }
+        for row in &ev.model.tables[candidate].rows {
+            let mut combination = Vec::new();
+            let mut survives = true;
+            for (filtered, from_column, _) in &paths {
+                let key = row.get(*from_column).map(crate::value::relationship_key).unwrap_or(ScalarKey::Blank);
+                let found = related.iter().find(|(table, _)| table == filtered).and_then(|(_, map)| map.get(&key));
+                for (index, (_, column)) in groups[filtered].iter().enumerate() {
+                    let value =
+                        found.and_then(|rows| rows.first()).and_then(|related_row| related_row.get(*column)).cloned().unwrap_or(Scalar::Blank);
+                    let folded = folded_key(&ScalarKey::from(&value));
+                    if !allowed[filtered][index].contains(&folded) {
+                        survives = false;
+                        break;
+                    }
+                    combination.push(folded);
+                }
+                if !survives {
+                    break;
+                }
+            }
+            if !survives {
+                continue;
+            }
+            if !listed.contains(&combination) {
+                return true;
+            }
+        }
+    }
+    !proved
+}
+
+/// The columns of a many-to-one relationship from `candidate` to `target`: the candidate's
+/// foreign key column and the target's key column.
+fn direct_many_to_one(model: &DataModel, candidate: usize, target: usize) -> Option<(usize, usize)> {
+    model.relationships.iter().find_map(|relationship| {
+        if relationship.inactive {
+            return None;
+        }
+        let from = model.table_index(&relationship.from_table)?;
+        let to = model.table_index(&relationship.to_table)?;
+        if from != candidate || to != target {
+            return None;
+        }
+        Some((model.column_index(candidate, &relationship.from_column)?, model.column_index(target, &relationship.to_column)?))
+    })
 }
 /// Projects a multi-column filter onto the columns an `ALLEXCEPT` keeps: the restriction on the
 /// kept columns survives, and a group that constrains none of them goes away.
@@ -3630,7 +3748,7 @@ impl<'a> Evaluator<'a> {
                     };
                     by_table.entry(target_table).or_default().push((index, target_column));
                 }
-                reject_correlated_table_filter(&table, &by_table)?;
+                reject_correlated_table_filter(self, &table, &by_table)?;
                 let mut ops = Vec::new();
                 for (target_table, targets) in by_table {
                     // Filtering a date dimension's relationship key clears the other inherited
@@ -3733,7 +3851,7 @@ impl<'a> Evaluator<'a> {
                 if by_table.is_empty() {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 }
-                reject_correlated_table_filter(&table, &by_table)?;
+                reject_correlated_table_filter(self, &table, &by_table)?;
                 let mut ops = Vec::new();
                 for (table_index, entries) in by_table {
                     let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
