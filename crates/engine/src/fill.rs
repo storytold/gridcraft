@@ -761,7 +761,16 @@ pub fn series(cx: &mut Ctx, sheet: usize, options: SeriesOptions<'_>) -> Result<
     let sys = cx.wb.date_system;
     let Some(sh) = cx.wb.sheet(sheet) else { return Ok(()) };
     let lanes: Vec<u32> = if rows { (r.start.row..=r.end.row).collect() } else { (r.start.col..=r.end.col).collect() };
-    let len = if rows { r.width() } else { r.height() };
+    // A lone starting cell with an explicit stop can fill towards the end of its row or
+    // column. A selected range remains a hard boundary, and AutoFill still needs a target.
+    let extend = r.is_single() && stop.is_some() && kind != "autofill";
+    let len = if extend {
+        if rows { gridcraft_core::MAX_COLS - r.start.col } else { gridcraft_core::MAX_ROWS - r.start.row }
+    } else if rows {
+        r.width()
+    } else {
+        r.height()
+    };
     if kind == "autofill" {
         // Excel's xlAutoFill: the filled cells at the start of each lane are the seed, and the rest
         // of the lane is filled as a drag of the fill handle would (2, 4 continues 6, 8, 10).
@@ -782,6 +791,9 @@ pub fn series(cx: &mut Ctx, sheet: usize, options: SeriesOptions<'_>) -> Result<
     for lane in lanes {
         let first_cell = if rows { CellRef::new(lane, r.start.col) } else { CellRef::new(r.start.row, lane) };
         let Some(start) = sh.value(first_cell).as_f64() else { continue };
+        if extend && stop == Some(round15(start)) {
+            continue;
+        }
         let style = sh.style_id(first_cell);
         let mut v = start;
         for i in 1..len {
@@ -801,14 +813,23 @@ pub fn series(cx: &mut Ctx, sheet: usize, options: SeriesOptions<'_>) -> Result<
                 }
                 _ => v + step,
             };
+            let value = round15(v);
             // The stop value bounds the series in the direction it runs (a growth by 0.5 falls).
             if let Some(s) = stop
-                && ((v >= prev && round15(v) > s) || (v < prev && round15(v) < s))
+                && ((v >= prev && value > s) || (v < prev && value < s))
             {
                 break;
             }
+            // A single-cell fill has no selected endpoint. Do not fill to the sheet edge
+            // with a stationary sequence (zero step, growth by one, or exhausted date range).
+            if extend && (!v.is_finite() || v == prev) {
+                return Err(crate::EngineError::Other("The series cannot reach the stop value with this step.".into()));
+            }
             let c = if rows { CellRef::new(lane, r.start.col + i) } else { CellRef::new(r.start.row + i, lane) };
-            writes.push((c, Cell { value: Value::number(round15(v)), formula: None, style, py: None }));
+            writes.push((c, Cell { value: Value::number(value), formula: None, style, py: None }));
+            if extend && stop == Some(value) {
+                break;
+            }
         }
     }
     let sh = cx.sheet_mut(sheet)?;
@@ -1029,6 +1050,46 @@ mod tests {
             assert_eq!(round15(x).to_bits(), by_string(x).to_bits(), "{x:e}");
         }
         assert_eq!(round15(-0.0).to_bits(), (-0.0f64).to_bits());
+    }
+
+    #[test]
+    fn series_from_one_cell_fills_to_stop_in_either_direction() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("cell.set", serde_json::json!({"cell": "B2", "input": "1"})).unwrap();
+        s.execute("selection.set", serde_json::json!({"cell": "B2"})).unwrap();
+        s.execute("edit.fillSeries", serde_json::json!({"direction": "rows", "type": "linear", "step": 2, "stop": 5})).unwrap();
+        s.execute("cell.set", serde_json::json!({"cell": "D4", "input": "8"})).unwrap();
+        s.execute("edit.fillSeries", serde_json::json!({"range": "D4", "direction": "columns", "type": "growth", "step": 0.5, "stop": 1})).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let n = Value::number;
+        let row = (1..5).map(|c| sh.value(CellRef::new(1, c))).collect::<Vec<_>>();
+        assert_eq!(row, [n(1.0), n(3.0), n(5.0), Value::Empty]);
+        let column = (3..8).map(|r| sh.value(CellRef::new(r, 3))).collect::<Vec<_>>();
+        assert_eq!(column, [n(8.0), n(4.0), n(2.0), n(1.0), Value::Empty]);
+    }
+
+    #[test]
+    fn date_series_from_one_cell_and_a_stop_keeps_its_date_values() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("cell.set", serde_json::json!({"cell": "A1", "input": "1/30/2026"})).unwrap();
+        let params = serde_json::json!({"range": "A1", "direction": "columns", "type": "date", "dateUnit": "weekday", "stop": 46055});
+        s.execute("edit.fillSeries", params).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::new(1, 0)), Value::number(46055.0), "Friday advances to Monday");
+        assert_eq!(sh.value(CellRef::new(2, 0)), Value::Empty, "the stop ends the fill");
+    }
+
+    #[test]
+    fn stationary_series_from_one_cell_does_not_write_to_the_sheet_edge() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("cell.set", serde_json::json!({"cell": "A1", "input": "2"})).unwrap();
+        assert!(s.execute("edit.fillSeries", serde_json::json!({"range": "A1", "step": 0, "stop": 5})).is_err());
+        s.execute("edit.fillSeries", serde_json::json!({"range": "A1", "step": 2})).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::new(1, 0)), Value::Empty);
     }
 
     #[test]

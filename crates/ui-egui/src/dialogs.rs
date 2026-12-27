@@ -660,23 +660,30 @@ impl Dialog {
                 ],
                 json!({"what": "all", "operation": "none"}),
             ),
-            "series" => Dialog::form(
-                "series",
-                "Series",
-                "edit.fillSeries",
-                vec![
-                    Choice { key: "direction", label: "Series in", options: vec![("columns", "Columns"), ("rows", "Rows")] },
-                    Choice { key: "type", label: "Type", options: vec![("linear", "Linear"), ("growth", "Growth"), ("date", "Date")] },
-                    Choice {
-                        key: "dateUnit",
-                        label: "Date unit",
-                        options: vec![("day", "Day"), ("weekday", "Weekday"), ("month", "Month"), ("year", "Year")],
-                    },
-                    Number { key: "step", label: "Step value:" },
-                    Text { key: "stop", label: "Stop value:" },
-                ],
-                json!({"direction": if p("direction") == "rows" { "rows" } else { "columns" }, "type": "linear", "dateUnit": "day", "step": 1}),
-            ),
+            "series" => {
+                let date = app
+                    .session
+                    .active()
+                    .is_some_and(|d| gridcraft_engine::fill::starts_with_date(&d.wb, d.wb.active_sheet(), d.selection.current()));
+                let kind = if date { "date" } else { "linear" };
+                Dialog::form(
+                    "series",
+                    "Series",
+                    "edit.fillSeries",
+                    vec![
+                        Choice { key: "direction", label: "Series in", options: vec![("columns", "Columns"), ("rows", "Rows")] },
+                        Choice { key: "type", label: "Type", options: vec![("linear", "Linear"), ("growth", "Growth"), ("date", "Date")] },
+                        Choice {
+                            key: "dateUnit",
+                            label: "Date unit",
+                            options: vec![("day", "Day"), ("weekday", "Weekday"), ("month", "Month"), ("year", "Year")],
+                        },
+                        Number { key: "step", label: "Step value:" },
+                        Text { key: "stop", label: "Stop value:" },
+                    ],
+                    json!({"direction": if p("direction") == "rows" { "rows" } else { "columns" }, "type": kind, "dateUnit": "day", "step": 1}),
+                )
+            }
             "comment" => {
                 let threaded = p("threaded").as_bool().unwrap_or(true);
                 let existing = app
@@ -1403,6 +1410,19 @@ mod tests {
             dialog.validate_name_selection(&app).unwrap_err(),
             "Return to the original worksheet to create names, or cancel and choose another range."
         );
+    }
+
+    #[test]
+    fn series_dialog_defaults_to_date_only_for_a_date_seed() {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        for (input, kind) in [("42", "linear"), ("1/30/2026", "date")] {
+            app.run("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+            app.run("selection.set", json!({"cell": "A1"})).unwrap();
+            let dialog = Dialog::open(&mut app, "series", json!({})).unwrap();
+            assert_eq!(dialog.values["type"], kind);
+        }
     }
 
     #[test]

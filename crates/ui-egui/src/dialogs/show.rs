@@ -792,6 +792,10 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     });
                 }
                 Field::Choice { key, label, options } => {
+                    // Date units apply only to Date series; switching back keeps the chosen unit.
+                    if d.name == "series" && key == "dateUnit" && d.values.get("type").and_then(Json::as_str) != Some("date") {
+                        continue;
+                    }
                     ui.vertical(|ui| {
                         let field_label = ui.label(egui::RichText::new(lang.tr(label)).strong());
                         let cur = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
