@@ -324,7 +324,7 @@ pub(crate) fn reject_correlated_table_filter(
 }
 
 /// The error a correlated cross-table filter raises.
-fn correlated_filter_error() -> EvalError {
+pub(crate) fn correlated_filter_error() -> EvalError {
     EvalError::new(
         "a CALCULATE filter table that draws columns from several tables must hold every combination of its per-table values; a correlated cross-table filter cannot be applied",
     )
@@ -2946,9 +2946,9 @@ impl<'a> Evaluator<'a> {
     fn eval_calculatetable(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<(TableValue, FilterContext), EvalError> {
         let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
         let (removal_ops, filter_ops) = self.calculate_filter_ops(&args[1..], ctx)?;
-        let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, self.transitioned_filters(ctx))?;
+        let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, self.transitioned_filters(ctx), true)?;
         let window_filters = match selection {
-            Some(selection) => Some(Rc::new(self.apply_calculate_ops(&removal_ops, &filter_ops, selection)?)),
+            Some(selection) => Some(Rc::new(self.apply_calculate_ops(&removal_ops, &filter_ops, selection, false)?)),
             None => None,
         };
         let mut inner = Context {
@@ -3074,11 +3074,11 @@ impl<'a> Evaluator<'a> {
                 // override the transitioned filters, and the row frames are gone.
                 let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
                 let (removal_ops, filter_ops) = self.calculate_filter_ops(&args[1..], ctx)?;
-                let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, self.transitioned_filters(ctx))?;
+                let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, self.transitioned_filters(ctx), true)?;
                 // Explicit filters apply to the inferred window relation as well as to the
                 // effective context; the row's transitioned filters are not part of the selection.
                 let window_filters = match selection {
-                    Some(selection) => Some(Rc::new(self.apply_calculate_ops(&removal_ops, &filter_ops, selection)?)),
+                    Some(selection) => Some(Rc::new(self.apply_calculate_ops(&removal_ops, &filter_ops, selection, false)?)),
                     None => None,
                 };
                 let mut inner = Context {
@@ -4043,17 +4043,29 @@ impl<'a> Evaluator<'a> {
 
     /// Applies evaluated filter operations to one context: removal modifiers first, then the
     /// remaining arguments with inherited and sibling semantics.
-    fn apply_calculate_ops(&self, removal_ops: &[FilterOp], filter_ops: &[FilterOp], mut filters: FilterContext) -> Result<FilterContext, EvalError> {
+    ///
+    /// `validate` runs the correlation checks of the table filters. The effective context is
+    /// validated; the saved window selection is not: it is wider than the context the filter
+    /// table was evaluated in (it lacks the row or group transition), serves only the inferred
+    /// window relation and `ALLSELECTED`, and never decides which rows an aggregate sums, so
+    /// scanning its rows would refuse filters whose effective projection is exact.
+    fn apply_calculate_ops(
+        &self,
+        removal_ops: &[FilterOp],
+        filter_ops: &[FilterOp],
+        mut filters: FilterContext,
+        validate: bool,
+    ) -> Result<FilterContext, EvalError> {
         let empty = FilterContext::default();
         // Relationship overrides are not filters: install them before the removal modifiers so
         // `ALLCROSSFILTERED` walks the links the same call activates or deactivates.
         for op in filter_ops {
             if matches!(op, FilterOp::Relationships { .. }) {
-                self.apply_filter_op(op, &mut filters, &empty)?;
+                self.apply_filter_op(op, &mut filters, &empty, validate)?;
             }
         }
         for op in removal_ops {
-            self.apply_filter_op(op, &mut filters, &empty)?;
+            self.apply_filter_op(op, &mut filters, &empty, validate)?;
         }
         let mut inherited = filters.clone();
         inherited.mark_inherited();
@@ -4062,7 +4074,7 @@ impl<'a> Evaluator<'a> {
         // never clears a sibling filter argument the same call installed.
         for op in filter_ops {
             if !matches!(op, FilterOp::Relationships { .. }) {
-                self.apply_filter_op(op, &mut filters, &inherited)?;
+                self.apply_filter_op(op, &mut filters, &inherited, validate)?;
             }
         }
         Ok(filters)
@@ -4329,7 +4341,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Applies one evaluated filter operation to `filters` with the given sibling semantics.
-    fn apply_filter_op(&self, op: &FilterOp, filters: &mut FilterContext, inherited: &FilterContext) -> Result<(), EvalError> {
+    fn apply_filter_op(&self, op: &FilterOp, filters: &mut FilterContext, inherited: &FilterContext, validate: bool) -> Result<(), EvalError> {
         match op {
             FilterOp::Scalar { table, column, keys } => {
                 filters.set_argument(inherited, *table, *column, keys.iter().cloned());
@@ -4417,6 +4429,7 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(())
             }
+            FilterOp::CorrelationCheck { .. } if !validate => Ok(()),
             FilterOp::CorrelationCheck { table, groups } => {
                 let scope: &FilterContext = filters;
                 let check = CorrelationCheck { filters: scope, relationships: &scope.relationships };
@@ -4425,7 +4438,7 @@ impl<'a> Evaluator<'a> {
             FilterOp::KeepFilters(inner_ops) => {
                 let mut narrowed = filters.clone();
                 for inner in inner_ops {
-                    self.apply_filter_op(inner, &mut narrowed, inherited)?;
+                    self.apply_filter_op(inner, &mut narrowed, inherited, validate)?;
                 }
                 filters.intersect_scalar_filters(&narrowed);
                 for (key, state) in narrowed.relationships {

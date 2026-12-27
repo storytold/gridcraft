@@ -86,7 +86,7 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
         None => Vec::new(),
     };
     let mut filters = date_table_filters(ev, &base, dates);
-    apply_filter_ops(ev, &filter_ops, &mut filters)?;
+    apply_filter_ops(ev, &filter_ops, &mut filters, true)?;
     // The window only keeps dates that exist in the date column, exactly like DATESMTD/YTD; the
     // keys use the column's own values so an untyped date column still matches its rows.
     let window = dates_between(ev, dates, start, last);
@@ -116,7 +116,7 @@ fn period_selection(
     window: &BTreeSet<ScalarKey>,
 ) -> Result<FilterContext, EvalError> {
     let mut selected = date_table_filters(ev, source, dates);
-    apply_filter_ops(ev, filter_ops, &mut selected)?;
+    apply_filter_ops(ev, filter_ops, &mut selected, false)?;
     let keys = match selected.filters.get(&(dates.table, dates.column)) {
         Some(existing) => crate::value::fold_intersect(existing, window),
         None => window.clone(),
@@ -127,12 +127,16 @@ fn period_selection(
 
 /// Apply already-evaluated filter operations to both the effective and selection contexts, so a
 /// nested recursive filter expression is evaluated once per TOTAL/BALANCE call.
-fn apply_filter_ops(ev: &Evaluator<'_>, ops: &[FilterOp], filters: &mut FilterContext) -> Result<(), EvalError> {
+///
+/// `validate` runs the correlation checks: the effective context is validated, the saved window
+/// selection is not (it only serves the inferred window relation and never decides which rows an
+/// aggregate sums).
+fn apply_filter_ops(ev: &Evaluator<'_>, ops: &[FilterOp], filters: &mut FilterContext, validate: bool) -> Result<(), EvalError> {
     let mut inherited = filters.clone();
     inherited.mark_inherited();
     filters.mark_inherited();
     for op in ops {
-        ev.apply_filter_op(op, filters, &inherited)?;
+        ev.apply_filter_op(op, filters, &inherited, validate)?;
     }
     Ok(())
 }
@@ -180,7 +184,7 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
         None => Vec::new(),
     };
     let mut filters = date_table_filters(ev, &base, dates);
-    apply_filter_ops(ev, &filter_ops, &mut filters)?;
+    apply_filter_ops(ev, &filter_ops, &mut filters, true)?;
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
         Some(existing) => crate::value::fold_intersect(existing, &boundary_keys),
         None => boundary_keys.clone(),

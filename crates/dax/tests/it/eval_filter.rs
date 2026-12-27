@@ -3700,6 +3700,108 @@ mod inner {
     }
 
     #[test]
+    fn a_fact_derived_filter_is_checked_in_the_effective_context_only() {
+        // Store 1 holds the pairs (1,1) and (2,2); Store 2 holds (1,2). Inside a grouped cell or
+        // a row context on Store, the summary lists only that store's pairs and CALCULATE keeps
+        // the Store filter, so the per-table projection is exact. The saved window selection
+        // lacks the Store value but never decides which rows the measure counts, so scanning its
+        // rows must not refuse the filter.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let int = Scalar::Integer;
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![int(1)], vec![int(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![int(1)], vec![int(2)]] },
+                ModelTable { name: "Store".into(), columns: vec![column("Key")], rows: vec![vec![int(1)], vec![int(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BJ"), column("StoreKey")],
+                    rows: vec![vec![int(1), int(1), int(1)], vec![int(2), int(2), int(1)], vec![int(1), int(2), int(2)]],
+                },
+            ],
+            relationships: vec![
+                relationship("Fact", "AK", "A", "K"),
+                relationship("Fact", "BJ", "B", "J"),
+                relationship("Fact", "StoreKey", "Store", "Key"),
+            ],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let summary = "CALCULATE(COUNTROWS(Fact), SUMMARIZE(Fact, A[K], B[J]))";
+        let grouped = format!(r#"SUMMARIZECOLUMNS(Store[Key], "M", {summary})"#);
+        let expr = parse_expression(&grouped).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{grouped}: {error}"));
+        assert_eq!(table.rows, vec![vec![int(1), int(2)], vec![int(2), int(1)]], "{grouped}");
+        let iterated = format!("SUMX(VALUES(Store[Key]), {summary})");
+        let expr = parse_expression(&iterated).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        assert_eq!(evaluator.evaluate(&bound).unwrap_or_else(|error| panic!("{iterated}: {error}")), Scalar::Decimal(3.0));
+        // The effective context still decides: the unsliced diagonal is widened by Store 2's row.
+        let widened = "CALCULATE(COUNTROWS(Fact), FILTER(SUMMARIZE(Fact, A[K], B[J]), A[K] = B[J]))";
+        let expr = parse_expression(widened).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate(&bound).expect_err("the visible fact is widened");
+        assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_crossed_grouping_that_the_filter_table_cannot_check_is_refused() {
+        // A and B are unrelated. The filter lists only the pairs (A[K], B[J]) = (1,1) and (2,2),
+        // so a summary that groups by A[Name] (a column the filter does not name) and B[J] cannot
+        // restrict its crossed candidates to those pairs: it is refused, not widened to four
+        // rows. Grouping by the named column as well keeps the listed pairs.
+        let column = |name: &str, kind: &str| ModelColumn { name: name.into(), data_type: Some(kind.into()) };
+        let int = Scalar::Integer;
+        let text = |value: &str| Scalar::String(value.into());
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![column("K", "Int64"), column("Name", "String")],
+                    rows: vec![vec![int(1), text("p")], vec![int(2), text("q")]],
+                },
+                ModelTable { name: "B".into(), columns: vec![column("J", "Int64")], rows: vec![vec![int(1)], vec![int(2)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let diagonal = r#"TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[K], B[J])"#;
+        for src in [
+            format!(r#"SUMMARIZECOLUMNS(A[Name], B[J], {diagonal}, "N", 1)"#),
+            format!(r#"SUMMARIZECOLUMNS(A[Name], B[J], {diagonal})"#),
+            format!(r#"SUMMARIZECOLUMNS(A[Name], B[J], {diagonal}, "N", IGNORE(1))"#),
+        ] {
+            let expr = parse_expression(&src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let error = evaluator.evaluate_table(&bound).expect_err("the crossed grouping cannot be checked");
+            assert!(error.message.contains("correlated cross-table filter"), "{src}: {}", error.message);
+        }
+        let src = format!(r#"SUMMARIZECOLUMNS(A[K], A[Name], B[J], {diagonal}, "N", 1)"#);
+        let expr = parse_expression(&src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{src}: {error}"));
+        assert_eq!(table.rows, vec![vec![int(1), text("p"), int(1), int(1)], vec![int(2), text("q"), int(2), int(1)]], "{src}");
+        // Grouping by only one of the filtered tables is bounded by that table's projection.
+        let src = format!(r#"SUMMARIZECOLUMNS(A[Name], {diagonal}, "N", 1)"#);
+        let expr = parse_expression(&src).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{src}: {error}"));
+        assert_eq!(table.rows.len(), 2, "{src}: {:?}", table.rows);
+    }
+
+    #[test]
     fn a_filter_table_with_a_fact_column_keeps_the_facts_own_pairs() {
         // The filter table spans the fact and a dimension: the fact resolves its own column, and
         // its pairs are exactly the ones its rows hold.

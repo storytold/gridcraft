@@ -169,13 +169,15 @@ impl CrossTableDomain {
     }
 
     /// The projection of this domain onto the selection's active group columns that the filter
-    /// table names. `None` when fewer than two crossing tables remain active (the per-table
-    /// projections already bound that domain) or a crossing table's grouped column is not named
-    /// by the filter table, so the candidate cannot be checked directly.
-    fn compile(&self, columns: &[ColumnRef], rolled: &BTreeSet<usize>) -> Option<CrossTableProjection> {
+    /// table names. `Ok(None)` when fewer than two of the domain's tables have an active group
+    /// column (the per-table projections already bound that domain). When two or more do and one
+    /// of them groups by no column the filter table names, the crossed candidates cannot be
+    /// checked against the listed combinations, so the filter is refused instead of widened.
+    fn compile(&self, columns: &[ColumnRef], rolled: &BTreeSet<usize>) -> Result<Option<CrossTableProjection>, EvalError> {
         let mut flat_positions = Vec::new();
         let mut column_indices = Vec::new();
         let mut active_tables = 0usize;
+        let mut unnamed_active = false;
         let mut offset = 0usize;
         for (table, entries) in &self.groups {
             let mut matched = Vec::new();
@@ -194,15 +196,20 @@ impl CrossTableDomain {
                     flat_positions.push(position);
                 }
             } else if columns.iter().enumerate().any(|(index, column)| !rolled.contains(&index) && column.table == *table) {
-                return None;
+                // The table is grouped by columns the filter table does not name.
+                active_tables += 1;
+                unnamed_active = true;
             }
             offset += entries.len();
         }
         if active_tables < 2 {
-            return None;
+            return Ok(None);
+        }
+        if unnamed_active {
+            return Err(crate::eval::correlated_filter_error());
         }
         let allowed = self.listed.iter().map(|row| flat_positions.iter().map(|position| row[*position].clone()).collect()).collect();
-        Some(CrossTableProjection { column_indices, allowed })
+        Ok(Some(CrossTableProjection { column_indices, allowed }))
     }
 }
 
@@ -2400,7 +2407,9 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         matches!(evaluated, EvaluatedFilter::RemoveAll | EvaluatedFilter::RemoveTable(_) | EvaluatedFilter::RemoveColumns(_))
     };
     // A correlated table filter cannot stay a per-table projection here: the summary's crossed
-    // group candidates must be restricted to the combinations the filter table lists.
+    // group candidates must be restricted to the combinations the filter table lists. A selection
+    // that groups two of its tables by a column the filter table does not name cannot be
+    // restricted that way and is refused.
     let cross_domains: Vec<CrossTableDomain> =
         evaluated_filters.iter().filter_map(|(evaluated, _)| cross_table_domain_of_filter(ev, evaluated)).collect();
     for removals_first in [true, false] {
@@ -2434,7 +2443,10 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         let mut selection_domains = cross_domains.clone();
         let (selection_filters, level_filters) =
             selection_level_filters(ev, &parsed, &selection, (&measure_filters, &group_filters), &inherited, &mut selection_domains, ctx)?;
-        let crossing: Vec<CrossTableProjection> = selection_domains.iter().filter_map(|domain| domain.compile(&parsed.columns, &rolled)).collect();
+        let mut crossing: Vec<CrossTableProjection> = Vec::new();
+        for domain in &selection_domains {
+            crossing.extend(domain.compile(&parsed.columns, &rolled)?);
+        }
         let (domains, combinations) = group_domains(ev, &parsed, &rolled, &level_filters);
         let flags = selection_flags(&parsed, &selection);
         let auto_exist = single_table.and_then(|table| single_table_projection(ev, &parsed, &rolled, table, &level_filters));
