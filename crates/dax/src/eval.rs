@@ -564,16 +564,30 @@ impl FilterContext {
     /// table drops membership derived from the cleared column unless the row stays on the cell's
     /// own label. A row from the current filtered selection (`VALUES`, an ordinary table) keeps
     /// membership when its value is admitted by the origin column's current filter, so a BLANK
-    /// leaf under a slicer keeps its source-key restriction for the slicer member it iterates.
+    /// leaf under a slicer keeps its source-key restriction for the slicer member it iterates. A
+    /// transition that moves a key column but not the label columns its restriction came from
+    /// (`ALL(Item[ItemKey])`) keeps the restriction and takes the row's key as the explicit
+    /// choice; a whole-row transition replaces it.
     pub(crate) fn override_row(&mut self, cells: impl IntoIterator<Item = (usize, usize, ScalarKey)>, cleared: &BTreeSet<(usize, usize)>) {
         let cells: Vec<(usize, usize, ScalarKey)> = cells.into_iter().collect();
-        // A transitioned key column takes the row's own key: the row identity replaces the derived
-        // restriction on it.
-        for (table, column, _) in &cells {
-            self.drop_membership_key((*table, *column));
-        }
         let transitioned: BTreeMap<(usize, usize), ScalarKey> =
             cells.iter().map(|(table, column, key)| ((*table, *column), folded_key(key))).collect();
+        // A whole-row transition (`ALL(table)`) moves the key column together with every label
+        // column its restriction came from: the row's own identity replaces the derived key
+        // restriction. A transition that moves only the key column (`ALL(Item[ItemKey])`) keeps
+        // the label filter, so it keeps the restriction too and takes the row's key as the
+        // explicit choice below.
+        let replaced: Vec<(usize, usize)> = self
+            .membership
+            .iter()
+            .filter(|(position, entry)| {
+                transitioned.contains_key(position) && entry.origins.iter().all(|(origin, _, _)| transitioned.contains_key(origin))
+            })
+            .map(|(position, _)| *position)
+            .collect();
+        for position in replaced {
+            self.drop_membership_key(position);
+        }
         let mut moved: BTreeSet<(usize, usize)> = BTreeSet::new();
         for entry in self.membership.values() {
             for (origin, _, label) in &entry.origins {
@@ -596,6 +610,16 @@ impl FilterContext {
         }
         for (table, columns) in by_table {
             self.drop_columns_from_tuples(table, &columns, false);
+        }
+        // A transitioned key column whose label origins stay in place takes the row's key as its
+        // explicit choice, and the stored filter is the choice intersected with the derived part.
+        for (table, column, key) in cells {
+            let position = (table, column);
+            if let Some(entry) = self.membership.get_mut(&position) {
+                entry.explicit = Some(BTreeSet::from([key]));
+                let merged = entry.merged();
+                self.filters.insert(position, merged);
+            }
         }
     }
 

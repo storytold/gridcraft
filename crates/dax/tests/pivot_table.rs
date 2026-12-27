@@ -717,6 +717,7 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 measure("AllLabels", "SUMX(ALL(Item[Name]), CALCULATE(SUM(Sales[Amount])))"),
                 measure("KeepOther", "CALCULATE(CALCULATE(SUM(Sales[Amount]), REMOVEFILTERS(Item[Name])), KEEPFILTERS(Sales[Amount] > 0))"),
                 measure("AllItem", "SUMX(ALL(Item), CALCULATE(SUM(Sales[Amount])))"),
+                measure("AllKeys", "SUMX(ALL(Item[ItemKey]), CALCULATE(SUM(Sales[Amount])))"),
             ],
         };
         model.parse_formulas().expect("model parses");
@@ -806,6 +807,17 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
         for row in &table.rows {
             assert_eq!(row[1], Scalar::Decimal(90.0), "SUMX(ALL(Item)) evaluates every dimension row: {row:?} (row_scan={row_scan})");
         }
+        // Iterating only the key column keeps the label filter and the hidden key restriction, so
+        // the BLANK-key row cannot pull the orphans into the Widget cell.
+        let model = build(row_scan);
+        let table = PivotTable::new("membership", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_values(vec!["AllKeys".to_string()])
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render all keys (row_scan={row_scan}): {error}"));
+        let widget = table.rows.iter().find(|row| row[0] == Scalar::String("Widget".into())).expect("Widget leaf");
+        assert_eq!(widget[1], Scalar::Decimal(10.0), "SUMX(ALL(Item[ItemKey])) in the Widget cell: {widget:?} (row_scan={row_scan})");
         let model = build(row_scan);
         let table = PivotTable::new("membership", "Total Sales")
             .with_row_fields(vec!["Item[Name]".into()])
