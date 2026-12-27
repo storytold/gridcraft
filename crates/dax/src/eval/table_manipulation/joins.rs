@@ -838,7 +838,10 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     }
     let groups: Vec<Vec<AxisPoint>> = groups.into_iter().map(|(_, points)| points).collect();
     if groups.is_empty() {
-        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()));
+        return Ok(TableValue::new(table.columns, Vec::new())
+            .with_lineage_if(table.lineage)
+            .with_column_origins(table.origins.clone())
+            .with_cleared_filters(table.cleared_filters.iter().copied()));
     }
     if max_resolution.is_some_and(|limit| limit < min_resolution) {
         return Err(EvalError::new("SAMPLEAXISWITHLOCALMINMAX MaxResolution cannot be lower than MinResolution"));
@@ -847,7 +850,10 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     let (Some(min_axis), Some(max_axis)) =
         (groups.iter().flatten().map(|point| point.axis).reduce(f64::min), groups.iter().flatten().map(|point| point.axis).reduce(f64::max))
     else {
-        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()));
+        return Ok(TableValue::new(table.columns, Vec::new())
+            .with_lineage_if(table.lineage)
+            .with_column_origins(table.origins.clone())
+            .with_cleared_filters(table.cleared_filters.iter().copied()));
     };
 
     let row_total: usize = groups.iter().map(Vec::len).sum();
@@ -901,6 +907,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     Ok(TableValue::new(table.columns.clone(), rows)
         .with_lineage_if(table.lineage)
         .with_column_origins(table.origins.clone())
+        .with_cleared_filters(table.cleared_filters.iter().copied())
         .with_projected_row_positions(&table, &indices))
 }
 
@@ -925,18 +932,20 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let mut order_specs: Vec<(&BoundExpr, bool)> = Vec::new();
     let mut index = 3;
     while index < args.len() {
-        // Only a literal flag is an `Order`; anything else is the next order expression, so
-        // `SUBSTITUTEWITHINDEX(T, "Idx", I, I[A], I[B])` sorts by both columns.
+        // A literal flag or an `ASC`/`DESC` keyword is an `Order`; anything else is the next order
+        // expression, so `SUBSTITUTEWITHINDEX(T, "Idx", I, I[A], I[B])` sorts by both columns.
         let flag = match args.get(index + 1) {
             Some(BoundExpr::Literal(Literal::Boolean(value))) => Some(*value),
             Some(BoundExpr::Literal(Literal::Integer(value))) => Some(*value != 0),
             Some(BoundExpr::Literal(Literal::Decimal(value))) => Some(*value != 0.0),
+            Some(BoundExpr::Keyword(word)) if word.eq_ignore_ascii_case("ASC") => Some(true),
+            Some(BoundExpr::Keyword(word)) if word.eq_ignore_ascii_case("DESC") => Some(false),
             _ => None,
         };
         // An omitted order sorts descending, like RANKX and SUBSTITUTEWITHINDEX's documented
-        // default; an explicit `0`/`FALSE` keeps that direction and `1`/`TRUE` reverses it. A
-        // quoted `ASC`/`DESC` is not a flag: it is read as the next order expression, which sorts
-        // by a constant.
+        // default; an explicit `0`/`FALSE`/`DESC` keeps that direction and `1`/`TRUE`/`ASC`
+        // reverses it. A quoted `ASC`/`DESC` is not a flag: it is read as the next order
+        // expression, which sorts by a constant.
         order_specs.push((&args[index], flag.unwrap_or(false)));
         index += if flag.is_some() { 2 } else { 1 };
     }

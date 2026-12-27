@@ -1954,4 +1954,36 @@ mod inner {
         let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("retained payload budget");
         assert!(error.to_string().contains("too large to materialize"), "{error}");
     }
+    #[test]
+    fn addmissingitems_preserves_same_table_auto_exist() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Grid".into(),
+                columns: vec![
+                    ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression(r#"ADDMISSINGITEMS(Grid[A], Grid[B], SUMMARIZECOLUMNS(Grid[A], Grid[B], "N", BLANK()), Grid[A], Grid[B])"#)
+            .expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("restores missing items");
+        assert_eq!(
+            table.rows,
+            vec![vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Blank], vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Blank],]
+        );
+    }
+
+    #[test]
+    fn rollup_columns_lose_model_lineage() {
+        assert!(eval_table("NATURALINNERJOIN(SUMMARIZE(Sales, ROLLUP(Sales[Region])), VALUES(Sales[Region]))").is_err());
+        let plain = eval_table("SUMMARIZE(Sales, Sales[Region])").expect("plain summarize");
+        assert!(plain.column_origin(0).is_some());
+    }
 }

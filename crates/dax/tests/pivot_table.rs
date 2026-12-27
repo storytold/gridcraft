@@ -720,6 +720,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 measure("KeepTwoClear", "CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Item[ItemKey] = 2), REMOVEFILTERS(Item[Name]))"),
                 measure("Iterated", "SUMX(VALUES(Item[Name]), CALCULATE(SUM(Sales[Amount])))"),
                 measure("AllLabels", "SUMX(ALL(Item[Name]), CALCULATE(SUM(Sales[Amount])))"),
+                measure("AllLabelsWindow", "SUMX(WINDOW(-10, ABS, 10, ABS, ALL(Item[Name]), ORDERBY(Item[Name])), CALCULATE(SUM(Sales[Amount])))"),
+                measure("AllLabelsTopnSkip", "SUMX(TOPNSKIP(100, 0, ALL(Item[Name]), Item[Name], 1), CALCULATE(SUM(Sales[Amount])))"),
                 measure("KeepOther", "CALCULATE(CALCULATE(SUM(Sales[Amount]), REMOVEFILTERS(Item[Name])), KEEPFILTERS(Sales[Amount] > 0))"),
                 measure("AllItem", "SUMX(ALL(Item), CALCULATE(SUM(Sales[Amount])))"),
                 measure("AllKeys", "SUMX(ALL(Item[ItemKey]), CALCULATE(SUM(Sales[Amount])))"),
@@ -843,6 +845,24 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
         assert_eq!(widget_leaf[1], Scalar::Decimal(90.0), "ALL(Item) in the Widget leaf: {widget_leaf:?} (row_scan={row_scan})");
         assert_eq!(widget_leaf[2], Scalar::Decimal(90.0), "ALL(label) in the Widget leaf: {widget_leaf:?} (row_scan={row_scan})");
         assert_eq!(widget_leaf[3], Scalar::Decimal(10.0), "VALUES(label) in the Widget leaf: {widget_leaf:?} (row_scan={row_scan})");
+
+        // Row-selecting table functions (WINDOW, TOPNSKIP) keep the `ALL(label)` cleared-filter
+        // provenance, so iterating their output still transitions the whole label domain instead
+        // of the leaf's derived key membership.
+        let model = build(row_scan);
+        let table = PivotTable::new("membership", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_values(vec!["AllLabelsWindow".to_string(), "AllLabelsTopnSkip".to_string()])
+            .with_filter(PivotFilter::new("Item[Name]", [Scalar::String("Widget".into())]))
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render row-selected labels (row_scan={row_scan}): {error}"));
+        let widget_leaf = table.rows.iter().find(|row| row[0] == Scalar::String("Widget".into())).expect("Widget leaf");
+        assert_eq!(widget_leaf[1], Scalar::Decimal(90.0), "WINDOW preserves ALL(label): {widget_leaf:?} (row_scan={row_scan})");
+        assert_eq!(widget_leaf[2], Scalar::Decimal(90.0), "TOPNSKIP preserves ALL(label): {widget_leaf:?} (row_scan={row_scan})");
+        let blank_leaf = table.rows.iter().find(|row| row[0].is_blank()).expect("BLANK leaf");
+        assert_eq!(blank_leaf[1], Scalar::Decimal(90.0), "WINDOW preserves ALL(label): {blank_leaf:?} (row_scan={row_scan})");
+        assert_eq!(blank_leaf[2], Scalar::Decimal(90.0), "TOPNSKIP preserves ALL(label): {blank_leaf:?} (row_scan={row_scan})");
 
         // An explicit key slicer is not derived: clearing the label keeps it.
         let model = build(row_scan);

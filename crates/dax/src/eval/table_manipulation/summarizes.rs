@@ -111,6 +111,8 @@ struct GroupLayout {
     columns: Vec<ColumnRef>,
     /// Rollup levels as `(start, len)` ranges into `columns`, from the coarsest to the finest.
     levels: Vec<(usize, usize)>,
+    /// Whether each column came from `ROLLUP`/`ROLLUPGROUP` and therefore has no model lineage.
+    rollup_derived: Vec<bool>,
 }
 
 struct SummarizeArgs<'a> {
@@ -776,10 +778,19 @@ fn rollup_level(ev: &Evaluator<'_>, expr: &BoundExpr, input: Option<&TableValue>
 fn group_layout(group: &[GroupArg]) -> Result<GroupLayout, EvalError> {
     let mut columns: Vec<ColumnRef> = Vec::new();
     let mut levels: Vec<(usize, usize)> = Vec::new();
+    let mut rollup_derived: Vec<bool> = Vec::new();
     for arg in group {
         match arg {
-            GroupArg::Column(column) => columns.push(column.clone()),
-            GroupArg::Group(group) => columns.extend(group.iter().cloned()),
+            GroupArg::Column(column) => {
+                columns.push(column.clone());
+                rollup_derived.push(false);
+            }
+            GroupArg::Group(group) => {
+                for column in group {
+                    columns.push(column.clone());
+                    rollup_derived.push(true);
+                }
+            }
             GroupArg::Rollup(rollup_levels) => {
                 if !levels.is_empty() {
                     return Err(EvalError::new("SUMMARIZE accepts a single ROLLUP argument"));
@@ -787,6 +798,7 @@ fn group_layout(group: &[GroupArg]) -> Result<GroupLayout, EvalError> {
                 for level in rollup_levels {
                     let start = columns.len();
                     columns.extend(level.iter().cloned());
+                    rollup_derived.extend(std::iter::repeat_n(true, level.len()));
                     levels.push((start, level.len()));
                 }
             }
@@ -797,7 +809,7 @@ fn group_layout(group: &[GroupArg]) -> Result<GroupLayout, EvalError> {
             return Err(EvalError::new(format!("column [{}] is specified more than once", column.name)));
         }
     }
-    Ok(GroupLayout { columns, levels })
+    Ok(GroupLayout { columns, levels, rollup_derived })
 }
 
 /// The key of a group, subtotal prefix or domain candidate: text folds to the model's
@@ -961,7 +973,7 @@ fn prepare_group(
         let inherited = filters.clone();
         // The table argument was validated once for the whole call; a group's rows are a subset
         // of it and must not repeat the model-wide correlation scan.
-        group_sets.extend(apply_table_values(ev, &rows, &mut filters, Some(&inherited), false, false)?);
+        group_sets.extend(apply_table_values(ev, &rows, &mut filters, Some(&inherited), false, false, false)?);
     }
     for ((column, value), active) in group.columns.iter().zip(group.values).zip(group.active) {
         if !*active {
@@ -1136,7 +1148,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         let mut group_filters = ctx.filters.clone();
         group_filters.mark_inherited();
         let inherited = group_filters.clone();
-        apply_table_values(ev, &table, &mut group_filters, Some(&inherited), false, true)?;
+        apply_table_values(ev, &table, &mut group_filters, Some(&inherited), false, true, false)?;
         let window_filters = Some(Rc::new(group_filters.clone()));
         let mut row = Vec::with_capacity(parsed.expressions.len());
         for (_, expression) in &parsed.expressions {
@@ -1156,7 +1168,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         let mut validation_filters = ctx.filters.clone();
         validation_filters.mark_inherited();
         let inherited = validation_filters.clone();
-        apply_table_values(ev, &table, &mut validation_filters, Some(&inherited), false, true)?;
+        apply_table_values(ev, &table, &mut validation_filters, Some(&inherited), false, true, false)?;
     }
     let details = group_details(ev, &table, &layout.columns, &ctx.filters)?;
     let mut rows: Vec<SummaryRow> =
@@ -1207,8 +1219,13 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         charge_summarize_bytes(&mut retained_bytes, &row, "SUMMARIZE")?;
         output.push(row);
     }
-    let origins: Vec<Option<(usize, usize)>> =
-        layout.columns.iter().map(|column| Some((column.table, column.column))).chain(parsed.expressions.iter().map(|_| None)).collect();
+    let origins: Vec<Option<(usize, usize)>> = layout
+        .columns
+        .iter()
+        .zip(&layout.rollup_derived)
+        .map(|(column, derived)| if *derived { None } else { Some((column.table, column.column)) })
+        .chain(parsed.expressions.iter().map(|_| None))
+        .collect();
     Ok(TableValue::new(columns, output).with_column_origins(origins))
 }
 
@@ -1447,9 +1464,9 @@ fn apply_level_filter(
     if let Some(domain) = cross_table_domain_of_filter(ev, &evaluated) {
         domains.push(domain);
     }
-    apply_evaluated_filter(ev, &evaluated, level_filters, inherited)?;
+    apply_evaluated_filter(ev, &evaluated, level_filters, inherited, false)?;
     if !matches!(expr, BoundExpr::Call { spec, .. } if spec.name == "NONVISUAL") {
-        apply_evaluated_filter(ev, &evaluated, selection_filters, inherited)?;
+        apply_evaluated_filter(ev, &evaluated, selection_filters, inherited, false)?;
     }
     Ok(())
 }
@@ -1480,7 +1497,7 @@ fn apply_filter_arg(
     ctx: &mut Context,
 ) -> Result<(), EvalError> {
     let evaluated = evaluate_filter_arg(ev, expr, ctx)?;
-    apply_evaluated_filter(ev, &evaluated, filters, inherited)
+    apply_evaluated_filter(ev, &evaluated, filters, inherited, false)
 }
 
 /// Evaluates a filter argument once: every table, key set or predicate is computed here, so the
@@ -1554,6 +1571,7 @@ fn apply_evaluated_filter(
     evaluated: &EvaluatedFilter,
     filters: &mut FilterContext,
     inherited: &FilterContext,
+    retain_inherited: bool,
 ) -> Result<(), EvalError> {
     match evaluated {
         EvaluatedFilter::KeepFilters(inner) => {
@@ -1563,7 +1581,7 @@ fn apply_evaluated_filter(
             // inner argument added are merged; re-appending the inherited ones would multiply
             // them with every filter argument.
             let mut applied = filters.clone();
-            apply_evaluated_filter(ev, inner, &mut applied, inherited)?;
+            apply_evaluated_filter(ev, inner, &mut applied, inherited, true)?;
             filters.intersect_scalar_filters(&applied);
             filters.merge_new_tuples(&applied.tuples);
         }
@@ -1581,7 +1599,7 @@ fn apply_evaluated_filter(
             let relationships = BTreeMap::new();
             crate::eval::reject_correlated_table_filter(
                 ev,
-                &crate::eval::CorrelationCheck { filters, relationships: &relationships },
+                &crate::eval::CorrelationCheck { filters, relationships: &relationships, retain_inherited },
                 table,
                 &by_table,
             )?;
@@ -1606,7 +1624,7 @@ fn apply_evaluated_filter(
             filters.set_argument(inherited, *table, *column, keys.iter().cloned());
         }
         EvaluatedFilter::Table(table) => {
-            apply_table_values(ev, table, filters, Some(inherited), true, true)?;
+            apply_table_values(ev, table, filters, Some(inherited), true, true, retain_inherited)?;
         }
         EvaluatedFilter::RemoveAll => filters.clear_inherited(),
         EvaluatedFilter::RemoveTable(table) => filters.remove_inherited_table(*table),
@@ -1671,6 +1689,7 @@ fn apply_table_values(
     inherited: Option<&FilterContext>,
     allow_name_fallback: bool,
     validate_correlation: bool,
+    retain_inherited: bool,
 ) -> Result<Vec<(usize, usize, BTreeSet<ScalarKey>)>, EvalError> {
     // A table with several columns on one table is a set of *rows*, so its columns stay together as
     // a tuple filter; the per-column form below would admit value combinations the table never
@@ -1683,7 +1702,12 @@ fn apply_table_values(
     // projected per table either.
     if validate_correlation {
         let relationships = BTreeMap::new();
-        crate::eval::reject_correlated_table_filter(ev, &crate::eval::CorrelationCheck { filters, relationships: &relationships }, table, &by_table)?;
+        crate::eval::reject_correlated_table_filter(
+            ev,
+            &crate::eval::CorrelationCheck { filters, relationships: &relationships, retain_inherited },
+            table,
+            &by_table,
+        )?;
     }
     let mut applied = Vec::new();
     for (table_index, columns) in by_table {
@@ -1747,7 +1771,7 @@ fn window_selection_filters(ev: &Evaluator<'_>, table: &TableValue, base: &Filte
     let mut selection = base.clone();
     selection.mark_inherited();
     let inherited = selection.clone();
-    apply_table_values(ev, table, &mut selection, Some(&inherited), false, false)?;
+    apply_table_values(ev, table, &mut selection, Some(&inherited), false, false, false)?;
     Ok(selection)
 }
 
@@ -2417,9 +2441,9 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             if is_removal(evaluated) != removals_first {
                 continue;
             }
-            apply_evaluated_filter(ev, evaluated, &mut group_filters, &inherited)?;
+            apply_evaluated_filter(ev, evaluated, &mut group_filters, &inherited, false)?;
             if !*non_visual {
-                apply_evaluated_filter(ev, evaluated, &mut measure_filters, &inherited)?;
+                apply_evaluated_filter(ev, evaluated, &mut measure_filters, &inherited, false)?;
             }
         }
     }
@@ -2656,21 +2680,30 @@ fn missing_item_positions(table: &TableValue, show_all: &[ColumnRef]) -> Vec<Opt
         .collect()
 }
 
-/// The cross product of the column domains, one combination at a time; empty when any domain is.
+/// The cross product of per-table (or single-column) value projections, one combination at a
+/// time; empty when any projection is. Each group names the output slots its tuple fills, so a
+/// multi-column table keeps only combinations its own rows hold.
 ///
 /// The product is never materialized: a wide value is cloned for one combination only, so the
 /// restoration budget can refuse the request before the product is retained.
-fn cross_domains(domains: &[Vec<Scalar>]) -> impl Iterator<Item = Vec<Scalar>> + '_ {
-    let mut counters = vec![0usize; domains.len()];
-    let mut done = domains.iter().any(|domain| domain.is_empty());
+fn cross_domains<'a>(groups: &'a [(Vec<usize>, Vec<Vec<Scalar>>)], width: usize) -> impl Iterator<Item = Vec<Scalar>> + 'a {
+    let mut counters = vec![0usize; groups.len()];
+    let mut done = groups.iter().any(|(_, values)| values.is_empty());
     std::iter::from_fn(move || {
         if done {
             return None;
         }
-        let values: Vec<Scalar> = domains.iter().zip(&counters).map(|(domain, &index)| domain[index].clone()).collect();
-        // Advance the odometer over the domains; a domain that runs out restarts and carries into
-        // the previous one, and a carry past the first domain ends the product.
-        let mut position = domains.len();
+        let mut values = vec![Scalar::Blank; width];
+        for ((indices, tuples), &index) in groups.iter().zip(&counters) {
+            for (slot, value) in indices.iter().zip(&tuples[index]) {
+                if let Some(cell) = values.get_mut(*slot) {
+                    *cell = value.clone();
+                }
+            }
+        }
+        // Advance the odometer over the projections; a projection that runs out restarts and
+        // carries into the previous one, and a carry past the first projection ends the product.
+        let mut position = groups.len();
         loop {
             if position == 0 {
                 done = true;
@@ -2678,13 +2711,65 @@ fn cross_domains(domains: &[Vec<Scalar>]) -> impl Iterator<Item = Vec<Scalar>> +
             }
             position -= 1;
             counters[position] += 1;
-            if counters[position] < domains[position].len() {
+            if counters[position] < groups[position].1.len() {
                 break;
             }
             counters[position] = 0;
         }
         Some(values)
     })
+}
+
+/// The restoration projections of one `ADDMISSINGITEMS` level: rolled columns contribute a
+/// single blank, model columns keep only the tuples their table actually holds, and derived
+/// columns contribute their own domain. Same-table auto-exist therefore survives restoration
+/// while disconnected tables still cross their values.
+fn restore_projections(
+    ev: &Evaluator<'_>,
+    show_all: &[ColumnRef],
+    rolled_columns: &[&ColumnRef],
+    domain_filters: &FilterContext,
+) -> Vec<(Vec<usize>, Vec<Vec<Scalar>>)> {
+    let mut projections: Vec<(Vec<usize>, Vec<Vec<Scalar>>)> = Vec::new();
+    let mut assigned: Vec<bool> = vec![false; show_all.len()];
+    let mut by_table: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, column) in show_all.iter().enumerate() {
+        let is_rolled = rolled_columns.iter().any(|candidate| candidate.table == column.table && candidate.column == column.column);
+        if is_rolled {
+            projections.push((vec![index], vec![vec![Scalar::Blank]]));
+            assigned[index] = true;
+        } else if column.table != usize::MAX
+            && ev.model().tables.get(column.table).and_then(|model_table| model_table.columns.get(column.column)).is_some()
+        {
+            by_table.entry(column.table).or_default().push(index);
+            assigned[index] = true;
+        }
+    }
+    for (table_index, indices) in by_table {
+        let mut seen: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+        let mut tuples: Vec<Vec<Scalar>> = Vec::new();
+        for row in ev.table(table_index, domain_filters).rows {
+            let tuple: Vec<Scalar> = indices.iter().map(|index| row.get(show_all[*index].column).cloned().unwrap_or(Scalar::Blank)).collect();
+            if seen.insert(group_key(&tuple)) {
+                tuples.push(tuple);
+            }
+        }
+        if table_has_virtual_blank(ev, table_index, domain_filters) {
+            let tuple = vec![Scalar::Blank; indices.len()];
+            if seen.insert(group_key(&tuple)) {
+                tuples.push(tuple);
+            }
+        }
+        projections.push((indices, tuples));
+    }
+    for (index, column) in show_all.iter().enumerate() {
+        if assigned[index] {
+            continue;
+        }
+        let values = column_domain(ev, column, domain_filters).into_iter().map(|value| vec![value]).collect();
+        projections.push((vec![index], values));
+    }
+    projections
 }
 
 fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -2783,20 +2868,14 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             apply_filter_arg(ev, expr, &mut domain_filters, &inherited, ctx)?;
         }
         let rolled_columns: Vec<&ColumnRef> = subtotal.iter().zip(&flags).filter(|(_, flag)| **flag).map(|((column, _), _)| column).collect();
-        let mut domains: Vec<Vec<Scalar>> = Vec::with_capacity(show_all.len());
-        let mut combinations = 1usize;
-        for column in &show_all {
-            let is_rolled = rolled_columns.iter().any(|candidate| candidate.table == column.table && candidate.column == column.column);
-            let values = if is_rolled { vec![Scalar::Blank] } else { column_domain(ev, column, &domain_filters) };
-            combinations = combinations.saturating_mul(values.len().max(1));
-            domains.push(values);
-        }
+        let projections = restore_projections(ev, &show_all, &rolled_columns, &domain_filters);
+        let combinations = projections.iter().try_fold(1usize, |count, (_, values)| count.checked_mul(values.len().max(1))).unwrap_or(usize::MAX);
         if combinations > MAX_GROUP_ROWS || missing.len().saturating_add(combinations) > MAX_GROUP_ROWS {
             return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
         }
         // The product is walked one combination at a time and each restored row is charged below
         // before it is kept, so the retained payload stays bounded without estimating it up front.
-        for values in cross_domains(&domains) {
+        for values in cross_domains(&projections, show_all.len()) {
             let mut key: Vec<ScalarKey> = group_key(&values);
             for (entry, _) in &flag_positions {
                 key.push(folded_key(&ScalarKey::from(&Scalar::Boolean(flags[*entry]))));
@@ -2839,7 +2918,10 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     missing.sort_by(|left, right| compare_values(left, right));
     let mut rows = table.rows.clone();
     rows.extend(missing);
-    Ok(TableValue::new(table.columns.clone(), rows).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()))
+    Ok(TableValue::new(table.columns.clone(), rows)
+        .with_lineage_if(table.lineage)
+        .with_column_origins(table.origins.clone())
+        .with_cleared_filters(table.cleared_filters.iter().copied()))
 }
 
 fn number_arg(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, what: &str) -> Result<f64, EvalError> {
@@ -2923,7 +3005,10 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     let rows = if rows <= 0.0 { 0 } else { rows as usize };
     let skip = if skip <= 0.0 { 0 } else { skip as usize };
     if rows == 0 {
-        return Ok(TableValue::new(table.columns.clone(), Vec::new()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()));
+        return Ok(TableValue::new(table.columns.clone(), Vec::new())
+            .with_lineage_if(table.lineage)
+            .with_column_origins(table.origins.clone())
+            .with_cleared_filters(table.cleared_filters.iter().copied()));
     }
     let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
     let mut ties = TieMode::Rows;
@@ -3014,6 +3099,7 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     Ok(TableValue::new(table.columns.clone(), rows)
         .with_lineage_if(table.lineage)
         .with_column_origins(table.origins.clone())
+        .with_cleared_filters(table.cleared_filters.iter().copied())
         .with_projected_row_positions(&table, &indices))
 }
 
@@ -3039,7 +3125,10 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     let mut origins: Vec<Option<(usize, usize)>> = (0..table.columns.len()).map(|position| summarize_origin(ev, &table, position)).collect();
     origins.push(None);
     if rows == 0 {
-        return Ok(TableValue::new(columns, Vec::new()).with_lineage_if(table.lineage).with_column_origins(origins));
+        return Ok(TableValue::new(columns, Vec::new())
+            .with_lineage_if(table.lineage)
+            .with_column_origins(origins)
+            .with_cleared_filters(table.cleared_filters.iter().copied()));
     }
 
     // LevelsDefinition rows are positional: LevelNumber, TotalColumnName, ColumnName, FlagOrder.
@@ -3176,6 +3265,7 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     Ok(TableValue::new(columns, output)
         .with_lineage_if(table.lineage)
         .with_column_origins(origins)
+        .with_cleared_filters(table.cleared_filters.iter().copied())
         .with_projected_row_positions(&table, &output_indices))
 }
 

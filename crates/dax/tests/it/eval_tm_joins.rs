@@ -850,4 +850,15 @@ mod inner {
         let result = table_in(&model, "SUBSTITUTEWITHINDEX(Right, \"Idx\", Right, Right[K])").expect("substitute with index");
         assert!(result.rows.is_empty(), "the NaN key gets no index: {:?}", result.rows);
     }
+    #[test]
+    fn substitute_with_index_accepts_keyword_directions() {
+        let right = "UNION ( ROW ( \"K\", 1 ), ROW ( \"K\", 2 ), ROW ( \"K\", 3 ) )";
+        let shuffled = "UNION ( ROW ( \"K\", 3, \"A\", \"c\" ), ROW ( \"K\", 1, \"A\", \"a\" ), ROW ( \"K\", 2, \"A\", \"b\" ) )";
+        let asc = table(&format!("SUBSTITUTEWITHINDEX ( {shuffled}, \"Idx\", {right}, [K], ASC )"));
+        let numeric = table(&format!("SUBSTITUTEWITHINDEX ( {shuffled}, \"Idx\", {right}, [K], 1 )"));
+        assert_eq!(asc.rows, numeric.rows);
+        let desc = table(&format!("SUBSTITUTEWITHINDEX ( {shuffled}, \"Idx\", {right}, [K], DESC )"));
+        let default = table(&format!("SUBSTITUTEWITHINDEX ( {shuffled}, \"Idx\", {right}, [K] )"));
+        assert_eq!(desc.rows, default.rows);
+    }
 }

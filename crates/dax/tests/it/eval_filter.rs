@@ -732,8 +732,9 @@ mod inner {
         assert!(error.contains("multiple different values"), "{error}");
         assert_eq!(eval("LOOKUPVALUE(Products[Name], Products[Category], \"A\", \"Ambiguous\")"), Ok(Scalar::String("Ambiguous".into())));
 
-        let error = eval("LOOKUPVALUE(Sales[Amount], Products[ProductKey], 1)").expect_err("different tables");
-        assert!(error.contains("result column's table"), "{error}");
+        let error = eval("LOOKUPVALUE(Sales[Amount], Products[ProductKey], 1)").expect_err("ambiguous related search value");
+        assert!(error.contains("multiple different values"), "{error}");
+        assert_eq!(eval("LOOKUPVALUE(Sales[Amount], Products[ProductKey], 2)"), Ok(Scalar::Integer(300)));
     }
 
     #[test]
@@ -3934,5 +3935,111 @@ mod inner {
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let error = evaluator.evaluate(&bound).expect_err("the activated link admits the unlisted pair");
         assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+    }
+    #[test]
+    fn keepfilters_retains_inherited_restrictions_in_a_correlation_check() {
+        let model = cross_table_filter_model();
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        let diagonal = r#"TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[K], B[J])"#;
+        assert_eq!(run(&format!("CALCULATE(CALCULATE(COUNTROWS(Fact), KEEPFILTERS({diagonal})), A[K] = 1, B[J] = 1)")), Ok(Scalar::Integer(1)));
+    }
+
+    #[test]
+    fn correlation_check_resolves_orphan_keys_to_the_virtual_blank_member() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)]] },
+                ModelTable { name: "B".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BK")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(99), Scalar::Integer(1)]],
+                },
+            ],
+            relationships: vec![relationship("Fact", "AK", "A", "K"), relationship("Fact", "BK", "B", "K")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        let diagonal = r#"UNION(ROW("X", BLANK(), "Y", 2), ROW("X", 1, "Y", 1))"#;
+        let error = run(&format!("CALCULATE(COUNTROWS(Fact), TREATAS({diagonal}, A[K], B[K]))"))
+            .expect_err("the orphan key maps to A's BLANK member and B=1 is not listed");
+        assert!(error.contains("correlated cross-table filter"), "{error}");
+        let one = r#"ROW("X", 1, "Y", 1)"#;
+        assert_eq!(run(&format!("CALCULATE(COUNTROWS(Fact), TREATAS({one}, A[K], B[K]))")), Ok(Scalar::Integer(1)));
+    }
+
+    #[test]
+    fn correlation_validation_sees_all_sibling_restrictions_in_either_order() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BJ"), column("Keep")],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                        vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Blank],
+                        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Blank],
+                        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(1)],
+                    ],
+                },
+            ],
+            relationships: vec![relationship("Fact", "AK", "A", "K"), relationship("Fact", "BJ", "B", "J")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        let diagonal = r#"TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[K], B[J])"#;
+        assert_eq!(run(&format!("CALCULATE(COUNTROWS(Fact), Fact[Keep] = 1, {diagonal})")), Ok(Scalar::Integer(2)));
+        assert_eq!(run(&format!("CALCULATE(COUNTROWS(Fact), {diagonal}, Fact[Keep] = 1)")), Ok(Scalar::Integer(2)));
+    }
+
+    #[test]
+    fn offset_ignores_computed_columns_when_identifying_the_current_row() {
+        let table =
+            eval_table("ADDCOLUMNS(Sales, \"Prev\", MAXX(OFFSET(-1, ADDCOLUMNS(Sales, \"One\", 1), ORDERBY(Sales[OrderKey])), Sales[OrderKey]))")
+                .expect("OFFSET over a relation with a computed column");
+        assert_eq!(column(&table, "Prev"), vec![Scalar::Blank, Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(3)]);
+    }
+
+    #[test]
+    fn lookup_coordinates_can_span_related_tables() {
+        assert_eq!(eval("LOOKUP([Total Amount], Products[Category], \"A\", Sales[Region], \"East\")"), Ok(Scalar::Decimal(400.0)));
+        assert_eq!(eval("LOOKUPWITHTOTALS([Total Amount], Products[Category], \"A\", Sales[Region], \"East\")"), Ok(Scalar::Decimal(400.0)));
     }
 }

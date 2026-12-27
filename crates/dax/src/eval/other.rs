@@ -850,28 +850,33 @@ fn disambiguate_rownumber_order<'a>(
             KeySource::Expr(_) => expression_indices.push(index),
         }
     }
-    let expression_values: Vec<Vec<ScalarKey>> = (0..table.rows.len())
+    let expression_values: Vec<Vec<Scalar>> = (0..table.rows.len())
         .map(|row_index| {
-            base_keys
-                .get(row_index)
-                .map(|keys| expression_indices.iter().filter_map(|&index| keys.get(index)).map(|value| folded_key(&ScalarKey::from(value))).collect())
-                .unwrap_or_default()
+            base_keys.get(row_index).map(|keys| expression_indices.iter().filter_map(|&index| keys.get(index).cloned()).collect()).unwrap_or_default()
         })
         .collect();
+    let compare_row_keys = |left: &[Scalar], right: &[Scalar]| -> Ordering {
+        for (left, right) in left.iter().zip(right) {
+            let ordering = compare_values(left, right, false, BlanksOrder::Default);
+            if ordering != Ordering::Equal {
+                return ordering;
+            }
+        }
+        Ordering::Equal
+    };
     let unique = |positions: &[usize]| {
-        let mut seen = BTreeSet::new();
-        table.rows.iter().enumerate().all(|(row_index, row)| {
-            let key: Vec<ScalarKey> = expression_values
-                .get(row_index)
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .chain(
-                    positions.iter().map(|position| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)),
-                )
-                .collect();
-            seen.insert(key)
-        })
+        let mut keys: Vec<Vec<Scalar>> = table
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(row_index, row)| {
+                let mut key = expression_values.get(row_index).cloned().unwrap_or_default();
+                key.extend(positions.iter().map(|position| row.get(*position).cloned().unwrap_or(Scalar::Blank)));
+                key
+            })
+            .collect();
+        keys.sort_by(|left, right| compare_row_keys(left, right));
+        keys.windows(2).all(|pair| compare_row_keys(&pair[0], &pair[1]) != Ordering::Equal)
     };
     if unique(&positions) {
         return;
@@ -889,10 +894,13 @@ fn disambiguate_rownumber_order<'a>(
     if unique(&positions) {
         return;
     }
-    // The candidates that can still be appended, in schema order: relation columns carrying a
-    // model origin that the ordering and partition do not already use.
+    // The candidates that can still be appended, in schema order: relation columns the ordering
+    // and partition do not already use. Origin-free columns qualify too.
     let mut candidates: Vec<usize> = Vec::new();
     for position in 0..table.columns.len() {
+        if positions.contains(&position) {
+            continue;
+        }
         let origin = table.column_origin(position).or_else(|| {
             if table.origins.iter().any(Option::is_some) {
                 return None;
@@ -902,12 +910,12 @@ fn disambiguate_rownumber_order<'a>(
             ev.model().column_index(lineage, name).map(|model_column| (lineage, model_column))
         });
         if let Some(origin) = origin
-            && !columns.contains(&origin)
-            && !positions.contains(&position)
-            && !candidates.iter().any(|candidate| relation_model_position(ev, table, origin.0, origin.1) == Some(*candidate))
+            && (columns.contains(&origin)
+                || candidates.iter().any(|candidate| relation_model_position(ev, table, origin.0, origin.1) == Some(*candidate)))
         {
-            candidates.push(position);
+            continue;
         }
+        candidates.push(position);
     }
     // A single distinguishing column beats a longer prefix: try each one before combining.
     for &position in &candidates {

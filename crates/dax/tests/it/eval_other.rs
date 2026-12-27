@@ -1372,4 +1372,35 @@ mod inner {
         };
         assert_eq!(rows("TRUE()"), rows("TRUE"));
     }
+    #[test]
+    fn rownumber_ties_expression_variants_by_the_ordering_equality() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(2), Scalar::Integer(10)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr =
+            parse_expression("ADDCOLUMNS(T, \"N\", ROWNUMBER(T, ORDERBY(IF(T[Id] = 2, 18014398509481984, 18014398509481984.0))))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let numbers: Vec<Scalar> = table.rows.iter().map(|row| row[2].clone()).collect();
+        assert_eq!(numbers, vec![Scalar::Integer(2), Scalar::Integer(1)]);
+    }
+
+    #[test]
+    fn rownumber_uses_origin_free_columns_to_break_ties() {
+        let table = eval_table("ADDCOLUMNS({2, 1}, \"N\", ROWNUMBER({2, 1}, ORDERBY(1 + 0)))").expect("origin-free tie break");
+        let index = table.column_index("N").expect("N column");
+        let numbers: Vec<Scalar> = table.rows.iter().map(|row| row[index].clone()).collect();
+        assert_eq!(numbers, vec![Scalar::Integer(2), Scalar::Integer(1)]);
+    }
 }

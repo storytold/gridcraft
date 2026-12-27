@@ -132,7 +132,10 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     }
     // Selecting rows does not change the columns, so the relation's column origins travel with
     // the result: a later filter can still map an output column back to its model column.
-    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage).with_column_origins(relation.origins))
+    Ok(TableValue::new(relation.columns, rows)
+        .with_lineage_if(relation.lineage)
+        .with_column_origins(relation.origins)
+        .with_cleared_filters(relation.cleared_filters.iter().copied()))
 }
 
 fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -185,7 +188,10 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     }
     // Selecting rows does not change the columns, so the relation's column origins travel with
     // the result: a later filter can still map an output column back to its model column.
-    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage).with_column_origins(relation.origins))
+    Ok(TableValue::new(relation.columns, rows)
+        .with_lineage_if(relation.lineage)
+        .with_column_origins(relation.origins)
+        .with_cleared_filters(relation.cleared_filters.iter().copied()))
 }
 
 fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -305,7 +311,10 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     }
     // Selecting rows does not change the columns, so the relation's column origins travel with
     // the result: a later filter can still map an output column back to its model column.
-    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage).with_column_origins(relation.origins))
+    Ok(TableValue::new(relation.columns, rows)
+        .with_lineage_if(relation.lineage)
+        .with_column_origins(relation.origins)
+        .with_cleared_filters(relation.cleared_filters.iter().copied()))
 }
 
 /// Ceiling for the cross-joined scan rows of `GROUPCROSSAPPLYTABLE`/`FILTERCLUSTER`, the same one
@@ -1158,8 +1167,13 @@ fn current_entry(
             None => ctx.rows.last(),
         };
         let Some(frame) = frame else { return Ok(None) };
+        // Columns added by table functions (no model origin) do not identify the current row; a
+        // relation with no model-backed column at all still matches its derived columns by name.
+        let origins = relation_column_origins(ev, relation);
+        let has_model_columns = origins.iter().any(Option::is_some);
+        let mut identity: Vec<(usize, Scalar)> = Vec::new();
         for (position, column) in relation.columns.iter().enumerate() {
-            let value = if let Some((origin_table, origin_column)) = relation.column_origin(position) {
+            let value = if let Some((origin_table, origin_column)) = origins.get(position).copied().flatten() {
                 // A mixed-origin relation's columns come from several active frames: resolve each
                 // model-backed column by its recorded origin across the whole stack.
                 ctx.rows.iter().rev().find_map(|candidate| candidate.get_in(origin_table, origin_column).cloned())
@@ -1168,13 +1182,15 @@ fn current_entry(
                 && let Some(model_column) = ev.model().column_index(lineage, &column.name)
             {
                 frame.get(model_column).cloned()
+            } else if has_model_columns {
+                continue;
             } else {
                 frame.get_name(&column.name)
             };
             let Some(value) = value else {
                 return Err(EvalError::new("window function could not identify the current row; add a MATCHBY clause"));
             };
-            needle.push(value);
+            identity.push((position, value));
         }
         // The whole relation row identifies the current row when there is no MATCHBY. Identical
         // rows still match more than one entry, and taking the first would give both the same
@@ -1182,7 +1198,9 @@ fn current_entry(
         let matches: Vec<usize> = entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| entry.row.iter().zip(&needle).all(|(value, needle)| identity_key(value) == identity_key(needle)))
+            .filter(|(_, entry)| {
+                identity.iter().all(|(position, needle)| entry.row.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
+            })
             .map(|(index, _)| index)
             .collect();
         return match matches.as_slice() {
@@ -1249,14 +1267,71 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let (result_table, result_column) = column_ref(&args[0], "LOOKUPVALUE result")?;
     let has_alternate = (args.len() - 1) % 2 == 1;
     let pair_end = if has_alternate { args.len() - 1 } else { args.len() };
-    let mut pairs: Vec<(usize, Scalar)> = Vec::new();
+    enum SearchTerm {
+        Direct { column: usize, needle: Scalar },
+        Related { matchers: Vec<(usize, BTreeSet<ScalarKey>)> },
+    }
+    let mut pairs: Vec<SearchTerm> = Vec::new();
     let mut index = 1;
     while index < pair_end {
         let (table, column) = column_ref(&args[index], "LOOKUPVALUE search column")?;
-        if table != result_table {
-            return Err(EvalError::new("LOOKUPVALUE search columns must belong to the result column's table"));
+        let needle = ev.eval(&args[index + 1], ctx)?;
+        if table == result_table {
+            pairs.push(SearchTerm::Direct { column, needle });
+        } else {
+            let model = ev.model();
+            let mut matchers: Vec<(usize, BTreeSet<ScalarKey>)> = Vec::new();
+            let rows = ev.table(table, &FilterContext::default()).rows;
+            for (relationship_index, relationship) in model.relationships.iter().enumerate() {
+                let pair = (result_table.min(table), result_table.max(table));
+                let allowed = match ctx.filters.lookup_selection.get(&pair) {
+                    Some(selected) => relationship_index == *selected,
+                    None => !relationship.inactive,
+                };
+                if !allowed || relationship.inactive && ctx.filters.lookup_selection.get(&pair) != Some(&relationship_index) {
+                    continue;
+                }
+                let flow = ctx
+                    .filters
+                    .relationships
+                    .get(&relationship_index)
+                    .copied()
+                    .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+                let from = model.table_index(&relationship.from_table);
+                let to = model.table_index(&relationship.to_table);
+                let (result_key_name, search_key_name) = if from == Some(result_table) && to == Some(table) {
+                    // Result is the many side, search table the one side: a search filter propagates
+                    // to the result rows through one-to-many flow.
+                    if !flow.one_to_many {
+                        continue;
+                    }
+                    (&relationship.from_column, &relationship.to_column)
+                } else if from == Some(table) && to == Some(result_table) {
+                    if !flow.many_to_one {
+                        continue;
+                    }
+                    (&relationship.to_column, &relationship.from_column)
+                } else {
+                    continue;
+                };
+                let Some(result_key) = model.column_index(result_table, result_key_name) else { continue };
+                let Some(search_key) = model.column_index(table, search_key_name) else { continue };
+                let mut keys = BTreeSet::new();
+                for row in &rows {
+                    if row.get(column).is_some_and(|value| search_equal(value, &needle))
+                        && let Some(key) = row.get(search_key).map(relationship_key)
+                        && !crate::value::is_nan_key(&key)
+                    {
+                        keys.insert(key);
+                    }
+                }
+                matchers.push((result_key, keys));
+            }
+            if matchers.is_empty() {
+                return Err(EvalError::new("LOOKUPVALUE search columns must belong to the result column's table or a related table"));
+            }
+            pairs.push(SearchTerm::Related { matchers });
         }
-        pairs.push((column, ev.eval(&args[index + 1], ctx)?));
         index += 2;
     }
     if pairs.is_empty() {
@@ -1276,7 +1351,12 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let source = ev.table(result_table, &visible);
     let mut found: Option<Scalar> = None;
     for row in &source.rows {
-        let matches = pairs.iter().all(|(column, needle)| row.get(*column).is_some_and(|value| search_equal(value, needle)));
+        let matches = pairs.iter().all(|term| match term {
+            SearchTerm::Direct { column, needle } => row.get(*column).is_some_and(|value| search_equal(value, needle)),
+            SearchTerm::Related { matchers } => matchers.iter().any(|(result_key, keys)| {
+                row.get(*result_key).map(relationship_key).is_some_and(|key| !crate::value::is_nan_key(&key) && keys.contains(&key))
+            }),
+        });
         if !matches {
             continue;
         }
@@ -1318,8 +1398,23 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         return Err(EvalError::new(format!("{name} needs at least one search pair")));
     }
     let search_table = pairs[0].0;
-    if pairs.iter().any(|(table, _, _)| *table != search_table) {
-        return Err(EvalError::new(format!("{name} search columns must belong to one table")));
+    let multi_table = pairs.iter().any(|(table, _, _)| *table != search_table);
+    if multi_table {
+        // Every coordinate table must have a row matching its own coordinates; the cell exists
+        // when the combined coordinates identify a visible row.
+        let tables: BTreeSet<usize> = pairs.iter().map(|(table, _, _)| *table).collect();
+        for table in tables {
+            let source = ev.table(table, &FilterContext::default());
+            let matched = source.rows.iter().any(|row| {
+                pairs
+                    .iter()
+                    .filter(|(pair_table, _, _)| *pair_table == table)
+                    .all(|(_, column, needle)| row.get(*column).is_some_and(|value| search_equal(value, needle)))
+            });
+            if !matched {
+                return Err(EvalError::new(format!("{name} did not match any row")));
+            }
+        }
     }
     if has_behavior {
         let behavior = match args.last() {
@@ -1343,7 +1438,12 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         .rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| pairs.iter().all(|(_, column, needle)| row.get(*column).is_some_and(|value| search_equal(value, needle))))
+        .filter(|(_, row)| {
+            pairs
+                .iter()
+                .filter(|(table, _, _)| *table == search_table)
+                .all(|(_, column, needle)| row.get(*column).is_some_and(|value| search_equal(value, needle)))
+        })
         .map(|(index, _)| index)
         .collect();
     if matches.is_empty() {
@@ -1360,12 +1460,12 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
     let mut inherited = filters.clone();
     inherited.mark_inherited();
     filters.mark_inherited();
-    for (_, column, value) in &pairs {
+    for (table, column, value) in &pairs {
         // A search coordinate replaces the filter on its column, including that column's part in
         // a multi-column filter: an inherited tuple that still constrains the searched column
         // would reject every visible row. Restrictions on columns the search does not name stay.
-        filters.drop_column_from_tuples(search_table, *column, false);
-        filters.set_argument(&inherited, search_table, *column, [ScalarKey::from(value)]);
+        filters.drop_column_from_tuples(*table, *column, false);
+        filters.set_argument(&inherited, *table, *column, [ScalarKey::from(value)]);
     }
     // The saved window selection gets the same lookup coordinates (and totals removals), without
     // restoring the caller's transitioned row filters, so a nested inferred window evaluates the
@@ -1378,9 +1478,9 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         let mut selected_inherited = selected.clone();
         selected_inherited.mark_inherited();
         selected.mark_inherited();
-        for (_, column, value) in &pairs {
-            selected.drop_column_from_tuples(search_table, *column, false);
-            selected.set_argument(&selected_inherited, search_table, *column, [ScalarKey::from(value)]);
+        for (table, column, value) in &pairs {
+            selected.drop_column_from_tuples(*table, *column, false);
+            selected.set_argument(&selected_inherited, *table, *column, [ScalarKey::from(value)]);
         }
         selected
     });
@@ -1392,14 +1492,19 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
     let visible_rows: Vec<&Vec<Scalar>> = visible
         .rows
         .iter()
-        .filter(|row| pairs.iter().all(|(_, column, needle)| row.get(*column).is_some_and(|value| search_equal(value, needle))))
+        .filter(|row| {
+            pairs
+                .iter()
+                .filter(|(table, _, _)| *table == search_table)
+                .all(|(_, column, needle)| row.get(*column).is_some_and(|value| search_equal(value, needle)))
+        })
         .collect();
 
     // A result column needs a single visible row; an aggregate/measure is evaluated with the
     // search filters only, so its argument rows may be many (LOOKUP maps visual coordinates, not
     // rows).
     match &args[0] {
-        BoundExpr::Column { table, column } if *table != search_table => {
+        BoundExpr::Column { table, column } if !multi_table && *table != search_table => {
             // Each visible fact row can reach a different related row; the result must be a single
             // value, so distinct answers are ambiguous rather than first-row-wins. The related
             // table is the same for every row, so it is read once and each relationship's key
@@ -1427,13 +1532,33 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
             }
             Ok(found.unwrap_or(Scalar::Blank))
         }
-        BoundExpr::Column { column, .. } => match visible_rows.as_slice() {
-            [row] => Ok(row.get(*column).cloned().unwrap_or(Scalar::Blank)),
-            [] => Ok(Scalar::Blank),
-            _ => Err(EvalError::new(format!("{name} result column matches more than one row"))),
-        },
+        BoundExpr::Column { table, column } => {
+            if multi_table && *table != search_table {
+                let result = ev.table(*table, &filters);
+                let rows: Vec<&Vec<Scalar>> = result
+                    .rows
+                    .iter()
+                    .filter(|row| {
+                        pairs
+                            .iter()
+                            .filter(|(pair_table, _, _)| *pair_table == *table)
+                            .all(|(_, search_column, needle)| row.get(*search_column).is_some_and(|value| search_equal(value, needle)))
+                    })
+                    .collect();
+                return match rows.as_slice() {
+                    [row] => Ok(row.get(*column).cloned().unwrap_or(Scalar::Blank)),
+                    [] => Ok(Scalar::Blank),
+                    _ => Err(EvalError::new(format!("{name} result column matches more than one row"))),
+                };
+            }
+            match visible_rows.as_slice() {
+                [row] => Ok(row.get(*column).cloned().unwrap_or(Scalar::Blank)),
+                [] => Ok(Scalar::Blank),
+                _ => Err(EvalError::new(format!("{name} result column matches more than one row"))),
+            }
+        }
         expression => {
-            if visible_rows.is_empty() {
+            if !multi_table && visible_rows.is_empty() {
                 Ok(Scalar::Blank)
             } else {
                 // Context transition has already folded the caller's row into the search
@@ -1625,7 +1750,10 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     }
     let origins: Vec<Option<(usize, usize)>> = effective_origins.into_iter().skip(width).collect();
     let lineage = if origins.iter().any(Option::is_some) { table.lineage } else { None };
-    Ok(TableValue::new(table.columns[width..].to_vec(), rows).with_lineage_if(lineage).with_column_origins(origins))
+    Ok(TableValue::new(table.columns[width..].to_vec(), rows)
+        .with_lineage_if(lineage)
+        .with_column_origins(origins)
+        .with_cleared_filters(table.cleared_filters.iter().copied()))
 }
 
 /// Splits a `GROUPCROSSAPPLY`/`FILTERCLUSTER` argument list into group-by columns, filter tables,

@@ -138,22 +138,44 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     // every endpoint keeps the width finite; density is then divided by that half-width twice.
     let wide = !(hi - lo).is_finite();
     let scale = if wide { hi * 0.5 - lo * 0.5 } else { hi - lo };
-    let z = if wide { (x * 0.5 - lo * 0.5) / scale } else { (x - lo) / scale };
-    let log_scale = if wide { scale.ln() + 2.0_f64.ln() } else { scale.ln() };
+    let ratio_log_scale = scale.ln();
+    let log_scale = if wide { ratio_log_scale + 2.0_f64.ln() } else { ratio_log_scale };
+    let distance = if wide { x * 0.5 - lo * 0.5 } else { x - lo };
+    let complement = if wide { hi * 0.5 - x * 0.5 } else { hi - x };
+    let z = distance / scale;
+    // The normalized coordinate can underflow to zero for an interior x when the interval is
+    // wide; keep its logarithm so the density and the CDF's leading term stay representable.
+    let log_z = if distance > 0.0 { distance.ln() - ratio_log_scale } else { f64::NEG_INFINITY };
+    let log_one_minus_z = if complement > 0.0 { complement.ln() - ratio_log_scale } else { f64::NEG_INFINITY };
+    let at_lo = x == lo;
+    let at_hi = x == hi;
     let value = if cumulative {
-        reg_inc_beta(z, alpha, beta)
-    } else if z <= 0.0 {
+        if at_lo {
+            0.0
+        } else if at_hi {
+            1.0
+        } else if z > 0.0 && z < 1.0 {
+            reg_inc_beta(z, alpha, beta)
+        } else if z <= 0.0 {
+            // Interior with an underflowed normalized coordinate: I_z(a, b) ~ z^a / (a B(a, b)).
+            (alpha * log_z - alpha.ln() - ln_beta(alpha, beta)).exp().clamp(0.0, 1.0)
+        } else {
+            // Interior whose normalized coordinate rounded to one: use the upper-tail symmetry.
+            let tail = (beta * log_one_minus_z - beta.ln() - ln_beta(alpha, beta)).exp().clamp(0.0, 1.0);
+            (1.0 - tail).clamp(0.0, 1.0)
+        }
+    } else if at_lo {
         if alpha < 1.0 {
             return Err(domain("BETA.DIST", "the density is unbounded at A"));
         }
         if alpha > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_scale).exp() }
-    } else if z >= 1.0 {
+    } else if at_hi {
         if beta < 1.0 {
             return Err(domain("BETA.DIST", "the density is unbounded at B"));
         }
         if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_scale).exp() }
     } else {
-        let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() {
+        let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() && z > 0.0 && z < 1.0 {
             let (sum_hi, sum_lo) = two_sum(alpha, beta);
             let sum = sum_hi + sum_lo;
             let total_sum = sum;
@@ -180,7 +202,8 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             log_center - z.ln() - (-z).ln_1p() - 0.5 * (2.0 * PI).ln() - 0.5 * (sum.ln() - alpha.ln() - beta.ln()) - (inv_a + inv_b - inv_s) / 12.0
                 + (inv_a * inv_a * inv_a + inv_b * inv_b * inv_b - inv_s * inv_s * inv_s) / 360.0
         } else {
-            (alpha - 1.0) * z.ln() + (beta - 1.0) * (-z).ln_1p() - ln_beta(alpha, beta)
+            let (log_z, log_one_minus_z) = if z > 0.0 && z < 1.0 { (z.ln(), (-z).ln_1p()) } else { (log_z, log_one_minus_z) };
+            (alpha - 1.0) * log_z + (beta - 1.0) * log_one_minus_z - ln_beta(alpha, beta)
         };
         (log_density - log_scale).exp()
     };
@@ -218,6 +241,20 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         }
         z
     };
+    // A normalized quantile can underflow to zero while the scaled result is still representable
+    // (e.g. BETA.INV(1e-200, 0.5, 1, 0, 1e308)). In the small-z regime
+    // I_z(a, b) ~ z^a / (a B(a, b)), so recover log(z) analytically and scale in log space.
+    if probability < 1.0 && z <= f64::MIN_POSITIVE {
+        let log_z = (probability.ln() + alpha.ln() + ln_beta(alpha, beta)) / alpha;
+        let difference = hi - lo;
+        if difference.is_finite() && difference > 0.0 {
+            let shift = (log_z + difference.ln()).exp();
+            let value = lo + shift;
+            if value.is_finite() && value >= lo && value <= hi {
+                return decimal("BETA.INV", value);
+            }
+        }
+    }
     // `lo + z * (hi - lo)` overflows for wide finite bounds; the convex form stays representable.
     // A subnormal pair rounds one product to zero, so the midpoint uses the exact `midpoint`,
     // which rounds correctly, and probability 1 keeps the exact upper bound. Far-apart bounds also

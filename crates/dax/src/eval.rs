@@ -289,6 +289,9 @@ pub(crate) struct CorrelationCheck<'a> {
     /// The relationship overrides the call installs beside the filter. A sibling `USERELATIONSHIP`
     /// decides which link a consumer reaches a filtered table through.
     pub relationships: &'a BTreeMap<usize, RelationshipFlow>,
+    /// `KEEPFILTERS` intersects with the inherited context instead of replacing its columns, so
+    /// the inherited restrictions must stay in the visibility scope.
+    pub retain_inherited: bool,
 }
 
 /// A filter table's columns on several tables cannot be projected table by table when the rows
@@ -469,11 +472,14 @@ fn correlated_filter_widens(
         );
     }
     // The filter replaces the filters the context inherited on the columns it names, so the rows
-    // those filters hid come back once the projections are installed.
+    // those filters hid come back once the projections are installed. A `KEEPFILTERS`
+    // intersection keeps those inherited restrictions.
     let mut scope = check.filters.clone();
-    let replaced: Vec<(usize, usize)> =
-        groups.iter().flat_map(|(filtered, entries)| entries.iter().map(|(_, column)| (*filtered, *column))).collect();
-    scope.remove_inherited_columns(&replaced);
+    if !check.retain_inherited {
+        let replaced: Vec<(usize, usize)> =
+            groups.iter().flat_map(|(filtered, entries)| entries.iter().map(|(_, column)| (*filtered, *column))).collect();
+        scope.remove_inherited_columns(&replaced);
+    }
     let links = effective_links(ev, check);
     // The tables whose rows each filtered table restricts: the filter on the key side reaches the
     // foreign key side, and the restriction travels on.
@@ -680,10 +686,8 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
                 let key = crate::value::relationship_key(&read(link.from_column).unwrap_or(Scalar::Blank));
                 match related.get(&(*filtered, link.to_column)).and_then(|map| map.get(&key)) {
                     Some(values) => values.clone(),
-                    None => {
-                        survives = false;
-                        break;
-                    }
+                    // An unmatched key reaches the filtered table's virtual all-BLANK member.
+                    None => vec![folded_key(&ScalarKey::Blank); groups[filtered].len()],
                 }
             };
             for (index, value) in values.iter().enumerate() {
@@ -1547,11 +1551,23 @@ enum FilterOp {
     KeepFilters(Vec<FilterOp>),
     /// The projection of a multi-table filter table that holds fewer rows than the product of its
     /// per-table values: refused when it would widen a fact table's rows in the context the
-    /// operation is applied to. It precedes the operations that install the projections.
+    /// operation is applied to. It is applied after the sibling restrictions of the call.
     CorrelationCheck {
         table: TableValue,
         groups: BTreeMap<usize, Vec<(usize, usize)>>,
+        retain_inherited: bool,
     },
+}
+
+/// Marks every correlation check nested in a `KEEPFILTERS` operation as an intersection check.
+fn mark_intersection_checks(ops: &mut [FilterOp]) {
+    for op in ops {
+        match op {
+            FilterOp::CorrelationCheck { retain_inherited, .. } => *retain_inherited = true,
+            FilterOp::KeepFilters(inner) => mark_intersection_checks(inner),
+            _ => {}
+        }
+    }
 }
 
 /// One row of the evaluation row context.
@@ -4071,9 +4087,15 @@ impl<'a> Evaluator<'a> {
         inherited.mark_inherited();
         filters.mark_inherited();
         // The remaining column and table filters stay after the removals: a removal modifier
-        // never clears a sibling filter argument the same call installed.
+        // never clears a sibling filter argument the same call installed. Correlation checks run
+        // after every sibling restriction, so argument order cannot hide a widening row.
         for op in filter_ops {
-            if !matches!(op, FilterOp::Relationships { .. }) {
+            if !matches!(op, FilterOp::Relationships { .. } | FilterOp::CorrelationCheck { .. }) {
+                self.apply_filter_op(op, &mut filters, &inherited, validate)?;
+            }
+        }
+        for op in filter_ops {
+            if matches!(op, FilterOp::CorrelationCheck { .. }) {
                 self.apply_filter_op(op, &mut filters, &inherited, validate)?;
             }
         }
@@ -4183,7 +4205,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 if let Some(groups) = check {
-                    ops.insert(0, FilterOp::CorrelationCheck { table, groups });
+                    ops.insert(0, FilterOp::CorrelationCheck { table, groups, retain_inherited: false });
                 }
                 Ok(ops)
             }
@@ -4231,6 +4253,7 @@ impl<'a> Evaluator<'a> {
                 if !is_removal_modifier(inner) {
                     inner_ops.retain(|op| !matches!(op, FilterOp::RemoveTable(_)));
                 }
+                mark_intersection_checks(&mut inner_ops);
                 Ok(vec![FilterOp::KeepFilters(inner_ops)])
             }
             BoundExpr::Call { spec, args } if spec.name == "ALLCROSSFILTERED" => {
@@ -4295,7 +4318,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 if let Some(groups) = check {
-                    ops.insert(0, FilterOp::CorrelationCheck { table, groups });
+                    ops.insert(0, FilterOp::CorrelationCheck { table, groups, retain_inherited: false });
                 }
                 Ok(ops)
             }
@@ -4430,27 +4453,36 @@ impl<'a> Evaluator<'a> {
                 Ok(())
             }
             FilterOp::CorrelationCheck { .. } if !validate => Ok(()),
-            FilterOp::CorrelationCheck { table, groups } => {
+            FilterOp::CorrelationCheck { table, groups, retain_inherited } => {
                 let scope: &FilterContext = filters;
-                let check = CorrelationCheck { filters: scope, relationships: &scope.relationships };
+                let check = CorrelationCheck { filters: scope, relationships: &scope.relationships, retain_inherited: *retain_inherited };
                 reject_correlated_table_filter(self, &check, table, groups)
             }
             FilterOp::KeepFilters(inner_ops) => {
                 let mut narrowed = filters.clone();
                 for inner in inner_ops {
-                    self.apply_filter_op(inner, &mut narrowed, inherited, validate)?;
+                    if !matches!(inner, FilterOp::CorrelationCheck { .. }) {
+                        self.apply_filter_op(inner, &mut narrowed, inherited, validate)?;
+                    }
                 }
                 filters.intersect_scalar_filters(&narrowed);
-                for (key, state) in narrowed.relationships {
-                    filters.relationships.insert(key, state);
+                for (key, state) in &narrowed.relationships {
+                    filters.relationships.insert(*key, *state);
                 }
                 filters.refresh_relationship_memberships(&self.model.relationships);
-                for (pair, chosen) in narrowed.lookup_selection {
-                    filters.lookup_selection.insert(pair, chosen);
+                for (pair, chosen) in &narrowed.lookup_selection {
+                    filters.lookup_selection.insert(*pair, *chosen);
                 }
                 // Only the groups the inner argument added intersect the context: re-appending the
                 // inherited groups would multiply them with every filter argument.
                 filters.merge_new_tuples(&narrowed.tuples);
+                // The check runs against the intersected context, so the inherited restrictions the
+                // KEEPFILTERS argument narrows stay in the scope and only rows both sides admit count.
+                for inner in inner_ops {
+                    if matches!(inner, FilterOp::CorrelationCheck { .. }) {
+                        self.apply_filter_op(inner, filters, inherited, validate)?;
+                    }
+                }
                 Ok(())
             }
         }

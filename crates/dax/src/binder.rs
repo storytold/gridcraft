@@ -313,13 +313,28 @@ impl<'a> Binder<'a> {
                 }
             }
         }
+        let mut substitute_order_slots: Vec<usize> = Vec::new();
+        if spec.name == "SUBSTITUTEWITHINDEX" {
+            let mut index = 3usize;
+            while index < call.args.len() {
+                let direction = call.args.get(index + 1).is_some_and(substitute_direction);
+                if direction {
+                    if call.args.get(index + 1).and_then(keyword_name).is_some() {
+                        substitute_order_slots.push(index + 1);
+                    }
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+            }
+        }
         let mut args = Vec::with_capacity(call.args.len());
         for (index, arg) in call.args.iter().enumerate() {
             // Documented enum parameters (intervals, ties, blanks, text type names) are written
             // as bare names. The parser cannot tell them from table/measure names, so each
             // documented slot is matched by function and position below; anything else goes
             // through normal name resolution.
-            let keyword = keyword_argument(spec.name, &call.args, index, arg, &sample_order_slots)?;
+            let keyword = keyword_argument(spec.name, &call.args, index, arg, &sample_order_slots, &substitute_order_slots)?;
             if let Some(keyword) = keyword {
                 args.push(BoundExpr::Keyword(keyword));
             } else {
@@ -347,18 +362,38 @@ fn sample_direction(expr: &Expr) -> bool {
     }
 }
 
+/// The direction spellings SUBSTITUTEWITHINDEX's evaluator consumes: bare `ASC`/`DESC` keywords
+/// and the numeric/Boolean literal flags. A string literal stays an expression slot.
+fn substitute_direction(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Name(name) if name.table.is_none() && name.name.style == crate::NameStyle::Bare => {
+            name.name.text.eq_ignore_ascii_case("ASC") || name.name.text.eq_ignore_ascii_case("DESC")
+        }
+        ExprKind::Literal(Literal::Boolean(_)) => true,
+        ExprKind::Literal(Literal::Integer(_)) | ExprKind::Literal(Literal::Decimal(_)) => true,
+        _ => false,
+    }
+}
+
 /// The documented keyword at `index` of a call to `spec_name`, or `None` when the slot takes a
 /// value. Matching is by function and position so a documented word is never captured by a
 /// table, measure or in-scope variable; `DATEDIFF`'s interval is the single slot whose unknown
 /// bare word reports an interval typo instead of falling through to name resolution.
-fn keyword_argument(spec_name: &str, args: &[Expr], index: usize, arg: &Expr, sample_order_slots: &[usize]) -> Result<Option<String>, BindError> {
+fn keyword_argument(
+    spec_name: &str,
+    args: &[Expr],
+    index: usize,
+    arg: &Expr,
+    sample_order_slots: &[usize],
+    substitute_order_slots: &[usize],
+) -> Result<Option<String>, BindError> {
     if let Some(keyword) = data_type_keyword(spec_name, index, arg) {
         return Ok(Some(keyword));
     }
     if let Some(keyword) = interval_keyword(spec_name, index, arg)? {
         return Ok(Some(keyword));
     }
-    if let Some(keyword) = ordering_keyword(spec_name, index, arg, sample_order_slots) {
+    if let Some(keyword) = ordering_keyword(spec_name, index, arg, sample_order_slots, substitute_order_slots) {
         return Ok(Some(keyword));
     }
     if let Some(keyword) = clause_keyword_argument(spec_name, args.len(), index, arg) {
@@ -403,7 +438,7 @@ fn interval_keyword(spec_name: &str, index: usize, arg: &Expr) -> Result<Option<
 /// argument is documented as `Dense`/`Skip` but catalogued as a Scalar, and its Order argument
 /// as `ASC`/`DESC`; only the documented words bind as keywords, so a typo stays an unknown name
 /// instead of reaching the evaluator as a keyword.
-fn ordering_keyword(spec_name: &str, index: usize, arg: &Expr, sample_order_slots: &[usize]) -> Option<String> {
+fn ordering_keyword(spec_name: &str, index: usize, arg: &Expr, sample_order_slots: &[usize], substitute_order_slots: &[usize]) -> Option<String> {
     match spec_name {
         "RANKX" if index == 4 => clause_keyword(arg, &["SKIP", "DENSE"]),
         "RANKX" if index == 3 => clause_keyword(arg, &["ASC", "DESC"]),
@@ -421,6 +456,7 @@ fn ordering_keyword(spec_name: &str, index: usize, arg: &Expr, sample_order_slot
         // caller because each Direction is optional.
         "TOPNSKIP" if index >= 4 && (index - 4).is_multiple_of(2) => clause_keyword(arg, &["ASC", "DESC"]),
         "SAMPLE" if sample_order_slots.binary_search(&index).is_ok() => clause_keyword(arg, &["ASC", "DESC"]),
+        "SUBSTITUTEWITHINDEX" if substitute_order_slots.binary_search(&index).is_ok() => clause_keyword(arg, &["ASC", "DESC"]),
         // CONCATENATEX takes `(orderBy, Order)` pairs from index 4 on, so every even offset from
         // 4 is an order word.
         "CONCATENATEX" if index >= 4 && (index - 4).is_multiple_of(2) => clause_keyword(arg, &["ASC", "DESC"]),

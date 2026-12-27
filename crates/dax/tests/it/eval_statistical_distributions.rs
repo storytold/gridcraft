@@ -891,4 +891,13 @@ mod inner {
         let density = number("BETA.DIST(0.25, 1e-310, 0.5, FALSE())");
         assert!((density - 4.61880215352e-310).abs() <= 1e-320, "BETA.DIST density = {density}");
     }
+    #[test]
+    fn beta_keeps_interior_values_when_normalization_underflows() {
+        let density = number("BETA.DIST(1e-300, 0.5, 1, FALSE, 0, 1e308)");
+        assert!((density / 5e-5 - 1.0).abs() < 1e-3, "density = {density}");
+        let cdf = number("BETA.DIST(1e-300, 0.5, 1, TRUE, 0, 1e308)");
+        assert!((cdf / 1e-304 - 1.0).abs() < 1e-3, "cdf = {cdf}");
+        let quantile = number("BETA.INV(1e-200, 0.5, 1, 0, 1e308)");
+        assert!((quantile / 1e-92 - 1.0).abs() < 1e-6, "quantile = {quantile}");
+    }
 }
