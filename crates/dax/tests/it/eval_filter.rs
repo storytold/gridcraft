@@ -439,6 +439,53 @@ mod inner {
     }
 
     #[test]
+    fn groupcrossapplytable_bounds_the_payload_retained_before_an_empty_scan() {
+        // The scans are retained until the join runs, so a wide payload repeated across scans must
+        // be charged before the first table is stored.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let big = "x".repeat(16 * 1024 * 1024);
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "G".into(), columns: vec![column("K")], rows: vec![vec![Scalar::String("a".into())]] },
+                ModelTable { name: "W".into(), columns: vec![column("K")], rows: vec![vec![Scalar::String(big)]] },
+                ModelTable { name: "E".into(), columns: vec![column("K")], rows: Vec::new() },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let scans = std::iter::repeat_n("W", 17).collect::<Vec<_>>().join(", \"\", ");
+        let source = format!("GROUPCROSSAPPLYTABLE(G[K], \"\", {scans}, \"\", E[K])");
+        let bound = Binder::new(&model).bind_expression(&parse_expression(&source).expect("parses")).expect("binds");
+        let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("retained scan payload cap");
+        assert!(error.message.contains("too large"), "{error}");
+    }
+
+    #[test]
+    fn groupcrossapply_reads_the_relation_from_the_selection_before_the_group_filter() {
+        // The inferred relation restores the caller's selection, so a group expression reads the
+        // whole column instead of the group's own value.
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("GROUPCROSSAPPLY(T[K], \"First\", MINX(INDEX(1, ORDERBY(T[K])), T[K]))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("group cross apply");
+        assert_eq!(table.rows.len(), 2, "one row per group: {:?}", table.rows);
+        for row in &table.rows {
+            assert_eq!(row[1], Scalar::Integer(1), "the relation reads the selection, not the group: {:?}", table.rows);
+        }
+    }
+
+    #[test]
     fn offset_crossjoin_identity_resolves_columns_from_the_whole_frame_stack() {
         // `CROSSJOIN(A, B)` carries both column origins: A[K] comes from the outer frame and B[J]
         // from the inner one, so identity lookup must search the active frames by origin instead

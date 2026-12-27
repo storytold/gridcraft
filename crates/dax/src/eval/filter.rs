@@ -1698,6 +1698,23 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     // the cross-join/auto-exist (GROUPCROSSAPPLYTABLE remarks); the group pin then follows so an
     // `ALL(Sales)` filter table cannot undo the grouping.
     let (base, window_selection) = filter_context(ev, ctx, &filter_tables)?;
+    // The selection an inferred relation restores is captured before the group's own filter is
+    // installed: the group values are set per group below, so a relation read inside a group
+    // expression must not see them. A saved selection keeps its own contents; without one the
+    // caller's own filters (before the row transition) are the selection.
+    let selection = match &window_selection {
+        Some(saved) => saved.clone(),
+        None => {
+            let mut selected = ctx.filters.clone();
+            let mut inherited = selected.clone();
+            inherited.mark_inherited();
+            selected.mark_inherited();
+            for table in &filter_tables {
+                apply_table_filter(ev, table, &mut selected, &inherited)?;
+            }
+            selected
+        }
+    };
     // A filter table that spans several source tables keeps its rows together: the group domain
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
@@ -1740,9 +1757,16 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             // Evaluate every scan once before charging or multiplying the product: a later empty
             // scan means the Cartesian product has no rows even when earlier scans exceed the cap.
             let mut scan_tables: Vec<TableValue> = Vec::with_capacity(scans.len());
+            // The scans are retained until the join runs, so their payload is bounded before the
+            // first one is stored: a wide payload repeated across scans must not exhaust memory.
+            let mut retained_bytes = 0usize;
             for expression in &scans {
-                let table = eval_table_without_rows(ev, expression, ctx, &filters, window_selection.as_ref())?;
+                let table = eval_table_without_rows(ev, expression, ctx, &filters, Some(&selection))?;
                 charge_apply_work(&mut work, table.rows.len(), name)?;
+                retained_bytes = table.rows.iter().fold(retained_bytes, |total, row| total.saturating_add(row_bytes(row)));
+                if retained_bytes > MAX_APPLY_BYTES {
+                    return Err(EvalError::new(format!("{name} retained scan payload is too large")));
+                }
                 scan_tables.push(table);
             }
             for table in &scan_tables {
@@ -1794,7 +1818,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             let mut values = Vec::with_capacity(expressions.len());
             let mut all_blank = true;
             for (_, expression) in &expressions {
-                let value = eval_without_rows(ev, expression, ctx, &filters, window_selection.as_ref())?;
+                let value = eval_without_rows(ev, expression, ctx, &filters, Some(&selection))?;
                 all_blank &= value.is_blank();
                 values.push(value);
             }
