@@ -585,6 +585,20 @@ impl Default for Prefs {
     }
 }
 
+/// Requests from commands to the UI (open a dialog, show a message…).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum UiRequest {
+    VbaPrint(Box<VbaPrintJob>),
+    Dialog(String, Json),
+    Message(String),
+    /// Start editing the active cell (F2) with optional initial text.
+    EditCell(Option<String>),
+    /// Put a defined name at the caret of the cell being edited, in place of selected text; with
+    /// no edit under way, start editing the active cell with `=` and the name.
+    InsertName(String),
+    OpenUrl(String),
+}
+
 /// An immutable VBA print snapshot; queued only after a successful macro transaction.
 #[derive(Clone, Debug, Serialize)]
 pub struct VbaPrintJob {
@@ -619,20 +633,6 @@ impl VbaPrintJob {
         }
         serde_json::json!({"pages":pages.len(),"pageList":pages})
     }
-}
-
-/// Requests from commands to the UI (open a dialog, show a message…).
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub enum UiRequest {
-    VbaPrint(Box<VbaPrintJob>),
-    Dialog(String, Json),
-    Message(String),
-    /// Start editing the active cell (F2) with optional initial text.
-    EditCell(Option<String>),
-    /// Put a defined name at the caret of the cell being edited, in place of selected text; with
-    /// no edit under way, start editing the active cell with `=` and the name.
-    InsertName(String),
-    OpenUrl(String),
 }
 
 /// Width in points of one line of text drawn in a cell font, measured by a front end that has
