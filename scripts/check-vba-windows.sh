@@ -11,6 +11,8 @@ esac
 # Scripting providers are required in this job. Excel/owned OLE documents remain
 # optional, with visible skip reasons unless their *_REQUIRED flags are enabled.
 export GRIDCRAFT_WINDOWS_COM_REQUIRED=1
+export GRIDCRAFT_VBA_REQUIRED=1
+unset GRIDCRAFT_VBA_TEST_FILTER
 export RUST_MIN_STACK=33554432
 cargo test --locked -p gridcraft-vba-bridge -p gridcraft-com-broker
 cargo test --locked -p gridcraft-engine --lib cmd::vba::tests:: -- --test-threads=3

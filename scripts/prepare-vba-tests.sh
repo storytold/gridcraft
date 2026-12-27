@@ -42,6 +42,8 @@ case "${OS:-$(uname -s)}" in Windows_NT|MINGW*|MSYS*) suffix='.exe' ;; esac
 env_file="$target_dir/vba-tests.env"
 {
   printf 'GRIDCRAFT_TEST_VBA=%s\n' "$(native_path "$target_dir/debug/craft-vba$suffix")"
+  printf 'GRIDCRAFT_VBA_REQUIRED=1\n'
+  printf 'GRIDCRAFT_VBA_TEST_FILTER=\n'
   printf 'GRIDCRAFT_TEST_COM_BROKER=%s\n' "$(native_path "$target_dir/debug/examples/test_broker$suffix")"
   printf 'GRIDCRAFT_TEST_NATIVE_PROJECT=%s\n' "$(native_path "$repo_root/validation/v33/fixtures/native.bin")"
   printf 'GRIDCRAFT_TEST_UNSUPPORTED_PROJECT=%s\n' "$(native_path "$repo_root/validation/v33/fixtures/unsupported.bin")"
