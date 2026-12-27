@@ -1474,12 +1474,16 @@ impl<'a> Evaluator<'a> {
                 && self.model.table_index(&relationship.to_table) == Some(table)
                 && self.model.column_index(table, &relationship.to_column).is_some_and(blank_filter)
         });
-        (blank_filter(column) || key_selected) && self.has_unmatched_relationship_rows(table)
+        let tuple_selected = self.model.tables.get(table).is_some_and(|model_table| {
+            filters.tuples.contains_key(&table) && filters.matches_tuples(table, &vec![Scalar::Blank; model_table.columns.len()])
+        });
+        (blank_filter(column) || key_selected || tuple_selected) && self.has_unmatched_relationship_rows(table)
     }
 
-    /// Whether an active relationship into `table` has a fact row whose key matches no dimension
-    /// row (a BLANK key or a key absent from the one-side column): only then does the virtual
-    /// all-BLANK member actually group unmatched fact rows.
+    /// Whether an active relationship into `table` (or a downstream relationship feeding it) has a
+    /// fact row whose key matches no dimension row (a BLANK key or an absent key): only then does
+    /// the virtual all-BLANK member actually group unmatched fact rows, directly or inherited
+    /// through the downstream virtual BLANK members.
     fn has_unmatched_relationship_rows(&self, table: usize) -> bool {
         use std::sync::Arc;
         type Cache = Arc<std::sync::Mutex<BTreeMap<usize, bool>>>;
@@ -1487,17 +1491,29 @@ impl<'a> Evaluator<'a> {
         if let Some(exists) = cache.lock().unwrap_or_else(|poison| poison.into_inner()).get(&table).copied() {
             return exists;
         }
-        let exists = self.model.relationships.iter().any(|relationship| {
+        let mut visited = BTreeSet::new();
+        let exists = self.has_unmatched_relationship_chain(table, &mut visited);
+        cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert(table, exists);
+        exists
+    }
+
+    /// [`Self::has_unmatched_relationship_rows`] walking downstream (many-side) relationships;
+    /// `visited` stops bidirectional or cyclic relationship chains from recursing forever.
+    fn has_unmatched_relationship_chain(&self, table: usize, visited: &mut BTreeSet<usize>) -> bool {
+        if !visited.insert(table) {
+            return false;
+        }
+        for relationship in &self.model.relationships {
             if relationship.inactive || self.model.table_index(&relationship.to_table) != Some(table) {
-                return false;
+                continue;
             }
-            let Some(from) = self.model.table_index(&relationship.from_table) else { return false };
+            let Some(from) = self.model.table_index(&relationship.from_table) else { continue };
             let (Some(from_column), Some(to_column)) =
                 (self.model.column_index(from, &relationship.from_column), self.model.column_index(table, &relationship.to_column))
             else {
-                return false;
+                continue;
             };
-            let Some(dimension) = self.model.tables.get(table) else { return false };
+            let Some(dimension) = self.model.tables.get(table) else { continue };
             let domain: BTreeSet<ScalarKey> = dimension
                 .rows
                 .iter()
@@ -1505,17 +1521,23 @@ impl<'a> Evaluator<'a> {
                 .map(crate::value::relationship_key)
                 .filter(|key| !crate::value::is_nan_key(key))
                 .collect();
-            let Some(fact) = self.model.tables.get(from) else { return false };
-            fact.rows.iter().any(|row| match row.get(from_column) {
-                None => true,
-                Some(value) => {
-                    let key = crate::value::relationship_key(value);
-                    key == ScalarKey::Blank || (!crate::value::is_nan_key(&key) && !domain.contains(&key))
+            if let Some(fact) = self.model.tables.get(from) {
+                let direct = fact.rows.iter().any(|row| match row.get(from_column) {
+                    None => true,
+                    Some(value) => {
+                        let key = crate::value::relationship_key(value);
+                        key == ScalarKey::Blank || (!crate::value::is_nan_key(&key) && !domain.contains(&key))
+                    }
+                });
+                if direct {
+                    return true;
                 }
-            })
-        });
-        cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert(table, exists);
-        exists
+            }
+            if self.has_unmatched_relationship_chain(from, visited) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The visible distinct values of a column for `VALUES`, `SELECTEDVALUE` and `HASONEVALUE`,

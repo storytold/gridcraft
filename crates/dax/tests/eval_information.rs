@@ -942,8 +942,15 @@ fn virtual_blank_values_need_the_selected_column_and_unmatched_facts() {
         let mut tables = vec![
             ModelTable {
                 name: "Dim".into(),
-                columns: vec![column("K", "Int64"), column("Name", "String")],
-                rows: vec![vec![Scalar::Integer(1), Scalar::String("One".into())]],
+                columns: vec![column("K", "Int64"), column("Category", "String"), column("Name", "String")],
+                rows: if unmatched {
+                    vec![vec![Scalar::Integer(1), Scalar::String("Tools".into()), Scalar::String("One".into())]]
+                } else {
+                    vec![
+                        vec![Scalar::Integer(1), Scalar::String("Tools".into()), Scalar::String("Widget".into())],
+                        vec![Scalar::Integer(2), Scalar::Blank, Scalar::String("Gizmo".into())],
+                    ]
+                },
             },
             ModelTable {
                 name: "Fact".into(),
@@ -982,12 +989,15 @@ fn virtual_blank_values_need_the_selected_column_and_unmatched_facts() {
         let model = build(false, row_scan);
         let blank = filter(&model, "Dim", "Name", &[Scalar::Blank]);
         assert_eq!(evaluate_with_model(&model, "COUNTROWS(VALUES(Dim[Name]))", blank.clone()).expect("VALUES"), Scalar::Blank, "row_scan={row_scan}");
-        // An unrelated blank-admitting column filter leaves physical values alone.
+        // An unrelated blank-admitting column filter (Category=BLANK) leaves physical values
+        // alone: only Gizmo is visible, no synthetic BLANK row.
         let model = build(false, row_scan);
-        let mut model = model;
-        model.tables[0].rows.push(vec![Scalar::Integer(2), Scalar::Blank]);
-        model.tables[1].rows.push(vec![Scalar::Integer(2), Scalar::Integer(20)]);
-        assert_eq!(evaluate_with_model(&model, "COUNTROWS(DISTINCT(Dim[K]))", FilterContext::default()).expect("DISTINCT"), Scalar::Integer(2));
+        let category_blank = filter(&model, "Dim", "Category", &[Scalar::Blank]);
+        assert_eq!(
+            evaluate_with_model(&model, "COUNTROWS(VALUES(Dim[Name]))", category_blank).expect("VALUES"),
+            Scalar::Integer(1),
+            "row_scan={row_scan}"
+        );
 
         // Selected virtual member with an unmatched fact row: VALUES/SELECTEDVALUE/HASONEVALUE see
         // BLANK, DISTINCT does not.
@@ -1004,7 +1014,14 @@ fn virtual_blank_values_need_the_selected_column_and_unmatched_facts() {
             "row_scan={row_scan}"
         );
         assert_eq!(evaluate_with_model(&model, "SELECTEDVALUE(Dim[Name], -1)", blank.clone()).expect("SELECTEDVALUE"), Scalar::Blank);
-        assert_eq!(evaluate_with_model(&model, "HASONEVALUE(Dim[Name])", blank).expect("HASONEVALUE"), Scalar::Boolean(true));
+        assert_eq!(evaluate_with_model(&model, "HASONEVALUE(Dim[Name])", blank.clone()).expect("HASONEVALUE"), Scalar::Boolean(true));
+        // A tuple filter whose row is the virtual all-BLANK member selects it too.
+        let tuple_filter = "CALCULATE(COUNTROWS(VALUES(Dim[Name])), TREATAS(ROW(\"K\", BLANK(), \"Name\", BLANK()), Dim[K], Dim[Name]))";
+        assert_eq!(
+            evaluate_with_model(&model, tuple_filter, FilterContext::default()).expect("tuple filter"),
+            Scalar::Integer(1),
+            "row_scan={row_scan}"
+        );
     }
 }
 

@@ -503,6 +503,10 @@ fn parent_map_for(
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
         if guard.dropped.contains(&key) {
             if guard.reconstruction_budget == 0 {
+                // A refused reconstruction is still a refusal of this cell: record it so the
+                // renderer's retry/refusal accounting sees that the saved state could not rebuild.
+                guard.refused.insert(key);
+                guard.refusal_hits = guard.refusal_hits.saturating_add(1);
                 return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
             }
             guard.reconstruction_budget -= 1;
