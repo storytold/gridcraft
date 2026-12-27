@@ -12,7 +12,7 @@ impl SheetApp {
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
         // A cut pastes once: remember the names it published, so a second Paste does not
         // write them into cells after the object clipboard is spent.
-        let published_cut_names = if self.object_clipboard_published && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut()) {
+        let mut published_cut_names = if self.object_clipboard_published && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut()) {
             self.object_clipboard_text.clone().flatten()
         } else {
             None
@@ -26,10 +26,24 @@ impl SheetApp {
         // names are spent the same way, so Paste does not write them into cells. Redoing
         // the cut makes them the live cut's names again.
         if r.is_ok() && id == "edit.undo" && published_cut_names.is_some() && self.session.object_clipboard.is_none() {
-            self.spent_object_cut_text = published_cut_names;
+            self.spent_object_cut_text = published_cut_names.take();
         }
         if r.is_ok() && id == "edit.redo" && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut()) {
             self.spent_object_cut_text = None;
+        }
+        // Undoing the paste that spent a cut makes it pending again: the names it
+        // published are the live cut's again, not spent. Redoing that paste spends it.
+        if r.is_ok()
+            && id == "edit.undo"
+            && self.session.object_clipboard.as_ref().is_some_and(|c| c.is_cut())
+            && self.spent_object_cut_text.is_some()
+        {
+            self.object_clipboard_text = Some(self.spent_object_cut_text.take());
+            self.object_clipboard_published = true;
+            self.object_clipboard_image = Some(None);
+        }
+        if r.is_ok() && id == "edit.redo" && published_cut_names.is_some() && self.session.object_clipboard.is_none() {
+            self.spent_object_cut_text = published_cut_names;
         }
         if r.is_ok()
             && let Some(preset) = border_preset

@@ -918,3 +918,113 @@ fn a_picture_or_equation_does_not_paste_onto_a_protected_sheet() {
     let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
     assert_eq!(pasted.len(), 2, "the kept copy pastes once unprotected");
 }
+
+#[test]
+fn rolling_back_a_group_keeps_an_independent_cut_from_another_workbook() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    // A group opens on this workbook (a paused debugger, say); meanwhile another
+    // workbook is cut from, independently.
+    let token = s.group_begin("Debug").unwrap();
+    s.new_workbook();
+    let shape = id_of(&s.execute("insert.shape", json!({ "kind": "rectangle", "at": "B2" })).unwrap(), "shape");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    assert!(sheet(&s, 0).shapes.is_empty(), "the cut removed the shape");
+    // Rolling the first workbook's group back must not discard the second's cut.
+    s.group_rollback(token).unwrap();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(pasted.len(), 1, "the independent cut still pastes");
+    assert!(sheet(&s, 0).has_object(pasted[0]));
+    // And the first workbook is as it was.
+    s.set_active(0);
+    assert!(sheet(&s, 0).has_object(objs[2]));
+}
+
+#[test]
+fn rolling_back_a_group_restores_a_coherent_clipboard_pair() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    // An object cut pending, then a cell copy inside the group: the rollback brings
+    // the cut back and takes the cell copy away with it, as one pair.
+    s.execute("object.copy", json!({ "kind": "shape", "id": objs[2].id, "cut": true })).unwrap();
+    let token = s.group_begin("CopyCells").unwrap();
+    s.execute("selection.set", json!({ "cell": "A2" })).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert!(s.clipboard.is_some() && s.object_clipboard.is_none(), "the cell copy replaced the cut");
+    s.group_rollback(token).unwrap();
+    assert!(s.clipboard.is_none(), "the group's cell copy went with its rollback");
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(pasted.len(), 1, "the cut is pending again");
+    // The reverse: a cell copy before the group, an object copy inside it.
+    s.execute("selection.set", json!({ "cell": "A2" })).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let token = s.group_begin("CopyObject").unwrap();
+    s.execute("object.copy", json!({ "kind": "image", "id": objs[1].id })).unwrap();
+    assert!(s.clipboard.is_none() && s.object_clipboard.is_some(), "the object copy replaced the cells");
+    s.group_rollback(token).unwrap();
+    assert!(s.object_clipboard.is_none(), "the group's object copy went with its rollback");
+    assert!(s.clipboard.is_some(), "the cell copy from before is back");
+}
+
+#[test]
+fn undoing_a_paste_re_arms_the_cut_and_redo_spends_it_again() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    s.execute("object.copy", json!({ "kind": "shape", "id": objs[2].id, "cut": true })).unwrap();
+    s.new_workbook();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert!(sheet(&s, 0).has_object(pasted[0]));
+    assert!(s.object_clipboard.is_none(), "the paste spent the cut");
+    // Undoing the paste takes the destination shape back and makes the cut pending
+    // again, so the move can continue to another destination.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!sheet(&s, 0).has_object(pasted[0]), "the pasted shape is gone");
+    assert!(s.object_clipboard.is_some(), "the cut is pending again");
+    // Redoing the paste spends it again.
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(sheet(&s, 0).has_object(pasted[0]), "redo pasted it again");
+    assert!(s.object_clipboard.is_none(), "redo spent the cut again");
+    // Undo once more, but copy something else first: that copy is not replaced.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.object_clipboard.is_some(), "the cut is pending again");
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("selection.set", json!({ "cell": "A1" })).unwrap();
+    s.execute("cell.set", json!({ "cell": "A1", "input": "x" })).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap(); // the cell.set
+    s.execute("edit.undo", json!({})).unwrap(); // the paste
+    assert!(s.clipboard.is_some() && s.object_clipboard.is_none(), "the newer cell copy stays");
+}
+
+#[test]
+fn a_pasted_button_brings_its_macro_with_it() {
+    let mut s = s();
+    let save = |s: &mut Session, input: &str| {
+        s.execute("macro.save", json!({ "name": "Mark", "steps": [{ "command": "cell.set", "params": { "cell": "A1", "input": input } }] })).unwrap()
+    };
+    save(&mut s, "source");
+    let button = id_of(&s.execute("insert.button", json!({ "at": "B2", "text": "Mark", "macro": "Mark" })).unwrap(), "control");
+    s.execute("object.copy", json!({ "kind": "control", "id": button })).unwrap();
+    // Another workbook with a different macro of the same name: the button must run
+    // the macro it referred to, installed under a fresh name, not the namesake.
+    s.new_workbook();
+    save(&mut s, "destination");
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    let names: Vec<_> = s.doc().unwrap().wb.macros.iter().map(|m| m.name.clone()).collect();
+    assert_eq!(names, ["Mark", "Mark (2)"], "the source macro came with the button");
+    s.execute("control.press", json!({ "id": pasted[0].id })).unwrap();
+    assert_eq!(
+        s.doc().unwrap().wb.sheet(0).unwrap().cell(at("A1")).map(|c| c.value.clone()),
+        Some(gridcraft_core::Value::text("source")),
+        "pressing it ran the source macro"
+    );
+    // A workbook without the macro gets it under its own name; pasting again does
+    // not install a second copy.
+    s.set_active(0);
+    s.execute("object.copy", json!({ "kind": "control", "id": button })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    let names: Vec<_> = s.doc().unwrap().wb.macros.iter().map(|m| m.name.clone()).collect();
+    assert_eq!(names, ["Mark"], "installed once, under its own name");
+}

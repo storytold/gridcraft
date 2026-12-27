@@ -199,6 +199,7 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc_mut()?;
     let mut label = String::new();
     let mut crossed_cuts = Vec::new();
+    let mut crossed_pastes = Vec::new();
     let now = d.wb.clone();
     for _ in 0..steps {
         let Some(e) = d.undo.pop() else { break };
@@ -218,8 +219,10 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         crate::push_history_with_budget(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, usize::MAX);
         if let Some(top) = d.redo.last_mut() {
             top.object_cut = e.object_cut;
+            top.object_paste = e.object_paste.clone();
         }
         crossed_cuts.extend(e.object_cut);
+        crossed_pastes.extend(e.object_paste);
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
@@ -235,6 +238,14 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     if s.object_clipboard.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, id)| crossed_cuts.contains(&id)) {
         s.undone_object_cut = s.object_clipboard.take();
     }
+    // Undoing the paste that spent a cut removes the destination objects: the cut is
+    // pending again, so the move can continue elsewhere — unless a copy made since
+    // the paste is what the clipboard holds now, which is not replaced.
+    for paste in crossed_pastes {
+        if s.clipboard_ids() == paste.after {
+            s.object_clipboard = Some(paste.clip);
+        }
+    }
     Ok(json!({"undone": label}))
 }
 
@@ -245,6 +256,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc_mut()?;
     let mut label = String::new();
     let mut crossed_cuts = Vec::new();
+    let mut crossed_pastes = Vec::new();
     let now = d.wb.clone();
     for _ in 0..steps {
         let Some(e) = d.redo.pop() else { break };
@@ -258,8 +270,10 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
         if let Some(top) = d.undo.last_mut() {
             top.object_cut = e.object_cut;
+            top.object_paste = e.object_paste.clone();
         }
         crossed_cuts.extend(e.object_cut);
+        crossed_pastes.extend(e.object_paste);
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
@@ -273,6 +287,12 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     // cut is pending again. Redoing any other step leaves it suspended.
     if s.object_clipboard.is_none() && s.undone_object_cut.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, id)| crossed_cuts.contains(&id)) {
         s.object_clipboard = s.undone_object_cut.take();
+    }
+    // Redoing a paste spends its cut again, when the pending cut is that paste's.
+    for paste in crossed_pastes {
+        if s.object_clipboard.as_ref().is_some_and(|c| c.id == paste.clip.id) {
+            s.object_clipboard = None;
+        }
     }
     Ok(json!({"redone": label}))
 }

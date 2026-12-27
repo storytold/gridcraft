@@ -316,7 +316,15 @@ fn offset_param(p: &Json) -> (f32, f32) {
 /// Inserts clones of `objects` on `sheet`, each with a fresh workbook-unique id and its anchor
 /// offset by (`dx`, `dy`) points from where it was copied, keeping their relative positions and
 /// their order within each kind. One undo step. Returns the new objects in the order given.
-fn insert_copies(s: &mut Session, sheet: usize, objects: &[crate::CopiedObject], dx: f32, dy: f32, cmd: &str) -> Result<Vec<ObjRef>> {
+fn insert_copies(
+    s: &mut Session,
+    sheet: usize,
+    objects: &[crate::CopiedObject],
+    macros: &[crate::model::Macro],
+    dx: f32,
+    dy: f32,
+    cmd: &str,
+) -> Result<Vec<ObjRef>> {
     use crate::CopiedObject;
     // A slicer binds to a table on its own sheet (it holds no source sheet), so one copied
     // to a sheet without that table would be a dead card. Refuse the whole set before
@@ -343,6 +351,49 @@ fn insert_copies(s: &mut Session, sheet: usize, objects: &[crate::CopiedObject],
                     format!("the slicer for table `{}` can't go on this sheet: paste it on the sheet with that table", slicer.table),
                 ));
             }
+        }
+    }
+    // Macros the copied buttons run, carried from another workbook: install each one
+    // the destination does not already hold identically, under a fresh name when the
+    // destination has a different macro of that name, and point the pasted buttons at
+    // the installed copy. A button must never silently run whatever macro of that name
+    // the destination happens to hold. Refused whole, before anything is inserted,
+    // when the destination has no room for them.
+    let mut installs: Vec<crate::model::Macro> = Vec::new();
+    let mut renames: Vec<(String, String)> = Vec::new();
+    {
+        let dest_macros = &s.doc()?.wb.macros;
+        for mac in macros {
+            if let Some(existing) = dest_macros.iter().chain(&installs).find(|m| m.name.eq_ignore_ascii_case(&mac.name)) {
+                let mut same = mac.clone();
+                same.name = existing.name.clone();
+                if same == *existing {
+                    if existing.name != mac.name {
+                        renames.push((mac.name.clone(), existing.name.clone()));
+                    }
+                    continue;
+                }
+            }
+            let mut name = mac.name.clone();
+            if dest_macros.iter().chain(&installs).any(|m| m.name.eq_ignore_ascii_case(&name)) {
+                for n in 2.. {
+                    let suffix = format!(" ({n})");
+                    let base: String = mac.name.chars().take(crate::model::MAX_MACRO_NAME.saturating_sub(suffix.chars().count())).collect();
+                    name = format!("{base}{suffix}");
+                    if !dest_macros.iter().chain(&installs).any(|m| m.name.eq_ignore_ascii_case(&name)) {
+                        break;
+                    }
+                }
+            }
+            if name != mac.name {
+                renames.push((mac.name.clone(), name.clone()));
+            }
+            let mut installed = mac.clone();
+            installed.name = name;
+            installs.push(installed);
+        }
+        if dest_macros.len() + installs.len() > crate::model::MAX_MACROS {
+            return Err(bad(cmd, "this workbook already holds the most macros it can; the buttons' macros can't come with them"));
         }
     }
     let ids = s.doc()?.wb.free_object_ids(objects.len());
@@ -374,6 +425,11 @@ fn insert_copies(s: &mut Session, sheet: usize, objects: &[crate::CopiedObject],
             }
             CopiedObject::Control(control) => {
                 control.id = *id;
+                if let Some(crate::model::ControlAction::Macro { name, .. }) = &mut control.action
+                    && let Some((_, renamed)) = renames.iter().find(|(from, _)| from.eq_ignore_ascii_case(name))
+                {
+                    *name = renamed.clone();
+                }
                 (ObjKind::Control, &mut control.anchor)
             }
         };
@@ -382,6 +438,7 @@ fn insert_copies(s: &mut Session, sheet: usize, objects: &[crate::CopiedObject],
         made.push(ObjRef::new(kind, *id));
     }
     edit(s, |cx| {
+        cx.wb.macros.extend(installs);
         let sh = cx.sheet_mut(sheet)?;
         for copy in copies {
             match copy {
@@ -417,7 +474,7 @@ pub(super) fn duplicate_objects(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = check_objects(s, &refs, "object.duplicate")?;
     let copies = clone_objects(s, sheet, &refs, "object.duplicate")?;
     let (dx, dy) = offset_param(p);
-    let made = insert_copies(s, sheet, &copies, dx, dy, "object.duplicate")?;
+    let made = insert_copies(s, sheet, &copies, &[], dx, dy, "object.duplicate")?;
     Ok(json!({"objects": made}))
 }
 
@@ -438,11 +495,24 @@ pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
             Ok(())
         })?;
     }
-    let trust = s.doc()?.trust;
-    let cut_from = if cut { Some((s.doc()?.uid, s.next_object_cut_id())) } else { None };
+    let (source_doc, trust) = (s.doc()?.uid, s.doc()?.trust);
+    // The macros the copied buttons run come with them, so a paste into another
+    // workbook can install the very macro each button referred to.
+    let mut macros: Vec<crate::model::Macro> = Vec::new();
+    for copy in &copies {
+        if let crate::CopiedObject::Control(control) = copy
+            && let Some(crate::model::ControlAction::Macro { name, .. }) = &control.action
+            && !macros.iter().any(|m| m.name.eq_ignore_ascii_case(name))
+            && let Some(mac) = s.doc()?.wb.macros.iter().find(|m| m.name.eq_ignore_ascii_case(name))
+        {
+            macros.push(mac.clone());
+        }
+    }
+    let cut_from = if cut { Some((source_doc, s.next_object_cut_id())) } else { None };
+    let id = s.next_clipboard_id();
     s.clipboard = None;
     s.undone_object_cut = None;
-    s.object_clipboard = Some(crate::ObjectClipboard { objects: copies, cut, pastes: 0, trust, cut_from });
+    s.object_clipboard = Some(crate::ObjectClipboard { id, source_doc, macros, objects: copies, cut, pastes: 0, trust, cut_from });
     Ok(json!({"objects": refs, "cut": cut}))
 }
 
@@ -462,7 +532,10 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
         let (dx, dy) = offset_param(p);
         (dx * step, dy * step)
     };
-    let made = insert_copies(s, sheet, &clip.objects, dx, dy, "object.paste")?;
+    // Within the source workbook the buttons' macros are already there; into another
+    // workbook the carried definitions are installed with the objects.
+    let macros: &[crate::model::Macro] = if clip.source_doc == s.doc()?.uid { &[] } else { &clip.macros };
+    let made = insert_copies(s, sheet, &clip.objects, macros, dx, dy, "object.paste")?;
     // A pasted form button carries its action: from an untrusted file it leaves the
     // destination untrusted, as a non-passive cell paste does. Passive objects (a picture,
     // a shape, a chart) carry nothing that runs and leave the trust alone.
@@ -472,6 +545,9 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
     }
     if clip.cut {
         s.object_clipboard = None;
+        // Kept with the paste's undo step: undoing the paste re-arms the cut, so the
+        // move can continue to another destination instead of losing the objects.
+        s.pending_paste_cut = Some((s.doc()?.uid, clip));
     } else if let Some(clip) = &mut s.object_clipboard {
         clip.pastes = clip.pastes.saturating_add(1);
     }

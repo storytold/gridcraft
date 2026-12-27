@@ -85,7 +85,32 @@ pub struct HistoryEntry {
     /// this specific step, not the undo depth, so undoing a later edit leaves the cut
     /// pending and discarding the redo branch drops it for good.
     pub(crate) object_cut: Option<u64>,
+    /// The object cut this step pasted, if any: undoing this step makes the cut pending
+    /// again (the destination objects are gone), redoing it spends it again. Only while
+    /// the clipboard is still as the paste left it ([`ObjectPaste::after`]): a copy made
+    /// since is the person's current copy and is not replaced.
+    pub(crate) object_paste: Option<ObjectPaste>,
 }
+
+impl HistoryEntry {
+    /// A step with no object cut or paste tied to it.
+    pub fn new(label: String, wb: Arc<Workbook>, selection: Selection, retained_bytes: usize) -> HistoryEntry {
+        HistoryEntry { label, wb, selection, retained_bytes, object_cut: None, object_paste: None }
+    }
+}
+
+/// A cut spent by a paste step, kept with the step so undoing the paste re-arms it.
+#[derive(Clone, Debug)]
+pub(crate) struct ObjectPaste {
+    pub(crate) clip: ObjectClipboard,
+    /// The clipboard identities as the paste left them.
+    pub(crate) after: ClipboardIds,
+}
+
+/// The identities of what the session clipboard holds: the cell copy, the object copy
+/// (with its paste count) and a suspended cut. A new copy gets a new identity, so a
+/// change of contents is told from the same contents restored.
+pub(crate) type ClipboardIds = (Option<u64>, Option<(u64, u32)>, Option<u64>);
 
 /// An undo group opened with [`Session::group_begin`]. Hand it back to [`Session::group_end`]
 /// (keep the changes as one undo step) or [`Session::group_rollback`] (undo them all).
@@ -118,11 +143,16 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
-    /// The object clipboard (and a suspended cut) as they were when the group began: a
-    /// rollback puts them back, so a cut made inside goes with its edits and a cut from
-    /// before that the group spent is pending again.
+    /// The clipboard (cells, objects and a suspended cut) as it was when the group began,
+    /// with its identities and the group that last changed it: a rollback puts it back
+    /// when the group itself changed it, so a cut made inside goes with its edits and a
+    /// cut from before that the group spent is pending again, while a copy made
+    /// independently in another workbook while the group was open is left alone.
+    clipboard: Option<Clipboard>,
     object_clipboard: Option<ObjectClipboard>,
     undone_object_cut: Option<ObjectClipboard>,
+    clipboard_ids: ClipboardIds,
+    clipboard_owner: Option<(u64, u64)>,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -143,6 +173,8 @@ struct GroupStep {
 /// The clipboard: a block of cells (with formulas and styles) or marching-ants reference.
 #[derive(Clone, Debug)]
 pub struct Clipboard {
+    /// This copy's identity (see [`ClipboardIds`]).
+    pub(crate) id: u64,
     /// Source workbook snapshot, sheet and range.
     pub wb: Arc<Workbook>,
     pub sheet: usize,
@@ -180,6 +212,15 @@ pub enum CopiedObject {
 /// objects replaces that, as the host clipboard holds one copy at a time.
 #[derive(Clone, Debug)]
 pub struct ObjectClipboard {
+    /// This copy's identity (see [`ClipboardIds`]).
+    pub(crate) id: u64,
+    /// The document the objects were copied from.
+    pub(crate) source_doc: u64,
+    /// The macros the copied buttons run, as they were in the source workbook: pasting
+    /// into another workbook installs them there (under a fresh name when that workbook
+    /// has a different macro of the same name), so a button never silently runs whatever
+    /// macro of that name the destination happens to hold.
+    pub(crate) macros: Vec<model::Macro>,
     pub(crate) objects: Vec<CopiedObject>,
     /// A cut pastes once, as in Excel; a copy pastes as often as asked.
     pub(crate) cut: bool,
@@ -198,7 +239,7 @@ pub struct ObjectClipboard {
 
 impl Default for ObjectClipboard {
     fn default() -> Self {
-        ObjectClipboard { objects: Vec::new(), cut: false, pastes: 0, trust: Trust::Local, cut_from: None }
+        ObjectClipboard { id: 0, source_doc: 0, macros: Vec::new(), objects: Vec::new(), cut: false, pastes: 0, trust: Trust::Local, cut_from: None }
     }
 }
 
@@ -401,7 +442,7 @@ fn push_history_with_budget(
 /// command to collapse its steps (see [`Session::trim_history`]).
 fn push_entry(history: &mut Vec<HistoryEntry>, label: String, wb: Arc<Workbook>, next: &Workbook, selection: Selection) {
     let retained_bytes = history_retained_bytes(&wb, next);
-    history.push(HistoryEntry { label, wb, selection, retained_bytes, object_cut: None });
+    history.push(HistoryEntry::new(label, wb, selection, retained_bytes));
 }
 
 /// Drops the oldest steps past [`UNDO_LIMIT`] or `byte_budget`, always keeping the latest one
@@ -771,6 +812,20 @@ pub struct Session {
     next_group: u64,
     /// Last object-cut identity handed out (see [`HistoryEntry::object_cut`]).
     next_object_cut: u64,
+    /// Last clipboard-copy identity handed out (see [`ClipboardIds`]).
+    next_clipboard_id: u64,
+    /// The group (its id and document) that last changed the clipboard, for
+    /// [`Session::group_rollback`]: `None` when the last change was independent of any
+    /// group, so a rollback leaves it alone.
+    clipboard_owner: Option<(u64, u64)>,
+    /// The clipboard identities as last noted, to tell a change from a restore.
+    clipboard_seen: ClipboardIds,
+    /// A cut a paste just spent, with the destination document, waiting to be tied to
+    /// the paste's undo step by [`Session::sync_object_cut`].
+    pending_paste_cut: Option<(u64, ObjectClipboard)>,
+    /// The group that last ended, so a command that opened and closed it can own the
+    /// clipboard change it made inside.
+    last_ended_group: Option<(u64, u64)>,
     /// Counts group begins and ends, so `execute` can tell that a command opened or closed one.
     group_epoch: u64,
     /// Where the last group ended, so `execute` can tell a command's own changes from its group's.
@@ -1127,6 +1182,11 @@ impl Session {
     /// unless an undo group is open on the document (the group then makes the step).
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
+        // A clipboard change made outside a command (a front end clearing it) is
+        // independent of any open group: a rollback must not undo it.
+        if self.depth == 0 {
+            self.note_clipboard_change(None);
+        }
         let (spec, query) = self.prepare_command(id)?;
         // Independent preference commands during a paused debug run must survive
         // a later macro rollback. Steps execute with the debugger's machine out.
@@ -1336,7 +1396,44 @@ impl Session {
             macros::debug::note_external_zoom(self, (before_zoom, before_writes));
         }
         self.sync_object_cut(cut_before);
+        // Who changed the clipboard, for a later group rollback: the innermost group
+        // open on this command's document, a group this command opened and closed on
+        // it, or nobody (an independent change, even while a group is open elsewhere).
+        let owner = doc_uid.and_then(|uid| {
+            self.groups
+                .iter()
+                .rev()
+                .find(|g| g.doc == uid)
+                .map(|g| (g.id, g.doc))
+                .or_else(|| self.last_ended_group.filter(|(id, doc)| *doc == uid && *id >= first_group))
+        });
+        self.note_clipboard_change(owner);
         result
+    }
+
+    /// The identities of what the clipboard holds now.
+    pub(crate) fn clipboard_ids(&self) -> ClipboardIds {
+        (
+            self.clipboard.as_ref().map(|c| c.id),
+            self.object_clipboard.as_ref().map(|c| (c.id, c.pastes)),
+            self.undone_object_cut.as_ref().map(|c| c.id),
+        )
+    }
+
+    /// Records `owner` as who last changed the clipboard, when it has changed since
+    /// last noted. Restoring the same contents is not a change.
+    fn note_clipboard_change(&mut self, owner: Option<(u64, u64)>) {
+        let ids = self.clipboard_ids();
+        if ids != self.clipboard_seen {
+            self.clipboard_seen = ids;
+            self.clipboard_owner = owner;
+        }
+    }
+
+    /// The next clipboard-copy identity.
+    pub(crate) fn next_clipboard_id(&mut self) -> u64 {
+        self.next_clipboard_id = self.next_clipboard_id.saturating_add(1);
+        self.next_clipboard_id
     }
 
     /// Ties a pending object cut to the undo step that made it and drops a suspended cut
@@ -1354,6 +1451,20 @@ impl Session {
             && let Some(last) = d.undo.last_mut()
         {
             last.object_cut = Some(id);
+        }
+        // A cut a paste spent binds to the paste's step the same way, so undoing that
+        // step re-arms it. Inside a group it waits for the group's step.
+        if let Some((doc, clip)) = self.pending_paste_cut.take() {
+            if self.in_group(doc) {
+                self.pending_paste_cut = Some((doc, clip));
+            } else {
+                let after = self.clipboard_ids();
+                if let Some(d) = self.docs.iter_mut().find(|d| d.uid == doc)
+                    && let Some(last) = d.undo.last_mut()
+                {
+                    last.object_paste = Some(ObjectPaste { clip, after });
+                }
+            }
         }
         // A suspended cut lives only while its step is on the redo stack: a new edit that
         // discarded that branch (or closing the document) drops it, so a later Redo of
@@ -1419,8 +1530,11 @@ impl Session {
             selection: d.selection.clone(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
+            clipboard: self.clipboard.clone(),
             object_clipboard: self.object_clipboard.clone(),
             undone_object_cut: self.undone_object_cut.clone(),
+            clipboard_ids: self.clipboard_ids(),
+            clipboard_owner: self.clipboard_owner,
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1434,6 +1548,7 @@ impl Session {
     /// inside it and still open end with it. Returns whether the workbook changed.
     pub fn group_end(&mut self, token: GroupToken) -> Result<bool> {
         let g = self.take_group(&token)?;
+        self.last_ended_group = Some((g.id, g.doc));
         let outer = self.in_group(g.doc);
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(false) };
         // Steps pushed directly while the group was open fold into the group's step.
@@ -1544,11 +1659,28 @@ impl Session {
         if !kept && !self.groups.iter().any(|o| o.doc == g.doc) {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
-        // The object clipboard goes back as it was when the group began: a cut made inside
+        self.last_ended_group = Some((g.id, g.doc));
+        // A clipboard change nobody noted (made directly, not through a command) while
+        // this group was open on the active document is the group's; on another
+        // document it is independent.
+        if self.clipboard_ids() != self.clipboard_seen {
+            let owner = (self.active().map(|d| d.uid) == Some(g.doc)).then_some((g.id, g.doc));
+            self.note_clipboard_change(owner);
+        }
+        // The clipboard goes back as it was when the group began — cells, objects and a
+        // suspended cut together — when the group itself changed it: a cut made inside
         // is rolled back with its edits (the originals are back, so it must not paste
-        // duplicates), and a cut from before that the group spent is pending again.
-        self.object_clipboard = g.object_clipboard;
-        self.undone_object_cut = g.undone_object_cut;
+        // duplicates), and a cut from before that the group spent is pending again. A
+        // copy made independently in another workbook while the group was open (the
+        // debugger paused, say) is not the group's to undo and stays.
+        let group_changed_it = self.clipboard_owner.is_some_and(|(id, doc)| doc == g.doc && id >= g.id);
+        if self.clipboard_ids() == g.clipboard_ids || group_changed_it {
+            self.clipboard = g.clipboard;
+            self.object_clipboard = g.object_clipboard;
+            self.undone_object_cut = g.undone_object_cut;
+            self.clipboard_seen = g.clipboard_ids;
+            self.clipboard_owner = g.clipboard_owner;
+        }
         Ok(())
     }
 

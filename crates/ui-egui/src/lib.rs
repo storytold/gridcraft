@@ -370,7 +370,7 @@ pub struct SheetApp {
     /// A fingerprint of the picture the system clipboard held when objects were last copied
     /// (`Some(None)` for no picture), set and cleared with `object_clipboard_text`: a different
     /// picture pasted since was copied elsewhere and wins over the objects.
-    object_clipboard_image: Option<Option<u64>>,
+    object_clipboard_image: Option<Option<app::clipboard::PictureFingerprint>>,
     /// The object names a cut published to the system clipboard, kept after the cut pasted:
     /// the names are still there, and a second Paste must not write them into cells. Cleared
     /// by the next copy.

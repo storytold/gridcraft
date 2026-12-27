@@ -185,7 +185,12 @@ impl SheetApp {
             None => match self.services.paste_image.as_mut().and_then(|read| read()) {
                 // A picture that was not there when the objects were copied was copied
                 // elsewhere since; otherwise the object copy is the newer one.
-                Some(image) if self.object_clipboard_image.is_some_and(|at_copy| at_copy != Some(picture_fingerprint(&image))) => {
+                Some(image)
+                    if self
+                        .object_clipboard_image
+                        .as_ref()
+                        .is_some_and(|at_copy| !at_copy.as_ref().is_some_and(|f| f.matches(&picture_fingerprint(&image)))) =>
+                {
                     self.forget_object_copy();
                     self.paste_picture(image);
                 }
@@ -227,7 +232,10 @@ impl SheetApp {
         // A picture with no text, when the clipboard held text or no picture at the object
         // copy, was copied elsewhere since and wins; otherwise the objects paste.
         if self.session.object_clipboard.is_some() {
-            let picture_is_newer = self.object_clipboard_image.is_some_and(|at_copy| at_copy != Some(color_picture_fingerprint(image)));
+            let picture_is_newer = self
+                .object_clipboard_image
+                .as_ref()
+                .is_some_and(|at_copy| !at_copy.as_ref().is_some_and(|f| f.matches(&color_picture_fingerprint(image))));
             if picture_is_newer {
                 self.forget_object_copy();
             } else {
@@ -293,28 +301,76 @@ fn encode_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
 }
 
 /// A fingerprint of a clipboard picture, to tell whether the picture there now is the
-/// one that was there when objects were copied. Opaque pixels hash exactly, so a
-/// near-identical picture copied since is told apart; translucent channels are quantised
-/// so the same picture read through two host paths (premultiplied or not, which rounds
-/// differently) still matches.
-fn fingerprint(w: u32, h: u32, rgba: impl Iterator<Item = [u8; 4]>) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ (u64::from(w) << 32 | u64::from(h));
-    for px in rgba {
-        let opaque = px[3] == 255;
-        for channel in px {
-            hash ^= u64::from(if opaque { channel } else { channel >> 3 });
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-    hash
+/// one that was there when objects were copied. Dimensions, alpha and opaque pixels
+/// hash exactly, so a near-identical opaque picture copied since is told apart.
+/// Translucent colours cannot hash exactly: the same picture read through two host
+/// paths (straight alpha, or premultiplied and rounded back) differs by a step or
+/// two per channel, and any quantisation bucket has a boundary such a step crosses.
+/// They are summed premultiplied instead and compared within a step per pixel, so a
+/// translucent picture that differs only within that tolerance is taken for the same
+/// one — the objects paste instead of it, as with a newly copied identical picture.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PictureFingerprint {
+    hash: u64,
+    translucent: u64,
+    sums: [u64; 3],
 }
 
-fn picture_fingerprint(image: &image::RgbaImage) -> u64 {
+impl PictureFingerprint {
+    pub(crate) fn matches(&self, other: &PictureFingerprint) -> bool {
+        self.hash == other.hash
+            && self.translucent == other.translucent
+            && self.sums.iter().zip(&other.sums).all(|(a, b)| a.abs_diff(*b) <= self.translucent)
+    }
+}
+
+fn fingerprint(w: u32, h: u32, rgba: impl Iterator<Item = [u8; 4]>) -> PictureFingerprint {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ (u64::from(w) << 32 | u64::from(h));
+    let mut translucent = 0u64;
+    let mut sums = [0u64; 3];
+    for px in rgba {
+        hash ^= u64::from(px[3]);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        if px[3] == 255 {
+            for channel in &px[..3] {
+                hash ^= u64::from(*channel);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        } else {
+            translucent += 1;
+            for (sum, channel) in sums.iter_mut().zip(&px[..3]) {
+                *sum += (u64::from(*channel) * u64::from(px[3]) + 127) / 255;
+            }
+        }
+    }
+    PictureFingerprint { hash, translucent, sums }
+}
+
+fn picture_fingerprint(image: &image::RgbaImage) -> PictureFingerprint {
     let (w, h) = image.dimensions();
     fingerprint(w, h, image.pixels().map(|p| p.0))
 }
 
-fn color_picture_fingerprint(image: &egui::ColorImage) -> u64 {
+fn color_picture_fingerprint(image: &egui::ColorImage) -> PictureFingerprint {
     let [w, h] = image.size;
     fingerprint(w as u32, h as u32, image.pixels.iter().map(|c| c.to_srgba_unmultiplied()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_translucent_picture_matches_itself_read_premultiplied_or_not() {
+        // The same translucent picture through the two host read paths: straight
+        // alpha from the picture service, premultiplied (and rounded back) from
+        // egui. The fingerprints must agree, or Paste would take the picture that
+        // was already there when the objects were copied as a newer copy.
+        let straight = image::RgbaImage::from_fn(8, 8, |x, y| image::Rgba([(x * 30) as u8, (y * 30) as u8, 200, 128]));
+        let premultiplied = egui::ColorImage::from_rgba_unmultiplied([8, 8], &straight.pixels().flat_map(|p| p.0).collect::<Vec<u8>>());
+        assert!(picture_fingerprint(&straight).matches(&color_picture_fingerprint(&premultiplied)));
+        // A clearly different translucent picture is told apart.
+        let other = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 128]));
+        assert!(!picture_fingerprint(&straight).matches(&picture_fingerprint(&other)));
+    }
 }
