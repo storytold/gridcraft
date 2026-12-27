@@ -227,15 +227,266 @@ fn object_param(s: &Session, p: &Json, cmd: &str) -> Result<(usize, ObjRef)> {
     Ok((sheet, o))
 }
 
-pub(super) fn delete_object(s: &mut Session, p: &Json) -> Result<Json> {
-    let (sheet, o) = object_param(s, p, "object.delete")?;
+/// The objects a command names: `{objects: [{kind, id}, …]}`, or the single `{kind, id}` the
+/// object commands have always taken. Repeated references name the object once. Anything else —
+/// an empty list, an entry without a kind or an id, an unknown kind — is an error, so a stale or
+/// malformed list never acts on part of what it named.
+fn objects_param(p: &Json, cmd: &str) -> Result<Vec<ObjRef>> {
+    let one = |v: &Json| -> Result<ObjRef> {
+        let kind = v
+            .get("kind")
+            .and_then(Json::as_str)
+            .and_then(ObjKind::parse)
+            .ok_or_else(|| bad(cmd, "kind must be chart, image, shape, slicer, equation or control"))?;
+        let id = v.get("id").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok()).ok_or_else(|| bad(cmd, "missing `id`"))?;
+        Ok(ObjRef::new(kind, id))
+    };
+    let mut out: Vec<ObjRef> = Vec::new();
+    match p.get("objects") {
+        None => out.push(one(p)?),
+        Some(Json::Array(list)) if !list.is_empty() => {
+            for v in list {
+                let o = one(v)?;
+                if !out.contains(&o) {
+                    out.push(o);
+                }
+            }
+        }
+        Some(_) => return Err(bad(cmd, "`objects` must be a non-empty array of {kind, id}")),
+    }
+    Ok(out)
+}
+
+/// Checks every object `refs` names on the active sheet before a command changes anything: each
+/// must exist under its kind, and a locked form control on a protected sheet stays as it is, as
+/// for the single-object commands. Returns the sheet index.
+fn check_objects(s: &Session, refs: &[ObjRef], cmd: &str) -> Result<usize> {
+    let d = s.doc()?;
+    let sheet = d.wb.active_sheet();
+    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    for o in refs {
+        if !sh.has_object(*o) {
+            return Err(bad(cmd, "no such object"));
+        }
+    }
+    for kind in ObjKind::ALL {
+        let ids: Vec<u32> = refs.iter().filter(|o| o.kind == kind).map(|o| o.id).collect();
+        if !ids.is_empty() {
+            crate::cmd::controls::check_objects_unlocked(s, sheet, kind, &ids)?;
+        }
+    }
+    Ok(sheet)
+}
+
+/// Clones of the objects `refs` names on `sheet`, in the order named. The caller checks the
+/// references first ([`check_objects`]); one that is not there is an error, never left out.
+fn clone_objects(s: &Session, sheet: usize, refs: &[ObjRef], cmd: &str) -> Result<Vec<crate::CopiedObject>> {
+    use crate::CopiedObject;
+    let d = s.doc()?;
+    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let mut out = Vec::with_capacity(refs.len());
+    for o in refs {
+        let copied = match o.kind {
+            ObjKind::Chart => sh.charts.iter().find(|c| c.id == o.id).map(|c| CopiedObject::Chart {
+                chart: c.clone(),
+                preserved: sh.preserved.as_deref().and_then(|p| p.charts.iter().find(|k| k.id == o.id).cloned()),
+            }),
+            ObjKind::Image => sh.images.iter().find(|c| c.id == o.id).map(|c| CopiedObject::Image(c.clone())),
+            ObjKind::Shape => sh.shapes.iter().find(|c| c.id == o.id).map(|c| CopiedObject::Shape(c.clone())),
+            ObjKind::Equation => sh.shapes.iter().find(|c| c.id == o.id && c.kind == ShapeKind::Equation).map(|c| CopiedObject::Shape(c.clone())),
+            ObjKind::Slicer => sh.slicers.iter().find(|c| c.id == o.id).map(|c| CopiedObject::Slicer(c.clone())),
+            ObjKind::Control => sh.controls.iter().find(|c| c.id == o.id).map(|c| CopiedObject::Control(c.clone())),
+        };
+        out.push(copied.ok_or_else(|| bad(cmd, "no such object"))?);
+    }
+    Ok(out)
+}
+
+/// How far a duplicate or a paste lands from the original when the command gives no offset, in
+/// points: enough to see both, as Excel offsets a pasted object.
+const DUPLICATE_OFFSET: f64 = 12.0;
+
+/// The offset a duplicate or paste command asks for: `dx`/`dy` in points, each defaulting to
+/// [`DUPLICATE_OFFSET`] and held to the range `object.move` accepts for an offset.
+fn offset_param(p: &Json) -> (f32, f32) {
+    let one = |key: &str| f64_param(p, key).filter(|v| v.is_finite()).unwrap_or(DUPLICATE_OFFSET).clamp(-MAX_OBJECT_OFFSET, MAX_OBJECT_OFFSET) as f32;
+    (one("dx"), one("dy"))
+}
+
+/// Inserts clones of `objects` on `sheet`, each with a fresh workbook-unique id and its anchor
+/// offset by (`dx`, `dy`) points from where it was copied, keeping their relative positions and
+/// their order within each kind. One undo step. Returns the new objects in the order given.
+fn insert_copies(s: &mut Session, sheet: usize, objects: &[crate::CopiedObject], dx: f32, dy: f32, cmd: &str) -> Result<Vec<ObjRef>> {
+    use crate::CopiedObject;
+    let ids = s.doc()?.wb.free_object_ids(objects.len());
+    if ids.len() < objects.len() {
+        return Err(bad(cmd, "no free object ids left in this workbook"));
+    }
+    let mut made: Vec<ObjRef> = Vec::with_capacity(objects.len());
+    let mut copies: Vec<CopiedObject> = objects.to_vec();
+    for (copy, id) in copies.iter_mut().zip(&ids) {
+        let (kind, anchor) = match copy {
+            CopiedObject::Chart { chart, preserved } => {
+                chart.id = *id;
+                if let Some(k) = preserved {
+                    k.id = *id;
+                }
+                (ObjKind::Chart, &mut chart.anchor)
+            }
+            CopiedObject::Image(image) => {
+                image.id = *id;
+                (ObjKind::Image, &mut image.anchor)
+            }
+            CopiedObject::Shape(shape) => {
+                shape.id = *id;
+                (if shape.kind == ShapeKind::Equation { ObjKind::Equation } else { ObjKind::Shape }, &mut shape.anchor)
+            }
+            CopiedObject::Slicer(slicer) => {
+                slicer.id = *id;
+                (ObjKind::Slicer, &mut slicer.anchor)
+            }
+            CopiedObject::Control(control) => {
+                control.id = *id;
+                (ObjKind::Control, &mut control.anchor)
+            }
+        };
+        anchor.dx += dx;
+        anchor.dy += dy;
+        made.push(ObjRef::new(kind, *id));
+    }
     edit(s, |cx| {
-        cx.sheet_mut(sheet)?.remove_object(o);
-        Ok(json!({"deleted": o}))
+        let sh = cx.sheet_mut(sheet)?;
+        for copy in copies {
+            match copy {
+                CopiedObject::Chart { chart, preserved } => {
+                    if let Some(k) = preserved {
+                        std::sync::Arc::make_mut(sh.preserved.get_or_insert_with(Default::default)).charts.push(k);
+                    }
+                    sh.charts.push(chart);
+                }
+                CopiedObject::Image(image) => sh.images.push(image),
+                CopiedObject::Shape(shape) => sh.shapes.push(shape),
+                CopiedObject::Slicer(slicer) => sh.slicers.push(slicer),
+                CopiedObject::Control(control) => sh.controls.push(control),
+            }
+        }
+        Ok(())
+    })?;
+    Ok(made)
+}
+
+/// `object.duplicate`: copies of the named objects on the same sheet, offset by `dx`/`dy` points
+/// (12 each by default), as one undo step. Replies `{objects: [{kind, id}, …]}` with the copies.
+pub(super) fn duplicate_objects(s: &mut Session, p: &Json) -> Result<Json> {
+    let refs = objects_param(p, "object.duplicate")?;
+    let sheet = check_objects(s, &refs, "object.duplicate")?;
+    let copies = clone_objects(s, sheet, &refs, "object.duplicate")?;
+    let (dx, dy) = offset_param(p);
+    let made = insert_copies(s, sheet, &copies, dx, dy, "object.duplicate")?;
+    Ok(json!({"objects": made}))
+}
+
+/// `object.copy`: holds clones of the named objects on the object clipboard for `object.paste`.
+/// With `cut: true` the originals are removed in the same step and the clipboard pastes once.
+/// Copying objects replaces any copied cells, as the host clipboard holds one copy at a time.
+pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
+    let refs = objects_param(p, "object.copy")?;
+    let sheet = check_objects(s, &refs, "object.copy")?;
+    let copies = clone_objects(s, sheet, &refs, "object.copy")?;
+    let cut = bool_param(p, "cut").unwrap_or(false);
+    if cut {
+        edit(s, |cx| {
+            let sh = cx.sheet_mut(sheet)?;
+            for o in &refs {
+                sh.remove_object(*o);
+            }
+            Ok(())
+        })?;
+    }
+    s.clipboard = None;
+    s.object_clipboard = Some(crate::ObjectClipboard { objects: copies, cut, pastes: 0 });
+    Ok(json!({"objects": refs, "cut": cut}))
+}
+
+/// `object.paste`: the objects `object.copy` held, inserted on the active sheet with fresh ids,
+/// offset from where they were copied. Each paste of a copy lands one step further (`dx`/`dy`
+/// points a step, 12 by default); a cut pastes once, at the copied position unless an offset is
+/// given, and then the clipboard is empty. Replies `{objects: [{kind, id}, …]}`.
+pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
+    let Some(clip) = s.object_clipboard.clone() else {
+        return Err(EngineError::Other("Nothing to paste.".into()));
+    };
+    let sheet = s.doc()?.wb.active_sheet();
+    let step = clip.pastes.saturating_add(1) as f32;
+    let (dx, dy) = if clip.cut && p.get("dx").is_none() && p.get("dy").is_none() {
+        (0.0, 0.0)
+    } else {
+        let (dx, dy) = offset_param(p);
+        (dx * step, dy * step)
+    };
+    let made = insert_copies(s, sheet, &clip.objects, dx, dy, "object.paste")?;
+    if clip.cut {
+        s.object_clipboard = None;
+    } else if let Some(clip) = &mut s.object_clipboard {
+        clip.pastes = clip.pastes.saturating_add(1);
+    }
+    Ok(json!({"objects": made}))
+}
+
+pub(super) fn delete_object(s: &mut Session, p: &Json) -> Result<Json> {
+    let refs = objects_param(p, "object.delete")?;
+    let sheet = check_objects(s, &refs, "object.delete")?;
+    edit(s, |cx| {
+        let sh = cx.sheet_mut(sheet)?;
+        for o in &refs {
+            sh.remove_object(*o);
+        }
+        // The single-object reply keeps its shape; several objects reply with the list.
+        Ok(if refs.len() == 1 { json!({"deleted": refs.first()}) } else { json!({"deleted": refs}) })
     })
 }
 
+/// One entry of a multiple `object.move`: the object and the anchor parts it names.
+type ObjectMove = (ObjRef, Option<CellRef>, Option<f64>, Option<f64>);
+
 pub(super) fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
+    // Several objects at once, each to its own anchor: `{objects: [{kind, id, at?, dx?, dy?}, …]}`.
+    // A group drag sends this, so the whole selection moves as one undo step. Size and rotation
+    // stay single-object changes.
+    if let Some(list) = p.get("objects") {
+        let refs = objects_param(p, "object.move")?;
+        let sheet = check_objects(s, &refs, "object.move")?;
+        let entries = list.as_array().cloned().unwrap_or_default();
+        let mut moves: Vec<ObjectMove> = Vec::with_capacity(refs.len());
+        for entry in &entries {
+            if entry.get("width").is_some() || entry.get("height").is_some() || entry.get("rotation").is_some() {
+                return Err(bad("object.move", "width, height and rotation move one object at a time"));
+            }
+            let o = objects_param(entry, "object.move")?.into_iter().next().ok_or_else(|| bad("object.move", "missing `kind` and `id`"))?;
+            let mv = (o, cell_param(s, entry, "at")?, f64_param(entry, "dx"), f64_param(entry, "dy"));
+            // A repeated reference moves once, to the last place it names.
+            match moves.iter_mut().find(|m| m.0 == o) {
+                Some(slot) => *slot = mv,
+                None => moves.push(mv),
+            }
+        }
+        return edit(s, |cx| {
+            let sh = cx.sheet_mut(sheet)?;
+            for (o, at, dx, dy) in &moves {
+                let Some(a) = sh.object_anchor_mut(*o) else { return Err(bad("object.move", "no such object")) };
+                if let Some(at) = at {
+                    a.cell = *at;
+                }
+                if let Some(v) = dx {
+                    a.dx = v.clamp(-MAX_OBJECT_OFFSET, MAX_OBJECT_OFFSET) as f32;
+                }
+                if let Some(v) = dy {
+                    a.dy = v.clamp(-MAX_OBJECT_OFFSET, MAX_OBJECT_OFFSET) as f32;
+                }
+            }
+            Ok(Json::Null)
+        });
+    }
     let (sheet, o) = object_param(s, p, "object.move")?;
     let at = cell_param(s, p, "at")?;
     let rotation = f64_param(p, "rotation").filter(|v| v.is_finite());

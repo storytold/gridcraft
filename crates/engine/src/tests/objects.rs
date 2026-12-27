@@ -546,3 +546,162 @@ fn align_refuses_ids_that_are_not_an_array() {
     s.execute("arrange.group", json!({"kind": "shape"})).unwrap();
     assert_eq!((anchor_of(&s, shape), anchor_of(&s, equation)), before, "nothing moved");
 }
+
+fn refs_of(v: &serde_json::Value) -> Vec<ObjRef> {
+    v["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| ObjRef::new(ObjKind::parse(o["kind"].as_str().unwrap()).unwrap(), o["id"].as_u64().unwrap() as u32))
+        .collect()
+}
+
+fn objects_json(refs: &[ObjRef]) -> serde_json::Value {
+    json!(refs.iter().map(|o| json!({"kind": o.kind.name(), "id": o.id})).collect::<Vec<_>>())
+}
+
+#[test]
+fn duplicate_copies_several_mixed_objects_as_one_step() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    let before: Vec<_> = objs.iter().map(|o| anchor_of(&s, *o)).collect();
+    let out = s.execute("object.duplicate", json!({"objects": objects_json(&objs), "dx": 30, "dy": -5})).unwrap();
+    let made = refs_of(&out);
+    assert_eq!(made.len(), objs.len());
+    for (o, copy, was) in objs.iter().zip(&made).zip(&before).map(|((o, c), w)| (o, c, w)) {
+        assert_eq!(copy.kind, o.kind, "the copy keeps its kind");
+        assert_ne!(copy.id, o.id, "the copy has a fresh id");
+        assert!(sheet(&s, 0).has_object(*copy));
+        let a = anchor_of(&s, *copy);
+        assert_eq!(a.0, was.0, "the copy anchors at the same cell");
+        assert_eq!((a.1 - was.1, a.2 - was.2), (30.0, -5.0), "offset by dx/dy, so relative positions hold");
+        assert_eq!((a.3, a.4), (was.3, was.4), "the copy keeps its size");
+    }
+    // The chart copy still plots the same data and the shape copy keeps its kind.
+    let chart = sheet(&s, 0).charts.iter().find(|c| c.id == made[0].id).unwrap();
+    assert_eq!(chart.series.len(), sheet(&s, 0).charts[0].series.len());
+    // One undo step removes every copy and leaves the originals.
+    s.execute("edit.undo", json!({})).unwrap();
+    for (o, copy) in objs.iter().zip(&made) {
+        assert!(sheet(&s, 0).has_object(*o));
+        assert!(!sheet(&s, 0).has_object(*copy));
+    }
+    // The single {kind, id} form duplicates one object, offset by the default.
+    let out = s.execute("object.duplicate", json!({"kind": "shape", "id": objs[2].id})).unwrap();
+    let copy = refs_of(&out)[0];
+    let (a, was) = (anchor_of(&s, copy), before[2].clone());
+    assert!(a.1 > was.1 && a.2 > was.2, "the default offset moves the copy off the original: {a:?} vs {was:?}");
+}
+
+#[test]
+fn duplicate_refuses_a_bad_reference_without_copying_anything() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    let count = |s: &Session| {
+        let sh = sheet(s, 0);
+        sh.charts.len() + sh.images.len() + sh.shapes.len() + sh.slicers.len() + sh.controls.len()
+    };
+    let before = count(&s);
+    for objects in [
+        json!([{"kind": "shape", "id": objs[2].id}, {"kind": "chart", "id": 9999}]),
+        json!([{"kind": "equation", "id": objs[2].id}]),
+        json!([{"kind": "widget", "id": objs[2].id}]),
+        json!([{"id": objs[2].id}]),
+        json!([]),
+        json!(null),
+        json!("shape"),
+    ] {
+        assert!(s.execute("object.duplicate", json!({"objects": objects})).is_err(), "{objects}");
+        assert!(s.execute("object.copy", json!({"objects": objects})).is_err(), "{objects}");
+        assert!(s.execute("object.delete", json!({"objects": objects})).is_err(), "{objects}");
+    }
+    assert_eq!(count(&s), before, "nothing was copied or deleted");
+    assert!(s.object_clipboard.is_none(), "a refused copy holds nothing");
+}
+
+#[test]
+fn copy_and_paste_objects_repeatedly_and_cut_once() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    let picked = [objs[0], objs[2]];
+    s.execute("object.copy", json!({"objects": objects_json(&picked)})).unwrap();
+    // Deleting an original after copying does not lose the copy.
+    s.execute("object.delete", json!({"kind": "shape", "id": objs[2].id})).unwrap();
+    let first = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    let second = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(first.len(), 2);
+    for (a, b) in first.iter().zip(&second) {
+        assert_ne!(a.id, b.id);
+        let (x, y) = (anchor_of(&s, *a), anchor_of(&s, *b));
+        assert!(y.1 > x.1 && y.2 > x.2, "each paste lands further from the original: {x:?} then {y:?}");
+    }
+    // Copying cells replaces the object copy.
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the cell copy replaced the object copy");
+    // A cut removes the originals and pastes once, back where they were.
+    let was = anchor_of(&s, objs[1]);
+    s.execute("object.copy", json!({"kind": "image", "id": objs[1].id, "cut": true})).unwrap();
+    assert!(!sheet(&s, 0).has_object(objs[1]));
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_eq!(anchor_of(&s, pasted[0]), was, "a cut pastes at the copied position");
+    assert!(s.execute("object.paste", json!({})).is_err(), "a cut pastes only once");
+}
+
+#[test]
+fn delete_and_move_several_objects_as_one_step() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    let picked = [objs[1], objs[2], objs[4]];
+    s.execute(
+        "object.move",
+        json!({"objects": [
+            {"kind": "image", "id": objs[1].id, "at": "E19", "dx": 3, "dy": 4},
+            {"kind": "shape", "id": objs[2].id, "at": "I19", "dx": 3, "dy": 4},
+            {"kind": "equation", "id": objs[4].id, "at": "M19", "dx": 3, "dy": 4},
+        ]}),
+    )
+    .unwrap();
+    for o in picked {
+        let a = sheet(&s, 0).object_anchor(o).unwrap();
+        assert_eq!((a.dx, a.dy), (3.0, 4.0));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(cell_of(&s, objs[1]), "D18", "one undo puts every object back");
+    // A bad reference in the list moves and deletes nothing.
+    let before: Vec<_> = picked.iter().map(|o| anchor_of(&s, *o)).collect();
+    assert!(
+        s.execute("object.move", json!({"objects": [{"kind": "image", "id": objs[1].id, "at": "Z9"}, {"kind": "chart", "id": 9999, "at": "Z9"}]}),)
+            .is_err()
+    );
+    assert_eq!(picked.iter().map(|o| anchor_of(&s, *o)).collect::<Vec<_>>(), before);
+    let out = s.execute("object.delete", json!({"objects": objects_json(&picked)})).unwrap();
+    assert_eq!(out["deleted"].as_array().unwrap().len(), picked.len());
+    for o in picked {
+        assert!(!sheet(&s, 0).has_object(o));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    for o in picked {
+        assert!(sheet(&s, 0).has_object(o), "one undo brings them all back");
+    }
+}
+
+#[test]
+fn a_locked_control_on_a_protected_sheet_blocks_the_whole_set() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let picked = [objs[2], objs[5]];
+    for cmd in ["object.duplicate", "object.copy", "object.delete"] {
+        assert!(s.execute(cmd, json!({"objects": objects_json(&picked)})).is_err(), "{cmd}");
+    }
+    assert!(
+        s.execute(
+            "object.move",
+            json!({"objects": [{"kind": "shape", "id": objs[2].id, "at": "Z9"}, {"kind": "control", "id": objs[5].id, "at": "Z9"}]}),
+        )
+        .is_err()
+    );
+    assert!(sheet(&s, 0).has_object(objs[2]) && sheet(&s, 0).has_object(objs[5]), "nothing changed");
+    assert_eq!(cell_of(&s, objs[2]), "H18", "the shape did not move either");
+}

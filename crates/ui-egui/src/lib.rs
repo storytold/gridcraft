@@ -357,8 +357,20 @@ pub struct SheetApp {
     /// false (a bare test/embedder that never runs the hook) capture code falls back to egui's
     /// current input instead of reusing a stale recorded value.
     pub(crate) capture_geometry_from_raw: bool,
-    /// The floating object selected on the sheet (chart, picture, shape, equation or slicer).
-    pub selected_object: Option<gridcraft_engine::model::ObjRef>,
+    /// The floating objects selected on the sheet (charts, pictures, shapes, equations,
+    /// slicers, form controls), in the order they were picked. Shift+click adds and removes;
+    /// a plain click selects one. Resize and rotate handles show only for a single selection.
+    pub selected_objects: Vec<gridcraft_engine::model::ObjRef>,
+    /// The system clipboard's text when objects were last copied without publishing to it:
+    /// `Some(text)` while that object copy is the current copy, where `text` is what the system
+    /// clipboard held then (`None` for no text). While the system clipboard still holds that
+    /// text, Paste pastes the objects; other text means something was copied elsewhere since,
+    /// and Paste pastes that text into the cells instead.
+    object_clipboard_text: Option<Option<String>>,
+    /// Whether the system clipboard held a picture when objects were last copied, set and
+    /// cleared with `object_clipboard_text`: a picture pasted while none was there then was
+    /// copied elsewhere since and wins over the objects.
+    object_clipboard_image: Option<bool>,
     /// Rendered charts kept between frames ([`chartcache`]).
     pub(crate) chart_cache: std::sync::Mutex<chartcache::ChartCache>,
     /// Laid-out sparklines kept between frames ([`sparkcache`]).

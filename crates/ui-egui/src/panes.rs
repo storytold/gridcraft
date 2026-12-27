@@ -178,9 +178,16 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
         let id = it["id"].as_u64().unwrap_or(0) as u32;
         let obj = ObjKind::parse(&kind).map(|k| ObjRef::new(k, id));
         ui.horizontal(|ui| {
-            let sel = obj.is_some() && app.selected_object == obj;
-            if ui.selectable_label(sel, it["name"].as_str().unwrap_or("")).clicked() {
-                app.selected_object = obj;
+            let sel = obj.is_some_and(|o| app.is_object_selected(o));
+            if ui.selectable_label(sel, it["name"].as_str().unwrap_or("")).clicked()
+                && let Some(o) = obj
+            {
+                // Shift+click adds to or removes from the selection, as on the sheet.
+                if ui.input(|i| i.modifiers.shift) {
+                    app.toggle_object_selection(o);
+                } else {
+                    app.selected_objects = vec![o];
+                }
             }
             if ui.small_button("▲").on_hover_text("Bring Forward").clicked() {
                 app.run_or_alert("arrange.bringForward", json!({"kind": kind, "id": id}));

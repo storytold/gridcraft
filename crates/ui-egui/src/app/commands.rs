@@ -21,6 +21,10 @@ impl SheetApp {
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
             self.clipboard_text_at_copy = self.system_clipboard_text();
             self.cut_text = if id == "edit.cut" { self.clipboard_text_at_copy.clone() } else { None };
+            self.forget_object_copy();
+        }
+        if id == "object.copy" && r.is_ok() {
+            self.note_object_copy();
         }
         r
     }
@@ -113,7 +117,7 @@ impl SheetApp {
             && let Ok(r) = &r
             && let Some(chart) = r.get("chart").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok())
         {
-            self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart));
+            self.selected_objects = vec![gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart)];
         }
         if id == "file.exportPdf"
             && let Ok(r) = &r
@@ -446,7 +450,7 @@ impl SheetApp {
     pub fn after_engine(&mut self) {
         // The requests belong to the window the command left active.
         self.follow_active_window();
-        self.prune_selected_object();
+        self.prune_selected_objects();
         self.prune_views();
         for req in self.session.take_ui_requests() {
             match req {

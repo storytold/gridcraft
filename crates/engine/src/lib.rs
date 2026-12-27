@@ -152,6 +152,31 @@ pub struct Clipboard {
     pub trust: Trust,
 }
 
+/// One floating object held by the object clipboard: a clone of the object as copied, so it can
+/// be pasted after the original is moved or deleted, and into another sheet or workbook. A chart
+/// also carries the original chart part kept for it, so a pasted copy saves with the same
+/// unmodelled chart XML as the original would have.
+#[derive(Clone, Debug)]
+pub enum CopiedObject {
+    Chart { chart: model::Chart, preserved: Option<model::PreservedChart> },
+    Image(model::Image),
+    Shape(model::Shape),
+    Slicer(model::Slicer),
+    Control(model::FormControl),
+}
+
+/// The object clipboard: floating objects copied or cut with `object.copy`, pasted with
+/// `object.paste`. Separate from the cell [`Clipboard`]: copying cells replaces it and copying
+/// objects replaces that, as the host clipboard holds one copy at a time.
+#[derive(Clone, Debug, Default)]
+pub struct ObjectClipboard {
+    pub(crate) objects: Vec<CopiedObject>,
+    /// A cut pastes once, as in Excel; a copy pastes as often as asked.
+    pub(crate) cut: bool,
+    /// Pastes so far: each paste lands one step further from where the objects were copied.
+    pub(crate) pastes: u32,
+}
+
 impl Clipboard {
     /// Where the copied sheet sits in `wb` now. `sheet` is its index when copied, and moving,
     /// inserting or deleting tabs changes that, so a paste into the source workbook finds the
@@ -642,6 +667,8 @@ pub struct Session {
     /// Window activation counter (most recently used order).
     activation: u64,
     pub clipboard: Option<Clipboard>,
+    /// Floating objects copied or cut with `object.copy`, for `object.paste`.
+    pub object_clipboard: Option<ObjectClipboard>,
     pub prefs: Prefs,
     /// Per-launch selection; serialized preferences retain the user's deliberate choice.
     region_override: Option<&'static gridcraft_core::Region>,

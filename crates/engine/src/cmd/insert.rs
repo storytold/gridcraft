@@ -27,7 +27,10 @@ pub use chart::{build_chart, chart_kind, recommend_charts, scatter_x_from_first,
 use chart::{chart_delete, chart_set, chart_switch, insert_chart};
 use cond_format::{add_cf, clear_cf, insert_icon, manage_cf};
 use links::{comment, delete_comment, insert_link, open_link, reply_comment, resolve_comment, show_note};
-use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_text};
+use objects::{
+    copy_objects, delete_object, duplicate_objects, insert_picture, insert_shape, insert_sparkline, move_object, paste_objects, set_anchor_mode,
+    shape_set_text,
+};
 use table::{format_as_table, insert_table, table_convert, table_flag, table_rename, table_style, table_total_fn};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -158,13 +161,48 @@ pub fn specs() -> Vec<CommandSpec> {
             &with(p, "kind", json!("textBox"))
         )),
         cmd!("shape.setText", "Edit Text Box", [], None, "{id: textBox id, text: string}", has_doc, shape_set_text),
-        cmd!("object.delete", "Delete Object", [], None, "{kind: chart|image|shape|slicer|equation|control, id}", has_doc, delete_object),
+        cmd!(
+            "object.delete",
+            "Delete Object",
+            [],
+            None,
+            "{kind: chart|image|shape|slicer|equation|control, id} or {objects: [{kind, id}, …]} (several delete as one undo step)",
+            has_doc,
+            delete_object
+        ),
+        cmd!(
+            "object.duplicate",
+            "Duplicate Object",
+            [],
+            None,
+            "{kind: chart|image|shape|slicer|equation|control, id, dx?, dy?} or {objects: [{kind, id}, …], dx?, dy?} → {objects: [{kind, id}, …]} (copies on the same sheet with fresh ids, offset dx/dy points, 12 by default, as one undo step)",
+            has_doc,
+            duplicate_objects
+        ),
+        cmd!(
+            "object.copy",
+            "Copy Object",
+            [],
+            None,
+            "{kind: chart|image|shape|slicer|equation|control, id, cut?: bool} or {objects: [{kind, id}, …], cut?: bool} (holds clones on the object clipboard for object.paste; cut also removes the originals)",
+            has_doc,
+            copy_objects
+        ),
+        cmd!(
+            "object.paste",
+            "Paste Object",
+            [],
+            None,
+            "{dx?, dy?} → {objects: [{kind, id}, …]} (the objects object.copy held, on the active sheet with fresh ids; each paste of a copy lands dx/dy points further, 12 by default; a cut pastes once)",
+            has_doc,
+            paste_objects
+        ),
         cmd!(
             "object.move",
             "Move Object",
             [],
             None,
-            "{kind: chart|image|shape|slicer|equation|control, id, at?: \"C3\", dx?, dy?, width?, height? (each at most 10,000 points, or the object's current size when a file made it larger), rotation?: degrees clockwise (shapes, not ink)}",
+            "{kind: chart|image|shape|slicer|equation|control, id, at?: \"C3\", dx?, dy?, width?, height? (each at most 10,000 points, or the object's current size when a file made it larger), rotation?: degrees clockwise (shapes, not ink)} or {objects: [{kind, id, at?, dx?, dy?}, …]} (several move as one undo step)",
             has_doc,
             move_object
         ),

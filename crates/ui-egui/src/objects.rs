@@ -140,7 +140,7 @@ impl SheetApp {
     /// Double-click on an object: selects it and opens what edits it (a text box in place, the
     /// Format Chart pane, the equation editor).
     pub fn open_object(&mut self, o: ObjRef) -> OpenAction {
-        self.selected_object = Some(o);
+        self.selected_objects = vec![o];
         let action = self.session.active().and_then(|d| d.wb.active()).map_or(OpenAction::Select, |sh| open_action(sh, o));
         match action {
             OpenAction::EditText(id) => {
@@ -154,35 +154,101 @@ impl SheetApp {
         action
     }
 
-    /// The selected object's id when it is a chart (the Chart Design tab and Format Chart pane).
+    /// The one selected object, when exactly one is selected: resize and rotate handles, the
+    /// chart tabs and other single-object surfaces work on it.
+    pub fn selected_object(&self) -> Option<ObjRef> {
+        match self.selected_objects.as_slice() {
+            [o] => Some(*o),
+            _ => None,
+        }
+    }
+
+    /// Whether `o` is in the selection.
+    pub fn is_object_selected(&self, o: ObjRef) -> bool {
+        self.selected_objects.contains(&o)
+    }
+
+    /// Shift+click: adds `o` to the selection, or takes it out when it is already there.
+    pub fn toggle_object_selection(&mut self, o: ObjRef) {
+        match self.selected_objects.iter().position(|x| *x == o) {
+            Some(i) => {
+                self.selected_objects.remove(i);
+            }
+            None => self.selected_objects.push(o),
+        }
+    }
+
+    /// The selected objects as an `objects` command parameter.
+    pub fn selected_objects_json(&self) -> serde_json::Value {
+        json!(self.selected_objects.iter().map(|o| json!({"kind": o.kind.name(), "id": o.id})).collect::<Vec<_>>())
+    }
+
+    /// Selects the objects an `object.duplicate`/`object.paste` reply names.
+    pub fn select_reply_objects(&mut self, reply: &serde_json::Value) {
+        let Some(list) = reply.get("objects").and_then(serde_json::Value::as_array) else { return };
+        self.selected_objects = list
+            .iter()
+            .filter_map(|o| {
+                let kind = o.get("kind").and_then(serde_json::Value::as_str).and_then(ObjKind::parse)?;
+                let id = o.get("id").and_then(serde_json::Value::as_u64).and_then(|id| u32::try_from(id).ok())?;
+                Some(ObjRef::new(kind, id))
+            })
+            .collect();
+    }
+
+    /// The selected object's id when it alone is selected and is a chart (the Chart Design tab
+    /// and Format Chart pane).
     pub fn selected_chart(&self) -> Option<u32> {
-        self.selected_object.filter(|o| o.kind == ObjKind::Chart).map(|o| o.id)
+        self.selected_object().filter(|o| o.kind == ObjKind::Chart).map(|o| o.id)
     }
 
     /// Selects the object with id `id` on the active sheet, whatever its kind; `None` (or an id
     /// that is not there) clears the selection.
     pub fn select_object_id(&mut self, id: Option<u32>) {
-        self.selected_object = id.and_then(|id| self.session.active().and_then(|d| d.wb.active()).and_then(|sh| sh.object_ref(id)));
+        self.selected_objects =
+            id.and_then(|id| self.session.active().and_then(|d| d.wb.active()).and_then(|sh| sh.object_ref(id))).into_iter().collect();
     }
 
-    /// Deletes the selected object (Delete and Backspace). False when nothing on the active
-    /// sheet is selected, so the key clears cells instead.
-    pub fn delete_selected_object(&mut self) -> bool {
-        let Some(o) = self.selected_object.take() else { return false };
-        if !self.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| sh.has_object(o)) {
+    /// Deletes the selected objects as one undo step (Delete and Backspace). False when nothing
+    /// on the active sheet is selected, so the key clears cells instead.
+    pub fn delete_selected_objects(&mut self) -> bool {
+        if self.selected_objects.is_empty() {
             return false;
         }
-        self.run_or_alert("object.delete", json!({"kind": o.kind.name(), "id": o.id}));
+        let objects = self.selected_objects_json();
+        let before = self.selected_objects.clone();
+        self.selected_objects.clear();
+        if let Err(e) = self.run("object.delete", json!({"objects": objects})) {
+            // Nothing was deleted (a locked control on a protected sheet, say): keep the
+            // selection and say why, as the single-object delete did.
+            self.selected_objects = before;
+            self.alert(e);
+        }
         true
     }
 
-    /// Drops the selection when its object is gone from the active sheet (deleted, undone, or
-    /// another sheet or workbook became active).
-    pub fn prune_selected_object(&mut self) {
-        if let Some(o) = self.selected_object
-            && !self.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| sh.has_object(o))
-        {
-            self.selected_object = None;
+    /// Duplicates the selected objects (Ctrl/Cmd+D) and selects the copies. False when nothing
+    /// is selected, so the key fills down instead.
+    pub fn duplicate_selected_objects(&mut self) -> bool {
+        if self.selected_objects.is_empty() {
+            return false;
+        }
+        match self.run("object.duplicate", json!({"objects": self.selected_objects_json()})) {
+            Ok(reply) => self.select_reply_objects(&reply),
+            Err(e) => self.alert(e),
+        }
+        true
+    }
+
+    /// Drops selected objects that are gone from the active sheet (deleted, undone, or another
+    /// sheet or workbook became active).
+    pub fn prune_selected_objects(&mut self) {
+        if self.selected_objects.is_empty() {
+            return;
+        }
+        match self.session.active().and_then(|d| d.wb.active()) {
+            Some(sh) => self.selected_objects.retain(|o| sh.has_object(*o)),
+            None => self.selected_objects.clear(),
         }
     }
 }

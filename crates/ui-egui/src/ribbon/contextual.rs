@@ -182,6 +182,6 @@ pub(super) fn chart_design(app: &mut SheetApp, ui: &mut Ui) {
     control_keytip(app, ui, &__k, "chart.delete");
     if __k.clicked() {
         act(app, "chart.delete", json!({"chart": id}));
-        app.selected_object = None;
+        app.selected_objects.clear();
     }
 }

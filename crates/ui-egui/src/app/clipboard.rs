@@ -1,9 +1,14 @@
 use super::{Json, SheetApp, json};
 
 impl SheetApp {
-    /// Copy or cut the selected cells to the system clipboard. Engine-only commands keep
-    /// their existing internal clipboard behavior and do not write to the host clipboard.
+    /// Copy or cut the selection to the system clipboard: the selected objects when any are
+    /// selected, else the selected cells. Engine-only commands keep their existing internal
+    /// clipboard behavior and do not write to the host clipboard.
     pub fn copy_to_clipboard(&mut self, ctx: &egui::Context, command: &str) {
+        // With objects selected, Copy and Cut copy the objects, as in Excel.
+        if command != "edit.copyMarkdown" && !self.selected_objects.is_empty() {
+            return self.copy_selected_objects(command == "edit.cut", Some(ctx));
+        }
         let markdown = command == "edit.copyMarkdown";
         // Only ask the engine for HTML when the host can publish it and the command needs it.
         let result = match self.run_command(command, json!({"html": !markdown && self.services.copy_html.is_some()})) {
@@ -13,6 +18,7 @@ impl SheetApp {
         let Some(text) = result.get("text").and_then(Json::as_str) else { return };
         // The system clipboard gets this copy, so its text decides what Paste pastes.
         self.clipboard_text_at_copy = None;
+        self.forget_object_copy();
         self.cut_text = (command == "edit.cut").then(|| text.replace("\r\n", "\n"));
         if markdown {
             // Plain Markdown replaces the prior host copy, including a pending GridCraft cut.
@@ -30,6 +36,96 @@ impl SheetApp {
         ctx.copy_text(text.to_string());
     }
 
+    /// Copies (or cuts) the selected objects to the internal object clipboard. Their names go
+    /// to the system clipboard as text, so Cmd/Ctrl+V reaches Paste even when it held no text
+    /// and other apps get the names; Paste tells from that text whether the clipboard has
+    /// moved on since. Without a context (a script's `object.copy`) the clipboard is left
+    /// alone and what it held is noted instead.
+    pub fn copy_selected_objects(&mut self, cut: bool, ctx: Option<&egui::Context>) {
+        if self.selected_objects.is_empty() {
+            return;
+        }
+        let names = self.selected_object_names();
+        match self.run("object.copy", json!({"objects": self.selected_objects_json(), "cut": cut})) {
+            Ok(_) => {
+                if let Some(ctx) = ctx {
+                    ctx.copy_text(names.clone());
+                    self.object_clipboard_text = Some(Some(names));
+                    self.object_clipboard_image = Some(false);
+                }
+                if cut {
+                    self.selected_objects.clear();
+                }
+            }
+            Err(e) => self.alert(e),
+        }
+    }
+
+    /// The selected objects' names, one per line, as the selection pane lists them.
+    fn selected_object_names(&mut self) -> String {
+        let list = self.session.run("arrange.selectionPane", json!({})).unwrap_or(Json::Null);
+        let mut names = Vec::new();
+        if let Some(items) = list.as_array() {
+            for o in &self.selected_objects {
+                if let Some(name) = items
+                    .iter()
+                    .find(|it| it["kind"].as_str() == Some(o.kind.name()) && it["id"].as_u64() == Some(u64::from(o.id)))
+                    .and_then(|it| it["name"].as_str())
+                {
+                    names.push(name.to_string());
+                }
+            }
+        }
+        if names.is_empty() { "Object".to_string() } else { names.join("\n") }
+    }
+
+    /// Pastes the copied objects and selects the pasted set.
+    pub fn paste_objects(&mut self) {
+        match self.run("object.paste", json!({})) {
+            Ok(reply) => {
+                self.select_reply_objects(&reply);
+                if self.session.object_clipboard.is_none() {
+                    // A cut pastes once; the copy is spent.
+                    self.forget_object_copy();
+                }
+            }
+            Err(e) => self.alert(e),
+        }
+    }
+
+    /// Notes what the system clipboard holds now that objects were copied without publishing
+    /// to it, so Paste can tell whether it has moved on since.
+    pub(crate) fn note_object_copy(&mut self) {
+        self.object_clipboard_text = Some(self.system_clipboard_text());
+        self.object_clipboard_image = Some(self.services.paste_image.as_mut().is_some_and(|read| read().is_some()));
+        self.clipboard_text_at_copy = None;
+        self.cut_text = None;
+    }
+
+    /// The object copy is no longer the current copy (cells were copied, or text or a picture
+    /// copied elsewhere replaced it).
+    pub(crate) fn forget_object_copy(&mut self) {
+        self.object_clipboard_text = None;
+        self.object_clipboard_image = None;
+        self.session.object_clipboard = None;
+    }
+
+    /// Whether Paste should paste the copied objects rather than the system clipboard's
+    /// `text`: the object copy is current and the clipboard still holds what it held then.
+    fn object_copy_is_current(&self, text: Option<&str>) -> bool {
+        if self.session.object_clipboard.is_none() {
+            return false;
+        }
+        match (&self.object_clipboard_text, text) {
+            (Some(at_copy), Some(text)) => Self::same_clipboard_text(Some(text), at_copy.as_deref()),
+            (Some(None), None) => true,
+            // No note of the clipboard (the copy came from a script before this window saw
+            // it): with no text to paste, the objects are what Paste has.
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// Paste text that came from the system clipboard (Cmd/Ctrl+V, or the ribbon and menu Paste),
     /// with the clipboard's HTML flavour when the host can read it.
     ///
@@ -38,6 +134,14 @@ impl SheetApp {
     /// clipboard is pasted instead, which reports "Nothing to paste.". Other text means the
     /// clipboard has moved on, so the cut's text is forgotten and pastes normally later.
     pub fn paste_external(&mut self, text: String) {
+        // The text that was on the clipboard when objects were copied: the object copy is
+        // the newer one. Other text was copied elsewhere since and pastes into the cells.
+        if self.object_copy_is_current(Some(&text)) {
+            return self.paste_objects();
+        }
+        if self.session.object_clipboard.is_some() {
+            self.forget_object_copy();
+        }
         if Self::same_clipboard_text(Some(&text), self.cut_text.as_deref()) {
             if self.session.clipboard.is_none() {
                 return self.run_or_alert("edit.paste", json!({}));
@@ -59,10 +163,19 @@ impl SheetApp {
     /// clipboard is pasted.
     pub fn paste_from_clipboard(&mut self) {
         match self.system_clipboard_text() {
+            Some(text) if self.object_copy_is_current(Some(&text)) => self.paste_objects(),
             Some(text) if self.session.clipboard.is_none() || self.clipboard_text_at_copy.as_ref() != Some(&text) => self.paste_external(text),
             Some(_) => self.run_or_alert("edit.paste", json!({})),
             None => match self.services.paste_image.as_mut().and_then(|read| read()) {
+                // A picture that was not there when the objects were copied was copied
+                // elsewhere since; otherwise the object copy is the newer one.
+                Some(image) if self.object_clipboard_image == Some(false) => {
+                    self.forget_object_copy();
+                    self.paste_picture(image);
+                }
+                Some(_) if self.object_copy_is_current(None) => self.paste_objects(),
                 Some(image) => self.paste_picture(image),
+                None if self.object_copy_is_current(None) => self.paste_objects(),
                 None => self.run_or_alert("edit.paste", json!({})),
             },
         }
@@ -95,6 +208,16 @@ impl SheetApp {
 
     /// Cmd/Ctrl+V with a picture and no text on the clipboard (egui's `Event::PasteImage`).
     pub fn paste_color_image(&mut self, image: &egui::ColorImage) {
+        // A picture with no text, when the clipboard held text or no picture at the object
+        // copy, was copied elsewhere since and wins; otherwise the objects paste.
+        if self.session.object_clipboard.is_some() {
+            let picture_is_newer = self.object_clipboard_image == Some(false) || matches!(&self.object_clipboard_text, Some(Some(_)));
+            if picture_is_newer {
+                self.forget_object_copy();
+            } else {
+                return self.paste_objects();
+            }
+        }
         let [w, h] = image.size;
         // A side too large for u32 is too large to paste; check before copying the pixels.
         let (w, h) = (u32::try_from(w).unwrap_or(u32::MAX), u32::try_from(h).unwrap_or(u32::MAX));

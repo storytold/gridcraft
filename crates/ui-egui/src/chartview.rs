@@ -446,15 +446,14 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         crate::form_controls::paint(p, r, c, geo.z, crate::form_controls::look(app, geo, c, r, hover));
         done(start, r);
     }
-    // The selected object's frame and handles go over every object, and move with it on a
-    // right-to-left sheet.
-    if let Some(o) = app.selected_object
-        && let Some(r) = object_rect(geo, sh, o)
-        && r.intersects(p.clip_rect())
-    {
+    // Every selected object's frame goes over every object, and moves with it on a right-to-left
+    // sheet. Handles show only for a single selection, as in Excel.
+    let single = app.selected_objects.len() == 1;
+    for o in &app.selected_objects {
+        let Some(r) = object_rect(geo, sh, *o).filter(|r| r.intersects(p.clip_rect())) else { continue };
         let start = p.add(egui::Shape::Noop);
-        let (deg, rotates, resizes) = frame_of(sh, o);
-        crate::frame::paint(p, r, deg, rotates, resizes);
+        let (deg, rotates, resizes) = frame_of(sh, *o);
+        crate::frame::paint(p, r, deg, single && rotates, single && resizes);
         done(start, r);
     }
     painted
@@ -666,7 +665,7 @@ pub fn selected_handle(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option
     if !geo.cells.contains(p) || app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
         return None;
     }
-    let o = app.selected_object?;
+    let o = app.selected_object()?;
     let r = object_rect(geo, sh, o)?;
     let (deg, _, resizes) = frame_of(sh, o);
     if !resizes {
@@ -680,7 +679,7 @@ pub fn selected_rotate(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option
     if !geo.cells.contains(p) || app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
         return None;
     }
-    let o = app.selected_object?;
+    let o = app.selected_object()?;
     let r = object_rect(geo, sh, o)?;
     let (deg, rotates, _) = frame_of(sh, o);
     (rotates && matches!(crate::frame::grab_at(r, deg, true, p), Some(crate::frame::Grab::Rotate))).then_some((o, r))

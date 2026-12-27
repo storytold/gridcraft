@@ -142,7 +142,7 @@ fn dragging_the_slider_is_one_undo_step() {
     button(&mut h, Pos2::new(track.left() + track.width() * 0.7, start.y), false, PointerButton::Primary, Modifiers::NONE);
     h.run_steps(2);
     assert_eq!(undo_len(&h), before + 1, "the whole drag is one undo step");
-    assert_eq!(h.state().selected_object, None, "working a control doesn't select it");
+    assert_eq!(h.state().selected_object(), None, "working a control doesn't select it");
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(cell(&h, "B1"), Value::Number(20.0));
     assert_eq!(control(&h, ids.slider).value, 20);
@@ -231,26 +231,26 @@ fn a_button_runs_its_macro_and_cmd_or_right_click_only_selects() {
     let (mut h, ids) = fixture();
     let r = rect(&h, ids.button);
     click_with(&mut h, r.center(), Modifiers::COMMAND);
-    assert_eq!(h.state().selected_object, Some(ObjRef::new(ObjKind::Control, ids.button)));
+    assert_eq!(h.state().selected_object(), Some(ObjRef::new(ObjKind::Control, ids.button)));
     assert_eq!(cell(&h, "H1"), Value::Empty, "Cmd+click selects without running");
     // A click on a selected control moves it rather than running it.
     click(&mut h, r.center());
     assert_eq!(cell(&h, "H1"), Value::Empty);
     // Click elsewhere, then right-click: selects, doesn't run.
     click(&mut h, Pos2::new(r.right() + 300.0, r.bottom() + 100.0));
-    assert_eq!(h.state().selected_object, None);
+    assert_eq!(h.state().selected_object(), None);
     h.run_steps(30);
     button(&mut h, r.center(), true, PointerButton::Secondary, Modifiers::NONE);
     button(&mut h, r.center(), false, PointerButton::Secondary, Modifiers::NONE);
     h.run_steps(2);
-    assert_eq!(h.state().selected_object, Some(ObjRef::new(ObjKind::Control, ids.button)));
+    assert_eq!(h.state().selected_object(), Some(ObjRef::new(ObjKind::Control, ids.button)));
     assert_eq!(cell(&h, "H1"), Value::Empty);
     assert_eq!(h.state().grid.object_menu.map(|(_, kind, id)| (kind, id)), Some(("control", ids.button)));
     // Escape closes the menu (which would otherwise take the next click at the pointer), then
     // the selection is dropped, so the click below reaches the button itself.
     key(&mut h, Key::Escape);
     assert!(h.state().grid.object_menu.is_none(), "Escape closes the control's menu");
-    h.state_mut().selected_object = None;
+    h.state_mut().selected_objects.clear();
     // A plain click runs the macro, as one undo step.
     let before = undo_len(&h);
     click(&mut h, r.center());
@@ -386,7 +386,7 @@ fn a_right_click_on_a_cell_takes_the_keyboard_from_a_button() {
     button(&mut h, on_a_cell, true, PointerButton::Secondary, Modifiers::NONE);
     button(&mut h, on_a_cell, false, PointerButton::Secondary, Modifiers::NONE);
     h.run_steps(2);
-    assert_eq!(h.state().selected_object, None, "a cell, not an object");
+    assert_eq!(h.state().selected_object(), None, "a cell, not an object");
     assert_eq!(h.state().grid.focused_control, None, "the right-click took the keyboard");
     key(&mut h, Key::Enter);
     assert_eq!(undo_len(&h), runs, "Enter did not press the button again");
@@ -630,7 +630,7 @@ fn the_controls_group_places_by_click_or_drag() {
     assert_eq!(list.len(), 1);
     assert_eq!((list[0].anchor.width, list[0].anchor.height, list[0].horizontal), (144.0, 18.0, true));
     assert_eq!(h.state().grid.placing, None, "placing is one-shot");
-    assert_eq!(h.state().selected_object, Some(ObjRef::new(ObjKind::Control, list[0].id)), "the new control is selected");
+    assert_eq!(h.state().selected_object(), Some(ObjRef::new(ObjKind::Control, list[0].id)), "the new control is selected");
     // A tall drag draws a vertical slider of that size.
     h.get_by_label("Slider").click();
     h.run_steps(2);
@@ -692,7 +692,7 @@ fn assign_action_and_format_control_dialogs() {
     h.run_steps(2);
     assert!(h.state().dialog.is_none(), "{:?}", h.state().message);
     assert!(matches!(control(&h, ids.button).action, Some(gridcraft_engine::model::ControlAction::Command { ref id, .. }) if id == "cell.set"));
-    h.state_mut().selected_object = None;
+    h.state_mut().selected_objects.clear();
     click(&mut h, r.center());
     assert_eq!(cell(&h, "H2"), Value::text("cmd"), "{:?}", h.state().message);
 
@@ -721,7 +721,7 @@ fn assign_action_and_format_control_dialogs() {
     assert_eq!(cell(&h, "D1"), Value::Number(30.0));
 
     // Double-clicking a selected button edits its text.
-    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Control, ids.button));
+    h.state_mut().selected_objects = vec![ObjRef::new(ObjKind::Control, ids.button)];
     h.state_mut().open_object(ObjRef::new(ObjKind::Control, ids.button));
     h.run_steps(2);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.title.as_str()), Some("Edit Text"));
