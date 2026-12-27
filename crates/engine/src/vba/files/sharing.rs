@@ -39,7 +39,26 @@ impl Mode {
 #[derive(Clone)]
 pub(super) struct Lease {
     // Cloning a channel must not release its sharing lease during an I/O request.
-    _file: Arc<File>,
+    _file: Arc<LeaseFile>,
+}
+
+/// A lease is owned by its channel/request references, not by descriptors briefly
+/// inherited while another thread spawns a process.
+pub(super) struct LeaseFile(pub(super) File);
+impl std::ops::Deref for LeaseFile {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+impl Drop for LeaseFile {
+    fn drop(&mut self) {
+        // Unix flock locks survive close while a dup/fork reference to the same
+        // open-file description remains. Release on the last local Arc owner;
+        // channel clones still keep the lease alive until their I/O has finished.
+        #[cfg(unix)]
+        let _ = self.0.unlock();
+    }
 }
 impl Lease {
     pub fn acquire(path: &Path, mode: Mode) -> R<Self> {
@@ -96,7 +115,7 @@ impl Lease {
         file.try_lock_shared().map_err(|_| err(70, "Cannot acquire file sharing lease"))?;
         // Drop the gate only after publishing the lifetime-held shared lock. Sidecars
         // must never be unlinked on close: that would allow locks on different inodes.
-        Ok(Self { _file: Arc::new(file) })
+        Ok(Self { _file: Arc::new(LeaseFile(file)) })
     }
 }
 

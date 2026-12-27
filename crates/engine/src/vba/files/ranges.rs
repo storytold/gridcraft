@@ -20,7 +20,7 @@ pub(super) struct Lease {
     pub whole: bool,
     #[cfg(windows)]
     pub native: bool,
-    _file: Arc<File>,
+    _file: Arc<sharing::LeaseFile>,
 }
 pub(super) struct Access {
     _gate: File,
@@ -110,7 +110,7 @@ impl Lease {
             start,
             end,
             whole,
-            _file: Arc::new(file),
+            _file: Arc::new(sharing::LeaseFile(file)),
             #[cfg(windows)]
             native: false,
         })
@@ -131,4 +131,26 @@ pub(super) fn access(path: &Path, owned: &[Lease], offset: u64, count: u64) -> R
         return Err(err(70, "File bytes are locked by another channel"));
     }
     Ok(Access { _gate: gate, available, blocked: available < count })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{Lease, access};
+
+    #[test]
+    fn last_owner_releases_range_even_when_a_spawn_retains_the_descriptor() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("original-synthetic-lock.bin");
+        std::fs::write(&path, b"01234567").unwrap();
+        let lease = Lease::acquire(&path, 0, 4, false).unwrap();
+        let request = lease.clone();
+        // dup and fork retain the same Unix open-file description. Keep that
+        // descriptor open while checking the actual registry access policy.
+        let inherited = lease._file.try_clone().unwrap();
+        drop(lease);
+        assert!(access(&path, &[], 0, 1).is_err(), "an active request must still own its range");
+        drop(request);
+        assert!(access(&path, &[], 0, 1).is_ok(), "an unrelated spawn must not retain a closed channel's range");
+        drop(inherited);
+    }
 }
