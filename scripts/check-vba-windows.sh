@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ ! -f crates/vba-bridge/Cargo.toml ]]; then
+if ! rg -q 'craft-vba-bridge' Cargo.toml; then
   echo 'VBA integration is absent from this tree; there are no VBA Windows tests yet.'
   exit 0
 fi
@@ -14,6 +14,7 @@ export GRIDCRAFT_WINDOWS_COM_REQUIRED=1
 export GRIDCRAFT_VBA_REQUIRED=1
 unset GRIDCRAFT_VBA_TEST_FILTER
 export RUST_MIN_STACK=33554432
-cargo test --locked -p gridcraft-vba-bridge -p gridcraft-com-broker
+cargo test --locked --manifest-path "$GRIDCRAFT_CI_CRAFT_LIBS_MANIFEST" -p craft-vba -p craft-vba-bridge
+cargo test --locked -p gridcraft-com-broker
 cargo test --locked -p gridcraft-engine --lib cmd::vba::tests:: -- --test-threads=3
 cargo test --locked -p gridcraft-engine --lib vba::files:: -- --test-threads=3

@@ -1,6 +1,7 @@
 {
-  "repository": "https://github.com/Matheus-TestUser1/craft-vba.git",
-  "rev": "44e149ed86caa82acd1e1aae6c65b24ae6404552",
+  "repository": "https://github.com/storytold/craft-libs",
+  "package": "craft-vba",
+  "source": "same revision as craft-vba-bridge; no separate runtime pin",
   "runtimeState": 22,
   "userForms": 14,
   "debugger": 4,
