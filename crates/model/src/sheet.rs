@@ -544,7 +544,11 @@ impl Sheet {
     /// 100-200% zoom, 25 pt at 50%, regardless of header row height. Below 100%
     /// the dropdown keeps its screen width. This is geometry, not font padding.
     pub fn filter_button_space(&self, c: CellRef) -> f32 {
-        if self.has_filter_button(c) { (12.5 * 96.0 / 72.0) / (self.zoom as f32 / 100.0).clamp(0.1, 1.0) } else { 0.0 }
+        if self.has_filter_button(c) || self.pivot_button(c).is_some() {
+            (12.5 * 96.0 / 72.0) / (self.zoom as f32 / 100.0).clamp(0.1, 1.0)
+        } else {
+            0.0
+        }
     }
 
     pub fn col_width(&self, col: u32) -> f32 {

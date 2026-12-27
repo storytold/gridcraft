@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::create::pivot_json;
 use super::params::{area_param, func_param, position_param, show_as_param};
 use super::{
@@ -322,6 +324,43 @@ pub(super) fn fields(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     Ok(out)
+}
+
+/// The items of one field as its filter tells them apart, in the order its lists show them, and
+/// whether the filter shows each.
+pub(super) fn field_items(s: &mut Session, p: &Json) -> Result<Json> {
+    const C: &str = "pivot.fieldItems";
+    let field = str_param(p, "field").ok_or_else(|| bad(C, "missing `field`"))?;
+    let (si, pi) = find_pivot(s, p)?;
+    let d = s.doc()?;
+    let pt = d.wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).ok_or_else(|| other("There's no such PivotTable."))?;
+    let src = pv::read_source(&d.wb, &pt.source, si).map_err(other)?;
+    let name = canonical(C, &src, field)?;
+    let col = src.col(&name).ok_or_else(|| other("There's no such field."))?;
+    let group = pt.rows.iter().chain(&pt.columns).find(|f| f.source_col.eq_ignore_ascii_case(&name)).map(|f| f.date_group).unwrap_or_default();
+    let selected: Option<HashSet<String>> = pt
+        .filters
+        .iter()
+        .find(|f| f.source_col.eq_ignore_ascii_case(&name))
+        .and_then(|f| f.selected.as_ref())
+        .map(|s| s.iter().map(|l| l.to_lowercase()).collect());
+    // The filter goes by label, so items that share one (an empty cell and the text "(blank)", the
+    // number 3 and the text "3") are one choice.
+    let mut listed = HashSet::new();
+    let mut labels = pv::distinct_labels(&d.wb, &src, col, group, usize::MAX);
+    labels.retain(|l| listed.insert(l.to_lowercase()));
+    // A list cut short would drop the rest from the report once it is applied.
+    if labels.len() > pv::MAX_FIELD_ITEMS {
+        return Err(other(format!("This field has more than {} items, too many to list.", pv::MAX_FIELD_ITEMS)));
+    }
+    let items: Vec<Json> = labels
+        .into_iter()
+        .map(|l| {
+            let shown = selected.as_ref().is_none_or(|s| s.contains(&l.to_lowercase()));
+            json!({"label": l, "shown": shown})
+        })
+        .collect();
+    Ok(json!({"field": name, "filtered": selected.is_some(), "items": items}))
 }
 
 pub(super) fn list(s: &mut Session, _: &Json) -> Result<Json> {

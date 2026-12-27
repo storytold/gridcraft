@@ -401,6 +401,9 @@ pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physic
             } else if sh.has_filter_button(active) {
                 let at = geo.mirror_pos(crate::grid::filter_button_rect(geo, sh, active).center());
                 app.grid.filter_menu = Some((active.col, active.row, at));
+            } else if let Some(button) = sh.pivot_button(active) {
+                let at = geo.mirror_pos(crate::grid::filter_button_rect(geo, sh, active).center());
+                crate::pivot_filter::open(app, button, at);
             }
         }
         Shortcut::Zoom(step) => {
