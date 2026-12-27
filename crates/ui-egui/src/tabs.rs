@@ -467,6 +467,32 @@ fn fitting_statistics(widths: &[f32], room: f32, gap: f32) -> usize {
     kept
 }
 
+// egui's shared press origin is lost when another mouse button is released.
+fn status_bar_drag(ctx: &egui::Context, bar: egui::Id) {
+    let viewport = ctx.viewport_id();
+    let key = bar.with(viewport);
+    let origin = ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(key));
+    let (press, pointer) = ctx.input(|i| {
+        let press = i.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+            _ => None,
+        });
+        (press, i.pointer.interact_pos().filter(|_| i.focused && i.pointer.primary_down()))
+    });
+    let Some(pointer) = pointer else { return };
+    let origin = match press {
+        Some(at) => ctx.widgets_at(viewport, at).is_some_and(|(_, click, _)| click == Some(bar)).then_some(at),
+        None => origin,
+    };
+    if let Some(at) = origin {
+        if at.distance(pointer) > ctx.options(|o| o.input_options.max_click_dist) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        } else {
+            ctx.data_mut(|d| d.insert_temp(key, at));
+        }
+    }
+}
+
 /// Draws status mode/messages, zoom controls/view-mode buttons and selection statistics.
 pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
@@ -478,13 +504,8 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
             // them moves the window, as the title bar does.
             let sense = if cfg!(target_os = "macos") { Sense::click_and_drag() } else { Sense::click() };
             let background = ui.interact(ui.max_rect(), egui::Id::unique("gridcraft.status_bar"), sense);
-            // A click-only control can own the press while the bar underneath still senses the drag.
-            if background.drag_started_by(egui::PointerButton::Primary)
-                && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-                && let Some((_, Some(click), _)) = ui.ctx().widgets_at(ui.ctx().viewport_id(), origin)
-                && click == background.id
-            {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            if cfg!(target_os = "macos") {
+                status_bar_drag(ui.ctx(), background.id);
             }
             background.context_menu(|ui| status_bar_menu(app, ui));
             let text = |ui: &mut Ui, rich: egui::RichText| {

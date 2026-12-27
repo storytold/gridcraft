@@ -51,6 +51,33 @@ fn secondary_and_middle_drags_leave_the_window_in_place() {
     }
 }
 
+#[test]
+fn the_primary_status_bar_press_survives_a_secondary_click() {
+    for (label, offset, moves) in
+        [("Ready", 200.0, true), ("Ready", 0.0, true), ("Zoom In", 0.0, false), ("Zoom Out", 0.0, false), ("Zoom", 0.0, false), ("100%", 0.0, false)]
+    {
+        let mut h = harness();
+        let at = h.get_by_label(label).rect().center() + vec2(offset, 0.0);
+        let button = |button, pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
+        let mut step = |event| {
+            h.input_mut().events.push(event);
+            h.run_steps(1);
+            h.output().viewport_output.values().any(|v| v.commands.contains(&ViewportCommand::StartDrag))
+        };
+        for event in [
+            Event::PointerMoved(at),
+            button(PointerButton::Primary, true),
+            button(PointerButton::Secondary, true),
+            button(PointerButton::Secondary, false),
+            Event::PointerMoved(at + vec2(1.0, 0.0)),
+        ] {
+            assert!(!step(event), "{label} moved before the drag");
+        }
+        assert_eq!(step(Event::PointerMoved(at + vec2(40.0, 0.0))), moves, "{label}");
+        assert!(!step(Event::PointerMoved(at + vec2(50.0, 0.0))), "{label} moved twice");
+    }
+}
+
 fn zoom(h: &Harness) -> u32 {
     h.state().session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or_default().into()
 }
