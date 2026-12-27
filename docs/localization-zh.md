@@ -25,10 +25,6 @@ The localization follows the existing GridCraft interface translation infrastruc
   sentence with live data (the Allow Edit Ranges summary, the Move or Copy sheet list, the
   hidden-sheet list, the protected-file name, the hyperlink warning) build their text from
   translated parts instead of a pre-formatted English string.
-- Chinese family names: `fonts.rs` reads a face's `zh` name-table records, so with a Chinese
-  interface the font list offers `思源黑体` next to `Source Han Sans`; the font-file scan cap
-  rises to admit the large CJK `.ttc` collections, and `theme/font_setup.rs` prefers CJK-capable
-  system faces for Chinese text.
 - Tests: `every_command_label_reads_in_chinese` walks the whole command catalog and fails on any
   English label; the template machinery has its own tests, and `GRIDCRAFT_I18N_TRACE=1` records
   every lookup that falls back to English (report, never failure — see localization-parity).
