@@ -13,8 +13,10 @@
 //! (<https://learn.microsoft.com/dax/first-function-dax>,
 //! <https://learn.microsoft.com/dax/last-function-dax>): a real visual's grouping columns can
 //! order differently and select another row. The other navigation and aggregate functions accept
-//! `orderBy`/`blanks` and keep model order. `reset` is accepted and ignored everywhere: the flat
-//! axis has no column hierarchy to reset by.
+//! `orderBy`/`blanks` and keep model order; an omitted or `KEEP` ordering also keeps model order,
+//! while an explicit ordering is applied. `reset` is a no-op for the zero, BLANK and `NONE` values
+//! the flat axis has nothing to reset by; every other reset needs a column hierarchy the flat axis
+//! does not model, so it is reported as an error.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
