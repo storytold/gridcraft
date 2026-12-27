@@ -1494,31 +1494,49 @@ pub struct RelationshipIndex {
 impl RelationshipIndex {
     /// Row ids in the `from` table whose key equals `key`; empty when there is no match.
     ///
-    /// Keys are normalized the same way the index is built (`value::relationship_key`), so a
-    /// caller can probe with a folded key and still join an `Integer` key to a `Decimal` or
-    /// `Currency` one and `"east"` to `"East"`.
+    /// An exact stored key selects its own representation-specific bucket, matching the raw map
+    /// that [`Self::from_key_count`] counts; keys the normalized rule folds and the exact map does
+    /// not hold fall back to the normalized collation bucket. Callers joining with the model's
+    /// folded key (`value::relationship_key`) use [`Self::rows_from_normalized`] so a case-folded
+    /// probe joins every spelling of the key.
     pub fn rows_from(&self, key: &ScalarKey) -> &[usize] {
         if crate::value::is_nan_key(key) {
             return &[];
         }
-        // The normalized index is authoritative: an exact bucket holds only the rows spelled
-        // that way, while the normalized bucket also holds the rows a case-folded probe joins.
-        match self.from_rows_normalized.get(&crate::value::folded_key(key)) {
+        match self.from_rows.get(key) {
             Some(rows) => rows.as_slice(),
-            // A value the normalized rule cannot fold still has its exact bucket.
-            None => self.from_rows.get(key).map(Vec::as_slice).unwrap_or(&[]),
+            None => self.rows_from_normalized(key),
         }
     }
 
+    /// Row ids in the `from` table whose key folds to `key`'s normalized value; empty on no match.
+    pub fn rows_from_normalized(&self, key: &ScalarKey) -> &[usize] {
+        if crate::value::is_nan_key(key) {
+            return &[];
+        }
+        self.from_rows_normalized.get(&crate::value::folded_key(key)).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     /// Row ids in the `to` table whose key equals `key`; empty when there is no match.
+    ///
+    /// Exact stored keys select their own bucket; other keys fall back to the normalized bucket.
+    /// Use [`Self::rows_to_normalized`] for model-collation joins with a folded probe.
     pub fn rows_to(&self, key: &ScalarKey) -> &[usize] {
         if crate::value::is_nan_key(key) {
             return &[];
         }
-        match self.to_rows_normalized.get(&crate::value::folded_key(key)) {
+        match self.to_rows.get(key) {
             Some(rows) => rows.as_slice(),
-            None => self.to_rows.get(key).map(Vec::as_slice).unwrap_or(&[]),
+            None => self.rows_to_normalized(key),
         }
+    }
+
+    /// Row ids in the `to` table whose key folds to `key`'s normalized value; empty on no match.
+    pub fn rows_to_normalized(&self, key: &ScalarKey) -> &[usize] {
+        if crate::value::is_nan_key(key) {
+            return &[];
+        }
+        self.to_rows_normalized.get(&crate::value::folded_key(key)).map(Vec::as_slice).unwrap_or(&[])
     }
 
     /// The number of distinct key values on the `from` side.

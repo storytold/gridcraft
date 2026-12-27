@@ -1036,3 +1036,56 @@ fn direct_blank_filter_sees_the_dimension_virtual_blank_member() {
     let value = evaluate_with_model(&model, "ISBLANK(MAXX(FILTERS(Product[ProductKey]), Product[ProductKey]))", blank).expect("FILTERS value");
     assert_eq!(value, Scalar::Boolean(true), "the single filtered value is BLANK");
 }
+
+#[test]
+fn userelationship_activates_the_virtual_blank_member_relationship() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Alt".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(99)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "K".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Alt".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "Key".into(),
+                to_table: "Dim".into(),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "Alt".into(),
+                to_table: "Dim".into(),
+                to_column: "Alt".into(),
+                bidirectional: false,
+                inactive: true,
+            },
+        ],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    assert_eq!(
+        evaluate_with_model(
+            &model,
+            "CALCULATE(COUNTROWS(VALUES(Dim[Alt])), USERELATIONSHIP(Fact[Alt], Dim[Alt]), TREATAS({BLANK()}, Dim[Alt]))",
+            FilterContext::default()
+        )
+        .expect("evaluates"),
+        Scalar::Integer(1)
+    );
+}

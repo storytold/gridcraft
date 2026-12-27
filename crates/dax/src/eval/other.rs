@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use crate::ast::Literal;
 use crate::value::{ScalarKey, folded_key};
 
+use super::filter::single_filter_value;
 use super::support::{args, eval_all, eval_table, frame_for_at, frame_for_index, table_fingerprint, total_order};
 use super::*;
 
@@ -971,13 +972,7 @@ fn current_row_index(
     // row frame holds falls back to its singleton filter (the row context and the filter context
     // may each pin part of the relation's identity).
     let identity_value = |source: usize, column: usize| -> Option<Scalar> {
-        ctx.rows.iter().rev().find_map(|frame| frame.get_in(source, column).cloned()).or_else(|| {
-            ctx.filters
-                .filters
-                .get(&(source, column))
-                .filter(|values| values.len() == 1)
-                .and_then(|values| values.iter().next().map(ScalarKey::to_scalar))
-        })
+        ctx.rows.iter().rev().find_map(|frame| frame.get_in(source, column).cloned()).or_else(|| single_filter_value(ctx, source, column))
     };
     // Every identity column, `MATCHBY` and `PARTITIONBY` alike, keeps BLANK apart from zero; text
     // still matches case-insensitively under the model collation.
@@ -1043,21 +1038,15 @@ fn current_row_index(
                 if ctx.rows.iter().any(|frame| frame.get_in(source, column).is_some()) {
                     continue;
                 }
-                if let Some(values) = ctx.filters.filters.get(&(source, column))
-                    && values.len() == 1
-                    && let Some(value) = values.iter().next()
-                {
-                    wanted.push(((source, column), value.to_scalar()));
+                if let Some(value) = single_filter_value(ctx, source, column) {
+                    wanted.push(((source, column), value));
                 }
             }
         }
     } else {
         for &(source, column) in &origins {
-            if let Some(values) = ctx.filters.filters.get(&(source, column))
-                && values.len() == 1
-                && let Some(value) = values.iter().next()
-            {
-                wanted.push(((source, column), value.to_scalar()));
+            if let Some(value) = single_filter_value(ctx, source, column) {
+                wanted.push(((source, column), value));
             }
         }
     }

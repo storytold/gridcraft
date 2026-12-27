@@ -776,10 +776,9 @@ fn nonblank(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, first: bo
     }
 
     for (key, value) in entries {
-        // The whole context is saved and put back: `set` also touches state beside the column's
-        // filter (a membership derived from it), which restoring the one map entry would lose for
-        // the rest of the measure.
-        let previous = ctx.filters.clone();
+        // Snapshot only the filter state `set` changes: the target column's entry plus any
+        // membership storing an origin on it, without copying unrelated filter sets per candidate.
+        let snapshot = ctx.filters.snapshot_column_set(table, column);
         // `FilterContext::set` folds the key the same way the filter's `matches` does, so a
         // mixed-case text candidate still selects its rows.
         ctx.filters.set(table, column, [key]);
@@ -788,7 +787,7 @@ fn nonblank(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, first: bo
         ctx.rows.push(derived_row_frame(Some(table), vec![column_name.clone()], vec![value.clone()], vec![Some((table, column))]));
         let evaluated = ev.eval(expression, ctx);
         ctx.rows.pop();
-        ctx.filters = previous;
+        ctx.filters.restore_column_snapshot(snapshot);
         if !is_blank_scalar(&evaluated?) {
             return Ok(TableValue::new(vec![TableColumn { name: column_name }], vec![vec![value]]).with_lineage(table));
         }

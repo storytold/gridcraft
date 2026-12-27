@@ -666,4 +666,9 @@ mod inner {
             other => panic!("expected decimal, got {other:?}"),
         }
     }
+
+    #[test]
+    fn percentile_interpolation_retains_the_subtraction_residual() {
+        assert_eq!(eval("PERCENTILEX.INC({-9007199254740992, 27021597764222980}, [Value], 0.25)"), Ok(Scalar::Decimal(1.0)));
+    }
 }

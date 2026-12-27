@@ -724,8 +724,22 @@ impl Parser {
                 if matches!(self.peek(), TokenKind::LParen) {
                     // The function form `NOT(<logical>)` is a primary: its result is the operand of
                     // any following binary operator, so `NOT(FALSE()) IN {TRUE()}` negates FALSE
-                    // before the `IN` applies.
-                    return self.call(Name::bare("NOT".to_string()), token.span);
+                    // before the `IN` applies. A single binary operand reparses as the prefix
+                    // unary node that prints with parentheses (`NOT (a && b)`), keeping
+                    // caller-built unary `NOT` trees round-trippable.
+                    let expression = self.call(Name::bare("NOT".to_string()), token.span)?;
+                    if let ExprKind::Call(Call { args, .. }) = &expression.kind
+                        && args.len() == 1
+                        && matches!(
+                            &args[0].kind,
+                            ExprKind::Binary { op, .. } if op.precedence() < UnaryOp::Not.precedence()
+                        )
+                    {
+                        let operand = args[0].clone();
+                        let span = token.span.to(operand.span);
+                        return Ok(Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(operand) }, span));
+                    }
+                    return Ok(expression);
                 }
                 let operand = self.expr(UnaryOp::Not.precedence())?;
                 let span = token.span.to(operand.span);

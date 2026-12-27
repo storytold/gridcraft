@@ -27,6 +27,21 @@ use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fol
 /// cartesian product of column domains is unbounded otherwise.
 const MAX_GROUP_ROWS: usize = 250_000;
 
+/// Hard cap on the scalar payload a grouping function retains. A row count alone does not bound
+/// the bytes copied into the output: a thousand groups carrying a megabyte string each would clone
+/// a gigabyte.
+const MAX_SUMMARIZE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Charges one retained summary row against the aggregate payload budget.
+fn charge_summarize_bytes(retained: &mut usize, row: &[Scalar], name: &str) -> Result<(), EvalError> {
+    let bytes = row.iter().fold(0usize, |total, value| total.saturating_add(crate::eval::scalar_bytes(value)));
+    if retained.saturating_add(bytes) > MAX_SUMMARIZE_BYTES {
+        return Err(EvalError::new(format!("{name} result is too large to materialize")));
+    }
+    *retained = retained.saturating_add(bytes);
+    Ok(())
+}
+
 thread_local! {
     /// Group rows pushed by `GROUPBY` while its added expressions are evaluated. `CURRENTGROUP()`
     /// is only valid there; evaluation is single-threaded, so a thread-local stack is enough. The
@@ -1017,6 +1032,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     for (name, _) in &parsed.expressions {
         columns.push(TableColumn { name: name.clone() });
     }
+    let mut retained_bytes = 0usize;
     let mut output = Vec::with_capacity(rows.len());
     // The selection an inferred `ALLSELECTED` window relation restores: the evaluated table
     // argument's rows, not the current group's row filters. No extension evaluates it, so skip
@@ -1048,6 +1064,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
                 }
             }
         }
+        charge_summarize_bytes(&mut retained_bytes, &row, "SUMMARIZE")?;
         output.push(row);
     }
     let origins: Vec<Option<(usize, usize)>> =
@@ -1056,6 +1073,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
 }
 
 fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+    let mut retained_bytes = 0usize;
     let Some(first) = args.first() else {
         return Err(EvalError::new("GROUPBY needs a table"));
     };
@@ -1086,6 +1104,7 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         for (_, expression) in &parsed.expressions {
             row.push(eval_in_group(ev, ctx, expression, &group_filters, &[], None)?);
         }
+        charge_summarize_bytes(&mut retained_bytes, &row, "GROUPBY")?;
         let output_columns = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
         let origins = parsed.expressions.iter().map(|_| None).collect();
         return Ok(TableValue::new(output_columns, vec![row]).with_column_origins(origins));
@@ -1119,6 +1138,7 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
                 }
             }
         }
+        charge_summarize_bytes(&mut retained_bytes, &row, "GROUPBY")?;
         rows.push(row);
     }
     let origins: Vec<Option<(usize, usize)>> = columns
@@ -1294,6 +1314,9 @@ enum EvaluatedFilter {
     Treatas { table: TableValue, targets: Vec<(usize, usize)> },
     ColumnEquals { table: usize, column: usize, keys: BTreeSet<ScalarKey> },
     Table(TableValue),
+    RemoveAll,
+    RemoveTable(usize),
+    RemoveColumns(Vec<(usize, usize)>),
 }
 
 /// Applies one filter argument to `filters`.
@@ -1326,6 +1349,19 @@ fn evaluate_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context) 
             "KEEPFILTERS" => {
                 let inner = args.first().ok_or_else(|| EvalError::new("KEEPFILTERS needs a table filter"))?;
                 return Ok(EvaluatedFilter::KeepFilters(Box::new(evaluate_filter_arg(ev, inner, ctx)?)));
+            }
+            "REMOVEFILTERS" => {
+                if args.is_empty() {
+                    return Ok(EvaluatedFilter::RemoveAll);
+                }
+                if let Some(BoundExpr::Table(table)) = args.first()
+                    && args.len() == 1
+                {
+                    return Ok(EvaluatedFilter::RemoveTable(*table));
+                }
+                let columns =
+                    args.iter().map(|arg| resolve_column(ev, arg).map(|column| (column.table, column.column))).collect::<Result<Vec<_>, _>>()?;
+                return Ok(EvaluatedFilter::RemoveColumns(columns));
             }
             "TREATAS" => {
                 let table = ev.eval_table(args.first().ok_or_else(|| EvalError::new("TREATAS needs a table"))?, ctx)?;
@@ -1416,6 +1452,9 @@ fn apply_evaluated_filter(
         EvaluatedFilter::Table(table) => {
             apply_table_values(ev, table, filters, Some(inherited), true)?;
         }
+        EvaluatedFilter::RemoveAll => filters.clear_inherited(),
+        EvaluatedFilter::RemoveTable(table) => filters.remove_inherited_table(*table),
+        EvaluatedFilter::RemoveColumns(columns) => filters.remove_inherited_columns(columns),
     }
     Ok(())
 }
@@ -2162,6 +2201,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     let single_table = single_group_table(&parsed);
 
     let mut rows: Vec<Vec<Scalar>> = Vec::new();
+    let mut retained_bytes = 0usize;
     for selection in rollup_selections(&parsed.dimensions)? {
         let rolled = rolled_columns(&parsed.dimensions, &selection);
         let (selection_filters, level_filters) =
@@ -2171,6 +2211,14 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         let auto_exist = single_table.and_then(|table| single_table_projection(ev, &parsed, &rolled, table, &level_filters));
         let per_table =
             if auto_exist.is_none() && single_table.is_none() { per_table_projections(ev, &parsed, &rolled, &level_filters) } else { Vec::new() };
+        // An empty projection admits no group tuple at all, so skip it before multiplying counts:
+        // `.max(1)` would turn it into a non-zero product and could reject the layout as too large.
+        if auto_exist.as_ref().is_some_and(|(_, projections)| projections.is_empty()) {
+            continue;
+        }
+        if per_table.iter().any(|(_, tuples)| tuples.is_empty()) {
+            continue;
+        }
         // The cap counts distinct tuples after same-table auto-exist: for a multi-table layout
         // that is the cross product of the per-table projections, not the raw domain product.
         let candidate_count = if let Some((_, projections)) = &auto_exist {
@@ -2210,6 +2258,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             if rows.len() >= MAX_GROUP_ROWS {
                 return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
             }
+            charge_summarize_bytes(&mut retained_bytes, &row, "SUMMARIZECOLUMNS")?;
             rows.push(row);
         }
     }

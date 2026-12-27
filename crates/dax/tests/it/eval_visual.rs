@@ -703,4 +703,25 @@ mod inner {
         let index = table.column_index("R").expect("R column");
         assert_eq!(table.rows[5][index], Scalar::Decimal(1.0));
     }
+
+    #[test]
+    fn navigation_prefers_the_validated_source_axis_over_a_sorted_position() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Axis".into(),
+                columns: vec![ModelColumn { name: "V".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(5)], vec![Scalar::Integer(5)], vec![Scalar::Integer(5)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Axis, \"R\", NEXT(Axis[V], 1, ROWS, ORDERBY(COUNTROWS(RANGE(-3)), DESC)))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let index = table.column_index("R").expect("R column");
+        let values: Vec<Scalar> = table.rows.iter().map(|row| row.get(index).cloned().unwrap()).collect();
+        assert_eq!(values, vec![Scalar::Blank, Scalar::Integer(5), Scalar::Integer(5)], "{values:?}");
+    }
 }

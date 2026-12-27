@@ -342,6 +342,7 @@ fn sample_direction(expr: &Expr) -> bool {
         ExprKind::Literal(Literal::Integer(value)) => *value == 0 || *value == 1,
         ExprKind::Literal(Literal::Decimal(value)) => *value == 0.0 || *value == 1.0,
         ExprKind::Literal(Literal::String(word)) => word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC"),
+        ExprKind::Call(call) if call.args.is_empty() => call.name.text.eq_ignore_ascii_case("TRUE") || call.name.text.eq_ignore_ascii_case("FALSE"),
         _ => false,
     }
 }

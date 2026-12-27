@@ -497,10 +497,21 @@ fn percentile_result(observations: &mut [StatValue], k: f64, exclusive: bool, na
                 // `f64::midpoint` is correctly rounded, avoiding the intermediate subnormal
                 // rounding in `low + (high - low) * 0.5`.
                 low.midpoint(high)
-            } else if difference.is_finite() {
+            } else if !difference.is_finite() {
+                low * (1.0 - fraction) + high * fraction
+            } else if difference.abs() < f64::MIN_POSITIVE {
                 fraction.mul_add(difference, low)
             } else {
-                low * (1.0 - fraction) + high * fraction
+                // Compensated interpolation keeps the subtraction and product residuals of
+                // far-apart endpoints, matching `beta_inv`.
+                let shifted = difference - high;
+                let difference_rounding = (high - (difference - shifted)) - (low + shifted);
+                let product = fraction * difference;
+                let product_rounding = fraction.mul_add(difference, -product);
+                let sum = low + product;
+                let split = sum - low;
+                let sum_rounding = (low - (sum - split)) + (product - split);
+                sum + (sum_rounding + product_rounding + fraction * difference_rounding)
             };
             Ok(Scalar::Decimal(value))
         }
@@ -777,6 +788,15 @@ fn constant_order(expr: &BoundExpr) -> Option<SortOrder> {
             if text.eq_ignore_ascii_case("ASC") {
                 Some(SortOrder::Ascending)
             } else if text.eq_ignore_ascii_case("DESC") {
+                Some(SortOrder::Descending)
+            } else {
+                None
+            }
+        }
+        BoundExpr::Call { spec, args } if args.is_empty() => {
+            if spec.name.eq_ignore_ascii_case("TRUE") {
+                Some(SortOrder::Ascending)
+            } else if spec.name.eq_ignore_ascii_case("FALSE") {
                 Some(SortOrder::Descending)
             } else {
                 None

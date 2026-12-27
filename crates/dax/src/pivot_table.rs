@@ -353,6 +353,11 @@ struct Plan<'a> {
     /// ordinary label keeps the label-only filter and `ALL`/`REMOVEFILTERS` on the label still
     /// reach the total. Built once per render.
     related_key_sets: BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<ScalarKey>>>,
+    /// For a multi-hop related group field, the source-table keys (on its first hop column) whose
+    /// complete hop chain ends in each label that a BLANK-key row at any intermediate hop also
+    /// reaches. Narrowing the first source key set excludes orphan source rows that an
+    /// intermediate BLANK-key row would otherwise admit into a non-BLANK label cell.
+    related_source_key_sets: BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<ScalarKey>>>,
     /// For each related group field with a slicer that lacks BLANK, what its BLANK leaf narrows to.
     /// Built once per render.
     blank_leaves: BTreeMap<(usize, usize), BlankLeaf>,
@@ -436,6 +441,14 @@ impl<'a> Plan<'a> {
                 related_key_sets.entry(key).or_insert_with(|| field_key_sets(model, field));
             }
         }
+        let mut related_source_key_sets: BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<ScalarKey>>> = BTreeMap::new();
+        let hop_lookups = hop_key_lookups(model, row_fields.iter().chain(&column_fields));
+        for field in row_fields.iter().chain(&column_fields) {
+            let key = (field.field.table, field.field.column);
+            if field.hops.len() > 1 {
+                related_source_key_sets.entry(key).or_insert_with(|| field_source_key_sets(model, table, field, &hop_lookups));
+            }
+        }
         let mut blank_leaves: BTreeMap<(usize, usize), BlankLeaf> = BTreeMap::new();
         let mut blank_source_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
         for field in row_fields.iter().chain(&column_fields) {
@@ -468,6 +481,7 @@ impl<'a> Plan<'a> {
             filters,
             merged_slicers,
             related_key_sets,
+            related_source_key_sets,
             blank_leaves,
             blank_source_keys,
         })
@@ -693,6 +707,15 @@ impl<'a> Plan<'a> {
                     }
                     return;
                 }
+            } else if field.hops.len() > 1 {
+                narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));
+                // A multi-hop label reached by a path with a BLANK key at any hop also narrows the
+                // first-hop source key to the complete chains that end in this label, so an
+                // intermediate BLANK-key row cannot admit orphan source rows into the cell.
+                if let (Some(keys), Some(first)) = (self.related_source_key_sets.get(&key).and_then(|sets| sets.get(&folded)), field.hops.first()) {
+                    context.set_membership(self.table, first.from_column, key, keys, &folded);
+                }
+                return;
             } else if hop.to_column != field.field.column {
                 narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));
                 // Only a label a BLANK-key row shares needs its row identity; an ordinary label
@@ -1168,7 +1191,9 @@ fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &
         if key == ScalarKey::Blank {
             return Scalar::Blank;
         }
-        let Some(next) = storage.relationships().get(hop.relationship).and_then(|relationship| relationship.rows_to(&key).first().copied()) else {
+        let Some(next) =
+            storage.relationships().get(hop.relationship).and_then(|relationship| relationship.rows_to_normalized(&key).first().copied())
+        else {
             return Scalar::Blank;
         };
         current_table = hop.to_table;
@@ -1209,6 +1234,53 @@ fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar],
 /// Key indexes for the model-row grouping path, one per distinct hop: `(to_table, to_column)` to
 /// the lowest row id carrying each key.
 type HopKeyLookups = BTreeMap<(usize, usize), BTreeMap<ScalarKey, usize>>;
+
+/// For a multi-hop field, maps each ambiguous label (a label reached from a row whose key is BLANK
+/// or missing at some hop) to the source-table first-hop keys whose complete chain ends in that
+/// label. Source rows whose first key is BLANK, NaN, unmatched at any hop, or that end in another
+/// label are excluded.
+fn field_source_key_sets(model: &DataModel, source: usize, field: &BoundField, lookups: &HopKeyLookups) -> BTreeMap<ScalarKey, BTreeSet<ScalarKey>> {
+    let mut sets: BTreeMap<ScalarKey, BTreeSet<ScalarKey>> =
+        orphan_admitting_labels(model, field).into_iter().map(|label| (label, BTreeSet::new())).collect();
+    let (Some(first), Some(source_table)) = (field.hops.first(), model.tables.get(source)) else { return sets };
+    for row in &source_table.rows {
+        let Some(raw) = row.get(first.from_column) else { continue };
+        let first_key = crate::value::relationship_key(raw);
+        if first_key == ScalarKey::Blank || crate::value::is_nan_key(&first_key) {
+            continue;
+        }
+        let mut current_key = first_key;
+        let mut label = None;
+        let mut joined = true;
+        for (index, hop) in field.hops.iter().enumerate() {
+            let Some(row_id) = lookups.get(&(hop.to_table, hop.to_column)).and_then(|index_map| index_map.get(&current_key)).copied() else {
+                joined = false;
+                break;
+            };
+            let Some(found) = model.tables.get(hop.to_table).and_then(|table| table.rows.get(row_id)) else {
+                joined = false;
+                break;
+            };
+            if index + 1 == field.hops.len() {
+                label = Some(crate::value::folded_key(&ScalarKey::from(found.get(field.field.column).unwrap_or(&Scalar::Blank))));
+            } else {
+                let next_key = found.get(field.hops[index + 1].from_column).map(crate::value::relationship_key).unwrap_or(ScalarKey::Blank);
+                if next_key == ScalarKey::Blank || crate::value::is_nan_key(&next_key) {
+                    joined = false;
+                    break;
+                }
+                current_key = next_key;
+            }
+        }
+        if joined
+            && let Some(label) = label
+            && let Some(entry) = sets.get_mut(&label)
+        {
+            entry.insert(ScalarKey::from(raw));
+        }
+    }
+    sets
+}
 
 /// For `field`'s dimension table rows, maps each folded label that a physical BLANK-key row shares
 /// with keyed rows to the non-BLANK relationship keys of those keyed rows. A cell for such a label

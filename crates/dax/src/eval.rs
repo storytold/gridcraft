@@ -280,6 +280,14 @@ pub struct FilterContext {
     membership: BTreeMap<(usize, usize), Membership>,
 }
 
+/// The filter state one `set` on a target column can touch, saved so a candidate evaluation can
+/// restore it without cloning unrelated filters.
+pub(crate) struct ColumnFilterSnapshot {
+    target: (usize, usize),
+    entries: Vec<((usize, usize), Option<Membership>, Option<BTreeSet<ScalarKey>>)>,
+    sibling: bool,
+}
+
 /// One membership restriction on a key column and the label filters it was derived from.
 #[derive(Clone, Debug, PartialEq)]
 struct Membership {
@@ -408,6 +416,51 @@ impl FilterContext {
     /// Sets a column filter. The keys keep their own variant and spelling; `matches` compares the
     /// represented values through [`folded_key`] (case-insensitive text, numeric value across
     /// variants) instead of the stored representation.
+    /// Captures the target column's filter and the membership entries a [`Self::set`] on it would
+    /// change, including the membership stored on the column itself.
+    pub(crate) fn snapshot_column_set(&self, table: usize, column: usize) -> ColumnFilterSnapshot {
+        let target = (table, column);
+        let mut keys: BTreeSet<(usize, usize)> = BTreeSet::new();
+        keys.insert(target);
+        for (key, entry) in &self.membership {
+            if entry.origins.iter().any(|(origin, _, _)| *origin == target) {
+                keys.insert(*key);
+            }
+        }
+        let entries = keys
+            .into_iter()
+            .map(|key| (key, self.membership.get(&key).cloned(), self.filters.get(&key).cloned()))
+            .collect();
+        ColumnFilterSnapshot { target, entries, sibling: self.sibling_columns.contains(&target) }
+    }
+
+    /// Restores the entries captured by [`Self::snapshot_column_set`] after a candidate evaluation.
+    pub(crate) fn restore_column_snapshot(&mut self, snapshot: ColumnFilterSnapshot) {
+        for (key, membership, filter) in snapshot.entries {
+            match membership {
+                Some(entry) => {
+                    self.membership.insert(key, entry);
+                }
+                None => {
+                    self.membership.remove(&key);
+                }
+            }
+            match filter {
+                Some(values) => {
+                    self.filters.insert(key, values);
+                }
+                None => {
+                    self.filters.remove(&key);
+                }
+            }
+        }
+        if snapshot.sibling {
+            self.sibling_columns.insert(snapshot.target);
+        } else {
+            self.sibling_columns.remove(&snapshot.target);
+        }
+    }
+
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
         let target = (table, column);
         self.drop_membership_origins(|_, origin| origin == target);
@@ -425,6 +478,59 @@ impl FilterContext {
         self.filters.retain(|(t, _), _| *t != table);
         self.tuples.remove(&table);
         self.sibling_columns.retain(|(t, _)| *t != table);
+    }
+
+    /// Removes inherited filters on `columns`, leaving filters a sibling argument installed in
+    /// the same call untouched, for `REMOVEFILTERS` filter arguments of `SUMMARIZECOLUMNS`.
+    pub(crate) fn remove_inherited_columns(&mut self, columns: &[(usize, usize)]) {
+        for &(table, column) in columns {
+            if !self.sibling_columns.contains(&(table, column)) {
+                self.remove_column(table, column);
+            }
+        }
+    }
+
+    /// Removes inherited filters on every column of `table`, leaving sibling arguments untouched.
+    pub(crate) fn remove_inherited_table(&mut self, table: usize) {
+        let mut targets: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for key in self.filters.keys().chain(self.membership.keys()) {
+            if key.0 == table {
+                targets.insert(*key);
+            }
+        }
+        for (table_index, groups) in &self.tuples {
+            if *table_index == table {
+                for group in groups {
+                    for column in &group.columns {
+                        targets.insert((*table_index, *column));
+                    }
+                }
+            }
+        }
+        for (filter_table, column) in targets {
+            if !self.sibling_columns.contains(&(filter_table, column)) {
+                self.remove_column(filter_table, column);
+            }
+        }
+    }
+
+    /// Removes every inherited filter in this context, leaving sibling arguments untouched.
+    pub(crate) fn clear_inherited(&mut self) {
+        let mut targets: BTreeSet<(usize, usize)> = BTreeSet::new();
+        targets.extend(self.filters.keys().copied());
+        targets.extend(self.membership.keys().copied());
+        for (table, groups) in &self.tuples {
+            for group in groups {
+                for column in &group.columns {
+                    targets.insert((*table, *column));
+                }
+            }
+        }
+        for (table, column) in targets {
+            if !self.sibling_columns.contains(&(table, column)) {
+                self.remove_column(table, column);
+            }
+        }
     }
 
     /// Clears the filter on one column, including that column's part in every multi-column filter
@@ -1112,12 +1218,32 @@ impl<'a> Evaluator<'a> {
         let saved_degraded = saved.as_ref().is_some_and(|saved| saved.state.has_dropped_work());
         let had_saved = saved.is_some();
         let mut previous_active = None;
+        let mut previous_owner = None;
+        let mut switched_out: Option<(String, parent_child::ParentScratchState)> = None;
         if let Some(saved) = saved {
             let scratch = self.parent_scratch_for_thread();
             let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+            previous_owner = guard.active_measure().map(str::to_string);
             previous_active = Some(guard.take_state());
             guard.put_state(saved.state);
+            guard.set_active_measure(Some(name.to_string()));
             guard.arm_reconstruction(limit.saturating_sub(*retries));
+        } else {
+            let scratch = self.parent_scratch_for_thread();
+            let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+            if guard.active_measure() != Some(name) {
+                let active_owner = guard.active_measure().map(str::to_string);
+                let previous = guard.take_state();
+                if let Some(owner) = active_owner {
+                    switched_out = Some((owner, previous));
+                }
+                guard.set_active_measure(Some(name.to_string()));
+            }
+        }
+        if let Some((owner, previous)) = switched_out {
+            // A different measure's active scratch state is parked under that measure so later
+            // cells for it reuse their maps; the current measure starts from fresh scratch.
+            self.park_intrinsic_state(&states, &owner, previous, Vec::new());
         }
         // Classifications held after any attempt, kept past a scratch reset or a restore.
         let mut classified = BTreeMap::new();
@@ -1193,13 +1319,24 @@ impl<'a> Evaluator<'a> {
             }
             let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
             guard.put_state(previous_active.unwrap_or_default());
+            guard.set_active_measure(previous_owner);
         } else if retain_new_state {
             let scratch = self.parent_scratch_for_thread();
             let current = {
                 let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-                guard.take_state()
+                let current = guard.take_state();
+                guard.set_active_measure(None);
+                current
             };
             self.park_intrinsic_state(&states, name, current, parking_touches);
+        } else {
+            // A retry path resets the thread's scratch cache, which also drops its owner; claim
+            // the state left for this measure so its next cell reuses it instead of discarding it.
+            let scratch = self.parent_scratch_for_thread();
+            let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+            if guard.active_measure().is_none() {
+                guard.set_active_measure(Some(name.to_string()));
+            }
         }
         result
     }
@@ -1431,7 +1568,7 @@ impl<'a> Evaluator<'a> {
             }
             // The virtual all-BLANK row of a dimension's active relationship is a member of every
             // column even though no physical row carries it.
-            if self.has_virtual_blank_member(table)
+            if self.has_virtual_blank_member(table, filters)
                 && let Some(model_table) = self.model.tables.get(table)
                 && filters.matches_tuples(table, &vec![Scalar::Blank; model_table.columns.len()])
             {
@@ -1448,7 +1585,7 @@ impl<'a> Evaluator<'a> {
             }
             // The virtual all-BLANK member of a dimension with an active relationship is a value
             // of the column: a direct `{BLANK}` filter selects it even when no physical row has it.
-            if self.has_virtual_blank_member(table) {
+            if self.has_virtual_blank_member(table, filters) {
                 keep(&Scalar::Blank);
             }
         }
@@ -1467,7 +1604,7 @@ impl<'a> Evaluator<'a> {
             return self.direct_filter_values(table, column, filters).is_some_and(|values| values.len() == 1);
         }
         let Some(keys) = filters.visible_filter(table, column) else { return false };
-        let present = self.column_key_set(table, column);
+        let present = self.column_key_set(table, column, filters);
         let mut matched: BTreeSet<ScalarKey> = BTreeSet::new();
         for key in keys {
             let folded = folded_key(key);
@@ -1481,10 +1618,20 @@ impl<'a> Evaluator<'a> {
         matched.len() == 1
     }
 
-    /// Whether `table` has a virtual all-BLANK member for unmatched keys of an active relationship
-    /// whose one side is this table (the member `TREATAS` and relationship propagation admit).
-    pub(crate) fn has_virtual_blank_member(&self, table: usize) -> bool {
-        self.model.relationships.iter().any(|relationship| !relationship.inactive && self.model.table_index(&relationship.to_table) == Some(table))
+    /// The flow in effect for one relationship under `filters`' relationship modifiers.
+    fn effective_relationship_flow(&self, filters: &FilterContext, index: usize, relationship: &crate::model::Relationship) -> RelationshipFlow {
+        filters.relationships.get(&index).copied().unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional))
+    }
+
+    /// Whether `table` has a virtual all-BLANK member for unmatched keys of an effective
+    /// one-to-many relationship whose one side is this table (the member `TREATAS` and
+    /// relationship propagation admit). Relationship modifiers can activate an inactive
+    /// relationship or turn propagation off.
+    pub(crate) fn has_virtual_blank_member(&self, table: usize, filters: &FilterContext) -> bool {
+        self.model.relationships.iter().enumerate().any(|(index, relationship)| {
+            self.effective_relationship_flow(filters, index, relationship).one_to_many
+                && self.model.table_index(&relationship.to_table) == Some(table)
+        })
     }
 
     /// Whether the filter context selects the table's virtual all-BLANK member for `column`: a
@@ -1495,42 +1642,50 @@ impl<'a> Evaluator<'a> {
         let blank_filter = |candidate: usize| {
             filters.filters.get(&(table, candidate)).is_some_and(|keys| keys.iter().any(|key| folded_key(key) == ScalarKey::Blank))
         };
-        let key_selected = self.model.relationships.iter().any(|relationship| {
-            !relationship.inactive
+        let key_selected = self.model.relationships.iter().enumerate().any(|(index, relationship)| {
+            self.effective_relationship_flow(filters, index, relationship).one_to_many
                 && self.model.table_index(&relationship.to_table) == Some(table)
                 && self.model.column_index(table, &relationship.to_column).is_some_and(blank_filter)
         });
         let tuple_selected = self.model.tables.get(table).is_some_and(|model_table| {
             filters.tuples.contains_key(&table) && filters.matches_tuples(table, &vec![Scalar::Blank; model_table.columns.len()])
         });
-        (blank_filter(column) || key_selected || tuple_selected) && self.has_unmatched_relationship_rows(table)
+        (blank_filter(column) || key_selected || tuple_selected) && self.has_unmatched_relationship_rows(table, filters)
     }
 
     /// Whether an active relationship into `table` (or a downstream relationship feeding it) has a
     /// fact row whose key matches no dimension row (a BLANK key or an absent key): only then does
     /// the virtual all-BLANK member actually group unmatched fact rows, directly or inherited
     /// through the downstream virtual BLANK members.
-    fn has_unmatched_relationship_rows(&self, table: usize) -> bool {
+    fn has_unmatched_relationship_rows(&self, table: usize, filters: &FilterContext) -> bool {
         use std::sync::Arc;
+        if !filters.relationships.is_empty() {
+            // Modifiers can activate or disable relationships for this cell, so an unkeyed cache
+            // would return another cell's answer.
+            let mut visited = BTreeSet::new();
+            return self.has_unmatched_relationship_chain(table, filters, &mut visited);
+        }
         type Cache = Arc<std::sync::Mutex<BTreeMap<usize, bool>>>;
         let cache: Cache = self.memoized("unmatched_virtual_blank", || Arc::new(std::sync::Mutex::new(BTreeMap::new())), Arc::clone);
         if let Some(exists) = cache.lock().unwrap_or_else(|poison| poison.into_inner()).get(&table).copied() {
             return exists;
         }
         let mut visited = BTreeSet::new();
-        let exists = self.has_unmatched_relationship_chain(table, &mut visited);
+        let exists = self.has_unmatched_relationship_chain(table, filters, &mut visited);
         cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert(table, exists);
         exists
     }
 
     /// [`Self::has_unmatched_relationship_rows`] walking downstream (many-side) relationships;
     /// `visited` stops bidirectional or cyclic relationship chains from recursing forever.
-    fn has_unmatched_relationship_chain(&self, table: usize, visited: &mut BTreeSet<usize>) -> bool {
+    fn has_unmatched_relationship_chain(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> bool {
         if !visited.insert(table) {
             return false;
         }
-        for relationship in &self.model.relationships {
-            if relationship.inactive || self.model.table_index(&relationship.to_table) != Some(table) {
+        for (index, relationship) in self.model.relationships.iter().enumerate() {
+            if !self.effective_relationship_flow(filters, index, relationship).one_to_many
+                || self.model.table_index(&relationship.to_table) != Some(table)
+            {
                 continue;
             }
             let Some(from) = self.model.table_index(&relationship.from_table) else { continue };
@@ -1559,7 +1714,7 @@ impl<'a> Evaluator<'a> {
                     return true;
                 }
             }
-            if self.has_unmatched_relationship_chain(from, visited) {
+            if self.has_unmatched_relationship_chain(from, filters, visited) {
                 return true;
             }
         }
@@ -1587,13 +1742,15 @@ impl<'a> Evaluator<'a> {
     /// The folded keys of every cell of one model column (a missing cell is BLANK), plus the
     /// virtual all-BLANK member when the table is a dimension with an active relationship, built
     /// once per evaluator.
-    fn column_key_set(&self, table: usize, column: usize) -> std::sync::Arc<BTreeSet<ScalarKey>> {
+    fn column_key_set(&self, table: usize, column: usize, filters: &FilterContext) -> std::sync::Arc<BTreeSet<ScalarKey>> {
         use std::sync::Arc;
         type KeySets = Arc<std::sync::Mutex<BTreeMap<(usize, usize), Arc<BTreeSet<ScalarKey>>>>>;
         let cache: KeySets = self.memoized("column_key_sets", || Arc::new(std::sync::Mutex::new(BTreeMap::new())), Arc::clone);
-        let existing = cache.lock().unwrap_or_else(|poison| poison.into_inner()).get(&(table, column)).cloned();
-        if let Some(set) = existing {
-            return set;
+        if filters.relationships.is_empty() {
+            let existing = cache.lock().unwrap_or_else(|poison| poison.into_inner()).get(&(table, column)).cloned();
+            if let Some(set) = existing {
+                return set;
+            }
         }
         let mut set: BTreeSet<ScalarKey> = match self.model.tables.get(table).filter(|model_table| column < model_table.columns.len()) {
             Some(model_table) => {
@@ -1603,11 +1760,13 @@ impl<'a> Evaluator<'a> {
         };
         // A dimension with an active relationship has the virtual all-BLANK member on every
         // column: `{BLANK}` on it selects a real value even when no physical row carries it.
-        if self.has_virtual_blank_member(table) {
+        if self.has_virtual_blank_member(table, filters) {
             set.insert(ScalarKey::Blank);
         }
         let set = Arc::new(set);
-        cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert((table, column), Arc::clone(&set));
+        if filters.relationships.is_empty() {
+            cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert((table, column), Arc::clone(&set));
+        }
         set
     }
 
@@ -2896,7 +3055,7 @@ impl<'a> Evaluator<'a> {
             // A dimension table with an active many-to-one relationship has a virtual all-BLANK
             // member for unmatched fact keys; TREATAS must admit that member while still rejecting
             // ordinary keys absent from the physical target domain.
-            if self.has_virtual_blank_member(*target_table) {
+            if self.has_virtual_blank_member(*target_table, &ctx.filters) {
                 keys.insert(vec![distinct_key(&Scalar::Blank); positions.len()]);
             }
             allowed.insert(*target_table, keys);
@@ -3717,7 +3876,7 @@ impl<'a> Evaluator<'a> {
             let key = relationship_key(key);
             self.bump(|counters| &counters.relationship_lookups);
             let rows = self.filtered_row_ids(table, filters)?;
-            let found = relationship.rows_to(&key).iter().copied().find(|row| rows.binary_search(row).is_ok());
+            let found = relationship.rows_to_normalized(&key).iter().copied().find(|row| rows.binary_search(row).is_ok());
             // A matching relationship whose key is absent from the filtered rows falls through to
             // the next candidate relationship, like the key-column scan does.
             if let Some(matched) = found
@@ -3755,7 +3914,7 @@ impl<'a> Evaluator<'a> {
             }
             let key = relationship_key(key);
             self.bump(|counters| &counters.relationship_lookups);
-            let candidates = if forward { relationship.rows_to(&key) } else { relationship.rows_from(&key) };
+            let candidates = if forward { relationship.rows_to_normalized(&key) } else { relationship.rows_from_normalized(&key) };
             let rows = self.filtered_row_ids(lineage, filters)?;
             let columns = table_storage.columns().len();
             let matched: Vec<Vec<Scalar>> = candidates

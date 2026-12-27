@@ -502,3 +502,12 @@ fn variable_names_cannot_be_delimited_and_parameter_types_are_checked() {
     assert!(error_message("DEFINE FUNCTION F = (a : TABLE INT64) => a EVALUATE T").contains("only SCALAR"));
     assert!(error_message("DEFINE MEASURE T = 1 EVALUATE T").contains("bracketed measure name"));
 }
+
+#[test]
+fn caller_built_unary_not_of_binary_round_trips() {
+    let operand = parse_expression("TRUE() && FALSE()").expect("operand");
+    let tree = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(operand) }, Span::new(0, 1));
+    let printed = print_expression(&tree);
+    let reparsed = parse_expression(&printed).unwrap_or_else(|error| panic!("printed text failed to parse:\n{printed}\n{error}"));
+    assert_eq!(reparsed.kind, tree.kind, "round-trip changed the tree for:\n{printed}");
+}

@@ -175,6 +175,9 @@ type ParentCache = Arc<Mutex<ParentEntries>>;
 type ParentScratchEntries = VecDeque<(ParentKey, ParentOutcome)>;
 #[derive(Default)]
 pub(crate) struct ParentScratchCache {
+    /// The measure whose state is currently loaded in `entries` and the classifications, so a
+    /// cell for another measure can park it before evaluating instead of inheriting its maps.
+    active_measure: Option<String>,
     entries: ParentScratchEntries,
     /// Nodes whose parent chain reaches a cycle: classified once per hierarchy, or, when a
     /// dropped classification can no longer be recomputed, collected from the per-row walks.
@@ -341,6 +344,16 @@ pub(crate) struct ParentScratchSnapshot {
 }
 
 impl ParentScratchCache {
+    /// The measure currently owning the active scratch state, when one was set by the renderer.
+    pub(crate) fn active_measure(&self) -> Option<&str> {
+        self.active_measure.as_deref()
+    }
+
+    /// Records which measure owns the active scratch state.
+    pub(crate) fn set_active_measure(&mut self, measure: Option<String>) {
+        self.active_measure = measure;
+    }
+
     /// Whether the scratch cache has no state from any hierarchy lookup yet.
     pub(crate) fn is_clean(&self) -> bool {
         self.entries.is_empty()

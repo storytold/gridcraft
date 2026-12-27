@@ -586,6 +586,10 @@ fn t_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Sc
     }
     let value = if probability == 0.5 {
         0.0
+    } else if probability < f64::MIN_POSITIVE {
+        // A subnormal tail quantizes the rounded upper-tail CDF: invert its logarithm instead,
+        // as `T.INV.2T` does.
+        -t_inv_upper_log_tail(probability.ln(), freedom)
     } else if probability < 0.5 {
         -t_inv_upper(probability, freedom)
     } else {

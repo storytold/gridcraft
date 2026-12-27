@@ -3053,4 +3053,45 @@ mod inner {
             assert_eq!(column(&table, "Pick"), vec![Scalar::Decimal(400.0), Scalar::Decimal(400.0), Scalar::Decimal(400.0)], "{function}");
         }
     }
+
+    #[test]
+    fn correlated_apply_constraints_expand_before_an_oversized_unconstrained_prefix() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Big".into(),
+                columns: vec![column("A"), column("B"), column("C")],
+                rows: (1..=1001i64).map(|value| vec![Scalar::Integer(value), Scalar::Integer(value), Scalar::Integer(value)]).collect(),
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let source = "GROUPCROSSAPPLY(Big[A], Big[B], Big[C], \
+             TREATAS(SELECTCOLUMNS(Big, \"A\", Big[A], \"C\", Big[C]), Big[A], Big[C]), \
+             TREATAS(SELECTCOLUMNS(Big, \"B\", Big[B], \"C\", Big[C]), Big[B], Big[C]), \"Mark\", 1)";
+        let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parse")).expect("bind");
+        let table = evaluator(&model).evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(table.rows.len(), 1001);
+    }
+
+    #[test]
+    fn filtercluster_checks_for_an_empty_scan_before_joining_prefixes() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "G".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)]] },
+                ModelTable { name: "X".into(), columns: vec![column("K")], rows: (1..=1001i64).map(|value| vec![Scalar::Integer(value)]).collect() },
+                ModelTable { name: "Y".into(), columns: vec![column("J")], rows: (1..=1000i64).map(|value| vec![Scalar::Integer(value)]).collect() },
+                ModelTable { name: "E".into(), columns: vec![column("L")], rows: Vec::new() },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let source = "FILTERCLUSTER(G[K], \"\", X, Y, E)";
+        let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parse")).expect("bind");
+        let table = evaluator(&model).evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert!(table.rows.is_empty());
+    }
 }

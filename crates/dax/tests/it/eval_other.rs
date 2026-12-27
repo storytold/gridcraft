@@ -1267,4 +1267,26 @@ mod inner {
         let error = evaluator.evaluate_table(&bound).expect_err("overlap budget");
         assert!(error.to_string().contains("work budget"), "{error}");
     }
+
+    #[test]
+    fn rank_reads_a_singleton_identity_from_a_tuple_filter() {
+        assert_eq!(
+            scalar(
+                "CALCULATE(RANK(SKIP, ALL(Sales), ORDERBY(Sales[Amount])), TREATAS(ROW(\"Quantity\", 5, \"Amount\", 10), Sales[Quantity], Sales[Amount]))"
+            ),
+            Scalar::Integer(1)
+        );
+    }
+
+    #[test]
+    fn sample_accepts_function_form_direction_arguments() {
+        let model = model();
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let rows = |direction: &str| {
+            let source = format!("SAMPLE(3, Sales, Sales[Amount], {direction})");
+            let bound = Binder::new(&model).bind_expression(&parse_expression(&source).expect("parse")).expect("bind");
+            evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {error}")).rows
+        };
+        assert_eq!(rows("TRUE()"), rows("TRUE"));
+    }
 }

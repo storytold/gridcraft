@@ -1386,3 +1386,169 @@ fn pivot_cross_returns_blank_for_absent_combinations() {
         "a crossed cell the source never held stays BLANK"
     );
 }
+
+#[test]
+fn firstnonblank_keeps_the_cell_membership_filter_after_its_candidate_loop() {
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ItemKey", "Int64"), column("Amount", "Double")],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(99), Scalar::Integer(40)],
+                    vec![Scalar::Blank, Scalar::Integer(20)],
+                ],
+            },
+            ModelTable {
+                name: "Item".into(),
+                columns: vec![column("ItemKey", "Int64"), column("Name", "String")],
+                rows: vec![vec![Scalar::Blank, Scalar::String("Widget".into())], vec![Scalar::Integer(1), Scalar::String("Widget".into())]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "ItemKey".into(),
+            to_table: "Item".into(),
+            to_column: "ItemKey".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![Measure {
+            name: "Nonblank".into(),
+            formula: "0 * LEN(FIRSTNONBLANK(Item[Name], 1)) + SUM(Sales[Amount])".into(),
+            table: Some("Sales".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = PivotTable::new("nonblank", "Nonblank")
+        .with_row_fields(vec!["Item[Name]".into()])
+        .with_filter(PivotFilter::new("Item[Name]", [Scalar::String("Widget".into())]))
+        .with_grand_totals(true)
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("render");
+    assert_eq!(
+        table.rows,
+        vec![
+            vec![Scalar::Blank, Scalar::Decimal(60.0)],
+            vec![Scalar::String("Widget".into()), Scalar::Decimal(10.0)],
+            vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+        ]
+    );
+}
+
+#[test]
+fn intermediate_blank_key_does_not_leak_orphans_into_a_nonblank_hop_label() {
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+        from_table: from.into(),
+        from_column: from_column.into(),
+        to_table: to.into(),
+        to_column: to_column.into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(99), Scalar::Integer(60)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![column("ProductKey", "Int64"), column("CategoryKey", "Int64")],
+                rows: vec![vec![Scalar::Blank, Scalar::Integer(2)], vec![Scalar::Integer(1), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Category".into(),
+                columns: vec![column("CategoryKey", "Int64"), column("Name", "String")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("X".into())], vec![Scalar::Integer(2), Scalar::String("X".into())]],
+            },
+        ],
+        relationships: vec![
+            relationship("Sales", "ProductKey", "Product", "ProductKey"),
+            relationship("Product", "CategoryKey", "Category", "CategoryKey"),
+        ],
+        measures: vec![Measure {
+            name: "Total Sales".into(),
+            formula: "SUM(Sales[Amount])".into(),
+            table: Some("Sales".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = PivotTable::new("hop", "Total Sales")
+        .with_row_fields(vec!["Category[Name]".into()])
+        .with_grand_totals(true)
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("render");
+    assert_eq!(
+        table.rows,
+        vec![
+            vec![Scalar::Blank, Scalar::Decimal(60.0)],
+            vec![Scalar::String("X".into()), Scalar::Decimal(10.0)],
+            vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+        ]
+    );
+}
+
+#[test]
+fn pivot_measures_do_not_inherit_another_measures_active_path_scratch() {
+    let rows: Vec<Vec<Scalar>> = (0..=1_000_000).map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank]).collect();
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Node".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P1".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P2".into(), data_type: Some("Int64".into()) },
+                ],
+                rows,
+            },
+            ModelTable {
+                name: "S".into(),
+                columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+        ],
+        relationships: Vec::new(),
+        measures: vec![
+            Measure {
+                name: "P2 First".into(),
+                formula: "SUMX(CALCULATETABLE(Node, Node[Id] = 0), 0 + LEN(PATH(Node[Id], Node[P2])))".into(),
+                table: Some("Node".into()),
+                format: None,
+                expr: None,
+            },
+            Measure {
+                name: "P1 First".into(),
+                formula: "SUMX(CALCULATETABLE(Node, Node[Id] = 0), 0 + LEN(PATH(Node[Id], Node[P1])))".into(),
+                table: Some("Node".into()),
+                format: None,
+                expr: None,
+            },
+        ],
+    };
+    model.parse_formulas().expect("model parses");
+    let expected_p2 = pivot_cross(&model, "P2 First", &[], &[]).expect("P2 alone").rows[0][0].clone();
+    let expected_p1 = pivot_cross(&model, "P1 First", &[], &[]).expect("P1 alone").rows[0][0].clone();
+    let rendered = PivotTable::new("two paths", "P2 First")
+        .with_source_table("S")
+        .with_row_fields(vec!["S[K]".into()])
+        .with_values(vec!["P2 First".into(), "P1 First".into()])
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("each measure starts from clean scratch");
+    assert_eq!(
+        rendered.rows,
+        vec![vec![Scalar::Integer(1), expected_p2.clone(), expected_p1.clone()], vec![Scalar::Integer(2), expected_p2, expected_p1],]
+    );
+}

@@ -826,4 +826,12 @@ mod inner {
         let table = evaluator.evaluate_table(&bound).expect("LINEST evaluates");
         assert_eq!(cell(&table, "FStatistic"), 0.0);
     }
+
+    #[test]
+    fn t_inv_subnormal_probability_uses_the_log_tail_inverse() {
+        let left = number("T.INV(1e-323, 3)");
+        let right = -number("T.INV.2T(2e-323, 3)");
+        assert!(left.is_finite() && left < 0.0, "T.INV = {left}");
+        assert!((left - right).abs() <= right.abs() * 1e-9, "T.INV = {left}, -T.INV.2T = {right}");
+    }
 }

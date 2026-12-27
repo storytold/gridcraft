@@ -1660,4 +1660,52 @@ mod inner {
              CROSSFILTER(Fact[Ship], Dim[Key], NONE))");
         assert_eq!(ship_only.rows, vec![vec![text("Alt"), money(20.0)], vec![text("Ship"), money(10.0)]]);
     }
+
+    #[test]
+    fn summarize_columns_removefilters_removes_only_the_inherited_filter() {
+        let table = eval_table(
+            "CALCULATETABLE(SUMMARIZECOLUMNS(Sales[Region], REMOVEFILTERS(Sales[Region]), \"N\", COUNTROWS(Sales)), \
+             Sales[Region] = \"East\")",
+        )
+        .expect("REMOVEFILTERS filter argument");
+        assert_eq!(table.rows.len(), 4, "the inherited East filter no longer restricts the groups: {:?}", table.rows);
+    }
+
+    #[test]
+    fn summarize_columns_skips_an_empty_projection_before_counting_products() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                table("X", vec![column("K")], (1..=501i64).map(|value| vec![int(value)]).collect()),
+                table("Y", vec![column("K")], (1..=501i64).map(|value| vec![int(value)]).collect()),
+                table("Z", vec![column("K")], Vec::new()),
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let expr = parse_expression("SUMMARIZECOLUMNS(X[K], Y[K], Z[K])").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect("empty selection");
+        assert!(table.rows.is_empty());
+    }
+
+    #[test]
+    fn summarize_columns_charges_the_retained_payload_budget() {
+        let payload = "x".repeat(1024 * 1024);
+        let mut model = DataModel {
+            tables: vec![table(
+                "Big",
+                vec![column("K", "Int64"), column("Payload", "String")],
+                (0..70i64).map(|value| vec![int(value), Scalar::String(payload.clone())]).collect(),
+            )],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let expr = parse_expression("SUMMARIZECOLUMNS(Big[K], \"Payload\", Big[Payload])").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("payload budget");
+        assert!(error.to_string().contains("too large to materialize"), "{error}");
+    }
 }

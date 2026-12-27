@@ -178,7 +178,7 @@ fn logical_operators_and_not_precedence() {
         ("NOT TRUE = FALSE", "NOT TRUE = FALSE"),
         ("NOT (TRUE = FALSE)", "NOT(TRUE = FALSE)"),
         ("NOT TRUE && FALSE", "NOT TRUE && FALSE"),
-        ("NOT (TRUE && FALSE)", "NOT(TRUE && FALSE)"),
+        ("NOT (TRUE && FALSE)", "NOT (TRUE && FALSE)"),
         ("NOT NOT TRUE", "NOT NOT TRUE"),
     ] {
         assert_eq!(round_trip(src), canonical, "{src}");
@@ -199,11 +199,11 @@ fn logical_operators_and_not_precedence() {
     assert!(matches!(&expr.kind, ExprKind::Unary { op: UnaryOp::Not, expr: inner }
         if matches!(&inner.kind, ExprKind::Binary { op: BinaryOp::Eq, .. })));
 
-    // `NOT` followed by `(` is the function form, so its parenthesized operand is one argument.
+    // A parenthesized lower-precedence binary operand lowers to the prefix unary over that
+    // expression, so the printed unary tree (`NOT (a && b)`) round-trips to the same shape.
     let expr = expression("NOT (TRUE && FALSE)");
-    assert!(matches!(&expr.kind, ExprKind::Call(call)
-        if call.name.text.eq_ignore_ascii_case("NOT")
-            && matches!(&call.args[0].kind, ExprKind::Binary { op: BinaryOp::And, .. })));
+    assert!(matches!(&expr.kind, ExprKind::Unary { op: UnaryOp::Not, expr: inner }
+        if matches!(&inner.kind, ExprKind::Binary { op: BinaryOp::And, .. })));
 }
 
 #[test]

@@ -1107,7 +1107,7 @@ fn frame_of_relation(relation: &TableValue, ctx: &Context) -> bool {
 
 /// The single value an outer filter pins on a column; several values leave it open. A column can
 /// also be pinned through a multi-column filter, which restricts it without a per-column entry.
-fn single_filter_value(ctx: &Context, table: usize, column: usize) -> Option<Scalar> {
+pub(crate) fn single_filter_value(ctx: &Context, table: usize, column: usize) -> Option<Scalar> {
     let groups = ctx.filters.tuples.get(&table).filter(|groups| groups.iter().any(|group| group.columns.contains(&column)));
     let Some(groups) = groups else {
         let keys = ctx.filters.filters.get(&(table, column))?;
@@ -1160,7 +1160,9 @@ fn current_entry(
         let Some(frame) = frame else { return Ok(None) };
         for (position, column) in relation.columns.iter().enumerate() {
             let value = if let Some((origin_table, origin_column)) = relation.column_origin(position) {
-                frame.get_in(origin_table, origin_column).cloned()
+                // A mixed-origin relation's columns come from several active frames: resolve each
+                // model-backed column by its recorded origin across the whole stack.
+                ctx.rows.iter().rev().find_map(|candidate| candidate.get_in(origin_table, origin_column).cloned())
             } else if let Some(lineage) = relation.lineage
                 && frame.lineage == Some(lineage)
                 && let Some(model_column) = ev.model().column_index(lineage, &column.name)
@@ -1946,12 +1948,37 @@ fn group_domain(
         }
         domains.push(domain);
     }
+    // Expand domains in an order where each added domain is connected by a constraint to an
+    // already-placed one, so a selective correlation is applied before an unconstrained prefix
+    // grows past the row cap. The final rows are restored to the original domain order below.
+    let mut domain_order: Vec<usize> = Vec::with_capacity(domains.len());
+    let mut placed_positions: BTreeSet<usize> = BTreeSet::new();
+    let mut remaining: Vec<usize> = (0..domains.len()).collect();
+    while !remaining.is_empty() {
+        let pick = remaining
+            .iter()
+            .position(|&domain_index| {
+                let own: BTreeSet<usize> = positions[domain_index].iter().copied().collect();
+                own.iter().any(|position| {
+                    constraints.iter().any(|constraint| {
+                        constraint.positions.contains(position)
+                            && constraint.positions.iter().any(|other| placed_positions.contains(other) && !own.contains(other))
+                    })
+                })
+            })
+            .unwrap_or(0);
+        let domain_index = remaining.remove(pick);
+        placed_positions.extend(positions[domain_index].iter().copied());
+        domain_order.push(domain_index);
+    }
     let mut rows: Vec<Vec<Scalar>> = vec![vec![Scalar::Blank; groups.len()]];
     // The positions of the group tuple that hold a domain value so far; the rest still hold the
     // `Blank` placeholder, which no filter row may be compared against.
     let mut filled = vec![false; groups.len()];
     let mut examined = 0usize;
-    for (domain, positions) in domains.iter().zip(&positions) {
+    for &domain_index in &domain_order {
+        let domain = &domains[domain_index];
+        let positions = &positions[domain_index];
         let filled_before = filled.clone();
         for position in positions {
             filled[*position] = true;
@@ -2077,6 +2104,21 @@ fn group_domain(
             }
         }
         rows = next;
+    }
+    if domain_order.iter().enumerate().any(|(position, &domain)| position != domain) {
+        let ranks: Vec<BTreeMap<Vec<ScalarKey>, usize>> = (0..domains.len())
+            .map(|domain_index| {
+                domains[domain_index].iter().enumerate().map(|(rank, values)| (values.iter().map(distinct_key).collect(), rank)).collect()
+            })
+            .collect();
+        rows.sort_by_key(|row| -> Vec<usize> {
+            (0..domains.len())
+                .map(|domain_index| {
+                    let key: Vec<ScalarKey> = positions[domain_index].iter().map(|&position| distinct_key(&row[position])).collect();
+                    ranks[domain_index].get(&key).copied().unwrap_or(usize::MAX)
+                })
+                .collect()
+        });
     }
     Ok(rows)
 }
@@ -2267,12 +2309,30 @@ fn join_scans(
     window_selection: Option<&FilterContext>,
     work: &mut usize,
 ) -> Result<TableValue, EvalError> {
-    let mut joined: Option<TableValue> = None;
+    let mut tables = Vec::with_capacity(scans.len());
     for scan in scans {
         let table = eval_table_with(ev, scan, ctx, filters, window_selection)?;
         // Materializing the scan and indexing it for the join is per-group work even when the
         // keys never match and no output row is produced: charge it against the call's allowance.
         charge_apply_work(work, table.rows.len(), "FILTERCLUSTER")?;
+        tables.push(table);
+    }
+    // An empty scan makes the whole natural join empty: stop before materializing any join
+    // prefix, so a large product of earlier scans never exceeds the row cap unnecessarily.
+    if tables.iter().any(|table| table.rows.is_empty()) {
+        let mut columns = tables.first().map(|first| first.columns.clone()).unwrap_or_default();
+        for scan_table in &tables[1..] {
+            for column in &scan_table.columns {
+                if columns.iter().any(|existing| existing.name.eq_ignore_ascii_case(&column.name)) {
+                    continue;
+                }
+                columns.push(column.clone());
+            }
+        }
+        return Ok(TableValue::new(columns, Vec::new()));
+    }
+    let mut joined: Option<TableValue> = None;
+    for table in tables {
         joined = Some(match joined {
             None => table,
             Some(prefix) => {

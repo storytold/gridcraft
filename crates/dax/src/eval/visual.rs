@@ -153,15 +153,15 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // (a `TOPN` over the axis) holds the same rows in another order, so its position would point
     // at a different row. The fingerprint of the iterated table tells the two apart.
     let positioned = frame
-        .position
-        .filter(|position| {
-            frame.table_fingerprint == Some(fingerprint)
-                && frame.table_rows == Some(value.rows.len())
-                && value.rows.get(*position).is_some_and(matches)
+        .source_axis
+        .and_then(|(position, source_fingerprint, source_rows)| {
+            (source_fingerprint == fingerprint && source_rows == value.rows.len() && position < value.rows.len()).then_some(position)
         })
         .or_else(|| {
-            frame.source_axis.and_then(|(position, source_fingerprint, source_rows)| {
-                (source_fingerprint == fingerprint && source_rows == value.rows.len() && position < value.rows.len()).then_some(position)
+            frame.position.filter(|position| {
+                frame.table_fingerprint == Some(fingerprint)
+                    && frame.table_rows == Some(value.rows.len())
+                    && value.rows.get(*position).is_some_and(matches)
             })
         });
     let current = match positioned {
