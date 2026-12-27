@@ -5,7 +5,7 @@
 //! number. Clipboard import reads the underlying numeric value from cell attributes such as
 //! `x:num="10000"` or `sdval="10000"` (#257). File import can also supply text-format classes.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// Largest clipboard HTML we look at; past this the paste uses the plain text alone.
 const MAX_HTML: usize = 16 * 1024 * 1024;
@@ -33,10 +33,10 @@ pub(crate) struct HtmlCell {
 /// from above holds an empty cell, so positions line up with the tab-separated text. Empty when
 /// there is no table.
 pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<Vec<HtmlCell>> {
-    table_cells_with_text_classes(html, max_rows, max_cols, &HashSet::new())
+    table_cells_with_class_formats(html, max_rows, max_cols, &HashMap::new())
 }
 
-pub(crate) fn table_cells_with_text_classes(html: &str, max_rows: usize, max_cols: usize, text_classes: &HashSet<&str>) -> Vec<Vec<HtmlCell>> {
+pub(crate) fn table_cells_with_class_formats(html: &str, max_rows: usize, max_cols: usize, class_formats: &HashMap<&str, (usize, bool)>) -> Vec<Vec<HtmlCell>> {
     let mut grid = Grid::new(max_rows, max_cols);
     if html.len() > MAX_HTML {
         return grid.rows;
@@ -95,8 +95,15 @@ pub(crate) fn table_cells_with_text_classes(html: &str, max_rows: usize, max_col
                 let num = attr(attrs, "x:num").or_else(|| attr(attrs, "sdval")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
                 let colspan = span(attrs, "colspan", MAX_SPAN);
                 let rowspan = span(attrs, "rowspan", MAX_ROW_SPAN);
-                let literal_text = !text_classes.is_empty()
-                    && attr(attrs, "class").is_some_and(|classes| classes.split_ascii_whitespace().any(|class| text_classes.contains(class)));
+                // Simple class selectors have equal specificity. Stylesheet order breaks ties.
+                let literal_text = !class_formats.is_empty()
+                    && attr(attrs, "class").is_some_and(|classes| {
+                        classes
+                            .split_ascii_whitespace()
+                            .filter_map(|class| class_formats.get(class))
+                            .max_by_key(|(order, _)| *order)
+                            .is_some_and(|(_, text)| *text)
+                    });
                 cell = Some(OpenCell { cell: HtmlCell { text: String::new(), num, header: name == "th", literal_text }, colspan, rowspan });
             }
             ("td" | "th", true) | ("tr", true) => grid.finish(&mut cell),
@@ -115,8 +122,8 @@ pub(crate) fn table_cells_with_text_classes(html: &str, max_rows: usize, max_col
 /// Whether a worksheet's head links the standard sibling stylesheet.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
-    let Some(start) = find_ci(html, "<head>") else { return false };
-    let mut rest = &html[start + "<head>".len()..];
+    let mut rest = html;
+    let mut in_head = false;
     let mut worksheet = false;
     let mut linked = false;
     while let Some(start) = rest.find('<') {
@@ -130,18 +137,24 @@ pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
         rest = &rest[end + 1..];
         let name_end = tag.find(char::is_whitespace).unwrap_or(tag.len());
         let (name, attrs) = tag.split_at(name_end);
+        if name.eq_ignore_ascii_case("body") || name.eq_ignore_ascii_case("/html") {
+            return false;
+        }
         if name.eq_ignore_ascii_case("/head") {
-            return worksheet && linked;
+            return in_head && worksheet && linked;
+        }
+        if name.eq_ignore_ascii_case("head") {
+            in_head = true;
         }
         if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") {
             let close = if name.eq_ignore_ascii_case("script") { "</script" } else { "</style" };
             rest = find_ci(rest, close).map_or("", |start| &rest[start..]);
-        } else if name.eq_ignore_ascii_case("meta") {
+        } else if in_head && name.eq_ignore_ascii_case("meta") {
             worksheet |= attr(attrs, "name").is_some_and(|v| v.eq_ignore_ascii_case("ProgId"))
                 && attr(attrs, "content").and_then(|v| v.split_once('.')).is_some_and(|(producer, kind)| {
                     !producer.is_empty() && producer.bytes().all(|b| b.is_ascii_alphanumeric()) && kind.eq_ignore_ascii_case("Sheet")
                 });
-        } else if name.eq_ignore_ascii_case("link") {
+        } else if in_head && name.eq_ignore_ascii_case("link") {
             linked |= attr(attrs, "rel").is_some_and(|v| v.eq_ignore_ascii_case("stylesheet")) && attr(attrs, "href") == Some("stylesheet.css");
         }
     }

@@ -1,6 +1,6 @@
 //! The explicit text format in the companion style sheet of a worksheet HTML file.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn stylesheet(path: &str, html: &str) -> Option<String> {
@@ -22,11 +22,11 @@ pub(super) fn stylesheet(_: &str, _: &str) -> Option<String> {
     None
 }
 
-/// A text-formatted cell can have a simple class such as `.literal`, whose declaration is
-/// `mso-number-format:"\@"`. Other selectors and formats do not identify these literal cells.
-pub(super) fn text_classes(css: &str) -> HashSet<&str> {
-    let mut classes = HashSet::new();
-    for rule in split_css(css, b'}') {
+/// Keep the last explicit number format and rule order for each simple class.
+/// A later non-text format can override a text format on the same cell.
+pub(super) fn class_formats(css: &str) -> HashMap<&str, (usize, bool)> {
+    let mut classes = HashMap::new();
+    for (order, rule) in split_css(css, b'}').enumerate() {
         let mut parts = split_css(rule, b'{');
         let Some(class) = parts.next().and_then(|selector| trim_comments(selector).strip_prefix('.')) else { continue };
         if class.is_empty() || !class.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
@@ -39,11 +39,7 @@ pub(super) fn text_classes(css: &str) -> HashSet<&str> {
             {
                 let value = value.trim();
                 let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
-                if matches!(value, "@" | r"\@") {
-                    classes.insert(class);
-                } else {
-                    classes.remove(class);
-                }
+                classes.insert(class, (order, matches!(value, "@" | r"\@")));
             }
         }
     }

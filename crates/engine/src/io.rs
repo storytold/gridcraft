@@ -502,9 +502,9 @@ fn read_html_table(
     // Decoded as a CSV is (BOM, UTF-8, else Windows-1252/1256), so a legacy page keeps its letters.
     let text = gridcraft_xlsx::decode_text(bytes);
     let stylesheet = source.filter(|_| matches!(kind, Some(FileKind::Html)) && !csv_as_text).and_then(|path| worksheet_html::stylesheet(path, &text));
-    let text_classes = stylesheet.as_deref().map(worksheet_html::text_classes).unwrap_or_default();
+    let class_formats = stylesheet.as_deref().map(worksheet_html::class_formats).unwrap_or_default();
     let rows =
-        crate::clip_html::table_cells_with_text_classes(&text, gridcraft_core::MAX_ROWS as usize, gridcraft_core::MAX_COLS as usize, &text_classes);
+        crate::clip_html::table_cells_with_class_formats(&text, gridcraft_core::MAX_ROWS as usize, gridcraft_core::MAX_COLS as usize, &class_formats);
     if rows.iter().all(Vec::is_empty) {
         return None;
     }
@@ -531,7 +531,7 @@ fn read_html_table(
     let read = gridcraft_xlsx::read_csv_with_report(tsv.as_bytes(), &opts).map_err(|e| EngineError::Other(e.to_string()));
     Some(read.map(|(mut wb, report)| {
         wb.csv_delimiter = None;
-        if !text_classes.is_empty() && let Some(sheet) = wb.sheet_mut(0) {
+        if !class_formats.is_empty() && let Some(sheet) = wb.sheet_mut(0) {
             for (r, row) in rows.iter().enumerate() {
                 for (c, cell) in row.iter().enumerate().filter(|(_, cell)| cell.literal_text) {
                     let at = CellRef::new(r as u32, c as u32);

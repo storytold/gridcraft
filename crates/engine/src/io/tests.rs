@@ -381,8 +381,16 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
     bytes.execute("file.open", json!({"name": source, "base64": base64_encode(html.as_bytes())})).unwrap();
     check(&bytes, false);
 
+    // A real head may have attributes. Markup inside a comment cannot opt in.
+    let attributed = html.replace("<head>", r#"<HEAD lang="en" data-test=">">"#);
+    std::fs::write(&source, format!("<!-- <head></head> -->{attributed}")).unwrap();
+    check(&open_file(), true);
+    std::fs::write(&source, html.replace("<head>", "<head >")).unwrap();
+    check(&open_file(), true);
+
     // Other document types and links outside the document directory cannot opt in.
     for other in [
+        html.replace("<head>", "<!--<head>").replace("</head>", "</head>-->"),
         html.replace("Example.Sheet", "Example.Document"),
         html.replace("Example.Sheet", ".Sheet"),
         html.replace("href=stylesheet.css", "href=../stylesheet.css"),
@@ -391,6 +399,19 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
         check(&open_file(), false);
     }
     std::fs::write(&source, html).unwrap();
+
+    // The last applicable format wins, regardless of the order of classes on a cell.
+    let general = ".general {mso-number-format:General;}";
+    let font = ".literal {font-weight:bold;}";
+    for names in ["literal general", "general literal"] {
+        std::fs::write(&source, html.replace("class=literal", &format!("class='{names}'"))).unwrap();
+        std::fs::write(&stylesheet, format!("{css}{general}")).unwrap();
+        check(&open_file(), false);
+        std::fs::write(&stylesheet, format!("{general}{css}{font}")).unwrap();
+        check(&open_file(), true);
+    }
+    std::fs::write(&source, html).unwrap();
+    std::fs::write(&stylesheet, css).unwrap();
 
     let outer = fixture.path().join("stylesheet.css");
     std::fs::rename(&stylesheet, &outer).unwrap();
