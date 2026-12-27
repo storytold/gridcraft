@@ -4,6 +4,7 @@ use super::{
     Json, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotShowAs, PivotTable, PivotValue, PivotValueOrigin, Result, Session,
     Workbook, bad, bool_param, edit, find_pivot, json, ok, other, pv, str_param, u32_param,
 };
+use gridcraft_xlsx::PivotConflict;
 
 // ---------------------------------------------------------------- layout editing (pure)
 
@@ -419,6 +420,16 @@ fn add_to_area_as(pt: &mut PivotTable, src: &pv::Source, placement: AreaPlacemen
     Ok(())
 }
 
+fn remove_value(cmd: &str, pt: &mut PivotTable, field: &str) -> Result<PivotValue> {
+    let index = pt
+        .values
+        .iter()
+        .position(|v| v.name.eq_ignore_ascii_case(field))
+        .or_else(|| pt.values.iter().position(|v| v.source_col.eq_ignore_ascii_case(field)))
+        .ok_or_else(|| bad(cmd, format!("`{field}` isn't in the values area")))?;
+    Ok(pt.values.remove(index))
+}
+
 /// Removes `field` from an area; returns the source field it referred to.
 fn remove_from_area(cmd: &str, pt: &mut PivotTable, field: &str, area: &str) -> Result<String> {
     match area {
@@ -434,15 +445,7 @@ fn remove_from_area(cmd: &str, pt: &mut PivotTable, field: &str, area: &str) -> 
             pt.filters.retain(|x| !x.source_col.eq_ignore_ascii_case(&f.source_col));
             Ok(f.source_col)
         }
-        "values" => {
-            let i = pt
-                .values
-                .iter()
-                .position(|v| v.name.eq_ignore_ascii_case(field))
-                .or_else(|| pt.values.iter().position(|v| v.source_col.eq_ignore_ascii_case(field)))
-                .ok_or_else(|| bad(cmd, format!("`{field}` isn't in the values area")))?;
-            Ok(pt.values.remove(i).source_col)
-        }
+        "values" => Ok(remove_value(cmd, pt, field)?.source_col),
         _ => {
             let i = pt
                 .filters
@@ -472,19 +475,31 @@ pub(super) fn update_with_source(
     source: Option<&str>,
     f: impl FnOnce(&mut PivotTable, &pv::Source, &Workbook) -> Result<Json>,
 ) -> Result<Json> {
+    update_pivot(s, p, source, None, f)
+}
+
+fn update_pivot(
+    s: &mut Session,
+    p: &Json,
+    source: Option<&str>,
+    layout_command: Option<&'static str>,
+    f: impl FnOnce(&mut PivotTable, &pv::Source, &Workbook) -> Result<Json>,
+) -> Result<Json> {
     let (si, pi) = find_pivot(s, p)?;
     let replace = bool_param(p, "replace").unwrap_or(false);
     edit(s, |cx| {
-        let mut new = cx.wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).cloned().ok_or_else(|| other("There's no such PivotTable."))?;
+        let before = pivot_at(&cx.wb, (si, pi)).ok_or_else(|| other("There's no such PivotTable."))?;
+        let mut new = before.clone();
         if let Some(source) = source {
             new.source = source.to_string();
         }
         let src = pv::read_source(&cx.wb, &new.source, si).map_err(other)?;
         let mut out = f(&mut new, &src, &cx.wb)?;
+        let selection = layout_command.and_then(|cmd| moved_page_selection(before, &new).map(|indices| (cmd, indices)));
         if let Some(slot) = cx.sheet_mut(si)?.pivots.get_mut(pi) {
             *slot = new;
         }
-        if source.is_some() {
+        if source.is_some() || selection.is_some() {
             // GETPIVOTDATA can build an imported report's index on first read.
             // Keep a discarded refresh or recalculation from filling the live
             // workbook's shared OnceLock with a layout it never had.
@@ -504,6 +519,9 @@ pub(super) fn update_with_source(
         if let Some(now) = fixed_now {
             cx.check_recalc =
                 Some(Box::new(move |before, after| pv::validate_repair(before, after, si, pi, now).map_err(|why| bad("pivot.changeSource", why))));
+        } else if let Some((cmd, indices)) = selection {
+            cx.check_recalc =
+                Some(Box::new(move |before, after| validate_moved_page_selection(before, after, (si, pi), indices).map_err(|why| bad(cmd, why))));
         }
         if out.is_null() {
             out = json!({});
@@ -597,7 +615,7 @@ pub(super) fn add_field(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let name = str_param(p, "name").map(str::to_string);
     let pos = position_param(p);
-    update(s, p, |pt, src, wb| {
+    update_pivot(s, p, None, Some(C), |pt, src, wb| {
         let cache_names = source_cache_names(wb, src);
         let role_source = src.col(&field).and_then(|c| new_role_source_name(pt, src, &cache_names, c)).map(String::as_str);
         if let (Some(column), Some(stored), None) = (src.col(&field), role_source, calc_field(pt, &field)) {
@@ -723,7 +741,7 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
     let from = area_param(C, str_param(p, "from"))?;
     let to = area_param(C, str_param(p, "to"))?;
     let pos = position_param(p);
-    update(s, p, |pt, src, _| {
+    update_pivot(s, p, None, Some(C), |pt, src, _| {
         let field = stored_name(pt, &field, from);
         if is_values_field(src, &field) {
             if p.get("valuesPosition").is_some() {
@@ -746,13 +764,7 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
                     insert_axis_field(pt, rows, f, pos);
                 }
                 "values" => {
-                    let i = pt
-                        .values
-                        .iter()
-                        .position(|v| v.name.eq_ignore_ascii_case(&field))
-                        .or_else(|| pt.values.iter().position(|v| v.source_col.eq_ignore_ascii_case(&field)))
-                        .ok_or_else(|| bad(C, format!("`{field}` isn't in the values area")))?;
-                    let v = pt.values.remove(i);
+                    let v = remove_value(C, pt, &field)?;
                     let at = pos.unwrap_or(pt.values.len()).min(pt.values.len());
                     pt.values.insert(at, v);
                 }
@@ -770,10 +782,25 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
             set_drop_values_position(C, pt, p, to)?;
             return Ok(json!({}));
         }
-        // Keep axis settings (sort, grouping) when moving between rows and columns.
-        let kept = pt.rows.iter().chain(pt.columns.iter()).find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
-        let hidden = pt.filters.iter().find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
-        let src_field = remove_from_area(C, pt, &field, from)?;
+        let (src_field, kept, hidden) = if from == "values" {
+            let value = remove_value(C, pt, &field)?;
+            if value.origin == PivotValueOrigin::Calculated {
+                return Err(other("A calculated field can only be placed in the Values area."));
+            }
+            // A value caption can match an unrelated axis or filter. Placement keeps settings
+            // already associated with the source field.
+            (value.source_col, None, None)
+        } else {
+            let kept = pt.rows.iter().chain(pt.columns.iter()).find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
+            let hidden = pt.filters.iter().find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
+            let source = remove_from_area(C, pt, &field, from)?;
+            // Axes and page filters bind only to source columns. When moving into Values,
+            // the same name must not fall back to a calculation if that column disappeared.
+            if to == "values" {
+                canonical(C, src, &source)?;
+            }
+            (source, kept, hidden)
+        };
         // Moving an axis keeps its identity even when a header edit makes a page filter an alias.
         let target = if from == "values" && to == "filters" { destination_filter_name(pt, src, &src_field) } else { src_field.clone() };
         if from == "values"
@@ -813,6 +840,62 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
         set_drop_values_position(C, pt, p, to)?;
         Ok(json!({"field": src_field, "to": to}))
     })
+}
+
+fn pivot_at(wb: &Workbook, (si, pi): (usize, usize)) -> Option<&PivotTable> {
+    wb.sheet(si)?.pivots.get(pi)
+}
+
+/// Indices of a retained single-item selection newly placed on an axis by a layout edit.
+fn moved_page_selection(before: &PivotTable, after: &PivotTable) -> Option<(usize, usize)> {
+    before.filters.iter().enumerate().find_map(|(old_index, filter)| {
+        if filter.selected.as_ref().is_none_or(|items| items.len() != 1) || in_axes(before, &filter.source_col) || !in_axes(after, &filter.source_col)
+        {
+            return None;
+        }
+        after.filters.iter().position(|f| f == filter).map(|new_index| (old_index, new_index))
+    })
+}
+
+/// A page selection uses an item index; an axis selection needs a hidden item in the cache.
+/// Inspect the recalculated source to account for formulas that read the report.
+fn validate_moved_page_selection(
+    old: &Workbook,
+    new: &Workbook,
+    index: (usize, usize),
+    (old_index, new_index): (usize, usize),
+) -> std::result::Result<(), String> {
+    let (Some(before), Some(after)) = (pivot_at(old, index), pivot_at(new, index)) else { return Ok(()) };
+    let si = index.0;
+    let result = validate_filter_selection(new, si, after, new_index);
+    if result.is_err() && validate_filter_selection(old, si, before, old_index).is_err() {
+        // An existing invalid page selection should not veto the edit.
+        return Ok(());
+    }
+    result
+}
+
+/// Check the moved filter using the same membership and cache checks as XLSX export.
+fn validate_filter_selection(wb: &Workbook, sheet: usize, pt: &PivotTable, index: usize) -> std::result::Result<(), String> {
+    // The XLSX binding check enumerates native values before filters, then axes.
+    let binding = pt.values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).count() + index;
+    // The separate shared-column check enumerates axes before filters.
+    let role = pt.rows.len() + pt.columns.len() + index;
+    let mut unrelated = |issue| match issue {
+        PivotConflict::FilterMembership { filter, .. }
+        | PivotConflict::MissingItem(filter, _)
+        | PivotConflict::AmbiguousItem(filter)
+        | PivotConflict::EmptySelection(filter)
+        | PivotConflict::NoExcludedItem(filter) => filter != index,
+        PivotConflict::DuplicateFilter(a, b) => a != index && b != index,
+        PivotConflict::SourceBinding(i) => i != binding,
+        PivotConflict::SharedColumn(a, b) => a != role && b != role,
+        _ => true,
+    };
+    if let Some(reason) = pv::report_binding_conflict(wb, sheet, pt, &mut unrelated) {
+        return Err(reason);
+    }
+    gridcraft_xlsx::validate_pivot_replacement(wb, pt, sheet, &mut unrelated)
 }
 
 pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {

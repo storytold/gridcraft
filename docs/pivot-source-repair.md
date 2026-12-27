@@ -117,6 +117,10 @@ items. An axis filter or a multi-item page filter needs at least one hidden item
 to preserve that restriction in the current XLSX representation. A single page
 item can be stored by index even if it is the only item.
 
+Moving that page filter onto Rows or Columns is rejected if the selection would
+need a hidden item and the source has none. Keeping the field in Filters
+preserves the restriction on future records.
+
 On a row or column axis, hiding the only remaining item would leave an empty
 selection, which `pivot.filter` rejects. To keep the restriction, restore a
 previously excluded item in the source if possible. For example, if only

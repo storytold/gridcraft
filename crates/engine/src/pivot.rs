@@ -280,7 +280,7 @@ pub(crate) fn xlsx_binding_conflict(
 }
 
 /// The engine check used both by save and by the post-recalculation repair check.
-fn report_binding_conflict(wb: &Workbook, si: usize, pivot: &PivotTable, known: &mut dyn FnMut(PivotConflict) -> bool) -> Option<String> {
+pub(crate) fn report_binding_conflict(wb: &Workbook, si: usize, pivot: &PivotTable, known: &mut dyn FnMut(PivotConflict) -> bool) -> Option<String> {
     if pivot.filters.is_empty() && pivot.rows.is_empty() && pivot.columns.is_empty() && pivot.values.is_empty() && pivot.calculated_fields.is_empty()
     {
         return None;
