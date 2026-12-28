@@ -66,7 +66,7 @@ Arabic PDF text uses Noto Sans Arabic from the optional [craft-fonts build input
 
 ## Windows COM adapter
 
-WinSafe 0.0.29 (Rodrigo Cesar de Freitas Dias, MIT) supplies safe COM initialization, activation and IDispatch wrappers inside the isolated Windows broker. Version 0.0.29 retained, with source selected by the documented SDK fork revision; no Office binary/code/assets were used.
+WinSafe 0.0.29 (Rodrigo Cesar de Freitas Dias, MIT) supplies safe COM initialization, activation and IDispatch wrappers inside the isolated Windows broker. Cargo.lock selects the unmodified crates.io release; no Office binary/code/assets were used.
 
 ## VBA editor command bars
 
@@ -75,7 +75,7 @@ listed above. Toolbar geometry, theme-token colours and title chrome are origina
 No asset, dependency, vendor icon, screenshot or font was added for this change.
 
 
-VBA v17 uses `encoding_rs` 0.8.42 for host-defined Windows-1252 disk text, licensed `(Apache-2.0 OR MIT) AND BSD-3-Clause`. The distributed notices include its MIT, Apache and WHATWG texts.
+VBA v17 uses `encoding_rs` 0.8.42 for host-defined Windows-1252 disk text, licensed `(Apache-2.0 OR MIT) AND BSD-3-Clause`. The source NOTICE includes its MIT, Apache and WHATWG texts. Packagers must retain these notices and check the final distribution.
 
 ## VBA v39 synthetic example
 
@@ -131,7 +131,7 @@ Screenshots are hosted separately from the proposed upstream source changes.
 
 | Component | Author | Source | Licence | Local changes |
 | --- | --- | --- | --- | --- |
-| WinSafe 0.0.29 | Rodrigo Cesar de Freitas Dias | [Upstream `71ed88c2`](https://github.com/rodrigocfd/winsafe/tree/71ed88c2a0d18b03ee452f6d4261f4c22f443483); proposed community fork `218684b13b39991b90abc0814ee159029e4e35a2` | MIT; full notice in `NOTICE` and `vendor/winsafe-LICENSE.md` | Existing ten-file extension moved out of vendor; complete delta in `vendor/winsafe-gridcraft.patch`; [audit](docs/winsafe-migration.md). The fork commit is not yet published. |
+| WinSafe 0.0.29 | Rodrigo Cesar de Freitas Dias | [crates.io](https://crates.io/crates/winsafe/0.0.29), SHA-256 `9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6` | MIT, full notice in `NOTICE` | Unmodified. Added APIs are proposed in [craft-win32](https://github.com/storytold/craft-libs/pull/12224). The [old patch](docs/history/winsafe-fork/winsafe-gridcraft.patch) and [audit](docs/winsafe-migration.md) are historical. |
 
 ## VBA fixtures and original macro inputs
 

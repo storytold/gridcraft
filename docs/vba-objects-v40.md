@@ -32,7 +32,11 @@ O CLI não finge imprimir: sem serviço gráfico, PrintOut físico/PrintPreview 
 
 O runtime usa checkpoint **20**, necessário para PageSetup. O interpretador continua importando os formatos 15–19 aceitos anteriormente; tags novas são recusadas nesses formatos. Atualize todos os executáveis juntos. O pacote inclui interpretador, teste nativo, GUI, CLI e broker recompilados.
 
-Exemplo original: samples/Objects-v40-Demo.xlsm, seu PDF e gridcraft/examples/vba/objects_v40/ObjectsDemo.bas. tools/build-objects-v40-demo.py reproduz a execução, a paleta, a saída PDF e o ciclo salvar/reabrir/executar. A autorização do arquivo não é armazenada no XLSM e precisa ser concedida em cada sessão.
+Use o [módulo VBA](../examples/vba/objects_v40/ObjectsDemo.bas) em um arquivo de teste.
+Confira os caminhos e autorize apenas arquivos descartáveis antes da execução.
+Para repetir a regressão automatizada, configure [os recursos](vba-test-resources.md)
+e use `GRIDCRAFT_VBA_TEST_FILTER=live_v40` no grupo de testes do engine.
+Esta árvore contém o código de demonstração. Os arquivos gerados e o gerador histórico não estão incluídos.
 
 ## Validação
 

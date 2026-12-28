@@ -54,7 +54,7 @@ a dirty tab requires a visible discard choice; hiding the editor keeps the draft
 Normal workbook/last-window close and quit paths refuse unsaved VBA source, opening the editor
 so the person can save or discard it. An explicit force-close remains a discard decision.
 Saving a module changes the in-memory workbook; saving the workbook as XLSM persists it to disk.
-There is no crash recovery or restart persistence for UI drafts yet. The untouched starter
+Saved workbooks support [explicit code draft recovery](vba-editor-recovery-v25.md). Untitled workbooks and designer changes are excluded. The untouched starter
 template is not a user change for workbook-close purposes.
 
 Limits: 32 open tabs per document, 256 source modules, 1 MiB per module source, 8 MiB total

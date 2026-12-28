@@ -114,6 +114,11 @@ For optional experimental VBA execution, cooperative modal/modeless UserForms, p
 
 ## Quick start
 
+> **VBA review branch prerequisite.** Cargo needs the matching sibling
+> [craft-libs checkout](docs/vba-shared-migration.md#staged-build-reproduction)
+> even when macros are disabled. Prepare it before running any Cargo command.
+> This branch still depends on shared crates awaiting upstream integration.
+
 ```sh
 cargo run --release -p gridcraft                              # desktop app
 cargo run --release -p gridcraft -- --sample sales            # open a sample (sales, budget, grades)
@@ -425,6 +430,8 @@ object bridge, editor/debugger/forms and external adapters, not only editing.
 - Split/source/test map: [review index](https://github.com/Matheus-TestUser1/gridcraft/pull/6).
 - Architecture: [RFC-0158](https://github.com/storytold/craft-contrib/pull/158).
 - Separate companions: [wrappers](https://github.com/storytold/craft-libs/pull/12224),
+  [bridge #12267](https://github.com/storytold/craft-libs/pull/12267),
+  [runtime #12268](https://github.com/storytold/craft-libs/pull/12268),
   [CI](https://github.com/storytold/gridcraft/pull/6030),
   [translations](https://github.com/storytold/craft-i18n/pull/1081) and
   [standalone launcher](https://github.com/sirmmo/craft-vba/pull/4).
@@ -442,6 +449,6 @@ requests may inspect/edit source but cannot enable/run VBA or grant file/databas
 COM capabilities. Normal user consent is separate.
 
 See [the contribution guide](docs/vba-contributing.md). Missing APIs, integrated
-remote CI, five clock-policy exceptions, final dependency integration and native
+remote CI, final dependency integration and native
 Windows/Excel/COM/ADO/printer plus corpus/UI/accessibility acceptance remain open.
-No runtime test was rerun for this documentation alignment.
+See the verification record for Linux results and the source revisions they cover.

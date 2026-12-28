@@ -24,7 +24,11 @@ Line Input mantém LF isolado como conteúdo, conforme a página Office; CR ou C
 
 O runtime agora usa checkpoint 19 para representar strings com bytes brutos por uma tag BSTR com base64 canônico. A importação continua aceitando checkpoints 15 a 18 com os tipos antigos; BSTR novo em versão antiga e payload inválido são rejeitados antes de alterar o estado. Atualize juntos craft-vba, GridCraft, CLI e broker fornecidos neste pacote. Todos foram recompilados para esta versão.
 
-Text-v39-Demo.xlsm e seu arquivo Text-v39-Demo.txt estão incluídos. O fonte original e tools/build-text-v39-demo.py permitem reproduzir a demonstração. O exemplo requer autorização explícita do arquivo de texto em cada sessão; essa autorização não é persistida no XLSM. Não habilite macros ou arquivos de origem desconhecida.
+Use o [módulo VBA](../examples/vba/text_v39/TextDemo.bas) em um arquivo de teste.
+Confira os caminhos e autorize apenas arquivos descartáveis antes da execução.
+Para repetir a regressão automatizada, configure [os recursos](vba-test-resources.md)
+e use `GRIDCRAFT_VBA_TEST_FILTER=live_v39` no grupo de testes do engine.
+Esta árvore contém o código de demonstração. Os arquivos gerados e o gerador histórico não estão incluídos.
 
 ## Validação
 

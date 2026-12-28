@@ -35,11 +35,11 @@ Rustfmt e Clippy passaram. Mantidas somente as duas supressões históricas do R
 
 ## Exemplo e continuidade
 
-- samples/MultiWorkbook-v42-Demo.xlsm: macros Transfers42.Export, Again, Import e Check.
-- samples/MultiWorkbook-v42-Result.xlsm: resultado com a aba copiada e a movida.
-- gridcraft/examples/vba/books_v42/TransfersDemo.bas: módulo original.
-- tools/build-books-v42-demo.py: reprodução pelo CLI, com GRIDCRAFT_CLI e GRIDCRAFT_VBA_EXECUTABLE definidos.
-- RESUME-v42.json: ponto de continuação, testes e pendências.
+Use o [módulo VBA](../examples/vba/books_v42/TransfersDemo.bas) em um arquivo de teste.
+Confira os caminhos e autorize apenas arquivos descartáveis antes da execução.
+Para repetir a regressão automatizada, configure [os recursos](vba-test-resources.md)
+e use `GRIDCRAFT_VBA_TEST_FILTER=live_v42` no grupo de testes do engine.
+Esta árvore contém o código de demonstração. Os arquivos gerados e o gerador histórico não estão incluídos.
 
 O formato do runtime continua **21**: as referências movidas são normalizadas para os objetos com UID já existentes na v41, sem criar outra tag. Os formatos 15–21 anteriores continuam aceitos pelo interpretador. Instale os executáveis da entrega juntos.
 

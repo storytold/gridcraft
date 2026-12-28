@@ -82,9 +82,9 @@ clicks, numeric input, worksheet writes and formatting.
 
 ## Validation
 
-Run the matching sibling craft-vba build. Standard CI skips process-dependent tests; run all
-eight `live_vba_` engine tests explicitly with `GRIDCRAFT_TEST_VBA`, the two native project
-fixture paths, and `--include-ignored`. See the runtime guide for setup. Tests cover persistence,
+Build the matching shared interpreter and use the [resource-aware test groups](vba-test-resources.md).
+Set `GRIDCRAFT_TEST_VBA` and the fixture and broker paths. Required mode fails
+when a required resource is absent. Tests cover persistence,
 arrays/Collection aliases, malformed checkpoint rejection, independent documents, nested
 modal execution, close veto, source-generation reset, failure/cancellation rollback, undo,
 programmatic Change and formatting through the actual interpreter process.
@@ -105,6 +105,6 @@ before a persistent run. Session checkpoints are not stored as executable workbo
 
 ## v14 state extension
 
-The current pair uses capability 11 and checkpoint 7. Interface views, ordered WithEvents connections and fixed-string lengths are validated and preserved. See [the complete contract](vba-language-v14.md). Old states require a fresh runtime.
+The historical v14 pair used capability 11 and checkpoint 7. Interface views, ordered WithEvents connections and fixed-string lengths are validated and preserved. See [the complete contract](vba-language-v14.md). Old states require a fresh runtime.
 
 V16 records fixed/dynamic array kinds; see [Erase contract and limits](vba-erase.md).

@@ -1,8 +1,7 @@
 # VBA beta verification — 2026-12-27
 
 This community checkpoint remains a draft pending maintainer agreement on ownership,
-review boundaries, the shared-library integration and the five existing native-clock
-exceptions. AI assistance was used. The implementation extends the original projects;
+review boundaries and the shared-library integration. AI assistance was used. The implementation extends the original projects;
 their authorship, licences and notices are retained.
 
 ## Corrections
@@ -21,7 +20,7 @@ The synthetic regression inputs are original contributor code under MIT OR Apach
 They live inline in the existing test modules; no proprietary application was operated
 or proprietary installation read to implement these changes.
 
-## Verification of the corrected sources
+## Historical verification of the corrected sources on 2026-12-27
 
 Executed locally on Linux with Rust 1.100.1 and the matching rebuilt shared runtime:
 
@@ -66,7 +65,6 @@ contract for limits. Tests cover selected behaviours, not arbitrary workbooks.
 - Replace staging sibling paths with an accepted single craft-libs revision in a
   separate integration change. Current paths are deliberate review setup and need
   sibling checkouts; an unmerged dependency is not presented as upstream release.
-- Five existing clock exceptions still need explicit maintainer acceptance/API decision.
 - GitHub CI results for the submitted heads remain pending. CI setup is separate.
 - Native Windows acceptance of the corrected sources, Excel interoperability,
   external COM/ADO providers, SAFEARRAY/ByRef/BSTR behaviour and printer drivers.
@@ -94,6 +92,67 @@ English help. Repository rustfmt and real three-way merges against upstream
 d9eafe113e208b201d84011b4f2a1b250763a7cf passed for that maintenance; runtime/
 Windows suites were not repeated.
 
-Subsequent documentation alignment changes no executable source, assertion or test
-body. It corrects publication/dependency/editor history and links this record;
+The documentation-only commit that followed changed no executable code or tests. It corrects publication/dependency/editor history and links this record;
 it does not turn earlier results into fresh full-suite or remote CI acceptance.
+
+## Follow-up review and local verification on 2026-12-28
+
+The [shared bridge](https://github.com/storytold/craft-libs/pull/12267) and
+[interpreter](https://github.com/storytold/craft-libs/pull/12268) now have
+separate upstream drafts. The wrapper and translation branches were updated to
+resolve their then-current base conflicts. Mergeability can change with the base.
+
+The [staged build](vba-shared-migration.md) combines the wrapper, bridge and runtime.
+The upstream proposals need joint integration before an app dependency update.
+These local checks do not certify the full upstream workspace, a clean standalone
+GridCraft checkout, native Windows, Excel or remote CI.
+
+The host checks the modify password separately from package decryption. Use
+`ReadOnly:=True` to open a reserved workbook without granting write access.
+Selected calculation rejects multiple areas. Captured VBA print jobs keep their
+original settings. Use a new job to change them.
+
+The original import added six clock lint allowances. The current bridge dropped
+four redundant ones after the unused allowance was removed. The SQLite provider
+now uses GridCraft's existing native macro stopwatch, retaining its elapsed-time
+deadline and operation budget. This removes the last of the six. See the
+[review map](vba-review-followup.md#where-to-review-the-follow-up).
+
+### Local Linux checks
+
+Rust 1.100.1 with Cargo's locked dependency resolution. The matching staged
+runtime, bridge, Windows wrapper source, workspace manifest and lockfile were
+compared with the [combined staging revision](https://github.com/Matheus-TestUser1/craft-libs/tree/558d543ab72ecfa1819c66ddd4603f57f1db6a81).
+The later wrapper registration change for the upstream print module is outside
+that build. The Windows-only code was not executed.
+
+| Selection | Result |
+| --- | --- |
+| Shared interpreter and bridge | 345 library, 14 process and 30 bridge tests passed with zero ignored |
+| Shared interpreter and bridge Clippy | All targets passed with warnings denied |
+| gridcraft-engine library | 1,624 passed, zero failed and three pre-existing ignores |
+| Live engine group, included in that total | 138 passed, zero ignored with resources required |
+| gridcraft-cli library, commands::tests | 2 passed |
+| UI selections before the stopwatch and Unix account follow-ups | 55 passed across vba_ui and app::quit, plus 4 print tests |
+| Live UI group, included in the 55 | 24 passed, zero ignored with resources required |
+
+The full engine run includes the effective-UID registry regression and the
+workbook grant tests for missing, wrong and matching modification passwords and
+explicit read-only access. The three ignores are two subprocess entry points
+invoked by their parent tests and an opt-in pivot measurement. Existing Cargo
+manifest and unused-patch warnings remain. A CLI run queued with a stale
+manifest failed to resolve rustix during the Unix change. The fresh locked run
+above includes the direct Unix dependency and passed.
+
+To repeat the final engine and CLI selections, first follow the
+[staged build](vba-shared-migration.md#staged-build-reproduction) and
+[required resource setup](vba-test-resources.md). Use the matching interpreter,
+synthetic broker and fixtures. Leave the inner filter unset.
+
+```sh
+cargo test --config 'profile.test.package.gridcraft-engine.opt-level=0' --locked -p gridcraft-engine --lib -- --nocapture --test-threads=3
+cargo test --config 'profile.test.package.gridcraft-engine.opt-level=0' --locked -p gridcraft-cli --lib commands::tests -- --test-threads=2
+```
+
+Counts for nested cases overlap with the outer selections. The UI checks used a
+Linux test harness. Neither real printer output nor Windows UI behavior was tested.

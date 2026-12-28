@@ -8,7 +8,7 @@
 |---|---|
 | Workbooks | Count, Item por índice de base 1 ou nome sem diferenciar maiúsculas, chamada padrão, For Each, Parent e Application |
 | Workbooks.Add | Workbook vazio; Template omitido ou xlWBATWorksheet |
-| Workbooks.Open | XLSX/XLSM explicitamente autorizado; Filename, ReadOnly e Password; UpdateLinks omitido ou 0; demais opções têm validação restrita |
+| Workbooks.Open | XLSX/XLSM explicitamente autorizado; Filename, ReadOnly, Password e WriteResPassword (campo `modifyPassword` do host). Se o arquivo exigir senha para alteração, forneça a senha correta ou abra com ReadOnly:=True. A permissão de escrita no arquivo também é necessária para editar o original. UpdateLinks omitido ou 0; demais opções têm validação restrita |
 | ThisWorkbook | Documento que contém o código em execução; não muda com Add/Open/Activate |
 | ActiveWorkbook / Workbook.Activate | Ativação lógica durante a macro; seleção real aplicada ao terminar com sucesso |
 | Range/Cells/Worksheets globais | Seguem o workbook ativo; objetos já obtidos continuam vinculados ao seu documento |
@@ -45,7 +45,11 @@ Save/SaveAs/Close e impressão são liberados somente após execução bem-suced
 
 Runtime checkpoint **21**. Adiciona contextos de workbook e referências com UID. Importa os formatos 15–20 anteriores; tags de múltiplos workbooks não são aceitas nos formatos antigos. Checkpoints malformados são recusados sem restauração parcial. Atualize interpretador, GUI, CLI e broker juntos.
 
-Exemplos originais: samples/MultiWorkbook-v41-Demo.xlsm e samples/MultiWorkbook-v41-Result.xlsx. O módulo Books41 oferece Export e Import. tools/build-books-v41-demo.py reproduz a criação, cópia, SaveAs, Close, Open em modo somente leitura e salvar/reabrir/executar dos dois arquivos. As macros dependem da autorização explícita da saída. RESUME-v41.json registra o ponto de continuação e as lacunas reais.
+Use o [módulo VBA](../examples/vba/books_v41/BooksDemo.bas) em um arquivo de teste.
+Confira os caminhos e autorize apenas arquivos descartáveis antes da execução.
+Para repetir a regressão automatizada, configure [os recursos](vba-test-resources.md)
+e use `GRIDCRAFT_VBA_TEST_FILTER=live_v41` no grupo de testes do engine.
+Esta árvore contém o código de demonstração. Os arquivos gerados e o gerador histórico não estão incluídos.
 
 ## Validação
 

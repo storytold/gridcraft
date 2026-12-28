@@ -1,9 +1,11 @@
 # VBA integration review follow-up
 
-Updated 2026-12-27. [GridCraft #5892](https://github.com/storytold/gridcraft/pull/5892),
+Updated 2026-12-28. [GridCraft #5892](https://github.com/storytold/gridcraft/pull/5892),
 [review index](https://github.com/Matheus-TestUser1/gridcraft/pull/6),
 [RFC-0158](https://github.com/storytold/craft-contrib/pull/158),
 [wrappers](https://github.com/storytold/craft-libs/pull/12224),
+[bridge #12267](https://github.com/storytold/craft-libs/pull/12267),
+[runtime #12268](https://github.com/storytold/craft-libs/pull/12268),
 [CI](https://github.com/storytold/gridcraft/pull/6030) and
 [translations](https://github.com/storytold/craft-i18n/pull/1081) are published draft proposals.
 Source publication is not maintainer approval, completed review, successful
@@ -12,25 +14,18 @@ integrated CI or an RFC comment-period start. The standalone
 
 ## Native clock lint exemptions
 
-The previous PR description's statement that no lint allowance was added was
-incorrect for the complete foundation import. It introduced six
-`clippy::disallowed_methods` allowances. The unused allowance on `send` has been
-removed. Five existing native-only allowances remain:
+The original import added six `clippy::disallowed_methods` allowances.
+The unused one on `send` was removed. The shared bridge proposal and matching
+staging checkout also drop the four on `timed`, `request_command`, `receive`
+and `Client::request`. The craft-libs lint configuration permits these native
+deadline checks. Execution, cancellation and broker timeout budgets still apply.
 
-| Location | Why the monotonic clock is used |
-| --- | --- |
-| `vba-bridge/process.rs::timed` | Remaining execution budget while polling cancellation |
-| `vba-bridge/process.rs::request_command` | One shared deadline across reads/writes, excluding explicit UI/debug waits |
-| `vba-bridge/automation_process.rs::receive` | Bound blocked broker I/O by the same request deadline |
-| `vba-bridge/automation_process.rs::Client::request` | Start the two-second deadline before either broker I/O direction |
-| `engine/vba/ado/sqlite.rs::open` | Monotonic origin for SQLite's progress-handler work/time budget |
-
-These modules are excluded from WASM. The allowances do not waive subprocess,
-frame, cancellation or SQLite budgets. `web-time` and `instant` were each tried;
-both resolve to `std::time::Instant` on native targets and fail the same lint.
-Those experiments were reverted. No replacement dependency or new allowance is
-being proposed. Maintainers still need to accept these scoped native exemptions
-or approve a shared clock API; this is not described as a resolved policy decision.
+SQLite now uses the existing `macros::run::Stopwatch` in GridCraft.
+It reads the same monotonic elapsed duration for the query deadline and keeps
+the progress callback and instruction limit. The provider is excluded from
+WebAssembly. This removes the sixth new allowance and the engine's direct
+web-time dependency. The pre-existing native stopwatch guard stays in place.
+Earlier review snapshots retain their historical allowances.
 
 ## Resource-aware execution and CI
 
@@ -81,19 +76,33 @@ execution/debugger events or grant file/database/COM capabilities. Automatic VBA
 events are suppressed for those edits. Normal user consent is separate. Process
 isolation is not an OS sandbox; workbook rollback does not undo external effects.
 
+## Where to review the follow-up
+
+The [inline discussion](https://github.com/storytold/gridcraft/pull/5892/files)
+covers both the original import and later corrections. These entries describe
+changes for review. Reviewers still decide whether each thread can close.
+
+| Topic | Implementation and limits |
+| --- | --- |
+| Calculation and sheet edits | [Selected recalculation](../crates/calc/src/recalc.rs) retains circular status. A VBA calculation of multiple areas is rejected. [Filtering](../crates/engine/src/cmd/data/filter.rs) targets the requested sheet. [Validation](../crates/engine/src/cmd/data/validation.rs) can report invalid data even with alerts hidden. |
+| Workbook access | [Workbooks.Open](../crates/engine/src/cmd/vba/books.rs) checks write reservations separately from package access. [Queued file output](../crates/engine/src/cmd/vba/workbook.rs) rechecks authority. [File events](../crates/engine/src/cmd/file.rs) respect the agent origin. |
+| Ranges, tables and sheet transfers | [Change events](../crates/engine/src/cmd/vba/events.rs) track written cells. [SpecialCells](../crates/engine/src/cmd/vba/range_query.rs) includes blank validation ranges. [Table resize](../crates/engine/src/cmd/vba/tables.rs) preserves headers and remaps filters. [Transfers](../crates/engine/src/cmd/vba/transfers.rs) guard incoming references before clearing or moving cells. |
+| Styles and charts | [Cross-workbook paste](../crates/engine/src/cmd/edit/paste_special.rs) resolves source palette colors. [XLSX output](../crates/xlsx/src/styles.rs) avoids duplicate palettes. Copied charts receive fresh identities. |
+| Files and providers | [File locks](vba-file-locks-v48.md) document cooperative limits. [SQLite](../crates/engine/src/vba/ado/sqlite.rs) bounds results and uses the existing native stopwatch. [COM](../apps/com-broker/src/windows.rs) allows calls on an existing object at the object limit. Windows execution remains unverified. |
+| Editor and application | [Editor](../crates/ui-egui/src/vba_ui/editor.rs) uses stable tab keys for confirmations and limits imports to regular files. [Recovery](../crates/ui-egui/src/vba_ui/editor/recovery.rs) handles closed tabs. [Quit](../crates/ui-egui/src/app/quit.rs) rechecks workbook state after events. [Print preview](../crates/ui-egui/src/backstage/print.rs) preserves captured jobs. |
+
 ## Verification and remaining decisions
 
 Use [the corrected-source verification record](vba-verification-2026-12-27.md).
 Earlier grouping/SDK runs are historical, not additional unique tests or newer
-acceptance. No runtime test was rerun for this documentation update.
+acceptance. The shared tests were repeated after the bridge lint cleanup.
 
 The runtime/bridge are staged in sibling craft-libs crates; workbook policy,
 commands, UI and broker remain in GridCraft. A separate integration must replace
 staging paths with one accepted shared-library dependency selection. Source moves
 and behavior fixes remain separate review units; fork stages are not all upstream.
 
-Still open: RFC/split/dependency agreement, the five native-clock exception decisions,
-companion base conflicts, integrated remote CI, corrected native Windows/Excel/COM/
+Still open: RFC/split/dependency agreement, integrated remote CI, corrected native Windows/Excel/COM/
 ADO/printer and real-file/UI/accessibility acceptance. Keep #5892 draft. #1143 is the
 umbrella issue; #1123 is the broader add-in route and #3332/#3333/#3334 are read-only
 proposals. This contribution does not supersede them or complete all of #1143.

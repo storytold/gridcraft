@@ -89,8 +89,8 @@ are in crates/engine/src/cmd/vba/tests/language_v63.rs and use the existing opt-
 
 Selections overlap. Eleven original test functions were added: six interpreter,
 three live host and two editor tests. All three new opt-in live tests were executed.
-Clippy uses the unchanged historical command-line exceptions; no new lint allowance
-was added to source or configuration. Windows/Excel, full GUI interaction and WASM
+This milestone used historical command-line exceptions. The original integration
+added six source allowances. See [their removal](vba-review-followup.md). Windows/Excel, full GUI interaction and WASM
 acceptance were not performed. The calculation implementation was not changed in v63.
 
 ## Public behavior references

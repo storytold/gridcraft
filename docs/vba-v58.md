@@ -77,8 +77,7 @@ checkpoint não implica que a v57 compreenda os novos objetos da v58.
   8192 bytes/fórmula. Shapes: 1024 formas, 65536 bytes/texto; coordenadas finitas e
   limitadas, dimensões positivas. As propriedades não expostas retornam erro.
 - Windows/Excel interativos e equivalência integral com a API do Excel não são
-  estabelecidos pelos testes Linux. Veja os comandos e resultados efetivos em
-  `validation/v58/RESULTADOS.md`.
+  estabelecidos pelos testes Linux. Veja as [instruções de teste](vba-test-resources.md) e o [registro de verificação](vba-verification-2026-12-27.md).
 
 ## Referências públicas de comportamento
 
@@ -102,6 +101,6 @@ COM/UserForms continuam na fila de funcionalidades. Não reconstruir o editor.
 
 ## Auditoria complementar
 
-`Auditoria-VBA-Excel-v58.md` compara o código com a documentação oficial e registra
+[A auditoria v58](vba-audit-v58.md) compara o código com a documentação oficial e registra
 onze sondas executadas no GridCraft. A implementação v58 não corrige as lacunas de
 Application/WorksheetFunction/UDFs encontradas nessa auditoria.

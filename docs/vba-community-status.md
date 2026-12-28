@@ -1,6 +1,6 @@
 # VBA community integration — current beta status
 
-Updated 2026-12-27. The upstream GridCraft application is alpha; this contribution's
+Updated 2026-12-28. The upstream GridCraft application is alpha; this contribution's
 native VBA integration is beta and incomplete. Implemented behavior, recorded local
 tests, source publication, maintainer acceptance and release are separate states.
 This is the current contribution inventory; versioned contracts retain milestone
@@ -10,6 +10,8 @@ Published draft proposals: [GridCraft #5892](https://github.com/storytold/gridcr
 [review index](https://github.com/Matheus-TestUser1/gridcraft/pull/6),
 [RFC-0158](https://github.com/storytold/craft-contrib/pull/158),
 [wrappers](https://github.com/storytold/craft-libs/pull/12224),
+[bridge #12267](https://github.com/storytold/craft-libs/pull/12267),
+[runtime #12268](https://github.com/storytold/craft-libs/pull/12268),
 [CI](https://github.com/storytold/gridcraft/pull/6030) and
 [translations](https://github.com/storytold/craft-i18n/pull/1081).
 Dependent fork review units are not all submitted upstream. Publication does not
@@ -97,17 +99,16 @@ statements about work being local describe their pre-publication validation stat
 
 ## Recorded verification and remaining acceptance
 
-Use [the corrected-source verification record](vba-verification-2026-12-27.md):
-345 runtime library tests, 14 process tests, 30 bridge tests, 1,614 engine library
-tests (3 existing ignores), 138 inner live VBA cases in required mode and 118/118
-in each of two original battery runs. Inner and outer selections overlap and must
-not be added. Shared runtime/bridge all-target Clippy passed with warnings denied;
-existing clock allowances remain disclosed. Passing Clippy does not mean the
-original import added no allowances.
+See the [verification record](vba-verification-2026-12-27.md) for commands,
+source stages and test limits. The 2026-12-28 Linux run passed 345 runtime
+library tests, 14 process tests and 30 bridge tests. Shared all-target Clippy
+passed with warnings denied. The engine passed 1,624 tests with three existing
+ignores, including a passing group of 138 live VBA cases. The inner cases
+are counted within that group, so do not add their count to the total.
+The earlier 1,614-test run and repeated 118-check battery are historical.
+The [review history](vba-review-followup.md) tracks all six original clock
+allowances through their removal in the current proposals.
 
-Those Linux runs precede later declaration/documentation-only maintenance.
-Historical v63/SDK counts describe their own source stages, not a new run of the
-current head. No runtime tests were rerun for this documentation alignment.
 Integrated remote CI, corrected native Windows/Excel/COM/ADO/printer acceptance,
 real FRM/FRX/XLSM corpus and GUI/keyboard/screen-reader acceptance remain pending.
 Cross-compilation or an earlier portable build opening does not establish them.
@@ -120,7 +121,7 @@ Use the matching GridCraft and sibling craft-libs sources in
 is an optional launcher proposal, not the interpreter's proposed owner. Set
 GRIDCRAFT_VBA_EXECUTABLE to the matching native craft-vba executable. Workbook consent,
 automation read/write roots and existing file grants still apply. Follow
-[vba-integration-v58.md](vba-integration-v58.md) for the live-test environment;
+[the resource guide](vba-test-resources.md) for the live-test environment.
 validation/v59 through validation/v63 provide original regression macros in GridCraft.
 
 Report a minimal macro, expected/actual result, error text, both commit SHAs, OS,

@@ -1,7 +1,7 @@
 # VBA debugger and source editor (v22)
 
-Updated: 2026-11-21 (America/Sao_Paulo). Requires matching GridCraft + craft-vba,
-debugger capability **4**, UserForms capability **14**, runtime checkpoint **9**.
+Current integration requires matching GridCraft and craft-vba, debugger capability **4**,
+UserForms capability **14** and runtime checkpoint **22**. Checkpoint 9 was the v22 milestone.
 This is a working subset, not full VBE or VBA compatibility.
 
 ## What runs
