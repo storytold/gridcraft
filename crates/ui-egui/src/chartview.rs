@@ -1217,7 +1217,7 @@ pub(crate) mod tests {
         use gridcraft_engine::core::CellRef;
         use gridcraft_engine::model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
 
-        let mut wb = Workbook::new();
+        let wb = Workbook::new();
         let shape = Shape {
             id: 1,
             kind: ShapeKind::WordArt,
