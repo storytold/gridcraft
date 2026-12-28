@@ -1254,3 +1254,19 @@ fn selecting_a_date_section_does_not_wrap_a_negative_serial_positive() {
     let out = format_value_selecting(&Value::Number(-1.0), &fmt, S, 0.0);
     assert_eq!(out.text, "########", "a negative rendering serial cannot become a positive date");
 }
+
+#[test]
+fn negative_sign_suppressed_date_sections_render_the_absolute_value() {
+    let fmt = NumberFormat::parse("h:mm;[Red](h:mm)");
+    assert_eq!(format_value(&Value::Number(-0.5), &fmt, S).text, "(12:00)");
+    assert_eq!(format_value(&Value::Number(0.5), &fmt, S).text, "12:00");
+}
+
+#[test]
+fn date_override_renders_the_dax_calendar_date_with_the_selected_format() {
+    let fmt = NumberFormat::parse("dd/mm/yyyy hh:mm");
+    let out = format_value_selecting_date(&Value::Number(0.5), &fmt, S, 0.5, (1899, 12, 30));
+    assert_eq!(out.text, "30/12/1899 12:00");
+    let date_only = NumberFormat::parse("dd/mm/yyyy");
+    assert_eq!(format_value_selecting_date(&Value::Number(1.5), &date_only, S, 1.5, (1899, 12, 31)).text, "31/12/1899");
+}

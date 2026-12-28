@@ -129,7 +129,15 @@ fn commands_and_functions() {
 
 #[test]
 fn mcp_over_stdio() {
-    let mut child = bin().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let dir = tmpdir("mcp-stdio");
+    let root = dir.to_str().unwrap();
+    let mut child = bin()
+        .args(["mcp", "--automation-read-root", root, "--automation-write-root", root])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     {
         let stdin = child.stdin.as_mut().unwrap();
         writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18"}}}}"#).unwrap();
@@ -147,6 +155,64 @@ fn mcp_over_stdio() {
     assert_eq!(lines.len(), 2, "{text}");
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "gridcraft");
     assert!(lines[1]["result"]["content"][0]["text"].as_str().unwrap().contains("42"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn mcp_requires_both_automation_roots() {
+    for args in [vec!["mcp"], vec!["mcp", "--automation-read-root", "."], vec!["mcp", "--automation-read-root", ""]] {
+        let out = run(&args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("automation"), "{args:?}");
+    }
+}
+
+#[test]
+fn mcp_model_loads_are_confined_to_the_read_root() {
+    let dir = tmpdir("mcp-confinement");
+    let allowed = dir.join("allowed");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let model = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[7]]}],"relationships":[],"measures":[]}"#;
+    let inside = allowed.join("inside.json");
+    let secret = outside.join("private.json");
+    std::fs::write(&inside, model).unwrap();
+    std::fs::write(&secret, model).unwrap();
+    let allowed_s = allowed.to_str().unwrap();
+    let mut child = bin()
+        .args(["mcp", "--automation-read-root", allowed_s, "--automation-write-root", allowed_s])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18"}}}}"#).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#).unwrap();
+        for (id, path) in [(2, secret.to_str().unwrap()), (3, inside.to_str().unwrap())] {
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"execute_command","arguments":{{"command":"dataModel.load","params":{{"path":"{path}"}}}}}}}}"#
+            )
+            .unwrap();
+        }
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"execute_command","arguments":{{"command":"dataModel.load","params":{{"json":{model}}}}}}}}}"#
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines[1]["result"]["isError"], true, "{}", lines[1]);
+    assert!(lines[1].to_string().contains("outside the read root"), "{}", lines[1]);
+    assert_eq!(lines[2]["result"]["isError"], false, "{}", lines[2]);
+    assert_eq!(lines[3]["result"]["isError"], false, "{}", lines[3]);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

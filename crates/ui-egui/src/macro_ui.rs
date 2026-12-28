@@ -52,11 +52,42 @@ impl MacroUi {
 pub struct Question {
     /// The workbook (`DocState::uid`) the question is about: the answer runs only there.
     pub doc: u64,
+    /// The command, parameters, selection, model and macro definition the question was asked
+    /// about. An answer is accepted only while this is unchanged.
+    pub binding: Option<String>,
     pub title: String,
     pub text: String,
     pub command: String,
     pub params: Json,
     pub choices: Vec<(String, Json)>,
+}
+
+/// What a command question is bound to: the active workbook, command and parameters, and—for a
+/// macro command—the named macro's current definition. A replacement macro in the same workbook
+/// therefore cannot receive the answer meant for the macro the person was shown.
+fn question_binding(app: &SheetApp, id: &str, params: &Json) -> Option<String> {
+    let d = app.session.active()?;
+    let macro_definition = match id {
+        "macro.run" | "macro.debug" => params
+            .get("name")
+            .and_then(Json::as_str)
+            .and_then(|name| gridcraft_engine::macros::find(&d.wb, name))
+            .and_then(|index| d.wb.macros.get(index))
+            .map(gridcraft_engine::macros::fingerprint),
+        _ => None,
+    };
+    Some(
+        json!({
+            "doc": d.uid,
+            "sheet": d.wb.active_sheet(),
+            "command": id,
+            "params": params,
+            "macro": macro_definition,
+            "selection": d.selection,
+            "model": {"loaded": app.session.dax_model.is_some(), "revision": app.session.dax_revision},
+        })
+        .to_string(),
+    )
 }
 
 /// The macros of the active workbook: (name, description, shortcut).
@@ -162,7 +193,8 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
         return false;
     };
     let doc = app.session.active().map_or(0, |d| d.uid);
-    app.macros.question = Some(Question { doc, title: title.into(), text, command: id.into(), params: params.clone(), choices });
+    let binding = question_binding(app, id, params);
+    app.macros.question = Some(Question { doc, binding, title: title.into(), text, command: id.into(), params: params.clone(), choices });
     true
 }
 
@@ -245,6 +277,15 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
         }
         Some(Some(extra)) => {
             app.macros.question = None;
+            if q.binding.as_deref() != question_binding(app, &q.command, &q.params).as_deref() {
+                let why = if q.command.starts_with("macro.") {
+                    "The macro or workbook changed while the question was open, so nothing ran. Run it again to see its current definition."
+                } else {
+                    "The command's target changed while the question was open, so nothing ran. Try it again to see the current state."
+                };
+                app.message = Some((q.title.clone(), why.into()));
+                return;
+            }
             let mut params = q.params.clone();
             if let (Some(m), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
                 m.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -489,12 +530,14 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
                     Kind::Macro => ("Delete Macro", "macro.delete", "macro"),
                     Kind::Script => ("Delete Script", "automate.deleteScript", "script"),
                 };
+                let params = json!({"name": e.name});
                 app.macros.question = Some(Question {
                     doc: app.session.active().map_or(0, |d| d.uid),
+                    binding: question_binding(app, command, &params),
                     title: title.into(),
                     text: format!("Do you want to delete {what} “{}”?", e.name),
                     command: command.into(),
-                    params: json!({"name": e.name}),
+                    params,
                     choices: vec![("Delete".into(), json!({}))],
                 });
             }

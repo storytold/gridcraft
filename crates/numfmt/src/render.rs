@@ -95,8 +95,11 @@ pub(crate) fn render_general(sec: &Section, general: &str) -> Out {
     out
 }
 
-/// Renders a date/time. `None` when the serial is outside the supported range.
-pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem) -> Option<Out> {
+/// Renders a date/time. `None` when the serial is outside the supported range. `date` overrides
+/// the section's calendar year, month and day tokens: DAX uses this for its early serials 0 and
+/// 1, which the worksheet D1900 calendar has no serials for; time-of-day tokens still read `v`'s
+/// fraction.
+pub(crate) fn render_date_on(sec: &Section, v: f64, sys: DateSystem, date: Option<(i32, u32, u32)>) -> Option<Out> {
     if !v.is_finite() || !(0.0..max_serial(sys) as f64 + 1.0).contains(&v) {
         return None;
     }
@@ -117,7 +120,14 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem) -> Option<Out>
     {
         return None;
     }
-    let dt = if sec.needs_date { datetime_from_serial(sys, day as f64)? } else { datetime_from_serial(sys, 0.0).unwrap_or_default() };
+    let mut dt = if sec.needs_date { datetime_from_serial(sys, day as f64)? } else { datetime_from_serial(sys, 0.0).unwrap_or_default() };
+    if let Some((year, month, day)) = date {
+        dt.year = year;
+        dt.month = month;
+        dt.day = day;
+        let days = gridcraft_core::date::days_from_civil(year, month, day);
+        dt.weekday = ((days + 4).rem_euclid(7)) as u32;
+    }
     let ampm = sec.ampm;
     let hour = ms / 3_600_000;
     let minute = (ms / 60_000) % 60;

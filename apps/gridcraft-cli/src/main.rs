@@ -9,7 +9,7 @@
 //! gridcraft-cli run [--in FILE | --sample NAME] [--cmd 'id={json}']... [--script FILE.jsonl] [--out FILE] [--print RANGE] [--quiet]
 //! gridcraft-cli commands [--json] [--search X]
 //! gridcraft-cli functions [--json] [--search X] [--category C]
-//! gridcraft-cli mcp [--connect PORT] [--in FILE | --sample NAME]
+//! gridcraft-cli mcp --automation-read-root DIR --automation-write-root DIR [--in FILE | --sample NAME]
 //! gridcraft-cli send <port> <method> [json]
 //! gridcraft-cli sandbox-check [--read PATH]... [--exec PATH]... [-- PROGRAM ARGS...]
 //! gridcraft-cli version | --version
@@ -49,7 +49,7 @@ const USAGE: &str = "usage:
                      blank lines and lines starting with # or // are skipped
   gridcraft-cli commands [--json] [--search X]
   gridcraft-cli functions [--json] [--search X] [--category C]
-  gridcraft-cli mcp [--connect PORT] [--in FILE | --sample NAME]
+  gridcraft-cli mcp --automation-read-root DIR --automation-write-root DIR [--in FILE | --sample NAME]
   gridcraft-cli send <port> <method> [json]
   gridcraft-cli sandbox-check [--read PATH]... [--exec PATH]... [-- PROGRAM ARGS...]
                      whether this system confines programs (no program: a confined self-test)
@@ -558,33 +558,52 @@ fn functions(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `mcp` (headless, in-process engine) or `mcp --connect PORT|HOST:PORT` (drive a running app
-/// started with `gridcraft --control PORT`). JSON-RPC on stdin/stdout; logs on stderr.
-fn mcp(args: &[String]) -> Result<(), String> {
-    use gridcraft_mcp::{Backend, Headless, Remote, Server, control_addr};
-    let a = Args::parse(args, &["connect", "in", "sample"], &[])?;
+/// Validate MCP arguments without opening files, connecting or starting a server.
+fn mcp_args(args: &[String]) -> Result<Args, String> {
+    let a = Args::parse(args, &["connect", "in", "sample", "automation-read-root", "automation-write-root"], &[])?;
     a.no_extra(0)?;
-    let backend: Box<dyn Backend> = match a.opt("connect") {
-        Some(c) => {
-            let addr = control_addr(c);
-            Box::new(
-                Remote::connect(&addr)
-                    .map_err(|e| format!("cannot connect to the GridCraft app at {addr}: {e} (start it with `gridcraft --control PORT`)"))?,
-            )
+    for option in ["automation-read-root", "automation-write-root"] {
+        if a.opts.iter().filter(|(name, _)| name == option).count() > 1 {
+            return Err(format!("--{option} may be given only once"));
         }
-        None => {
-            let session = match (a.opt("in"), a.opt("sample")) {
-                (Some(p), _) => open(p)?,
-                (None, Some(name)) => {
-                    let mut s = Session::new();
-                    exec(&mut s, "file.new", json!({"sample": name}))?;
-                    s
-                }
-                (None, None) => blank(),
-            };
-            Box::new(Headless::with_session(session))
+        if a.opt(option) == Some("") {
+            return Err(format!("--{option} must name an existing directory"));
         }
+    }
+    if a.opt("connect").is_some() {
+        return Err("`gridcraft-cli mcp` cannot enforce --automation-read-root/--automation-write-root with --connect; \
+run the headless server instead"
+            .into());
+    }
+    if a.opt("automation-read-root").is_none() || a.opt("automation-write-root").is_none() {
+        return Err("`gridcraft-cli mcp` requires both --automation-read-root and --automation-write-root".into());
+    }
+    Ok(a)
+}
+
+/// `mcp` (headless, in-process engine) with file access confined to the operator-selected read
+/// and write roots. JSON-RPC on stdin/stdout; logs on stderr.
+fn mcp(args: &[String]) -> Result<(), String> {
+    use gridcraft_mcp::{Backend, Headless, Server};
+    let a = mcp_args(args)?;
+    let read_root = a.opt("automation-read-root");
+    let write_root = a.opt("automation-write-root");
+    let roots = gridcraft_engine::file_access::AutomationRoots::new(read_root.map(std::path::Path::new), write_root.map(std::path::Path::new))?
+        .ok_or("automation roots are required")?;
+    // Apply before --in, and to worker threads as well as calls arriving over MCP.
+    if !gridcraft_engine::file_access::confine_process(roots.clone()) {
+        return Err("automation roots were already configured for this process".into());
+    }
+    let session = match (a.opt("in"), a.opt("sample")) {
+        (Some(p), _) => open(p)?,
+        (None, Some(name)) => {
+            let mut s = Session::new();
+            exec(&mut s, "file.new", json!({"sample": name}))?;
+            s
+        }
+        (None, None) => blank(),
     };
+    let backend: Box<dyn Backend> = Box::new(Headless::with_session(session).with_automation_roots(Some(roots)));
     eprintln!("gridcraft-cli: MCP server on stdio ({})", backend.describe());
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();

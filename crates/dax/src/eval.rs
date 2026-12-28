@@ -1208,14 +1208,18 @@ impl<'a> Evaluator<'a> {
                     expressions.push(expr);
                 }
                 let mut rows = Vec::new();
+                let saved = ctx.rows.len();
                 for row in &table.rows {
                     ctx.rows.push(frame_for(self, &table, row));
-                    let mut out = if select { Vec::new() } else { row.clone() };
-                    for expr in &expressions {
-                        out.push(self.eval(expr, ctx)?);
-                    }
-                    ctx.rows.pop();
-                    rows.push(out);
+                    let result = (|| -> Result<Vec<Scalar>, EvalError> {
+                        let mut out = if select { Vec::new() } else { row.clone() };
+                        for expr in &expressions {
+                            out.push(self.eval(expr, ctx)?);
+                        }
+                        Ok(out)
+                    })();
+                    ctx.rows.truncate(saved);
+                    rows.push(result?);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
                 // added-columns form keeps it.
@@ -1290,14 +1294,18 @@ impl<'a> Evaluator<'a> {
                 }
                 let descending: Vec<bool> = pairs.iter().map(|(_, desc)| *desc).collect();
                 let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
+                let saved = ctx.rows.len();
                 for row in &table.rows {
                     ctx.rows.push(frame_for(self, &table, row));
-                    let mut keys = Vec::with_capacity(pairs.len());
-                    for (expr, _) in &pairs {
-                        keys.push(self.eval(expr, ctx)?);
-                    }
-                    ctx.rows.pop();
-                    scored.push((keys, row.clone()));
+                    let result = (|| -> Result<Vec<Scalar>, EvalError> {
+                        let mut keys = Vec::with_capacity(pairs.len());
+                        for (expr, _) in &pairs {
+                            keys.push(self.eval(expr, ctx)?);
+                        }
+                        Ok(keys)
+                    })();
+                    ctx.rows.truncate(saved);
+                    scored.push((result?, row.clone()));
                 }
                 scored.sort_by(|(left, _), (right, _)| compare_order_keys(left, right, &descending));
                 // DAX keeps every row tied with the Nth row, not exactly N rows.

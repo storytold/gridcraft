@@ -102,11 +102,14 @@ Groups: Perspectives, Show Implicit Measures, Summarize By, Reporting Properties
   that measure. The last result is shown as `Scalar: …` or `Measure: …`.
 - **Grid**: row-number gutter, column headers with filter menus, striped rows, both scroll
   directions, and a green **Add Column** header that opens Add Measure. A header filter menu lists
-  up to 50 distinct values from the whole table plus **All** and **Clear Filter**; the filter applies
-  to every model row before the view limit, not only the displayed page.
+  up to 1,000 distinct values from the whole table plus **All** and **Clear Filter**, in a
+  scrollable list; the filter applies to every model row before the view limit, not only the
+  displayed page.
   At most 200 rows are shown, with a count when more remain. A date column paints as ISO text
   (`2024-01-01`, with ` HH:MM:SS` when the value carries a time of day), which is also the text a
-  filter lists and **Find** matches; `rows` keeps the exact serial.
+  filter lists and **Find** matches. `rows` does not always contain a serial: a stored DateTime is
+  returned as `{"$dateTime": 45292.0}`, while an ISO string loaded into a DateTime column remains a
+  string until converted.
 - **Calculation Area** (toggleable): a Name / Formula / Format grid of measures. **Add Measure**
   opens the measure dialog, **Update** edits the selected measure, and **Delete** calls
   `dataModel.deleteMeasure` immediately. The format column shows the status `format` (or
@@ -145,8 +148,9 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
   is gone), so Delete never acts on a neighbour that moved into its index.
 - **Create Relationship**: From/To table and column pickers plus **Make this relationship
   bidirectional**; **Create** calls `dataModel.addRelationship` with the model revision captured
-  when the dialog opened, so a view-only status update or a replacement model rejects a stale
-  draft instead of editing the newer model.
+  when the dialog opened. A view-only update does not change the model revision or by itself make
+  the draft stale; a model change does make the draft stale, even if a later view update refreshes
+  the status. **Create** therefore rejects the stale draft instead of editing the newer model.
 - **Table Properties**: read-only table name, row count and column/type table.
 - **Calculation Options**: Automatic/Manual radio buttons. Manual is a window setting only —
   measure and relationship commands still commit immediately.
@@ -209,9 +213,11 @@ window without that slice does not register them.
 }
 ```
 
-- With no model loaded, `status` returns `{"loaded": false, "tables": [], "measures": [], "revision": 0}`. Every
-  editing command is gated on a loaded model and appears disabled in the command catalog until
-  `dataModel.load` (or a workbook adapter) fills the session model.
+- With no model loaded, `status` returns `{"loaded": false, "tables": [], "measures": [], "revision": <current revision>}`:
+  `revision` is variable rather than fixed at zero, because a rollback can leave a fresh revision
+  while the model is unloaded. Every editing command is gated on a loaded model and appears
+  disabled in the command catalog until `dataModel.load` (or a workbook adapter) fills the session
+  model.
 - The model JSON has `tables` (name, columns with `name`/`data_type`, optional inline `rows`),
   `measures` (name, formula, optional `table` and `format`) and `relationships` (the four
   endpoints plus optional `bidirectional` and `inactive`). `status` reports each column's

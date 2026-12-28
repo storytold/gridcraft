@@ -219,7 +219,9 @@ fn data_type_and_summarize_by_controls_edit_model_metadata() {
     assert!(click(&mut h, "Region"), "select the text column");
     assert!(click(&mut h, "String"), "the Data Type control follows the selection");
     assert!(click_any(&mut h, "Int64"), "text cannot become a whole number");
-    assert!(seen(&h, "East"), "the error names the offending value");
+    let error = values(&h)["error"].as_str().unwrap_or_default().to_string();
+    assert!(error.contains("East") && error.contains("not a valid Int64"), "the conversion reason is kept: {error}");
+    assert!(seen(&h, &error), "the accessibility tree shows the conversion error");
     assert_eq!(values(&h)["model"]["tables"][0]["columns"][0]["type"], json!("String"), "a rejected change leaves the type");
 
     // Summarize By is model metadata for the selected column.
@@ -353,12 +355,31 @@ fn date_table_and_sort_by_column_wire_relationships_and_validation() {
         assert_eq!(data["rows"][0][0], json!("West"));
     }
 
-    // AutoSum adds a real SUM measure for the selected numeric column.
+    // AutoSum adds a real SUM measure for the selected numeric column and selects it, clearing the
+    // column selection so formatting and Update target the new measure.
     assert!(click(&mut h, "Amount"));
     assert!(click(&mut h, "AutoSum"));
     let measures = values(&h)["model"]["measures"].as_array().cloned().unwrap_or_default();
     let added = measures.iter().find(|measure| measure["name"] == json!("Sum of Amount")).expect("AutoSum added a measure");
     assert_eq!(added["formula"], json!("SUM(Sales[Amount])"));
+    let v = values(&h);
+    assert!(v["measureIndex"].as_i64().is_some_and(|index| index >= 0), "AutoSum selects the new measure: {v}");
+    assert_eq!(v["column"], json!(""), "AutoSum clears the column selection: {v}");
+    assert_eq!(v["columnIndex"], json!(-1), "AutoSum clears the selected column index: {v}");
+}
+
+#[test]
+fn update_measure_keeps_an_unassigned_home_table() {
+    let model = r#"{
+        "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+        "relationships": [], "measures": [{"name":"Free","formula":"1"}]
+    }"#;
+    let mut h = open_with(model);
+    assert!(click(&mut h, "Free"), "select the unassigned measure");
+    assert!(click(&mut h, "Update"), "open Update Measure");
+    let v = values(&h);
+    assert_eq!(v["newMeasureTable"], json!(""), "Update does not invent Sales as the home table: {v}");
+    assert!(seen(&h, "None"), "the read-only table shows None for an unassigned measure");
 }
 
 /// The window and its ribbon entry use GridCraft's own name while the dialog id stays stable,

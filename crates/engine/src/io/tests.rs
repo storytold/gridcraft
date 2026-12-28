@@ -21,19 +21,19 @@ fn copied(wb: &Workbook, range: &str) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(unix)]
 #[test]
-fn save_fails_upfront_when_the_temp_name_is_taken() {
-    // Another local user who can write the directory must not be able to point the
-    // save's predictable temporary name at their own file: creation is exclusive.
+fn planted_temporary_symlink_does_not_block_save_or_modify_its_target() {
     let dir = std::env::temp_dir().join(format!("gridcraft-fs-safety-temp-name-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let victim = dir.join("victim.txt");
     std::fs::write(&victim, b"original").unwrap();
     let dest = dir.join("book.xlsx");
-    std::os::unix::fs::symlink(&victim, dir.join("book.xlsx.sctmp")).unwrap();
-    let err = write_file(dest.to_str().unwrap(), b"new").unwrap_err();
+    let planted = dir.join("book.xlsx.sctmp");
+    std::os::unix::fs::symlink(&victim, &planted).unwrap();
+    write_file(dest.to_str().unwrap(), b"new").unwrap();
     assert_eq!(std::fs::read(&victim).unwrap(), b"original");
-    assert!(!dir.join("book.xlsx").exists(), "{err}");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    assert!(std::fs::symlink_metadata(&planted).unwrap().file_type().is_symlink());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -67,15 +67,17 @@ fn save_keeps_the_destination_access_restrictions() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Without the old group, a saved file keeps the old owner and other bits and nothing for a group.
+/// Without the old group, a saved file keeps the restrictive temporary mode.
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(unix)]
 #[test]
-fn restored_mode_drops_the_group_and_special_bits_when_the_group_is_lost() {
-    assert_eq!(super::restored_mode(0o100_664, true), 0o664);
-    assert_eq!(super::restored_mode(0o100_664, false), 0o604);
-    assert_eq!(super::restored_mode(0o102_444, false), 0o404, "an original read-only file stays read-only, setgid is dropped");
-    assert_eq!(super::restored_mode(0o104_755, false), 0o705, "setuid is dropped");
+fn restored_mode_keeps_restrictive_permissions_when_the_group_is_lost() {
+    assert_eq!(super::restored_mode(0o100_664, true), Some(0o664));
+    assert_eq!(super::restored_mode(0o100_664, false), None);
+    assert_eq!(super::restored_mode(0o102_444, false), None, "leave the restrictive temporary mode; do not copy setgid");
+    assert_eq!(super::restored_mode(0o104_755, false), None, "do not copy setuid or other-class access");
+    assert_eq!(super::restored_mode(0o100_604, false), None, "members of a lost group must not gain the old other-class read access");
+    assert_eq!(super::restored_mode(0o100_604, true), Some(0o604));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

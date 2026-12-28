@@ -2800,3 +2800,53 @@ fn a_macro_cannot_load_a_model_file_without_file_permission() {
     assert!(s.journal.iter().any(|(id, params)| id == "dataModel.load" && *params == json!({})), "no inline rows in the journal");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A debugger model edit is pending while the run is paused, rolled back when the user stops
+/// without Keep, and replayable once Keep commits it; the debugger control entries themselves are
+/// audit-only so replay skips them and applies the committed nested edit.
+#[test]
+fn debugger_model_edits_commit_status_and_replay_after_keep() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    put(
+        &mut s,
+        json!({"name": "Edit", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "dataModel.updateMeasure", "params": {"name": "Total", "formula": "SUM(Sales[Amount]) + 1"}}
+        ]}),
+    );
+    let start = s.journal.len();
+    s.execute("macro.debug", json!({"action": "start", "name": "Edit"})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    let pending = s.journal_records();
+    let update = pending.iter().rev().find(|r| r["command"] == "dataModel.updateMeasure").expect("update record");
+    assert_eq!(update["replayable"], json!(false), "uncommitted debugger edit is not replayable: {update}");
+    assert!(update["requires"].as_array().unwrap().contains(&json!("pending")), "{update}");
+    assert!(
+        pending.iter().filter(|r| r["command"] == "macro.debug").all(|r| {
+            r["replayable"] == json!(false) && r["requires"].as_array().unwrap().contains(&json!("debugger"))
+        }),
+        "debugger control entries are audit-only: {pending:?}"
+    );
+    s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
+    let rolled = s.journal_records().into_iter().rev().find(|r| r["command"] == "dataModel.updateMeasure").unwrap();
+    assert!(rolled["requires"].as_array().unwrap().contains(&json!("rollback")), "{rolled}");
+    assert!(!rolled["requires"].as_array().unwrap().contains(&json!("pending")), "{rolled}");
+
+    s.execute("macro.debug", json!({"action": "start", "name": "Edit"})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    s.execute("macro.debug", json!({"action": "stop", "keep": true})).unwrap();
+    let records = s.journal_records();
+    let committed = records.iter().rev().find(|r| r["command"] == "dataModel.updateMeasure").unwrap();
+    assert_eq!(committed["replayable"], json!(true), "Keep commits the edit: {committed}");
+    assert!(committed.get("requires").is_none(), "{committed}");
+    // Replay the committed entries into a fresh session with the same starting model.
+    let mut replay = s();
+    replay.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    for record in records[start..].iter().filter(|record| record["replayable"] == json!(true)) {
+        let command = record["command"].as_str().unwrap();
+        replay.execute(command, record["params"].clone()).unwrap();
+    }
+    let live = s.execute("dataModel.evaluate", json!({"measure": "Total"})).unwrap();
+    let replayed = replay.execute("dataModel.evaluate", json!({"measure": "Total"})).unwrap();
+    assert_eq!(live["value"], replayed["value"], "replay applies the committed debugger edit: {live} vs {replayed}");
+}

@@ -302,6 +302,19 @@ impl NumberFormat {
     /// chosen section renders. DAX needs this for early dates: serial 60 selects a conditional
     /// date section but renders as the worksheet's serial 59 (1900-02-28).
     fn format_number_selecting(&self, n: f64, select: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
+        self.format_number_selecting_date(n, select, sys, full, None)
+    }
+
+    /// Like [`Self::format_number_selecting`], with an explicit calendar date for the selected
+    /// date section (see [`render::render_date_on`]).
+    fn format_number_selecting_date(
+        &self,
+        n: f64,
+        select: f64,
+        sys: DateSystem,
+        full: bool,
+        date: Option<(i32, u32, u32)>,
+    ) -> (Formatted, bool) {
         let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { format_general_fit(n, width) };
         let general =
             |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
@@ -318,10 +331,14 @@ impl NumberFormat {
                 Some(render::render_general(sec, &text))
             }
             SecKind::Date => {
-                if minus || n < 0.0 {
+                // A negative value renders as its magnitude when the selected section suppresses
+                // the sign (the normal negative section); DAX's early-date call selects a
+                // non-negative section while rendering serial - 1 for serial 0, and that
+                // negative cannot become a positive date.
+                if minus || (n < 0.0 && !drop_sign) {
                     None
                 } else {
-                    render::render_date(sec, n.abs(), sys)
+                    render::render_date_on(sec, n.abs(), sys, date)
                 }
             }
             SecKind::Number => Some(render::render_number(sec, n.abs())),
@@ -414,6 +431,17 @@ impl NumberFormat {
 pub fn format_value_selecting(v: &Value, fmt: &NumberFormat, sys: DateSystem, select: f64) -> Formatted {
     match v {
         Value::Number(n) if n.is_finite() => fmt.format_number_selecting(*n, select, sys, false).0,
+        _ => format_value_with(v, fmt, sys, false),
+    }
+}
+
+/// Formats `v`, choosing the format section with `select` while rendering calendar tokens for
+/// `date` (year, month, day) instead of deriving them from the serial. DAX's early serials 0
+/// (1899-12-30) and 1 (1899-12-31) have no worksheet D1900 serials; time-of-day tokens still read
+/// `v`'s fraction.
+pub fn format_value_selecting_date(v: &Value, fmt: &NumberFormat, sys: DateSystem, select: f64, date: (i32, u32, u32)) -> Formatted {
+    match v {
+        Value::Number(n) if n.is_finite() => fmt.format_number_selecting_date(*n, select, sys, false, Some(date)).0,
         _ => format_value_with(v, fmt, sys, false),
     }
 }

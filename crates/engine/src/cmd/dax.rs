@@ -21,7 +21,7 @@ use gridcraft_dax::{
     Binder, DataModel, Evaluator, Expr, ExprKind, Measure, Relationship, Scalar, ScalarKey, dax_datetime, dax_serial_from_ymd, parse_expression,
     pivot_cross, pivot_fields,
 };
-use gridcraft_numfmt::{NumberFormat, format_value};
+use gridcraft_numfmt::{NumberFormat, format_value, format_value_selecting_date};
 use serde_json::{Value as Json, json};
 
 use super::{CommandSpec, EngineError, Result, Session, always, bad, bool_param, cmd, str_param};
@@ -601,10 +601,8 @@ fn iso_date_serial(text: &str) -> Option<f64> {
     let year: i64 = date.get(0..4)?.parse().ok()?;
     let month: i64 = date.get(5..7)?.parse().ok()?;
     let day: i64 = date.get(8..10)?.parse().ok()?;
-    // Serial dates start in 1900; reject earlier years instead of reinterpreting an ISO year.
-    if !(1900..=9999).contains(&year) {
-        return None;
-    }
+    // `dax_serial_from_ymd` enforces the supported DAX range (1899-12-30 is serial 0), rejects
+    // impossible dates and dates before the epoch.
     if let Some(rest) = text.get(10..) {
         let rest = rest.trim_start_matches(['T', ' ']);
         if !matches!(rest, "" | "00:00" | "00:00:00") {
@@ -641,14 +639,21 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         return scalar_text(value);
     }
     // DAX's calendar has real days at serials 0 (1899-12-30) and 1 (1899-12-31); the worksheet
-    // D1900 calendar has no such serials (0 renders as day 0, 1 as 1900-01-01). Use the DAX
-    // calendar's ISO text for date formats on these early serials; numeric formats keep the
-    // number, and negative serials are not dates (they format as numbers).
+    // D1900 calendar has no such serials (0 renders as day 0, 1 as 1900-01-01). Render the
+    // selected section with the DAX calendar date for calendar formats on these early serials;
+    // numeric, clock-only and elapsed-time formats keep the normal path, and negative serials are
+    // not dates (they format as numbers).
     if let Scalar::DateTime(serial) = value
         && *serial < 2.0
-        && number_format.is_date()
+        && number_format.date_shape(*serial).is_some_and(|(calendar, _)| calendar)
     {
-        return if *serial < 0.0 { number_text(*serial) } else { date_text(*serial) };
+        if *serial < 0.0 {
+            return number_text(*serial);
+        }
+        return match dax_datetime(*serial) {
+            Some(dt) => format_value_selecting_date(&CoreValue::Number(*serial), &number_format, DateSystem::D1900, *serial, (dt.year, dt.month, dt.day)).text,
+            None => number_text(*serial),
+        };
     }
     let core_value = match value {
         Scalar::Blank | Scalar::String(_) => return scalar_text(value),
@@ -1131,15 +1136,14 @@ fn edit_model(s: &Session, cmd: &str) -> Result<DataModel> {
 /// must still allow one of them to be repaired.
 fn unbindable_measures(model: &DataModel) -> BTreeSet<String> {
     let binder = Binder::new(model);
-    let cycle = binder.dependency_graph().is_err();
-    let broken: BTreeSet<String> = model
+    let mut broken: BTreeSet<String> = model
         .measures
         .iter()
         .filter(|measure| measure.expr.as_ref().is_none_or(|expr| binder.bind_expression(expr).is_err()))
         .map(|measure| measure.name.to_ascii_lowercase())
         .collect();
-    if cycle && broken.is_empty() {
-        return BTreeSet::from(["*cycle*".to_string()]);
+    if binder.dependency_cycles().is_err() {
+        broken.insert("*cycle*".to_string());
     }
     broken
 }
@@ -1152,7 +1156,11 @@ fn validate_evaluable(before: &BTreeSet<String>, after: &DataModel, cmd: &str, n
         return Ok(());
     }
     let added = broken.difference(before).next().map_or("model", String::as_str);
-    Err(bad(cmd, format!("measure `{name}` would make the model unevaluable: `{added}` does not bind")))
+    if added == "*cycle*" {
+        Err(bad(cmd, format!("measure `{name}` would make the model unevaluable: its measures would depend on each other in a cycle")))
+    } else {
+        Err(bad(cmd, format!("measure `{name}` would make the model unevaluable: `{added}` does not bind")))
+    }
 }
 
 /// A required, non-blank string parameter, trimmed.
@@ -1480,7 +1488,7 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
             _ => None,
         };
         let key_of = |row: usize| -> Option<ScalarKey> {
-            let key = rows.get(row)?.get(column).map(ScalarKey::from);
+            let key = rows.get(row).map(|_| ScalarKey::from(&cell(rows, row, column)));
             match &related {
                 None => key,
                 Some(map) => key.and_then(|key| map.get(&key.relationship()).cloned()),
@@ -3054,9 +3062,9 @@ mod tests {
     fn dax_early_serials_use_the_dax_calendar_under_date_formats() {
         for (serial, expected) in [
             (0.0, "1899-12-30"),
-            (0.5, "1899-12-30 12:00:00"),
+            (0.5, "1899-12-30"),
             (1.0, "1899-12-31"),
-            (1.5, "1899-12-31 12:00:00"),
+            (1.5, "1899-12-31"),
             (59.0, "1900-02-27"),
             (60.0, "1900-02-28"),
             (61.0, "1900-03-01"),
@@ -3064,8 +3072,65 @@ mod tests {
         ] {
             assert_eq!(display_scalar(&Scalar::DateTime(serial), Some("yyyy-mm-dd")), expected, "serial {serial}");
         }
+        // The selected format controls date order and time precision; numeric and elapsed-time
+        // sections keep their normal rendering path.
+        assert_eq!(display_scalar(&Scalar::DateTime(1.0), Some("dd/mm/yyyy")), "31/12/1899");
+        assert_eq!(display_scalar(&Scalar::DateTime(0.5), Some("yyyy-mm-dd hh:mm")), "1899-12-30 12:00");
+        assert_eq!(display_scalar(&Scalar::DateTime(1.5), Some("dd/mm/yyyy hh:mm:ss")), "31/12/1899 12:00:00");
+        assert_eq!(display_scalar(&Scalar::DateTime(1.0), Some("[>=2]yyyy-mm-dd;0.0")), "1.0");
+        assert_eq!(display_scalar(&Scalar::DateTime(1.5), Some("[h]:mm")), "36:00");
         // Numeric formats keep the serial and never reflect a negative date into a positive one.
         assert_eq!(display_scalar(&Scalar::DateTime(-1.0), Some("0.0")), "-1.0");
+    }
+
+    /// The DAX early serials round-trip through text: converting DateTime(0)/DateTime(1) to String
+    /// and back to DateTime keeps the supported epoch dates, while impossible and pre-epoch dates
+    /// stay rejected.
+    #[test]
+    fn dax_early_serials_round_trip_through_iso_text() {
+        for serial in [0.0, 1.0] {
+            let text = scalar_text(&Scalar::DateTime(serial));
+            assert_eq!(ModelType::DateTime.convert(&Scalar::String(text.clone())), Some(Scalar::DateTime(serial)), "{text}");
+        }
+        assert_eq!(ModelType::DateTime.convert(&Scalar::String("1899-12-29".into())), None);
+        assert_eq!(ModelType::DateTime.convert(&Scalar::String("1900-02-29".into())), None);
+    }
+
+    /// A cycle among bindable measures is rejected even while another measure already fails to
+    /// bind, so the model does not accept a new cycle that only surfaces after repairing it.
+    #[test]
+    fn a_cycle_is_rejected_while_another_measure_is_broken() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"Broken","formula":"SUM(Missing[Amount])","table":"Sales"},
+                {"name":"A","formula":"1","table":"Sales"},
+                {"name":"B","formula":"2","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.updateMeasure", json!({"name": "B", "formula": "[A] + 1"})).expect("a dependency on A is valid");
+        let error = s.execute("dataModel.updateMeasure", json!({"name": "A", "formula": "[B] + 1"})).expect_err("cycle must be rejected");
+        assert!(error.to_string().contains("cycle"), "{error}");
+        let status = s.execute("dataModel.status", json!({})).unwrap();
+        let a = status["measures"].as_array().unwrap().iter().find(|m| m["name"] == json!("A")).unwrap();
+        assert_eq!(a["formula"], json!("1"), "the rejected cycle left the model untouched");
+    }
+
+    /// Missing cells sort as BLANK, matching how `cell` paints them and the evaluator reads them.
+    #[test]
+    fn missing_cells_sort_as_blank() {
+        let json = r#"{
+            "tables": [{"name":"T","columns":[{"name":"Value"}],"rows":[[null],[]]}],
+            "relationships": [], "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.sortTable", json!({"table": "T", "column": "Value"})).expect("sort");
+        let view = s.execute("dataModel.view", json!({"table": "T"})).expect("view");
+        assert_eq!(view["row_numbers"], json!([0, 1]), "{view}");
     }
 
     /// A pivot's measure format applies only to value cells, not group-key cells.

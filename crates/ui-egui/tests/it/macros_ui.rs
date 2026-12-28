@@ -356,6 +356,42 @@ fn a_question_is_answered_in_the_workbook_that_asked_it() {
 }
 
 #[test]
+fn a_replaced_macro_does_not_receive_a_stale_approval_answer() {
+    let mut h = harness("Automate");
+    let model = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],"relationships":[],"measures":[{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]}"#;
+    h.state_mut().run("dataModel.load", json!({"json": model})).unwrap();
+    save(
+        &mut h,
+        json!({
+            "name": "M",
+            "permissions": ["file.exportCsv"],
+            "steps": [{"command": "file.exportCsv", "params": {"path": "unused.csv"}}]
+        }),
+    );
+    gridcraft_ui_egui::macro_ui::run_macro(h.state_mut(), "M");
+    h.run_steps(2);
+    assert!(h.state().macros.question.is_some(), "the file step asks for approval");
+    // An agent replaces the named macro in the same workbook while the question is open.
+    h.state_mut()
+        .run(
+            "macro.save",
+            json!({
+                "macro": {"name": "M", "steps": [{"command": "dataModel.updateMeasure", "params": {"name": "Total", "formula": "1"}}]},
+                "replace": true
+            }),
+        )
+        .unwrap();
+    h.run_steps(2);
+    h.get_by_label("Run").click();
+    h.run_steps(3);
+    assert!(h.state().macros.question.is_none());
+    assert_eq!(value(&h, "A1"), Value::Empty, "the replacement macro did not run");
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["measures"][0]["formula"], json!("SUM(Sales[Amount])"), "the replacement model step did not run");
+    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains("changed")), "{:?}", h.state().message);
+}
+
+#[test]
 fn the_macros_dialog_closes_when_another_workbook_becomes_active() {
     let mut h = harness("Automate");
     save(&mut h, json!({"name": "Tidy", "steps": []}));

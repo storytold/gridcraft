@@ -2454,3 +2454,36 @@ fn a_stale_picker_result_ignores_a_load_click_in_the_same_frame() {
     h.state_mut().dialog = None;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn power_pivot_open_model_escape_discards_an_arriving_picker_result() {
+    let (dir, path) = power_pivot_fixture("browse-escape");
+    let bytes = std::fs::read(&path).unwrap();
+    type Requests = std::sync::Arc<std::sync::Mutex<Vec<gridcraft_ui_egui::Inbox>>>;
+    let requests: Requests = std::sync::Arc::default();
+    let send = requests.clone();
+    let mut h = crate::support::services_harness(
+        gridcraft_ui_egui::Services {
+            open_async: Some(Box::new(|| {})),
+            pick_model_async: Some(Box::new(move |inbox| send.lock().unwrap().push(inbox))),
+            ..Default::default()
+        },
+        4,
+    );
+    h.state_mut().open_dialog("powerPivot", json!({}));
+    h.run_steps(3);
+    click_button(&mut h, "File");
+    click_button(&mut h, "Open Model…");
+    h.run_steps(2);
+    click_button(&mut h, "Browse…");
+    h.run_steps(2);
+    requests.lock().unwrap().pop().unwrap().lock().unwrap().push(("model.json".into(), bytes));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state_mut().session.run("dataModel.status", json!({})).unwrap()["loaded"], json!(false), "Escape discards the arrival");
+    let d = h.state().dialog.as_ref().expect("the parent Data Model window stays open");
+    assert_eq!(d.name(), "powerPivot");
+    assert_eq!(d.values["overlay"], json!(""), "the child overlay closes");
+    h.state_mut().dialog = None;
+    let _ = std::fs::remove_dir_all(&dir);
+}

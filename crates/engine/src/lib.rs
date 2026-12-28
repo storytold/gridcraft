@@ -13,6 +13,7 @@ mod chart_svg;
 mod clip_html;
 pub mod cmd;
 pub mod display;
+pub mod file_access;
 pub mod fill;
 pub mod io;
 pub mod links;
@@ -109,10 +110,10 @@ struct OpenGroup {
     /// runs in this group on the group's own workbook. A group that never does has no rollback
     /// authority over the session-wide model.
     dax: Option<DaxSnapshot>,
-    /// Journal sequence where the group's model-state commands started being recorded; a
-    /// rollback marks those entries as discarded. A sequence survives journal eviction and
-    /// clearing, unlike a vector offset.
-    dax_journal_start: Option<u64>,
+    /// Journal sequence where the group's entries start; while the group is open they are
+    /// pending (uncommitted), and a rollback marks them discarded. A sequence survives journal
+    /// eviction and clearing, unlike a vector offset.
+    journal_start: u64,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
     /// Where the recording was when the group began (`None` when nothing was recording): a
@@ -776,13 +777,9 @@ impl Session {
             // did not end with Keep, so the snapshot the outermost group took comes back instead
             // of leaving partial model edits behind in the session; a group that never ran a
             // model-state command owns nothing and leaves another workbook's model edits alone.
-            let restoring = self
-                .groups
-                .iter()
-                .filter(|g| g.doc == d.uid && g.dax.is_some())
-                .min_by_key(|g| g.id)
-                .and_then(|g| g.dax.clone().map(|snapshot| (snapshot, g.dax_journal_start)));
-            if let Some((snapshot, journal_start)) = restoring {
+            let journal_start = self.groups.iter().filter(|g| g.doc == d.uid).map(|g| g.journal_start).min();
+            let restoring = self.groups.iter().filter(|g| g.doc == d.uid && g.dax.is_some()).min_by_key(|g| g.id).and_then(|g| g.dax.clone());
+            if let Some(snapshot) = restoring {
                 self.dax_model = snapshot.model;
                 self.dax_view = snapshot.view;
                 self.dax_metadata = snapshot.metadata;
@@ -794,9 +791,9 @@ impl Session {
                     self.dax_revision = self.dax_revision.wrapping_add(1);
                     self.journal_revisions_diverged = true;
                 }
-                if let Some(start) = journal_start {
-                    self.mark_rolled_back_model_journal(start, g.doc);
-                }
+            }
+            if let Some(start) = journal_start {
+                self.mark_rolled_back_journal(start, d.uid);
             }
             self.groups.retain(|g| g.doc != d.uid);
             // A macro being debugged in this workbook ends with it; its group just went.
@@ -882,7 +879,15 @@ impl Session {
             .iter()
             .enumerate()
             .map(|(index, (id, params))| {
-                let requires = self.journal.requires.get(index).cloned().unwrap_or_default();
+                let mut requires = self.journal.requires.get(index).cloned().unwrap_or_default();
+                // Entries of an undo group that is still open are not committed yet: a paused
+                // debugger can roll them back after a consumer has exported the journal.
+                let sequence = self.journal.sequence(index);
+                let doc = self.journal.doc(index);
+                let pending = self.groups.iter().any(|g| Some(g.doc) == doc && sequence.is_some_and(|sequence| sequence >= g.journal_start));
+                if pending && !requires.iter().any(|r| r == "pending") {
+                    requires.push("pending".to_string());
+                }
                 let mut record = json!({"command": id, "params": params, "replayable": requires.is_empty()});
                 if !requires.is_empty() {
                     record["requires"] = json!(requires);
@@ -1054,6 +1059,11 @@ impl Session {
                 if self.journal_revisions_diverged && params.get("revision").is_some_and(|value| !value.is_null()) {
                     requires.push("revision".to_string());
                 }
+                // A debugger action controls an interactive run; replaying it would pause the
+                // debugger and lock the workbook for the step records that follow.
+                if id == "macro.debug" {
+                    requires.push("debugger".to_string());
+                }
                 self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0));
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
@@ -1175,7 +1185,7 @@ impl Session {
             wb: d.wb.clone(),
             selection: d.selection.clone(),
             dax: None,
-            dax_journal_start: None,
+            journal_start: self.journal.next_sequence(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
         };
@@ -1209,6 +1219,7 @@ impl Session {
         if self.depth == 0 {
             self.trim_history();
         }
+        self.release_redundant_dax_snapshots();
         Ok(changed)
     }
 
@@ -1348,24 +1359,19 @@ impl Session {
                 metadata: self.dax_metadata.clone(),
                 revision: self.dax_revision,
             };
-            let journal_start = self.journal.next_sequence();
             for g in self.groups.iter_mut().filter(|g| g.doc == uid && g.dax.is_none()) {
                 g.dax = Some(snapshot.clone());
-                g.dax_journal_start = Some(journal_start);
             }
         }
         Ok(())
     }
 
-    /// Marks the model-state journal entries recorded since `start` as discarded by the rollback
-    /// that just happened, so replay skips commands whose effect is no longer live.
-    fn mark_rolled_back_model_journal(&mut self, start: u64, doc: u64) {
+    /// Marks the journal entries recorded since `start` as discarded by the rollback that just
+    /// happened, so replay skips commands whose effect is no longer live.
+    fn mark_rolled_back_journal(&mut self, start: u64, doc: u64) {
         for index in 0..self.journal.len() {
             let in_group = self.journal.sequence(index).is_some_and(|sequence| sequence >= start) && self.journal.doc(index) == Some(doc);
-            let model_command = self.journal.get(index).is_some_and(|(id, _)| {
-                macros::debug::touches_model(id) || matches!(id.as_str(), "macro.run" | "automate.runScript" | "control.press")
-            });
-            if in_group && model_command {
+            if in_group {
                 self.journal.add_requirement(index, "rollback");
             }
         }
@@ -1407,10 +1413,8 @@ impl Session {
                 // revision sequence any more: later revision-guarded edits become audit entries.
                 self.journal_revisions_diverged = true;
             }
-            if let Some(start) = g.dax_journal_start {
-                self.mark_rolled_back_model_journal(start);
-            }
         }
+        self.mark_rolled_back_journal(g.journal_start, g.doc);
         self.release_redundant_dax_snapshots();
         Ok(())
     }
@@ -1433,7 +1437,6 @@ impl Session {
             });
             if redundant {
                 groups[index].dax = None;
-                groups[index].dax_journal_start = None;
             }
         }
     }

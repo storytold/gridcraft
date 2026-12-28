@@ -1071,6 +1071,13 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     d.values.insert("implicitTable".into(), json!(""));
                     d.values.insert("implicitColumn".into(), json!(""));
                     d.values.insert("formula".into(), json!(format!("[{name}]")));
+                    // The new measure is the selected object now, just as direct measure selection
+                    // clears the column selection and its formatting target.
+                    d.values.insert("column".into(), json!(""));
+                    d.values.insert("columnIndex".into(), json!(-1));
+                    d.values.insert("resultKind".into(), json!(""));
+                    d.values.insert("resultText".into(), json!(""));
+                    d.values.insert("error".into(), json!(""));
                     let format = index
                         .and_then(|index| model.get("measures").and_then(Json::as_array).and_then(|measures| measures.get(index)))
                         .and_then(|measure| measure.get("format").and_then(Json::as_str))
@@ -2235,7 +2242,7 @@ fn power_pivot_open_measure_dialog(d: &mut Dialog, mode: &str) {
         d.values.insert("newMeasureName".into(), json!(name));
         d.values.insert("newMeasureFormula".into(), json!(formula));
         d.values.insert("newMeasureFormat".into(), json!(format));
-        d.values.insert("newMeasureTable".into(), json!(if measure_table.is_empty() { table } else { measure_table }));
+        d.values.insert("newMeasureTable".into(), json!(measure_table));
         d.values.insert("measureDialogTarget".into(), json!(name));
         d.values.insert("measureDialogModel".into(), d.values.get("model").cloned().unwrap_or(Json::Null));
     } else {
@@ -2724,8 +2731,10 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
             d.values.insert("error".into(), json!(""));
         }
     }
-    if cancel {
-        // The result arrived in the same pass as Cancel: discard it instead of loading it.
+    let escape = crate::framework::consume_escape(ui.ctx());
+    if cancel || escape {
+        // The result arrived in the same pass as Cancel or Escape: discard it instead of loading
+        // it, and keep the parent Data Model window open.
         d.model_inbox = None;
         d.values.remove("modelPickRevision");
         d.values.remove("modelName");
@@ -3304,9 +3313,10 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
         .map(|tables| tables.iter().filter_map(|table| table.get("name")).filter_map(Json::as_str).map(str::to_string).collect())
         .unwrap_or_default();
     let mode = d.values.get("measureDialogMode").and_then(Json::as_str).unwrap_or("Add").to_string();
+    let update = mode == "Update";
     let mut name = d.values.get("newMeasureName").and_then(Json::as_str).unwrap_or("").to_string();
     let mut table = d.values.get("newMeasureTable").and_then(Json::as_str).unwrap_or("").to_string();
-    if !tables.is_empty() && !tables.contains(&table) {
+    if !update && !tables.is_empty() && !tables.contains(&table) {
         table = tables[0].clone();
     }
     let mut formula = d.values.get("newMeasureFormula").and_then(Json::as_str).unwrap_or("").to_string();
@@ -3316,7 +3326,6 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
         d.values.insert("newMeasureName".into(), json!(name));
     }
     ui.add_space(2.0);
-    let update = mode == "Update";
     ui.label(egui::RichText::new(tr(ui, "Table")).small().color(t.text_dim));
     if update {
         // The engine cannot move a measure between tables; show the home table read-only.

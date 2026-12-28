@@ -145,11 +145,27 @@ impl<'a> Binder<'a> {
             let bound = self.bind_measure(&measure.name)?;
             graph.insert(bound.name, bound.dependencies);
         }
+        self.check_cycles(&graph)?;
+        Ok(graph)
+    }
+
+    /// Checks the dependency graph over the measures that bind, so a cycle among them is still
+    /// reported when another measure fails to bind.
+    pub fn dependency_cycles(&self) -> Result<(), BindError> {
+        let mut graph = BTreeMap::new();
+        for measure in &self.model.measures {
+            let Ok(bound) = self.bind_measure(&measure.name) else { continue };
+            graph.insert(bound.name, bound.dependencies);
+        }
+        self.check_cycles(&graph)
+    }
+
+    fn check_cycles(&self, graph: &BTreeMap<String, BTreeSet<String>>) -> Result<(), BindError> {
         let mut state: BTreeMap<String, u8> = BTreeMap::new();
         for name in graph.keys() {
-            self.visit(name, &graph, &mut state)?;
+            self.visit(name, graph, &mut state)?;
         }
-        Ok(graph)
+        Ok(())
     }
 
     fn visit(&self, name: &str, graph: &BTreeMap<String, BTreeSet<String>>, state: &mut BTreeMap<String, u8>) -> Result<(), BindError> {
