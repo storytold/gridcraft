@@ -26,6 +26,34 @@ const MAX_ITERATION_WORK: usize = 10_000_000;
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
 
+#[cfg(test)]
+thread_local! {
+    /// The largest dedup set (read_seen) any one evaluation's runtime
+    /// record has held since the last reset, for the bound test in the
+    /// calc tests: the record the graph keeps is capped at
+    /// MAX_RUNTIME_READS areas, and the set behind it is held to the
+    /// same cap.
+    static READ_SEEN_PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Resets the runtime-record dedup probe (test builds only).
+#[cfg(test)]
+pub(crate) fn read_seen_peak_reset() {
+    READ_SEEN_PEAK.with(|p| p.set(0));
+}
+
+/// The runtime-record dedup probe: the largest read_seen held since the
+/// reset (test builds only).
+#[cfg(test)]
+pub(crate) fn read_seen_peak() -> usize {
+    READ_SEEN_PEAK.with(|p| p.get())
+}
+
+#[cfg(test)]
+fn note_read_seen_peak(len: usize) {
+    READ_SEEN_PEAK.with(|p| p.set(p.get().max(len)));
+}
+
 pub(super) struct PassHost<'a> {
     wb: &'a Workbook,
     exprs: &'a HashMap<Key, std::sync::Arc<Expr>>,
@@ -94,8 +122,8 @@ pub(super) struct PassHost<'a> {
     pub(super) reads: HashMap<Key, RuntimeRecord>,
     /// The dynamic formula being evaluated whose reads are being recorded, and what it has
     /// read so far in this evaluation: the distinct areas in `read_buf` (`read_seen` holds
-    /// every area read, so a repeat costs a lookup, not a place in the record), and in
-    /// `read_wide` one bound per sheet for the reads past the record's bound.
+    /// the areas the record holds, so a repeat costs a lookup, not a place in the record),
+    /// and in `read_wide` one bound per sheet for the reads past the record's bound.
     tracking: Option<Key>,
     read_buf: Vec<Area>,
     read_seen: HashSet<Area>,
@@ -372,16 +400,27 @@ impl PassHost<'_> {
             return;
         }
         let area = Area { sheet, range };
-        if !self.read_seen.insert(area) {
-            return;
-        }
         if self.read_buf.len() < MAX_RUNTIME_READS {
+            if !self.read_seen.insert(area) {
+                return;
+            }
+            #[cfg(test)]
+            note_read_seen_peak(self.read_seen.len());
             self.read_buf.push(area);
         } else {
-            // Past the bound: fold the read into its sheet's bound, drawn from the
-            // coordinates of the reads that overflowed — a cell actually read is inside
-            // it, even one outside the used range, which the used-range record this
-            // replaces used to lose.
+            // Past the bound the area is not remembered for dedup either:
+            // the set exists to keep a repeat read out of the record, and
+            // past the bound a repeat folds into the bound again, which
+            // the union makes a no-op — so the set holds no more than
+            // the record does. A repeat of an area the record holds
+            // still adds nothing.
+            if self.read_seen.contains(&area) {
+                return;
+            }
+            // Fold the read into its sheet's bound, drawn from the
+            // coordinates of the reads that overflowed — a cell actually
+            // read is inside it, even one outside the used range, which
+            // the used-range record this replaces used to lose.
             match self.read_wide.iter_mut().find(|w| w.sheet == sheet) {
                 Some(w) => w.range = w.range.union(&range),
                 None => self.read_wide.push(area),

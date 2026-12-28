@@ -1534,6 +1534,30 @@ fn a_runtime_read_past_the_cap_outside_the_used_range_still_schedules_its_reader
 }
 
 #[test]
+fn a_runtime_records_dedup_set_stays_within_the_records_bound() {
+    // Toaster on #3417: the record a dynamic formula leaves in the graph
+    // is bounded — at most MAX_RUNTIME_READS (4,096) areas, the rest
+    // folded into a per-sheet bound — but the dedup set behind the record
+    // (the pass host's read_seen) kept every distinct area the formula
+    // read, so a formula reading a sheet wholesale grew the set with its
+    // read count, past the bound the record itself obeys. The set is
+    // consulted only to keep a repeat read out of the record; past the
+    // bound a repeat folds into the bound again and the union is
+    // unchanged, so the set needs to hold no more than the record does.
+    crate::recalc::read_seen_peak_reset();
+    let mut t = T::new();
+    t.set("C1", "=SUM(MAP(SEQUENCE(5000),LAMBDA(i,INDIRECT(ADDRESS(50,i)))))");
+    assert_eq!(t.num("C1"), 0.0);
+    let peak = crate::recalc::read_seen_peak();
+    assert!(peak <= 4096, "the dedup set peaked at {peak} areas, past the record's bound of 4096");
+    // The bound still schedules the reader: the last cell the filler
+    // read, past the cap, lists C1 among its dependents.
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, CellRef::new(49, 4999), &mut deps);
+    assert!(deps.contains(&(0, c("C1"))), "C1 is a dependent of a cell its bound covers: {deps:?}");
+}
+
+#[test]
 fn an_array_reading_its_own_area_still_settles_when_its_spill_resizes() {
     // eliets2 on #3417: the #3401 test keeps one spill size, so the changed_range branch
     // is untested for a self-reading anchor. Grow the spill, then shrink it; after each
