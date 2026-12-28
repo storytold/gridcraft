@@ -138,9 +138,23 @@ impl SheetApp {
                     return Some(Err("Invalid chart font color".into()));
                 };
                 style.color = color;
-                // An explicit font colour is a solid fill choice: it replaces a No Fill override
-                // that would otherwise keep the text invisible.
-                style.fill_choice = None;
+                // An explicit colour is a local Solid fill: it suppresses an inherited
+                // chart-wide picture as well as a previous No Fill; Automatic restores
+                // inheritance.
+                match color {
+                    Some(_) => {
+                        style.fill_choice = Some(gridcraft_engine::model::ChartTextFill::Solid);
+                        style.gradient = None;
+                        style.pattern = None;
+                        style.picture = None;
+                    }
+                    None => {
+                        style.fill_choice = None;
+                        style.gradient = None;
+                        style.pattern = None;
+                        style.picture = None;
+                    }
+                }
             }
             "home.bold" => style.bold = Some(p["on"].as_bool().unwrap_or(!current.bold.unwrap_or(false))),
             "home.italic" => style.italic = Some(p["on"].as_bool().unwrap_or(!current.italic.unwrap_or(false))),
@@ -162,7 +176,12 @@ impl SheetApp {
                 "home.fontSize" | "home.increaseFontSize" | "home.decreaseFontSize" => options.text.size = style.size,
                 "home.fontColor" => {
                     options.text.color = style.color;
-                    options.text.fill_choice = None;
+                    options.text.fill_choice = style.fill_choice;
+                    if style.fill_choice.is_some() {
+                        options.text.gradient = None;
+                        options.text.pattern = None;
+                        options.text.picture = None;
+                    }
                 }
                 "home.bold" => options.text.bold = style.bold,
                 "home.italic" => options.text.italic = style.italic,

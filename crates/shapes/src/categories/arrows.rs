@@ -379,35 +379,64 @@ fn swoosh_arrow(w: f32, h: f32) -> Vec<Path> {
 fn curved_arrow(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], half_thickness: f32, head_len: f32, head_half: f32) -> Vec<Path> {
     const SEGMENTS: usize = 24;
     let centre: Vec<[f32; 2]> = (0..=SEGMENTS).map(|i| quadratic(p0, p1, p2, i as f32 / SEGMENTS as f32)).collect();
+    // Quadratic derivative at t, and its constant second derivative.
+    let deriv = |t: f32| -> [f32; 2] {
+        let (u, v) = (1.0 - t, t);
+        [2.0 * u * (p1[0] - p0[0]) + 2.0 * v * (p2[0] - p1[0]), 2.0 * u * (p1[1] - p0[1]) + 2.0 * v * (p2[1] - p1[1])]
+    };
+    let second = [2.0 * (p2[0] - 2.0 * p1[0] + p0[0]), 2.0 * (p2[1] - 2.0 * p1[1] + p0[1])];
+    // The shaft's offsets use each sample point's own tangent, with one thickness clamped below
+    // the smallest radius of curvature anywhere on the curve: an offset is regular (no loop) only
+    // while it stays under that minimum, and an extreme aspect ratio tightens one bend enough to
+    // fold the boundary over itself otherwise.
+    let radius_at = |t: f32| -> f32 {
+        let d = deriv(t);
+        let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        if len <= f32::EPSILON {
+            return f32::INFINITY;
+        }
+        let cross = d[0] * second[1] - d[1] * second[0];
+        if cross.abs() > 1e-9 { len * len * len / cross.abs() } else { f32::INFINITY }
+    };
+    let min_radius = (0..=96).map(|i| radius_at(i as f32 / 96.0)).fold(f32::INFINITY, f32::min);
+    let step = half_thickness.min(0.9 * min_radius);
+    let offset_at = |t: f32| -> [f32; 2] {
+        let d = deriv(t);
+        let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        if len <= f32::EPSILON {
+            return [0.0, 0.0];
+        }
+        [-d[1] / len * step, d[0] / len * step]
+    };
     let end = centre[SEGMENTS];
-    let previous = centre[SEGMENTS - 1];
-    let dx = end[0] - previous[0];
-    let dy = end[1] - previous[1];
-    let length = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
-    let tangent = [dx / length, dy / length];
+    let end_dir = deriv(1.0);
+    let end_len = (end_dir[0] * end_dir[0] + end_dir[1] * end_dir[1]).sqrt().max(f32::EPSILON);
+    let tangent = [end_dir[0] / end_len, end_dir[1] / end_len];
     let normal = [-tangent[1], tangent[0]];
 
-    // The shaft's offsets use each sample point's own tangent: a fixed end normal makes the two
-    // boundaries cross on a strong curve (the sheet's ear clipper and the PDF path both require
-    // a simple outline). The arrowhead keeps the end tangent it points along.
-    let local_normal = |t: f32| -> [f32; 2] {
-        let (u, v) = (1.0 - t, t);
-        let dx = 2.0 * u * (p1[0] - p0[0]) + 2.0 * v * (p2[0] - p1[0]);
-        let dy = 2.0 * u * (p1[1] - p0[1]) + 2.0 * v * (p2[1] - p1[1]);
-        let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
-        [-dy / len, dx / len]
+    // Shrink an offset that would push a sample past the arrowhead's base plane: the join
+    // segment sits on that plane, so a point beyond it would cross the join.
+    let placed = |point: [f32; 2], o: [f32; 2]| -> [f32; 2] {
+        let ahead = (point[0] - end[0]) * tangent[0] + (point[1] - end[1]) * tangent[1];
+        let push = o[0] * tangent[0] + o[1] * tangent[1];
+        if ahead + push > 0.0 && push > 1e-6 {
+            let scale = (-ahead / push).clamp(0.0, 1.0);
+            [point[0] + o[0] * scale, point[1] + o[1] * scale]
+        } else {
+            [point[0] + o[0], point[1] + o[1]]
+        }
     };
     let mut points = Vec::with_capacity(2 * (SEGMENTS + 1) + 3);
     for (i, point) in centre.iter().enumerate() {
-        let n = local_normal(i as f32 / SEGMENTS as f32);
-        points.push([point[0] + n[0] * half_thickness, point[1] + n[1] * half_thickness]);
+        let o = offset_at(i as f32 / SEGMENTS as f32);
+        points.push(placed(*point, o));
     }
     points.push([end[0] + normal[0] * head_half, end[1] + normal[1] * head_half]);
     points.push([end[0] + tangent[0] * head_len, end[1] + tangent[1] * head_len]);
     points.push([end[0] - normal[0] * head_half, end[1] - normal[1] * head_half]);
     for (i, point) in centre.iter().enumerate().rev() {
-        let n = local_normal(i as f32 / SEGMENTS as f32);
-        points.push([point[0] - n[0] * half_thickness, point[1] - n[1] * half_thickness]);
+        let o = offset_at(i as f32 / SEGMENTS as f32);
+        points.push(placed(*point, [-o[0], -o[1]]));
     }
     polygon(points)
 }
@@ -497,6 +526,16 @@ mod tests {
                 let paths = geometry(preset, w, h);
                 assert_eq!(crossings(&paths[0].points), 0, "{} at {w}x{h} outlines a self-crossing path", preset.xml_name());
             }
+        }
+        // Extreme aspect ratios tighten the bend; the clamped local offsets keep the outline simple.
+        for (preset, (w, h)) in [
+            (ShapePreset::CurvedRightArrow, (100.0, 1000.0)),
+            (ShapePreset::CurvedUpArrow, (600.0, 100.0)),
+            (ShapePreset::CurvedLeftArrow, (100.0, 1000.0)),
+            (ShapePreset::CurvedDownArrow, (600.0, 100.0)),
+        ] {
+            let paths = geometry(preset, w, h);
+            assert_eq!(crossings(&paths[0].points), 0, "{} at {w}x{h} outlines a self-crossing path", preset.xml_name());
         }
     }
 

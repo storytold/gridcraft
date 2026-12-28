@@ -366,6 +366,7 @@ fn wedge(
     gradient: Option<&gridcraft_model::ChartGradient>,
     pattern: Option<&gridcraft_model::ChartPattern>,
     fx: Option<&gridcraft_model::ChartEffects>,
+    budget: &mut usize,
 ) {
     let Ring { cx, cy, outer, inner, stroke } = *ring;
     if sweep <= 1e-4 {
@@ -388,7 +389,16 @@ fn wedge(
     let bands = if picture_prims.is_some() || pattern.is_some() {
         None
     } else {
-        gradient.and_then(|g| fill::wedge_bands(cx, cy, outer, inner, start, sweep, g))
+        gradient.and_then(|g| {
+            let bands = fill::wedge_bands(cx, cy, outer, inner, start, sweep, g)?;
+            // Charge the polygons actually emitted: a radial piece can cross several bands, so
+            // counting pieces plus bands would understate the allocation.
+            if bands.len() > *budget {
+                return None;
+            }
+            *budget -= bands.len();
+            Some(bands)
+        })
     };
     let fill = if picture_prims.is_some() {
         fill
@@ -490,22 +500,10 @@ fn fit_outside_label(ctx: &Ctx, label: &PointLabel, (x, y): (f32, f32), area: Bx
     Some((text, x, y))
 }
 
-/// A point's renderable gradient when the shared band budget still affords it.
-fn wedge_gradient<'a>(
-    gradient: Option<&'a gridcraft_model::ChartGradient>,
-    r_outer: f32,
-    sweep: f32,
-    budget: &mut usize,
-) -> Option<&'a gridcraft_model::ChartGradient> {
-    let gradient = gradient.filter(|g| fill::renderable(g))?;
-    // A slice emits one convex piece per arc segment plus the bands themselves; charge that
-    // real count so the shared budget still bounds the primitive list.
-    let cost = fill::wedge_band_cost(r_outer, sweep);
-    if *budget < cost {
-        return None;
-    }
-    *budget -= cost;
-    Some(gradient)
+/// A point's renderable gradient; the shared band budget is charged by [`wedge`] for the
+/// polygons actually emitted, falling back to the midpoint colour when it runs out.
+fn wedge_gradient(gradient: Option<&gridcraft_model::ChartGradient>) -> Option<&gridcraft_model::ChartGradient> {
+    gradient.filter(|g| fill::renderable(g))
 }
 
 /// The pattern for slice `j`: the point's own pattern, else the series pattern unless the point
@@ -592,14 +590,14 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
             let picture = slice_picture(chart, 0, j);
             let pattern = slice_pattern(chart, 0, j);
             let requested = slice_gradient(chart, 0, j);
-            let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(requested, r, sweep, &mut band_budget) };
+            let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(requested) };
             // Past the shared band budget the slice still keeps the gradient's midpoint colour.
             let fill = match (gradient, requested) {
                 (None, Some(g)) => fill::mid_color(g),
                 _ => fill,
             };
             let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
-            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, picture, gradient, pattern, fx);
+            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, picture, gradient, pattern, fx, &mut band_budget);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
                 let mut label = if names {
                     None
@@ -729,8 +727,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                 let picture = slice_picture(chart, *si, j);
                 let pattern = slice_pattern(chart, *si, j);
                 let requested = slice_gradient(chart, *si, j);
-                let gradient =
-                    if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(requested, ring.outer, sweep, &mut band_budget) };
+                let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(requested) };
                 // Past the shared band budget the slice keeps the gradient's midpoint colour
                 // instead of reverting to the palette fill.
                 let fill = match (gradient, requested) {
@@ -738,7 +735,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                     _ => fill,
                 };
                 let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
-                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx);
+                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx, &mut band_budget);
                 if chart.data_labels
                     && n <= MAX_LABELS
                     && let Some(mut label) = point_label(

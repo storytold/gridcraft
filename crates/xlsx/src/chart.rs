@@ -1962,26 +1962,42 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
     if native.caps.is_some() {
         target.caps = native.caps;
     }
+    // A native fill replaces the stored fill. When the stored block carries an explicit
+    // `fill_choice`, keep its discriminator in step with the new fill kind: a stale Solid choice
+    // would suppress an imported pattern/picture, and a stale No Fill would hide a native solid.
+    // Without a stored choice the fill stays Automatic.
     if native.picture.is_some() {
         target.picture = native.picture.clone();
         target.pattern = None;
         target.gradient = None;
         target.color = None;
+        if target.fill_choice.is_some() {
+            target.fill_choice = None;
+        }
     } else if native.pattern.is_some() {
         target.pattern = native.pattern.clone();
         target.picture = None;
         target.gradient = None;
         target.color = None;
+        if target.fill_choice.is_some() {
+            target.fill_choice = None;
+        }
     } else if native.gradient.is_some() {
         target.gradient = native.gradient.clone();
         target.picture = None;
         target.pattern = None;
         target.color = None;
+        if target.fill_choice.is_some() {
+            target.fill_choice = None;
+        }
     } else if native.color.is_some() {
         target.color = native.color;
         target.picture = None;
         target.gradient = None;
         target.pattern = None;
+        if target.fill_choice.is_some() {
+            target.fill_choice = Some(gridcraft_model::ChartTextFill::Solid);
+        }
     }
     target.caps = native.caps.or(target.caps);
     if !native.effects.is_default() {
@@ -2028,6 +2044,14 @@ fn set_text_fill_slot(style: &mut gridcraft_model::ChartTextFormat, slot: &TextF
     style.pattern = None;
     style.gradient = None;
     style.color = None;
+    // A stored explicit choice follows the new fill kind: a Solid colour is a local Solid
+    // choice, any other fill supersedes it. Without a stored choice the fill stays Automatic.
+    if style.fill_choice.is_some() {
+        style.fill_choice = match slot {
+            TextFillSlot::Color(_) => Some(gridcraft_model::ChartTextFill::Solid),
+            _ => None,
+        };
+    }
     match slot {
         TextFillSlot::None => {}
         TextFillSlot::Picture(picture) => style.picture = Some((*picture).clone()),
@@ -2878,6 +2902,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
             || style.bold.is_some()
             || style.italic.is_some()
             || style.caps.is_some()
+            || style.fill_choice.is_some()
     });
 }
 
@@ -2936,9 +2961,44 @@ fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&st
     });
 }
 
+/// Most decoded bytes an inline picture payload in a chart extension may carry. Classic charts
+/// keep pictures in media parts (the sidecar carries them), but ChartEx has no picture
+/// relationship and writes them inline in the extension JSON, so the reader accepts a bounded
+/// inline payload; the bound keeps the extra decoded buffer small next to the part/package
+/// limits, which only bound the encoded text. `base64` expands 4/3.
+const MAX_INLINE_PICTURE_BYTES: usize = 128 * 1024 * 1024;
+
+/// Base64 characters of the non-empty `data` strings in the extension JSON. The scan tolerates
+/// whitespace around the key and separator so reformatted JSON cannot slip a payload through.
+fn inline_picture_data_len(json: &str) -> usize {
+    const KEY: &str = "\"data\"";
+    let mut total = 0usize;
+    for (at, _) in json.match_indices(KEY) {
+        let Some(rest) = json[at + KEY.len()..].trim_start().strip_prefix(':') else { continue };
+        let Some(rest) = rest.trim_start().strip_prefix('"') else { continue };
+        let end = rest.find('"').unwrap_or(rest.len());
+        total = total.saturating_add(end);
+    }
+    total
+}
+
+/// Whether the extension's inline picture payload decodes within `limit` bytes.
+fn inline_picture_within(json: &str, limit: usize) -> bool {
+    inline_picture_data_len(json).saturating_mul(3) / 4 <= limit
+}
+
 pub(crate) fn read_custom_format(root: &El, pictures: PictureLookup<'_>) -> Option<gridcraft_model::ChartFormat> {
     let ext = root.child("extLst")?.kids("ext").find(|e| e.attr("uri") == Some("{CE01AC23-6FC7-453A-BE98-475249444346}"))?;
-    let mut format: gridcraft_model::ChartFormat = serde_json::from_str(&ext.child("format")?.text).ok()?;
+    let text = &ext.child("format")?.text;
+    // ChartEx keeps its pictures inline in the JSON (no picture relationship path); classic
+    // charts use media parts. Serde would decode an inline base64 `data` value straight into
+    // the chart model with no media-specific limit, before any sanitization or native
+    // precedence, so bound the decoded payload before parsing (falling back to the native parse
+    // when it is over the bound) instead of allocating it.
+    if !inline_picture_within(text, MAX_INLINE_PICTURE_BYTES) {
+        return None;
+    }
+    let mut format: gridcraft_model::ChartFormat = serde_json::from_str(text).ok()?;
     // Extension-only pictures travel as package media references beside the JSON (never
     // base64-inlined): attach their bytes through the chart part's relationship lookup.
     for media in ext.kids("media") {
@@ -4458,7 +4518,9 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
 /// Whether a stored point label states anything the native `c:dLbl` writer cannot serialize, so
 /// the extension must keep its block even while Data Labels is on (native XML cannot restore it).
 fn point_label_has_extension_only(label: &gridcraft_model::ChartPointLabels) -> bool {
-    label.text.name.is_some() || label.position.as_deref().is_some_and(|position| label_position_to_xml(position).is_none())
+    label.text.name.is_some()
+        || label.text.fill_choice.is_some()
+        || label.position.as_deref().is_some_and(|position| label_position_to_xml(position).is_none())
 }
 
 /// Records each series' own colour beside a fill override, as the ChartEx writer does. On reopen
@@ -4544,6 +4606,49 @@ mod marker_safety_tests {
         let labels = ch.format.series.get(&0).and_then(|s| s.data_labels.as_ref()).expect("series 0 owns the group point");
         assert!(labels.points[&2].delete, "the group deletion reached model position 0");
         assert!(!ch.format.series.contains_key(&7), "nothing was keyed by the native idx");
+    }
+
+    #[test]
+    fn inline_picture_data_is_bounded_before_decoding() {
+        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"AQID","mime":"image/png"}}}"#), 4);
+        assert_eq!(inline_picture_data_len(r#"{ "data" : "AQID" }"#), 4, "whitespace cannot hide an inline payload");
+        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"","mime":"image/png"}}}"#), 0);
+        assert_eq!(inline_picture_data_len(r#"{"text":{"title":{"size":12.0}}}"#), 0);
+        assert!(inline_picture_within(r#"{"chart_area":{"picture":{"data":"AQID"}}}"#, 3), "4 base64 chars decode to 3 bytes");
+        assert!(!inline_picture_within(r#"{"chart_area":{"picture":{"data":"AQID"}}}"#, 2), "an oversized inline payload is refused");
+    }
+
+    #[test]
+    fn an_explicit_text_fill_choice_survives_a_reopen() {
+        use gridcraft_model::{ChartPointLabels, ChartTextFill, ChartTextFormat};
+        let mut ch = chart(ChartKind::ColumnClustered);
+        ch.data_labels = true;
+        ch.format.text.insert("title".into(), ChartTextFormat { fill_choice: Some(ChartTextFill::None), ..Default::default() });
+        let labels = ch.format.series.entry(0).or_default().data_labels.get_or_insert_with(Default::default);
+        labels.text.color = Some([10, 20, 30, 255]);
+        labels.text.fill_choice = Some(ChartTextFill::Solid);
+        labels.points.insert(
+            1,
+            ChartPointLabels {
+                text: ChartTextFormat { color: Some([1, 2, 3, 255]), fill_choice: Some(ChartTextFill::Solid), ..Default::default() },
+                ..Default::default()
+            },
+        );
+        let xml = write_chart(&Workbook::default(), 0, &ch, "Book");
+        let root = crate::xml::parse(xml.as_bytes()).unwrap();
+        let back = read_chart(&root).unwrap().0;
+        assert_eq!(
+            back.format.text.get("title").and_then(|t| t.fill_choice),
+            Some(ChartTextFill::None),
+            "a role carrying only fill_choice is retained"
+        );
+        let kept = back.format.series.get(&0).and_then(|s| s.data_labels.as_ref()).expect("series label block");
+        assert_eq!(kept.text.fill_choice, Some(ChartTextFill::Solid));
+        assert_eq!(
+            kept.points.get(&1).and_then(|p| p.text.fill_choice),
+            Some(ChartTextFill::Solid),
+            "a point's explicit choice stays in the extension"
+        );
     }
 
     #[test]

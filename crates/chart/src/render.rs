@@ -213,7 +213,9 @@ fn merge_label_text(style: &mut ChartTextFormat, text: &ChartTextFormat) {
     // merging property by property.
     match text.fill_choice {
         Some(ChartTextFill::None) => {
-            style.color = text.color;
+            // No Fill paints nothing: without a stored colour the renderer must not fall back to
+            // a visible default.
+            style.color = text.color.or(Some([0, 0, 0, 0]));
             style.gradient = None;
             style.pattern = None;
             style.picture = None;

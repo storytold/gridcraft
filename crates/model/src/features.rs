@@ -1376,12 +1376,18 @@ impl ChartFormat {
         let local = self.text.get(role).cloned().unwrap_or_default();
         // An explicit local fill — Solid Fill or No Fill — suppresses the inherited competing
         // fills; Automatic (`fill_choice == None`) keeps inheriting them.
+        // The chart-wide role's own explicit choice is inherited by the child roles first.
+        let (base_color, base_gradient, base_pattern, base_picture) = match base.fill_choice {
+            Some(ChartTextFill::None) => (base.color.or(Some([0, 0, 0, 0])), None, None, None),
+            Some(ChartTextFill::Solid) => (base.color, None, None, None),
+            None => (base.color, base.gradient, base.pattern, base.picture),
+        };
         let (color, gradient, pattern, picture) = match local.fill_choice {
             // No Fill paints nothing: keep the local (transparent) colour rather than letting
             // the renderer fall back to its default text colour.
             Some(ChartTextFill::None) => (local.color.or(Some([0, 0, 0, 0])), None, None, None),
-            Some(ChartTextFill::Solid) => (local.color.or(base.color), None, None, None),
-            None => (local.color.or(base.color), local.gradient.or(base.gradient), local.pattern.or(base.pattern), local.picture.or(base.picture)),
+            Some(ChartTextFill::Solid) => (local.color.or(base_color), None, None, None),
+            None => (local.color.or(base_color), local.gradient.or(base_gradient), local.pattern.or(base_pattern), local.picture.or(base_picture)),
         };
         ChartTextFormat {
             name: local.name.or(base.name),
@@ -2355,6 +2361,12 @@ mod text_fill_choice_tests {
         let none = format.text_style("title");
         assert!(none.gradient.is_none() && none.picture.is_none() && none.pattern.is_none());
         assert_eq!(none.color, Some([0, 0, 0, 0]));
+        // The chart-wide role's own No Fill is inherited by the child roles.
+        format.text.insert("chart".into(), ChartTextFormat { color: None, fill_choice: Some(ChartTextFill::None), ..Default::default() });
+        format.text.insert("title".into(), ChartTextFormat::default());
+        let inherited = format.text_style("title");
+        assert_eq!(inherited.color, Some([0, 0, 0, 0]), "an inherited chart-wide No Fill paints nothing");
+        assert!(inherited.picture.is_none() && inherited.gradient.is_none());
     }
 }
 

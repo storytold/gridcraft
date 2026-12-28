@@ -1082,7 +1082,10 @@ pub(crate) fn contour_fill(fill: Color32, mode: gridcraft_shapes::PathFill) -> C
     if !mode.paints() {
         return Color32::TRANSPARENT;
     }
-    Color32::from_rgba_unmultiplied(mode.channel(fill.r()), mode.channel(fill.g()), mode.channel(fill.b()), fill.a())
+    // `Color32::r()/g()/b()` already carry alpha: convert to straight channels before adjusting
+    // them, or a translucent fill would be darkened by its own alpha even for `Normal`.
+    let [r, g, b, a] = fill.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(mode.channel(r), mode.channel(g), mode.channel(b), a)
 }
 
 /// Paints `sp`'s outline inside `r` and returns whether its text label still has to be painted.
@@ -1899,6 +1902,21 @@ mod picture_hit_tests {
         assert!(clipped_picture_contains(Some(&clip), bounds, pos2(5.0, 5.0)));
         assert!(!clipped_picture_contains(Some(&clip), bounds, pos2(15.0, 15.0)), "a click outside the painted clip misses");
         assert!(clipped_picture_contains(None, bounds, pos2(15.0, 15.0)), "an unclipped picture keeps its box test");
+    }
+}
+
+#[cfg(test)]
+mod contour_fill_tests {
+    use super::contour_fill;
+    use egui::Color32;
+    use gridcraft_shapes::PathFill;
+
+    #[test]
+    fn normal_keeps_a_translucent_fill_unchanged() {
+        let fill = Color32::from_rgba_unmultiplied(200, 100, 50, 89);
+        assert_eq!(contour_fill(fill, PathFill::Normal), fill, "Normal must not apply the alpha twice");
+        assert_eq!(contour_fill(fill, PathFill::DarkenLess).to_srgba_unmultiplied(), [180, 90, 45, 89]);
+        assert_eq!(contour_fill(fill, PathFill::None), Color32::TRANSPARENT);
     }
 }
 

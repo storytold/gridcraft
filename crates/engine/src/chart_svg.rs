@@ -296,7 +296,10 @@ fn collect_picture_groups<'a>(prims: &'a [Prim]) -> Vec<PictureGroup<'a>> {
         };
         let group = &mut groups[index];
         if crop.is_none() && clip.is_none() {
+            // A full-source draw needs no mask: drop any clipped draws seen so far, whose scans
+            // would otherwise be charged for work a full-source group never performs.
             group.full = true;
+            group.draws.clear();
             continue;
         }
         if group.full {
@@ -1148,6 +1151,28 @@ mod tests {
         };
         assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", 1_000, 0), None);
         assert!(prims_svg(&[prim], 10.0, 10.0, "").contains("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn a_full_source_draw_drops_the_clipped_scans_of_its_group() {
+        let data = std::sync::Arc::new(vec![0u8; 8]);
+        let clipped = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            data: data.clone(),
+            mime: "image/tiff".into(),
+            alpha: 1.0,
+            source: Some([0.0, 0.0, 0.5, 1.0]),
+            clip: None,
+        };
+        let full = Prim::Image { x: 0.0, y: 0.0, w: 10.0, h: 10.0, data, mime: "image/tiff".into(), alpha: 1.0, source: None, clip: None };
+        let prims = [clipped, full];
+        let groups = collect_picture_groups(&prims);
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].full);
+        assert!(groups[0].draws.is_empty(), "a full-source group performs no mask scans");
     }
 
     #[test]

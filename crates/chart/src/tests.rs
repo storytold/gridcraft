@@ -2797,6 +2797,12 @@ fn union_series_references_keep_their_source_formats() {
     assert_eq!(d.series[0].number_format, "0.00", "the series format comes from the first union part");
     let codes: Vec<&str> = d.series[0].point_number_formats.iter().map(|f| &*f.0).collect();
     assert_eq!(codes, ["0.00", "0.00", "0.00"], "each union part keeps its own cell format");
+    // A union part that is not a reference (a computed expression) leaves the formats unaligned:
+    // the whole per-point collection is abandoned instead of shifting B1's format onto the value 2.
+    c.series = vec![Series { values: "(1+1,Sheet1!$B$1)".into(), ..Series::default() }];
+    let d = resolve(&wb, 0, &c);
+    assert_eq!(d.series[0].values.len(), 2, "both parts are evaluated");
+    assert!(d.series[0].point_number_formats.is_empty(), "no shifted per-point formats");
 }
 
 #[test]

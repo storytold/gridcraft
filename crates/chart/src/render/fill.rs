@@ -114,12 +114,6 @@ fn wedge_steps(r_outer: f32, sweep: f32) -> usize {
     ((r_outer * sweep.abs() / 2.0).ceil() as usize).clamp(4, 256)
 }
 
-/// Primitives [`wedge_bands`] may emit for a slice: one convex piece per arc segment plus the
-/// bands themselves. Used to share the gradient band budget across the chart's slices.
-pub(crate) fn wedge_band_cost(r_outer: f32, sweep: f32) -> usize {
-    wedge_steps(r_outer, sweep) + BANDS
-}
-
 /// Solid bands clipped to the annular sector of an inner radius `r_inner` and outer radius
 /// `r_outer` around `(cx, cy)`, spanning `a0..a0 + sweep` (radians, 0 at 12 o'clock, clockwise).
 /// Used by pie and doughnut slices, the only non-rectangular shapes this module bands.

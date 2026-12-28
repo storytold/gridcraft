@@ -336,14 +336,18 @@ fn first_ref_format(wb: &Workbook, sheet: usize, formula: &str, depth: u32) -> S
 /// formula is not a plain reference.
 fn ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize) -> Vec<gridcraft_model::NumFmt> {
     let mut formats = Vec::new();
-    collect_ref_formats(wb, sheet, formula, count, 0, &mut formats);
-    formats
+    // One format position per resolved value: a union part that is not a plain reference (a
+    // computed expression) would leave the later formats shifted onto earlier values, so the
+    // whole per-point collection is abandoned instead, as before.
+    if collect_ref_formats(wb, sheet, formula, count, 0, &mut formats) { formats } else { Vec::new() }
 }
 
-fn collect_ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize, depth: u32, out: &mut Vec<gridcraft_model::NumFmt>) {
+/// Returns false when a union part cannot be mapped to a plain reference: the formats would no
+/// longer line up with the values.
+fn collect_ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize, depth: u32, out: &mut Vec<gridcraft_model::NumFmt>) -> bool {
     let f = formula.trim();
     if f.is_empty() || out.len() >= count {
-        return;
+        return true;
     }
     if depth < 4
         && let Some(parts) = union_parts(f)
@@ -353,13 +357,15 @@ fn collect_ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize,
                 break;
             }
             // `count` caps the accumulator itself, so each part fills what is left of it.
-            collect_ref_formats(wb, sheet, p, count, depth + 1, out);
+            if !collect_ref_formats(wb, sheet, p, count, depth + 1, out) {
+                return false;
+            }
         }
-        return;
+        return true;
     }
     let effective = clipped_reference(wb, sheet, f, count);
-    let Some((sh, r)) = parse_ref(wb, sheet, effective.as_deref().unwrap_or(f)) else { return };
-    let Some(s) = wb.sheet(sh) else { return };
+    let Some((sh, r)) = parse_ref(wb, sheet, effective.as_deref().unwrap_or(f)) else { return false };
+    let Some(s) = wb.sheet(sh) else { return false };
     let width = r.width().max(1) as usize;
     let total = r.count().min(count as u64) as usize;
     out.reserve(total.min(count - out.len()));
@@ -374,6 +380,7 @@ fn collect_ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize,
         }
         out.push(wb.styles.get(s.style_id(CellRef::new(row, col))).num_fmt.clone());
     }
+    true
 }
 
 fn value_text(v: &Value) -> String {

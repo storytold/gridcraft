@@ -323,50 +323,39 @@ fn deflate(pts: &[[f32; 2]], inset: f32) -> Vec<[f32; 2]> {
         let (p0, p1, p2) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
         let (n1, n2) = (inward(p0, p1), inward(p1, p2));
         let (d1, d2) = ([p1[0] - p0[0], p1[1] - p0[1]], [p2[0] - p1[0], p2[1] - p1[1]]);
-        let a1 = [p1[0] + n1[0] * inset, p1[1] + n1[1] * inset];
-        let a2 = [p2[0] + n2[0] * inset, p2[1] + n2[1] * inset];
-        let det = d1[0] * d2[1] - d1[1] * d2[0];
-        let scale = (d1[0].powi(2) + d1[1].powi(2)).sqrt() * (d2[0].powi(2) + d2[1].powi(2)).sqrt();
-        let moved = if scale <= 1e-6 {
-            p1
-        } else if det.abs() <= 1e-6 * scale {
+        let len1 = (d1[0].powi(2) + d1[1].powi(2)).sqrt();
+        let len2 = (d2[0].powi(2) + d2[1].powi(2)).sqrt();
+        if len1 <= 1e-6 || len2 <= 1e-6 {
+            out.push(p1);
+            continue;
+        }
+        // The corner's turn, oriented so positive is convex for either winding.
+        let turn = ((d1[0] * d2[1] - d1[1] * d2[0]) * twice_area.signum()) / (len1 * len2);
+        if turn < -1e-6 {
+            // Reflex corner: its offset intersection lies outside the shape, so the vertex stays
+            // where it is. This local test keeps the inset O(n) instead of scanning the whole
+            // polygon for every vertex.
+            out.push(p1);
+            continue;
+        }
+        let moved = if turn <= 1e-6 {
             // Collinear edges: slide the vertex along the shared normal.
-            [p1[0] + n2[0] * inset, p1[1] + n2[1] * inset]
+            [p1[0] + n1[0] * inset, p1[1] + n1[1] * inset]
         } else {
+            let a1 = [p1[0] + n1[0] * inset, p1[1] + n1[1] * inset];
+            let a2 = [p2[0] + n2[0] * inset, p2[1] + n2[1] * inset];
+            let det = d1[0] * d2[1] - d1[1] * d2[0];
             let (rx, ry) = (a2[0] - a1[0], a2[1] - a1[1]);
             let t = (rx * d2[1] - ry * d2[0]) / det;
             [a1[0] + t * d1[0], a1[1] + t * d1[1]]
         };
-        // A reflex vertex's offset intersection lies beyond the shape: keep the vertex there so
-        // the inset contour never leaves the original area.
-        out.push(if point_in_polygon(moved, pts) { moved } else { p1 });
+        // A convex corner's intersection lies on the inward side of both adjacent edges; when a
+        // degenerate corner breaks that, keep the vertex rather than leave the shape.
+        let inward_side =
+            (moved[0] - p1[0]) * n1[0] + (moved[1] - p1[1]) * n1[1] >= -1e-3 && (moved[0] - p1[0]) * n2[0] + (moved[1] - p1[1]) * n2[1] >= -1e-3;
+        out.push(if inward_side { moved } else { p1 });
     }
     out
-}
-
-/// Whether `p` is inside or on the boundary of the simple polygon `pts` (even-odd rule).
-fn point_in_polygon(p: [f32; 2], pts: &[[f32; 2]]) -> bool {
-    let n = pts.len();
-    let mut inside = false;
-    for i in 0..n {
-        let (a, b) = (pts[i], pts[(i + 1) % n]);
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let len2 = dx * dx + dy * dy;
-        if len2 > 0.0 {
-            let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
-            let (cx, cy) = (a[0] + t * dx, a[1] + t * dy);
-            if (p[0] - cx).powi(2) + (p[1] - cy).powi(2) <= 1e-6 {
-                return true;
-            }
-        }
-        if (a[1] > p[1]) != (b[1] > p[1]) {
-            let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
-            if p[0] < x {
-                inside = !inside;
-            }
-        }
-    }
-    inside
 }
 
 /// The offset and blur of an outer shadow, in chart points.
@@ -1025,6 +1014,31 @@ mod tests {
         let (far, far_bottom) = edges(30.0, 50.0);
         assert!(far > 0, "a distant, halved reflection still draws: {far} strips");
         assert!((far_bottom - 45.0).abs() < 0.5, "half the height below a 30pt gap: {far_bottom}");
+    }
+
+    /// Whether `p` is inside or on the boundary of the simple polygon `pts` (even-odd rule).
+    fn point_in_polygon(p: [f32; 2], pts: &[[f32; 2]]) -> bool {
+        let n = pts.len();
+        let mut inside = false;
+        for i in 0..n {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len2 = dx * dx + dy * dy;
+            if len2 > 0.0 {
+                let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+                let (cx, cy) = (a[0] + t * dx, a[1] + t * dy);
+                if (p[0] - cx).powi(2) + (p[1] - cy).powi(2) <= 1e-6 {
+                    return true;
+                }
+            }
+            if (a[1] > p[1]) != (b[1] > p[1]) {
+                let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+                if p[0] < x {
+                    inside = !inside;
+                }
+            }
+        }
+        inside
     }
 
     #[test]
