@@ -1833,6 +1833,32 @@ mod inner {
     }
 
     #[test]
+    fn group_building_accepts_length_expanding_folded_keys_within_the_output_budget() {
+        // Each 2,008-byte key is 1,000 U+0130 characters (two UTF-8 bytes, lowercasing to three)
+        // plus a unique suffix. The 27,000-row output is 54.9 MB, under the 64 MiB output cap,
+        // while the folded keys take 81.9 MB; holding both against one 128 MiB allowance would
+        // refuse the call even though the result fits.
+        let rows: Vec<Vec<Scalar>> = (0..27_000i64)
+            .map(|value| {
+                let mut payload = String::with_capacity(2_008);
+                for _ in 0..1_000 {
+                    payload.push('\u{0130}');
+                }
+                payload.push_str(&format!("{value:08}"));
+                vec![Scalar::String(payload)]
+            })
+            .collect();
+        let mut model =
+            DataModel { tables: vec![table("Big", vec![column("Payload", "String")], rows)], relationships: Vec::new(), measures: Vec::new() };
+        model.parse_formulas().expect("model parses");
+        for source in ["SUMMARIZE(Big, Big[Payload])", "GROUPBY(Big, Big[Payload])"] {
+            let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parses")).expect("binds");
+            let table = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect(source);
+            assert_eq!(table.rows.len(), 27_000, "{source}");
+        }
+    }
+
+    #[test]
     fn group_building_accepts_a_grouping_whose_output_fits_the_budget() {
         // 40 distinct 1 MiB group values are 40 MiB of output, under the 64 MiB budget; the group
         // keys mirror them, so values plus keys must not be held to the output budget alone.

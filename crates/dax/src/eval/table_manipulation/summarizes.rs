@@ -850,7 +850,8 @@ fn group_details(
     let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column, filters)).collect();
     let mut related_keys: RelatedKeyCache = BTreeMap::new();
     let mut groups: BTreeMap<Vec<ScalarKey>, GroupDetail> = BTreeMap::new();
-    let mut retained = 0usize;
+    let mut retained_values = 0usize;
+    let mut retained_keys = 0usize;
     for (row_index, row) in table.rows.iter().enumerate() {
         let mut values = Vec::with_capacity(accesses.len());
         for access in &accesses {
@@ -863,17 +864,23 @@ fn group_details(
         }
         // Charge the group before retaining it: the representative values and the folded key each
         // clone wide payloads (`Product[Payload]`), so a large group count alone would retain
-        // gigabytes before the output-row loop applies its budget. The key mirrors the values, so
-        // values plus key are held to twice the output budget: any grouping whose output fits the
-        // budget still builds its groups.
+        // gigabytes before the output-row loop applies its budget. The representative values are
+        // held to the output budget, and the folded keys get their own twice-budget allowance:
+        // case folding can expand text (U+0130 is two bytes and folds to three), so a grouping
+        // whose output fits must not be refused for its keys.
         if groups.len() >= MAX_GROUP_ROWS {
             return Err(EvalError::new("grouping produced too many groups"));
         }
-        let group_bytes = values.iter().fold(key_bytes(&key), |total, value| total.saturating_add(crate::eval::scalar_bytes(value)));
-        if retained.saturating_add(group_bytes) > 2 * MAX_SUMMARIZE_BYTES {
+        let values_bytes = values.iter().fold(0usize, |total, value| total.saturating_add(crate::eval::scalar_bytes(value)));
+        if retained_values.saturating_add(values_bytes) > MAX_SUMMARIZE_BYTES {
             return Err(EvalError::new(format!("{name} result is too large to materialize")));
         }
-        retained = retained.saturating_add(group_bytes);
+        retained_values = retained_values.saturating_add(values_bytes);
+        let key_payload = key_bytes(&key);
+        if retained_keys.saturating_add(key_payload) > MAX_SUMMARIZE_BYTES.saturating_mul(2) {
+            return Err(EvalError::new(format!("{name} result is too large to materialize")));
+        }
+        retained_keys = retained_keys.saturating_add(key_payload);
         groups.insert(key, (values, vec![row_index]));
     }
     let mut details: Vec<GroupDetail> = groups.into_values().collect();
