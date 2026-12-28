@@ -629,6 +629,19 @@ fn column_starting_with_at_round_trips() {
     }
 }
 
+#[test]
+fn consumed_end_of_formula_keeps_the_body_byte_offset() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::lexer::{Tok, Token};
+    for body in ["1+", "{1;2", "{1;", "{-", "SUM(1", "{\"é\";2"] {
+        let error = parse(body).err().ok_or("expected incomplete formula")?;
+        assert_eq!(error.pos, body.len(), "{body}");
+    }
+    let tokens = vec![Token { tok: Tok::Number(1.0), start: 0, end: 1 }, Token { tok: Tok::Op("+"), start: 1, end: 2 }];
+    assert_eq!(crate::parse_tokens(tokens).err().ok_or("expected missing operand")?.pos, 2);
+    assert_eq!(parse("(1;2").err().ok_or("expected missing parenthesis")?.pos, 2);
+    Ok(())
+}
+
 /// Another syntax's tokens parse with this grammar: a reference its tokenizer already read, a
 /// space as the intersection, and the same errors as text.
 #[test]

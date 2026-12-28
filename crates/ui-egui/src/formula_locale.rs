@@ -73,12 +73,9 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
         return language.tr_fill("Formula “{formula}” was rejected: {reason}.", &[("formula", text), ("reason", &reason)]);
     }
 
-    // `ParseError.pos` is a byte offset in the body, but the parser currently uses zero both for
-    // some formula-wide guards and for its end-of-input fallback. Known reasons without a
-    // reliable span above do not get a character location; a known EOF error points after the
-    // final character. Other zero offsets can be genuine first-character errors and must remain
-    // at character 2 after `=`.
-    let pos = if reason == Some(SafeReason::UnexpectedEnd) { body.len() } else { error.pos.min(body.len()) };
+    // The parser reports body byte offsets, including the exclusive end for incomplete input.
+    // Formula-wide guards returned above. A genuine first-byte error points at character 2 after `=`.
+    let pos = error.pos.min(body.len());
     let separator_position = unexpected_function_argument_start(body, pos, error, locale);
     let display_pos = separator_position.unwrap_or(pos);
     let prefix_chars = body.get(..display_pos).map_or(0, |prefix| prefix.chars().count());
@@ -411,11 +408,20 @@ mod tests {
                 assert!(message.ends_with(&suffix), "{message}");
             }
 
-            // EOF also reports byte zero, but points after the last typed character.
+            // Array delimiter errors have their own message and still point past the last character.
+            for (text, byte, character) in [("={1;2", 4, 6), ("={\"é\";2", 7, 8)] {
+                let error = canonical(text, locale, &workbook, 0, cell, None).unwrap_err();
+                assert_eq!(error.msg, "expected `,`, `;` or `}`, found end of formula");
+                assert_eq!(error.pos, byte, "{text}");
+                let message = entry_error(text, &error, locale, language);
+                assert!(message.contains(&format!("{position_word} {character}")), "{message}");
+                assert!(!message.contains("end of formula"), "{message}");
+            }
+
             for text in ["=1+", "=é+"] {
                 let error = canonical(text, locale, &workbook, 0, cell, None).unwrap_err();
                 assert_eq!(error.msg, "unexpected end of formula");
-                assert_eq!(error.pos, 0, "{text}");
+                assert_eq!(error.pos, text.len() - 1, "{text}");
                 let message = entry_error(text, &error, locale, language);
                 assert!(message.contains(&format!("{position_word} 4")), "{message}");
                 let reason = language.tr("The formula ends before the expression is complete");
