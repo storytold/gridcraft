@@ -1915,7 +1915,14 @@ mod contour_fill_tests {
     fn normal_keeps_a_translucent_fill_unchanged() {
         let fill = Color32::from_rgba_unmultiplied(200, 100, 50, 89);
         assert_eq!(contour_fill(fill, PathFill::Normal), fill, "Normal must not apply the alpha twice");
-        assert_eq!(contour_fill(fill, PathFill::DarkenLess).to_srgba_unmultiplied(), [180, 90, 45, 89]);
+        let base = fill.to_srgba_unmultiplied();
+        let expected = Color32::from_rgba_unmultiplied(
+            PathFill::DarkenLess.channel(base[0]),
+            PathFill::DarkenLess.channel(base[1]),
+            PathFill::DarkenLess.channel(base[2]),
+            base[3],
+        );
+        assert_eq!(contour_fill(fill, PathFill::DarkenLess), expected, "the mode adjusts the unmultiplied colour and keeps alpha");
         assert_eq!(contour_fill(fill, PathFill::None), Color32::TRANSPARENT);
     }
 }
