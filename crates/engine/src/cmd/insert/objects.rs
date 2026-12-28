@@ -365,9 +365,25 @@ fn insert_copies(
         let dest_wb = &s.doc()?.wb;
         let dest_macros = &dest_wb.macros;
         // A name kept in a newer format is taken too: installing a readable macro
-        // with it would leave the workbook holding two macros of one name.
+        // with it would leave the workbook holding two macros of one name. So is
+        // a name an existing button already names but no macro defines:
+        // installing under it would silently activate that button, which the
+        // person neither pasted nor reassigned, so the carried macro installs
+        // under a fresh name and only the pasted buttons point at it.
+        let dangling: Vec<&str> = dest_wb
+            .sheets
+            .iter()
+            .flat_map(|sh| sh.controls.iter())
+            .filter_map(|c| match &c.action {
+                Some(crate::model::ControlAction::Macro { name, .. }) => Some(name.as_str()),
+                _ => None,
+            })
+            .filter(|name| !dest_macros.iter().any(|m| m.name.eq_ignore_ascii_case(name)) && crate::macros::kept_name(dest_wb, name).is_none())
+            .collect();
         let taken = |name: &str, installs: &[crate::model::Macro]| {
-            dest_macros.iter().chain(installs).any(|m| m.name.eq_ignore_ascii_case(name)) || crate::macros::kept_name(dest_wb, name).is_some()
+            dest_macros.iter().chain(installs).any(|m| m.name.eq_ignore_ascii_case(name))
+                || crate::macros::kept_name(dest_wb, name).is_some()
+                || dangling.iter().any(|d| d.eq_ignore_ascii_case(name))
         };
         for mac in macros {
             // Already held identically, under its own name or a conflict name an
@@ -611,7 +627,7 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
         // one back discards it with the insertion.
         let doc = s.doc()?.uid;
         let groups = s.groups_on(doc);
-        s.pending_paste_cuts.push(crate::PendingPaste { doc, clip, seq: s.clipboard_seq, groups });
+        s.pending_paste_cuts.push(crate::PendingPaste { doc, clip, inserted: made.clone(), seq: s.clipboard_seq, groups });
     } else if let Some(clip) = &mut s.object_clipboard {
         clip.pastes = clip.pastes.saturating_add(1);
     }

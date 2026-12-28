@@ -301,9 +301,13 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
                 let standing = seq_before == paste.seq || seq_before.saturating_sub(paste.seq) == accounted;
                 if !restored && s.object_clipboard.is_none() && s.clipboard.is_none() && standing {
                     s.object_clipboard = Some(paste.clip);
-                } else if restored {
+                } else if restored && s.object_clipboard.is_none() && s.clipboard.is_none() && standing {
                     // Not pasteable beside the restored originals, but
                     // redoing the source deletion still needs the payload.
+                    // Only while the clipboard still stands as the paste
+                    // left it: an explicit clear or a newer copy since is
+                    // the person's replacement, and recovering the old cut
+                    // over it would undo that choice.
                     s.suspend_restored_cut(paste.clip);
                 }
             }

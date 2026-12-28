@@ -1707,3 +1707,113 @@ fn redoing_a_source_cut_after_the_destination_undo_restores_its_pending_cut() {
     assert!(s.execute("edit.redo", json!({})).is_err(), "the old destination cannot also recreate it");
     assert_eq!(shape_count(&s), 0);
 }
+
+#[test]
+fn closing_an_unsaved_destination_returns_the_cut() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "pasted into the destination");
+    // Closing it without saving discards the insertion: the acceptance was
+    // never durable, so the cut is pending again rather than acknowledged
+    // by a workbook that no longer holds the shape.
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_some(), "the cut returned with the discard");
+    // Undoing and redoing the source cut still recovers it, exactly once.
+    s.set_active(0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    assert!(s.execute("object.paste", json!({})).is_err(), "not beside the restored original");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the cut is applied again");
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the returned cut pastes exactly once");
+    assert!(s.execute("object.paste", json!({})).is_err(), "and only once");
+    // A destination that saved the paste accepted it durably: closing it
+    // does not return the cut.
+    s.set_active(0);
+    let again = insert_shape(&mut s, "B6");
+    s.execute("object.copy", json!({ "kind": "shape", "id": again, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_none(), "the saved acceptance stands");
+    assert!(s.execute("object.paste", json!({})).is_err(), "no second copy from a saved destination");
+}
+
+#[test]
+fn a_workbook_action_cannot_discard_another_workbooks_suspended_cut() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back, the cut suspended");
+    // Another workbook's macro clearing the clipboard would discard the
+    // suspended payload: redoing the deletion would then remove the
+    // original with nothing left to paste.
+    s.new_workbook();
+    s.execute("macro.save", json!({ "name": "ClearIt", "steps": [{ "command": "edit.clearClipboard", "params": {} }] })).unwrap();
+    assert!(s.execute("macro.run", json!({ "name": "ClearIt" })).is_err(), "the macro cannot discard the suspended cut");
+    s.execute("macro.save", json!({ "name": "CopyCells", "steps": [{ "command": "edit.copy", "params": { "range": "A1" } }] })).unwrap();
+    assert!(s.execute("macro.run", json!({ "name": "CopyCells" })).is_err(), "nor by copying cells over it");
+    // The suspended cut survives: redoing the deletion makes it pending.
+    s.set_active(0);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the cut is applied again");
+    assert!(s.object_clipboard.is_some(), "the cut is pending again");
+    s.set_active(1);
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the suspended cut still pastes");
+}
+
+#[test]
+fn a_pasted_macro_does_not_activate_an_existing_button() {
+    let mut s = s();
+    let button = button_with_macro(&mut s, "source");
+    s.execute("object.copy", json!({ "kind": "control", "id": button })).unwrap();
+    // The destination already has a button naming Mark, but no such macro:
+    // installing the carried macro under that name would silently activate
+    // a button the person neither pasted nor reassigned.
+    s.new_workbook();
+    let existing = id_of(&s.execute("insert.button", json!({ "at": "B6", "text": "Mark", "macro": "Mark" })).unwrap(), "control");
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    let names: Vec<_> = s.doc().unwrap().wb.macros.iter().map(|m| m.name.clone()).collect();
+    assert_eq!(names, ["Mark (2)"], "installed under a fresh name, not the dangling one");
+    assert!(s.execute("control.press", json!({ "id": existing })).is_err(), "the existing button still names a missing macro");
+    s.execute("control.press", json!({ "id": pasted[0].id })).unwrap();
+    assert_eq!(
+        s.doc().unwrap().wb.sheet(0).unwrap().cell(at("A1")).map(|c| c.value.clone()),
+        Some(gridcraft_core::Value::text("source")),
+        "the pasted button runs the macro it brought"
+    );
+}
+
+#[test]
+fn clearing_the_clipboard_is_not_undone_by_a_destination_undo() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    // The original comes back, the person explicitly clears the clipboard,
+    // and only then is the destination paste undone: that undo must not
+    // recover the cleared cut as a suspended payload.
+    s.set_active(0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    s.execute("edit.clearClipboard", json!({})).unwrap();
+    s.set_active(1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the pasted copy is gone");
+    s.set_active(0);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the cut is applied again");
+    assert!(s.object_clipboard.is_none(), "the explicit clear stands");
+    s.new_workbook();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the cleared cut does not paste");
+    assert_eq!(shape_count(&s), 0);
+}
