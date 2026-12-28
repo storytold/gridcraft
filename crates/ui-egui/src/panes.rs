@@ -468,7 +468,7 @@ fn chart_alt_text_fields(ui: &mut Ui, id: u32, format: &mut gridcraft_engine::mo
     let title_id = egui::Id::unique(("gridcraft.alt_title", id));
     let title = format.alt_title.clone().unwrap_or_default();
     let title_label = crate::widgets::tr(ui, "Alt text title");
-    if let Some(text) = alt_text_field(ui, title_id, &title, &title_label, None) {
+    if let Some(text) = alt_text_field(ui, title_id, &title, title_label, None) {
         format.alt_title = (!text.is_empty()).then_some(text);
         changed = true;
     }
@@ -482,9 +482,9 @@ fn chart_alt_text_fields(ui: &mut Ui, id: u32, format: &mut gridcraft_engine::mo
     let description_label = crate::widgets::tr(ui, "Alt text description");
     if decorative {
         ui.add_enabled_ui(false, |ui| {
-            alt_text_field(ui, description_id, &description, &description_label, Some(5));
+            alt_text_field(ui, description_id, &description, description_label, Some(5));
         });
-    } else if let Some(text) = alt_text_field(ui, description_id, &description, &description_label, Some(5)) {
+    } else if let Some(text) = alt_text_field(ui, description_id, &description, description_label, Some(5)) {
         format.alt_description = (!text.is_empty()).then_some(text);
         changed = true;
     }
@@ -1356,7 +1356,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                             .changed();
                         if numeric {
                             ui.separator();
-                            changed |= chart_display_units(ui, axis, ui.id().with(("axis_display_units_custom", x)));
+                            changed |= chart_display_units(ui, axis, ui.scope_id().with(("axis_display_units_custom", x)));
                         }
                     });
                     chart_section(ui, "Tick Marks", |ui| {
@@ -2875,11 +2875,10 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
                     changed = true;
                 } else if let Ok(n) = draft.parse::<f64>()
                     && n.is_finite()
+                    && *value != Some(n)
                 {
-                    if *value != Some(n) {
-                        *value = Some(n);
-                        changed = true;
-                    }
+                    *value = Some(n);
+                    changed = true;
                 }
             }
             let (default, min, max, step) = if label == "Marker Size (2–72 pt)" {
@@ -2896,9 +2895,7 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
                 (5.0, 0.0, 150.0, 1.0)
             } else if label.ends_with("Size (%)") {
                 (50.0, 0.0, 100.0, 1.0)
-            } else if label.ends_with("Transparency (%)") {
-                (0.0, 0.0, 100.0, 1.0)
-            } else if label.ends_with("Blur (pt)") {
+            } else if label.ends_with("Transparency (%)") || label.ends_with("Blur (pt)") {
                 (0.0, 0.0, 100.0, 1.0)
             } else if label.ends_with("Distance (pt)") {
                 (0.0, 0.0, 200.0, 1.0)
@@ -2994,7 +2991,7 @@ mod chart_numeric_tests {
             Some(1.5f32),
         );
         h.run_steps(2);
-        let _ = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Width").focus();
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Width").focus();
         h.input_mut().events.push(egui::Event::Text("1e400".into()));
         h.run_steps(2);
         h.key_press(egui::Key::Enter);
@@ -3044,7 +3041,7 @@ mod chart_numeric_tests {
         let legend = chart_element_box_effects(&mut format, crate::chartview::ChartElement::Legend, 0).expect("legend box effects");
         legend.outer_shadow = Some(chart_default_outer_shadow());
         assert!(!format.legend.effects.is_default(), "Legend Effects edits the legend box, not the legend text");
-        assert!(format.text.get("legend").is_none(), "Text Effects keeps the glyph role");
+        assert!(!format.text.contains_key("legend"), "Text Effects keeps the glyph role");
 
         let labels = chart_element_box_effects(&mut format, crate::chartview::ChartElement::DataLabels, 0).expect("label box effects");
         labels.glow = Some(ChartGlow { color: Some([1, 2, 3, 255]), alpha: Some(50), radius: Some(4.0) });

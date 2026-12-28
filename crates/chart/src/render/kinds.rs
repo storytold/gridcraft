@@ -476,6 +476,7 @@ const MAX_GRADIENT_WEDGE_BANDS: usize = 4096;
 /// chart and keep the anchored text box within the boundary, measuring at the size and weight
 /// the label is actually drawn with and leaving room for its legend-key swatch. The inside-label
 /// fit rule is unchanged, and a label with no position never reaches here.
+#[allow(clippy::too_many_arguments)]
 fn fit_outside_label(
     ctx: &Ctx,
     text: &str,
@@ -892,6 +893,36 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
 
 // ---------------------------------------------------------------- radar
 
+/// Draws the base radar ring, omitting segments ending at a point with its own line format:
+/// those are drawn once by the point-override pass instead of blending over the base stroke.
+fn radar_base_lines(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[[f32; 2]], ncat: usize, color: Rgba) {
+    let overridden = |j: usize| points::point(chart, si, j).is_some_and(|point| point.line_color.is_some() || point.line_width.is_some());
+    if !(0..ncat).any(overridden) {
+        ctx.line(pts.to_vec(), color, 2.0);
+        return;
+    }
+    let Some(start) = (0..ncat).find(|&j| overridden(j)).map(|j| (j + 1) % ncat) else { return };
+    let mut run: Vec<[f32; 2]> = Vec::new();
+    for k in 0..ncat {
+        let j = (start + k) % ncat;
+        if overridden(j) {
+            if run.len() >= 2 {
+                ctx.line(std::mem::take(&mut run), color, 2.0);
+            }
+            run.clear();
+            continue;
+        }
+        let prev = if j == 0 { ncat - 1 } else { j - 1 };
+        if run.is_empty() {
+            run.push(pts[prev]);
+        }
+        run.push(pts[j]);
+    }
+    if run.len() >= 2 {
+        ctx.line(run, color, 2.0);
+    }
+}
+
 pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let ncat = data.categories.len().max(data.series.iter().map(|s| s.values.len()).max().unwrap_or(0)).min(1000);
     if ncat == 0 {
@@ -958,31 +989,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         }
         // Segments ending at a point with its own line format are excluded from the base
         // geometry, so the point's resolved segment replaces them instead of blending over them.
-        let overridden = |j: usize| points::point(chart, si, j).is_some_and(|point| point.line_color.is_some() || point.line_width.is_some());
-        let any_overridden = (0..ncat).any(overridden);
-        if !any_overridden {
-            ctx.line(pts.clone(), s.color, 2.0);
-        } else if let Some(start) = (0..ncat).find(|&j| overridden(j)).map(|j| (j + 1) % ncat) {
-            let mut run: Vec<[f32; 2]> = Vec::new();
-            for k in 0..ncat {
-                let j = (start + k) % ncat;
-                if overridden(j) {
-                    if run.len() >= 2 {
-                        ctx.line(std::mem::take(&mut run), s.color, 2.0);
-                    }
-                    run.clear();
-                    continue;
-                }
-                let prev = if j == 0 { ncat - 1 } else { j - 1 };
-                if run.is_empty() {
-                    run.push(pts[prev]);
-                }
-                run.push(pts[j]);
-            }
-            if run.len() >= 2 {
-                ctx.line(run, s.color, 2.0);
-            }
-        }
+        radar_base_lines(ctx, chart, si, &pts, ncat, s.color);
         // Base markers are part of the series styling and are drawn before the style pass; point
         // replacements follow it.
         if let Some(m) = points::base_mark(chart, si, 3.5, s.color) {

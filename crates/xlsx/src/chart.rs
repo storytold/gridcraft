@@ -820,6 +820,73 @@ pub(crate) fn read_chart_media(root: &El, budget: &mut ChartReadBudget, pictures
 
 // ---------------------------------------------------------------- formatting
 
+/// Maps each XML series position to the model position it takes after sorting by `c:order`.
+/// Combo groups can put series in a different XML order, and extension overrides are keyed by
+/// the model position (`c:idx`).
+fn model_series_ranks(plot: &El, series_count: usize) -> Option<Vec<usize>> {
+    let xml_series: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).flat_map(|g| g.kids("ser")).collect();
+    let orders: Option<Vec<u32>> = xml_series
+        .iter()
+        .map(|s| s.child_val("order").and_then(|v| v.parse::<u32>().ok()))
+        .collect::<Option<_>>()
+        .filter(|_| xml_series.len() == series_count);
+    orders.as_ref().map(|orders| {
+        let mut sorted: Vec<usize> = (0..orders.len()).collect();
+        sorted.sort_by_key(|&i| (orders[i], i));
+        let mut ranks = vec![0usize; orders.len()];
+        for (rank, &i) in sorted.iter().enumerate() {
+            ranks[i] = rank;
+        }
+        ranks
+    })
+}
+
+/// Reads the x/y axis options and gridline strokes from the primary axes (or the single axis of
+/// each orientation) in `plot`.
+fn read_primary_axes(
+    format: &mut gridcraft_model::ChartFormat,
+    axis_ids: &[(&El, Option<&str>)],
+    primary: &[&str],
+    scatter_axes: bool,
+    pictures: PictureLookup<'_>,
+) {
+    let role_is_x = |a: &El| {
+        if scatter_axes {
+            a.name == "valAx" && matches!(a.child_val("axPos"), Some("b" | "t"))
+        } else {
+            matches!(a.name.as_str(), "catAx" | "dateAx")
+        }
+    };
+    // Scale, unit, number-format, tick and stroke options follow where the axis is drawn (bottom
+    // or top → x, left or right → y), matching the writer's `axis_xml` and the renderer: a
+    // horizontal bar chart's bottom value axis is the x axis. Text roles keep the separate
+    // category/value mapping in `merge_native_text`.
+    let visual_is_x = |a: &El| match a.child_val("axPos") {
+        Some("b" | "t") => true,
+        Some("l" | "r") => false,
+        _ => role_is_x(a),
+    };
+    let primary_axis = |a: &&(&El, Option<&str>)| a.1.is_some_and(|id| primary.contains(&id));
+    for x in [true, false] {
+        let Some((axis, _)) =
+            axis_ids.iter().find(|a| visual_is_x(a.0) == x && primary_axis(a)).or_else(|| axis_ids.iter().find(|a| visual_is_x(a.0) == x))
+        else {
+            continue;
+        };
+        read_axis_options(format, axis, x, pictures);
+    }
+    // Gridline stroke orientation follows where the axis is drawn, not its formatting role:
+    // a horizontal bar chart's category axis is on the left and its value axis at the bottom.
+    for bottom in [true, false] {
+        let drawn_bottom = |a: &&(&El, Option<&str>)| matches!(a.0.child_val("axPos"), Some("b" | "t")) == bottom;
+        let Some((axis, _)) = axis_ids.iter().find(|a| drawn_bottom(a) && primary_axis(a)).or_else(|| axis_ids.iter().find(|a| drawn_bottom(a)))
+        else {
+            continue;
+        };
+        read_gridline_stroke(format, axis, bottom, pictures);
+    }
+}
+
 /// Starts from saved extension overrides, then overlays supported native properties.
 /// Absent hidden gridlines retain their stored style; the final result is sanitized before use.
 fn read_format(
@@ -851,41 +918,7 @@ fn read_format(
     let axis_ids: Vec<(&El, Option<&str>)> =
         plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| (a, a.child_val("axId"))).collect();
     let scatter_axes = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
-    let role_is_x = |a: &El| {
-        if scatter_axes {
-            a.name == "valAx" && matches!(a.child_val("axPos"), Some("b" | "t"))
-        } else {
-            matches!(a.name.as_str(), "catAx" | "dateAx")
-        }
-    };
-    // Scale, unit, number-format, tick and stroke options follow where the axis is drawn (bottom
-    // or top → x, left or right → y), matching the writer's `axis_xml` and the renderer: a
-    // horizontal bar chart's bottom value axis is the x axis. Text roles keep the separate
-    // category/value mapping in `merge_native_text`.
-    let visual_is_x = |a: &El| match a.child_val("axPos") {
-        Some("b" | "t") => true,
-        Some("l" | "r") => false,
-        _ => role_is_x(a),
-    };
-    let primary_axis = |a: &&(&El, Option<&str>)| a.1.is_some_and(|id| primary.contains(&id));
-    for x in [true, false] {
-        let Some((axis, _)) =
-            axis_ids.iter().find(|a| visual_is_x(a.0) == x && primary_axis(a)).or_else(|| axis_ids.iter().find(|a| visual_is_x(a.0) == x))
-        else {
-            continue;
-        };
-        read_axis_options(&mut format, axis, x, pictures);
-    }
-    // Gridline stroke orientation follows where the axis is drawn, not its formatting role:
-    // a horizontal bar chart's category axis is on the left and its value axis at the bottom.
-    for bottom in [true, false] {
-        let drawn_bottom = |a: &&(&El, Option<&str>)| matches!(a.0.child_val("axPos"), Some("b" | "t")) == bottom;
-        let Some((axis, _)) = axis_ids.iter().find(|a| drawn_bottom(a) && primary_axis(a)).or_else(|| axis_ids.iter().find(|a| drawn_bottom(a)))
-        else {
-            continue;
-        };
-        read_gridline_stroke(&mut format, axis, bottom, pictures);
-    }
+    read_primary_axes(&mut format, &axis_ids, primary, scatter_axes, pictures);
     format.vertical_gridlines = plot
         .children
         .iter()
@@ -897,24 +930,8 @@ fn read_format(
             }
         })
         .is_some_and(|axis| axis.child("majorGridlines").is_some());
-    // Extension keys are native c:idx values. Combo groups can put series in a different XML
-    // order, and the model sorts series by c:order, so map each XML series to the position it
-    // took in the model before keying overrides by it.
-    let xml_series: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).flat_map(|g| g.kids("ser")).collect();
-    let orders: Option<Vec<u32>> = xml_series
-        .iter()
-        .map(|s| s.child_val("order").and_then(|v| v.parse::<u32>().ok()))
-        .collect::<Option<_>>()
-        .filter(|_| xml_series.len() == series.len());
-    let ranks: Option<Vec<usize>> = orders.as_ref().map(|orders| {
-        let mut sorted: Vec<usize> = (0..orders.len()).collect();
-        sorted.sort_by_key(|&i| (orders[i], i));
-        let mut ranks = vec![0usize; orders.len()];
-        for (rank, &i) in sorted.iter().enumerate() {
-            ranks[i] = rank;
-        }
-        ranks
-    });
+    // Extension keys are native c:idx values; map each XML series to the model position it took.
+    let ranks = model_series_ranks(plot, series.len());
     let model_index = |ordinal: usize| ranks.as_ref().map_or(ordinal, |ranks| ranks[ordinal]);
     let custom_series = std::mem::take(&mut format.series);
     let mut series_index = 0;
@@ -2818,7 +2835,7 @@ fn sanitize_effects(effects: &mut ChartEffects) {
         (glow != ChartGlow::default()).then_some(glow)
     });
     effects.soft_edge = effects.soft_edge.take().filter(|edge| edge.radius.is_finite() && edge.radius >= 0.0);
-    effects.reflection = effects.reflection.take().and_then(|mut reflection| {
+    effects.reflection = effects.reflection.take().map(|mut reflection| {
         reflection.start_alpha = reflection.start_alpha.map(|alpha| alpha.min(100));
         reflection.end_alpha = reflection.end_alpha.map(|alpha| alpha.min(100));
         reflection.blur = length(reflection.blur);
@@ -2828,7 +2845,7 @@ fn sanitize_effects(effects: &mut ChartEffects) {
         reflection.direction = reflection.direction.filter(|value| value.is_finite()).map(|value| value.rem_euclid(360.0));
         reflection.size_x = length(reflection.size_x);
         reflection.size_y = length(reflection.size_y);
-        Some(reflection)
+        reflection
     });
 }
 

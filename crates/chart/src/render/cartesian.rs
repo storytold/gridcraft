@@ -1191,7 +1191,11 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                         Some("right") => (p[0] + 6.0, p[1], HAlign::Left, VAlign::Middle),
                         _ => (p[0], p[1] - 6.0, HAlign::Center, VAlign::Bottom),
                     };
-                    let key = if connects {
+                    let key = if bubble {
+                        // Bubbles are drawn from the source colour directly; point and marker
+                        // fills do not apply to them.
+                        [s.color[0], s.color[1], s.color[2], 0xC0]
+                    } else if connects {
                         points::line_color(chart, i, j).or_else(|| series_style.and_then(|style| style.line_color)).unwrap_or(s.color)
                     } else {
                         points::point(chart, i, j)

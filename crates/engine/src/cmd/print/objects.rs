@@ -7,6 +7,9 @@ use std::collections::hash_map::Entry;
 /// A decoded picture: RGBA pixels, width, height.
 type Decoded = (Vec<u8>, u32, u32);
 
+/// A rendered chart kept for reuse: its primitives, cost units and (payload pointer, bytes).
+type CachedChart = (Vec<gridcraft_chart::Prim>, usize, Vec<(usize, u64)>);
+
 /// Most bytes of decoded pictures one render memoizes; a picture decoded past it is used once
 /// and dropped (and decoded again on the next page that prints it).
 const MAX_PIC_CACHE_BYTES: u64 = 256 * 1024 * 1024;
@@ -28,7 +31,7 @@ pub(super) struct PicCache {
     bytes: u64,
     /// Laid-out charts (with their [`chart_cost`](super::chart_cost)) keyed by (sheet, chart),
     /// rendered once however many pages they touch. Only charts that can still be drawn are kept.
-    pub(super) charts: std::collections::HashMap<(usize, usize), (Vec<gridcraft_chart::Prim>, usize, Vec<(usize, u64)>)>,
+    pub(super) charts: std::collections::HashMap<(usize, usize), CachedChart>,
     /// Charts too big for what was left of the budget: never drawn, so not rendered again.
     pub(super) rejected_charts: std::collections::HashSet<(usize, usize)>,
     /// Chart cost units emitted so far. Each page a chart touches gets its own copy in the PDF,

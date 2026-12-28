@@ -272,8 +272,7 @@ mod tests {
 
     #[test]
     fn data_label_text_colour_targets_the_effective_label_slot() {
-        let mut format = ChartFormat::default();
-        format.data_label_options = Some(Default::default());
+        let mut format = ChartFormat { data_label_options: Some(Default::default()), ..Default::default() };
         assert!(set_text_color(&mut format, ChartElement::DataLabels, [4, 5, 6, 255]));
         assert_eq!(format.text.get("data_labels").and_then(|t| t.color), Some([4, 5, 6, 255]));
         assert_eq!(format.data_label_options.as_ref().and_then(|o| o.text.color), Some([4, 5, 6, 255]));
@@ -296,11 +295,13 @@ mod tests {
         use gridcraft_engine::model::{ChartDataLabels, ChartGlow};
         // The group point already has default effects; choosing No Effects only flips the
         // explicit flag. A series-local glow must still be cleared so it cannot merge through.
-        let mut before = ChartFormat::default();
-        before.data_label_options = Some(ChartDataLabels {
-            points: [(1, ChartPointLabels { text: ChartTextFormat::default(), ..Default::default() })].into_iter().collect(),
+        let before = ChartFormat {
+            data_label_options: Some(ChartDataLabels {
+                points: [(1, ChartPointLabels { text: ChartTextFormat::default(), ..Default::default() })].into_iter().collect(),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         let mut after = before.clone();
         let point = after.data_label_options.as_mut().unwrap().points.get_mut(&1).unwrap();
         point.text.effects_explicit = true;
@@ -367,6 +368,7 @@ mod tests {
 }
 
 /// Whether the element's fill is represented in `ChartFormat`.
+#[allow(clippy::items_after_test_module)]
 pub(crate) fn fill_is_modelled(element: ChartElement) -> bool {
     matches!(element, ChartElement::ChartArea | ChartElement::PlotArea | ChartElement::Series(_))
 }

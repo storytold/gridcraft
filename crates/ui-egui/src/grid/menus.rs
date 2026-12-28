@@ -230,10 +230,10 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     // menu, so it doesn't count as a click elsewhere.
     let opened_now = app.grid.context_menu_frame == ui.ctx().cumulative_frame_nr();
     let outside = !opened_now && outside_press(ui, &resp.response);
-    let pending = pending_outside_dismiss(ui, ui.id().with("context_menu_outside"), outside);
+    let pending = pending_outside_dismiss(ui, ui.scope_id().with("context_menu_outside"), outside);
     if close || crate::framework::escape_pressed(ui.ctx()) || pending {
         app.grid.context_menu = None;
-        ui.ctx().data_mut(|d| d.remove::<u64>(ui.id().with("context_menu_outside")));
+        ui.ctx().data_mut(|d| d.remove::<u64>(ui.scope_id().with("context_menu_outside")));
     }
 }
 
@@ -455,10 +455,10 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
         });
     });
     let outside = outside_press(ui, &resp.response) && !pointer_over_child_popup(ui, resp.response.layer_id);
-    let pending = pending_outside_dismiss(ui, ui.id().with("object_menu_outside"), outside);
+    let pending = pending_outside_dismiss(ui, ui.scope_id().with("object_menu_outside"), outside);
     if close || crate::framework::escape_pressed(ui.ctx()) || pending {
         app.grid.object_menu = None;
-        ui.ctx().data_mut(|d| d.remove::<u64>(ui.id().with("object_menu_outside")));
+        ui.ctx().data_mut(|d| d.remove::<u64>(ui.scope_id().with("object_menu_outside")));
     }
 }
 
@@ -640,10 +640,10 @@ mod popup_layer_tests {
 
     #[test]
     fn a_child_popup_layer_is_not_an_outside_press() {
-        let parent = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("object_context"));
-        let submenu = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("chart_submenu"));
-        let tooltip = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("chart_tip"));
-        let sheet = egui::LayerId::new(egui::Order::Middle, egui::Id::new("sheet"));
+        let parent = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("object_context"));
+        let submenu = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("chart_submenu"));
+        let tooltip = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("chart_tip"));
+        let sheet = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("sheet"));
         assert!(is_child_popup_layer(submenu, parent));
         assert!(!is_child_popup_layer(tooltip, parent));
         assert!(!is_child_popup_layer(parent, parent));

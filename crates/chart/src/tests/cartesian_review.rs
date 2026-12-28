@@ -390,6 +390,30 @@ fn scatter_label_keys_follow_the_drawn_series_kind() {
     assert!(renders_key_in_red(ChartKind::ScatterLines, None), "a scatter-lines chart draws its connecting line, so the key is the line colour");
 }
 
+/// Bubble charts draw every bubble from the source colour and ignore point fills, so their label
+/// legend keys must follow that rendered bubble fill instead of a point override.
+#[test]
+fn bubble_label_keys_follow_the_rendered_bubble_fill() {
+    let red = Rgba::from([255, 0, 0, 255]);
+    let mut c = plain(ChartKind::Bubble);
+    c.data_labels = true;
+    c.format.data_label_options = Some(ChartDataLabels { show_legend_key: true, ..Default::default() });
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            points: [(0, ChartPointFormat { fill_color: Some(red), ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        },
+    );
+    let mut d = data(ChartKind::Bubble, &[10.0, 20.0, 30.0]);
+    d.series[0].x = Some(vec![Some(1.0), Some(2.0), Some(3.0)]);
+    d.series[0].sizes = Some(vec![Some(1.0), Some(2.0), Some(3.0)]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(f), .. } if *f == red)), "the bubble key ignores the unrendered point fill");
+    let key = [SERIES[0], SERIES[1], SERIES[2], 0xC0];
+    assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(f), .. } if *f == key)), "the bubble label key is the rendered bubble fill");
+}
+
 /// A line series with a zero endpoint still places the smallest positive value inside a
 /// logarithmic axis instead of the decade the axis would derive from the zero.
 #[test]

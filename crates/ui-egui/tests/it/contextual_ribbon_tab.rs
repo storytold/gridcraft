@@ -515,7 +515,7 @@ fn reset_to_match_style_resets_a_series_in_one_undo_step() {
     );
     let after = h_state_chart(&h.state().session, id);
     assert_eq!(after.series[0].color, None, "the standalone color is cleared");
-    assert!(after.format.series.get(&0).is_none(), "the series format overrides are cleared");
+    assert!(!after.format.series.contains_key(&0), "the series format overrides are cleared");
     h.state_mut().session.execute("edit.undo", json!({})).unwrap();
     assert_eq!(h_state_chart(&h.state().session, id), before, "one Undo restores the whole series");
 }

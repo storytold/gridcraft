@@ -1045,7 +1045,7 @@ fn point_label_edits_and_clears_remove_series_local_overrides() {
     let series0 = format.series.get(&0).expect("series 0 keeps its untouched show flag");
     assert_eq!(series0.label_points[&1].position, None, "the edited position clears the stale series-local position");
     assert_eq!(series0.label_points[&1].show_value, Some(false), "untouched series-local fields stay isolated");
-    assert!(format.series.get(&1).is_none(), "a series override emptied by the edit disappears");
+    assert!(!format.series.contains_key(&1), "a series override emptied by the edit disappears");
 
     let sets = chart_set_count(&h);
     h.get_all_by_role_and_label(Role::Button, "Clear point label")

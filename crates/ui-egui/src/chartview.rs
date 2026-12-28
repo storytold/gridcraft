@@ -1118,9 +1118,7 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
                         (false, true) => (cut(a, b), b),
                         _ => continue,
                     };
-                    if (pa.x - pb.x).abs() > 1e-4 && (pa.y - pb.y).abs() > 1e-4 {
-                        push_mesh(&mut mesh, &[pa, pb, pos2(pb.x, y), pos2(pa.x, y)], col);
-                    } else if (pa.x - pb.x).abs() > 1e-4 {
+                    if (pa.x - pb.x).abs() > 1e-4 {
                         push_mesh(&mut mesh, &[pa, pb, pos2(pb.x, y), pos2(pa.x, y)], col);
                     }
                 }
@@ -2603,8 +2601,8 @@ mod baseline_area_tests {
         let mesh = area_mesh(&v, Color32::BLACK);
         assert!(!mesh.indices.is_empty(), "the area has triangles");
         let mut area = 0.0f32;
-        for tri in mesh.indices.chunks_exact(3) {
-            let [a, b, c] = [mesh.vertices[tri[0] as usize].pos, mesh.vertices[tri[1] as usize].pos, mesh.vertices[tri[2] as usize].pos];
+        for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [mesh.vertices[i0 as usize].pos, mesh.vertices[i1 as usize].pos, mesh.vertices[i2 as usize].pos];
             area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
         }
         assert!((area - 100.0).abs() < 1.0, "both lobes are filled once: {area}");
@@ -2627,8 +2625,8 @@ mod baseline_area_tests {
         ];
         let mesh = area_mesh(&v, Color32::BLACK);
         let mut area = 0.0f32;
-        for tri in mesh.indices.chunks_exact(3) {
-            let [a, b, c] = [mesh.vertices[tri[0] as usize].pos, mesh.vertices[tri[1] as usize].pos, mesh.vertices[tri[2] as usize].pos];
+        for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [mesh.vertices[i0 as usize].pos, mesh.vertices[i1 as usize].pos, mesh.vertices[i2 as usize].pos];
             area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
         }
         assert!((area - 300.0).abs() < 1.0, "the outlined area is filled exactly once: {area}");

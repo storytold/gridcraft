@@ -1043,7 +1043,7 @@ mod image_tests {
     #[test]
     fn an_eightfold_reduction_averages_the_source_footprint() {
         // [white, white, white, black, black, white, white, white] repeating: 6 light of 8.
-        let image = image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(if x < 3 || x >= 5 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }));
+        let image = image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(if !(3..5).contains(&x) { [255, 255, 255, 255] } else { [0, 0, 0, 255] }));
         let (pixels, w, h) = picture_pixels(&image, None, 1, 1, 1.0).expect("one output pixel");
         assert_eq!((w, h), (1, 1));
         let grey = pixels[0];

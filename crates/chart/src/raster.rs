@@ -496,10 +496,14 @@ fn rasterize_with_budget_status(prims: &[Prim], w: u32, h: u32, background: Rgba
             }
             Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback: _, fallback_clip: _, decorative: _ } => {
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
+                // A picture refused by the decoded-image allowance is visible content the drawing
+                // is missing, so the checked raster reports incomplete.
+                let mut refused = false;
                 let decoded = pictures.entry(key).or_insert_with(|| {
                     // Admit from the header dimensions before decoding the whole payload.
-                    let Some(bytes) = picture_bytes(data, mime) else { return None };
+                    let bytes = picture_bytes(data, mime)?;
                     if retained.saturating_add(bytes) > image_budget {
+                        refused = true;
                         return None;
                     }
                     let image = decode_picture(data, mime);
@@ -510,6 +514,8 @@ fn rasterize_with_budget_status(prims: &[Prim], w: u32, h: u32, background: Rgba
                 });
                 if let Some(image) = decoded.as_ref() {
                     draw_picture(&mut cv, *x, *y, *w, *h, image, *alpha, *source, clip.as_ref().map(|c| c.as_slice()));
+                } else if refused {
+                    cv.complete = false;
                 }
             }
             Prim::Text { .. } => {}
@@ -561,6 +567,38 @@ mod tests {
 
     /// Security: each row tests only the edges crossing it. A polygon of 100,000 tiny edges over
     /// 4,000 rows tested every edge at every sub-sample of every row (1.6 billion tests).
+    #[test]
+    fn a_picture_refused_by_the_image_budget_marks_the_checked_raster_incomplete() {
+        let png = |shade: u8| {
+            let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([shade, 0, 0, 255]));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, image::ImageFormat::Png).ok();
+            std::sync::Arc::new(bytes.into_inner())
+        };
+        let prim = |data: &std::sync::Arc<Vec<u8>>, x: f32| Prim::Image {
+            x,
+            y: 0.0,
+            w: 8.0,
+            h: 8.0,
+            data: data.clone(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+            fallback: None,
+            fallback_clip: None,
+            decorative: false,
+        };
+        let (first, second) = (png(255), png(128));
+        let prims = vec![prim(&first, 0.0), prim(&second, 8.0)];
+        // The 300-byte decoded allowance holds one 8×8 RGBA picture (256 bytes); the second is
+        // visible content refused by the budget, so the checked result is incomplete.
+        let (pixels, complete) = rasterize_with_budget_status(&prims, 24, 8, [0, 0, 0, 255], 300);
+        assert_eq!(&pixels[0..4], &[255, 0, 0, 255], "the admitted picture still renders");
+        assert!(!complete, "the budget-refused picture marks the raster incomplete");
+        assert!(!rasterize_with_budget(&prims, 24, 8, [0, 0, 0, 255], 300).is_empty(), "plain rasterize still returns the pixels");
+    }
+
     #[test]
     fn many_short_edges_scan_only_their_rows() {
         let mut pts: Vec<[f32; 2]> = (0..100_000).map(|i| [if i % 2 == 0 { 0.0 } else { 0.5 }, i as f32 * 0.04]).collect();

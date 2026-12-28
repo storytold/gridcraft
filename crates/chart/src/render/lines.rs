@@ -299,6 +299,7 @@ pub(super) fn base_without_point_segments(chart: &Chart, si: usize, pts: &[Optio
 
 /// Redraws the segments that end at a point with the point's line colour. The segment runs from
 /// the previous plotted point, so a gap (or a point outside the plot) keeps the series colour.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_point_segments(
     ctx: &mut Ctx,
     chart: &Chart,

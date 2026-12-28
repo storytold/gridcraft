@@ -825,7 +825,8 @@ fn text_shadow(base: &Prim, shadow: &ChartShadow, out: &mut Vec<Prim>) {
         let degrees =
             shadow.align.as_deref().and_then(align_direction).or_else(|| shadow.direction.filter(|v| v.is_finite())).unwrap_or(0.0).to_radians();
         let rotation = if shadow.rotate_with_shape.unwrap_or(true) { rotation } else { 0.0 };
-        (degrees + rotation).sin_cos().1.is_nan().then_some((0.0, 1.0)).unwrap_or(((degrees + rotation).cos(), (degrees + rotation).sin()))
+        let (sin, cos) = (degrees + rotation).sin_cos();
+        if cos.is_nan() { (0.0, 1.0) } else { (cos, sin) }
     };
     if blur <= 0.0 {
         if let Some(color) = tint(color, opacity) {

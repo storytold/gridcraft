@@ -820,8 +820,7 @@ mod tests {
         };
         BLUR_CALLS.with(|calls| calls.set(0));
         let mut results = Vec::new();
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
             let galley = p.layout_no_wrap("Shadow".into(), egui::FontId::proportional(20.0), Color32::WHITE);
@@ -844,8 +843,7 @@ mod tests {
         let ctx = egui::Context::default();
         BLUR_CALLS.with(|calls| calls.set(0));
         let mut results = Vec::new();
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
             let galley = p.layout_no_wrap("Hi".into(), egui::FontId::proportional(20.0), Color32::WHITE);
@@ -864,8 +862,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut frames: Vec<Vec<bool>> = Vec::new();
         for _ in 0..4 {
-            let mut input = egui::RawInput::default();
-            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let p = ui.painter().clone();
                 let frame = p.ctx().cumulative_frame_nr();
@@ -896,8 +893,7 @@ mod tests {
     #[test]
     fn previous_frame_layers_are_not_evicted_before_the_frame_visits_they_might_be_used() {
         let ctx = egui::Context::default();
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
             let frame = p.ctx().cumulative_frame_nr();
@@ -906,8 +902,7 @@ mod tests {
             }
         });
         out.textures_delta.clear();
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
             let frame = p.ctx().cumulative_frame_nr();
@@ -919,16 +914,14 @@ mod tests {
             assert!(cached_layers(&p, 100, frame).is_none(), "a new layer does not evict a previous-frame layer");
         });
         out.textures_delta.clear();
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
             let frame = p.ctx().cumulative_frame_nr();
             store_cached_layers(&p, 100, Vec::new(), 0, frame);
         });
         out.textures_delta.clear();
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
             let frame = p.ctx().cumulative_frame_nr();
@@ -945,8 +938,7 @@ mod tests {
             vec![(0x6b01, 2_000_000), (0x6b02, 63_000_000), (0x6b03, 1_500_000)].into_iter().chain((0..30).map(|i| (0x6b10 + i, 100_000))).collect();
         let mut frames: Vec<Vec<bool>> = Vec::new();
         for _ in 0..4 {
-            let mut input = egui::RawInput::default();
-            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let p = ui.painter().clone();
                 let frame = p.ctx().cumulative_frame_nr();
