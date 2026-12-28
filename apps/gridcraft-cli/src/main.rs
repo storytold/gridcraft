@@ -124,6 +124,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let rest = args.get(1..).unwrap_or_default();
+    let mut check_code: Option<ExitCode> = None;
     let r = match args.first().map(String::as_str) {
         Some("--version" | "-V" | "version") => {
             outln!("gridcraft-cli {}", env!("CARGO_PKG_VERSION"));
@@ -138,7 +139,10 @@ fn main() -> ExitCode {
         Some("eval") => eval(rest),
         Some("cat") => cat(rest),
         Some("run") => run(rest),
-        Some("check") => return check::main(rest),
+        Some("check") => {
+            check_code = Some(check::main(rest));
+            Ok(())
+        }
         Some("sandbox-check") => return sandbox_check::main(rest),
         Some("commands") => commands(rest),
         Some("functions") => functions(rest),
@@ -156,11 +160,14 @@ fn main() -> ExitCode {
         let _ = gridcraft_engine::plugin::events::wait_idle(std::time::Duration::from_secs(35));
     }
     let pending = gridcraft_engine::plugin::events::pending();
+    if pending > 0 {
+        eprintln!("gridcraft-cli: {pending} plugin event(s) were not delivered before the deadline");
+        return ExitCode::FAILURE;
+    }
+    if let Some(code) = check_code {
+        return code;
+    }
     match r {
-        Ok(()) if pending > 0 => {
-            eprintln!("gridcraft-cli: {pending} plugin event(s) were not delivered before the deadline");
-            ExitCode::FAILURE
-        }
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("gridcraft-cli: {e}");

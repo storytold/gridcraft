@@ -697,7 +697,30 @@ fn read_rows(s: &mut Session, sheet: usize, r: RangeRef, how: Json) -> R<Json> {
         p.extend(extra);
     }
     let out = s.execute("sheet.read", params).map_err(engine)?;
-    Ok(out.get("values").cloned().unwrap_or(Json::Array(Vec::new())))
+    let values = out.get("values").cloned().unwrap_or(Json::Array(Vec::new()));
+    let got = out.get("range").and_then(Json::as_str).and_then(|a| {
+        let (start, end) = a.split_once(':').map_or((a, a), |(st, en)| (st, en));
+        Some(RangeRef::new(CellRef::parse(start.trim())?, CellRef::parse(end.trim())?))
+    });
+    if let (Some(g), Json::Array(data)) = (got, &values)
+        && g != r
+    {
+        // `sheet.read` clips full rows/columns to the used range; Excel's Office.js returns the
+        // requested grid with empty cells where nothing is stored.
+        let mut full = vec![vec![Json::Null; r.width() as usize]; r.height() as usize];
+        for (ri, row) in data.iter().enumerate() {
+            let Json::Array(cols) = row else { continue };
+            for (ci, v) in cols.iter().enumerate() {
+                let rr = g.start.row.saturating_add(ri as u32);
+                let cc = g.start.col.saturating_add(ci as u32);
+                if rr >= r.start.row && rr <= r.end.row && cc >= r.start.col && cc <= r.end.col {
+                    full[(rr - r.start.row) as usize][(cc - r.start.col) as usize] = v.clone();
+                }
+            }
+        }
+        return Ok(Json::Array(full.into_iter().map(Json::Array).collect()));
+    }
+    Ok(values)
 }
 
 /// `cell.get` of the range's top-left cell: its style.
@@ -1242,6 +1265,15 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
                 Json::String(t) => Json::Array(t.split('\n').map(|l| Json::Array(l.split('\t').map(|c| json!(c)).collect())).collect()),
                 v => json!([[v]]),
             };
+            let (rows, cols) = match &values {
+                Json::Array(rows) => (rows.len(), rows.iter().map(|r| r.as_array().map_or(1, Vec::len)).max().unwrap_or(0)),
+                _ => (1, 1),
+            };
+            if u64::from(at.row) + rows as u64 > u64::from(gridcraft_core::MAX_ROWS)
+                || u64::from(at.col) + cols as u64 > u64::from(gridcraft_core::MAX_COLS)
+            {
+                return Err(invalid("the values extend past the end of the worksheet"));
+            }
             run(s, "range.setValues", json!({"range": at.a1(), "values": values}))?;
             Ok(Json::Null)
         }

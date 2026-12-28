@@ -868,8 +868,12 @@ impl Replica {
         let highest = line.ids.iter().filter_map(|id| block_of(id)).max().map(|b| b + 1).unwrap_or(0);
         let mut next = counter.max(highest);
         let mut new = Vec::new();
-        while line.len() <= p {
+        let cap = limit as usize;
+        while line.len() <= p && line.ids.len() < cap {
             for i in 0..BLOCK {
+                if line.ids.len() >= cap {
+                    break;
+                }
                 let id: Arc<str> = Arc::from(format!("~{next}.{i}"));
                 if !line.ix.contains_key(&id) {
                     line.ix.insert(id.clone(), line.ids.len() as u32);
@@ -1567,7 +1571,11 @@ impl Replica {
         self.validate_metadata(update)?;
         // An update from a client whose own clocks are in sync can still depend on another
         // client's missing blocks; Yrs keeps those in its own pending store, outside `held`.
-        if self.doc.transact().has_missing_updates() && self.pending_bytes.saturating_add(update.len()) > MAX_HELD_BYTES {
+        // A repair update (one overlapping blocks we already have, e.g. a full sync or the
+        // missing predecessor) must be allowed through even when the pending store is full.
+        let have = self.doc.transact().state_vector();
+        let repairs = u.state_vector_lower().iter().any(|(c, clock)| have.get(c) > *clock);
+        if self.doc.transact().has_missing_updates() && self.pending_bytes.saturating_add(update.len()) > MAX_HELD_BYTES && !repairs {
             self.repair.merge(end_clocks(update));
             return Err(CollabError::TooLarge { size: update.len(), limit: MAX_HELD_BYTES });
         }
@@ -1587,11 +1595,17 @@ impl Replica {
                 self.repair.merge(end_clocks(&h));
                 continue;
             }
+            let released_len = h.len();
             if let Ok(u) = Update::decode_v1(&h)
                 && let Err(e) = self.integrate(u)
             {
                 self.rebuild_shadow();
                 log::warn!("collab: a held update failed: {e}");
+            }
+            if self.doc.transact().has_missing_updates() {
+                // A released held update can still depend on missing cross-client blocks; Yrs
+                // keeps them in its pending store, so account for its bytes too.
+                self.pending_bytes = self.pending_bytes.saturating_add(released_len);
             }
         }
         if self.doc.transact().has_missing_updates() {

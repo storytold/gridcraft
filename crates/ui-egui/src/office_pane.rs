@@ -604,6 +604,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
         return;
     }
+    if app.office.open.is_empty() {
+        return;
+    }
     if let Some(msg) = app.services.office.as_ref().and_then(|h| h.unavailable()) {
         if app.message.as_ref().is_none_or(|(_, m)| m != &msg) {
             app.alert(msg);

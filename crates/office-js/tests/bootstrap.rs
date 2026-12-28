@@ -177,11 +177,11 @@ async fn the_bootstrap_keeps_microsofts_office_js_out_and_hands_the_page_to_the_
     // Tests read what was blocked (a copy: changing it changes nothing).
     let info = g(&global().into(), "__craftOfficeInfo");
     let blocked: Array = g(&info, "blockedScripts").dyn_into().unwrap();
-    assert_eq!(blocked.length(), 5, "four made by code, one in the HTML");
-    assert_eq!(blocked.get(4).as_string().as_deref(), Some("https://officeapis.public.onecdn.static.microsoft/1/office.js"));
+    assert_eq!(blocked.length(), 7, "six made by code, one in the HTML");
+    assert_eq!(blocked.get(6).as_string().as_deref(), Some("https://officeapis.public.onecdn.static.microsoft/1/office.js"));
     assert_eq!(g(&info, "library"), JsValue::FALSE, "the library hasn't started yet");
     call(&blocked.into(), "push", &["https://forged.example/".into()]);
-    assert_eq!(Array::from(&g(&g(&global().into(), "__craftOfficeInfo"), "blockedScripts")).length(), 5);
+    assert_eq!(Array::from(&g(&g(&global().into(), "__craftOfficeInfo"), "blockedScripts")).length(), 7);
 
     // Before the wasm starts: the page registers onReady, associates a function, and another
     // script assigns its own `Office` (with an `initialize`), which is ignored.

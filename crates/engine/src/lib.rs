@@ -179,6 +179,20 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
             }
             wb.sheets.push(Arc::new(sh));
         }
+        // Reconcile the snapshot's sheet order with the peer's (inserts and moves), while
+        // keeping sheets whose membership did not change and the rollback must restore.
+        let mut ordered: Vec<Arc<gridcraft_model::Sheet>> = Vec::new();
+        for ns in &new.sheets {
+            if let Some(sh) = wb.sheets.iter().find(|sh| sh.uid.get() == ns.uid.get()) {
+                ordered.push(sh.clone());
+            }
+        }
+        for sh in &wb.sheets {
+            if !ordered.iter().any(|o| o.uid.get() == sh.uid.get()) {
+                ordered.push(sh.clone());
+            }
+        }
+        wb.sheets = ordered;
         if old.chat != new.chat {
             let mut chat = (*g.wb.chat).clone();
             if old.chat.cleared_at != new.chat.cleared_at {

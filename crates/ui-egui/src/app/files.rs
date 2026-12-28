@@ -89,6 +89,11 @@ impl SheetApp {
         if !vba.is_empty() {
             // The reader says "dropped" when the VBA project was missing or unreadable; never promise to keep it then.
             let dropped = vba.iter().any(|m| m.contains("dropped"));
+            if !dropped && crate::developer_ui::visible() {
+                // A macro add-in is loaded: its Enable Content wording is shown by developer_ui::notice.
+                self.notice = None;
+                return;
+            }
             let text = if dropped {
                 "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file."
                     .to_string()

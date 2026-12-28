@@ -444,7 +444,7 @@ status bar for 10 seconds; an error answer shows in the info bar. `documentOpene
 `documentSaved` time out after 30 s, `documentClosed` after 5 s; on quitting GridCraft waits at most
 5 s for them (and the CLI waits for events still on their way before it exits). An event is never
 part of an undo step, and a slow or failing plugin never stops the save, the open or the close
-(since protocol 2.2 the opening calculation waits for `documentOpened`, at most 10 s per plugin);
+(since protocol 2.2 the opening calculation waits for `documentOpened`, with one shared 10 s budget for earlier queued events and all subscribed plugins, so a subscriber's opening event can be queued for later delivery);
 timeouts count as failures as usual. During an event a plugin may send `host/log`,
 `host/message` (shown in a message box) and `host/functions/invalidate`, but `host/sync` and `host/vbaProject/*` are refused with
 an error whose `data.code` is `AccessDenied`: events are notifications, not edits.
@@ -513,7 +513,7 @@ another workbook, or after Save As, call the plugin again.
 ### `documentOpened` before the first calculation
 
 When a workbook is opened from a local file, GridCraft reads it, sends `events/documentOpened
-{path, name, id}` to the plugins that declared it, **waits for each one's answer (at most 10 s)**,
+{path, name, id}` to the plugins that declared it, **waits for each one's answer (one shared 10 s budget covering earlier queued events and all subscribed plugins)**,
 and only then calculates the workbook. Guaranteed: no formula of a workbook opened from a file
 calls a plugin function before every plugin that declared `documentOpened` answered that event or
 timed out, and those calls carry the event's `id` and `path`.
@@ -687,7 +687,7 @@ are kept.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-10-16 | minor | Protocol 2.2: `functions/call` carries `document {path, name, id}` (results kept per workbook), `id` in `context.document` and the document events, `documentOpened` before an opened workbook's first calculation (at most 10 s per plugin), multi-line and code form fields, `{"empty": true}` blank results (`null` stays 0, as in Excel), `range.setValues {literal: true}`, `host/functions/invalidate`; `host.features` `functionDocument`, `openedBeforeCalc`, `multiline`, `emptyResult`, `literalValues`, `invalidate` |
+| 2026-10-16 | minor | Protocol 2.2: `functions/call` carries `document {path, name, id}` (results kept per workbook), `id` in `context.document` and the document events, `documentOpened` before an opened workbook's first calculation (one shared 10 s budget across queued events and subscribed plugins), multi-line and code form fields, `{"empty": true}` blank results (`null` stays 0, as in Excel), `range.setValues {literal: true}`, `host/functions/invalidate`; `host.features` `functionDocument`, `openedBeforeCalc`, `multiline`, `emptyResult`, `literalValues`, `invalidate` |
 | 2026-10-15 | minor | Manifest 1.3: `requires` (apps, protocol, features, other add-ins with Cargo-style version ranges), blocked add-ins (`state`, `blockedBy`, `requiredBy`), start order, `host.protocol` and `addins` in `initialize`, `plugins.requirements`, `plugins.installMissing`, `plugins.install` `withRequirements`/`force`/`version` (newest release in range), Install Missing, asking before turning off a needed add-in or updating out of range; Office add-ins' requirement sets |
 | 2026-10-15 | minor | Protocol 2: the push channel (plugins speak any time; `host.features` `push`, `collab`; `host.collab`), manifest `collab` (transports), `collab.join` in command results; co-editing in [collab.md](collab.md) |
 | 2026-10-15 | minor | Protocol 1.2: `host.features` and `host.language`, `context.document`, command results that open a file (`open`) or show a host-drawn dialog (`dialog`: list, form, message; chained), manifest `events` and `events/documentOpened`, `documentSaved`, `documentClosed` |

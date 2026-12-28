@@ -337,8 +337,9 @@ and renews it every 15 s; a peer not heard from for 30 s is gone.
 - **Viewers** (`role: view`) can't edit; anything that changes their workbook goes back to the
   room's state.
 - **Limits.** An update is at most 16 MiB before base64; a larger local change is announced with
-  `sync1` so peers fetch it, and a larger remote one is refused. Recovery files store whole-room
-  snapshots and do not bypass this limit: a change above 16 MiB is not recovered from them.
+  `sync1` so peers fetch it, and a larger remote one is refused. Recovery writes the room's state
+  in encoded chunks that each fit the per-update limit, so a snapshot larger than 16 MiB still
+  recovers; if a chunk can't fit (or splitting fails), recovery keeps the previous file.
   Awareness is 64 KiB, 16 rooms per transport, one room per workbook.
 
 ## Tests

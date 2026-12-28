@@ -46,8 +46,12 @@ fn main() {
     };
     let dir = std::env::temp_dir().join(format!("gridcraft-loopback-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    // A relative executable path must be resolved before the launcher runs it in the plugin dir;
+    // bare command names stay as written for PATH lookup.
+    let exe = std::path::PathBuf::from(&exe);
+    let exe = if exe.is_relative() && exe.components().count() > 1 { std::env::current_dir().unwrap_or_default().join(exe) } else { exe };
     let manifest = json!({
-        "id": PLUGIN, "name": "Live (Loopback)", "run": {"command": std::path::PathBuf::from(&exe).display().to_string()},
+        "id": PLUGIN, "name": "Live (Loopback)", "run": {"command": exe.display().to_string()},
         "commands": [{"id": "share", "label": "Share"}, {"id": "join", "label": "Join"}, {"id": "dismiss", "label": "Close"}],
         "collab": {"transport": "loopback", "label": "Live (Loopback)"},
     });

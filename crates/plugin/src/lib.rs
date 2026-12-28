@@ -851,6 +851,8 @@ impl Plugin {
                 let mut guard = lock(&self.state);
                 let (state, failures) = &mut *guard;
                 *failures += 1;
+                self.counted_failure_generation
+                    .store(self.latest_generation.load(std::sync::atomic::Ordering::SeqCst), std::sync::atomic::Ordering::SeqCst);
                 if *failures >= MAX_FAILURES {
                     *state = State::Failed(format!("stopped after {failures} failures: {}", e.message));
                     self.mark_failed();

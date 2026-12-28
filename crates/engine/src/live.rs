@@ -455,6 +455,8 @@ pub struct LiveClient {
     loaded: bool,
     /// The room's unsaved state (control `modified`, `saved`, `seeded`).
     modified: Option<bool>,
+    /// The document revision a local recovery download covered while the session was ended.
+    recovered_revision: Option<u64>,
     /// The local workbook has edits the room has not received.
     local_dirty: bool,
     /// The person (or Nextcloud) asked for a save: report its outcome to the shell.
@@ -519,6 +521,7 @@ impl LiveClient {
             seeding: false,
             loaded: false,
             modified: None,
+            recovered_revision: None,
             local_dirty: false,
             save_asked: false,
             uploading: false,
@@ -1211,10 +1214,12 @@ impl LiveClient {
                 return;
             };
             let name = self.cfg.name.clone();
-            match crate::io::save_bytes_as(&d.wb, &name, crate::io::FileKind::Xlsx) {
-                Ok(bytes) => {
+            let format = self.cfg.format.clone();
+            match crate::io::live_file_bytes(&d.wb, &name, &format) {
+                Ok((filename, _written, bytes)) => {
                     d.saved = d.wb.clone();
-                    self.actions.push(Action::Download { name, bytes });
+                    self.recovered_revision = self.doc_state(s).map(|d| d.revision);
+                    self.actions.push(Action::Download { name: filename, bytes });
                     self.notice("warning", "The editing session ended: your changes were downloaded locally instead of saved to Nextcloud");
                 }
                 Err(e) => self.notice("error", format!("The editing session ended and your changes couldn't be written locally: {e}")),
@@ -1265,7 +1270,11 @@ impl LiveClient {
                 self.notice("warning", "Offline: reconnect before closing with unsaved changes");
                 self.close_tells_shell = false;
             }
-            Phase::Ended if (self.modified == Some(true) || self.has_unsaved_changes(s)) && !self.cfg.view_only => {
+            Phase::Ended
+                if (self.has_unsaved_changes(s)
+                    || (self.modified == Some(true) && self.recovered_revision != self.doc_state(s).map(|d| d.revision)))
+                    && !self.cfg.view_only =>
+            {
                 // The session expired: the server can't save these edits, so don't let the shell
                 // close the document away; the person can download a local copy first.
                 self.notice("warning", "The editing session ended: save a local copy of your changes before closing");

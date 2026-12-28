@@ -236,13 +236,19 @@ fn export(app: &mut SheetApp, ui: &Ui, format: &str) {
 
 /// "just now", "5 min ago", "2 h ago" for today; else the date and time.
 pub fn when(at: i64, now: f64, offset_min: i32) -> String {
+    when_lang(at, now, offset_min, crate::i18n::Language::En)
+}
+
+/// [`when`] in the interface language.
+pub fn when_lang(at: i64, now: f64, offset_min: i32, lang: crate::i18n::Language) -> String {
     let ago = (now as i64).saturating_sub(at);
     let day = |ms: i64| ms.saturating_add(i64::from(offset_min) * 60_000).div_euclid(86_400_000);
     if (0..60_000).contains(&ago) || (-60_000..0).contains(&ago) {
-        return "just now".into();
+        return lang.tr("just now").to_string();
     }
     if ago > 0 && day(at) == day(now as i64) {
-        return if ago < 3_600_000 { format!("{} min ago", ago / 60_000) } else { format!("{} h ago", ago / 3_600_000) };
+        let n = if ago < 3_600_000 { (ago / 60_000).to_string() } else { (ago / 3_600_000).to_string() };
+        return if ago < 3_600_000 { lang.tr_fill("{n} min ago", &[("n", &n)]) } else { lang.tr_fill("{n} h ago", &[("n", &n)]) };
     }
     let full = gridcraft_engine::model::chat::format_time(at, offset_min);
     // "2026-10-14 09:30 UTC" → "Oct 14, 09:30" (with the year when it isn't this one).
@@ -251,9 +257,13 @@ pub fn when(at: i64, now: f64, offset_min: i32) -> String {
     let (y, m, d, hm) = (full.get(..4), full.get(5..7).and_then(|m| m.parse::<usize>().ok()), full.get(8..10), full.get(11..16));
     match (y, m, d, hm) {
         (Some(y), Some(m), Some(d), Some(hm)) => {
-            let mon = month.get(m.saturating_sub(1)).copied().unwrap_or("");
+            let mon = month.get(m.saturating_sub(1)).map(|m| lang.tr(m)).unwrap_or("");
             let d = d.trim_start_matches('0');
-            if year_now.as_deref() == Some(y) { format!("{mon} {d}, {hm}") } else { format!("{mon} {d} {y}, {hm}") }
+            if year_now.as_deref() == Some(y) {
+                lang.tr_fill("{month} {d}, {time}", &[("month", mon), ("d", d), ("time", hm)])
+            } else {
+                lang.tr_fill("{month} {d} {y}, {time}", &[("month", mon), ("d", d), ("y", y), ("time", hm)])
+            }
         }
         _ => full,
     }
@@ -287,7 +297,7 @@ pub fn links(text: &str) -> Vec<(usize, usize)> {
         let unmatched = opens.saturating_sub(inner_closes);
         let closers = text.get(run..end).map(|s| s.matches(')').count()).unwrap_or(0);
         end = run + unmatched.min(closers);
-        if end > start + 8 {
+        if end > start && text.get(start..end).and_then(|u| u.split_once("://")).is_some_and(|(_, rest)| !rest.is_empty()) {
             out.push((start, end));
         }
         i = (start + len).max(i + 1);
@@ -366,7 +376,7 @@ fn message(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(egui::RichText::new(&m.author.name).font(theme::ui_bold(12.5)).color(t.text));
-                ui.label(egui::RichText::new(when(m.at, now, offset)).font(theme::ui_font(11.0)).color(t.text_dim));
+                ui.label(egui::RichText::new(when_lang(m.at, now, offset, lang)).font(theme::ui_font(11.0)).color(t.text_dim));
                 if m.edited.is_some() && !m.deleted {
                     ui.label(egui::RichText::new(lang.tr("edited")).font(theme::ui_font(11.0)).italics().color(t.text_dim));
                 }

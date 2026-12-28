@@ -426,6 +426,11 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
     if cx.pkg.has(&crate::passthrough::rels_part_name(target)) {
         return Ok(());
     }
+    // A richer alternate (one with its own relationship part, e.g. pictures) is kept unchanged
+    // too, so modelling the other part would clash with writing it back.
+    if parts.iter().any(|(t, _)| t != target && cx.pkg.has(&crate::passthrough::rels_part_name(t))) {
+        return Ok(());
+    }
     if let Some(mut ribbon) = crate::custom_ui::parse_exact(data) {
         if let Some(meta) = root_rels.iter().find(|r| r.kind == crate::RIBBON_REL && !r.external) {
             match cx.pkg.read_optional_limited(&meta.target, RIBBON_PART_MAX) {
@@ -510,7 +515,6 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let wb_xml = workbook_xml(&mut cx.pkg, &wb_part)?;
     let wb_rels = cx.pkg.rels(&wb_part)?;
     let mut kept = crate::passthrough::KeptReader::new(&mut cx);
-    kept.capture_workbook_rels(&mut cx, &wb_part);
     cx.cell_pictures = match crate::richdata::read(&mut cx, &wb_rels) {
         Ok(pictures) => pictures,
         Err(error) => {
@@ -718,6 +722,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
+    // Capture the relationships before the optional parts, but after the required content, so the
+    // extra read cannot push required parts past the shared package budget.
+    kept.capture_workbook_rels(&mut cx, &wb_part);
     // Read chat before the ribbon: a damaged ribbon can consume the package budget, but it must
     // not prevent the workbook's chat from opening.
     read_chat(&mut cx, &root_rels, &mut wb)?;

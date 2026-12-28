@@ -26,7 +26,16 @@ while IFS= read -r line; do
 done
 "#;
 
-fn load_plugin() {
+/// Unloads the fixture plugin and removes its directory when the test ends (even by panicking).
+struct PluginFixture(std::path::PathBuf);
+impl Drop for PluginFixture {
+    fn drop(&mut self) {
+        gridcraft_engine::plugin::unload("org.gridcraft.test-dialogs");
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn load_plugin() -> PluginFixture {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("gridcraft-ui-plugin-dialogs-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -40,11 +49,12 @@ fn load_plugin() {
     });
     std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
     gridcraft_engine::plugin::load(&dir).unwrap();
+    PluginFixture(dir)
 }
 
 #[test]
 fn a_plugin_dialog_shows_and_its_ok_runs_the_next_command() {
-    load_plugin();
+    let _fixture = load_plugin();
     let mut s = Session::new();
     s.new_workbook();
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(

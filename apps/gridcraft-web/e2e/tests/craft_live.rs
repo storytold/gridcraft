@@ -72,6 +72,8 @@ struct Tab {
     alerts: Vec<String>,
     http: reqwest::Client,
     t0: Instant,
+    /// Local recovery downloads the engine offered.
+    downloads: Vec<(String, usize)>,
 }
 
 impl Tab {
@@ -85,6 +87,7 @@ impl Tab {
             alerts: vec![],
             http: reqwest::Client::new(),
             t0: Instant::now(),
+            downloads: Vec::new(),
         }
     }
 
@@ -128,6 +131,7 @@ impl Tab {
         self.live.poll(&mut self.s, now);
         for a in self.live.take_actions() {
             match a {
+                Action::Download { name, bytes } => self.downloads.push((name, bytes.len())),
                 Action::Connect { conn, url } => match tokio_tungstenite::connect_async(url.as_str()).await {
                     Ok((ws, _)) => {
                         self.ws = Some((conn, ws));

@@ -85,7 +85,15 @@ fn serve() {
     }
 }
 
-fn load(s: &mut Session) {
+/// Removes the plugin directory when the test ends, including on panic.
+struct PluginDir(std::path::PathBuf);
+impl Drop for PluginDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn load(s: &mut Session) -> PluginDir {
     let dir = std::env::temp_dir().join(format!("gridcraft-engine-plugin-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = std::env::current_exe().unwrap();
@@ -99,6 +107,7 @@ fn load(s: &mut Session) {
     std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
     let info = s.execute("plugins.load", json!({"path": dir})).unwrap();
     assert_eq!(info["id"], PLUGIN);
+    PluginDir(dir)
 }
 
 fn value(s: &Session, a: &str) -> Value {
@@ -114,7 +123,7 @@ fn functions_recalculate_when_the_plugin_arrives_and_leaves() {
     s.execute("cell.set", json!({"cell": "B1", "input": "4"})).unwrap();
     assert_eq!(value(&s, "A1"), Value::Error(CellError::Name));
     assert_eq!(value(&s, "D1"), Value::Error(CellError::Name));
-    load(&mut s);
+    let _dir = load(&mut s);
     assert_eq!(value(&s, "A1"), Value::number(8.0));
     assert_eq!(value(&s, "D1"), Value::number(42.0), "a call inside a defined name is recalculated too");
     s.execute("cell.set", json!({"cell": "B1", "input": "5"})).unwrap();
@@ -130,7 +139,7 @@ fn functions_recalculate_when_the_plugin_arrives_and_leaves() {
 fn plugin_commands_are_one_undo_step() {
     let mut s = Session::new();
     s.new_workbook();
-    load(&mut s);
+    let _dir = load(&mut s);
     s.execute("selection.set", json!({"range": "B2:B3"})).unwrap();
     let undo = s.active().unwrap().undo.len();
     let journal = s.journal.len();
@@ -151,7 +160,7 @@ fn plugin_commands_are_one_undo_step() {
 fn plugin_commands_see_the_selections_formulas() {
     let mut s = Session::new();
     s.new_workbook();
-    load(&mut s);
+    let _dir = load(&mut s);
     s.execute("cell.set", json!({"cell": "B2", "input": "=1+1"})).unwrap();
     s.execute("cell.set", json!({"cell": "B3", "input": "7"})).unwrap();
     s.execute("selection.set", json!({"range": "B2:B4"})).unwrap();
@@ -163,7 +172,7 @@ fn plugin_commands_see_the_selections_formulas() {
 fn plugin_commands_see_sheets_and_names() {
     let mut s = Session::new();
     s.new_workbook();
-    load(&mut s);
+    let _dir = load(&mut s);
     s.execute("home.insertSheet", json!({})).unwrap();
     s.execute("sheet.hide", json!({"sheet": 1})).unwrap();
     s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
@@ -182,7 +191,7 @@ fn plugin_commands_see_sheets_and_names() {
 fn a_failing_plugin_command_changes_nothing() {
     let mut s = Session::new();
     s.new_workbook();
-    load(&mut s);
+    let _dir = load(&mut s);
     let undo = s.active().unwrap().undo.len();
     let e = s.execute("plugins.run", json!({"plugin": PLUGIN, "command": "broken"})).unwrap_err().to_string();
     assert!(e.contains("nothing was changed"), "{e}");
@@ -196,7 +205,7 @@ fn a_failing_plugin_command_changes_nothing() {
 fn a_forbidden_plugin_batch_changes_nothing() {
     let mut s = Session::new();
     s.new_workbook();
-    load(&mut s);
+    let _dir = load(&mut s);
     let e = s.execute("plugins.run", json!({"plugin": PLUGIN, "command": "forbidden"})).unwrap_err().to_string();
     assert!(e.contains("can't run"), "{e}");
     assert_eq!(value(&s, "A1"), Value::Empty, "the rejected batch restores the pre-host workbook");
@@ -206,7 +215,7 @@ fn a_forbidden_plugin_batch_changes_nothing() {
 fn a_batch_cannot_undo_earlier_history_or_switch_workbooks() {
     let mut s = Session::new();
     s.new_workbook();
-    load(&mut s);
+    let _dir = load(&mut s);
     s.execute("cell.set", json!({"cell": "A1", "input": "keep"})).unwrap();
     let undo = s.active().unwrap().undo.len();
     let e = s.execute("plugins.run", json!({"plugin": PLUGIN, "command": "undo"})).unwrap_err().to_string();
@@ -226,7 +235,7 @@ fn a_batch_cannot_undo_earlier_history_or_switch_workbooks() {
 fn a_bad_open_reply_changes_nothing() {
     let mut s = Session::new();
     s.new_workbook();
-    load(&mut s);
+    let _dir = load(&mut s);
     let e = s.execute("plugins.run", json!({"plugin": PLUGIN, "command": "badopen"})).unwrap_err().to_string();
     assert!(e.contains("isn't absolute"), "{e}");
     assert_eq!(value(&s, "A1"), Value::Empty);
@@ -236,7 +245,7 @@ fn a_bad_open_reply_changes_nothing() {
 fn plugins_turn_off_and_on_and_the_preferences_remember() {
     let mut s = Session::new();
     s.new_workbook();
-    load(&mut s);
+    let _dir = load(&mut s);
     s.execute("cell.set", json!({"cell": "A1", "input": "=TESTPLUG.DOUBLE(3)"})).unwrap();
     assert_eq!(value(&s, "A1"), Value::number(6.0));
 
@@ -249,7 +258,7 @@ fn plugins_turn_off_and_on_and_the_preferences_remember() {
     assert!(s.execute("plugins.list", json!({})).unwrap().as_array().unwrap().iter().any(|p| p["id"] == PLUGIN), "still listed");
 
     // Loading it again (as at the next start) keeps it off.
-    load(&mut s);
+    let _dir = load(&mut s);
     assert!(!gridcraft_engine::plugin::get(PLUGIN).unwrap().enabled());
     gridcraft_engine::cmd::plugins::apply_prefs(&s.prefs);
     assert!(!gridcraft_engine::plugin::get(PLUGIN).unwrap().enabled());

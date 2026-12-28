@@ -621,6 +621,10 @@ fn forbidden_batch_command(id: &str) -> bool {
                 | "collab.share"
                 | "collab.leave"
                 | "automate.runScript"
+                | "automate.recordActions"
+                | "automate.stopAction"
+                | "macro.run"
+                | "macro.record"
                 | "developer.enableMacros"
                 | "developer.macroSecurity"
         )
