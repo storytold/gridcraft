@@ -22,14 +22,21 @@ fn wordart_draft(tag: &str, target: DraftTarget, side: Option<&str>) -> egui::Id
     }
 }
 
+/// Drops a bevel side's width and height drafts without touching the other side.
+fn clear_bevel_drafts(ui: &mut Ui, target: DraftTarget, side: &'static str) {
+    ui.data_mut(|d| {
+        d.remove::<f32>(wordart_draft("wordart_3d_bevel_w", target, Some(side)));
+        d.remove::<f32>(wordart_draft("wordart_3d_bevel_h", target, Some(side)));
+    });
+}
+
 /// Drops every 3-D draft field for `target`.
 fn clear_wordart_drafts(ui: &mut Ui, target: DraftTarget) {
+    for side in ["top", "bottom"] {
+        clear_bevel_drafts(ui, target, side);
+    }
     ui.data_mut(|d| {
         d.remove::<f32>(wordart_draft("wordart_3d_depth", target, None));
-        for side in ["top", "bottom"] {
-            d.remove::<f32>(wordart_draft("wordart_3d_bevel_w", target, Some(side)));
-            d.remove::<f32>(wordart_draft("wordart_3d_bevel_h", target, Some(side)));
-        }
         for key in ["wordart_3d_rx", "wordart_3d_ry", "wordart_3d_rz"] {
             d.remove::<i32>(wordart_draft(key, target, None));
         }
@@ -675,6 +682,10 @@ fn drag_commit_f32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::R
     if resp.lost_focus() || resp.drag_stopped() {
         ui.data_mut(|d| d.remove::<f32>(draft));
         if !crate::framework::escape_pressed(ui.ctx()) && v != stored { Some(v) } else { None }
+    } else if resp.changed() && !resp.has_focus() && !resp.dragged() {
+        // An accessibility value change arrives without focus; commit it immediately.
+        ui.data_mut(|d| d.remove::<f32>(draft));
+        if !crate::framework::escape_pressed(ui.ctx()) && v != stored { Some(v) } else { None }
     } else {
         if resp.has_focus() || resp.dragged() {
             ui.data_mut(|d| d.insert_temp(draft, v));
@@ -688,6 +699,10 @@ fn drag_commit_i32(ui: &mut Ui, draft: egui::Id, stored: i32, range: std::ops::R
     let mut v = ui.data_mut(|d| d.get_temp::<i32>(draft)).unwrap_or(stored);
     let resp = ui.add(egui::DragValue::new(&mut v).range(range).clamp_existing_to_range(false).suffix(suffix));
     if resp.lost_focus() || resp.drag_stopped() {
+        ui.data_mut(|d| d.remove::<i32>(draft));
+        if !crate::framework::escape_pressed(ui.ctx()) && v != stored { Some(v) } else { None }
+    } else if resp.changed() && !resp.has_focus() && !resp.dragged() {
+        // An accessibility value change arrives without focus; commit it immediately.
         ui.data_mut(|d| d.remove::<i32>(draft));
         if !crate::framework::escape_pressed(ui.ctx()) && v != stored { Some(v) } else { None }
     } else {
@@ -713,6 +728,10 @@ fn bevel_controls(
     ui.horizontal(|ui| {
         if ui.checkbox(&mut on, format!("{} {label}", lang.tr("Bevel"))).changed() {
             *slot = on.then(Bevel3d::default);
+            if !on {
+                // An abandoned W/H draft must not return when this side's bevel is enabled again.
+                clear_bevel_drafts(ui, target, side);
+            }
             changed = true;
         }
         if let Some(b) = slot {
@@ -768,6 +787,24 @@ fn rotation_json(r: &Rotation3d) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_off_one_bevel_clears_only_that_sides_drafts() {
+        let target = (0, 10, 20, 1);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.data_mut(|d| {
+                d.insert_temp(wordart_draft("wordart_3d_bevel_w", target, Some("top")), 12.0f32);
+                d.insert_temp(wordart_draft("wordart_3d_bevel_h", target, Some("top")), 8.0f32);
+                d.insert_temp(wordart_draft("wordart_3d_bevel_w", target, Some("bottom")), 5.0f32);
+            });
+            clear_bevel_drafts(ui, target, "top");
+            assert!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_bevel_w", target, Some("top")))).is_none());
+            assert!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_bevel_h", target, Some("top")))).is_none());
+            assert_eq!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_bevel_w", target, Some("bottom")))), Some(5.0));
+        });
+        out.textures_delta.clear();
+    }
 
     #[test]
     fn wordart_drafts_are_scoped_to_their_workbook_sheet_and_shape() {

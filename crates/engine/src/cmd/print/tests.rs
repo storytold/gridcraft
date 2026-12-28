@@ -227,6 +227,59 @@ fn a_non_text_shape_camera_does_not_expand_the_print_range() {
 }
 
 #[test]
+fn fitted_text_effects_measure_their_size_and_conversion_at_one_scale() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::Number(1.0));
+        sh.print.scale = 400;
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(0, 0), width: 100.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "A".into(),
+            format: ShapeFormat { font_size: Some(4000.0), no_wrap: true, text_shadow: Some(Color::Rgb(0)), ..ShapeFormat::default() },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let opts = PrintOptions { fit_to_page: Some(true), ..Default::default() };
+    let (lays, truncated) = super::layout::layouts_limited(&wb, &opts);
+    assert!(!truncated);
+    let pages: usize = lays.iter().map(|l| l.pages.len()).sum();
+    assert_eq!(pages, 1, "a fitted shadow must not combine the 400% numerator with the 10% denominator: {pages} pages");
+}
+
+#[test]
+fn painted_bounds_are_cached_across_pages() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(1, 1), width: 80.0, height: 30.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "cached label".into(),
+            format: ShapeFormat::default(),
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:B400", "rowBreaks": [100, 200, 300]})).unwrap();
+    super::objects::reset_painted_bounds_calls();
+    let r = s.execute("file.exportPdf", json!({})).unwrap();
+    assert!(r["pages"].as_u64().unwrap() >= 4, "{r}");
+    assert_eq!(super::objects::painted_bounds_calls(), 1, "one shape is measured once per layout, not once per page");
+}
+
+#[test]
 fn header_footer_room_counts_each_line_slack() {
     let room = super::hf_text_room("a\nb\nc");
     assert_eq!(room, super::objects::text_room("a") + super::objects::text_room("b") + super::objects::text_room("c"));
@@ -347,7 +400,14 @@ fn removed_3d_wordart_outline_does_not_expand_the_print_range() {
     };
     let drawn = range(false);
     let removed = range(true);
-    assert!(drawn.start.col < removed.start.col, "the generated outline widened the fitted page: drawn={drawn:?} removed={removed:?}");
+    assert!(
+        drawn != removed
+            && drawn.start.row <= removed.start.row
+            && drawn.start.col <= removed.start.col
+            && drawn.end.row >= removed.end.row
+            && drawn.end.col >= removed.end.col,
+        "the generated outline expanded the fitted page while removal kept the tighter bounds: drawn={drawn:?} removed={removed:?}"
+    );
 }
 
 #[test]
@@ -1888,6 +1948,10 @@ fn hostile_settings_never_panic_and_cap_pages() {
     assert_eq!(beyond["truncated"], true, "a request past the capped layout is incomplete");
     let reversed = s.execute("file.exportPdf", json!({"from": MAX_PAGES as u64 + 1, "to": 1})).unwrap();
     assert_eq!(reversed["truncated"], true, "a reversed range reaching past the capped layout is incomplete");
+    let pv_one = s.execute("file.printPreview", json!({"from": 1, "to": 1})).unwrap();
+    assert_eq!(pv_one["truncated"], false, "a complete selected preview is not flagged as truncated");
+    let pv_rev = s.execute("file.printPreview", json!({"from": MAX_PAGES as u64 + 1, "to": 1})).unwrap();
+    assert_eq!(pv_rev["truncated"], true, "a reversed preview range reaching past the cap is incomplete");
     // Over, then down stops at the cap as well, along the first row of pages.
     s.execute("pageLayout.pageSetup", json!({"pageOrder": "overThenDown"})).unwrap();
     let pv = s.execute("file.printPreview", json!({})).unwrap();

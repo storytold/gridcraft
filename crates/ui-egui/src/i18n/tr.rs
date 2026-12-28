@@ -637,6 +637,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Açık Kırmızı Dolgu",
         "Red Text" => "Kırmızı Metin",
         "Red Border" => "Kırmızı Kenarlık",
+        "This preview was cut short by the page limit; later pages are not shown." => {
+            "Bu önizleme sayfa sınırı nedeniyle kısaltıldı; sonraki sayfalar gösterilmiyor."
+        }
         _ => return None,
     })
 }

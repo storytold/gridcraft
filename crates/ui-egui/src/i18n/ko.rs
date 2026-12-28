@@ -674,6 +674,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "연한 빨강 채우기",
         "Red Text" => "빨강 텍스트",
         "Red Border" => "빨강 테두리",
+        "This preview was cut short by the page limit; later pages are not shown." => {
+            "이 미리 보기는 페이지 제한으로 인해 잘렸으며 이후 페이지는 표시되지 않습니다."
+        }
         _ => return None,
     })
 }

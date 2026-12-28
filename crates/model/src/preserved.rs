@@ -231,7 +231,8 @@ impl Preserved {
     }
 }
 
-/// A package part the reader could not keep (above the per-part limit or out of the keep budget).
+/// A package part the reader could not keep, for example because it exceeded a per-part limit, the
+/// keep budget ran out, or its package metadata (such as a content type) was missing or invalid.
 /// The writer refuses to save a workbook that lost one, rather than drop it silently.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DroppedPart {
@@ -239,6 +240,6 @@ pub struct DroppedPart {
     pub name: String,
     /// Its unpacked size in bytes, `None` when the package has no size for it.
     pub size: Option<u64>,
-    /// Why the keep failed: the limit or the budget it exhausted.
+    /// Why the keep failed: a limit or budget it exceeded, or the package error that stopped it.
     pub reason: String,
 }

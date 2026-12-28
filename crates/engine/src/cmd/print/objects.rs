@@ -185,7 +185,7 @@ pub(super) fn fallback_lines(text: &str, h: f32, line_h: f32) -> impl Iterator<I
     text.lines().take(n)
 }
 
-fn anchor_rect(sh: &Sheet, a: &Anchor) -> (f64, f64, f64, f64) {
+pub(super) fn anchor_rect(sh: &Sheet, a: &Anchor) -> (f64, f64, f64, f64) {
     (sh.col_left(a.cell.col) + a.dx as f64, sh.row_top(a.cell.row) + a.dy as f64, a.width.max(0.0) as f64, a.height.max(0.0) as f64)
 }
 
@@ -206,7 +206,16 @@ fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decode
 /// Draws charts, pictures, shapes and sparklines overlapping the body block of a page.
 /// `pics` memoizes decoded pictures for the whole render (one page at a time draws each
 /// picture again, but the decode happens once).
-pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Block, pics: &mut PicCache, hf_room: usize) {
+pub(super) fn draw_objects(
+    pg: &mut Page,
+    wb: &Workbook,
+    si: usize,
+    sh: &Sheet,
+    b: &Block,
+    pics: &mut PicCache,
+    hf_room: usize,
+    shape_bounds: &[(f64, f64, f64, f64)],
+) {
     let block = b.range();
     let (sx0, sy0) = (sh.col_left(block.start.col), sh.row_top(block.start.row));
     let (sx1, sy1) = (sh.col_left(block.end.col.saturating_add(1)), sh.row_top(block.end.row.saturating_add(1)));
@@ -251,10 +260,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     let mut reserve: usize = hf_room
         + sh.shapes
             .iter()
-            .map(|shp| {
+            .enumerate()
+            .map(|(shape_index, shp)| {
                 let r = anchor_rect(sh, &shp.anchor);
                 // Only shapes the draw loop paints hold room; a culled shape never releases it.
-                if !visible(painted_bounds(shp, r, b.scale, b.k, sh.right_to_left), matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+                if !visible(shape_bounds[shape_index], matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
                     return 0;
                 }
                 required_text_room(shp, place(r).2, b.scale, b.k)
@@ -276,11 +286,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             reserve += prims.iter().map(prim_room).sum::<usize>();
         }
     }
-    for shp in &sh.shapes {
+    for (shape_index, shp) in sh.shapes.iter().enumerate() {
         let r = anchor_rect(sh, &shp.anchor);
         // A camera rotation moves the painted card away from the anchor: cull by the painted
         // bounds, the same rectangle the reserve uses.
-        if !visible(painted_bounds(shp, r, b.scale, b.k, sh.right_to_left), matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+        if !visible(shape_bounds[shape_index], matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -760,9 +770,32 @@ fn equation_room(shp: &gridcraft_model::Shape) -> Option<usize> {
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    static PAINTED_BOUNDS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_painted_bounds_calls() {
+    PAINTED_BOUNDS_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn painted_bounds_calls() -> usize {
+    PAINTED_BOUNDS_CALLS.with(|c| c.get())
+}
+
 /// The AABB a shape paints into: its anchor rectangle, the camera-projected card and the
 /// extrusion reach. Used to cull and to decide which shapes hold text room.
-fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64), scale: f32, k: f32, rtl: bool) -> (f64, f64, f64, f64) {
+pub(super) fn painted_bounds(
+    shp: &gridcraft_model::Shape,
+    (x, y, w, h): (f64, f64, f64, f64),
+    scale: f32,
+    k: f32,
+    rtl: bool,
+) -> (f64, f64, f64, f64) {
+    #[cfg(test)]
+    PAINTED_BOUNDS_CALLS.with(|c| c.set(c.get() + 1));
     let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
     let camera = camera_rotation(shp);
     let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };

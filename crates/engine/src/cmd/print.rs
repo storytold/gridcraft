@@ -189,6 +189,11 @@ fn render_pdf_with_image_budget(
         // Draft leaves the gridlines out of the print; the sheet's own option stays as it is.
         let gridlines = lay.settings.gridlines && !lay.settings.draft;
         let (aw, ah) = lay.avail();
+        // Painted bounds depend only on the shape, effective print scale and right-to-left setting,
+        // so measure each shape once per sheet layout and reuse the bounds across all its pages
+        // (reservation and drawing) instead of re-wrapping text on every page.
+        let shape_bounds: Vec<(f64, f64, f64, f64)> =
+            sh.shapes.iter().map(|shp| objects::painted_bounds(shp, objects::anchor_rect(sh, &shp.anchor), lay.scale, k, sh.right_to_left)).collect();
         for (pi, (ri, ci)) in lay.pages.iter().enumerate() {
             page_no += 1;
             if !pages.contains(&page_no) {
@@ -256,7 +261,7 @@ fn render_pdf_with_image_budget(
             if !lay.settings.draft
                 && let Some(b) = &body
             {
-                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics, hf_room);
+                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics, hf_room, &shape_bounds);
             }
             if lay.settings.headings {
                 let fill = [0xF2, 0xF2, 0xF2];
@@ -284,6 +289,13 @@ fn render_pdf_with_image_budget(
 
 // ---------------------------------------------------------------- commands
 
+/// Whether a selected page range omits pages from a layout that was cut short by the page limit.
+/// Unbounded requests keep the whole-layout status; a bounded range is complete when both of its
+/// endpoints fall within the pages that exist.
+fn selection_truncated(truncated: bool, opts: &PrintOptions, total: usize) -> bool {
+    truncated && opts.to.is_none_or(|to| opts.from.map_or(to, |from| from.max(to)) > total)
+}
+
 /// The PDF's bytes and page count, whether truncation cut pages, and the warning (also shown in
 /// the window) for text it could not draw, which headless callers get in the command's result.
 fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, bool, Option<&'static str>)> {
@@ -292,9 +304,7 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, bo
     let (lays, truncated) = layouts_limited(&d.wb, &opts);
     let total = lays.iter().map(|l| l.pages.len()).sum::<usize>();
     let (first, last) = opts.page_span(total, cmd)?;
-    // The whole layout can be capped yet the selected page range can still be complete: only
-    // report truncation when the request has no upper bound or asks past the pages that exist.
-    let truncated = truncated && opts.to.is_none_or(|to| opts.from.map_or(to, |from| from.max(to)) > total);
+    let truncated = selection_truncated(truncated, &opts, total);
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
     let warning = missing_font_warning(&pdf);
@@ -341,6 +351,7 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     let (lays, truncated) = layouts_limited(&d.wb, &opts);
     let total: usize = lays.iter().map(|l| l.pages.len()).sum();
     let (first, last) = opts.page_span(total, CMD)?;
+    let truncated = selection_truncated(truncated, &opts, total);
     let mut list = Vec::new();
     let mut n = 0usize;
     for lay in &lays {

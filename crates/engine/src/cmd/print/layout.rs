@@ -163,6 +163,38 @@ fn fit_k(k: f64, fit_to_page: bool) -> f64 {
     if fit_to_page { f64::from(PX_TO_PT) * 0.1 } else { k }
 }
 
+/// Candidate render-scale k values a fitted page can paint at (from 10% to 100%); a sheet without
+/// fitting paints at its one configured scale.
+fn effect_ks(k: f64, fit_to_page: bool) -> ([f64; 2], usize) {
+    if fit_to_page { ([fit_k(k, fit_to_page), f64::from(PX_TO_PT)], 2) } else { ([k, k], 1) }
+}
+
+/// The shadow's sheet-pixel reach: each candidate scale converts its own page-point offset, so the
+/// configured print scale is never mixed with the smallest fitted scale. The fixed 0.5 pt minimum
+/// covers the most sheet pixels at 10%; the proportional part has the same sheet size at any scale.
+fn shadow_reach_sheet(size: f32, k: f64, fit_to_page: bool) -> f64 {
+    let (ks, n) = effect_ks(k, fit_to_page);
+    let mut best = 0.0f64;
+    for &k_s in &ks[..n] {
+        best = best.max((f64::from(size) * 0.06).max(0.5 / k_s));
+    }
+    best
+}
+
+/// The outline's sheet-pixel half-reach at each candidate render scale, keeping the sign-specific
+/// clamp (a hollow WordArt strokes its letters, offset copies use half the width).
+fn outline_half_sheet(ow: f32, hollow: bool, k: f64, fit_to_page: bool) -> f64 {
+    let (ks, n) = effect_ks(k, fit_to_page);
+    let mut best = 0.0f64;
+    for &k_s in &ks[..n] {
+        let render_scale = (k_s / f64::from(PX_TO_PT)) as f32;
+        let half_page =
+            if hollow { f64::from((ow * render_scale).clamp(0.25, 20.0)) / 2.0 } else { f64::from((ow * render_scale / 2.0).clamp(0.25, 20.0)) };
+        best = best.max(half_page / k_s);
+    }
+    best
+}
+
 fn replaces_flat_face(filled_card: bool, td: &gridcraft_model::Shape3d) -> bool {
     let turned = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref()).is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
     // The renderer drops the flat face for a camera-turned card at any depth or bevel.
@@ -204,13 +236,10 @@ fn flat_text_bounds(
     let fm = &s.format;
     let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-    let k_min = fit_k(k, fit_to_page);
     let (widest, height) = text_extent(&s.text, font, size, w as f32, fm.no_wrap, k, fit_to_page);
-    let size_page = size * k as f32;
-    let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k_min } else { 0.0 };
+    let shadow = if fm.text_shadow.is_some() { shadow_reach_sheet(size, k, fit_to_page) } else { 0.0 };
     let outline = fm.text_outline;
-    let scale = (k / f64::from(PX_TO_PT)) as f32;
-    let half = outline.map_or(0.0, |(_, sw)| f64::from((sw * scale / 2.0).clamp(0.25, 20.0)) / k_min);
+    let half = outline.map_or(0.0, |(_, sw)| outline_half_sheet(sw, false, k, fit_to_page));
     let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
     let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
     let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
@@ -395,22 +424,15 @@ fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
             let (widest, height) = text_extent(&s.text, font, size, w as f32, fm.no_wrap, k, fit_to_page);
             // The shadow paints down and right; the outline paints symmetrically. Both are
-            // measured in the renderer's page points and converted to sheet pixels. A fitted page
-            // may shrink the render scale to 10%, where their minimum point widths cover the most
-            // sheet pixels: reserve that worst case.
-            let size_page = size * k as f32;
-            let k_min = fit_k(k, fit_to_page);
-            let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k_min } else { 0.0 };
+            // measured in the renderer's page points and converted to sheet pixels at the same
+            // candidate render scale, keeping the widest effect over 10%..100%.
+            let shadow = if fm.text_shadow.is_some() { shadow_reach_sheet(size, k, fit_to_page) } else { 0.0 };
             let outline = fm.text_outline.or_else(|| {
                 (s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some() && !s.format.outline_removed)
                     .then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5))
             });
             let hollow = s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some() && outline.is_some();
-            // Offset copies of a non-hollow outline reach by the half-width (clamped in points);
-            // a hollow 3-D WordArt strokes the letters, reaching half its clamped width.
-            let outline_half = outline.map_or(0.0, |(_, w)| {
-                if hollow { f64::from((w * scale).clamp(0.25, 20.0)) / 2.0 / k_min } else { f64::from((w * scale / 2.0).clamp(0.25, 20.0)) / k_min }
-            });
+            let outline_half = outline.map_or(0.0, |(_, w)| outline_half_sheet(w, hollow, k, fit_to_page));
             let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
             let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
             let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });

@@ -746,6 +746,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Lichte rode opvulling",
         "Red Text" => "Rode tekst",
         "Red Border" => "Rode rand",
+        "This preview was cut short by the page limit; later pages are not shown." => {
+            "Deze voorvertoning is afgekapt door de paginalimiet; latere pagina's worden niet weergegeven."
+        }
         _ => return None,
     })
 }

@@ -1181,6 +1181,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "Percentyl",
         "Formula" => "Formuła",
         "More Rules…" => "Więcej reguł…",
+        "This preview was cut short by the page limit; later pages are not shown." => {
+            "Ten podglad został skrócony z powodu limitu stron; późniejsze strony nie są wyświetlane."
+        }
         _ => return None,
     })
 }

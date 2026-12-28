@@ -1237,6 +1237,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "Percentilă",
         "Formula" => "Formulă",
         "More Rules…" => "Mai multe reguli…",
+        "This preview was cut short by the page limit; later pages are not shown." => {
+            "Această previzualizare a fost trunchiată din cauza limitei de pagini; paginile ulterioare nu sunt afișate."
+        }
         _ => return None,
     })
 }

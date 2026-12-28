@@ -354,21 +354,35 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
     };
     let rim_width = td.format.bevel_top.as_ref().map_or(0.0, |b| (b.width.min(b.height) * z / 3.0).clamp(0.5, 6.0));
     let mut rim = Vec::new();
+    let mut extrude = |contour: &[[f32; 2]], hole: bool| {
+        let outline: Vec<[f64; 2]> = contour.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
+        for face in render::extrude_outline(&outline, depth, Some(&shape), scene.as_ref(), rgba).faces {
+            let render::Face::Polygon { points, fill, depth: d, .. } = face else { continue };
+            let pts: Vec<Pos2> = points.iter().map(|q| pos2(q[0] as f32, q[1] as f32)).collect();
+            if pts.len() < 3 {
+                continue;
+            }
+            let fill = Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], fill[3]);
+            if d >= 1.0 {
+                p.add(PathShape::convex_polygon(pts, fill, Stroke::NONE));
+            } else if d > 0.0 && !hole && rim_width > 0.0 {
+                rim.push(PathShape::closed_line(pts, PathStroke::new(rim_width, fill)));
+            }
+        }
+    };
     for glyph in &shapes {
         for (i, contour) in glyph.contours.iter().enumerate() {
-            let outline: Vec<[f64; 2]> = contour.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
-            for face in render::extrude_outline(&outline, depth, Some(&shape), scene.as_ref(), rgba).faces {
-                let render::Face::Polygon { points, fill, depth: d, .. } = face else { continue };
-                let pts: Vec<Pos2> = points.iter().map(|q| pos2(q[0] as f32, q[1] as f32)).collect();
-                if pts.len() < 3 {
-                    continue;
+            let hole = glyph.hole.get(i).copied().unwrap_or(false);
+            if rotation.is_none() {
+                // The unprojected front text is clipped to the local frame; clip the extruded
+                // contours too, so glyphs below/outside the frame leave no side faces. The depth
+                // extrusion itself still extends outward from the clipped contour.
+                let clipped = clip_polygon_rect(contour, r);
+                if clipped.len() >= 3 {
+                    extrude(&clipped, hole);
                 }
-                let fill = Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], fill[3]);
-                if d >= 1.0 {
-                    p.add(PathShape::convex_polygon(pts, fill, Stroke::NONE));
-                } else if d > 0.0 && !glyph.hole[i] && rim_width > 0.0 {
-                    rim.push(PathShape::closed_line(pts, PathStroke::new(rim_width, fill)));
-                }
+            } else {
+                extrude(contour, hole);
             }
         }
     }
@@ -615,25 +629,77 @@ pub(crate) fn objects_hidden(wb: &Workbook) -> bool {
     wb.show_objects == gridcraft_engine::model::ShowObjects::None
 }
 
-/// Whether the camera turns the shape, and the rectangle culling must test (anchor plus
-/// extrusion reach).
-fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) -> (bool, Rect) {
-    let camera_turned = sp
-        .format
-        .three_d
-        .as_ref()
-        .and_then(|td| td.scene.as_ref())
-        .and_then(|s| s.camera.rotation.as_ref())
-        .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
-    // A rotated shape's painted reach leaves the unrotated envelope: bypass anchor culling.
-    let rotated = camera_turned || (sp.rotation.is_finite() && sp.rotation != 0.0);
-    let depth = f64::from(sp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
-    let cull = if sp.format.three_d.is_some() && depth.is_finite() && depth > 0.0 {
-        egui::Rect::from_min_max(r.min, egui::pos2(r.max.x + (depth * 0.35) as f32, r.max.y + depth as f32))
+/// Clips a closed polygon to an axis-aligned rectangle (Sutherland–Hodgman).
+fn clip_polygon_rect(points: &[[f32; 2]], rect: Rect) -> Vec<[f32; 2]> {
+    let mut pts = points.to_vec();
+    let planes = [(1.0, 0.0, rect.left()), (-1.0, 0.0, -rect.right()), (0.0, 1.0, rect.top()), (0.0, -1.0, -rect.bottom())];
+    for (a, b, c) in planes {
+        if pts.is_empty() {
+            break;
+        }
+        let mut out = Vec::with_capacity(pts.len() + 1);
+        let n = pts.len();
+        for i in 0..n {
+            let prev = pts[(i + n - 1) % n];
+            let cur = pts[i];
+            let prev_in = a * prev[0] + b * prev[1] >= c;
+            let cur_in = a * cur[0] + b * cur[1] >= c;
+            if prev_in != cur_in {
+                let dp = a * prev[0] + b * prev[1] - c;
+                let dc = a * cur[0] + b * cur[1] - c;
+                let denom = dp - dc;
+                if denom.abs() > 1e-9 {
+                    let t = dp / denom;
+                    out.push([prev[0] + (cur[0] - prev[0]) * t, prev[1] + (cur[1] - prev[1]) * t]);
+                }
+            }
+            if cur_in {
+                out.push(cur);
+            }
+        }
+        pts = out;
+    }
+    pts
+}
+
+/// Conservative bounds a shape can paint into: anchor, projected/rotated corners, text overflow and
+/// extrusion reach. Used to cull shapes off the viewport without rendering distant rotated ones.
+fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) -> Rect {
+    let camera = if matches!(sp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
+        sp.format
+            .three_d
+            .as_ref()
+            .and_then(|td| td.scene.as_ref())
+            .and_then(|s| s.camera.rotation.as_ref())
+            .filter(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0)
     } else {
-        r
+        None
     };
-    (rotated, cull)
+    let font_px = sp.format.font_size.map_or(14.0, |pt| pt * 96.0 / 72.0).clamp(1.0, 2000.0) * z;
+    let slack = if sp.text.is_empty() { 0.0 } else { (sp.text.chars().count() as f32 * font_px * 1.2).max(font_px) };
+    let depth = f64::from(sp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
+    let reach = if sp.format.three_d.is_some() && depth.is_finite() { depth.abs() as f32 * 1.35 } else { 0.0 };
+    let margin = slack + reach + 2.0;
+    let (x0, y0, x1, y1) = (r.min.x - margin, r.min.y - margin, r.max.x + margin, r.max.y + margin);
+    let center = r.center();
+    let (cx, cy) = (f64::from(center.x), f64::from(center.y));
+    let angle = if sp.rotation.is_finite() { sp.rotation.to_radians() } else { 0.0 };
+    let (sn, cs) = angle.sin_cos();
+    let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for [px, py] in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
+        let [qx, qy] = match camera {
+            Some(rot) => crate::wordart_glyphs::project([f64::from(px), f64::from(py)], [cx, cy], (rot.x, rot.y, rot.z)),
+            None => [f64::from(px), f64::from(py)],
+        };
+        let dx = (qx - cx) as f32 * cs - (qy - cy) as f32 * sn;
+        let dy = (qx - cx) as f32 * sn + (qy - cy) as f32 * cs;
+        let (tx, ty) = (center.x + dx, center.y + dy);
+        lo_x = lo_x.min(tx);
+        lo_y = lo_y.min(ty);
+        hi_x = hi_x.max(tx);
+        hi_y = hi_y.max(ty);
+    }
+    Rect::from_min_max(pos2(lo_x, lo_y), pos2(hi_x, hi_y))
 }
 
 pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Workbook>, si: usize, sh: &Sheet) -> Vec<PaintedObject> {
@@ -668,8 +734,8 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let r = anchor_rect(geo, sh, &sp.anchor);
         // A rotated camera projects the card and letters outside the anchor; an unrotated
         // card's extrusion also reaches down and right past it.
-        let (rotated_3d, cull) = shape_cull_rect(sp, r, geo.z);
-        if !rotated_3d && !cull.intersects(p.clip_rect()) {
+        let cull = shape_cull_rect(sp, r, geo.z);
+        if !cull.intersects(p.clip_rect()) {
             continue;
         }
         let start = p.add(egui::Shape::Noop);
@@ -1210,6 +1276,39 @@ pub(crate) mod tests {
             out.textures_delta.clear();
         }
         assert!(checked, "every vertex moved exactly with the card's projection");
+    }
+
+    #[test]
+    fn clipped_extrusion_contours_drop_hidden_glyphs() {
+        let frame = Rect::from_min_max(pos2(0.0, 0.0), pos2(20.0, 20.0));
+        let crossing = [[10.0, 10.0], [30.0, 10.0], [30.0, 30.0], [10.0, 30.0]];
+        let clipped = clip_polygon_rect(&crossing, frame);
+        assert!(!clipped.is_empty());
+        assert!(clipped.iter().all(|p| p[0] >= 0.0 && p[0] <= 20.0 && p[1] >= 0.0 && p[1] <= 20.0), "{clipped:?}");
+        let hidden = [[30.0, 30.0], [40.0, 30.0], [40.0, 40.0], [30.0, 40.0]];
+        assert!(clip_polygon_rect(&hidden, frame).is_empty(), "a glyph below the frame leaves no extrusion");
+    }
+
+    #[test]
+    fn distant_rotated_shapes_are_culled_but_nearby_shapes_stay() {
+        use gridcraft_engine::model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+        let shape = Shape {
+            id: 1,
+            kind: ShapeKind::Rectangle,
+            anchor: Anchor::default(),
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "Label".into(),
+            format: ShapeFormat::default(),
+            rotation: 45.0,
+            math: Default::default(),
+        };
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(30.0, 20.0));
+        let cull = shape_cull_rect(&shape, r, 1.0);
+        let far = Rect::from_min_size(pos2(5000.0, 5000.0), vec2(100.0, 100.0));
+        assert!(!cull.intersects(far), "a distant rotated shape is culled");
+        let near = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
+        assert!(cull.intersects(near), "a nearby rotated shape stays visible");
     }
 
     #[test]
