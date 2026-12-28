@@ -373,6 +373,80 @@ fn amordegrc_first_period_stops_at_salvage() {
 }
 
 #[test]
+fn amordegrc_lives_between_two_and_three_years() {
+    // Measured period 1 values (#2797) for lives of 2.5 and just over 2 years.
+    let p = |rate: f64| ev("AMORDEGRC", vec![n(1000.0), n(40000.0), n(40365.0), n(100.0), n(1.0), n(rate)]);
+    close(p(0.4), 200.0);
+    close(p(0.4999), 125.0);
+}
+
+#[test]
+fn amordegrc_stops_at_the_end_of_the_asset_life() {
+    // Issue #3965: a five-year asset (rate 0.2) with no salvage.
+    let p = |period: f64| ev("AMORDEGRC", vec![n(1000.0), d(2023, 1, 1), d(2023, 6, 30), n(0.0), n(period), n(0.2), n(1.0)]);
+    close(p(0.0), 197.0);
+    close(p(1.0), 321.0);
+    // The rate grows to 50% in the period before the last and to 100% in the last,
+    // so the final two periods charge the rest of the book value between them.
+    close(p(5.0), 0.0);
+    close(p(6.0), 0.0);
+    let num = |v: Value| match v {
+        Value::Number(x) => x,
+        other => panic!("{other:?}"),
+    };
+    let (third, fourth) = (num(p(3.0)), num(p(4.0)));
+    assert!((third - fourth).abs() <= 1.0, "periods 3 and 4: {third}, {fourth}");
+    // Nothing of the cost is left uncharged.
+    let total: f64 = (0..=4).map(|period| num(p(f64::from(period)))).sum();
+    assert!((total - 1000.0).abs() <= 1.0, "total {total}");
+}
+
+#[test]
+fn amordegrc_rounds_the_last_scheduled_charge() {
+    // With a fractional cost the final charge is the remaining book value, which
+    // must be rounded like every other charge.
+    let p = |period: f64| ev("AMORDEGRC", vec![n(1000.5), d(2023, 1, 1), d(2023, 6, 30), n(0.0), n(period), n(0.2), n(1.0)]);
+    for period in 0..=6 {
+        match p(f64::from(period)) {
+            Value::Number(x) => assert_eq!(x, x.round(), "period {period}: {x}"),
+            other => panic!("period {period}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn amordegrc_stops_once_depreciation_passes_salvage() {
+    // Depreciation stops once the cumulative amount is greater than cost less
+    // salvage. With salvage 160 the penultimate charge (about half of what
+    // remains, at period 3) takes the cumulative amount past cost - salvage = 840,
+    // so period 4 charges nothing instead of taking the rest.
+    let p = |period: f64| ev("AMORDEGRC", vec![n(1000.0), d(2023, 1, 1), d(2023, 6, 30), n(160.0), n(period), n(0.2), n(1.0)]);
+    close(p(0.0), 197.0);
+    close(p(1.0), 321.0);
+    close_tol(p(3.0), 144.5, 0.5);
+    close(p(4.0), 0.0);
+    close(p(5.0), 0.0);
+    // When period 0 already takes the book below salvage (a charge of about half
+    // the cost against a salvage of 800), the final periods charge nothing. The
+    // period 0 charge itself stops at cost - salvage (#3964).
+    let short = |period: f64| ev("AMORDEGRC", vec![n(1000.0), d(2023, 1, 1), d(2023, 12, 31), n(800.0), n(period), n(1.0 / 3.0), n(1.0)]);
+    close(short(0.0), 200.0);
+    close(short(1.0), 0.0);
+    close(short(2.0), 0.0);
+    // The same holds in the salvage-crossing ending, before the last two periods:
+    // a ten-year asset whose first full-year charge of 250 is already past
+    // cost - salvage = 100.
+    let long = |period: f64| ev("AMORDEGRC", vec![n(1000.0), d(2023, 1, 1), d(2024, 1, 1), n(900.0), n(period), n(0.1), n(3.0)]);
+    close(long(1.0), 0.0);
+    close(long(2.0), 0.0);
+    // When the first half of the salvage-crossing split already takes the book
+    // below salvage, the second half charges nothing.
+    let cross = |period: f64| ev("AMORDEGRC", vec![n(1000.0), d(2023, 1, 1), d(2023, 6, 30), n(300.0), n(period), n(0.2), n(1.0)]);
+    close(cross(2.0), 241.0);
+    close(cross(3.0), 0.0);
+}
+
+#[test]
 fn coupons() {
     let args = |f: &str| ev(f, vec![d(2011, 1, 25), d(2011, 11, 15), n(2.0), n(1.0)]);
     close(args("COUPDAYBS"), 71.0);
@@ -498,6 +572,36 @@ fn securities() {
         _ => panic!(),
     };
     close_tol(ev("YIELD", vec![d(2008, 2, 15), d(2008, 6, 15), n(0.05), n(pv), n(100.0), n(2.0)]), 0.04, 1e-9);
+}
+
+/// Under US 30/360 the settlement-to-maturity interval is the issue-to-maturity count less the
+/// issue-to-settlement count, so a 30th-to-31st span still counts one day (issue #4093).
+#[test]
+fn maturity_securities_count_us_30_360_from_issue() {
+    let (s, m, i) = (d(2025, 1, 30), d(2025, 1, 31), d(2025, 1, 29));
+    close_tol(ev("PRICEMAT", vec![s.clone(), m.clone(), i.clone(), n(0.0), n(3.6), n(0.0)]), 99.00990099009901, 1e-9);
+    close_tol(ev("PRICEMAT", vec![s.clone(), m.clone(), i.clone(), n(0.05), n(0.04), n(0.0)]), 100.00277592613166, 1e-9);
+    close_tol(ev("YIELDMAT", vec![s, m, i, n(0.05), n(100.0), n(0.0)]), 0.0499930565199356, 1e-9);
+    let (s, m, i) = (d(2025, 12, 30), d(2025, 12, 31), d(2025, 12, 29));
+    close_tol(ev("PRICEMAT", vec![s, m, i, n(0.0), n(3.6), n(0.0)]), 99.00990099009901, 1e-9);
+    // Controls that already agreed: basis 2, and a February 1 maturity under basis 0.
+    let (s, m, i) = (d(2025, 1, 30), d(2025, 1, 31), d(2025, 1, 29));
+    close_tol(ev("PRICEMAT", vec![s, m, i, n(0.0), n(3.6), n(2.0)]), 99.00990099009901, 1e-9);
+    let (s, m, i) = (d(2025, 1, 30), d(2025, 2, 1), d(2025, 1, 29));
+    close_tol(ev("PRICEMAT", vec![s, m, i, n(0.0), n(3.6), n(0.0)]), 99.00990099009901, 1e-9);
+}
+
+/// #4094: distinct dates can have zero 30/360 days between settlement and
+/// maturity; Excel returns a zero yield rather than #NUM!.
+#[test]
+fn yieldmat_zero_30_360_days_is_zero() {
+    close_tol(ev("YIELDMAT", vec![d(2025, 1, 30), d(2025, 1, 31), d(2025, 1, 29), n(0.05), n(100.0), n(4.0)]), 0.0, 0.0);
+    close_tol(ev("YIELDMAT", vec![d(2025, 1, 30), d(2025, 1, 31), d(2025, 1, 29), n(0.05), n(95.0), n(4.0)]), 0.0, 0.0);
+    close_tol(ev("YIELDMAT", vec![d(2025, 5, 30), d(2025, 5, 31), d(2025, 4, 30), n(0.05), n(100.0), n(0.0)]), 0.0, 0.0);
+    close_tol(ev("YIELDMAT", vec![d(2025, 5, 30), d(2025, 5, 31), d(2025, 4, 30), n(0.05), n(100.0), n(2.0)]), 0.04979253112033974, 1e-15);
+    // A non-positive price and equal dates stay errors.
+    is_err(ev("YIELDMAT", vec![d(2025, 1, 30), d(2025, 1, 31), d(2025, 1, 29), n(0.05), n(0.0), n(4.0)]), CellError::Num);
+    is_err(ev("YIELDMAT", vec![d(2025, 1, 30), d(2025, 1, 30), d(2025, 1, 29), n(0.05), n(100.0), n(4.0)]), CellError::Num);
 }
 
 /// #4076: Excel solves YIELD and ODDFYIELD with Newton's method. Where a step lands at or next to
@@ -736,6 +840,77 @@ fn securities_read_dates_in_the_1904_system() {
     close_tol(ev4("DURATION", vec![s, m, n(0.08), n(0.09), n(2.0), n(0.0)]), 0.6890136809022, 1e-9);
     let odd = vec![d4(2008, 11, 11), d4(2021, 3, 1), d4(2008, 10, 15), d4(2009, 3, 1), n(0.0785), n(0.0625), n(100.0), n(2.0), n(1.0)];
     close_tol(ev4("ODDFPRICE", odd), 113.597717474079, 1e-9);
+}
+
+/// Issue #3955: with calc_method FALSE and settlement after the first interest date, Excel still
+/// accrues from issue (75, the same as TRUE), not just from the coupon date before settlement (25).
+#[test]
+fn accrint_calc_method_false_keeps_accrual_before_the_last_coupon() {
+    let args = |m: bool| vec![d(2023, 1, 1), d(2023, 7, 1), d(2023, 10, 1), n(0.1), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", args(true)), 75.0, 1e-9);
+    close_tol(ev("ACCRINT", args(false)), 75.0, 1e-9);
+}
+
+/// With an issue date well before first_interest, FALSE starts one coupon period before
+/// first_interest (37.5 in Excel), not at issue (87.5) or the last coupon (12.5).
+#[test]
+fn accrint_calc_method_false_starts_one_period_before_first_interest() {
+    let args = |m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2023, 10, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", args(false)), 37.5, 1e-9);
+    close_tol(ev("ACCRINT", args(true)), 87.5, 1e-9);
+}
+
+/// Settlement before the coupon one period before first_interest: FALSE returns the accrual from
+/// settlement to that coupon with a minus sign, as Excel does (#4075), where TRUE accrues from
+/// issue; settlement on that coupon gives 0. (The test name predates this rule: FALSE no longer
+/// matches TRUE here.)
+#[test]
+fn accrint_calc_method_false_settling_before_the_start_matches_true() {
+    let args = |s: i64, m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2022, s, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    // Start 2023-01-01, settlement 2022-10-01: three months back.
+    close_tol(ev("ACCRINT", args(10, false)), -12.5, 1e-9);
+    close_tol(ev("ACCRINT", args(10, true)), 37.5, 1e-9);
+    // Settlement exactly on the start (2023-01-01).
+    let on_start = |m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2023, 1, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", on_start(false)), 0.0, 1e-9);
+    close_tol(ev("ACCRINT", on_start(true)), 50.0, 1e-9);
+    // The #4075 report: issue far before first_interest, settlement 11 months before the start.
+    let far = |m: bool| vec![d(2021, 1, 1), d(2024, 7, 1), d(2023, 2, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", far(false)), -45.833333333333336, 1e-9);
+    close_tol(ev("ACCRINT", far(true)), 104.16666666666667, 1e-9);
+}
+
+/// The next coupon is only needed while accruing: settlement before the last representable coupon
+/// date is not an error because the following coupon falls after 9999-12-31.
+#[test]
+fn accrint_does_not_look_past_the_last_coupon_needed() {
+    for m in [true, false] {
+        let args = vec![d(9999, 1, 1), d(9999, 6, 1), d(9999, 3, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+        close_tol(ev("ACCRINT", args), 1000.0 * 0.05 / 2.0 * (60.0 / 180.0), 1e-9);
+    }
+}
+
+/// A coupon before the date system's first day has no serial. FALSE must not turn that into #NUM!
+/// when the accrual starts after it, in the 1900 system (issue on the first day) and in the 1904
+/// system (the period before the first coupon is measured on the calendar for basis 1).
+#[test]
+fn accrint_calc_method_false_with_the_preceding_coupon_before_the_epoch() {
+    let args = |m: bool| vec![d(1900, 1, 1), d(1900, 7, 31), d(1901, 10, 1), n(0.1), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", args(false)), 50.0 * (3.0 + 61.0 / 180.0), 1e-9);
+
+    let d4 = |y, m, dd| n(serial_from_ymd(DateSystem::D1904, y, m, dd).unwrap());
+    let call4 = |basis: f64, m: bool| {
+        let args = vec![d4(1904, 1, 1), d4(1904, 3, 1), d4(1904, 9, 1), n(0.1), n(1000.0), n(2.0), n(basis), b(m)];
+        let mut ctx = TestCtx { sys: DateSystem::D1904, ..TestCtx::default() };
+        crate::call(crate::lookup("ACCRINT").unwrap(), &args, &mut ctx)
+    };
+    // The 1900 system counts the fictitious 1900-02-29, so the period before 1900-03-01 has 182 days.
+    let feb = vec![d(1900, 1, 1), d(1900, 3, 1), d(1900, 9, 1), n(0.1), n(1000.0), n(2.0), n(1.0), b(false)];
+    close_tol(ev("ACCRINT", feb), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);
+    // 1903-09-01 to 1904-03-01 is 182 days; the accrual covers the last 60 of them, then a full period.
+    close_tol(call4(1.0, false), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);
+    close_tol(call4(1.0, true), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);
+    close_tol(call4(0.0, false), 50.0 * (2.0 / 6.0 + 1.0), 1e-9);
 }
 
 #[test]
