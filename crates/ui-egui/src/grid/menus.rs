@@ -104,7 +104,8 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             // worked over the values themselves (#432).
             // Leave room for the separator and action row even when the viewport shrinks.
             let header = ui.available_rect_before_wrap().top() - ui.min_rect().top();
-            let footer = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y;
+            let separator_height = 6.0;
+            let footer = ui.spacing().interact_size.y + separator_height + 2.0 * ui.spacing().item_spacing.y;
             let max_height = (room.y - header - footer).max(0.0);
             let height = desired.y.min(max_height);
             egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(height).auto_shrink([false, size.is_none()]).show(ui, |ui| {
@@ -141,7 +142,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             } else {
                 checks.clone()
             };
-            ui.separator();
+            ui.add(egui::Separator::default().spacing(separator_height));
             let actions = ui.horizontal(|ui| {
                 let clear = ui.button(crate::i18n::current(ui.ctx()).tr("Clear Filter"));
                 if clear.clicked() {
