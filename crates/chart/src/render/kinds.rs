@@ -491,12 +491,20 @@ fn fit_outside_label(ctx: &Ctx, label: &PointLabel, (x, y): (f32, f32), area: Bx
 }
 
 /// A point's renderable gradient when the shared band budget still affords it.
-fn wedge_gradient<'a>(gradient: Option<&'a gridcraft_model::ChartGradient>, budget: &mut usize) -> Option<&'a gridcraft_model::ChartGradient> {
+fn wedge_gradient<'a>(
+    gradient: Option<&'a gridcraft_model::ChartGradient>,
+    r_outer: f32,
+    sweep: f32,
+    budget: &mut usize,
+) -> Option<&'a gridcraft_model::ChartGradient> {
     let gradient = gradient.filter(|g| fill::renderable(g))?;
-    if *budget < fill::BANDS {
+    // A slice emits one convex piece per arc segment plus the bands themselves; charge that
+    // real count so the shared budget still bounds the primitive list.
+    let cost = fill::wedge_band_cost(r_outer, sweep);
+    if *budget < cost {
         return None;
     }
-    *budget -= fill::BANDS;
+    *budget -= cost;
     Some(gradient)
 }
 
@@ -584,7 +592,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
             let picture = slice_picture(chart, 0, j);
             let pattern = slice_pattern(chart, 0, j);
             let requested = slice_gradient(chart, 0, j);
-            let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(requested, &mut band_budget) };
+            let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(requested, r, sweep, &mut band_budget) };
             // Past the shared band budget the slice still keeps the gradient's midpoint colour.
             let fill = match (gradient, requested) {
                 (None, Some(g)) => fill::mid_color(g),
@@ -721,7 +729,8 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                 let picture = slice_picture(chart, *si, j);
                 let pattern = slice_pattern(chart, *si, j);
                 let requested = slice_gradient(chart, *si, j);
-                let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(requested, &mut band_budget) };
+                let gradient =
+                    if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(requested, ring.outer, sweep, &mut band_budget) };
                 // Past the shared band budget the slice keeps the gradient's midpoint colour
                 // instead of reverting to the palette fill.
                 let fill = match (gradient, requested) {

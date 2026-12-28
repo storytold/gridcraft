@@ -36,7 +36,7 @@ pub fn triangle_indices(points: &[[f32; 2]]) -> Vec<[u32; 3]> {
     if area < 0.0 {
         poly.reverse();
     }
-    ear_clip(points, &poly, eps, false).unwrap_or_else(|| fan(&poly))
+    ear_clip(points, &poly, false).unwrap_or_else(|| fan(&poly))
 }
 
 /// Triangulates the region inside `outer` and outside every contour in `holes`.
@@ -69,7 +69,8 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
     if outline.len() < 3 {
         return Vec::new();
     }
-    let eps = 1e-6 * scale * scale;
+    // Length tolerance for the bridge endpoints and crossing tests, in coordinate units.
+    let eps = 1e-6 * scale;
     // One winding for the joined outline: counter-clockwise outside, clockwise for each hole, so
     // the stitched contour keeps the filled region on the same side all the way around.
     if signed_area(&points, &outline) < 0.0 {
@@ -94,7 +95,7 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
         stitched.push(back);
         outline.splice(at + 1..at + 1, stitched);
     }
-    ear_clip(&points, &outline, eps, true).unwrap_or_else(|| fan(&outline))
+    ear_clip(&points, &outline, true).unwrap_or_else(|| fan(&outline))
 }
 
 /// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
@@ -139,11 +140,20 @@ fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2
     if !inside(points, outline, mid) || inside(points, ring, mid) {
         return false;
     }
+    // The side test is normalized by its edge lengths: the cross product is an area (length²),
+    // and comparing it against a fixed area epsilon rejects thin shapes whose real crossings are
+    // small. A sine product below `-1e-9` is a strict crossing that touches neither endpoint.
+    let side = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| {
+        let len = (dist2(o, a) * dist2(o, b)).sqrt();
+        if len <= 0.0 { 0.0 } else { cross(o, a, b) / len }
+    };
+    let proper = |a: [f32; 2], b: [f32; 2]| {
+        side(from, q, a) * side(from, q, b) < -1e-9 && side(a, b, from) * side(a, b, q) < -1e-9
+    };
     let clear = |contour: &[usize]| {
         contour.iter().enumerate().all(|(i, &a)| {
             let b = contour[(i + 1) % contour.len()];
-            let (a, b) = (points[a], points[b]);
-            !(cross(a, b, from) * cross(a, b, q) < -eps && cross(from, q, a) * cross(from, q, b) < -eps)
+            !proper(points[a], points[b])
         })
     };
     clear(outline) && clear(ring)
@@ -184,6 +194,15 @@ fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
     dx * dx + dy * dy
 }
 
+/// A corner tolerance proportional to the two edge lengths: `cross` is an area (length²), so a
+/// fixed epsilon scaled by the outline's bounding box rejects valid corners of thin shapes (a
+/// 4096×8 frame's one-unit inset has cross products of 6–8 against an epsilon near 17).
+/// `1e-6` of the adjacent edge lengths' product still drops collinear points while preserving any
+/// real corner.
+fn corner_tol(o: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    1e-6 * (dist2(o, a) * dist2(o, b)).sqrt()
+}
+
 /// Drops duplicate/collinear vertices (by index into `points`); returns them and the larger box
 /// dimension.
 fn clean(points: &[[f32; 2]]) -> Option<(Vec<usize>, f32)> {
@@ -195,7 +214,6 @@ fn clean(points: &[[f32; 2]]) -> Option<(Vec<usize>, f32)> {
     }
     let scale = (max[0] - min[0]).max(max[1] - min[1]).max(1.0);
     let dist_eps = 1e-6 * scale;
-    let area_eps = 1e-6 * scale * scale;
 
     let mut poly = Vec::with_capacity(points.len());
     for (i, &p) in points.iter().enumerate() {
@@ -216,7 +234,7 @@ fn clean(points: &[[f32; 2]]) -> Option<(Vec<usize>, f32)> {
             let prev = points[poly[(i + poly.len() - 1) % poly.len()]];
             let cur = points[poly[i]];
             let next = points[poly[(i + 1) % poly.len()]];
-            if cross(prev, cur, next).abs() <= area_eps {
+            if cross(prev, cur, next).abs() <= corner_tol(cur, prev, next) {
                 poly.remove(i);
                 removed = true;
             } else {
@@ -230,7 +248,7 @@ fn clean(points: &[[f32; 2]]) -> Option<(Vec<usize>, f32)> {
     Some((poly, scale))
 }
 
-fn ear_clip(points: &[[f32; 2]], poly: &[usize], eps: f32, strict: bool) -> Option<Vec<[u32; 3]>> {
+fn ear_clip(points: &[[f32; 2]], poly: &[usize], strict: bool) -> Option<Vec<[u32; 3]>> {
     let mut remaining: Vec<usize> = poly.to_vec();
     let mut out = Vec::with_capacity(poly.len().saturating_sub(2));
     while remaining.len() > 3 {
@@ -240,7 +258,7 @@ fn ear_clip(points: &[[f32; 2]], poly: &[usize], eps: f32, strict: bool) -> Opti
             let a = remaining[(i + n - 1) % n];
             let b = remaining[i];
             let c = remaining[(i + 1) % n];
-            if is_ear(points, &remaining, (a, b, c), eps, strict) {
+            if is_ear(points, &remaining, (a, b, c), strict) {
                 found = Some((i, [a as u32, b as u32, c as u32]));
                 break;
             }
@@ -253,10 +271,12 @@ fn ear_clip(points: &[[f32; 2]], poly: &[usize], eps: f32, strict: bool) -> Opti
     Some(out)
 }
 
-fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, usize), eps: f32, strict: bool) -> bool {
+fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, usize), strict: bool) -> bool {
     let (pa, pb, pc) = (points[a], points[b], points[c]);
-    // Reflex and collinear corners are never ears (the polygon was made counter-clockwise).
-    if cross(pa, pb, pc) <= eps {
+    // Reflex and collinear corners are never ears (the polygon was made counter-clockwise). The
+    // tolerance follows the corner's own edges, so a thin shape's valid ears survive.
+    let ear_tol = corner_tol(pa, pb, pc);
+    if cross(pa, pb, pc) <= ear_tol {
         return false;
     }
     let covers = |j: usize| {
@@ -264,9 +284,11 @@ fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, us
         if strict {
             // A region outline walks a hole's hinge vertex twice, at one and the same point. Only
             // a vertex strictly inside the ear can block it, so the coincident pair still clips.
-            cross(pa, pb, p) > eps && cross(pb, pc, p) > eps && cross(pc, pa, p) > eps
+            cross(pa, pb, p) > corner_tol(pa, pb, p)
+                && cross(pb, pc, p) > corner_tol(pb, pc, p)
+                && cross(pc, pa, p) > corner_tol(pc, pa, p)
         } else {
-            point_in_triangle(p, pa, pb, pc, eps)
+            point_in_triangle(p, pa, pb, pc, ear_tol)
         }
     };
     remaining.iter().all(|&j| j == a || j == b || j == c || !covers(j))
@@ -401,6 +423,30 @@ mod tests {
         }
         // A region without holes is the plain polygon triangulation.
         assert_eq!(region_indices(&outer, &[]), triangle_indices(&outer));
+    }
+
+    #[test]
+    fn a_thin_frame_keeps_its_hole_and_area() {
+        // A 4096×8 Frame has a one-unit inset: its ear cross products are 6-8, far below a
+        // bounding-box-scaled area tolerance near 17, which dropped the hole and fanned across
+        // the transparent centre.
+        let paths = geometry(ShapePreset::Frame, 4096.0, 8.0);
+        let outline = paths.iter().position(|p| p.closed && !p.hole).expect("a filled outline");
+        let holes = crate::holes(&paths, outline);
+        assert!(!holes.is_empty(), "the frame keeps its hole contour");
+        let outer = paths[outline].points.as_slice();
+        let rings: Vec<&[[f32; 2]]> = holes.iter().map(|&j| paths[j].points.as_slice()).collect();
+        let tris = region_indices(outer, &rings);
+        let points = joined(outer, &rings);
+        let filled = area(&points, &tris);
+        let whole = ring_area(outer);
+        let cut: f32 = rings.iter().map(|r| ring_area(r)).sum();
+        assert!((filled - (whole - cut)).abs() <= 1e-3 * whole, "filled {filled}, expected {}", whole - cut);
+        for &tri in &tris {
+            let p = centroid(&points, tri);
+            let in_hole = p[0] > 1.0 + 1e-3 && p[0] < 4095.0 - 1e-3 && p[1] > 1.0 + 1e-3 && p[1] < 7.0 - 1e-3;
+            assert!(!in_hole, "triangle {tri:?} at {p:?} covers the frame's transparent centre");
+        }
     }
 
     #[test]

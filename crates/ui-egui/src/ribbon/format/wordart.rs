@@ -22,27 +22,39 @@ const GALLERY_W: f32 = 248.0;
 /// Width of the button column; the widest row (Text Fill) is 60 px.
 const COL_W: f32 = 60.0;
 
+/// The workbook theme's accent colour at `index` (4 = Accent 1 … 9 = Accent 6) as `0xRRGGBB`.
+fn accent_rgb(colors: &[u32; 12], index: usize) -> u32 {
+    colors.get(index).copied().unwrap_or(0)
+}
+
 /// The inline WordArt presets: glyph colour, then the name Excel shows for each style. Excel shows
-/// the first three in the strip; all four are offered by the More menu.
-fn style_tiles() -> [Tile; 4] {
+/// the first three in the strip; all four are offered by the More menu. The accent entries come
+/// from the workbook's theme, so the preview matches what the pick applies.
+fn style_tiles(colors: &[u32; 12]) -> [Tile; 4] {
+    let color = |rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
     [
         (Color32::BLACK, "Fill: Black, Text 1"),
-        (Color32::from_rgb(0x44, 0x72, 0xC4), "Fill: Blue, Accent 1"),
-        (Color32::from_rgb(0xC0, 0x00, 0x00), "Fill: Red, Accent 2"),
-        (Color32::from_rgb(0x70, 0x30, 0xA0), "Fill: Purple, Accent 4"),
+        (color(accent_rgb(colors, 4)), "Fill: Blue, Accent 1"),
+        (color(accent_rgb(colors, 5)), "Fill: Red, Accent 2"),
+        (color(accent_rgb(colors, 7)), "Fill: Purple, Accent 4"),
     ]
     .map(|(text, tip)| Tile { glyph: "A", text, fill: Color32::WHITE, border: Color32::from_gray(190), tip })
 }
 
-/// The text colours behind [`style_tiles`], for applying a pick.
-fn style_colours() -> [[u8; 4]; 4] {
-    [[0, 0, 0, 255], [0x44, 0x72, 0xC4, 255], [0xC0, 0x00, 0x00, 255], [0x70, 0x30, 0xA0, 255]]
+/// The text colours behind [`style_tiles`], for applying a pick (same theme entries as the
+/// previews).
+fn style_colours(colors: &[u32; 12]) -> [[u8; 4]; 4] {
+    let accent = |index: usize| {
+        let rgb = accent_rgb(colors, index);
+        [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255]
+    };
+    [[0, 0, 0, 255], accent(4), accent(5), accent(7)]
 }
 
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, element: ChartElement) {
     let colors = theme_colors(app);
     let text_ok = crate::chart_tools::text_role(element).is_some();
-    let tiles = style_tiles();
+    let tiles = style_tiles(&colors);
     let body_h = ui.available_height();
     let mut pick = None;
     ui.add_space(10.0);
@@ -67,7 +79,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
     }
     if let Some(index) = pick {
         let mut format = chart.format.clone();
-        if crate::chart_tools::set_text_color(&mut format, element, style_colours()[index]) {
+        if crate::chart_tools::set_text_color(&mut format, element, style_colours(&colors)[index]) {
             act(app, "chart.set", json!({"chart": id, "format": format}));
         }
     }

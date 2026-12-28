@@ -2778,6 +2778,28 @@ fn histogram_boundary_values_match_interval_labels() {
 }
 
 #[test]
+fn union_series_references_keep_their_source_formats() {
+    // A union reference's values come from several cells; each cell's format must apply (and
+    // the series format is the first cell's), or source-linked labels fall back to General.
+    let mut wb = Workbook::new();
+    let decimal = wb.styles.intern(Style { num_fmt: gridcraft_model::NumFmt(Arc::from("0.00")), ..Style::default() });
+    {
+        let s = wb.sheet_mut(0).unwrap();
+        for r in 0..4u32 {
+            s.set_value(CellRef::new(r, 1), Value::Number(12.0));
+            s.set_style(CellRef::new(r, 1), decimal);
+        }
+    }
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.series = vec![Series { values: "(Sheet1!$B$1:$B$2,Sheet1!$B$4)".into(), ..Series::default() }];
+    let d = resolve(&wb, 0, &c);
+    assert_eq!(d.series[0].values, vec![Some(12.0), Some(12.0), Some(12.0)]);
+    assert_eq!(d.series[0].number_format, "0.00", "the series format comes from the first union part");
+    let codes: Vec<&str> = d.series[0].point_number_formats.iter().map(|f| &*f.0).collect();
+    assert_eq!(codes, ["0.00", "0.00", "0.00"], "each union part keeps its own cell format");
+}
+
+#[test]
 fn union_series_references() {
     let mut wb = Workbook::new();
     {
@@ -3892,6 +3914,55 @@ fn bar_point_gradient_bands_its_bar_and_ignores_the_series_fill() {
     assert!(bands.len() > 10, "{} band primitives for one bar", bands.len());
     let solid = prims.iter().filter(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == series_color)).count();
     assert_eq!(solid, 3, "the other three bars keep the series fill");
+}
+
+/// Whether a polygon's cross products keep one sign (a convex outline, allowing collinear points).
+fn is_convex_polygon(pts: &[[f32; 2]]) -> bool {
+    let n = pts.len();
+    let mut sign = 0.0f32;
+    for i in 0..n {
+        let (a, b, c) = (pts[i], pts[(i + 1) % n], pts[(i + 2) % n]);
+        let cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+        if cross.abs() > 1e-4 {
+            if sign == 0.0 {
+                sign = cross.signum();
+            } else if cross.signum() != sign {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[test]
+fn a_pie_gradient_bands_are_convex_pieces() {
+    // The screen painter fills a non-convex Prim::Polygon through its area mesh, which assumes
+    // paired top/baseline vertices: a concave band piece would cover the wrong area.
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(0.0)), ..Default::default() });
+    let data = ChartData {
+        categories: ["A".into(), "B".into()].to_vec(),
+        series: vec![series("S", &[1.0, 1.0], [20, 96, 130, 255], ChartKind::Pie)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    let pieces: Vec<&Vec<[f32; 2]>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Polygon { pts, fill, .. } if is_red_blue_band(*fill) => Some(pts),
+            _ => None,
+        })
+        .collect();
+    assert!(pieces.len() > 20, "{} gradient pieces", pieces.len());
+    for pts in pieces {
+        assert!(pts.len() >= 3, "degenerate piece: {pts:?}");
+        assert!(is_convex_polygon(pts), "a gradient piece must be convex for the screen polygon consumer: {pts:?}");
+    }
 }
 
 #[test]

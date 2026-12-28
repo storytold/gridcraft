@@ -5,7 +5,7 @@
 //! Each tile paints the preset's own [`gridcraft_shapes::geometry`] — the same paths the sheet and
 //! PDF output use — filled with a translucent accent and stroked with the accent. The grid carries
 //! no text labels; the preset's English label is its accessible name and hover text.
-use egui::{Color32, Layout, Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Color32, Layout, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use gridcraft_engine::model::Chart;
 use gridcraft_shapes::{Category, ShapePreset, geometry};
 use serde_json::json;
@@ -128,6 +128,9 @@ fn preset_tile(ui: &mut Ui, preset: ShapePreset, size: f32) -> Response {
     if response.hovered() {
         ui.painter().rect_filled(rect, 3.0, t.hover);
     }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 3.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+    }
     paint_preset(ui, rect, preset, t.accent);
     let enabled = ui.is_enabled();
     let name = tr(ui, preset.label());
@@ -176,6 +179,9 @@ fn more_tile(ui: &mut Ui) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
     if response.hovered() {
         ui.painter().rect_filled(rect, 3.0, t.hover);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 3.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
     }
     let c = rect.center();
     let stroke = Stroke::new(1.3, t.text_dim);

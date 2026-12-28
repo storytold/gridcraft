@@ -132,12 +132,44 @@ fn math_equal(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn math_not_equal(w: f32, h: f32) -> Vec<Path> {
-    let mut paths = math_equal(w, h);
-
-    // A full-height slash from bottom-left to top-right, wide enough to read as a stroke.
-    let slash = vec![[w * 0.28, h], [w * 0.42, h], [w * 0.78, 0.0], [w * 0.64, 0.0]];
-    paths.push(Path { points: slash, closed: true, hole: false });
-    paths
+    // One exterior contour outlining the union of the two bars and the full-height slash: a
+    // separate slash contour would stroke its own edges through both bars. The slash's left and
+    // right edges are straight lines across the box, and the bars are wider than the slash at
+    // every height, so the union boundary is these traced segments.
+    let (hc, vc) = (w / 2.0, h / 2.0);
+    let bar_thickness = h * ADJ1 / 100000.0;
+    let offset = h * ADJ3 / 200000.0;
+    let x1 = hc - w * BAR_HALF;
+    let x2 = hc + w * BAR_HALF;
+    let upper_top = vc - offset - bar_thickness;
+    let upper_bottom = vc - offset;
+    let lower_top = vc + offset;
+    let lower_bottom = vc + offset + bar_thickness;
+    // Slash edges: (0.64w, 0) -> (0.28w, h) on the left, (0.78w, 0) -> (0.42w, h) on the right.
+    let lx = |y: f32| w * (0.28 + 0.36 * (1.0 - y / h));
+    let rx = |y: f32| w * (0.42 + 0.36 * (1.0 - y / h));
+    polygon(vec![
+        [x1, upper_top],
+        [lx(upper_top), upper_top],
+        [w * 0.64, 0.0],
+        [w * 0.78, 0.0],
+        [rx(upper_top), upper_top],
+        [x2, upper_top],
+        [x2, upper_bottom],
+        [rx(upper_bottom), upper_bottom],
+        [rx(lower_top), lower_top],
+        [x2, lower_top],
+        [x2, lower_bottom],
+        [rx(lower_bottom), lower_bottom],
+        [w * 0.42, h],
+        [w * 0.28, h],
+        [lx(lower_bottom), lower_bottom],
+        [x1, lower_bottom],
+        [x1, lower_top],
+        [lx(lower_top), lower_top],
+        [lx(upper_bottom), upper_bottom],
+        [x1, upper_bottom],
+    ])
 }
 
 #[cfg(test)]

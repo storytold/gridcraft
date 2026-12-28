@@ -259,6 +259,7 @@ fn chart_data_label_point_controls(
     ui: &mut Ui,
     chart: &gridcraft_engine::model::Chart,
     options: &mut gridcraft_engine::model::ChartDataLabels,
+    series: &mut std::collections::BTreeMap<usize, gridcraft_engine::model::ChartSeriesFormat>,
     point: usize,
 ) -> bool {
     let index = (point - 1) as u16;
@@ -319,6 +320,10 @@ fn chart_data_label_point_controls(
                 crate::widgets::tr(ui, "Number Format"),
             ) {
                 spec.number_format = if code.trim().is_empty() { None } else { Some(code) };
+                // The explicit edit overrides a source link either way: an imported `sourceLinked=1`
+                // would otherwise keep the cell's own format and ignore the new code (and a blank
+                // restores the group's format, not the source link).
+                spec.number_format_linked = false;
                 changed = true;
             }
             ui.small(crate::widgets::tr(ui, "Examples: 0.00; 0%; 0.00E+00."));
@@ -328,6 +333,17 @@ fn chart_data_label_point_controls(
     }
     if clear {
         options.points.remove(&index);
+        // A saved group block is also imported into each member series, and the renderer
+        // prefers the series-local entry: drop those copies too, or a group-level deletion
+        // would stay hidden after the clear action. A series block left empty is removed.
+        for style in series.values_mut() {
+            if let Some(labels) = style.data_labels.as_mut() {
+                labels.points.remove(&index);
+                if labels.points.is_empty() && labels.is_default() {
+                    style.data_labels = None;
+                }
+            }
+        }
         changed = true;
     }
     changed
@@ -637,6 +653,10 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
             let sel = obj.is_some() && app.selected_object == obj;
             if ui.selectable_label(sel, it["name"].as_str().unwrap_or("")).clicked() {
                 app.selected_object = obj;
+                // The pointer and control-channel selection paths both record the change in the
+                // chart-selection scope; this direct assignment must too, or selecting chart A's
+                // element, chart B, then chart A again here would keep A's previous element.
+                app.note_selected_object();
             }
             if crate::widgets::icon_button(ui, crate::icons::Icon::Close, Tokens::get(ui.ctx()).text_dim, "Delete", vec2(18.0, 18.0)).clicked() {
                 app.run_or_alert("object.delete", json!({"kind": kind, "id": id}));
@@ -1277,12 +1297,9 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         if category == 1 {
             ui.push_id(("chart_text_options", id, format!("{selected:?}"), page), |ui| match page {
                 21 => {
-                    // A default local effects block still inherits the chart-wide text effects,
-                    // so "No Effects" cannot clear an inherited shadow: do not offer it.
-                    let clear = crate::chart_tools::text_role(selected).is_none_or(|role| {
-                        let base = format.text.get("chart").map(|t| t.effects.clone()).unwrap_or_default();
-                        can_clear_effects(&base, role == "chart")
-                    });
+                    // A default local effects block still inherits the layers above it, so
+                    // "No Effects" cannot clear an inherited shadow: do not offer it.
+                    let clear = text_effects_clearable(&format, selected, label_point);
                     if let Some(text) = chart_element_text(&mut format, selected, label_point) {
                         changed |= chart_effects_controls(ui, &mut text.effects, clear);
                     } else {
@@ -1312,10 +1329,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         } else if page == 2 {
             chart_general_controls(app, ui, chart);
         } else if page == 3 {
-            let clear = crate::chart_tools::text_role(selected).is_none_or(|role| {
-                let base = format.text.get("chart").map(|t| t.effects.clone()).unwrap_or_default();
-                can_clear_effects(&base, role == "chart")
-            });
+            let clear = text_effects_clearable(&format, selected, label_point);
             let effects = match selected {
                 ChartElement::ChartArea => Some(&mut format.chart_area.effects),
                 ChartElement::PlotArea => Some(&mut format.plot_area.effects),
@@ -1520,7 +1534,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 ChartElement::DataLabels if page == 1 => {
                     if label_point > 0 {
                         let options = format.data_label_options.get_or_insert_default();
-                        changed |= chart_data_label_point_controls(ui, chart, options, label_point);
+                        changed |= chart_data_label_point_controls(ui, chart, options, &mut format.series, label_point);
                     } else {
                         chart_section(ui, "Label Options", |ui| {
                             let mut on = chart.data_labels;
@@ -1580,6 +1594,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                                 crate::widgets::tr(ui, "Number Format"),
                             ) {
                                 options.number_format = if code.trim().is_empty() { None } else { Some(code) };
+                                // The explicit edit overrides an imported `sourceLinked=1`: without
+                                // clearing it the writer still emits `sourceLinked="1"` and the
+                                // renderer keeps the source cell's format.
+                                options.number_format_linked = false;
                                 changed = true;
                             }
                             ui.small(crate::widgets::tr(ui, "Examples: 0.00; 0%; 0.00E+00."));
@@ -1806,6 +1824,40 @@ fn can_clear_effects(base: &ChartEffects, clears_base: bool) -> bool {
     // inherited: with a chart-wide shadow behind a local glow, clearing the local block would just
     // fall back to the shadow. Editing the chart-wide block itself clears everything it holds.
     clears_base || base.is_default()
+}
+
+/// Whether "No Effects" on the selected element's effects block can clear every painted effect.
+///
+/// Child text inherits the chart-wide effects; data-label text also inherits the `data_labels`
+/// role and — for a point — the chart-wide label block `data_label_options.text`, which the
+/// renderer paints beneath the point's own (empty) block. The base therefore has to include every
+/// layer the element inherits, or the button would offer a clear that leaves the shadow painted.
+fn text_effects_clearable(format: &gridcraft_engine::model::ChartFormat, element: crate::chartview::ChartElement, point: usize) -> bool {
+    use crate::chartview::ChartElement;
+    let chart_base = format.text.get("chart").map(|t| t.effects.clone()).unwrap_or_default();
+    if element == ChartElement::ChartArea {
+        return true;
+    }
+    let Some(role) = crate::chart_tools::text_role(element) else {
+        // Fill/line elements (series, plot area, gridlines) keep an un-inherited effects block.
+        return true;
+    };
+    if element != ChartElement::DataLabels {
+        return can_clear_effects(&chart_base, role == "chart");
+    }
+    // `format.text_style("data_labels")` is the `data_labels` role over the chart role.
+    let labels = format.text_style("data_labels").effects;
+    if point == 0 {
+        return can_clear_effects(&labels, false);
+    }
+    let base = format
+        .data_label_options
+        .as_ref()
+        .map(|options| &options.text.effects)
+        .filter(|effects| !effects.is_default())
+        .cloned()
+        .unwrap_or(labels);
+    can_clear_effects(&base, false)
 }
 
 fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects, can_clear: bool) -> bool {
@@ -2480,6 +2532,11 @@ fn chart_pattern_swatch(ui: &mut Ui, preset: &str, pattern: &ChartPattern) -> eg
         chart_pattern_preview(painter, rect.shrink(3.0), preset, foreground);
         let stroke = egui::Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { tokens.accent } else { tokens.separator });
         painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+        // The selected border is not keyboard focus: draw the focus ring outside it so Tab
+        // shows which swatch activates without replacing the selection state.
+        if response.has_focus() {
+            painter.rect_stroke(rect.expand(1.0), 3.0, egui::Stroke::new(2.0, tokens.accent), egui::StrokeKind::Outside);
+        }
     }
     response
 }

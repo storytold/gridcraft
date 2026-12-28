@@ -54,6 +54,10 @@ pub(super) fn wide_button_h(ui: &mut Ui, icon: Icon, label: &str, tip: &str, dro
     } else if response.hovered() {
         ui.painter().rect_filled(rect, 4.0, t.hover);
     }
+    if response.has_focus() {
+        // Keyboard focus must be visible without a pointer: show which button activates.
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+    }
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(16.0, 16.0)), icon, t.text);
     if !label.is_empty() {
         ui.painter().text(pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, label, font, t.text);
@@ -96,6 +100,12 @@ pub(super) fn wide_split_button_h(ui: &mut Ui, icon: Icon, label: &str, tip: &st
             }
         }
         ui.painter().line_segment([pos2(main.right(), rect.top() + 3.0), pos2(main.right(), rect.bottom() - 3.0)], Stroke::new(1.0, t.separator));
+    }
+    // Each half shows its own keyboard-focus ring, so Tab identifies which action activates.
+    for (part, r) in [(&m, main), (&a, arrow)] {
+        if part.has_focus() {
+            ui.painter().rect_stroke(r.shrink(1.0), 3.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+        }
     }
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(16.0, 16.0)), icon, t.text);
     ui.painter().text(pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, label, font, t.text);

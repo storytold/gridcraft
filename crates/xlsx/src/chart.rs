@@ -1013,11 +1013,17 @@ fn read_series_formats(
             });
             let marker_border_fill = marker.and_then(|m| m.path(&["spPr", "ln", "solidFill"]));
             let marker_border_color = marker_border_fill.and_then(read_rgba).filter(|color| *color != [255, 255, 255, 255]);
+            // `noFill` hides the marker border even when `w` is positive, as for points and
+            // surfaces: reading only `w` would turn a hidden border into a 2pt solid one.
             let marker_border_width = marker
                 .and_then(|m| m.path(&["spPr", "ln"]))
-                .and_then(|l| l.attr("w"))
-                .and_then(|w| w.parse::<f32>().ok())
-                .map(|w| w / 12700.0)
+                .and_then(|l| {
+                    if l.child("noFill").is_some() {
+                        Some(0.0)
+                    } else {
+                        l.attr("w").and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0)
+                    }
+                })
                 .filter(|width| *width != 0.75 || marker_no_fill || marker_border_color.is_some());
             // A scatter group can mix marker-only and line series. The marker-only series keeps
             // the group's circle default; a line series must not inherit it, or its explicit
@@ -1247,13 +1253,21 @@ fn read_data_label_options(
     let group = groups.iter().find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl)));
     // Point overrides belong to the group that states them: a deletion in a column group must
     // not hide the same point in a line group. Store them against the group's member series.
+    // Members are recorded by their ordinal among the plot's `c:ser` elements, the same order
+    // `xml_series` is built in, so each maps to the model position `read_series_formats` uses.
     let mut group_points: Vec<(Vec<usize>, std::collections::BTreeMap<u16, NativePointLabel>)> = Vec::new();
+    let mut member_ordinal = 0usize;
     for g in &groups {
+        let members: Vec<usize> = {
+            let count = g.kids("ser").count();
+            let range = member_ordinal..member_ordinal + count;
+            member_ordinal += count;
+            range.collect()
+        };
         if let Some(dl) = g.child("dLbls") {
             let mut points = std::collections::BTreeMap::new();
             read_point_labels(&mut points, dl, pictures);
             if !points.is_empty() {
-                let members = g.kids("ser").filter_map(|ser| ser.child_val("idx").and_then(|value| value.parse::<usize>().ok())).collect();
                 group_points.push((members, points));
             }
         }
@@ -1375,7 +1389,8 @@ fn read_data_label_options(
         // layer that owns the effects instead of unconditionally clearing the options layer.
     }
     for (members, points) in group_points {
-        for index in members {
+        for ordinal in members {
+            let index = model_index(ordinal);
             let (block, _) = native_labels.entry(index).or_insert_with(|| (gridcraft_model::ChartDataLabels::default(), true));
             for (point_index, native) in &points {
                 // A series-specific point override is more specific and was already merged.

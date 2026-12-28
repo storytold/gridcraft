@@ -154,6 +154,11 @@ impl SheetApp {
     fn sync_target_ui_window(&mut self, p: &Json) {
         let Ok(target) = gridcraft_engine::Target::from_json(p) else { return };
         if matches!(target, gridcraft_engine::Target::Active) {
+            // The control path (`control::direct`) already entered the target window through
+            // `session.enter_target` and removed `window`/`doc` from the params, so the target
+            // reads as Active here. Install that window's UI state before the hook reads the
+            // selection, or it would act on the window we just left.
+            self.follow_active_window();
             return;
         }
         let Ok(window) = self.session.target_window(target) else { return };

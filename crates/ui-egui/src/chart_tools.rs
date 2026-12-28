@@ -61,6 +61,20 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
             format.horizontal_gridline = Default::default();
             format.vertical_gridline = Default::default();
         }
+        ChartElement::DataLabels => {
+            // Pane-set label fonts, colours and fills live outside the text role: clear the
+            // appearance overrides of the chart-wide options and every point, keeping the label
+            // content settings (what is shown, position, format, delete) intact.
+            format.text.remove("data_labels");
+            if let Some(options) = format.data_label_options.as_mut() {
+                options.text = Default::default();
+                options.fill = Default::default();
+                for point in options.points.values_mut() {
+                    point.text = Default::default();
+                    point.fill = Default::default();
+                }
+            }
+        }
         _ => {
             if element == ChartElement::Legend {
                 format.legend = Default::default();
@@ -74,7 +88,14 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
 
 /// Whether the element's fill is represented in `ChartFormat`.
 pub(crate) fn fill_is_modelled(element: ChartElement) -> bool {
-    matches!(element, ChartElement::ChartArea | ChartElement::PlotArea | ChartElement::Series(_))
+    matches!(
+        element,
+        ChartElement::ChartArea
+            | ChartElement::PlotArea
+            | ChartElement::Series(_)
+            | ChartElement::Legend
+            | ChartElement::DataLabels
+    )
 }
 
 /// Whether the element's outline is represented in `ChartFormat`.
@@ -87,7 +108,19 @@ pub(crate) fn line_is_modelled(element: ChartElement) -> bool {
             | ChartElement::XAxis
             | ChartElement::YAxis
             | ChartElement::Gridlines
+            | ChartElement::Legend
+            | ChartElement::DataLabels
     )
+}
+
+/// The modelled surface of an element that owns one beyond `<element>_surface` naming:
+/// the legend box and the chart-wide data-label surface.
+fn element_surface(format: &mut ChartFormat, element: ChartElement) -> Option<&mut gridcraft_engine::model::ChartSurface> {
+    match element {
+        ChartElement::Legend => Some(&mut format.legend),
+        ChartElement::DataLabels => Some(&mut format.data_label_options.get_or_insert_default().fill),
+        _ => None,
+    }
 }
 
 /// Sets the selected element's fill; returns whether the element has a modelled fill.
@@ -112,6 +145,13 @@ pub(crate) fn set_fill(format: &mut ChartFormat, element: ChartElement, color: [
             series.pattern = None;
             series.picture = None;
         }
+        ChartElement::Legend | ChartElement::DataLabels => {
+            let Some(surface) = element_surface(format, element) else { return false };
+            surface.fill = Some(color);
+            surface.gradient = None;
+            surface.pattern = None;
+            surface.picture = None;
+        }
         _ => return false,
     }
     true
@@ -122,8 +162,11 @@ fn visible_width(current: Option<f32>, default: f32) -> Option<f32> {
     Some(current.filter(|width| *width > 0.0).unwrap_or(default))
 }
 
-/// Bar and column series paint their outline from `border_width`; connecting lines use `line_width`.
-fn has_bar_outline(kind: ChartKind) -> bool {
+/// Filled marks — columns, bars, areas, pie/doughnut slices and bubbles — paint their outline from
+/// `border_width` (`points::fill` / `points::point_fill` read it); connecting lines use
+/// `line_width`. Both widths are managed for the kinds that consume them, or "No Outline" would
+/// leave a pie or doughnut slice's border visible.
+fn has_fill_outline(kind: ChartKind) -> bool {
     matches!(
         kind,
         ChartKind::ColumnClustered
@@ -134,6 +177,12 @@ fn has_bar_outline(kind: ChartKind) -> bool {
             | ChartKind::BarStacked100
             | ChartKind::Waterfall
             | ChartKind::Funnel
+            | ChartKind::Area
+            | ChartKind::AreaStacked
+            | ChartKind::AreaStacked100
+            | ChartKind::Pie
+            | ChartKind::Doughnut
+            | ChartKind::Bubble
     )
 }
 
@@ -151,7 +200,7 @@ pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [
             let series = format.series.entry(i).or_default();
             series.line_color = Some(color);
             series.line_width = visible_width(series.line_width, 2.25);
-            if has_bar_outline(kind) {
+            if has_fill_outline(kind) {
                 series.border_width = visible_width(series.border_width, 1.0);
             }
             series.no_line = false;
@@ -169,6 +218,11 @@ pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [
                 stroke.color = Some(color);
                 stroke.width = visible_width(stroke.width, 1.0);
             }
+        }
+        ChartElement::Legend | ChartElement::DataLabels => {
+            let Some(surface) = element_surface(format, element) else { return false };
+            surface.border = Some(color);
+            surface.border_width = visible_width(surface.border_width, 1.0);
         }
         _ => return false,
     }
@@ -190,7 +244,7 @@ pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement, kind: 
             let series = format.series.entry(i).or_default();
             series.no_line = true;
             series.line_color = None;
-            if has_bar_outline(kind) {
+            if has_fill_outline(kind) {
                 series.border_width = Some(0.0);
             }
         }
@@ -208,6 +262,11 @@ pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement, kind: 
                 stroke.width = Some(0.0);
             }
         }
+        ChartElement::Legend | ChartElement::DataLabels => {
+            let Some(surface) = element_surface(format, element) else { return false };
+            surface.border = None;
+            surface.border_width = Some(0.0);
+        }
         _ => return false,
     }
     true
@@ -217,6 +276,14 @@ pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement, kind: 
 pub(crate) fn set_text_color(format: &mut ChartFormat, element: ChartElement, color: [u8; 4]) -> bool {
     let Some(role) = text_role(element) else { return false };
     format.text.entry(role.into()).or_default().color = Some(color);
+    // The renderer overlays `data_label_options.text` on the `data_labels` role: when the pane
+    // has set a label-owned colour there, a WordArt preset or palette pick must update it too
+    // or the visible labels keep the old colour.
+    if role == "data_labels"
+        && let Some(options) = format.data_label_options.as_mut()
+    {
+        options.text.color = Some(color);
+    }
     true
 }
 
@@ -399,6 +466,87 @@ mod tests {
         let mut line = ChartFormat::default();
         assert!(set_line(&mut line, ChartElement::Series(0), [1, 2, 3, 255], ChartKind::Line));
         assert_eq!(line.series[&0].border_width, None, "a connecting line has no bar outline");
+    }
+
+    #[test]
+    fn resetting_data_labels_clears_the_pane_set_appearance_but_keeps_content() {
+        use gridcraft_engine::model::{ChartDataLabels, ChartPointLabels, ChartTextFormat};
+        let mut format = ChartFormat::default();
+        format.text.insert("data_labels".into(), ChartTextFormat { color: Some([1, 2, 3, 255]), ..Default::default() });
+        let mut options = ChartDataLabels {
+            show_category_name: true,
+            position: Some("outsideEnd".into()),
+            number_format: Some("0.00".into()),
+            text: ChartTextFormat { size: Some(20.0), color: Some([9, 9, 9, 255]), ..Default::default() },
+            ..Default::default()
+        };
+        options.fill.fill = Some([4, 5, 6, 255]);
+        options.points.insert(
+            1,
+            ChartPointLabels {
+                delete: true,
+                text: ChartTextFormat { bold: Some(true), ..Default::default() },
+                fill: gridcraft_engine::model::ChartSurface { fill: Some([7, 8, 9, 255]), ..Default::default() },
+                ..Default::default()
+            },
+        );
+        format.data_label_options = Some(options);
+        reset_element_format(&mut format, ChartElement::DataLabels);
+        assert!(!format.text.contains_key("data_labels"));
+        let options = format.data_label_options.as_ref().expect("the label block survives");
+        assert_eq!(options.text, ChartTextFormat::default(), "the label font/colour overrides are cleared");
+        assert!(options.fill.is_default(), "the label fill override is cleared");
+        assert!(options.show_category_name && options.position.as_deref() == Some("outsideEnd"), "content settings stay");
+        assert_eq!(options.number_format.as_deref(), Some("0.00"));
+        let point = &options.points[&1];
+        assert_eq!(point.text, ChartTextFormat::default());
+        assert!(point.fill.is_default());
+        assert!(point.delete, "a point deletion is content and stays");
+    }
+
+    #[test]
+    fn legend_and_data_label_surfaces_accept_fill_and_outline() {
+        let mut format = ChartFormat::default();
+        assert!(fill_is_modelled(ChartElement::Legend) && line_is_modelled(ChartElement::Legend));
+        assert!(fill_is_modelled(ChartElement::DataLabels) && line_is_modelled(ChartElement::DataLabels));
+        assert!(set_fill(&mut format, ChartElement::Legend, [1, 2, 3, 255]));
+        assert_eq!(format.legend.fill, Some([1, 2, 3, 255]));
+        assert!(set_line(&mut format, ChartElement::Legend, [4, 5, 6, 255], ChartKind::Pie));
+        assert_eq!((format.legend.border, format.legend.border_width), (Some([4, 5, 6, 255]), Some(1.0)));
+        assert!(clear_line(&mut format, ChartElement::Legend, ChartKind::Pie));
+        assert_eq!((format.legend.border, format.legend.border_width), (None, Some(0.0)));
+
+        assert!(set_fill(&mut format, ChartElement::DataLabels, [7, 8, 9, 255]));
+        let labels = format.data_label_options.as_ref().expect("label options");
+        assert_eq!(labels.fill.fill, Some([7, 8, 9, 255]));
+        assert!(set_line(&mut format, ChartElement::DataLabels, [10, 11, 12, 255], ChartKind::Pie));
+        let labels = format.data_label_options.as_ref().expect("label options");
+        assert_eq!((labels.fill.border, labels.fill.border_width), (Some([10, 11, 12, 255]), Some(1.0)));
+        assert!(clear_line(&mut format, ChartElement::DataLabels, ChartKind::Pie));
+        let labels = format.data_label_options.as_ref().expect("label options");
+        assert_eq!((labels.fill.border, labels.fill.border_width), (None, Some(0.0)));
+    }
+
+    #[test]
+    fn a_data_label_text_colour_reaches_the_label_block() {
+        use gridcraft_engine::model::ChartDataLabels;
+        let mut format = ChartFormat::default();
+        format.data_label_options = Some(ChartDataLabels::default());
+        assert!(set_text_color(&mut format, ChartElement::DataLabels, [20, 30, 40, 255]));
+        assert_eq!(format.text["data_labels"].color, Some([20, 30, 40, 255]));
+        let labels = format.data_label_options.as_ref().expect("label options");
+        assert_eq!(labels.text.color, Some([20, 30, 40, 255]), "the renderer paints the label-owned colour over the role");
+    }
+
+    #[test]
+    fn a_pie_series_border_uses_the_width_the_slices_read() {
+        let mut format = ChartFormat::default();
+        format.series.entry(0).or_default().border_width = Some(0.0);
+        assert!(set_line(&mut format, ChartElement::Series(0), [1, 2, 3, 255], ChartKind::Pie));
+        assert_eq!(format.series[&0].border_width, Some(1.0), "choosing an outline restores a hidden slice border");
+        assert!(clear_line(&mut format, ChartElement::Series(0), ChartKind::Doughnut));
+        assert_eq!(format.series[&0].border_width, Some(0.0), "No Outline hides the slice border the renderer reads");
+        assert!(format.series[&0].no_line);
     }
 
     #[test]

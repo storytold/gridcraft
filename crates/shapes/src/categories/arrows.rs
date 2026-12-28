@@ -387,15 +387,27 @@ fn curved_arrow(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], half_thickness: f32, h
     let tangent = [dx / length, dy / length];
     let normal = [-tangent[1], tangent[0]];
 
+    // The shaft's offsets use each sample point's own tangent: a fixed end normal makes the two
+    // boundaries cross on a strong curve (the sheet's ear clipper and the PDF path both require
+    // a simple outline). The arrowhead keeps the end tangent it points along.
+    let local_normal = |t: f32| -> [f32; 2] {
+        let (u, v) = (1.0 - t, t);
+        let dx = 2.0 * u * (p1[0] - p0[0]) + 2.0 * v * (p2[0] - p1[0]);
+        let dy = 2.0 * u * (p1[1] - p0[1]) + 2.0 * v * (p2[1] - p1[1]);
+        let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
+        [-dy / len, dx / len]
+    };
     let mut points = Vec::with_capacity(2 * (SEGMENTS + 1) + 3);
-    for point in &centre {
-        points.push([point[0] + normal[0] * half_thickness, point[1] + normal[1] * half_thickness]);
+    for (i, point) in centre.iter().enumerate() {
+        let n = local_normal(i as f32 / SEGMENTS as f32);
+        points.push([point[0] + n[0] * half_thickness, point[1] + n[1] * half_thickness]);
     }
     points.push([end[0] + normal[0] * head_half, end[1] + normal[1] * head_half]);
     points.push([end[0] + tangent[0] * head_len, end[1] + tangent[1] * head_len]);
     points.push([end[0] - normal[0] * head_half, end[1] - normal[1] * head_half]);
-    for point in centre.iter().rev() {
-        points.push([point[0] - normal[0] * half_thickness, point[1] - normal[1] * half_thickness]);
+    for (i, point) in centre.iter().enumerate().rev() {
+        let n = local_normal(i as f32 / SEGMENTS as f32);
+        points.push([point[0] - n[0] * half_thickness, point[1] - n[1] * half_thickness]);
     }
     polygon(points)
 }
@@ -480,7 +492,7 @@ mod tests {
 
     #[test]
     fn compound_arrowheads_do_not_cross_their_neighbours() {
-        for preset in [ShapePreset::QuadArrow, ShapePreset::LeftRightUpArrow] {
+        for preset in [ShapePreset::QuadArrow, ShapePreset::LeftRightUpArrow, ShapePreset::SwooshArrow, ShapePreset::CurvedRightArrow] {
             for &(w, h) in &SIZES {
                 let paths = geometry(preset, w, h);
                 assert_eq!(crossings(&paths[0].points), 0, "{} at {w}x{h} outlines a self-crossing path", preset.xml_name());

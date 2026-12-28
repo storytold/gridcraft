@@ -2,6 +2,42 @@
 
 use super::{Json, SheetApp, json};
 
+/// Sets the properties `text` defines over `style`, the same merge the renderer applies when it
+/// overlays a label formatting block on the role.
+fn overlay_text(style: &mut gridcraft_engine::model::ChartTextFormat, text: &gridcraft_engine::model::ChartTextFormat) {
+    style.name = text.name.clone().or_else(|| style.name.clone());
+    style.size = text.size.or(style.size);
+    style.color = text.color.or(style.color);
+    if text.gradient.is_some() {
+        style.gradient = text.gradient.clone();
+    }
+    if text.pattern.is_some() {
+        style.pattern = text.pattern.clone();
+    }
+    if text.picture.is_some() {
+        style.picture = text.picture.clone();
+    }
+    style.bold = text.bold.or(style.bold);
+    style.italic = text.italic.or(style.italic);
+    style.caps = text.caps.or(style.caps);
+    if !text.effects.is_default() {
+        style.effects = text.effects.clone();
+    }
+}
+
+/// The text style Home's font controls read for `role`: the role's inherited style, with the
+/// chart-wide data-label block overlaid for `data_labels` (the renderer paints that block over
+/// the role, so its size, colour and weight are what the user sees).
+fn chart_font_style(format: &gridcraft_engine::model::ChartFormat, role: &str) -> gridcraft_engine::model::ChartTextFormat {
+    let mut style = format.text_style(role);
+    if role == "data_labels"
+        && let Some(options) = format.data_label_options.as_ref()
+    {
+        overlay_text(&mut style, &options.text);
+    }
+    style
+}
+
 impl SheetApp {
     fn chart_font_target(&self) -> Option<(u32, &'static str)> {
         use crate::chartview::ChartElement;
@@ -36,7 +72,8 @@ impl SheetApp {
     pub(crate) fn selected_chart_font(&self) -> Option<gridcraft_engine::model::ChartTextFormat> {
         let (id, role) = self.chart_font_target()?;
         let doc = self.session.active()?;
-        let mut style = doc.wb.active()?.charts.iter().find(|c| c.id == id)?.format.text_style(role);
+        let chart = doc.wb.active()?.charts.iter().find(|c| c.id == id)?;
+        let mut style = chart_font_style(&chart.format, role);
         style.size.get_or_insert(Self::chart_font_default_size(role));
         style.name.get_or_insert(doc.wb.theme.minor_font.clone());
         Some(style)
@@ -64,7 +101,9 @@ impl SheetApp {
         let theme = self.session.active()?.wb.theme.clone();
         let chart = self.session.active()?.wb.active()?.charts.iter().find(|c| c.id == id)?;
         let mut format = chart.format.clone();
-        let current = format.text_style(role);
+        // The effective style: for data labels the renderer overlays `data_label_options.text`
+        // on the role, so toggling bold or stepping the size must start from that value.
+        let current = chart_font_style(&format, role);
         let style = format.text.entry(role.into()).or_default();
         match command {
             "home.fontName" => style.name = p["name"].as_str().map(str::to_string),

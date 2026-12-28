@@ -271,14 +271,27 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     if [f.legend_position, f.trendline_label_position].into_iter().flatten().flatten().any(|n| !n.is_finite() || !(0.0..=1.0).contains(&n)) {
         return Err(bad(cmd, "Chart annotation positions must be between 0 and 1"));
     }
+    let text_ok = |t: &gridcraft_model::ChartTextFormat| {
+        t.size.is_none_or(|n| n.is_finite() && (1.0..=144.0).contains(&n)) && t.name.as_ref().is_none_or(|n| n.len() <= 256)
+    };
     if f.text.len() > 16
         || f.text.iter().any(|(role, t)| {
             !matches!(
                 role.as_str(),
                 "chart" | "title" | "legend" | "x_axis" | "y_axis" | "x_axis_title" | "y_axis_title" | "data_labels" | "trendline"
-            ) || t.size.is_some_and(|n| !n.is_finite() || !(1.0..=144.0).contains(&n))
-                || t.name.as_ref().is_some_and(|n| n.len() > 256)
+            ) || !text_ok(t)
         })
+    {
+        return Err(bad(cmd, "Invalid chart text format"));
+    }
+    // Data-label blocks carry their own text formats (chart-wide, series-local and point
+    // overrides): an invalid size or font name there is written to `dlbls` as-is, so it is
+    // rejected here before any state mutates.
+    let labels_ok = |d: &gridcraft_model::ChartDataLabels| {
+        text_ok(&d.text) && d.points.values().all(|p| text_ok(&p.text))
+    };
+    if f.data_label_options.as_ref().is_some_and(|d| !labels_ok(d))
+        || f.series.values().any(|s| s.data_labels.as_ref().is_some_and(|d| !labels_ok(d)))
     {
         return Err(bad(cmd, "Invalid chart text format"));
     }

@@ -123,6 +123,25 @@ fn rounded_rect(w: f32, h: f32, radius: f32) -> Vec<Path> {
     vec![closed(points)]
 }
 
+/// Rectangle with the four corners cut out by concave quarter circles (the `plaque` preset):
+/// each arc is centred on its box corner, so it bows into the shape instead of rounding it.
+fn plaque(w: f32, h: f32) -> Vec<Path> {
+    let r = (0.16667 * w.min(h)).min(w / 2.0).min(h / 2.0).max(0.0);
+    let steps = 6;
+    let mut points = Vec::with_capacity(4 * (steps + 1));
+    // Clockwise from the top edge's left end; the sides between arcs are the straight lines
+    // joining an arc's end to the next arc's start.
+    for (cx, cy, start, end) in [
+        (w, 0.0, PI, FRAC_PI_2),    // top-right: (w - r, 0) -> (w, r)
+        (w, h, -FRAC_PI_2, -PI),    // bottom-right: (w, h - r) -> (w - r, h)
+        (0.0, h, 0.0, -FRAC_PI_2),  // bottom-left: (r, h) -> (0, h - r)
+        (0.0, 0.0, FRAC_PI_2, 0.0), // top-left: (0, r) -> (r, 0)
+    ] {
+        points.extend(arc_points(cx, cy, r, r, start, end, steps));
+    }
+    polygon(points)
+}
+
 fn heart(w: f32, h: f32) -> Vec<Path> {
     let s = |x: f32, y: f32| [x / 100.0 * w, y / 100.0 * h];
     let segments = [
@@ -612,7 +631,7 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::Corner => corner(w, h),
         ShapePreset::DiagStripe => diag_stripe(w, h),
         ShapePreset::Plus => plus(w, h, 0.25 * w.min(h)),
-        ShapePreset::Plaque => rounded_rect(w, h, 0.16667 * w.min(h)),
+        ShapePreset::Plaque => plaque(w, h),
         ShapePreset::PlaqueTabs => plaque_tabs(w, h),
         ShapePreset::SquareTabs => square_tabs(w, h),
         ShapePreset::CornerTabs => corner_tabs(w, h),

@@ -343,12 +343,21 @@ fn deflate(pts: &[[f32; 2]], inset: f32) -> Vec<[f32; 2]> {
     out
 }
 
-/// Whether `p` is inside the simple polygon `pts` (even-odd rule).
+/// Whether `p` is inside or on the boundary of the simple polygon `pts` (even-odd rule).
 fn point_in_polygon(p: [f32; 2], pts: &[[f32; 2]]) -> bool {
     let n = pts.len();
     let mut inside = false;
     for i in 0..n {
         let (a, b) = (pts[i], pts[(i + 1) % n]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = dx * dx + dy * dy;
+        if len2 > 0.0 {
+            let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+            let (cx, cy) = (a[0] + t * dx, a[1] + t * dy);
+            if (p[0] - cx).powi(2) + (p[1] - cy).powi(2) <= 1e-6 {
+                return true;
+            }
+        }
         if (a[1] > p[1]) != (b[1] > p[1]) {
             let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
             if p[0] < x {
@@ -1015,5 +1024,31 @@ mod tests {
         let (far, far_bottom) = edges(30.0, 50.0);
         assert!(far > 0, "a distant, halved reflection still draws: {far} strips");
         assert!((far_bottom - 45.0).abs() < 0.5, "half the height below a 30pt gap: {far_bottom}");
+    }
+
+    #[test]
+    fn a_concave_polygon_inset_stays_inside_the_area() {
+        // A top edge with a deep notch (the centroid sits outside the shape): moving the notch
+        // vertex towards it would paint the soft-edge interior above the boundary.
+        let pts = [[0.0, 0.0], [50.0, 90.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let shape = Shape::Polygon(&pts);
+        let effects = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 5.0 }), ..Default::default() };
+        let out = feathered_fill(&shape, FILL, &effects).expect("a feathered polygon fill");
+        let Prim::Polygon { pts: interior, fill, .. } = &out[0] else { panic!("interior first: {:?}", out[0]) };
+        assert_eq!(*fill, FILL);
+        assert_eq!(interior.len(), pts.len());
+        assert!(
+            interior.iter().all(|&q| point_in_polygon(q, &pts)),
+            "the inset interior must stay inside the area: {interior:?}"
+        );
+        for p in &out {
+            let Prim::Polygon { pts, .. } = p else { continue };
+            assert!(
+                pts.iter().all(|&q| (0.0..=100.0).contains(&q[0]) && (0.0..=100.0).contains(&q[1]) && point_in_polygon(q, &[[0.0, 0.0], [50.0, 90.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]])),
+                "band geometry leaves the area: {pts:?}"
+            );
+        }
+        // The interior really is inset from the boundary where the offset edges meet.
+        assert!(interior[0][0] > 1.0 && interior[0][1] > 1.0, "the corner moved inward: {interior:?}");
     }
 }

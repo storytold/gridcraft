@@ -279,39 +279,64 @@ fn decode_chart_picture(data: &[u8], mime: &str, format: Option<image::ImageForm
 
 /// The `source` crop of `image`, scaled to `tw`×`th` pixels with `alpha` folded into the alpha
 /// plane. `None` for an empty box or crop.
+///
+/// The crop endpoints stay fractional: a 49% left crop resamples each output pixel between the
+/// source pixels it spans, matching the fractional UV endpoints the screen draws. Sampling is
+/// bilinear per output pixel, so no intermediate buffer scales with the crop width: a tall tile
+/// costs its own `tw × th × 4` bytes, not `crop width × output height × 16` inside `resize`.
 fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, th: u32, alpha: f32) -> Option<(Vec<u8>, u32, u32)> {
     let (sw, sh) = image.dimensions();
     if sw == 0 || sh == 0 || tw == 0 || th == 0 {
         return None;
     }
     let crop = source.unwrap_or([0.0, 0.0, 1.0, 1.0]).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
-    // A mirrored tile reverses its endpoints (`right < left`): crop the same source pixels and
-    // flip the result so the printed tile runs the way the screen draws it.
+    // A mirrored tile reverses its endpoints (`right < left`): resample the same source box and
+    // write the mirrored output column/row so the printed tile runs the way the screen draws it.
     let (mirror_x, mirror_y) = (crop[2] < crop[0], crop[3] < crop[1]);
     let (l, t, r, b) = (crop[0].min(crop[2]), crop[1].min(crop[3]), crop[0].max(crop[2]), crop[1].max(crop[3]));
     if r <= l || b <= t {
         return None;
     }
-    let x0 = ((l * sw as f32) as u32).min(sw - 1);
-    let x1 = ((r * sw as f32).ceil() as u32).clamp(x0 + 1, sw);
-    let y0 = ((t * sh as f32) as u32).min(sh - 1);
-    let y1 = ((b * sh as f32).ceil() as u32).clamp(y0 + 1, sh);
-    let cropped = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0);
-    let mut out = image::imageops::resize(&*cropped, tw, th, image::imageops::FilterType::Triangle);
-    // Flip the small resized tile in place; mirroring the decoded crop would copy the whole
-    // picture for every mirrored tile.
-    if mirror_x {
-        image::imageops::flip_horizontal_in_place(&mut out);
-    }
-    if mirror_y {
-        image::imageops::flip_vertical_in_place(&mut out);
-    }
-    if alpha < 1.0 {
-        for pixel in out.pixels_mut() {
-            pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
+    let (x0, x1) = (l * sw as f32, r * sw as f32);
+    let (y0, y1) = (t * sh as f32, b * sh as f32);
+    let (tw, th) = (tw as usize, th as usize);
+    let mut out = vec![0u8; tw * th * 4];
+    for oy in 0..th {
+        let sy = y0 + (oy as f32 + 0.5) / th as f32 * (y1 - y0) - 0.5;
+        let row = if mirror_y { th - 1 - oy } else { oy };
+        for ox in 0..tw {
+            let sx = x0 + (ox as f32 + 0.5) / tw as f32 * (x1 - x0) - 0.5;
+            let col = if mirror_x { tw - 1 - ox } else { ox };
+            let mut pixel = sample_bilinear(image, sx, sy);
+            if alpha < 1.0 {
+                pixel[3] *= alpha;
+            }
+            let dst = (row * tw + col) * 4;
+            for (k, channel) in pixel.iter().enumerate() {
+                out[dst + k] = channel.round().clamp(0.0, 255.0) as u8;
+            }
         }
     }
-    Some((out.into_raw(), tw, th))
+    Some((out, tw as u32, th as u32))
+}
+
+/// Bilinear sample of `image` at the fractional pixel coordinate `(sx, sy)` (pixel centres at
+/// integers); coordinates outside the picture clamp to its edge pixels.
+fn sample_bilinear(image: &image::RgbaImage, sx: f32, sy: f32) -> [f32; 4] {
+    let (sw, sh) = image.dimensions();
+    let cx = sx.clamp(0.0, (sw - 1) as f32);
+    let cy = sy.clamp(0.0, (sh - 1) as f32);
+    let (x0, y0) = (cx.floor() as u32, cy.floor() as u32);
+    let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
+    let (fx, fy) = (cx - x0 as f32, cy - y0 as f32);
+    let (p00, p10, p01, p11) = (image.get_pixel(x0, y0).0, image.get_pixel(x1, y0).0, image.get_pixel(x0, y1).0, image.get_pixel(x1, y1).0);
+    let mut out = [0.0f32; 4];
+    for k in 0..4 {
+        let top = f32::from(p00[k]) + (f32::from(p10[k]) - f32::from(p00[k])) * fx;
+        let bottom = f32::from(p01[k]) + (f32::from(p11[k]) - f32::from(p01[k])) * fx;
+        out[k] = top + (bottom - top) * fy;
+    }
+    out
 }
 
 /// Draws one `Prim::Image` box, through the same [`Page::image_rgba`] path as inserted pictures:

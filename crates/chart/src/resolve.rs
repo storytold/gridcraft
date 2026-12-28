@@ -313,31 +313,74 @@ fn nums(wb: &Workbook, sheet: usize, formula: &str, limit: usize) -> Vec<Option<
     eval_list_in(wb, sheet, formula, limit, 0).iter().map(to_num).collect()
 }
 
-/// Number format code of the first cell of a reference ("General" when not a reference).
+/// Number format code of the first cell of a reference ("General" when not a reference). A union
+/// reference, as PivotCharts write, uses its first part: the series format is the first value's.
 fn ref_format(wb: &Workbook, sheet: usize, formula: &str) -> String {
-    parse_ref(wb, sheet, formula)
+    first_ref_format(wb, sheet, formula, 0)
+}
+
+fn first_ref_format(wb: &Workbook, sheet: usize, formula: &str, depth: u32) -> String {
+    let f = formula.trim();
+    if depth < 4
+        && let Some(parts) = union_parts(f)
+    {
+        return parts.first().map_or_else(|| "General".into(), |p| first_ref_format(wb, sheet, p, depth + 1));
+    }
+    parse_ref(wb, sheet, f)
         .and_then(|(sh, r)| wb.sheet(sh).map(|s| wb.styles.get(s.style_id(r.start)).num_fmt.0.to_string()))
         .unwrap_or_else(|| "General".into())
 }
 
-/// Number format code of each value cell of a row-major reference, at most `count` points;
-/// empty when the formula is not a plain reference.
+/// Number format code of each value cell of a row-major reference (or a bounded union of
+/// references, read part by part like [`eval_list_in`]), at most `count` points; empty when the
+/// formula is not a plain reference.
 fn ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize) -> Vec<gridcraft_model::NumFmt> {
-    let effective = clipped_reference(wb, sheet, formula, count);
-    let Some((sh, r)) = parse_ref(wb, sheet, effective.as_deref().unwrap_or(formula)) else { return Vec::new() };
-    let Some(s) = wb.sheet(sh) else { return Vec::new() };
+    let mut formats = Vec::new();
+    collect_ref_formats(wb, sheet, formula, count, 0, &mut formats);
+    formats
+}
+
+fn collect_ref_formats(
+    wb: &Workbook,
+    sheet: usize,
+    formula: &str,
+    count: usize,
+    depth: u32,
+    out: &mut Vec<gridcraft_model::NumFmt>,
+) {
+    let f = formula.trim();
+    if f.is_empty() || out.len() >= count {
+        return;
+    }
+    if depth < 4
+        && let Some(parts) = union_parts(f)
+    {
+        for p in parts {
+            if out.len() >= count {
+                break;
+            }
+            let rest = count - out.len();
+            collect_ref_formats(wb, sheet, p, rest, depth + 1, out);
+        }
+        return;
+    }
+    let effective = clipped_reference(wb, sheet, f, count);
+    let Some((sh, r)) = parse_ref(wb, sheet, effective.as_deref().unwrap_or(f)) else { return };
+    let Some(s) = wb.sheet(sh) else { return };
     let width = r.width().max(1) as usize;
     let total = r.count().min(count as u64) as usize;
-    let mut formats = Vec::with_capacity(total);
+    out.reserve(total.min(count - out.len()));
     for j in 0..total {
+        if out.len() >= count {
+            break;
+        }
         let row = r.start.row.saturating_add((j / width) as u32);
         let col = r.start.col.saturating_add((j % width) as u32);
         if row > r.end.row || col > r.end.col {
             break;
         }
-        formats.push(wb.styles.get(s.style_id(CellRef::new(row, col))).num_fmt.clone());
+        out.push(wb.styles.get(s.style_id(CellRef::new(row, col))).num_fmt.clone());
     }
-    formats
 }
 
 fn value_text(v: &Value) -> String {

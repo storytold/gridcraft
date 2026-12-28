@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use gridcraft_chart::{HAlign, Prim, Rgba, VAlign};
-use gridcraft_model::{Chart, Workbook};
+use gridcraft_model::{Chart, ChartTextFormat, Workbook};
 
 use crate::io::esc;
 
@@ -19,6 +19,14 @@ struct HelveticaMeasure;
 impl gridcraft_chart::Measure for HelveticaMeasure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
         gridcraft_pdf::text_width(if bold { gridcraft_pdf::Font::HelveticaBold } else { gridcraft_pdf::Font::Helvetica }, size, text)
+    }
+
+    /// SVG paints the configured family (`font-family` in the `<text>` element), so titles and
+    /// data labels must be fitted with that family's metrics rather than Helvetica's: a narrow
+    /// Courier title measured as Helvetica would pass fitting and then be clipped by the chart.
+    fn text_width_styled(&self, text: &str, size: f32, bold: bool, format: &ChartTextFormat) -> f32 {
+        let family = gridcraft_pdf::Font::family_for(format.name.as_deref().unwrap_or("Helvetica"));
+        gridcraft_pdf::text_width(gridcraft_pdf::Font::styled(family, bold, format.italic.unwrap_or(false)), size, text)
     }
 }
 

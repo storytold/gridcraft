@@ -185,7 +185,10 @@ fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<Str
         let data = if let Some(shared) = cx.chart_media.get(&rel.target) {
             std::sync::Arc::clone(shared)
         } else {
-            let Ok(Some(bytes)) = cx.pkg.read(&rel.target) else { continue };
+            // A damaged image part must not consume the package's whole read budget (which would
+            // reject every later part, including the pivot relationships); charge it only its own
+            // allowance and skip the picture.
+            let Ok(Some(bytes)) = cx.pkg.read_optional_limited(&rel.target, crate::package::MAX_PART) else { continue };
             let data = std::sync::Arc::new(bytes);
             cx.chart_media.insert(rel.target.clone(), std::sync::Arc::clone(&data));
             data
@@ -252,9 +255,16 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         continue;
                     };
                     let target = rel.target.clone();
-                    let Some(data) = cx.pkg.read(&target)? else {
-                        cx.warn(format!("missing picture {target}"));
-                        continue;
+                    let data = match cx.pkg.read_optional_limited(&target, crate::package::MAX_PART) {
+                        Ok(Some(data)) => data,
+                        Ok(None) => {
+                            cx.warn(format!("missing picture {target}"));
+                            continue;
+                        }
+                        Err(e) => {
+                            cx.warn(format!("skipped picture {target}: {e}"));
+                            continue;
+                        }
                     };
                     let alt = obj.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
                     let id = cx.next_object_id();

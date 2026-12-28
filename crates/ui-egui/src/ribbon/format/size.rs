@@ -51,7 +51,19 @@ fn dimension_glyph(ui: &Ui, rect: Rect, horizontal: bool, color: Color32) {
 }
 
 /// One labelled spinner: 20 px glyph, then Excel's 69 px value box and 21 px stepper column.
-fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, tag: &'static str) -> Edit {
+///
+/// `dirty_id` remembers whether the user changed this field since it got focus: losing focus
+/// commits only a changed draft, so merely tabbing through an untouched field cannot send its
+/// stale value back over a newer one set by another path.
+fn field(
+    ui: &mut Ui,
+    horizontal_glyph: bool,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    tag: &'static str,
+    dirty_id: egui::Id,
+) -> Edit {
     let t = Tokens::get(ui.ctx());
     let mut edit = Edit::default();
     let (lo, hi) = (*range.start(), *range.end());
@@ -102,6 +114,9 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
             } else if button.hovered() {
                 ui.painter().rect_filled(r.shrink(1.0), 2.0, t.hover);
             }
+            if button.has_focus() {
+                ui.painter().rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+            }
             icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(10.0, 10.0)), icon, t.text_dim);
             if button.clicked() {
                 *value = (*value + delta).clamp(lo, hi);
@@ -111,11 +126,23 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
             button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name.clone()));
         }
 
+        let mut dirty = ui.data_mut(|d| d.get_temp::<bool>(dirty_id)).unwrap_or(false);
+        if resp.changed() {
+            dirty = true;
+            ui.data_mut(|d| d.insert_temp(dirty_id, true));
+        }
         if resp.dragged() || resp.has_focus() {
             edit.active = true;
         }
-        if resp.drag_stopped() || resp.lost_focus() {
+        if resp.drag_stopped() {
+            // A completed drag is an explicit edit: commit it.
             edit.commit = true;
+        }
+        if resp.lost_focus() && dirty {
+            edit.commit = true;
+        }
+        if edit.commit {
+            ui.data_mut(|d| d.remove::<bool>(dirty_id));
         }
     });
     edit
@@ -127,6 +154,8 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     // changed the other one while the edit was open is not the ribbon's to send back.
     let width_draft = ui.scope_id().with(("ribbon_chart_size_width", id));
     let height_draft = ui.scope_id().with(("ribbon_chart_size_height", id));
+    let width_dirty = ui.scope_id().with(("ribbon_chart_size_width_dirty", id));
+    let height_dirty = ui.scope_id().with(("ribbon_chart_size_height_dirty", id));
     let current = (chart.anchor.width, chart.anchor.height);
     let mut width = ui.data_mut(|d| d.get_temp::<f32>(width_draft)).unwrap_or(current.0);
     let mut height = ui.data_mut(|d| d.get_temp::<f32>(height_draft)).unwrap_or(current.1);
@@ -139,9 +168,9 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
         .allocate_ui_with_layout(vec2(130.0, 77.0), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.add_space(13.0);
-            let height_edit = field(ui, false, height_label, &mut height, range(current.1), "height");
+            let height_edit = field(ui, false, height_label, &mut height, range(current.1), "height", height_dirty);
             ui.add_space(16.0);
-            let width_edit = field(ui, true, width_label, &mut width, range(current.0), "width");
+            let width_edit = field(ui, true, width_label, &mut width, range(current.0), "width", width_dirty);
             (height_edit, width_edit)
         })
         .inner;
@@ -153,6 +182,9 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
         ui.painter().rect_filled(launcher.shrink(1.0), 3.0, t.pressed);
     } else if button.hovered() {
         ui.painter().rect_filled(launcher.shrink(1.0), 3.0, t.hover);
+    }
+    if button.has_focus() {
+        ui.painter().rect_stroke(launcher.shrink(1.0), 3.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
     }
     let glyph = Rect::from_center_size(launcher.center(), vec2(11.0, 11.0));
     let stroke = Stroke::new(1.0, t.text);
@@ -169,14 +201,18 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     }
 
     let mut payload = serde_json::Map::new();
-    for (edit, draft, value, key) in [(height_edit, height_draft, height, "height"), (width_edit, width_draft, width, "width")] {
+    for (edit, draft, dirty, value, key) in
+        [(height_edit, height_draft, height_dirty, height, "height"), (width_edit, width_draft, width_dirty, width, "width")]
+    {
         if edit.commit {
             ui.data_mut(|d| d.remove::<f32>(draft));
+            ui.data_mut(|d| d.remove::<bool>(dirty));
             payload.insert(key.into(), json!(value));
         } else if edit.active {
             ui.data_mut(|d| d.insert_temp(draft, value));
         } else {
             ui.data_mut(|d| d.remove::<f32>(draft));
+            ui.data_mut(|d| d.remove::<bool>(dirty));
         }
     }
     if !payload.is_empty() {

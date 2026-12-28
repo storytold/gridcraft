@@ -108,9 +108,26 @@ pub(crate) fn area_bands(top: &[[f32; 2]], base: &[[f32; 2]], gradient: &ChartGr
     (!out.is_empty()).then_some(out)
 }
 
+/// Arc segments a wedge sector is split into for banding: roughly one per 2 points of outer arc,
+/// bounded so a tiny or huge slice stays cheap.
+fn wedge_steps(r_outer: f32, sweep: f32) -> usize {
+    ((r_outer * sweep.abs() / 2.0).ceil() as usize).clamp(4, 256)
+}
+
+/// Primitives [`wedge_bands`] may emit for a slice: one convex piece per arc segment plus the
+/// bands themselves. Used to share the gradient band budget across the chart's slices.
+pub(crate) fn wedge_band_cost(r_outer: f32, sweep: f32) -> usize {
+    wedge_steps(r_outer, sweep) + BANDS
+}
+
 /// Solid bands clipped to the annular sector of an inner radius `r_inner` and outer radius
 /// `r_outer` around `(cx, cy)`, spanning `a0..a0 + sweep` (radians, 0 at 12 o'clock, clockwise).
 /// Used by pie and doughnut slices, the only non-rectangular shapes this module bands.
+///
+/// The sector is split into radial quads (triangles for a full pie slice): each piece is convex,
+/// so clipping it to a band slab stays convex and the screen painter's convex polygon fast path
+/// applies. One polygon for the whole clipped band would be concave with arc vertices that are
+/// not the paired top/baseline points the screen's area mesh assumes.
 pub(crate) fn wedge_bands(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32, sweep: f32, gradient: &ChartGradient) -> Option<Vec<Prim>> {
     if !(cx.is_finite() && cy.is_finite() && r_outer.is_finite() && r_inner.is_finite()) || r_outer <= 0.0 || sweep.abs() <= EPS {
         return None;
@@ -118,22 +135,28 @@ pub(crate) fn wedge_bands(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32,
     let (angle, stops) = linear(gradient)?;
     let inner = r_inner.max(0.0).min(r_outer);
     let dir = direction(angle);
-    // The sector outline is the subject: the outer arc, then the inner arc back (or the centre
-    // for a full pie slice). The bands are convex slabs clipped against it.
-    let steps = ((r_outer * sweep.abs() / 2.0).ceil() as usize).clamp(4, 256);
+    let steps = wedge_steps(r_outer, sweep);
     let at = |r: f32, a: f32| [cx + r * a.sin(), cy - r * a.cos()];
-    let mut poly: Vec<[f32; 2]> = (0..=steps).map(|k| at(r_outer, a0 + sweep * k as f32 / steps as f32)).collect();
-    if inner > 0.0 {
-        poly.extend((0..=steps).rev().map(|k| at(inner, a0 + sweep * k as f32 / steps as f32)));
-    } else {
-        poly.push([cx, cy]);
-    }
+    let angle_at = |k: usize| a0 + sweep * k as f32 / steps as f32;
+    let mut pieces: Vec<(Vec<[f32; 2]>, f32, f32)> = Vec::with_capacity(steps);
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;
-    for p in &poly {
-        let d = p[0] * dir[0] + p[1] * dir[1];
-        lo = lo.min(d);
-        hi = hi.max(d);
+    for k in 0..steps {
+        let (a_0, a_1) = (angle_at(k), angle_at(k + 1));
+        let piece = if inner > 0.0 {
+            vec![at(r_outer, a_0), at(r_outer, a_1), at(inner, a_1), at(inner, a_0)]
+        } else {
+            vec![at(r_outer, a_0), at(r_outer, a_1), [cx, cy]]
+        };
+        let (mut p_lo, mut p_hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for p in &piece {
+            let d = p[0] * dir[0] + p[1] * dir[1];
+            p_lo = p_lo.min(d);
+            p_hi = p_hi.max(d);
+        }
+        lo = lo.min(p_lo);
+        hi = hi.max(p_hi);
+        pieces.push((piece, p_lo, p_hi));
     }
     if hi - lo <= EPS {
         return None;
@@ -144,9 +167,15 @@ pub(crate) fn wedge_bands(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32,
         let t0 = lo + step * i as f32;
         let t1 = if i + 1 == BANDS { hi } else { t0 + step };
         let fill = color_at(&stops, ((t0 + t1) * 0.5 - lo) / (hi - lo));
-        let band = clip(&clip(&poly, dir, t0, true), dir, t1, false);
-        if band.len() >= 3 {
-            out.push(Prim::Polygon { pts: band, fill, stroke: None });
+        for (piece, p_lo, p_hi) in &pieces {
+            // A piece outside the slab contributes nothing.
+            if *p_hi < t0 - EPS || *p_lo > t1 + EPS {
+                continue;
+            }
+            let band = clip(&clip(piece, dir, t0, true), dir, t1, false);
+            if band.len() >= 3 {
+                out.push(Prim::Polygon { pts: band, fill, stroke: None });
+            }
         }
     }
     (!out.is_empty()).then_some(out)

@@ -283,7 +283,14 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let turned: Vec<Vec<[f32; 2]>> = paths.iter().map(|path| path.points.iter().map(|&[px, py]| turn([x + px, y + py])).collect()).collect();
         for (i, path) in paths.iter().enumerate() {
             if !path.closed {
-                if let Some((c, width)) = line {
+                // An imported open preset (`line`, `straightConnector1`) with an automatic colour
+                // has no resolved `line`; the pre-preset `ShapeKind::Line` branch drew it in
+                // black, so keep that default. An explicit `no_line` still suppresses it.
+                let stroke = line.or_else(|| {
+                    (!shp.format.no_line && matches!(shp.line, gridcraft_model::Color::Auto))
+                        .then_some(([0, 0, 0], (0.75 * b.k).max(0.25)))
+                });
+                if let Some((c, width)) = stroke {
                     pg.polyline(&turned[i], width, c, &[]);
                 }
                 continue;

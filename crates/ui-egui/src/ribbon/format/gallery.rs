@@ -41,6 +41,10 @@ pub(super) fn strip(ui: &mut Ui, tiles: &[Tile], glyph_size: f32, enabled: bool,
                 if response.hovered() && enabled {
                     ui.painter().rect_filled(rect, 4.0, t.hover);
                 }
+                if response.has_focus() {
+                    // Show keyboard focus without a pointer: the active tile must be identifiable.
+                    ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+                }
                 let face = rect.shrink(2.0);
                 ui.painter().rect_filled(face, 3.0, tile.fill);
                 ui.painter().rect_stroke(face, 3.0, Stroke::new(1.0, tile.border), StrokeKind::Inside);
@@ -58,6 +62,9 @@ pub(super) fn strip(ui: &mut Ui, tiles: &[Tile], glyph_size: f32, enabled: bool,
             let (rect, response) = ui.allocate_exact_size(vec2(MORE_W, TILE), Sense::click());
             if response.hovered() && enabled {
                 ui.painter().rect_filled(rect, 4.0, t.hover);
+            }
+            if response.has_focus() {
+                ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
             }
             icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(10.0, 10.0)), Icon::Chevron, t.text_dim);
             let name = tr(ui, "More");

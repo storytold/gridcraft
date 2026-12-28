@@ -22,10 +22,17 @@ selection, instead of silently formatting its highlighted source cells. Chart
 text styles inherit the chart-wide style; cell formatting is unchanged once
 chart selection is released. The chart context menu offers element-relevant
 formatting and deletion actions and preserves Select Data and chart-kind controls.
-Legend and trendline-label groups can be positioned by dragging the group.
+Legend and trendline-label groups can be positioned by dragging the group. A legend
+can be dragged only while it overlaps the plot area: with "Show legend without
+overlapping the plot area" enabled, dragging the legend moves the chart instead, so
+clear that option on the legend's options page first.
 
-This is not full Excel formatting parity: error bars, 3-D, arbitrary per-point
-selection/styles and the complete data-label layout model are not implemented.
+This is not full Excel formatting parity: error bars, 3-D and the complete
+data-label layout model are not implemented. Clicking a point does not select it
+individually; choose points by number in the pane's Point selector (0 is All). For a
+point, the selector sets its fill, border and marker where the series type supports
+them, and sets its data-label content, position, number format and delete toggle.
+Point styles for treemap and waterfall series are not modelled.
 Chart areas, plot areas, series and text expose their supported effects controls,
 including shadow and glow; true Gaussian blur, text inner shadow, soft edge,
 reflection, and shadow align/rotate remain unsupported.

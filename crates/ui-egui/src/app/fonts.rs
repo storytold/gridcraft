@@ -28,7 +28,23 @@ impl SheetApp {
             names.push(d.wb.theme.minor_font.clone());
             // Text boxes and shapes name their own typefaces.
             names.extend(d.wb.sheets.iter().flat_map(|sh| sh.shapes.iter().filter_map(|s| s.format.font.clone())));
-            names.extend(d.wb.sheets.iter().flat_map(|sh| sh.charts.iter().flat_map(|c| c.format.text.values().filter_map(|t| t.name.clone()))));
+            names.extend(d.wb.sheets.iter().flat_map(|sh| sh.charts.iter().flat_map(|c| {
+                // Text roles plus every data-label formatting block the renderer paints: the
+                // chart-wide label options (and point overrides), and each series' own
+                // `data_labels` block and point overrides.
+                let mut fonts: Vec<String> = c.format.text.values().filter_map(|t| t.name.clone()).collect();
+                if let Some(options) = &c.format.data_label_options {
+                    fonts.extend(options.text.name.clone());
+                    fonts.extend(options.points.values().filter_map(|p| p.text.name.clone()));
+                }
+                for style in c.format.series.values() {
+                    if let Some(labels) = &style.data_labels {
+                        fonts.extend(labels.text.name.clone());
+                        fonts.extend(labels.points.values().filter_map(|p| p.text.name.clone()));
+                    }
+                }
+                fonts
+            })));
         }
         names
     }

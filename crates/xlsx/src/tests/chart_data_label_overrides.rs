@@ -115,13 +115,13 @@ fn point_position_number_format_fill_and_text_round_trip() {
 fn series_point_labels_stay_with_their_series() {
     let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:dLbl><c:idx val="1"/><c:showVal val="0"/><c:dLblPos val="inEnd"/></c:dLbl></c:dLbls></c:ser><c:dLbls><c:dLbl><c:idx val="1"/><c:showVal val="1"/><c:dLblPos val="outEnd"/></c:dLbl><c:dLbl><c:idx val="2"/><c:showSerName val="1"/></c:dLbl><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLegendKey val="0"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
     let ch = read(xml);
-    let labels = ch.format.data_label_options.expect("data label options");
-    assert_eq!(labels.points[&1].show_value, Some(true), "the group keeps its own point");
-    assert_eq!(labels.points[&1].position.as_deref(), Some("outsideEnd"));
-    assert_eq!(labels.points[&2].show_series_name, Some(true));
+    // The group `dLbls` states only default content, so it leaves no chart-wide options behind;
+    // its point entries move to the member series.
+    assert!(ch.format.data_label_options.is_none(), "group points move to the member series");
     let series = ch.format.series[&0].data_labels.as_ref().expect("series-owned labels");
-    assert_eq!(series.points[&1].show_value, Some(false), "the series override is separate");
+    assert_eq!(series.points[&1].show_value, Some(false), "the series override wins over the group point");
     assert_eq!(series.points[&1].position.as_deref(), Some("insideEnd"));
+    assert_eq!(series.points[&2].show_series_name, Some(true), "series 0 inherits the group point 2");
 }
 
 /// A point-only series `dLbls` must not turn the group's category labels into values: it only
