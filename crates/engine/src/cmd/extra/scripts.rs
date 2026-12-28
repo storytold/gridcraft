@@ -150,6 +150,7 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
     let journal_parent = s.journal_nesting;
     s.journal_nesting = s.journal_nesting.saturating_add(1);
     let saved = s.doc().ok().map(|d| (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.undo.clone(), d.redo.clone()));
+    let clipboard = (s.clipboard.clone(), s.clipboard_writes);
     let run = run_steps(s, &steps);
     s.journal_nesting = journal_parent;
     if run.is_err()
@@ -167,6 +168,8 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         d.redo = redo;
         d.calc.rebuild(&d.wb);
         d.revision += 1;
+        // Nothing journals a failed script, so neither its copies nor its cuts stay.
+        (s.clipboard, s.clipboard_writes) = clipboard;
     }
     let (n, ran_steps, journal_steps) = run?;
     if s.recorder.is_some() {

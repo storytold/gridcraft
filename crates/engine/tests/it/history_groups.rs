@@ -637,3 +637,18 @@ fn a_rollback_does_not_bring_back_a_copy_cancelled_while_debugging() {
     on(&mut s, one, "history.endGroup", json!({"group": g, "rollback": true}));
     assert_eq!(copied(&s), "");
 }
+
+/// A script that fails takes back what it did, its copies and cuts included: nothing journals them.
+#[test]
+fn a_failed_script_leaves_the_clipboard_as_it_was() {
+    let (mut s, one, two) = two_workbooks();
+    let g = on(&mut s, one, "history.beginGroup", json!({}))["group"].clone();
+    for step in ["edit.copy", "edit.clearClipboard"] {
+        let steps = json!([{"command": step, "params": {}}, {"command": "no.such", "params": {}}]);
+        on(&mut s, two, "history.list", json!({}));
+        assert!(s.execute("automate.runScript", json!({"commands": steps})).is_err());
+        assert_eq!(copied(&s), "one", "{step}");
+    }
+    on(&mut s, one, "history.endGroup", json!({"group": g, "rollback": true}));
+    assert_eq!((copied(&s), copied(&replay(&s))), ("one", "one"));
+}

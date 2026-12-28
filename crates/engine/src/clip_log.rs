@@ -24,8 +24,9 @@ impl ClipLog {
 
     /// Whether a rollback could still bring back a copy after one in `group` is cancelled now.
     pub fn can_bring_back(&self, group: Option<u64>) -> bool {
-        let cancelled = self.0.last().is_some_and(|step| step.group == group && step.clipboard.is_none());
-        !cancelled && self.0.iter().any(|step| step.clipboard.is_some())
+        // The group's own last step stays, so what came before it is hidden.
+        let from = self.0.iter().rposition(|step| step.group == group).unwrap_or(0);
+        self.0.iter().skip(from).any(|step| step.clipboard.is_some())
     }
 
     /// A command in `group` (`None`: in none) left this on the clipboard.
