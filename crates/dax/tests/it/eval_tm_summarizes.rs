@@ -1783,6 +1783,36 @@ mod inner {
     }
 
     #[test]
+    fn summarize_and_groupby_charge_group_payload_while_building_groups() {
+        // A related 1 MiB payload cloned into each of 1000 groups would retain about 2 GiB before
+        // the output-row loop; group construction enforces the budget as it inserts groups.
+        let payload = "x".repeat(1024 * 1024);
+        let mut model = DataModel {
+            tables: vec![
+                table("Fact", vec![column("Id", "Int64"), column("ProductKey", "Int64")], (1..=1000).map(|id| vec![int(id), int(1)]).collect()),
+                table("Product", vec![column("ProductKey", "Int64"), column("Payload", "String")], vec![vec![int(1), Scalar::String(payload)]]),
+            ],
+            relationships: vec![Relationship {
+                from_table: "Fact".into(),
+                from_column: "ProductKey".into(),
+                to_table: "Product".into(),
+                to_column: "ProductKey".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        for source in
+            ["SUMMARIZE(Fact, Fact[Id], Product[Payload], \"N\", 1)", "GROUPBY(Fact, Fact[Id], Product[Payload], \"N\", COUNTROWS(CURRENTGROUP()))"]
+        {
+            let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parses")).expect("binds");
+            let error = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect_err("group payload budget");
+            assert!(error.to_string().contains("too large to materialize"), "{source}: {error}");
+        }
+    }
+
+    #[test]
     fn summarize_columns_charges_every_candidate_before_it_is_cloned() {
         // One wide value crossed with many values of a second column clones the wide payload once
         // per candidate, so the candidates are charged against the budget as they are built.

@@ -42,6 +42,16 @@ fn charge_summarize_bytes(retained: &mut usize, row: &[Scalar], name: &str) -> R
     Ok(())
 }
 
+/// Approximate bytes of one folded group key, charged alongside the representative group values.
+fn key_bytes(key: &[ScalarKey]) -> usize {
+    key.iter().fold(0usize, |total, value| {
+        total.saturating_add(match value {
+            ScalarKey::String(text) => text.len() + 24,
+            _ => 32,
+        })
+    })
+}
+
 /// Charges a table returned through an early (table-only or aggregate-only) path against the same
 /// retained-payload budget the row loops use.
 fn check_table_payload(table: &TableValue, name: &str) -> Result<(), EvalError> {
@@ -828,22 +838,41 @@ type GroupDetail = (Vec<Scalar>, Vec<usize>);
 
 /// Groups the rows of `table` by `columns`; each entry holds the group values and the source row
 /// indices.
-fn group_details(ev: &Evaluator<'_>, table: &TableValue, columns: &[ColumnRef], filters: &FilterContext) -> Result<Vec<GroupDetail>, EvalError> {
+fn group_details(
+    ev: &Evaluator<'_>,
+    table: &TableValue,
+    columns: &[ColumnRef],
+    filters: &FilterContext,
+    name: &str,
+) -> Result<Vec<GroupDetail>, EvalError> {
     // Resolve every column and the related-table key maps once, then read them per row instead of
     // re-resolving relationships and scanning the related table for each row.
     let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column, filters)).collect();
     let mut related_keys: RelatedKeyCache = BTreeMap::new();
     let mut groups: BTreeMap<Vec<ScalarKey>, GroupDetail> = BTreeMap::new();
+    let mut retained = 0usize;
     for (row_index, row) in table.rows.iter().enumerate() {
         let mut values = Vec::with_capacity(accesses.len());
         for access in &accesses {
             values.push(group_value(ev, row, access, &mut related_keys)?);
         }
         let key: Vec<ScalarKey> = group_key(&values);
-        groups.entry(key).or_insert_with(|| (values, Vec::new())).1.push(row_index);
-    }
-    if groups.len() > MAX_GROUP_ROWS {
-        return Err(EvalError::new("grouping produced too many groups"));
+        if let Some((_, group_rows)) = groups.get_mut(&key) {
+            group_rows.push(row_index);
+            continue;
+        }
+        // Charge the group before retaining it: the representative values and the folded key each
+        // clone wide payloads (`Product[Payload]`), so a large group count alone would retain
+        // gigabytes before the output-row loop applies its budget.
+        if groups.len() >= MAX_GROUP_ROWS {
+            return Err(EvalError::new("grouping produced too many groups"));
+        }
+        charge_summarize_bytes(&mut retained, &values, name)?;
+        retained = retained.saturating_add(key_bytes(&key));
+        if retained > MAX_SUMMARIZE_BYTES {
+            return Err(EvalError::new(format!("{name} result is too large to materialize")));
+        }
+        groups.insert(key, (values, vec![row_index]));
     }
     let mut details: Vec<GroupDetail> = groups.into_values().collect();
     details.sort_by(|left, right| compare_values(&left.0, &right.0));
@@ -1170,7 +1199,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         let inherited = validation_filters.clone();
         apply_table_values(ev, &table, &mut validation_filters, Some(&inherited), false, true, false)?;
     }
-    let details = group_details(ev, &table, &layout.columns, &ctx.filters)?;
+    let details = group_details(ev, &table, &layout.columns, &ctx.filters, "SUMMARIZE")?;
     let mut rows: Vec<SummaryRow> =
         details.iter().map(|(values, group_rows)| (values.clone(), vec![true; layout.columns.len()], group_rows.clone())).collect();
     if !layout.levels.is_empty() {
@@ -1275,7 +1304,7 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
             return Err(EvalError::new(format!("column [{}] is specified more than once", column.name)));
         }
     }
-    let details = group_details(ev, &table, &columns, &ctx.filters)?;
+    let details = group_details(ev, &table, &columns, &ctx.filters, "GROUPBY")?;
     let mut output_columns: Vec<TableColumn> = columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
     for (name, _) in &parsed.expressions {
         output_columns.push(TableColumn { name: name.clone() });
