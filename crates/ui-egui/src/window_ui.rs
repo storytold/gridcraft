@@ -333,6 +333,7 @@ mod tests {
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
         let mut app = SheetApp::new(session, Default::default());
+        app.follow_active_window();
         app.run("view.newWindow", serde_json::json!({})).unwrap();
         let active = app.session.active_window().unwrap();
         let other = app.session.windows().iter().map(|w| w.id).find(|id| *id != active).unwrap();
