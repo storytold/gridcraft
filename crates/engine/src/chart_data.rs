@@ -4,7 +4,7 @@
 
 use gridcraft_core::{CellRef, RangeRef, col_to_letters};
 use gridcraft_formula::{Expr, RefKind, SheetSel, parse, quote_sheet};
-use gridcraft_model::{Chart, Series, Workbook};
+use gridcraft_model::{Chart, ChartKind, Series, Workbook};
 
 /// Most series a chart takes from a dragged block (Excel's limit per chart).
 pub const MAX_SERIES: u32 = 255;
@@ -27,6 +27,26 @@ pub struct ChartData {
 }
 
 impl ChartData {
+    /// Independent X references on the values sheet, once per distinct block. A narrower
+    /// preview drops trailing series. Added series inherit the first X, already outlined.
+    pub fn scatter_x(&self, wb: &Workbook, home: usize, chart: &Chart) -> Vec<RangeRef> {
+        if !scatter(chart) {
+            return Vec::new();
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut ranges = Vec::new();
+        for series in chart.series.iter().take(self.count(self.values) as usize) {
+            if let Some((sheet, x)) = series.categories.as_deref().and_then(|text| block(wb, home, text))
+                && sheet == self.sheet
+                && (x.width() == 1 || x.height() == 1)
+                && seen.insert(x)
+            {
+                ranges.push(x);
+            }
+        }
+        ranges
+    }
+
     /// The blocks after the values move to `to`: category labels keep their column (row) and
     /// span the new points, and names keep their row (column) and span the new series.
     pub fn moved(&self, to: RangeRef) -> ChartData {
@@ -102,23 +122,10 @@ pub fn chart_data(wb: &Workbook, home: usize, chart: &Chart) -> Option<ChartData
             return None;
         }
     }
-    // Category labels shared by every series, in one line beside the points. Compared as blocks,
-    // not text: `=Sheet1!$A$2:$A$4` and `Sheet1!$A$2:$A$4` are the same labels.
-    let cats = |se: &Series| se.categories.as_deref().and_then(|t| block(wb, home, t));
-    if let Some((s, c)) = cats(first)
-        && s == sheet
-        && chart.series.iter().all(|se| cats(se) == Some((s, c)))
-    {
-        let lines_up = if by_rows {
-            c.height() == 1
-                && (c.start.col, c.end.col) == (values.start.col, values.end.col)
-                && !(values.start.row..=values.end.row).contains(&c.start.row)
-        } else {
-            c.width() == 1
-                && (c.start.row, c.end.row) == (values.start.row, values.end.row)
-                && !(values.start.col..=values.end.col).contains(&c.start.col)
-        };
-        data.categories = lines_up.then_some(c);
+    // Scatter stores X coordinates in the category field. Even when every X lines up
+    // with Y, dragging Y must never rewrite those coordinates.
+    if !scatter(chart) {
+        data.categories = aligned_categories(wb, home, chart, &data);
     }
     // A name cell for every series, all in one line beside the values.
     let names: Option<Vec<CellRef>> = chart
@@ -139,6 +146,30 @@ pub fn chart_data(wb: &Workbook, home: usize, chart: &Chart) -> Option<ChartData
         data.names = lines_up.then(|| RangeRef::new(*a, *b));
     }
     Some(data)
+}
+
+fn scatter(chart: &Chart) -> bool {
+    matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines)
+}
+
+/// Compare blocks so references with and without a leading equals sign agree.
+fn aligned_categories(wb: &Workbook, home: usize, chart: &Chart, data: &ChartData) -> Option<RangeRef> {
+    let cats = |se: &Series| se.categories.as_deref().and_then(|t| block(wb, home, t));
+    let (sheet, c) = cats(chart.series.first()?)?;
+    if sheet != data.sheet || !chart.series.iter().skip(1).all(|se| cats(se) == Some((sheet, c))) {
+        return None;
+    }
+    let values = data.values;
+    let lines_up = if data.by_rows {
+        c.height() == 1
+            && (c.start.col, c.end.col) == (values.start.col, values.end.col)
+            && !(values.start.row..=values.end.row).contains(&c.start.row)
+    } else {
+        c.width() == 1
+            && (c.start.row, c.end.row) == (values.start.row, values.end.row)
+            && !(values.start.col..=values.end.col).contains(&c.start.col)
+    };
+    lines_up.then_some(c)
 }
 
 /// Why [`with_values`] refused.
@@ -206,8 +237,10 @@ pub fn with_values(wb: &Workbook, home: usize, chart: &Chart, to: RangeRef) -> R
         })
         .collect();
     if out.source.is_some() {
-        let all = [moved.categories, moved.names].into_iter().flatten().fold(to, |a, r| a.union(&r));
-        out.source = Some(format!("{q}!{}", all.a1()));
+        // Switch Row/Column can only rebuild a scatter chart from a shared, aligned X line.
+        let labels = if scatter(chart) { aligned_categories(wb, home, &out, &moved) } else { moved.categories };
+        let all = [labels, moved.names].into_iter().flatten().fold(to, |a, r| a.union(&r));
+        out.source = (!scatter(chart) || labels.is_some()).then(|| format!("{q}!{}", all.a1()));
     }
     Ok(out)
 }

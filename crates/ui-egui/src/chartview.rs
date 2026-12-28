@@ -6,7 +6,8 @@ use std::sync::Arc;
 use egui::epaint::{PathShape, PathStroke};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use gridcraft_chart::{ChartLabels, HAlign, Prim, VAlign};
-use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
+use gridcraft_engine::core::RangeRef;
+use gridcraft_engine::model::{Anchor, Chart, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
 use crate::grid::Geo;
@@ -305,8 +306,8 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         return painted;
     }
     // Source outlines stay in cell space beneath every floating object.
-    if let Some((_, data)) = selected_chart_data(app, geo, wb, si, sh, p.clip_rect()) {
-        paint_chart_data(p, geo, sh, &data);
+    if let Some((chart, data)) = selected_chart_data(app, geo, wb, si, sh, p.clip_rect()) {
+        paint_chart_data(p, geo, sh, &data, data.scatter_x(wb, si, chart));
     } else if let Some(ch) = sh.charts.iter().find(|ch| app.selected_chart() == Some(ch.id))
         && anchor_rect(geo, sh, &ch.anchor).intersects(p.clip_rect())
     {
@@ -580,14 +581,14 @@ const DATA_HANDLES: [crate::objects::Handle; 4] =
 /// The selected chart and its data as blocks on sheet `si` (`sh`), while the chart lies on screen
 /// within `clip`: the blocks a drag of its values outline previews, else where they are. `None`
 /// when no chart is selected, its data is on another sheet or its series are not one block.
-pub(crate) fn selected_chart_data(
+pub(crate) fn selected_chart_data<'a>(
     app: &SheetApp,
     geo: &Geo,
     wb: &Workbook,
     si: usize,
-    sh: &Sheet,
+    sh: &'a Sheet,
     clip: Rect,
-) -> Option<(u32, gridcraft_engine::chart_data::ChartData)> {
+) -> Option<(&'a Chart, gridcraft_engine::chart_data::ChartData)> {
     if objects_hidden(wb) {
         return None;
     }
@@ -602,7 +603,7 @@ pub(crate) fn selected_chart_data(
         return None;
     }
     let data = gridcraft_engine::chart_data::chart_data(wb, si, ch).filter(|d| d.sheet == si)?;
-    Some((id, dragged.flatten().map_or(data, |to| data.moved(to))))
+    Some((ch, dragged.flatten().map_or(data, |to| data.moved(to))))
 }
 
 /// Where the handle on corner `h` of the values outline `rr` is painted.
@@ -610,13 +611,15 @@ fn data_handle_rect(h: crate::objects::Handle, rr: Rect) -> Rect {
     Rect::from_center_size(h.pos(rr), vec2(7.0, 7.0))
 }
 
-/// Outlines a chart's data as Excel does: series names in red, category labels in purple and
+/// Outlines a chart's data as Excel does: series names in red, category labels or X in purple and
 /// values in blue (#4390), with a handle on each corner of the values (#4389). Each pane clips
 /// its own part, so frozen panes show the block once.
-fn paint_chart_data(p: &Painter, geo: &Geo, sh: &Sheet, data: &gridcraft_engine::chart_data::ChartData) {
+fn paint_chart_data(p: &Painter, geo: &Geo, sh: &Sheet, data: &gridcraft_engine::chart_data::ChartData, x: Vec<RangeRef>) {
     let t = Tokens::get(p.ctx());
-    let blocks = [(data.names, 1, false), (data.categories, 2, false), (Some(data.values), 0, true)];
-    for (range, color, handles) in blocks.into_iter().filter_map(|(r, c, h)| r.map(|r| (r, t.ref_color(c, true), h))) {
+    let labels = data.categories.into_iter().chain(x);
+    let blocks = data.names.into_iter().map(|r| (r, 1, false)).chain(labels.map(|r| (r, 2, false))).chain([(data.values, 0, true)]);
+    for (range, index, handles) in blocks {
+        let color = t.ref_color(index, true);
         let rr = geo.range_rect(sh, range);
         for pane in geo.range_panes(range) {
             let pp = p.with_clip_rect(pane.intersect(p.clip_rect()));
@@ -639,7 +642,7 @@ pub fn chart_data_handle(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Opti
         return None;
     }
     let wb = &app.session.active()?.wb;
-    let (id, data) = selected_chart_data(app, geo, wb, wb.active_sheet(), sh, geo.cells)?;
+    let (chart, data) = selected_chart_data(app, geo, wb, wb.active_sheet(), sh, geo.cells)?;
     let rr = geo.range_rect(sh, data.values);
     // Only a corner some pane paints: with frozen panes, a corner scrolled under the frozen band
     // is hidden, and the frozen cells it lies under keep the press.
@@ -650,7 +653,7 @@ pub fn chart_data_handle(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Opti
         .map(|h| (h, h.pos(rr).distance(p)))
         .filter(|(_, d)| *d <= DATA_HANDLE_REACH)
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(h, _)| (id, data.values, h))
+        .map(|(h, _)| (chart.id, data.values, h))
 }
 
 /// Where object `o` sits on the sheet (logical coordinates), when it exists on `sh`.
