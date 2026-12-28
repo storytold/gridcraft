@@ -495,8 +495,8 @@ fn rasterize_with_budget_status(prims: &[Prim], w: u32, h: u32, background: Rgba
                 }
             }
             Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback: _, fallback_clip: _, decorative: _ } => {
-                // An invisible or degenerate picture draws nothing, so it must not spend the
-                // decoded-image allowance or mark the checked raster incomplete.
+                // An invisible, degenerate, or fully off-canvas picture draws nothing, so it must
+                // not spend the decoded-image allowance or mark the checked raster incomplete.
                 if !alpha.is_finite()
                     || *alpha <= 0.0
                     || !x.is_finite()
@@ -505,6 +505,10 @@ fn rasterize_with_budget_status(prims: &[Prim], w: u32, h: u32, background: Rgba
                     || !h.is_finite()
                     || *w <= 0.0
                     || *h <= 0.0
+                    || *x + *w <= 0.0
+                    || *x >= cv.w as f32
+                    || *y + *h <= 0.0
+                    || *y >= cv.h as f32
                 {
                     continue;
                 }
@@ -617,6 +621,10 @@ mod tests {
         }
         let (_, complete) = rasterize_with_budget_status(&[invisible], 24, 8, [0, 0, 0, 255], 1);
         assert!(complete, "a zero-opacity picture does not trigger an image-budget refusal");
+        // Control: a picture entirely outside the canvas draws no pixel and costs no allowance.
+        let off_canvas = prim(&second, 100.0);
+        let (_, complete) = rasterize_with_budget_status(&[off_canvas], 24, 8, [0, 0, 0, 255], 1);
+        assert!(complete, "an off-canvas picture does not trigger an image-budget refusal");
     }
 
     #[test]
