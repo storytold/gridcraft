@@ -259,6 +259,53 @@ fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decode
     Some((rgba.into_raw(), pw, ph))
 }
 
+/// Scales primitive geometry and stroke/font lengths by `scale` (chart points -> fallback bitmap
+/// pixels) so the bitmap stretched over the chart frame lines up with the separately drawn vector
+/// text labels. Text primitives are left untouched; the rasteriser skips them.
+fn scale_prims(prims: &[gridcraft_chart::Prim], scale: f32) -> Vec<gridcraft_chart::Prim> {
+    use gridcraft_chart::Prim;
+    let pts = |pts: &[[f32; 2]]| pts.iter().map(|&[x, y]| [x * scale, y * scale]).collect::<Vec<_>>();
+    let stroke = |stroke: &Option<(gridcraft_chart::Rgba, f32)>| stroke.map(|(color, width)| (color, width * scale));
+    prims
+        .iter()
+        .map(|p| match p {
+            Prim::Rect { x, y, w, h, fill, stroke: s, radius } => {
+                Prim::Rect { x: x * scale, y: y * scale, w: w * scale, h: h * scale, fill: *fill, stroke: stroke(s), radius: radius * scale }
+            }
+            Prim::Line { pts: line, color, width, dash } => Prim::Line { pts: pts(line), color: *color, width: width * scale, dash: *dash },
+            Prim::Polygon { pts: poly, fill, stroke: s } => Prim::Polygon { pts: pts(poly), fill: *fill, stroke: stroke(s) },
+            Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, fill, stroke: s } => Prim::Wedge {
+                cx: cx * scale,
+                cy: cy * scale,
+                r_outer: r_outer * scale,
+                r_inner: r_inner * scale,
+                a0: *a0,
+                a1: *a1,
+                fill: *fill,
+                stroke: stroke(s),
+            },
+            Prim::Circle { cx, cy, r, fill, stroke: s } => {
+                Prim::Circle { cx: cx * scale, cy: cy * scale, r: r * scale, fill: *fill, stroke: stroke(s) }
+            }
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback, fallback_clip, decorative } => Prim::Image {
+                x: x * scale,
+                y: y * scale,
+                w: w * scale,
+                h: h * scale,
+                data: data.clone(),
+                mime: mime.clone(),
+                alpha: *alpha,
+                source: *source,
+                clip: clip.as_ref().map(|c| std::sync::Arc::new(pts(c))),
+                fallback: *fallback,
+                fallback_clip: fallback_clip.as_ref().map(|c| pts(c)),
+                decorative: *decorative,
+            },
+            Prim::Text { .. } => p.clone(),
+        })
+        .collect()
+}
+
 /// Draws charts, pictures, shapes and sparklines overlapping the body block of a page.
 /// `pics` memoizes decoded pictures for the whole render (one page at a time draws each
 /// picture again, but the decode happens once).
@@ -345,7 +392,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 let scale = (max_side / r.2.max(r.3).max(1.0)).min(2.0);
                 let wpx = (r.2 * scale).round().clamp(1.0, max_side) as u32;
                 let hpx = (r.3 * scale).round().clamp(1.0, max_side) as u32;
-                let (rgba, complete) = gridcraft_chart::rasterize_checked(&prims, wpx, hpx, [255, 255, 255, 255]);
+                // The bitmap is stretched over the chart frame, so its geometry must be rendered
+                // in bitmap pixels: scale the non-text primitives to match while the vector text
+                // labels stay in chart points under the same frame transform.
+                let raster_prims = scale_prims(&prims, scale as f32);
+                let (rgba, complete) = gridcraft_chart::rasterize_checked(&raster_prims, wpx, hpx, [255, 255, 255, 255]);
                 if !complete {
                     // Past the scan allowance the buffer is only a partial drawing: decline it
                     // rather than placing a half-drawn chart with complete labels over it.
@@ -532,5 +583,43 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let [tx, ty] = turn([lx, yy]);
         pg.text_rotated_with_direction(Baseline { origin: Point::new(tx, ty), angle }, size, font, color, &l.text, l.direction);
         yy += size * 1.2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scale_prims;
+    use gridcraft_chart::Prim;
+
+    #[test]
+    fn fallback_raster_primitives_scale_into_bitmap_pixels() {
+        let prims = vec![
+            Prim::Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0, fill: Some([1, 2, 3, 255]), stroke: Some(([4, 5, 6, 255], 1.0)), radius: 0.5 },
+            Prim::Line { pts: vec![[1.0, 2.0], [3.0, 4.0]], color: [0, 0, 0, 255], width: 2.0, dash: false },
+            Prim::Circle { cx: 5.0, cy: 6.0, r: 2.0, fill: Some([0, 0, 255, 255]), stroke: Some(([0, 0, 0, 255], 1.0)) },
+        ];
+        let out = scale_prims(&prims, 2.0);
+        match &out[0] {
+            Prim::Rect { x, y, w, h, stroke, radius, .. } => {
+                assert_eq!((*x, *y, *w, *h), (2.0, 4.0, 6.0, 8.0));
+                assert_eq!(*radius, 1.0);
+                assert_eq!(stroke.map(|(_, width)| width), Some(2.0));
+            }
+            other => panic!("expected a scaled rect, got {other:?}"),
+        }
+        match &out[1] {
+            Prim::Line { pts, width, .. } => {
+                assert_eq!(pts, &vec![[2.0, 4.0], [6.0, 8.0]]);
+                assert_eq!(*width, 4.0);
+            }
+            other => panic!("expected a scaled line, got {other:?}"),
+        }
+        match &out[2] {
+            Prim::Circle { cx, cy, r, stroke, .. } => {
+                assert_eq!((*cx, *cy, *r), (10.0, 12.0, 4.0));
+                assert_eq!(stroke.map(|(_, width)| width), Some(2.0));
+            }
+            other => panic!("expected a scaled circle, got {other:?}"),
+        }
     }
 }

@@ -328,6 +328,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         style.base_fill_color = None;
     }
     crate::chart::sanitize_chart_format(&mut format);
+    strip_picture_fills(&mut format);
     // The horizontal gridlines are the value axis's `majorGridlines`, exactly what the writer
     // emitted; the parsed chart's default would otherwise turn them on after every save. Pick the
     // axis the same way `role_axis(true)` does — a scaling child first, the id fallback only
@@ -361,6 +362,38 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         pivot: None,
         format,
     })
+}
+
+/// ChartEx regeneration writes no picture fills, so drop any picture fill admitted by a GridCraft
+/// extension instead of carrying state the writer would silently lose on save.
+fn strip_picture_fills(format: &mut gridcraft_model::ChartFormat) {
+    fn surface(surface: &mut gridcraft_model::ChartSurface) {
+        surface.picture = None;
+    }
+    fn text(text: &mut gridcraft_model::ChartTextFormat) {
+        text.picture = None;
+    }
+    surface(&mut format.chart_area);
+    surface(&mut format.plot_area);
+    surface(&mut format.legend);
+    for role in format.text.values_mut() {
+        text(role);
+    }
+    if let Some(options) = format.data_label_options.as_mut() {
+        surface(&mut options.fill);
+        text(&mut options.text);
+        for point in options.points.values_mut() {
+            surface(&mut point.fill);
+            text(&mut point.text);
+        }
+    }
+    for style in format.series.values_mut() {
+        style.picture = None;
+        for label in style.label_points.values_mut() {
+            surface(&mut label.fill);
+            text(&mut label.text);
+        }
+    }
 }
 
 pub fn read_chartex(root: &El) -> Option<Chart> {
@@ -1017,5 +1050,25 @@ mod quartile_tests {
         reopened.format.series.get_mut(&0).unwrap().fill_color = None;
         let cleared = write_chartex(&wb, 0, &reopened, &mut Vec::new());
         assert!(!cleared.contains("FF0000"), "clearing the override drops the red fill: {cleared}");
+    }
+
+    #[test]
+    fn chartex_import_drops_extension_picture_fills_regeneration_cannot_write() {
+        let fill = gridcraft_model::ChartPictureFill { data: std::sync::Arc::new(vec![1, 2, 3, 4]), mime: "image/png".into(), ..Default::default() };
+        let mut format = gridcraft_model::ChartFormat::default();
+        format.chart_area.picture = Some(fill.clone());
+        format.legend.picture = Some(fill.clone());
+        format.text.insert("title".into(), gridcraft_model::ChartTextFormat { picture: Some(fill.clone()), ..Default::default() });
+        format.series.insert(0, gridcraft_model::ChartSeriesFormat { picture: Some(fill), ..Default::default() });
+        let json = serde_json::to_string(&format).unwrap();
+        let xml = format!(
+            r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"/></cx:plotAreaRegion></cx:plotArea></cx:chart><cx:extLst><cx:ext uri="{{CE01AC23-6FC7-453A-BE98-475249444346}}"><gc:format xmlns:gc="urn:gridcraft:chart-format:1">{json}</gc:format></cx:ext></cx:extLst></cx:chartSpace>"#
+        );
+        let root = crate::xml::parse(xml.as_bytes()).unwrap();
+        let chart = read_chartex(&root).expect("chartex chart");
+        assert!(chart.format.chart_area.picture.is_none(), "chart-area picture is dropped on ChartEx import");
+        assert!(chart.format.legend.picture.is_none(), "legend picture is dropped on ChartEx import");
+        assert!(chart.format.text.values().all(|role| role.picture.is_none()), "text pictures are dropped on ChartEx import");
+        assert!(chart.format.series.values().all(|style| style.picture.is_none()), "series pictures are dropped on ChartEx import");
     }
 }

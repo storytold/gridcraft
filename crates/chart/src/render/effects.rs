@@ -485,15 +485,17 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, budget: &mut rasterfx::
 /// soft edge's three bands, an inner-shadow ring and backdrop copies stay bounded.
 const MAX_VECTOR_OUTLINE_POINTS: usize = 512;
 
-/// Twice the signed area of a closed contour.
-fn outline_area(pts: &[[f32; 2]]) -> f32 {
-    let mut area = 0.0f32;
+/// Unsigned area swept by a closed contour around its first vertex: a baseline-crossing area with
+/// two lobes whose signed areas cancel still counts as fill, while a collapsed outline has none.
+fn outline_fill(pts: &[[f32; 2]]) -> f32 {
+    let Some(&root) = pts.first() else { return 0.0 };
+    let mut total = 0.0f32;
     for i in 0..pts.len() {
         let a = pts[i];
         let b = pts[(i + 1) % pts.len()];
-        area += a[0] * b[1] - b[0] * a[1];
+        total += ((a[0] - root[0]) * (b[1] - root[1]) - (b[0] - root[0]) * (a[1] - root[1])).abs();
     }
-    area * 0.5
+    total * 0.5
 }
 
 /// Simplifies a closed outline to at most [`MAX_VECTOR_OUTLINE_POINTS`] vertices while preserving
@@ -533,7 +535,7 @@ fn bounded_outline(pts: &[[f32; 2]]) -> Option<std::borrow::Cow<'_, [[f32; 2]]>>
             }
         }
     }
-    if kept.len() < 3 || (outline_area(&kept).abs() <= 1e-4 && outline_area(pts).abs() > 1e-4) {
+    if kept.len() < 3 || (outline_fill(&kept) <= 1e-4 && outline_fill(pts) > 1e-4) {
         return None;
     }
     Some(std::borrow::Cow::Owned(kept))
@@ -1165,9 +1167,28 @@ mod tests {
         let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 1.0 }), ..Default::default() };
         let out = fallback_fill(&Shape::Polygon(&pts), FILL, &soft).expect("nonempty area keeps its soft-edge fallback");
         match &out[0] {
-            Prim::Polygon { pts, .. } => assert!(outline_area(pts).abs() > 0.001, "the fallback interior keeps area: {}", outline_area(pts)),
+            Prim::Polygon { pts, .. } => assert!(outline_fill(pts) > 0.001, "the fallback interior keeps area: {}", outline_fill(pts)),
             other => panic!("expected the interior polygon first, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn bounded_outline_keeps_baseline_crossing_lobes_whose_signed_areas_cancel() {
+        // Two equal and opposite area lobes: signed area cancels, but both lobes are visibly
+        // filled, so the simplification must not be mistaken for a collapsed outline.
+        let mut offsets: Vec<f32> = (0..300).map(|i| 10.0 + (i % 9) as f32).collect();
+        offsets.extend(offsets.iter().rev().map(|v| -v).collect::<Vec<_>>());
+        let mut pts: Vec<[f32; 2]> = offsets.iter().enumerate().map(|(i, &o)| [i as f32, 100.0 + o]).collect();
+        pts[1][1] += 0.25;
+        pts.extend((0..600).rev().map(|i| [i as f32, 100.0]));
+        assert!(outline_fill(&pts) > 10.0, "the original outline has two filled lobes");
+        let bounded = bounded_outline(&pts).expect("baseline-crossing lobes are not a collapsed fill");
+        assert!(outline_fill(&bounded) > 10.0, "both lobes survive simplification");
+        let mut out = Vec::new();
+        let mut budget = rasterfx::Budget::default();
+        let shadow = ChartShadow { alpha: Some(100), distance: Some(2.0), direction: Some(0.0), ..Default::default() };
+        outer_shadow(&Shape::Polygon(&pts), &shadow, &mut budget, &mut out);
+        assert!(!out.is_empty(), "the sharp outer shadow survives baseline-crossing simplification");
     }
 
     #[test]
