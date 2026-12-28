@@ -128,14 +128,11 @@ pub(super) fn directory(path: &Path) -> R<PathBuf> {
         a = (a ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
         b = (b ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
     }
-    // Private lease directories cannot coordinate users with separate home accounts.
+    // Separate private registries by the effective account, even with a shared HOME.
     #[cfg(unix)]
-    let directory = {
-        use std::os::unix::fs::MetadataExt;
-        let home = std::env::home_dir().ok_or_else(|| err(70, "Cannot identify sharing account"))?;
-        let uid = home.metadata().map_err(|_| err(70, "Cannot inspect sharing account"))?.uid();
-        std::env::temp_dir().join(format!("gridcraft-vba-sharing-v2-{uid}-{a:016x}{b:016x}"))
-    };
+    let uid = rustix::process::geteuid().as_raw();
+    #[cfg(unix)]
+    let directory = account_directory(uid, a, b);
     #[cfg(not(unix))]
     let directory = std::env::temp_dir().join(format!("gridcraft-vba-sharing-v1-{a:016x}{b:016x}"));
     #[cfg(unix)]
@@ -158,8 +155,8 @@ pub(super) fn directory(path: &Path) -> R<PathBuf> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.uid() != uid || meta.permissions().mode() & 0o077 != 0 {
             return Err(err(70, "File sharing directory is not private"));
         }
     }
@@ -188,4 +185,20 @@ pub(super) fn sidecar(path: &Path, create: bool) -> R<Option<File>> {
         return Err(err(70, "Invalid file sharing sidecar"));
     }
     Ok(Some(file))
+}
+
+#[cfg(unix)]
+fn account_directory(uid: u32, a: u64, b: u64) -> PathBuf {
+    std::env::temp_dir().join(format!("gridcraft-vba-sharing-v2-{uid}-{a:016x}{b:016x}"))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn shared_temp_directory_separates_distinct_unix_accounts() {
+    assert_ne!(account_directory(1001, 10, 20), account_directory(1002, 10, 20));
+    let workspace = tempfile::tempdir().unwrap();
+    let file = workspace.path().join("synthetic.bin");
+    let registry = directory(&file).unwrap();
+    assert_eq!(directory(&file).unwrap(), registry);
+    std::fs::remove_dir(registry).unwrap();
 }
