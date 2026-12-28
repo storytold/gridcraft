@@ -586,6 +586,11 @@ fn answer(app: &mut SheetApp, plugin: Option<&str>, text: &str) -> Json {
 
 /// The task pane: the add-in's title (a tab per open pane) and its page.
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+    // Native web views are parented to the root window only; panes drawn in another viewport
+    // must not hide or move the root pane's native view.
+    if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+        return;
+    }
     // Plugins that were unloaded or turned off take their panes with them.
     let gone: Vec<usize> = app
         .office
@@ -603,7 +608,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         .office
         .function_pages
         .iter()
-        .filter(|(_, plugin, _, _)| !gridcraft_engine::plugin::get(plugin).is_some_and(|q| q.active()))
+        .filter(|(_, plugin, _, doc)| {
+            !gridcraft_engine::plugin::get(plugin).is_some_and(|q| q.active())
+                || doc.is_some_and(|uid| !app.session.documents().iter().any(|d| d.uid == uid))
+        })
         .map(|(k, _, _, _)| k.clone())
         .collect();
     for k in gone_keys {
@@ -671,10 +679,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         return;
     };
     let ppp = ui.ctx().pixels_per_point();
-    // Native web views are parented to the root window only; a pane drawn in another viewport
-    // must not record bounds for the root host or show over root content.
-    let root_viewport = ui.ctx().viewport_id() == egui::ViewportId::ROOT;
-    match (page_rect, covered || !root_viewport) {
+    match (page_rect, covered) {
         (Some(rect), false) => {
             if app.office.shown.as_deref() != Some(pane.key.as_str()) {
                 hide_shown(app);

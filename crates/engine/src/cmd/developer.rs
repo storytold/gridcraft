@@ -201,7 +201,7 @@ fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) ->
         (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.sheet_selections.clone(), d.wb.active_sheet.get(), d.undo.len(), d.redo.clone())
     });
     let settings_before = super::office::backup_settings(s, plugin);
-    let tokens_before = super::office::token_store_snapshot();
+    let tokens_before = super::office::token_store_snapshot(s);
     let journal_len = s.journal.len();
     let paused_before = s.journal_paused;
     s.journal_paused = s.journal_paused.saturating_add(1);

@@ -566,6 +566,8 @@ pub struct Replica {
     keys_by_id: HashMap<StyleId, Option<String>>,
     /// Sheets with a cell or line whose style hasn't arrived yet (read again when it does).
     unresolved: HashSet<String>,
+    /// Stable runtime sheet uid remembered by room sheet id (survives delete+undo).
+    sheet_uids: HashMap<String, u64>,
     /// The sheet being read (for `unresolved`).
     reading: String,
     /// Updates waiting for earlier ones ([`Replica::apply_update`]).
@@ -675,6 +677,7 @@ impl Replica {
             styles_read: HashMap::new(),
             keys_by_id: HashMap::new(),
             unresolved: HashSet::new(),
+            sheet_uids: HashMap::new(),
             reading: String::new(),
             held: Vec::new(),
             held_bytes: 0,
@@ -1890,7 +1893,14 @@ impl Replica {
         self.unresolved.remove(id);
         let root = txn.get_map(root_name(id).as_str());
         let name = root.as_ref().and_then(|r| out_str(r.get(txn, "name"))).map(|s| s.to_string()).unwrap_or_else(|| "Sheet1".into());
-        let mut sh = template.unwrap_or_else(|| Sheet::new(name.clone()));
+        let mut sh = template.unwrap_or_else(|| {
+            let mut s = Sheet::new(name.clone());
+            if let Some(uid) = self.sheet_uids.get(id) {
+                s.uid = gridcraft_model::sheet::SheetUid::from_raw(*uid);
+            }
+            s
+        });
+        self.sheet_uids.insert(id.to_string(), sh.uid.get());
         sh.name = name;
         sh.cells = Default::default();
         sh.spill.clear();

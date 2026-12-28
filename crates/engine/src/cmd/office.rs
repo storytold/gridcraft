@@ -140,18 +140,27 @@ pub(crate) fn release_workbook(uid: u64) {
 const MAX_ADDED: usize = 10_000;
 
 /// The token store, for a macro call that must undo token renames when its whole call fails.
-pub(crate) fn token_store_snapshot() -> TokenStore {
-    match added_store().lock() {
-        Ok(g) => g.clone(),
-        Err(p) => p.into_inner().clone(),
-    }
+pub(crate) fn token_store_snapshot(s: &Session) -> (u64, TokenStore) {
+    let uid = s.active().map(|d| d.uid).unwrap_or(0);
+    let snapshot = match added_store().lock() {
+        Ok(g) => g.iter().filter(|((u, _), _)| *u == uid).map(|(k, v)| (k.clone(), v.clone())).collect(),
+        Err(p) => p.into_inner().iter().filter(|((u, _), _)| *u == uid).map(|(k, v)| (k.clone(), v.clone())).collect(),
+    };
+    (uid, snapshot)
 }
 
-/// Puts the token store back after a failed macro call.
-pub(crate) fn restore_token_store(snapshot: TokenStore) {
+/// Puts the token store back after a failed macro call, restoring only that workbook's aliases.
+pub(crate) fn restore_token_store((uid, snapshot): (u64, TokenStore)) {
     match added_store().lock() {
-        Ok(mut g) => *g = snapshot,
-        Err(p) => *p.into_inner() = snapshot,
+        Ok(mut g) => {
+            g.retain(|(u, _), _| *u != uid);
+            g.extend(snapshot);
+        }
+        Err(p) => {
+            let mut g = p.into_inner();
+            g.retain(|(u, _), _| *u != uid);
+            g.extend(snapshot);
+        }
     }
 }
 

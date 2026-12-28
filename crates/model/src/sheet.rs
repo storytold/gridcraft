@@ -71,6 +71,10 @@ impl SheetUid {
     pub fn get(self) -> u64 {
         self.0
     }
+    /// Restores an identity remembered for a sheet across a collaborative refresh/undo.
+    pub fn from_raw(id: u64) -> SheetUid {
+        SheetUid(if id == 0 { 1 } else { id })
+    }
 }
 
 impl Default for SheetUid {

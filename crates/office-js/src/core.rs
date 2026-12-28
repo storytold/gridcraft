@@ -182,6 +182,7 @@ pub struct Pending {
 struct SheetMove {
     owned: Vec<(String, String, String, u64)>,
     previous: HashMap<String, Map<String, Json>>,
+    epochs: Vec<(String, String, u64)>,
 }
 
 #[derive(Default)]
@@ -394,7 +395,20 @@ impl Ctx {
                         self.cache.entry(to.clone()).or_default().extend(entry);
                     }
                 }
-                self.sheet_moves.insert(id, SheetMove { owned, previous });
+                let epochs: Vec<(String, String, u64)> = self
+                    .collection_epochs
+                    .iter()
+                    .filter(|(k, _)| **k == old_key || k.starts_with(&format!("{old_prefix},")))
+                    .map(|(k, v)| {
+                        let to = if *k == old_key { new_key.clone() } else { format!("{new_prefix}{}", &k[old_prefix.len()..]) };
+                        (k.clone(), to, *v)
+                    })
+                    .collect();
+                for (from, to, val) in &epochs {
+                    self.collection_epochs.remove(from);
+                    self.collection_epochs.insert(to.clone(), *val);
+                }
+                self.sheet_moves.insert(id, SheetMove { owned, previous, epochs });
             }
             worksheet_new = Some(next);
         }
@@ -572,39 +586,42 @@ impl Ctx {
     /// client did not move speculatively.
     fn move_sheet_cache(&mut self, old: &str, new: &str, active: bool) {
         let new_lower = new.to_ascii_lowercase();
-        let moved: Vec<(String, String)> = self
-            .cache
-            .keys()
-            .filter_map(|k| {
-                let mut path: Vec<Json> = serde_json::from_str(k).ok()?;
-                let mut changed = false;
-                for i in 1..path.len() {
-                    if path[i - 1].get("p").and_then(Json::as_str) != Some("worksheets") {
-                        continue;
-                    }
-                    match path[i].get("m").and_then(Json::as_str) {
-                        Some("getActiveWorksheet") if active => {
-                            path[i] = method("getItem", vec![json!(new_lower)]);
-                            changed = true;
-                        }
-                        Some("getItem")
-                            if path[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).is_some_and(|n| n.eq_ignore_ascii_case(old)) =>
-                        {
-                            if let Some(a) = path[i].get_mut("a").and_then(Json::as_array_mut) {
-                                a[0] = json!(new_lower);
-                            }
-                            changed = true;
-                        }
-                        _ => {}
-                    }
+        let rewrite = |k: &str| -> Option<String> {
+            let mut path: Vec<Json> = serde_json::from_str(k).ok()?;
+            let mut changed = false;
+            for i in 1..path.len() {
+                if path[i - 1].get("p").and_then(Json::as_str) != Some("worksheets") {
+                    continue;
                 }
-                if !changed {
-                    return None;
+                match path[i].get("m").and_then(Json::as_str) {
+                    Some("getActiveWorksheet") if active => {
+                        path[i] = method("getItem", vec![json!(new_lower)]);
+                        changed = true;
+                    }
+                    Some("getItem")
+                        if path[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).is_some_and(|n| n.eq_ignore_ascii_case(old)) =>
+                    {
+                        if let Some(a) = path[i].get_mut("a").and_then(Json::as_array_mut) {
+                            a[0] = json!(new_lower);
+                        }
+                        changed = true;
+                    }
+                    _ => {}
                 }
-                let new_key = key(&path);
-                (new_key != *k).then_some((k.clone(), new_key))
-            })
-            .collect();
+            }
+            if !changed {
+                return None;
+            }
+            let new_key = key(&path);
+            (new_key != k).then_some(new_key)
+        };
+        let moved_epochs: Vec<(String, String, u64)> =
+            self.collection_epochs.iter().filter_map(|(k, v)| rewrite(k).map(|nk| (k.clone(), nk, *v))).collect();
+        for (old_key, new_key, val) in moved_epochs {
+            self.collection_epochs.remove(&old_key);
+            self.collection_epochs.insert(new_key, val);
+        }
+        let moved: Vec<(String, String)> = self.cache.keys().filter_map(|k| rewrite(k).map(|nk| (k.clone(), nk))).collect();
         for (old_key, new_key) in moved {
             if let Some(entry) = self.cache.remove(&old_key) {
                 for prop in entry.keys() {
@@ -1089,6 +1106,12 @@ impl Ctx {
                             let dest = self.cache.entry(k).or_default();
                             for (prop, value) in entry {
                                 dest.entry(prop).or_insert(value);
+                            }
+                        }
+                        for (old_k, new_k, val) in m.epochs {
+                            if self.collection_epochs.get(&new_k) == Some(&val) {
+                                self.collection_epochs.remove(&new_k);
+                                self.collection_epochs.insert(old_k, val);
                             }
                         }
                     }

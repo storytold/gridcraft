@@ -1247,8 +1247,26 @@ fn atomic_write(
             dir.rename(&tmp, dir, name)
         } else {
             // Atomic create-only publication: a hard link fails when the destination appeared
-            // after the check, instead of replacing an unrelated file.
-            dir.hard_link(&tmp, dir, name).and_then(|()| dir.remove_file(&tmp))
+            // after the check, instead of replacing an unrelated file. Filesystems without hard
+            // links fall back to exclusively claiming the destination before replacing the claim.
+            match dir.hard_link(&tmp, dir, name) {
+                Ok(()) => dir.remove_file(&tmp),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+                Err(_) => {
+                    let mut opts = cap_std::fs::OpenOptions::new();
+                    opts.write(true).create_new(true);
+                    let claim = dir.open_with(name, &opts)?;
+                    drop(claim);
+                    match dir.rename(&tmp, dir, name) {
+                        Ok(()) => Ok(()),
+                        Err(e) => {
+                            let _ = dir.remove_file(name);
+                            let _ = dir.remove_file(&tmp);
+                            Err(e)
+                        }
+                    }
+                }
+            }
         }
     });
     if result.is_err() {

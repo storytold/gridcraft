@@ -634,7 +634,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let before_host =
         s.active().map(|d| (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.undo.len(), d.redo.clone(), d.wb.active_sheet.get()));
     let settings_before = super::office::backup_settings(s, plugin);
-    let tokens_before = super::office::token_store_snapshot();
+    let tokens_before = super::office::token_store_snapshot(s);
     let journal_at = s.journal.len();
     let paused_before = s.journal_paused;
     s.journal_paused = s.journal_paused.saturating_add(1);

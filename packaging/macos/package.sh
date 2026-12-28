@@ -66,7 +66,7 @@ fi
 # pieces on a clean runner first.
 ensure_office_js() {
   local dir="$CARGO_TARGET_DIR/office-js"
-  if [[ -f "$dir/office_js.js" && -f "$dir/office_js_bg.wasm" && -f "$dir/bootstrap.js" ]]; then
+  if [[ "$SKIP_BUILD" = 1 && -f "$dir/office_js.js" && -f "$dir/office_js_bg.wasm" && -f "$dir/bootstrap.js" ]]; then
     return 0
   fi
   command -v rustup >/dev/null || { echo "package: missing $dir/office_js.js and rustup is unavailable" >&2; return 1; }
