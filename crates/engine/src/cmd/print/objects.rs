@@ -88,29 +88,59 @@ fn fits(room: u64, max_w: u32, max_h: u32) -> bool {
 
 /// Cell pictures fit the current cell (or merged-cell) rectangle without changing aspect ratio.
 /// `at` (sheet index and cell) keys the decode in `pics`.
-pub(super) fn draw_cell_picture(pg: &mut Page, pics: &mut PicCache, at: (usize, CellRef), data: &[u8], rect: (f32, f32, f32, f32), k: f32) {
-    let (x, y, w, h) = rect;
-    let pad = 2.0 * k;
-    let (w, h) = ((w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0));
-    if w <= 0.0 || h <= 0.0 || data.len() > 16 * 1024 * 1024 {
+pub(super) fn draw_cell_picture(
+    pg: &mut Page,
+    pics: &mut PicCache,
+    at: (usize, CellRef),
+    picture: &gridcraft_model::CellPicture,
+    rect: (f32, f32, f32, f32),
+    k: f32,
+) {
+    let data = picture.data.as_slice();
+    if data.len() > 16 * 1024 * 1024 {
         return;
     }
     let Some((iw, ih)) = crate::io::image_size(data) else { return };
     if iw == 0 || ih == 0 || iw > 8192 || ih > 8192 || u64::from(iw) * u64::from(ih) > 16_000_000 {
         return;
     }
+    let (x, y, cw, ch) = rect;
+    // Where the picture goes, as on screen: fitted inside the cell's padding, stretched over the
+    // cell, or at its own or a custom size (in sheet pixels) from the cell's top-left. The part
+    // past the cell is cut off: only `crop` of the picture's width and height is drawn.
+    let pad = 2.0 * k;
+    let (x, y, w, h, crop) = match picture.sizing {
+        gridcraft_core::PictureSizing::Fit => {
+            let (w, h) = ((cw - 2.0 * pad).max(0.0), (ch - 2.0 * pad).max(0.0));
+            let fit = (w / iw as f32).min(h / ih as f32);
+            let (pw, ph) = (iw as f32 * fit, ih as f32 * fit);
+            (x + pad + (w - pw) / 2.0, y + pad + (h - ph) / 2.0, pw, ph, (1.0, 1.0))
+        }
+        gridcraft_core::PictureSizing::Fill => (x, y, cw, ch, (1.0, 1.0)),
+        sizing => {
+            let (pw, ph) = match sizing {
+                gridcraft_core::PictureSizing::Custom { width, height } => (width as f32 * k, height as f32 * k),
+                _ => (iw as f32 * k, ih as f32 * k),
+            };
+            let (w, h) = (pw.min(cw), ph.min(ch));
+            (x, y, w, h, (w / pw, h / ph))
+        }
+    };
+    if w <= 0.0 || h <= 0.0 || !w.is_finite() || !h.is_finite() {
+        return;
+    }
     let (tw, th) = (((w / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32, ((h / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32);
     let room = pg.image_room();
-    let Some(image) = pics.get(PicKey::Cell(at.0, at.1, tw, th), || decode_cell_picture(data, tw, th, room)) else { return };
+    let crop_px = (((iw as f32) * crop.0).ceil().clamp(1.0, iw as f32) as u32, ((ih as f32) * crop.1).ceil().clamp(1.0, ih as f32) as u32);
+    let exact = !matches!(picture.sizing, gridcraft_core::PictureSizing::Fit);
+    let Some(image) = pics.get(PicKey::Cell(at.0, at.1, tw, th), || decode_cell_picture(data, crop_px, exact, tw, th, room)) else { return };
     let (px, px_w, px_h) = &*image;
-    let fit = (w / iw as f32).min(h / ih as f32);
-    let (pw, ph) = (iw as f32 * fit, ih as f32 * fit);
-    pg.image_rgba(Rect::new(x + pad + (w - pw) / 2.0, y + pad + (h - ph) / 2.0, pw, ph), px, [*px_w, *px_h]);
+    pg.image_rgba(Rect::new(x, y, w, h), px, [*px_w, *px_h]);
 }
 
-/// Decodes a cell picture to RGBA scaled to fit `tw`×`th` pixels, unless the PDF has no `room`
-/// left for it.
-fn decode_cell_picture(data: &[u8], tw: u32, th: u32, room: u64) -> Option<Decoded> {
+/// Decodes the top-left `crop` pixels of a cell picture to RGBA scaled to `tw`×`th` pixels (or
+/// to fit inside them when not `exact`), unless the PDF has no `room` left for it.
+fn decode_cell_picture(data: &[u8], crop: (u32, u32), exact: bool, tw: u32, th: u32, room: u64) -> Option<Decoded> {
     if !fits(room, tw, th) {
         return None;
     }
@@ -120,7 +150,11 @@ fn decode_cell_picture(data: &[u8], tw: u32, th: u32, room: u64) -> Option<Decod
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?.thumbnail(tw, th).to_rgba8();
+    let mut image = reader.decode().ok()?;
+    if crop != (image.width(), image.height()) {
+        image = image.crop_imm(0, 0, crop.0, crop.1);
+    }
+    let image = if exact { image.resize_exact(tw, th, image::imageops::FilterType::Triangle) } else { image.thumbnail(tw, th) }.to_rgba8();
     let (pw, ph) = (image.width(), image.height());
     Some((image.into_raw(), pw, ph))
 }

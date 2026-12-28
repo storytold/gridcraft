@@ -523,7 +523,13 @@ impl Sheet {
         self.cell_pictures.insert(c, picture);
     }
     pub fn input_text(&self, c: CellRef) -> String {
-        if self.cell_pictures.contains_key(&c) { String::new() } else { self.cell(c).map(Cell::input_text).unwrap_or_default() }
+        // A static picture has no input; a picture an IMAGE formula shows has its formula.
+        let cell = self.cell(c);
+        if self.cell_pictures.contains_key(&c) && cell.is_none_or(|x| x.formula.is_none()) {
+            String::new()
+        } else {
+            cell.map(Cell::input_text).unwrap_or_default()
+        }
     }
     pub fn set_style(&mut self, c: CellRef, style: StyleId) {
         let mut cell = self.cells.get(c).cloned().unwrap_or_default();

@@ -970,14 +970,14 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     if let Some(mut picture) = picture {
         // A picture from a formula (IMAGE) keeps the formula, so it is calculated again; the picture
         // stays until then, as the cell's last result.
-        let formula = c.formula.as_ref().and_then(|f| read_craft_formula(cx, st, f, pos, false));
+        let formula = c.formula.as_ref().and_then(|f| read_craft_formula(cx, st, f, pos, c.cell_metadata.is_some()));
         let sizing = formula.as_ref().map(image_sizing).unwrap_or_default();
         if sizing != picture.sizing {
             let key = (Arc::as_ptr(&picture) as usize, sizing);
             if let Some(sized) = cx.sized_pictures.get(&key) {
                 picture = Arc::clone(sized);
-            } else if cx.sized_bytes.saturating_add(picture.data.len()) <= crate::richdata::MAX_IMAGES_TOTAL {
-                cx.sized_bytes = cx.sized_bytes.saturating_add(picture.data.len());
+            } else if cx.sized_bytes.saturating_add(picture.data.len() + picture.alt.len()) <= crate::richdata::MAX_IMAGES_TOTAL {
+                cx.sized_bytes = cx.sized_bytes.saturating_add(picture.data.len() + picture.alt.len());
                 let sized = Arc::new(CellPicture { sizing, ..(*picture).clone() });
                 cx.sized_pictures.insert(key, Arc::clone(&sized));
                 picture = sized;
@@ -987,7 +987,8 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
                 cx.warn("some IMAGE pictures were shown fitted to their cells: too many picture sizes in one file");
             }
         }
-        let alt = Value::from(picture.alt.as_str());
+        // Every cell showing one picture shares one copy of its alt text.
+        let alt = cx.picture_alts.entry(Arc::as_ptr(&picture) as usize).or_insert_with(|| Value::from(picture.alt.as_str())).clone();
         sheet.set_picture(pos, picture);
         if let Some(formula) = formula {
             // IMAGE returns the alt text under its picture; other picture formulas keep the
@@ -1068,25 +1069,32 @@ fn is_image_call(formula: &Formula) -> bool {
     matches!(e, Expr::Call(name, _) if name == "IMAGE")
 }
 
-/// The sizing the formula's IMAGE call asks for (the first one, wherever it sits, as in
-/// `IF(x, IMAGE(...), "")`), read from its literal arguments. Fit when there is no such call or
-/// its sizing, height and width are not literals that make a valid sizing.
+/// The sizing the formula's IMAGE call asks for (as in `IF(x, IMAGE(...), "")`), read from its
+/// literal arguments with IMAGE's own number rules. Fit when there is no such call, when there is
+/// more than one (which one the result came from isn't known until the formula is calculated), or
+/// when its sizing, height and width are not literals that make a valid sizing.
 fn image_sizing(formula: &Formula) -> PictureSizing {
     let Some(expr) = formula.expr_arc() else { return PictureSizing::Fit };
-    let mut call = None;
+    let mut calls = Vec::new();
     expr.walk(&mut |e| {
-        if call.is_none()
-            && let Expr::Call(name, args) = e
+        if let Expr::Call(name, args) = e
             && name == "IMAGE"
         {
-            call = Some(args);
+            calls.push(args);
         }
     });
-    let Some(args) = call else { return PictureSizing::Fit };
-    let literal = |i: usize| match args.get(i) {
-        None | Some(Expr::Missing) => Some(None),
-        Some(Expr::Number(n)) if n.is_finite() && n.fract() == 0.0 => Some(Some(*n as i64)),
-        _ => None,
+    let [args] = calls.as_slice() else { return PictureSizing::Fit };
+    let literal = |i: usize| {
+        let value = match args.get(i) {
+            None | Some(Expr::Missing) => return Some(None),
+            Some(Expr::Number(n)) => Value::Number(*n),
+            Some(Expr::Text(t)) => Value::Text(Arc::clone(t)),
+            Some(Expr::Bool(b)) => Value::Bool(*b),
+            _ => return None,
+        };
+        // Truncated toward zero, as IMAGE reads its numbers.
+        let n = value.to_number().ok()?.trunc();
+        (n.abs() < 9_007_199_254_740_992.0).then_some(Some(n as i64))
     };
     let (Some(code), Some(height), Some(width)) = (literal(2), literal(3), literal(4)) else { return PictureSizing::Fit };
     PictureSizing::from_code(code.unwrap_or(0), height, width).unwrap_or_default()
@@ -1497,6 +1505,7 @@ mod tests {
             cell_pictures: vec![],
             sized_pictures: Default::default(),
             sized_bytes: 0,
+            picture_alts: Default::default(),
             cf_ext_ids: vec![],
             sheet_exts: vec![],
             sheet_exts_dropped: vec![],

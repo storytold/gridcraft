@@ -45,7 +45,7 @@ pub trait ImageFetcher: Debug + Send + Sync {
 /// A picture a formula produced, for the host to show in the cell it is entered in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImagePicture {
-    /// The encoded picture: PNG, JPEG, GIF or BMP bytes.
+    /// The encoded picture: PNG or JPEG bytes.
     pub data: Vec<u8>,
     /// The media type matching `data`, for example `image/png`.
     pub mime: &'static str,
@@ -55,28 +55,26 @@ pub struct ImagePicture {
     pub sizing: PictureSizing,
 }
 
-/// The media type of an encoded picture, from its leading bytes. `None` for formats IMAGE does not
-/// support.
+/// The media type of an encoded picture IMAGE supports, for example `image/png`: PNG or JPEG
+/// whose header is complete and gives at most 8192 pixels a side and 16 million pixels, as files
+/// store and the screen draws. `None` for anything else.
 pub fn sniff(data: &[u8]) -> Option<&'static str> {
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if data.starts_with(b"BM") {
-        Some("image/bmp")
-    } else {
-        None
-    }
+    gridcraft_core::picture_type(data).map(|(mime, _)| mime)
 }
 
-/// Whether `url` is an `https://` URL with a host and no spaces or control characters.
+/// Whether `url` is an `https://` URL with a host and no spaces or control characters. The host
+/// is what sits between `https://` (after any `user@`) and the next `/`, `?`, `#` or `:port`.
 fn is_https_url(url: &str) -> bool {
     let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
-    lower == "https://"
-        && url.get(8..).is_some_and(|rest| !rest.is_empty() && !rest.starts_with(['/', '?', '#']))
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+    if lower != "https://" || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let rest = url.get(8..).unwrap_or("");
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host =
+        if host_port.starts_with('[') { host_port.split_inclusive(']').next().unwrap_or("") } else { host_port.split(':').next().unwrap_or("") };
+    !host.is_empty() && host != "[]"
 }
 
 /// IMAGE(source, [alt_text], [sizing], [height], [width]).
@@ -133,8 +131,9 @@ mod tests {
         }
     }
 
+    /// A PNG signature and header for a 1×1 picture: enough for IMAGE, which reads no further.
     fn png() -> Vec<u8> {
-        b"\x89PNG\r\n\x1a\nrest".to_vec()
+        [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0], &[0; 4]].concat()
     }
 
     fn run(args: Vec<Arg>, bytes: Result<Vec<u8>, CellError>) -> (R<Value>, Option<ImagePicture>) {
@@ -147,9 +146,14 @@ mod tests {
     #[test]
     fn sniffs_supported_formats_only() {
         assert_eq!(sniff(&png()), Some("image/png"));
-        assert_eq!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
-        assert_eq!(sniff(b"GIF89a...."), Some("image/gif"));
-        assert_eq!(sniff(b"BM...."), Some("image/bmp"));
+        // A JPEG's size is in its frame header; the bare start-of-image marker is not enough.
+        assert_eq!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0]), None);
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00];
+        assert_eq!(sniff(&jpeg), Some("image/jpeg"));
+        assert_eq!(sniff(b"GIF89a...."), None);
+        assert_eq!(sniff(b"BM...."), None);
+        // A signature without the header that gives the picture's size is not a picture.
+        assert_eq!(sniff(b"\x89PNG\r\n\x1a\n"), None);
         assert_eq!(sniff(b"<svg>"), None);
         assert_eq!(sniff(b""), None);
     }
@@ -166,6 +170,9 @@ mod tests {
         for args in [
             vec![t("http://example.com/logo.png")],
             vec![t("https:///x")],
+            vec![t("https://:443/x")],
+            vec![t("https://@")],
+            vec![t("https://user@/x")],
             vec![t("https://example.com/logo.png"), t("a"), t("4")],
             vec![t("https://example.com/logo.png"), t("a"), t("0"), t("10")],
             vec![t("https://example.com/logo.png"), t("a"), t("3"), t("10")],
@@ -200,7 +207,7 @@ mod tests {
     fn unsupported_or_oversized_picture_is_value_error() {
         assert_eq!(run(vec![t("https://example.com/logo.png")], Ok(b"<svg/>".to_vec())).0, Err(CellError::Value));
         let too_big = vec![0u8; MAX_IMAGE_BYTES + 1];
-        let (r, _) = run(vec![t("https://example.com/logo.png")], Ok([b"\x89PNG\r\n\x1a\n".to_vec(), too_big].concat()));
+        let (r, _) = run(vec![t("https://example.com/logo.png")], Ok([png(), too_big].concat()));
         assert_eq!(r, Err(CellError::Value));
     }
 }

@@ -89,10 +89,13 @@ pub(super) struct PassHost<'a> {
     /// Pictures IMAGE produced this pass, by the cell that holds the formula. Only the last one a
     /// formula produced counts: it is cleared when the formula is evaluated again.
     pub(super) pictures: HashMap<Key, gridcraft_functions::ImagePicture>,
+    /// Cells whose formula produced more than one picture this evaluation: which one the result
+    /// carries is not known, so they show none.
+    two_pictures: HashSet<Key>,
+    /// The URL each cell's IMAGE last read, recorded with its picture after the pass.
+    pub(super) picture_urls: HashMap<Key, std::sync::Arc<str>>,
     /// Fetched pictures, lent by [`super::Calc`] for the pass.
     pub(super) image_cache: super::images::ImageCache,
-    /// Picture bytes handed to cells this pass (see [`super::images::MAX_PASS_BYTES`]).
-    image_bytes: usize,
     /// Sum and count of blocks that hold only constants, for `range_sum`. Keyed by sheet, first
     /// cell and last column; each value maps a last row to the block's result (`None`: the block
     /// has a formula, a Python cell, an error value or a spilled value, so every longer one has too).
@@ -153,8 +156,9 @@ impl<'a> PassHost<'a> {
             out_of_stack: false,
             images: None,
             pictures: HashMap::default(),
+            two_pictures: HashSet::default(),
+            picture_urls: HashMap::default(),
             image_cache: super::images::ImageCache::default(),
-            image_bytes: 0,
             sums: HashMap::default(),
             python: HashMap::default(),
             name_lookup: NameLookup::default(),
@@ -382,6 +386,7 @@ impl PassHost<'_> {
         }
         let expr = std::sync::Arc::clone(expr);
         self.pictures.remove(&k);
+        self.two_pictures.remove(&k);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         let saved = self.saved_formulas.and_then(|formulas| formulas.get(&k));
         let v = {
@@ -391,7 +396,7 @@ impl PassHost<'_> {
             }
             ev.value_root(&expr)
         };
-        if self.pictures.get(&k).is_some_and(|p| !super::images::shows_picture(&expr, &v, p)) {
+        if self.two_pictures.remove(&k) || self.pictures.get(&k).is_some_and(|p| !super::images::shows_picture(&expr, &v, p)) {
             self.pictures.remove(&k);
         }
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
@@ -882,16 +887,22 @@ impl Host for PassHost<'_> {
         self.now
     }
     fn image_get(&mut self, sheet: usize, at: CellRef, url: &str) -> Result<Vec<u8>, CellError> {
-        let shown = self.wb.sheet(sheet).and_then(|s| s.cell_pictures.get(&at)).map(|p| p.data.as_slice());
-        let bytes = self.image_cache.get((sheet, at), url, self.images.as_deref(), shown)?;
-        if self.image_bytes + bytes.len() > super::images::MAX_PASS_BYTES {
-            return Err(CellError::Value);
+        let shown = self.wb.sheet(sheet).and_then(|s| s.cell_pictures.get(&at));
+        let (bytes, fetched) = self.image_cache.get(url, self.images.as_deref(), shown)?;
+        // A picture the cell already had was admitted when it arrived; keeping it costs nothing new.
+        if fetched {
+            if self.image_cache.handed + bytes.len() > super::images::MAX_PASS_BYTES {
+                return Err(CellError::Value);
+            }
+            self.image_cache.handed += bytes.len();
         }
-        self.image_bytes += bytes.len();
+        self.picture_urls.insert((sheet, at), url.into());
         Ok(bytes.to_vec())
     }
     fn set_image(&mut self, sheet: usize, at: CellRef, picture: gridcraft_functions::ImagePicture) {
-        self.pictures.insert((sheet, at), picture);
+        if self.pictures.insert((sheet, at), picture).is_some() {
+            self.two_pictures.insert((sheet, at));
+        }
     }
     fn random(&mut self) -> f64 {
         // xorshift64*

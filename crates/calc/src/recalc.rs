@@ -299,15 +299,50 @@ impl Calc {
         self.image_cache.clear_fetched();
     }
 
-    /// The formula cells that call IMAGE, to calculate again after the fetcher changes.
+    /// Whether `fetcher` is the one installed (both `None` counts).
+    pub fn has_image_fetcher(&self, fetcher: Option<&std::sync::Arc<dyn gridcraft_functions::ImageFetcher>>) -> bool {
+        match (&self.images, fetcher) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// The formula cells that call IMAGE, directly or through defined names, to calculate again
+    /// after the fetcher changes. A name is matched by its text whatever its scope, so a cell may
+    /// be listed that doesn't reach IMAGE; calculating it again changes nothing.
     pub fn image_cells(wb: &Workbook) -> Vec<Key> {
+        let mut via: HashSet<String> = HashSet::default();
+        let reaches = |e: &Expr, via: &HashSet<String>| {
+            let mut found = false;
+            e.walk(&mut |e| {
+                found |= match e {
+                    Expr::Call(name, _) => name == "IMAGE",
+                    Expr::Name(n) => via.contains(&n.to_ascii_uppercase()),
+                    _ => false,
+                }
+            });
+            found
+        };
+        // Names that reach IMAGE through other names are found on later turns; each turn adds one
+        // name or ends.
+        loop {
+            let before = via.len();
+            for (i, n) in wb.names.iter().enumerate() {
+                let key = n.name.to_ascii_uppercase();
+                if !via.contains(&key) && wb.names.parsed(i).is_some_and(|e| reaches(e, &via)) {
+                    via.insert(key);
+                }
+            }
+            if via.len() == before {
+                break;
+            }
+        }
         let mut keys = Vec::new();
         for (i, sheet) in wb.sheets.iter().enumerate() {
             for (at, cell) in sheet.cells.iter() {
                 let Some(expr) = cell.formula.as_ref().and_then(|f| f.expr_arc()) else { continue };
-                let mut found = false;
-                expr.walk(&mut |e| found |= matches!(e, Expr::Call(name, _) if name == "IMAGE"));
-                if found {
+                if reaches(&expr, &via) {
                     keys.push((i, at));
                 }
             }
@@ -758,6 +793,7 @@ impl Calc {
         if !full {
             self.standing = Standing::default();
         }
+        self.image_cache.begin_recalc();
         for _round in 0..8 {
             if dirty.is_empty() {
                 break;
@@ -797,7 +833,7 @@ impl Calc {
             let now = self.now();
             let mut rng = self.rng;
             let tp = prof_now();
-            let (results, spills, cycles, pictures) = {
+            let (results, spills, cycles, pictures, picture_urls) = {
                 let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
                 host.images = self.images.clone();
                 host.image_cache = std::mem::take(&mut self.image_cache);
@@ -817,7 +853,7 @@ impl Calc {
                     }
                 }
                 self.image_cache = std::mem::take(&mut host.image_cache);
-                (host.results, host.spills, host.cycles, host.pictures)
+                (host.results, host.spills, host.cycles, host.pictures, host.picture_urls)
             };
             self.rng = rng;
             if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
@@ -831,7 +867,7 @@ impl Calc {
                 self.circular.retain(|k| !evaluated.contains(k));
             }
             self.circular.extend(cycles);
-            let mut spill_changes = self.write_back(wb, &dirty, results, pictures, &spills);
+            let mut spill_changes = self.write_back(wb, &dirty, results, pictures, picture_urls, &spills);
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
             // a spill area before it was laid out: they are evaluated once more.
             if dynamic_again && !spills.is_empty() {
@@ -866,6 +902,7 @@ impl Calc {
         dirty: &[Key],
         results: HashMap<Key, Value>,
         mut pictures: HashMap<Key, gridcraft_functions::ImagePicture>,
+        mut picture_urls: HashMap<Key, std::sync::Arc<str>>,
         spills: &HashMap<Key, std::sync::Arc<Array>>,
     ) -> Vec<Key> {
         let mut spill_changes = Vec::new();
@@ -876,8 +913,12 @@ impl Calc {
             // IMAGE shows its picture in the cell; the value it returned stays underneath.
             match picture {
                 Some(p) => {
-                    let picture = gridcraft_model::CellPicture { data: p.data, mime: p.mime.to_string(), alt: p.alt, sizing: p.sizing };
-                    sheet.cell_pictures.insert(key.1, std::sync::Arc::new(picture));
+                    let picture =
+                        std::sync::Arc::new(gridcraft_model::CellPicture { data: p.data, mime: p.mime.to_string(), alt: p.alt, sizing: p.sizing });
+                    if let Some(url) = picture_urls.remove(&key) {
+                        self.image_cache.record(&picture, url);
+                    }
+                    sheet.cell_pictures.insert(key.1, picture);
                 }
                 None => {
                     sheet.cell_pictures.remove(&key.1);

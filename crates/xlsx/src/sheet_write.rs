@@ -849,15 +849,16 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
     let at = to_craft_cell_ref(c);
     if let Some(picture) = picture {
         let vm = out.cell_pictures.index(picture);
-        // A picture from a formula (IMAGE) keeps the formula, so it is calculated again on open.
-        let formula = cell.and_then(|x| x.formula.as_ref()).map(|f| CraftFormula {
-            kind: CraftFormulaKind::Normal,
-            text: crate::fmla::to_file(f),
-            shared_index: None,
-            range: None,
-            attrs: Vec::new(),
-        });
-        return CraftCell { at, style, value: CraftValue::Error(CraftCellError::Value), formula, value_metadata: Some(vm), ..Default::default() };
+        if cell.and_then(|x| x.formula.as_ref()).is_none() {
+            return CraftCell { at, style, value: CraftValue::Error(CraftCellError::Value), value_metadata: Some(vm), ..Default::default() };
+        }
+        // A picture from a formula (IMAGE) keeps the formula, written as any formula is (an array
+        // formula keeps its range and dynamic mark), so it is calculated again on open.
+        let input = CellWriteInput { reference: c, cell, picture: None, header_override: None, spill_value: extra, dynamic_range: dynamic };
+        let mut written = build_craft_cell(input, sid, out);
+        written.value = CraftValue::Error(CraftCellError::Value);
+        written.value_metadata = Some(vm);
+        return written;
     }
     let formula = if ov.is_some() { None } else { cell.and_then(|x| x.formula.as_ref()) };
     let py_text = if ov.is_some() || formula.is_some() {

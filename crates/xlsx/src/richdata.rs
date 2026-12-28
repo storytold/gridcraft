@@ -20,54 +20,6 @@ const MAX_IMAGE: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_IMAGES_TOTAL: usize = 128 * 1024 * 1024;
 const MAX_RECORDS: usize = 100_000;
 const MAX_XML: u64 = 16 * 1024 * 1024;
-const MAX_PIXELS: u64 = 16_000_000;
-
-/// Header dimensions bound decode allocations in consumers. Full decoding is left to the UI.
-fn image_type(data: &[u8]) -> Option<(&'static str, &'static str)> {
-    let dimensions = if data.len() >= 33 && data.starts_with(b"\x89PNG\r\n\x1a\n") && data.get(8..16)? == b"\0\0\0\rIHDR" {
-        let w = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
-        let h = u32::from_be_bytes(data.get(20..24)?.try_into().ok()?);
-        Some((w, h, "image/png", "png"))
-    } else if data.starts_with(&[0xff, 0xd8]) {
-        jpeg_dimensions(data).map(|(w, h)| (w, h, "image/jpeg", "jpeg"))
-    } else {
-        None
-    };
-    let (w, h, mime, ext) = dimensions?;
-    (w > 0 && h > 0 && w <= 8192 && h <= 8192 && u64::from(w) * u64::from(h) <= MAX_PIXELS).then_some((mime, ext))
-}
-
-fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
-    let mut offset = 2usize;
-    while offset < data.len() {
-        if *data.get(offset)? != 0xff {
-            return None;
-        }
-        while data.get(offset) == Some(&0xff) {
-            offset += 1;
-        }
-        let marker = *data.get(offset)?;
-        offset += 1;
-        if matches!(marker, 0xd9 | 0xda) {
-            return None;
-        }
-        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
-            continue;
-        }
-        let len = usize::from(u16::from_be_bytes(data.get(offset..offset.checked_add(2)?)?.try_into().ok()?));
-        let end = offset.checked_add(len)?;
-        if len < 2 || end > data.len() {
-            return None;
-        }
-        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) && len >= 8 {
-            let h = u16::from_be_bytes(data.get(offset + 3..offset + 5)?.try_into().ok()?);
-            let w = u16::from_be_bytes(data.get(offset + 5..offset + 7)?.try_into().ok()?);
-            return Some((u32::from(w), u32::from(h)));
-        }
-        offset = end;
-    }
-    None
-}
 
 fn part(cx: &mut Ctx<'_>, rels: &[Rel], kind: &str) -> Option<String> {
     let mut target: Option<String> = None;
@@ -262,7 +214,7 @@ fn read_value(
             return Ok(None);
         }
     };
-    let Some((mime, _)) = image_type(&data) else {
+    let Some((mime, _)) = gridcraft_core::picture_type(&data) else {
         cx.warn("a cell picture is not a supported PNG/JPEG or exceeds 8192 pixels per side / 16 million pixels; kept its scalar fallback");
         return Ok(None);
     };
@@ -302,7 +254,7 @@ impl PicturesOut {
             // Already written, or already counted in the reservation.
             return true;
         }
-        image_type(&picture.data).is_some()
+        gridcraft_core::picture_type(&picture.data).is_some()
             && picture.data.len() as u64 <= MAX_IMAGE
             && self.bytes.saturating_add(self.reserved_bytes).saturating_add(picture.data.len()) <= MAX_IMAGES_TOTAL
             && self.pictures.len().saturating_add(self.reserved.len()) < MAX_RECORDS
@@ -354,7 +306,7 @@ pub fn write(out: &mut Out, workbook_rels: &mut Rels) -> Result<(), IoError> {
         if picture.data.len() as u64 > MAX_IMAGE || total > MAX_IMAGES_TOTAL {
             return Err(IoError::TooLarge("cell pictures exceed the 16 MiB image or 128 MiB workbook limit".into()));
         }
-        let (mime, ext) = image_type(&picture.data)
+        let (mime, ext) = gridcraft_core::picture_type(&picture.data)
             .ok_or_else(|| IoError::Format("cell pictures must be PNG/JPEG with at most 8192 pixels per side and 16 million pixels".into()))?;
         let image_name = format!("cellImage{}.{}", i + 1, ext);
         out.default_type(ext, mime);

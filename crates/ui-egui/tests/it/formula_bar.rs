@@ -340,6 +340,29 @@ fn dragging_picture_alt_text_leaves_the_display_unselected_and_keeps_grid_focus(
     assert_eq!(sheet.value(neighbor), Value::Empty);
 }
 
+/// A picture an IMAGE formula shows is not a static picture: editing the cell (F2) edits its formula.
+#[test]
+fn editing_an_image_formula_picture_edits_its_formula() {
+    let at = CellRef::new(0, 0);
+    let formula = r#"=IMAGE("https://img.test/logo.png","Logo")"#;
+    let mut bytes = Cursor::new(Vec::new());
+    image::RgbaImage::new(1, 1).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let picture = Arc::new(gridcraft_engine::model::CellPicture {
+        data: bytes.into_inner(),
+        mime: "image/png".into(),
+        alt: "Logo".into(),
+        sizing: Default::default(),
+    });
+    let mut session = blank();
+    session.execute("cell.set", json!({"cell": "A1", "input": formula})).unwrap();
+    // As calculation leaves it: the formula with the picture it fetched.
+    Arc::make_mut(&mut session.active_mut().unwrap().wb).sheet_mut(0).unwrap().cell_pictures.insert(at, picture);
+    session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = harness(session);
+    h.state_mut().begin_edit(None, false);
+    assert_eq!(h.state().editor.as_ref().map(|e| e.text.as_str()), Some(formula));
+}
+
 #[test]
 fn dragging_a_locked_formula_copies_its_selection_and_keeps_grid_focus() {
     let locked = r#"=LEN("locked text")"#;

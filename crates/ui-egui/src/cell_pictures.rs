@@ -117,22 +117,24 @@ fn fitted_rect(cell: Rect, size: [usize; 2]) -> Option<Rect> {
     Some(Rect::from_center_size(cell.center(), source * scale))
 }
 
-/// Where a picture of `size` pixels goes in `cell` for `sizing`. Original and custom sizes start at
-/// the cell's top-left and may run past it; the caller clips to the cell.
-fn placed_rect(cell: Rect, size: [usize; 2], sizing: PictureSizing) -> Option<Rect> {
+/// Where a picture of `size` pixels goes in `cell` for `sizing`, at grid scale `z` (zoom times
+/// display scale, as cell sizes are). Original and custom sizes start at the cell's top-left and
+/// may run past it; the caller clips to the cell.
+fn placed_rect(cell: Rect, size: [usize; 2], sizing: PictureSizing, z: f32) -> Option<Rect> {
     if cell.width() <= 0.0 || cell.height() <= 0.0 || size.contains(&0) {
         return None;
     }
     match sizing {
         PictureSizing::Fit => fitted_rect(cell, size),
         PictureSizing::Fill => Some(cell),
-        PictureSizing::Original => Some(Rect::from_min_size(cell.min, vec2(size[0] as f32, size[1] as f32))),
-        PictureSizing::Custom { width, height } => Some(Rect::from_min_size(cell.min, vec2(width as f32, height as f32))),
+        PictureSizing::Original => Some(Rect::from_min_size(cell.min, vec2(size[0] as f32, size[1] as f32) * z)),
+        PictureSizing::Custom { width, height } => Some(Rect::from_min_size(cell.min, vec2(width as f32, height as f32) * z)),
     }
 }
 
-/// Draws a cached cell picture sized as its sizing says and clipped to the cell, or paints the picture fallback icon when no texture is available.
-pub(crate) fn paint(painter: &Painter, cell: Rect, picture: &Arc<CellPicture>) {
+/// Draws a cached cell picture sized as its sizing says at grid scale `z` and clipped to the cell,
+/// or paints the picture fallback icon when no texture is available.
+pub(crate) fn paint(painter: &Painter, cell: Rect, picture: &Arc<CellPicture>, z: f32) {
     if cell.width() <= 0.0 || cell.height() <= 0.0 || !cell.intersects(painter.clip_rect()) {
         return;
     }
@@ -142,7 +144,7 @@ pub(crate) fn paint(painter: &Painter, cell: Rect, picture: &Arc<CellPicture>) {
     let texture = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).texture(painter.ctx(), picture);
     let painter = painter.with_clip_rect(cell.intersect(painter.clip_rect()));
     if let Some(texture) = texture {
-        if let Some(rect) = placed_rect(cell, texture.size(), picture.sizing) {
+        if let Some(rect) = placed_rect(cell, texture.size(), picture.sizing, z) {
             painter.image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
     } else {
@@ -163,15 +165,22 @@ mod tests {
     fn placed_rect_follows_the_sizing() {
         let cell = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 50.0));
         // Fit keeps the 2:1 aspect ratio inside the 100x50 cell, centred.
-        assert_eq!(placed_rect(cell, [200, 100], PictureSizing::Fit), Some(cell));
-        assert_eq!(placed_rect(cell, [400, 100], PictureSizing::Fit).map(|r| r.width()), Some(100.0));
-        assert_eq!(placed_rect(cell, [400, 100], PictureSizing::Fill), Some(cell));
-        assert_eq!(placed_rect(cell, [300, 200], PictureSizing::Original), Some(Rect::from_min_size(cell.min, vec2(300.0, 200.0))));
+        assert_eq!(placed_rect(cell, [200, 100], PictureSizing::Fit, 1.0), Some(cell));
+        assert_eq!(placed_rect(cell, [400, 100], PictureSizing::Fit, 1.0).map(|r| r.width()), Some(100.0));
+        assert_eq!(placed_rect(cell, [400, 100], PictureSizing::Fill, 1.0), Some(cell));
+        assert_eq!(placed_rect(cell, [300, 200], PictureSizing::Original, 1.0), Some(Rect::from_min_size(cell.min, vec2(300.0, 200.0))));
         assert_eq!(
-            placed_rect(cell, [300, 200], PictureSizing::Custom { width: 40, height: 30 }),
+            placed_rect(cell, [300, 200], PictureSizing::Custom { width: 40, height: 30 }, 1.0),
             Some(Rect::from_min_size(cell.min, vec2(40.0, 30.0)))
         );
-        assert_eq!(placed_rect(cell, [0, 200], PictureSizing::Fill), None);
+        assert_eq!(placed_rect(cell, [0, 200], PictureSizing::Fill, 1.0), None);
+        // Zooming in grows an original-size or custom-size picture with the cells.
+        let small = placed_rect(cell, [30, 20], PictureSizing::Original, 1.0).map(|r| r.width());
+        let zoomed = placed_rect(cell, [30, 20], PictureSizing::Original, 2.0).map(|r| r.width());
+        assert!(zoomed > small);
+        let small = placed_rect(cell, [30, 20], PictureSizing::Custom { width: 40, height: 30 }, 1.0).map(|r| r.height());
+        let zoomed = placed_rect(cell, [30, 20], PictureSizing::Custom { width: 40, height: 30 }, 2.0).map(|r| r.height());
+        assert!(zoomed > small);
     }
 
     fn picture(color: [u8; 4]) -> Result<Arc<CellPicture>, image::ImageError> {

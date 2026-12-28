@@ -330,6 +330,9 @@ pub struct Evaluator<'h> {
     /// Computed criteria being evaluated, outermost first: one that is reached again from inside
     /// itself counts as not met instead of repeating its work at every level.
     active_criteria: Vec<(usize, CellRef)>,
+    /// The formula cell being calculated. `sheet` follows a defined name's scope while its body
+    /// runs; a picture IMAGE produces still belongs to this cell.
+    owner: (usize, CellRef),
 }
 
 struct FnCtx<'a, 'h> {
@@ -392,6 +395,7 @@ impl Ctx for FnCtx<'_, '_> {
             work: self.ev.work,
             exhausted: false,
             active_criteria: std::mem::take(&mut self.ev.active_criteria),
+            owner: self.ev.owner,
         };
         ev.active_criteria.push((area.sheet, at));
         let v = matches!(ev.value(&shifted).scalar().to_bool(), Ok(true));
@@ -405,11 +409,11 @@ impl Ctx for FnCtx<'_, '_> {
         Some(v)
     }
     fn image_get(&mut self, url: &str) -> Result<Vec<u8>, CellError> {
-        let (sheet, at) = (self.ev.sheet, self.ev.at);
+        let (sheet, at) = self.ev.owner;
         self.ev.host.image_get(sheet, at, url)
     }
     fn set_image(&mut self, picture: ImagePicture) {
-        let (sheet, at) = (self.ev.sheet, self.ev.at);
+        let (sheet, at) = self.ev.owner;
         self.ev.host.set_image(sheet, at, picture);
     }
     fn exhausted(&self) -> bool {
@@ -445,6 +449,7 @@ impl<'h> Evaluator<'h> {
             work: EVAL_WORK,
             exhausted: false,
             active_criteria: Vec::new(),
+            owner: (sheet, at),
         }
     }
 

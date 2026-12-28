@@ -30,10 +30,12 @@ impl SheetApp {
             self.message = Some(("GridCraft".into(), m));
             return;
         }
-        // A picture has no editable scalar text. Selecting it, F2, or clicking
+        // A static picture has no editable scalar text. Selecting it, F2, or clicking
         // the formula bar must not turn its fallback value into a text edit.
-        // Typing still starts an intentional replacement.
-        if text.is_none() && sh.cell_pictures.contains_key(&at) {
+        // Typing still starts an intentional replacement. A picture an IMAGE formula
+        // shows edits as its formula.
+        let static_picture = sh.cell_pictures.contains_key(&at) && sh.cell(at).is_none_or(|c| c.formula.is_none());
+        if text.is_none() && static_picture {
             return;
         }
         // Editing a Python cell edits its code, in Python mode; typing replaces it as in Excel.
@@ -58,7 +60,7 @@ impl SheetApp {
             return;
         }
         let locale = self.ui.language.formula_locale();
-        let current = if sh.cell_pictures.contains_key(&at) {
+        let current = if static_picture {
             String::new()
         } else {
             match sh.cell(at) {

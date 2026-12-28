@@ -458,6 +458,30 @@ impl DocState {
         }
         self.revision += 1;
     }
+    /// Has IMAGE answered by `fetcher` and calculates the cells that call it again. A document
+    /// that was clean stays clean: the pictures follow from its formulas, not from an edit.
+    pub(crate) fn set_image_fetcher(&mut self, fetcher: Option<Arc<dyn calc::ImageFetcher>>) {
+        if self.calc.has_image_fetcher(fetcher.as_ref()) {
+            return;
+        }
+        self.calc.set_image_fetcher(fetcher);
+        let cells = Calc::image_cells(&self.wb);
+        if cells.is_empty() {
+            return;
+        }
+        let dirty = self.is_dirty();
+        let before = self.wb.clone();
+        self.calc.cells_changed(Arc::make_mut(&mut self.wb), &cells);
+        if !dirty {
+            self.saved = self.wb.clone();
+        }
+        for entry in self.undo.iter_mut().chain(&mut self.redo) {
+            if Arc::ptr_eq(&entry.wb, &before) {
+                entry.wb = self.wb.clone();
+            }
+        }
+        self.revision += 1;
+    }
     pub fn sheet_index(&self) -> usize {
         self.wb.active_sheet()
     }
@@ -723,11 +747,7 @@ impl Session {
     /// network request. Formulas already calculated keep their pictures until they recalculate.
     pub fn set_image_fetcher(&mut self, fetcher: Option<Arc<dyn calc::ImageFetcher>>) {
         for d in &mut self.docs {
-            d.calc.set_image_fetcher(fetcher.clone());
-            let cells = Calc::image_cells(&d.wb);
-            if !cells.is_empty() {
-                d.calc.cells_changed(Arc::make_mut(&mut d.wb), &cells);
-            }
+            d.set_image_fetcher(fetcher.clone());
         }
         self.image_fetcher = fetcher;
     }
@@ -866,15 +886,10 @@ impl Session {
     }
     /// Opens a workbook in a new window, which becomes the active one, using the session region.
     pub fn add_document(&mut self, mut d: DocState) -> usize {
+        // The session decides what IMAGE may fetch, before anything here calculates.
+        d.set_image_fetcher(self.image_fetcher.clone());
         d.apply_region(self.region());
         let uid = d.uid;
-        if self.image_fetcher.is_some() {
-            d.calc.set_image_fetcher(self.image_fetcher.clone());
-            let cells = Calc::image_cells(&d.wb);
-            if !cells.is_empty() {
-                d.calc.cells_changed(Arc::make_mut(&mut d.wb), &cells);
-            }
-        }
         self.docs.push(d);
         let w = self.push_window(uid);
         self.activate_window(w);

@@ -301,7 +301,8 @@ fn active_input(app: &SheetApp) -> String {
     let Some(d) = app.session.active() else { return String::new() };
     let Some(sh) = d.wb.active() else { return String::new() };
     let a = sh.merge_at(d.selection.active).map(|m| m.start).unwrap_or(d.selection.active);
-    if let Some(picture) = sh.cell_pictures.get(&a) {
+    // A static picture has no formula to show; an IMAGE formula's picture shows its formula.
+    if let Some(picture) = sh.cell_pictures.get(&a).filter(|_| sh.cell(a).is_none_or(|c| c.formula.is_none())) {
         let lang = app.ui.language;
         return if picture.alt.is_empty() { lang.tr("Picture in cell").into() } else { lang.tr_fill("Picture: {alt}", &[("alt", &picture.alt)]) };
     }

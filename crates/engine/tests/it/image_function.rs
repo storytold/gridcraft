@@ -24,7 +24,7 @@ struct CannedImages;
 impl ImageFetcher for CannedImages {
     fn get(&self, url: &str) -> Result<Vec<u8>, FetchError> {
         match url {
-            "https://img.test/logo.png" => Ok(PNG.to_vec()),
+            "https://img.test/logo.png" | "https://img.test/other.png" => Ok(PNG.to_vec()),
             "https://img.test/vector.svg" => Ok(b"<svg/>".to_vec()),
             "https://img.test/anim.gif" => Ok(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;".to_vec()),
             "https://intranet.test/logo.png" => Err(FetchError::Blocked),
@@ -156,21 +156,16 @@ fn pictures_survive_opening_a_file_with_a_fetcher() {
     assert_eq!(doc.wb.sheet(0).unwrap().value(a1), Value::from("Logo"));
 }
 
-/// A picture the file format cannot hold (here a GIF) does not stop the save: the formula and its
-/// value are written without it, and the picture is fetched again when the file opens.
+/// IMAGE takes only pictures the app can draw and files can hold: a GIF is `#VALUE!` and puts no
+/// picture in the cell, rather than a picture that only ever shows as a placeholder.
 #[test]
-fn unstorable_picture_is_left_out_of_the_file() {
+fn picture_the_app_cannot_draw_is_value_error() {
     let mut s = Session::new();
     s.new_workbook();
     s.set_image_fetcher(Some(Arc::new(CannedImages)));
     set(&mut s, "A1", "=IMAGE(\"https://img.test/anim.gif\",\"Anim\")");
-    assert!(has_picture(&s, "A1"));
-    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
-    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
-    let sheet = wb.sheet(0).unwrap();
-    let a1 = CellRef::parse("A1").unwrap();
-    assert!(!sheet.cell_pictures.contains_key(&a1));
-    assert!(sheet.cell(a1).and_then(|c| c.formula.as_ref()).is_some());
+    assert_eq!(value(&s, "A1"), Value::Error(CellError::Value));
+    assert!(!has_picture(&s, "A1"));
 }
 
 /// After a load, an IMAGE call in parentheses gets IMAGE's value (the alt text), and an IMAGE call
@@ -244,8 +239,121 @@ fn picture_shows_only_when_the_result_is_the_image() {
     set(&mut s, "A1", "=IF(TRUE,IMAGE(\"https://img.test/logo.png\",\"Logo\"),\"\")");
     set(&mut s, "A2", "=IMAGE(\"https://img.test/logo.png\",\"Logo\")=\"Logo\"");
     set(&mut s, "A3", "=LET(x,IMAGE(\"https://img.test/logo.png\",\"Logo\"),\"y\")");
+    // Two pictures made, one returned: which one is not known, so neither shows.
+    set(&mut s, "A4", "=LET(a,IMAGE(\"https://img.test/logo.png\"),b,IMAGE(\"https://img.test/other.png\"),a)");
+    // Arrays give several results; the anchor cell shows none of their pictures.
+    set(&mut s, "A5", "=IMAGE({\"https://img.test/logo.png\";\"https://img.test/other.png\"},{\"A\";\"B\"})");
     assert!(has_picture(&s, "A1"));
     assert_eq!(value(&s, "A2"), Value::Bool(true));
     assert!(!has_picture(&s, "A2"));
     assert!(!has_picture(&s, "A3"));
+    assert!(!has_picture(&s, "A4"));
+    assert!(!has_picture(&s, "A5"));
+}
+
+/// Counts the requests it answers, failing every one.
+#[derive(Debug, Default)]
+struct Failing(std::sync::atomic::AtomicUsize);
+
+impl ImageFetcher for Failing {
+    fn get(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err(FetchError::Connect)
+    }
+}
+
+/// A URL that fails is asked once per recalculation, not once per cell showing it.
+#[test]
+fn failing_url_is_asked_once_per_recalculation() {
+    let fetcher = Arc::new(Failing::default());
+    let mut s = Session::new();
+    s.new_workbook();
+    for row in 1..=5 {
+        set(&mut s, &format!("A{row}"), "=IMAGE(\"https://img.test/down.png\")");
+    }
+    s.set_image_fetcher(Some(fetcher.clone()));
+    assert_eq!(value(&s, "A5"), Value::Error(CellError::Connect));
+    assert_eq!(fetcher.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+/// A picture IMAGE produces inside a defined name belongs to the cell that uses the name, even
+/// when the name is scoped to another sheet.
+#[test]
+fn picture_through_a_name_of_another_sheet_shows_in_the_using_cell() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    s.execute("home.insertSheet", json!({"name": "Sheet2"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Logo", "refersTo": "=IMAGE(\"https://img.test/logo.png\",\"Logo\")", "scope": "Sheet2"}))
+        .unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    set(&mut s, "A1", "=LET(x,Sheet2!Logo,x)");
+    assert_eq!(value(&s, "A1"), Value::from("Logo"));
+    assert!(has_picture(&s, "A1"));
+}
+
+/// Installing a fetcher calculates cells that reach IMAGE only through a defined name.
+#[test]
+fn installing_a_fetcher_refreshes_image_behind_a_name() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("formulas.defineName", json!({"name": "RemoteLogo", "refersTo": "=IMAGE(\"https://img.test/logo.png\",\"Logo\")"})).unwrap();
+    set(&mut s, "A1", "=IFERROR(RemoteLogo,\"pending\")");
+    assert_eq!(value(&s, "A1"), Value::from("pending"));
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    assert_eq!(value(&s, "A1"), Value::from("Logo"));
+    assert!(has_picture(&s, "A1"));
+}
+
+/// Opening a file that fetches pictures leaves it unchanged: no save is asked for on close.
+#[test]
+fn opening_a_file_with_pictures_leaves_it_clean() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    set(&mut s, "A1", "=IMAGE(\"https://img.test/logo.png\",\"Logo\")");
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_engine::io::open_bytes("logo.xlsx", &bytes).unwrap();
+    // Opened before the session had a fetcher, then given one: the refresh is not an edit.
+    let mut s = Session::new();
+    s.add_document(gridcraft_engine::DocState::new(wb, None, "logo".into(), gridcraft_engine::Trust::Local));
+    assert!(!s.doc().unwrap().is_dirty());
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    assert!(has_picture(&s, "A1"));
+    assert!(!s.doc().unwrap().is_dirty());
+}
+
+/// Undo brings back a picture with the URL it came from, so without a fetcher the cell still keeps
+/// it, as it keeps a picture fetched from the URL its formula names.
+#[test]
+fn undone_picture_keeps_its_source() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    set(&mut s, "D1", "https://img.test/logo.png");
+    set(&mut s, "A1", "=IMAGE(D1,\"Logo\")");
+    set(&mut s, "D1", "https://img.test/other.png");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.set_image_fetcher(None);
+    assert_eq!(value(&s, "A1"), Value::from("Logo"));
+    assert!(has_picture(&s, "A1"));
+}
+
+/// A picture formula is saved and loaded with the dynamic-array mark the same formula gets without
+/// a picture, and its sizing is read with IMAGE's own number rules (1.9 is 1, fill).
+#[test]
+fn picture_formula_keeps_dynamic_mark_and_sizing_rules_through_xlsx() {
+    use gridcraft_engine::core::PictureSizing;
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    set(&mut s, "A1", "=IF(TRUE,IMAGE(\"https://img.test/logo.png\",\"Logo\",1.9),SEQUENCE(2))");
+    set(&mut s, "B1", "=IF(TRUE,\"Logo\",SEQUENCE(2))");
+    let (a1, b1) = (CellRef::parse("A1").unwrap(), CellRef::parse("B1").unwrap());
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let sheet = wb.sheet(0).unwrap();
+    let dynamic = |at| sheet.cell(at).unwrap().formula.as_ref().unwrap().dynamic;
+    assert_eq!(dynamic(a1), dynamic(b1));
+    assert_eq!(sheet.cell_pictures[&a1].sizing, PictureSizing::Fill);
 }

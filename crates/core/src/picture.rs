@@ -1,9 +1,64 @@
-//! How a picture sits in its cell (IMAGE's sizing argument).
+//! How a picture sits in its cell (IMAGE's sizing argument), and which pictures are supported.
 
 use serde::{Deserialize, Serialize};
 
 /// Largest custom height or width, in pixels.
 pub const MAX_PICTURE_PIXELS: i64 = 16_384;
+
+/// Most pixels a picture may have: its decoded size stays within what files and the screen hold.
+const MAX_PIXELS: u64 = 16_000_000;
+/// Longest side of a picture, in pixels.
+const MAX_SIDE: u32 = 8192;
+
+/// The media type and file extension of a PNG or JPEG picture whose header gives a size of at most
+/// 8192 pixels a side and 16 million pixels, which files store and the screen draws. `None` for
+/// any other data, a truncated header included. Only the header is read: full decoding is left to
+/// whoever draws the picture.
+pub fn picture_type(data: &[u8]) -> Option<(&'static str, &'static str)> {
+    let dimensions = if data.len() >= 33 && data.starts_with(b"\x89PNG\r\n\x1a\n") && data.get(8..16)? == b"\0\0\0\rIHDR" {
+        let w = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
+        let h = u32::from_be_bytes(data.get(20..24)?.try_into().ok()?);
+        Some((w, h, "image/png", "png"))
+    } else if data.starts_with(&[0xff, 0xd8]) {
+        jpeg_dimensions(data).map(|(w, h)| (w, h, "image/jpeg", "jpeg"))
+    } else {
+        None
+    };
+    let (w, h, mime, ext) = dimensions?;
+    (w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && u64::from(w) * u64::from(h) <= MAX_PIXELS).then_some((mime, ext))
+}
+
+fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    let mut offset = 2usize;
+    while offset < data.len() {
+        if *data.get(offset)? != 0xff {
+            return None;
+        }
+        while data.get(offset) == Some(&0xff) {
+            offset += 1;
+        }
+        let marker = *data.get(offset)?;
+        offset += 1;
+        if matches!(marker, 0xd9 | 0xda) {
+            return None;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        let len = usize::from(u16::from_be_bytes(data.get(offset..offset.checked_add(2)?)?.try_into().ok()?));
+        let end = offset.checked_add(len)?;
+        if len < 2 || end > data.len() {
+            return None;
+        }
+        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) && len >= 8 {
+            let h = u16::from_be_bytes(data.get(offset + 3..offset + 5)?.try_into().ok()?);
+            let w = u16::from_be_bytes(data.get(offset + 5..offset + 7)?.try_into().ok()?);
+            return Some((u32::from(w), u32::from(h)));
+        }
+        offset = end;
+    }
+    None
+}
 
 /// How a picture is sized in its cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

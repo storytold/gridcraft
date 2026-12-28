@@ -47,7 +47,7 @@ Excel's worksheet functions, category by category, against GridCraft's function 
 | **Total** | **523** | **515** | **506** | **96.7%** | 8 missing, 9 stubs |
 
 By the Excel version that introduced them (working / total): before 2010 349 / 360, 2010
-56 / 56, 2013 49 / 51, 2016 5 / 5, 2019 6 / 6, 2021 11 / 11, 2024 22 / 23, Microsoft 365 7 / 11.
+56 / 56, 2013 49 / 51, 2016 5 / 5, 2019 6 / 6, 2021 11 / 11, 2024 23 / 23, Microsoft 365 7 / 11.
 Dynamic-array and LAMBDA-era functions (FILTER, SORT, UNIQUE, XLOOKUP, VSTACK, TAKE, GROUPBY,
 PIVOTBY, REGEXTEST…) are all present.
 
@@ -63,7 +63,7 @@ This improves series preparation; it does not change the model-fitting or season
 | FORECAST.ETS family (4) | yes | 4–6 h | AAA exponential smoothing with seasonality detection; needed for Forecast Sheet too |
 | ODDFPRICE, ODDFYIELD, ODDLPRICE, ODDLYIELD | yes | 2–4 h | Odd first/last period bond maths |
 | Generate GetPivotData | yes | 1–2 h | GETPIVOTDATA works; clicking a PivotTable value while typing a formula doesn't insert it yet |
-| IMAGE | partly | — | Done: https URLs, argument rules, sizing 0–3 (fit, fill, original size, custom), PNG/JPEG/GIF/BMP, picture shown in the cell and kept through XLSX (PNG and JPEG up to 8192 px a side; other pictures are left out of the file and fetched again on open). Fetching goes through the host's `ImageFetcher`: no fetcher or a refused URL is `#BLOCKED!` (none ships, so that is what the app shows), a failed request is `#CONNECT!` |
+| IMAGE | partly | — | Done: https URLs, argument rules, sizing 0–3 (fit, fill, original size, custom), PNG and JPEG up to 8192 px a side (what the grid draws and files hold; anything else is `#VALUE!`), picture shown in the cell and kept through XLSX (past the file's picture budget a picture is left out and fetched again on open). Fetching goes through the host's `ImageFetcher`: no fetcher or a refused URL is `#BLOCKED!` (none ships, so that is what the app shows), a failed request is `#CONNECT!` |
 | CUBE* (7), WEBSERVICE, FILTERXML | partly | 4–8 h | FILTERXML can work offline; CUBE needs an OLAP/data-model source |
 | TRANSLATE, DETECTLANGUAGE, STOCKHISTORY, COPILOT, PY | no (cloud) | — | Microsoft cloud services; open equivalents only by owner decision |
 | CALL, REGISTER.ID, RTD | no | — | Native DLL/COM calls; not portable or safe |
@@ -141,7 +141,7 @@ Positive fractional inputs still truncate, and signed zero remains valid. Covere
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-15 | minor | IMAGE added: validates source (https, 2048 characters), alt text, sizing 0–3 and height/width, fetches the bytes through the host's `ImageFetcher`, accepts PNG, JPEG, GIF and BMP up to 10 MiB, and shows the picture in the cell with its sizing. Files hold the PNG and JPEG pictures the format allows; others are left out and fetched again on open. Without a fetcher or for a refused URL it is `#BLOCKED!`, for a failed request `#CONNECT!` (`#CONNECT!` is new, ERROR.TYPE 10; `#BLOCKED!` is shared with Python; cached in files as `#VALUE!`). Formula pictures keep their formula through XLSX. Coverage totals reconciled: the Math and Lookup rows still listed PERCENTOF and TRIMRANGE as missing (both landed 2026-10-11), so rows, Total and the Measured line now agree; with GETPIVOTDATA (2026-10-12) that is 515 / 523 by name, 506 working |
+| 2026-11-15 | minor | IMAGE added: validates source (https, 2048 characters), alt text, sizing 0–3 and height/width, fetches the bytes through the host's `ImageFetcher`, accepts PNG and JPEG up to 10 MiB and 8192 px a side, and shows the picture in the cell with its sizing. Files hold the pictures; past the file's picture budget one is left out and fetched again on open. Without a fetcher or for a refused URL it is `#BLOCKED!`, for a failed request `#CONNECT!` (`#CONNECT!` is new, ERROR.TYPE 10; `#BLOCKED!` is shared with Python; cached in files as `#VALUE!`). Formula pictures keep their formula through XLSX. Coverage totals reconciled: the Math and Lookup rows still listed PERCENTOF and TRIMRANGE as missing (both landed 2026-10-11), so rows, Total and the Measured line now agree; with GETPIVOTDATA (2026-10-12) that is 515 / 523 by name, 506 working |
 | 2026-11-14 | minor | YIELD and ODDFYIELD: a negative yield that Newton's method (as Microsoft documents for YIELD, starting from 0) cannot reach, because a step lands at or past a yield of -frequency or the slope overflows, is `#NUM!`, as in Excel; other negative and positive yields are unchanged (#4076) |
 | 2026-11-04 | minor | GCD and LCM reject negative fractional arguments before truncation; scalar and range regressions in the extracted math tests preserve positive truncation and signed-zero behavior; estimates unchanged |
 | 2026-11-03 | minor | IRR's Newton solver checks its scaled polynomial residual before accepting a small step; a tiny step with a large residual continues iterating |
