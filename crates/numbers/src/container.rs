@@ -4,9 +4,71 @@
 //! itself, no decompressor, and anything outside the proven shape is a typed
 //! [`Guard`] or [`FormatError`], never a silent pass.
 //!
+//! The corpus this reader measured is 49 `.numbers` files, and its three
+//! classes are not the same evidence. **40 files were written by Apple
+//! Numbers** (1,734 entries): some authored in the application, several
+//! produced by importing a project-authored xlsx through the application's own
+//! importer and saving it — the record calls those app-authored. **8 files were
+//! rebuilt by our own tools** from an application-written file (346 entries):
+//! `I_splice` and `J_reframe` (`build_tests.py`), `A_nopreview` and
+//! `K_nopreview` (`nopreview.py`, which drops the three `preview*.jpg` entries,
+//! 44 entries becoming 41), `K_swap` (a hand patch through our zip editor),
+//! `D_splice` and `E_recompress` (rewritten by Python's `zipfile`, visible as
+//! file mode 0600 where the application writes 0), and `H_container` (our zip
+//! editor's rebuild, byte-identical to `A.numbers`). **1 file is a copy** of an
+//! application-written file (50 entries): `fixtures/L_amp.numbers`, identical to
+//! `L_amp.numbers`. The zip's `create_system` and `create_version` fields do
+//! not separate the classes — every file on this host reports 0 and 62, because
+//! our editors copy those headers verbatim — so the classes come from the lab
+//! record of how each file was made, checked against the entry count, the
+//! `preview*` entries, the container's file mode and the file digests.
+//!
+//! Why the split matters: a rule that rests on how the application writes a
+//! file cites the 40 application-written documents, and a rule that only needs
+//! to hold over everything we hold cites all 49 files in the sweep. Each
+//! measurement below names which of the two it measured, and the entry counts
+//! go with it: 1,734 entries in the 40, 2,130 in the 49.
+//!
 //! A separate zip dependency is not needed for a stored-only reader and the
 //! licence rules hold a new crate out until its licence is on the standards
 //! list, so the whole reader, CRC-32 included, lives here.
+//!
+//! Local order: the directory lists its entries in the order their local
+//! records sit in the file, and the walk requires it. The local region — the
+//! bytes before the directory — must be covered exactly once by the records
+//! the directory names, with no gap and no overlap. Measured: all 40
+//! application-written documents list their entries in local order and cover
+//! that region exactly (40 of 40, 1,734 entries), and no file among all 49 in
+//! the sweep carries bytes before the first local header. So
+//! an out-of-order listing, a listing that skips a record, or a
+//! self-extracting stub ahead of the first header refuses:
+//! [`FormatError::CentralDirectoryStart`] for a region that starts late,
+//! [`FormatError::LocalRegionGap`] for a record the walk would skip or
+//! overlap, [`FormatError::LocalRegionStopsShort`] for a record after the
+//! last listed entry. The walk does not sort the entries afterwards to let
+//! those through: a directory that does not describe the file in front of it
+//! is corruption, and a walk that repaired the order would read a damaged
+//! document as a sound one.
+//!
+//! What the container cannot prove: it holds no authoritative list of index
+//! part names. Those names live inside the IWA objects, which this stage
+//! reads only after the container has handed the parts over. An index part
+//! whose name is damaged in both halves — neither the `Index/` prefix nor
+//! the `.iwa` suffix — is therefore a well formed non-index entry here:
+//! every gate it passes says the entry is correct, and nothing in the
+//! container says a part is missing from the index. The reader opens such a
+//! package, and the document layer refuses the consequence — a table whose
+//! tile lived in that part answers [`Guard::TileMissing`] for the rows it
+//! covered. What the container does close is every way an entry has of
+//! widening its own span over a neighbour's record: a stored entry declares
+//! its size twice and the two must agree for every entry, and its local extra
+//! field — the second size an entry declares for itself, since the payload is
+//! measured through it — is allowed only as absent or as the one 20-byte zip64
+//! record the application writes, and that record's two 64-bit sizes must be
+//! the entry's own: a record stating other numbers is a second size for one
+//! entry, and it refuses. A damaged name is not a widened span: the
+//! entry occupies exactly the bytes its own headers describe, and only its
+//! name is wrong.
 //!
 //! Resource bound: one package-wide budget of [`MAX_TOTAL`] bytes, charged by
 //! every byte this reader copies or decompresses and by every byte it keeps —
@@ -21,6 +83,29 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::{Error, FormatError, Guard};
+
+/// The zip64 extended information extra field's header id, as the zip format
+/// names it. The central directory of the corpus carries no record with this
+/// id anywhere (0 of the 2,130 entries), and a central entry that declared one
+/// refuses as [`Guard::Zip64`], because there the record would be the size.
+const ZIP64_EXTRA_ID: u16 = 0x0001;
+/// The payload size of the one local record the corpus carries: two 8-byte
+/// sizes, the zip64 uncompressed and compressed size for the entry. Measured
+/// over all 276 occurrences (240 of them in the 1,734 entries of the
+/// application-written documents): the two values equal that entry's own
+/// declared uncompressed and compressed size in every one, and no entry in the
+/// corpus declares `0xFFFFFFFF` in either size or in its local header offset.
+/// Under the zip64 layout a record is consulted only in place of a 32-bit
+/// field holding that sentinel, so this record changes nothing about how the
+/// entry is measured — it repeats a size the entry already states, and
+/// `local_data` requires that it does: the pair is compared with the entry's
+/// own two fields and a disagreement refuses as
+/// [`FormatError::LocalZip64SizeMismatch`]. The record is not a timestamp
+/// field, and its bytes are not a fixed pattern: the 276 occurrences hold 88
+/// distinct payloads, because they are sizes and the entries differ.
+const ZIP64_LOCAL_RECORD_LEN: u16 = 16;
+/// The whole field: the 4-byte record header plus that payload.
+const ZIP64_LOCAL_FIELD_LEN: u16 = ZIP64_LOCAL_RECORD_LEN + 4;
 
 /// The most bytes read for one entry: the sibling crate's `MAX_PART`.
 pub(crate) const MAX_PART: u64 = 512 * 1024 * 1024;
@@ -98,32 +183,43 @@ impl Package {
         if total == u16::MAX || cd_size == u64::from(u32::MAX) || cd_offset == u32::MAX as usize {
             return Err(Guard::Zip64.into());
         }
-        // A zip64 end record's locator sits in the 20 bytes directly
-        // before the end record. Spotting it there refuses the honest
-        // name — Zip64 — before the range check below, which would
-        // otherwise report a zip64 package as a directory-range error.
-        if eocd >= 20 && bytes[eocd - 20..].starts_with(b"PK\x06\x07") {
-            return Err(Guard::Zip64.into());
-        }
         // The directory's declared end, computed ONCE, with checked
         // addition: two non-sentinel u32 fields can sum past usize::MAX
         // on a 32-bit target (offset 0xFFFF_FFF0 with size 0x20), where a
         // plain + would panic with overflow checks on or wrap the
         // comparison off. In the supported zip layout the central
         // directory ends exactly at the end-of-central-directory record —
-        // all 49 measured documents do — so a range ending earlier hides
+        // all 40 application-written documents do, and so does every file in
+        // the sweep — so a range ending earlier hides
         // entries (an index part, and the tables in it) outside the
         // walked bytes, and a range reaching past the record describes a
         // directory this file does not hold. Both refuse here, before the
         // walk, whether or not the entry total is self-consistent.
-        let cd_end = cd_offset
-            .checked_add(usize::try_from(cd_size).unwrap_or(usize::MAX))
-            .filter(|&end| end == eocd)
-            .ok_or(FormatError::CentralDirectoryRange { offset: cd_offset, size: cd_size, eocd })?;
+        let declared_end = cd_offset.checked_add(usize::try_from(cd_size).unwrap_or(usize::MAX));
+        // A zip64 end record's locator sits in the 20 bytes directly
+        // before the end record. Those bytes are only a locator where the
+        // declared directory does not reach them: a central entry whose
+        // NAME ends under the probe — `PK\x06\x07` in the last entry's
+        // name — is directory content, and refusing it answers a real
+        // document with `Zip64` while it uses no zip64 structure at all.
+        // So the probe reads the declared end computed above, the same
+        // value the range check uses. Measured: all 40 application-written
+        // documents end their directory exactly at the record, as does every
+        // file in the sweep, and none carries the signature inside a name.
+        if declared_end.is_some_and(|end| end < eocd)
+            && bytes.get(eocd.saturating_sub(20)..eocd).is_some_and(|before| before.starts_with(b"PK\x06\x07"))
+        {
+            return Err(Guard::Zip64.into());
+        }
+        let cd_end = declared_end.filter(|&end| end == eocd).ok_or(FormatError::CentralDirectoryRange { offset: cd_offset, size: cd_size, eocd })?;
         let mut entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let budget = Budget::with_limit(limit);
         let mut names: HashSet<String> = HashSet::new();
         let mut local_offsets: HashSet<u32> = HashSet::new();
+        // The byte where the covered local records stop: the region
+        // `[0, cd_offset)` must be covered exactly, so the walk starts at 0
+        // and every entry must name the record at the covered end.
+        let mut covered_end: usize = 0;
         let mut pos = cd_offset;
         let mut first_entry = true;
         for _ in 0..total {
@@ -131,8 +227,9 @@ impl Package {
             // record sizes below: walking the stated entries has to
             // consume exactly the stated bytes. An understated total
             // would leave trailing entries — index parts holding whole
-            // tables — unread inside an `Ok` document; all 49 measured
-            // documents state their directory exactly, so a disagreement
+            // tables — unread inside an `Ok` document; all 40
+            // application-written documents state their directory exactly, and
+            // so does every file in the sweep, so a disagreement
             // is corruption and the honest answer is a refusal.
             if pos >= cd_end {
                 return Err(FormatError::CentralDirectorySizeMismatch { total, declared: cd_size, consumed: (pos - cd_offset) as u64 }.into());
@@ -158,35 +255,47 @@ impl Package {
                 return Err(FormatError::CentralDirectoryTruncated { offset: pos }.into());
             }
             let raw_name = bytes.get(pos + 46..pos + 46 + name_len).ok_or(FormatError::CentralDirectoryTruncated { offset: pos })?;
-            let name = String::from_utf8(raw_name.to_vec()).map_err(|_| FormatError::NameNotUtf8 { offset: pos + 46 })?;
             // Every entry name is retained memory: the duplicate-name set
             // keeps one String per entry, and each index part keeps a
-            // second copy as its map key. The reviewer measured 2,000
-            // non-index entries with 40-kilobyte names — 160 MB of input
-            // opening at 308 MiB resident while the budget saw only the
-            // index part. A name pays for its bytes before either copy.
-            budget.charge(u64::try_from(name.len()).unwrap_or(u64::MAX))?;
-            if !names.insert(name.clone()) {
-                return Err(Guard::DuplicateEntryName { name }.into());
+            // second copy as its map key. A probe of that shape — 2,000
+            // non-index entries with 40,000-byte names, 152 MiB of input —
+            // reaches 307 MiB resident before the no-index guard refuses it,
+            // and before this charge the budget saw only the index parts.
+            // A name pays for its bytes before either copy, on
+            // the byte length of the borrowed directory slice: no `String`
+            // is built for a name the budget cannot carry.
+            budget.charge(u64::try_from(raw_name.len()).unwrap_or(u64::MAX))?;
+            // The name is validated as UTF-8 on that borrowed slice too,
+            // so an invalid name is reported from the bytes it was read
+            // from, without owning them first.
+            let name: &str = std::str::from_utf8(raw_name).map_err(|_| FormatError::NameNotUtf8 { offset: pos + 46 })?;
+            if !names.insert(name.to_string()) {
+                return Err(Guard::DuplicateEntryName { name: name.to_string() }.into());
             }
 
             // The gate: the proven container is stored, unencrypted, with no
-            // data descriptor and no zip64 extra field.
+            // data descriptor, and its central entries carry no zip64 extra
+            // field. The local headers are not the same story: 276 of the
+            // 2,130 entries carry a local zip64 record, and it is accepted —
+            // `local_data` and [`ZIP64_EXTRA_ID`] say what it holds and why it
+            // changes nothing. In the central entry the same id would be the
+            // size, so it refuses here.
             if method != 0 {
-                return Err(Guard::CompressedEntry { name, method }.into());
+                return Err(Guard::CompressedEntry { name: name.to_string(), method }.into());
             }
             if flags & 0x01 != 0 {
-                return Err(Guard::EncryptedEntry { name }.into());
+                return Err(Guard::EncryptedEntry { name: name.to_string() }.into());
             }
             if flags & 0x08 != 0 {
-                return Err(Guard::DataDescriptor { name }.into());
+                return Err(Guard::DataDescriptor { name: name.to_string() }.into());
             }
             if has_zip64_extra(bytes, pos + 46 + name_len, extra_len)? {
                 return Err(Guard::Zip64.into());
             }
             // Neither the extra field nor the comment ever appears in
-            // the central directory of the measured layout — all 2,130
-            // entries of the 49 documents carry 0 for both. Inside the
+            // the central directory of the measured layout — all 1,734 entries
+            // of the 40 application-written documents carry 0 for both, as do
+            // all 2,130 entries of the sweep. Inside the
             // directory either one is also a hiding place: sized to
             // cover the next entry's header, it lets the walk step over
             // that entry while every total still adds up, and the hidden
@@ -194,11 +303,25 @@ impl Package {
             if extra_len != 0 || comment_len != 0 {
                 let extra_field = read_u16(bytes, pos + 30)?;
                 let entry_comment = read_u16(bytes, pos + 32)?;
-                return Err(FormatError::CentralDirectoryEntryTail { name, extra: extra_field, comment: entry_comment }.into());
+                return Err(FormatError::CentralDirectoryEntryTail { name: name.to_string(), extra: extra_field, comment: entry_comment }.into());
+            }
+            // A stored entry declares the same size twice: compressed and
+            // uncompressed. For every entry, not only the index parts, the
+            // two must agree. Everything downstream measures the entry with
+            // `uncomp_size` — the local header's payload range, and the
+            // coverage of the local region — so an entry that claims more
+            // uncompressed bytes than it stores reaches over the records
+            // that follow it and hides them inside its own span. Measured:
+            // no application-written document has an entry where the two sizes
+            // differ (0 of 40 documents, 1,734 entries, every one stored), and
+            // no file in the sweep does either, so a disagreement is corruption
+            // and not a layout this reader serves.
+            if comp_size != uncomp_size {
+                return Err(FormatError::StoredSizeMismatch { name: name.to_string() }.into());
             }
             // The measured directory begins with the file's first entry:
-            // every one of the 49 documents names local header 0 in its
-            // first entry. A later start means the bytes before the
+            // every one of the 40 application-written documents names local
+            // header 0 in its first entry, as does every file in the sweep. A later start means the bytes before the
             // declared directory hold an entry no total will ever show.
             if first_entry && local_offset != 0 {
                 return Err(FormatError::CentralDirectoryStart { offset: local_offset }.into());
@@ -214,32 +337,57 @@ impl Package {
             // there (`Index/…` and `Index/Tables/…`), and a zip whose parts
             // sit elsewhere is an archive, not a document. The rule and the
             // `NoIndexParts` message now say the same thing.
-            // Both halves of an index name are structural. Measured over
-            // the 49 documents: every entry that starts `Index/` ends
-            // `.iwa` and every entry that ends `.iwa` starts `Index/` —
-            // the two sets are identical (2,130 entries, 0 exceptions).
+            // Both halves of an index name are structural. Measured over the
+            // 40 application-written documents (1,734 entries): every entry
+            // that starts `Index/` ends `.iwa` and every entry that ends
+            // `.iwa` starts `Index/` — the two sets are identical, 0
+            // exceptions, and the same holds over the sweep's 2,130 entries.
             // A name that splits the pair is a flipped byte in the name
             // that used to select an index part; read past in silence,
             // it drops a whole table and the reader still answers `Ok`.
             if name.starts_with("Index/") && !name.ends_with(".iwa") {
-                return Err(FormatError::IndexNameWithoutIwa { name }.into());
+                return Err(FormatError::IndexNameWithoutIwa { name: name.to_string() }.into());
             }
             if name.ends_with(".iwa") && !name.starts_with("Index/") {
-                return Err(FormatError::IwaNameOutsideIndex { name }.into());
+                return Err(FormatError::IwaNameOutsideIndex { name: name.to_string() }.into());
             }
-            if name.starts_with("Index/") && name.ends_with(".iwa") {
+            let is_index_part = name.starts_with("Index/") && name.ends_with(".iwa");
+            if is_index_part {
                 if u64::from(uncomp_size) > MAX_PART {
                     return Err(FormatError::PartTooLarge { declared: u64::from(uncomp_size), limit: MAX_PART }.into());
-                }
-                if comp_size != uncomp_size {
-                    return Err(FormatError::StoredSizeMismatch { name }.into());
                 }
                 // Entries may share one local header; copying it under each
                 // name would re-read and re-CRC the same bytes as many times
                 // as the archive invents names. Refuse instead.
                 if !local_offsets.insert(local_offset) {
-                    return Err(Guard::AliasedLocalOffset { name }.into());
+                    return Err(Guard::AliasedLocalOffset { name: name.to_string() }.into());
                 }
+            }
+            // Every central entry's local header is read and compared here,
+            // before the classification below decides what becomes of the
+            // payload. Comparing only the index-classified entries left a
+            // hole: a name damaged so it loses BOTH halves of the index pair
+            // — two bytes, `Index/…` and `…iwa` — is not an index part, its
+            // local header was never looked at, and the entry it pointed at
+            // stayed unchecked. Measured: the name and both sizes agree in
+            // the two headers for all 1,734 entries of the 40
+            // application-written documents, and for the sweep's 2,130, so a
+            // disagreement anywhere is corruption.
+            let (data_start, data_end) = local_data(bytes, local_offset as usize, name.to_string(), comp_size, uncomp_size)?;
+            // Coverage: the local records the directory names must cover
+            // the local-entry region `[0, cd_offset)` exactly — no gap and
+            // no overlap. Measured over the 40 application-written documents:
+            // the referenced local spans tile that region exactly, 40 of 40,
+            // with no gap and no overlap — and over all 49 files in the sweep
+            // the same holds, 49 of 49. An entry that names a record past the covered
+            // end means a record in the hole that no entry lists: a whole
+            // index part, and the tables inside it, would sit unlisted and
+            // the document still opens.
+            if usize::try_from(local_offset) != Ok(covered_end) {
+                return Err(FormatError::LocalRegionGap { entry: name.to_string(), declared_at: local_offset as usize, expected: covered_end }.into());
+            }
+            covered_end = data_end;
+            if is_index_part {
                 let size =
                     usize::try_from(uncomp_size).map_err(|_| FormatError::PartTooLarge { declared: u64::from(uncomp_size), limit: MAX_PART })?;
                 // Charge before the copy, not after it: the budget is a
@@ -249,22 +397,32 @@ impl Package {
                 // second copy of the name: `entries` retains a `String`
                 // per part beside its payload.
                 budget.charge(size as u64 + u64::try_from(name.len()).unwrap_or(u64::MAX))?;
-                let data = local_data(bytes, local_offset as usize, name.clone(), comp_size, uncomp_size)?;
+                let data = bytes
+                    .get(data_start..data_end)
+                    .ok_or(FormatError::LocalHeaderTruncated { name: name.to_string(), offset: local_offset as usize })?
+                    .to_vec();
                 let actual = crc32(&data);
                 if actual != crc {
-                    return Err(FormatError::CrcMismatch { name, expected: crc, actual }.into());
+                    return Err(FormatError::CrcMismatch { name: name.to_string(), expected: crc, actual }.into());
                 }
-                entries.insert(name, data);
+                entries.insert(name.to_string(), data);
             }
             pos = end;
         }
         // And the stated entries must have consumed exactly the stated
         // directory: fewer bytes means trailing entries — index parts
         // holding whole tables — sat unread inside an `Ok` document.
-        // All 49 measured documents consume their directory exactly, so a
-        // leftover is corruption, and the honest answer is this refusal.
+        // All 40 application-written documents consume their directory
+        // exactly, and so does every file in the sweep, so a leftover is
+        // corruption, and the honest answer is this refusal.
         if pos != cd_end {
             return Err(FormatError::CentralDirectorySizeMismatch { total, declared: cd_size, consumed: (pos - cd_offset) as u64 }.into());
+        }
+        // The other half of the tiling: the records the directory names must
+        // reach the directory's start. A region that stops short holds a
+        // local record no entry lists — an index part the walk never saw.
+        if covered_end != cd_offset {
+            return Err(FormatError::LocalRegionStopsShort { covered_end, expected: cd_offset }.into());
         }
         if entries.is_empty() {
             // A zip of `readme.txt`, or an empty zip: a legal archive, but not
@@ -334,6 +492,14 @@ fn find_eocd(bytes: &[u8]) -> Result<usize, FormatError> {
     Err(FormatError::NotZip { searched: window })
 }
 
+/// The two 64-bit little-endian values of a record payload, or `None` when
+/// the file does not hold all sixteen bytes.
+fn pair_u64s(bytes: &[u8], at: usize) -> Option<(u64, u64)> {
+    let first = <[u8; 8]>::try_from(bytes.get(at..at + 8)?).ok()?;
+    let second = <[u8; 8]>::try_from(bytes.get(at + 8..at + 16)?).ok()?;
+    Some((u64::from_le_bytes(first), u64::from_le_bytes(second)))
+}
+
 /// Walks one central-directory extra field for the zip64 record id, bounding
 /// every step against the bytes that remain: a record that runs past the
 /// field is truncated input, reported as such rather than ending the scan
@@ -354,7 +520,7 @@ fn has_zip64_extra(bytes: &[u8], at: usize, len: usize) -> Result<bool, FormatEr
         if next > field.len() {
             return Err(FormatError::ExtraFieldTruncated { offset: at + i });
         }
-        if id == 0x0001 {
+        if id == ZIP64_EXTRA_ID {
             return Ok(true);
         }
         i = next;
@@ -362,8 +528,12 @@ fn has_zip64_extra(bytes: &[u8], at: usize, len: usize) -> Result<bool, FormatEr
     Ok(false)
 }
 
-/// The `len` stored bytes of an entry, located through its local file header.
-fn local_data(bytes: &[u8], offset: usize, name: String, comp_size: u32, uncomp_size: u32) -> Result<Vec<u8>, Error> {
+/// The stored bytes of an entry, located through its local file header:
+/// returns the validated `[data_start, data_end)` range, so the walk can
+/// both copy the payload and account for the record's coverage. The header
+/// must exist, carry the local signature, and agree with the central entry
+/// on the name bytes and on both sizes.
+fn local_data(bytes: &[u8], offset: usize, name: String, comp_size: u32, uncomp_size: u32) -> Result<(usize, usize), Error> {
     let short = || Error::from(FormatError::LocalHeaderTruncated { name: name.clone(), offset });
     let mismatch = |detail: String| Error::from(FormatError::LocalHeaderMismatch { name: name.clone(), offset, detail });
     if offset.checked_add(30).is_none_or(|end| end > bytes.len()) {
@@ -375,10 +545,65 @@ fn local_data(bytes: &[u8], offset: usize, name: String, comp_size: u32, uncomp_
         return Err(Error::from(FormatError::LocalHeaderSignature { name, offset }));
     }
     let name_len = read_u16(bytes, offset + 26)? as usize;
-    let extra_len = read_u16(bytes, offset + 28)? as usize;
+    let extra_len = read_u16(bytes, offset + 28)?;
+    // The payload of this entry is measured through its extra field: it
+    // starts at `30 + name_len + extra_len`. So that length is a second size
+    // the entry declares for itself, and unchecked it is the hiding place the
+    // central extra field was — a field as wide as the record that follows
+    // hides that record inside this entry's span, and the tiling rule then
+    // measures a region the file never used.
+    //
+    // Measured over the 2,130 entries of all 49 files: 1,854 declare no local
+    // extra field and 276 declare exactly one 20-byte zip64 record (id 0x0001,
+    // 16 bytes); no other length and no other record id appears, in the 40
+    // application-written documents or in the 9 files our own tools rebuilt or
+    // duplicated. Its payload is the pair of 64-bit sizes, and measured over
+    // all 276 occurrences it repeats that entry's own declared sizes in every
+    // one, with no entry holding the 0xFFFFFFFF sentinel that is the only case
+    // in which a zip64 record is consulted — see [`ZIP64_LOCAL_RECORD_LEN`].
+    // So the field is allowed only as absent or as exactly that record, and it
+    // is never walked and accepted record by record, because a well-formed
+    // record can declare itself as wide as the entry it hides. That record's
+    // 4-byte header plus its 16 bytes fill
+    // the 20 bytes exactly, so a field that passes this test holds no room
+    // for anything else.
+    // Where the entry declares an extra field, its one record's payload is
+    // read here and settled below, after the name and the two size fields.
+    // The tuple is the record's own offset and its two 64-bit values.
+    let mut zip64_record: Option<(usize, u64, u64)> = None;
+    if extra_len != 0 {
+        let field_at = offset + 30 + name_len;
+        // A record header is four bytes. Read one only when the entry declares
+        // room for it: after a field of one, two or three bytes come the name
+        // or the payload, and four bytes taken from there would be a record id
+        // and a size the file never declared.
+        let header = if extra_len >= 4 {
+            bytes.get(field_at..field_at + 4).map(|w| (u16::from_le_bytes([w[0], w[1]]), u16::from_le_bytes([w[2], w[3]])))
+        } else {
+            None
+        };
+        // The declared field also has to be there. Twenty declared bytes that
+        // reach past the last byte of the file are a field the file does not
+        // hold, and the refusal says that, rather than reporting a truncated
+        // payload the reader never measured.
+        let field_present = field_at.checked_add(usize::from(extra_len)).is_some_and(|end| end <= bytes.len());
+        let accepted = field_present && extra_len == ZIP64_LOCAL_FIELD_LEN && header == Some((ZIP64_EXTRA_ID, ZIP64_LOCAL_RECORD_LEN));
+        let sizes = if accepted { pair_u64s(bytes, field_at + 4) } else { None };
+        zip64_record = match sizes {
+            Some(pair) => Some((field_at, pair.0, pair.1)),
+            None => {
+                let (header_id, record_len) = match header {
+                    Some((id, len)) => (Some(id), Some(len)),
+                    None => (None, None),
+                };
+                return Err(Error::from(FormatError::LocalEntryExtra { name, offset, extra: extra_len, header_id, record_len }));
+            }
+        };
+    }
     // The local header must agree with the central entry that named it.
-    // Measured: all 2,130 entries of the 49 documents store the same
-    // name bytes and the same two sizes in both headers — so a
+    // Measured: all 1,734 entries of the 40 application-written documents
+    // store the same name bytes and the same two sizes in both headers, as do
+    // the sweep's 2,130 — so a
     // disagreement is corruption, never a layout the reader serves.
     // Without this check, pointing a central entry at another entry's
     // local header served the hidden part's bytes under the surviving
@@ -396,11 +621,44 @@ fn local_data(bytes: &[u8], offset: usize, name: String, comp_size: u32, uncomp_
             "it declares {local_comp} compressed and {local_uncomp} uncompressed bytes, the entry declares {comp_size} and {uncomp_size}"
         )));
     }
+    // The record's payload is the zip64 pair: the entry's uncompressed size,
+    // then its compressed size, each 64 bits. The entry declares both sizes
+    // again in its 32-bit fields, and measured over the corpus the record
+    // repeats them in 276 of 276 occurrences, disagreeing in none. So a record
+    // that states other numbers is a second, contradictory size for one entry,
+    // and the reader names both pairs rather than choosing.
+    //
+    // This settles after the name and both size fields on purpose. A header
+    // that serves another entry's bytes usually disagrees with the record in it
+    // as well, and a record complaint there would point at a size while the
+    // file is serving the wrong bytes: the header is named first, by what it
+    // is.
+    //
+    // The one shape where the zip64 layout expects the record to hold what a
+    // 32-bit field cannot is the `0xFFFFFFFF` sentinel. No entry in the corpus
+    // declares it, and such an entry is not made valid by the record: the pair
+    // is not compared for it, and the entry refuses below on the size its own
+    // 32-bit fields declare.
+    if let Some((record_at, record_uncompressed, record_compressed)) = zip64_record
+        && uncomp_size != u32::MAX
+        && comp_size != u32::MAX
+        && (record_uncompressed != u64::from(uncomp_size) || record_compressed != u64::from(comp_size))
+    {
+        return Err(Error::from(FormatError::LocalZip64SizeMismatch {
+            name,
+            offset: record_at,
+            entry_uncompressed: uncomp_size,
+            entry_compressed: comp_size,
+            record_uncompressed,
+            record_compressed,
+        }));
+    }
+
     let len = usize::try_from(uncomp_size).map_err(|_| short())?;
-    let data_start = add3(offset, 30, add2(name_len, extra_len, 0).ok_or_else(short)?).ok_or_else(short)?;
+    let data_start = add3(offset, 30, add2(name_len, usize::from(extra_len), 0).ok_or_else(short)?).ok_or_else(short)?;
     let data_end = data_start.checked_add(len).ok_or_else(short)?;
-    let data = bytes.get(data_start..data_end).ok_or_else(short)?;
-    Ok(data.to_vec())
+    bytes.get(data_start..data_end).ok_or_else(short)?;
+    Ok((data_start, data_end))
 }
 
 fn read_u16(bytes: &[u8], at: usize) -> Result<u16, FormatError> {
@@ -570,6 +828,45 @@ mod tests {
         bytes
     }
 
+    /// One central-directory entry: a 46-byte header written at the
+    /// measured offsets, then the raw name bytes at 46.
+    fn central_entry(name: &[u8], crc: u32, size: u32, local_at: u32) -> Vec<u8> {
+        let mut e = vec![0u8; 46 + name.len()];
+        e[0..4].copy_from_slice(&0x0201_4b50u32.to_le_bytes());
+        e[4..6].copy_from_slice(&20u16.to_le_bytes()); // made by
+        e[6..8].copy_from_slice(&20u16.to_le_bytes()); // needed
+        e[16..20].copy_from_slice(&crc.to_le_bytes());
+        e[20..24].copy_from_slice(&size.to_le_bytes()); // compressed
+        e[24..28].copy_from_slice(&size.to_le_bytes()); // uncompressed
+        e[28..30].copy_from_slice(&u16le(name.len() as u16)); // name length
+        e[42..46].copy_from_slice(&local_at.to_le_bytes());
+        e[46..].copy_from_slice(name);
+        e
+    }
+
+    /// One local file header: the measured 30-byte header at its offsets,
+    /// then the name, then the payload.
+    fn local_entry(name: &[u8], data: &[u8]) -> Vec<u8> {
+        local_entry_extra(name, &[], data)
+    }
+
+    /// The same header with an extra field of the caller's bytes between the
+    /// name and the payload, and the header's extra-field length set to match.
+    fn local_entry_extra(name: &[u8], extra: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut e = vec![0u8; 30 + name.len() + extra.len() + data.len()];
+        e[0..4].copy_from_slice(&0x0403_4b50u32.to_le_bytes());
+        e[4..6].copy_from_slice(&20u16.to_le_bytes()); // version needed
+        e[14..18].copy_from_slice(&crc32(data).to_le_bytes());
+        e[18..22].copy_from_slice(&u32le(data.len() as u32)); // compressed
+        e[22..26].copy_from_slice(&u32le(data.len() as u32)); // uncompressed
+        e[26..28].copy_from_slice(&u16le(name.len() as u16));
+        e[28..30].copy_from_slice(&u16le(extra.len() as u16));
+        e[30..30 + name.len()].copy_from_slice(name);
+        e[30 + name.len()..30 + name.len() + extra.len()].copy_from_slice(extra);
+        e[30 + name.len() + extra.len()..].copy_from_slice(data);
+        e
+    }
+
     fn iwa() -> Item {
         Item::stored("Index/Document.iwa", &[0x00, 0x00, 0x00, 0x00])
     }
@@ -593,7 +890,8 @@ mod tests {
         assert!(matches!(Package::open(&bytes), Err(Error::Guard(Guard::NoIndexParts))));
         // The same .iwa bytes outside Index/ refuse BY NAME since round
         // six: a name ending `.iwa` outside the index is one of the two
-        // split-name shapes the 49 measured documents never show, and a
+        // split-name shapes the 40 application-written documents never show,
+        // and a
         // named refusal is the owner's ordered answer, stronger than the
         // old silent skip past an empty index. (The first half — a zip of
         // only a readme — still takes NoIndexParts above.)
@@ -638,6 +936,608 @@ mod tests {
     fn a_repeated_entry_name_refuses_by_name() {
         let bytes = zip_of(&[iwa(), iwa()]);
         assert!(matches!(Package::open(&bytes), Err(Error::Guard(Guard::DuplicateEntryName { .. }))));
+    }
+
+    /// A two-entry archive: `Index/Document.iwa` first, then a preview. The
+    /// first entry carries the caller's local extra field.
+    fn archive_with_local_extra(field: &[u8]) -> Vec<u8> {
+        let first = local_entry_extra(b"Index/Document.iwa", field, &[0x00, 0x00, 0x00, 0x00]);
+        let second = local_entry(b"Preview.jpeg", &[0xFF, 0xFE]);
+        let cd_at = first.len() + second.len();
+        let mut body = Vec::new();
+        body.extend_from_slice(&first);
+        body.extend_from_slice(&second);
+        let mut directory = central_entry(b"Index/Document.iwa", crc32(&[0x00, 0x00, 0x00, 0x00]), 4, 0);
+        directory.extend_from_slice(&central_entry(b"Preview.jpeg", crc32(&[0xFF, 0xFE]), 2, first.len() as u32));
+        let cd_len = directory.len();
+        body.extend_from_slice(&directory);
+        let mut record = [0u8; 22];
+        record[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        record[8..10].copy_from_slice(&u16le(2));
+        record[10..12].copy_from_slice(&u16le(2));
+        record[12..16].copy_from_slice(&u32le(cd_len as u32));
+        record[16..20].copy_from_slice(&u32le(cd_at as u32));
+        body.extend_from_slice(&record);
+        body
+    }
+
+    #[test]
+    fn a_local_extra_field_shorter_than_a_record_header_reports_no_record() {
+        // One, two or three declared bytes hold no record header: the record
+        // header is four bytes. The bytes that follow such a field belong to
+        // the entry's name or its payload, so reporting a record id and size
+        // read from there would put values in the refusal that the file never
+        // declared. The refusal still happens, and it still names the entry
+        // and the width it declared.
+        for short in [1usize, 2, 3] {
+            let field = vec![0x11u8; short];
+            let bytes = archive_with_local_extra(&field);
+            let err = Package::open(&bytes).err();
+            let Some(Error::Format(FormatError::LocalEntryExtra { name, offset, extra, header_id, record_len })) = err else {
+                panic!("a {short}-byte local extra field must refuse as the field it is: {err:?}");
+            };
+            assert_eq!(name, "Index/Document.iwa", "the entry that declares the short field is the one named");
+            assert_eq!(offset, 0, "the report carries the local header that declares it");
+            assert_eq!(usize::from(extra), short, "the report carries the width the entry declared, which is shorter than a record header");
+            assert!(
+                header_id.is_none() && record_len.is_none(),
+                "a {short}-byte field holds no record header, so the report must carry none: {header_id:?} {record_len:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_local_extra_field_that_reaches_past_the_end_of_the_file_refuses_as_the_field() {
+        // The shape is the accepted zip64 record, but the field it declares
+        // does not fit in the file: its four header bytes are not there. That
+        // is not a truncated payload — the reader never reaches a payload —
+        // and it is not a record with values to report. It is a field the file
+        // does not hold, and the refusal says so.
+        //
+        // Such a field cannot occur in a well-formed file: the entry's name
+        // must be in the file, and the end record's 22 bytes follow the
+        // directory. It becomes reachable when a directory entry points at a
+        // local header planted inside the bytes of another entry's name, which
+        // is what this archive does — a name is arbitrary bytes.
+        let mut planted = [0u8; 30];
+        planted[0..4].copy_from_slice(&0x0403_4b50u32.to_le_bytes());
+        planted[26..28].copy_from_slice(&u16le(20)); // the name length it declares
+        planted[28..30].copy_from_slice(&u16le(20)); // and its extra-field length
+        let mut second_name = b"Preview.jpeg".to_vec();
+        second_name.extend_from_slice(&planted);
+
+        let first = local_entry(b"Index/A.iwa", &[0x00, 0x00, 0x00, 0x00]);
+        let e1 = central_entry(b"Index/A.iwa", crc32(&[0x00, 0x00, 0x00, 0x00]), 4, 0);
+        // The planted header begins inside the second central entry's name:
+        // past the first entry, past the first central header, past the second
+        // central header, and 12 bytes into the name.
+        let planted_at = first.len() + e1.len() + 46 + b"Preview.jpeg".len();
+        let e2 = central_entry(&second_name, crc32(&[0xFF, 0xFE]), 2, planted_at as u32);
+        let mut body = Vec::new();
+        body.extend_from_slice(&first);
+        body.extend_from_slice(&e1);
+        body.extend_from_slice(&e2);
+        let cd_at = first.len();
+        let cd_len = e1.len() + e2.len();
+        let mut record = [0u8; 22];
+        record[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        record[8..10].copy_from_slice(&u16le(2));
+        record[10..12].copy_from_slice(&u16le(2));
+        record[12..16].copy_from_slice(&u32le(cd_len as u32));
+        record[16..20].copy_from_slice(&u32le(cd_at as u32));
+        body.extend_from_slice(&record);
+
+        // Self-check the construction: the planted header's declared field
+        // starts at or past the last byte of the file.
+        let field_at = planted_at + 30 + 20;
+        assert!(field_at + 4 > body.len(), "the declared field must reach past the end: {field_at} + 4 vs {}", body.len());
+        assert!(planted_at + 30 <= body.len(), "the planted header itself is inside the file");
+
+        let err = Package::open(&body).err();
+        let Some(Error::Format(FormatError::LocalEntryExtra { name, offset, extra, header_id, record_len })) = err else {
+            panic!("a local extra field that reaches past the end must refuse as the field: {err:?}");
+        };
+        assert_eq!(offset, planted_at, "the report carries the local header that declares the field");
+        assert!(name.starts_with("Preview.jpeg"), "the entry whose local header was planted is the one named: {name:?}");
+        assert_eq!(usize::from(extra), 20, "the report carries the declared width");
+        assert!(
+            header_id.is_none() && record_len.is_none(),
+            "the header bytes are not in the file, so no record is reported: {header_id:?} {record_len:?}"
+        );
+    }
+
+    /// The 20-byte zip64 record the corpus carries, built from the two sizes
+    /// the entry declares for itself.
+    fn zip64_field(uncompressed: u64, compressed: u64) -> Vec<u8> {
+        let mut field = Vec::new();
+        field.extend_from_slice(&[0x01, 0x00, 0x10, 0x00]);
+        field.extend_from_slice(&uncompressed.to_le_bytes());
+        field.extend_from_slice(&compressed.to_le_bytes());
+        field
+    }
+
+    #[test]
+    fn a_hijacked_local_header_that_also_fails_the_zip64_pair_refuses_as_the_mismatch() {
+        // Two entries. The first is honest and carries the accepted zip64
+        // record, stating its own 4 bytes. The second names that first
+        // entry's local header, so the bytes under its name belong to another
+        // entry — and the record in that header states 4 bytes while this
+        // entry declares 2. The pair disagreement is real, but it is a
+        // consequence of the hijack. The refusal has to name the hijacked
+        // header, because that is the defect; a record complaint would point
+        // at a size while the file is serving the wrong bytes.
+        let a_data = [0x01u8, 0x02, 0x03, 0x04];
+        let first = local_entry_extra(b"Index/Document.iwa", &zip64_field(4, 4), &a_data);
+        let second = local_entry(b"Preview.jpeg", &[0xFF, 0xFE]);
+        let cd_at = first.len() + second.len();
+        let mut body = Vec::new();
+        body.extend_from_slice(&first);
+        body.extend_from_slice(&second);
+        let mut directory = central_entry(b"Index/Document.iwa", crc32(&a_data), 4, 0);
+        directory.extend_from_slice(&central_entry(b"Preview.jpeg", crc32(&[0xFF, 0xFE]), 2, 0));
+        let cd_len = directory.len();
+        body.extend_from_slice(&directory);
+        let mut record = [0u8; 22];
+        record[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        record[8..10].copy_from_slice(&u16le(2));
+        record[10..12].copy_from_slice(&u16le(2));
+        record[12..16].copy_from_slice(&u32le(cd_len as u32));
+        record[16..20].copy_from_slice(&u32le(cd_at as u32));
+        body.extend_from_slice(&record);
+
+        let err = Package::open(&body).err();
+        assert!(
+            matches!(err, Some(Error::Format(FormatError::LocalHeaderMismatch { .. }))),
+            "a header serving another entry's bytes must be named as the mismatch it is, not as the record inside it: {err:?}"
+        );
+        let shown = format!("{err:?}");
+        assert!(shown.contains("Preview.jpeg"), "the report names the entry whose header was hijacked: {shown}");
+    }
+
+    #[test]
+    fn a_local_zip64_record_that_declares_other_sizes_than_the_entry_refuses_by_name() {
+        // An otherwise honest archive: stored, no flags, both headers agreeing,
+        // the CRC right, the region tiled — and a local zip64 record whose
+        // 64-bit pair is not the entry's own 4 bytes. The reader has two sizes
+        // for one entry here and must not pick one silently, so it refuses
+        // naming both pairs as the file declares them. Both halves of the pair
+        // are tried: an entry with an honest pair and a record that lies about
+        // one of the two values is the same defect either way.
+        let archive = |field: &[u8]| -> Vec<u8> {
+            let data = [0x01u8, 0x02, 0x03, 0x04];
+            let first = local_entry_extra(b"Index/Document.iwa", field, &data);
+            let second = local_entry(b"Preview.jpeg", &[0xFF, 0xFE]);
+            let cd_at = first.len() + second.len();
+            let mut body = Vec::new();
+            body.extend_from_slice(&first);
+            body.extend_from_slice(&second);
+            let mut directory = central_entry(b"Index/Document.iwa", crc32(&data), 4, 0);
+            directory.extend_from_slice(&central_entry(b"Preview.jpeg", crc32(&[0xFF, 0xFE]), 2, first.len() as u32));
+            let cd_len = directory.len();
+            body.extend_from_slice(&directory);
+            let mut record = [0u8; 22];
+            record[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+            record[8..10].copy_from_slice(&u16le(2));
+            record[10..12].copy_from_slice(&u16le(2));
+            record[12..16].copy_from_slice(&u32le(cd_len as u32));
+            record[16..20].copy_from_slice(&u32le(cd_at as u32));
+            body.extend_from_slice(&record);
+            body
+        };
+        for (label, field, declared) in [("uncompressed", zip64_field(64, 4), (64u64, 4u64)), ("compressed", zip64_field(4, 64), (4u64, 64u64))] {
+            let bytes = archive(&field);
+            let err = Package::open(&bytes).err();
+            let Some(Error::Format(FormatError::LocalZip64SizeMismatch {
+                name,
+                offset,
+                entry_uncompressed,
+                entry_compressed,
+                record_uncompressed,
+                record_compressed,
+            })) = err
+            else {
+                panic!("a record that states the wrong {label} size must refuse by name: {err:?}")
+            };
+            assert_eq!(name, "Index/Document.iwa", "the entry whose record disagrees is the one named");
+            assert_eq!(
+                offset,
+                30 + b"Index/Document.iwa".len(),
+                "the report carries where the record sits: past the 30-byte local header and the name, not the header's own start"
+            );
+            assert_eq!((entry_uncompressed, entry_compressed), (4, 4), "the entry's own pair, honest in both cases");
+            assert_eq!((record_uncompressed, record_compressed), declared, "the pair as the record declares it, wrong on the {label} half");
+        }
+    }
+
+    #[test]
+    fn a_zip64_sentinel_size_is_measured_as_declared_and_not_from_the_record() {
+        // The zip64 record is consulted only in place of a 32-bit field that
+        // holds 0xFFFFFFFF, and no entry in the corpus does. This archive
+        // declares the sentinel in both size fields while its zip64 record
+        // carries the entry's real sizes. The reader measures the entry by
+        // what the 32-bit fields declare — a payload that cannot fit — so the
+        // record never becomes the size, and the entry refuses.
+        let data = [0x01u8, 0x02, 0x03, 0x04];
+        let mut field = Vec::new();
+        field.extend_from_slice(&[0x01, 0x00, 0x10, 0x00]);
+        field.extend_from_slice(&u64::try_from(data.len()).expect("a short payload").to_le_bytes());
+        field.extend_from_slice(&u64::try_from(data.len()).expect("a short payload").to_le_bytes());
+        let mut record = local_entry_extra(b"Preview.jpeg", &field, &data);
+        record[18..22].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        record[22..26].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        let mut body = Vec::new();
+        body.extend_from_slice(&record);
+        let cd_at = record.len();
+        let directory = central_entry(b"Preview.jpeg", crc32(&data), 0xFFFF_FFFF, 0);
+        let cd_len = directory.len();
+        body.extend_from_slice(&directory);
+        let mut eocd = [0u8; 22];
+        eocd[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        eocd[8..10].copy_from_slice(&u16le(1));
+        eocd[10..12].copy_from_slice(&u16le(1));
+        eocd[12..16].copy_from_slice(&u32le(cd_len as u32));
+        eocd[16..20].copy_from_slice(&u32le(cd_at as u32));
+        body.extend_from_slice(&eocd);
+
+        let err = Package::open(&body).err();
+        assert!(
+            matches!(err, Some(Error::Format(FormatError::LocalHeaderTruncated { .. }))),
+            "the 4 GiB the 32-bit field declares is what the reader measures, not the 4 bytes in the zip64 record: {err:?}"
+        );
+    }
+
+    #[test]
+    fn the_one_local_extra_record_the_application_writes_is_accepted() {
+        // The other side of the gate: 47 of the 49 files in the corpus carry
+        // this record on some entry, so a reader that refused it would refuse
+        // the corpus. The 20 bytes are the record header (zip64, id 0x0001,
+        // declaring 16) plus the 16 payload bytes, and the reader now checks
+        // those 16 against the entry's own sizes, so the field carries the
+        // sizes this entry declares. This is what breaks if the measured shape
+        // moves, in either half.
+        // The record as the corpus holds it: the header written out as literal
+        // bytes and not read back from the constants, and a payload that is the
+        // entry's own pair — measured over all 276 occurrences the record
+        // repeats its entry's sizes, 88 distinct payloads because the sizes
+        // differ per entry.
+        let mut field: Vec<u8> = vec![0x01, 0x00, 0x10, 0x00];
+        field.extend_from_slice(&zip64_field(4, 4)[4..]);
+        assert_eq!(ZIP64_EXTRA_ID, u16::from_le_bytes([field[0], field[1]]), "the reader accepts the id the corpus shows, no other");
+        assert_eq!(ZIP64_LOCAL_RECORD_LEN, u16::from_le_bytes([field[2], field[3]]), "the reader accepts the size the corpus shows, no other");
+        assert_eq!(usize::from(ZIP64_LOCAL_FIELD_LEN), field.len(), "the accepted field is exactly that one record");
+        let first = local_entry_extra(b"Index/Document.iwa", &field, &[0x00, 0x00, 0x00, 0x00]);
+        let second = local_entry(b"Preview.jpeg", &[0xFF, 0xFE]);
+        let cd_at = first.len() + second.len();
+        let mut body = Vec::new();
+        body.extend_from_slice(&first);
+        body.extend_from_slice(&second);
+        let mut directory = central_entry(b"Index/Document.iwa", crc32(&[0x00, 0x00, 0x00, 0x00]), 4, 0);
+        directory.extend_from_slice(&central_entry(b"Preview.jpeg", crc32(&[0xFF, 0xFE]), 2, first.len() as u32));
+        let cd_len = directory.len();
+        body.extend_from_slice(&directory);
+        let mut record = [0u8; 22];
+        record[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        record[8..10].copy_from_slice(&u16le(2));
+        record[10..12].copy_from_slice(&u16le(2));
+        record[12..16].copy_from_slice(&u32le(cd_len as u32));
+        record[16..20].copy_from_slice(&u32le(cd_at as u32));
+        body.extend_from_slice(&record);
+        Package::open(&body).expect("the record the application writes opens");
+    }
+
+    #[test]
+    fn a_local_extra_field_wide_enough_to_swallow_a_record_refuses_by_name() {
+        // The local header declares an extra field, and the reader measures
+        // the entry's payload through it: the payload starts at
+        // `30 + name_len + extra_len`. So that length is a second size an
+        // entry declares for itself, and the same hiding place the central
+        // extra field was.
+        //
+        // Here `Index/A.iwa` declares an extra field exactly as wide as the
+        // whole local record of `Index/B.iwa`, so B's record sits inside A's
+        // field and only A and the preview are listed. Every other gate says
+        // the file is sound: both headers of each entry agree on name and
+        // sizes, `comp_size == uncomp_size` holds, the CRC is A's own payload
+        // (the field moves the payload, it does not change it), the covered
+        // end lands on the preview's record, and the walk reaches the
+        // directory exactly. `Index/B.iwa` — a whole table — is never read.
+        //
+        // Measured first, over the 2,130 entries of all 49 files: the local
+        // extra field is 0 bytes on 1,854 entries and exactly 20 bytes on 276
+        // — one zip64 record, id 0x0001 with a declared size of 16 — and no
+        // other length and no other record id appears anywhere. The split
+        // holds inside each class: 1,494 zeros and 240 of that record across
+        // the 40 application-written documents, 316 and 30 across the 8 files
+        // our tools rebuilt, 44 and 6 across the 1 duplicate. So the rule is
+        // "absent, or exactly that record", not "absent": 47 of the 49 files
+        // carry the record, and a reader that refused every non-zero field
+        // would refuse the corpus.
+        let (a_name, b_name, preview_name) = (b"Index/A.iwa", b"Index/B.iwa", b"Preview.jpeg");
+        let a_data = [0x00u8, 0x00, 0x00, 0x00];
+        let swallowed = local_entry(b_name, &[0x01, 0x02, 0x03, 0x04]);
+        let first = local_entry_extra(a_name, &swallowed, &a_data);
+        let second = local_entry(preview_name, &[0xFF, 0xFE]);
+        let cd_at = first.len() + second.len();
+        let mut body = Vec::new();
+        body.extend_from_slice(&first);
+        body.extend_from_slice(&second);
+        // Self-check the construction: the swallowed record really is the
+        // field A declares, and A's payload really follows it.
+        let field_at = 30 + a_name.len();
+        assert_eq!(&body[field_at..field_at + swallowed.len()], swallowed.as_slice(), "B's whole local record sits in A's extra field");
+        assert_eq!(&body[field_at + swallowed.len()..first.len()], a_data, "A's payload follows the field");
+
+        let mut directory = central_entry(a_name, crc32(&a_data), 4, 0);
+        directory.extend_from_slice(&central_entry(preview_name, crc32(&[0xFF, 0xFE]), 2, first.len() as u32));
+        let cd_len = directory.len();
+        body.extend_from_slice(&directory);
+        let mut record = [0u8; 22];
+        record[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        record[8..10].copy_from_slice(&u16le(2));
+        record[10..12].copy_from_slice(&u16le(2));
+        record[12..16].copy_from_slice(&u32le(cd_len as u32));
+        record[16..20].copy_from_slice(&u32le(cd_at as u32));
+        body.extend_from_slice(&record);
+        assert_eq!(body.len() - record.len(), cd_at + cd_len, "the end record follows the directory with no gap");
+
+        let err = Package::open(&body).err();
+        let Some(Error::Format(FormatError::LocalEntryExtra { name, extra, .. })) = err else {
+            panic!("a local extra field wide enough to hide a record must refuse by name: {err:?}");
+        };
+        assert_eq!(name, "Index/A.iwa", "the entry that declares the field is the one named");
+        assert_eq!(usize::from(extra), swallowed.len(), "the report carries the width the entry declared, which is the width of B's record");
+
+        // Control: the same three entries, each with its own local record and
+        // no field, open. Nothing about the payloads or names is the problem.
+        let control_first = local_entry(a_name, &a_data);
+        let control_second = local_entry(b_name, &[0x01, 0x02, 0x03, 0x04]);
+        let control_third = local_entry(preview_name, &[0xFF, 0xFE]);
+        let control_cd = control_first.len() + control_second.len() + control_third.len();
+        let mut control = Vec::new();
+        control.extend_from_slice(&control_first);
+        control.extend_from_slice(&control_second);
+        control.extend_from_slice(&control_third);
+        let mut control_dir = central_entry(a_name, crc32(&a_data), 4, 0);
+        control_dir.extend_from_slice(&central_entry(b_name, crc32(&[0x01, 0x02, 0x03, 0x04]), 4, control_first.len() as u32));
+        control_dir.extend_from_slice(&central_entry(preview_name, crc32(&[0xFF, 0xFE]), 2, (control_first.len() + control_second.len()) as u32));
+        let control_cd_len = control_dir.len();
+        control.extend_from_slice(&control_dir);
+        let mut control_record = [0u8; 22];
+        control_record[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        control_record[8..10].copy_from_slice(&u16le(3));
+        control_record[10..12].copy_from_slice(&u16le(3));
+        control_record[12..16].copy_from_slice(&u32le(control_cd_len as u32));
+        control_record[16..20].copy_from_slice(&u32le(control_cd as u32));
+        control.extend_from_slice(&control_record);
+        Package::open(&control).expect("three records with no extra field open");
+    }
+
+    /// The same local region twice, with a different directory over it.
+    /// Three local records sit in order — an index part, a preview, and a
+    /// second index part — and the caller says which of them the directory
+    /// lists. `list_hidden` adds the third entry; `lie_about_the_preview`
+    /// enlarges the preview's declared sizes in BOTH its headers, so the two
+    /// headers still agree and only the compressed/uncompressed pair says
+    /// the entry is not stored.
+    /// Local record 3 always sits in the file, listed or not.
+    fn records_then_directory(list_hidden: bool, lie_about_the_preview: bool) -> Vec<u8> {
+        let first = local_entry(b"Index/Document.iwa", &[0x00, 0x00, 0x00, 0x00]);
+        let second_at = first.len();
+        let second = local_entry(b"Preview.quicklook", &[0xAA, 0xBB, 0xCC, 0xDD]);
+        let third_at = second_at + second.len();
+        let third = local_entry(b"Index/Hidden.iwa", &[0x01, 0x02, 0x03, 0x04]);
+        let cd_at = third_at + third.len();
+        // Where the preview's payload sits, and how wide it must claim to be
+        // to reach the directory's start exactly.
+        let second_data_at = second_at + 30 + b"Preview.quicklook".len();
+        let lied = u32::try_from(cd_at - second_data_at).expect("the claimed size fits the file");
+        let mut body = Vec::new();
+        body.extend_from_slice(&first);
+        body.extend_from_slice(&second);
+        body.extend_from_slice(&third);
+        if lie_about_the_preview {
+            // Both headers, so the name-and-sizes comparison stays honest
+            // and the only lie left is the pair of sizes itself.
+            body[second_at + 22..second_at + 26].copy_from_slice(&lied.to_le_bytes());
+        }
+        let mut directory = central_entry(b"Index/Document.iwa", crc32(&[0x00, 0x00, 0x00, 0x00]), 4, 0);
+        // The preview's central entry sits right after the first one: the
+        // 46-byte header plus the first entry's name bytes.
+        let second_entry_at = cd_at + 46 + b"Index/Document.iwa".len();
+        directory.extend_from_slice(&central_entry(b"Preview.quicklook", crc32(&[0xAA, 0xBB, 0xCC, 0xDD]), 4, second_at as u32));
+        if list_hidden {
+            directory.extend_from_slice(&central_entry(b"Index/Hidden.iwa", crc32(&[0x01, 0x02, 0x03, 0x04]), 4, third_at as u32));
+        }
+        let cd_len = directory.len();
+        body.extend_from_slice(&directory);
+        if lie_about_the_preview {
+            body[second_entry_at + 24..second_entry_at + 28].copy_from_slice(&lied.to_le_bytes());
+        }
+        let mut record = [0u8; 22];
+        record[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        record[8..10].copy_from_slice(&u16le(if list_hidden { 3 } else { 2 }));
+        record[10..12].copy_from_slice(&u16le(if list_hidden { 3 } else { 2 }));
+        record[12..16].copy_from_slice(&u32le(cd_len as u32));
+        record[16..20].copy_from_slice(&u32le(cd_at as u32));
+        body.extend_from_slice(&record);
+        body
+    }
+
+    #[test]
+    fn an_entry_that_lies_about_its_sizes_refuses_even_when_it_is_not_an_index_part() {
+        // The tiling rule measures each entry's span with `uncomp_size`, so
+        // an entry that claims more uncompressed bytes than it stores
+        // reaches over the records that follow it. Here the preview claims
+        // exactly the width of the hidden index part behind it: the covered
+        // end lands on the directory's start, the tiling rule sees a region
+        // covered exactly, and the hidden part opens nothing.
+        // A stored entry whose two sizes differ is not a layout we measured:
+        // no application-written document has any entry where `comp_size` and
+        // `uncomp_size` differ (0 of 40 documents, 1,734 entries), and no file
+        // in the sweep does (0 of 2,130 entries), and every entry is stored.
+        // Before the fix the gate read `is_index_part` only, so this opened.
+        let bytes = records_then_directory(false, true);
+        let err = Package::open(&bytes).err();
+        assert!(
+            matches!(err, Some(Error::Format(FormatError::StoredSizeMismatch { .. }))),
+            "a non-index entry that declares 4 compressed and 53 uncompressed bytes must refuse by name: {err:?}"
+        );
+        // Control: the same records, with the third entry listed and no lie,
+        // are an archive the reader serves.
+        Package::open(&records_then_directory(true, false)).expect("the honest three-record archive opens");
+    }
+
+    #[test]
+    fn a_local_record_after_the_last_listed_entry_refuses_by_its_own_rule() {
+        // The tail of the region: the directory lists the first two records
+        // and stops, while a third local record sits between the second and
+        // the directory. The records stop short, and both numbers the report
+        // carries are bytes the file declares — where the records ended, and
+        // where they had to reach. No prose, no invented entry name.
+        let bytes = records_then_directory(false, false);
+        let err = Package::open(&bytes).err();
+        let Some(Error::Format(FormatError::LocalRegionStopsShort { covered_end, expected })) = err else {
+            panic!("the tail of the region must report its own variant: {err:?}");
+        };
+        assert!(covered_end < expected, "the records stopped at {covered_end}, short of the directory at {expected}");
+        // Control: listing the third record covers the region and opens.
+        Package::open(&records_then_directory(true, false)).expect("the complete listing opens");
+    }
+
+    #[test]
+    fn an_omitted_middle_entry_leaves_a_hole_the_directory_must_answer_for() {
+        // The round-nine blocker: the local-header rule caught a hidden
+        // FIRST entry only. The local region holds A, B and C while the
+        // directory lists A and C — entry B removed, its local record
+        // left in place — with the counts and the declared range patched
+        // to stay consistent. Every walked entry passes every name and
+        // header gate; only the region between C's bytes and A's bytes
+        // says an entry is missing. Measured first: all 40 application-written
+        // documents cover the local region exactly (40 of 40, no gap, no
+        // overlap), as does every file in the sweep (49 of 49), so a hole is
+        // corruption and must refuse, not open short.
+        let items = [
+            Item::stored("Index/A.iwa", &[0x00, 0x00, 0x00, 0x00]),
+            Item::stored("Index/B.iwa", &[0x00, 0x00, 0x00, 0x00]),
+            Item::stored("Index/C.iwa", &[0x00, 0x00, 0x00, 0x00]),
+        ];
+        let mut bytes = zip_of(&items);
+        // Remove B's central entry: its bytes sit at
+        // 46 + len("Index/A.iwa") inside the directory.
+        let eocd = find_eocd(&bytes).expect("the built archive's record");
+        let cd_at = usize::try_from(u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap())).expect("the built offset");
+        let b_at = cd_at + 46 + "Index/A.iwa".len();
+        let b_len = 46 + "Index/B.iwa".len();
+        bytes.drain(b_at..b_at + b_len);
+        // The counts and the size stay consistent with the two entries
+        // that remain; the directory still starts at A's entry, so the
+        // offset field is untouched and the record sits 22 bytes after
+        // the shifted end of the directory.
+        let eocd = find_eocd(&bytes).expect("the record after the splice");
+        bytes[eocd + 10..eocd + 12].copy_from_slice(&2u16.to_le_bytes());
+        let size = u32::try_from(eocd - cd_at).expect("the patched size");
+        bytes[eocd + 12..eocd + 16].copy_from_slice(&size.to_le_bytes());
+        let err = Package::open(&bytes).err();
+        assert!(matches!(err, Some(Error::Format(FormatError::LocalRegionGap { .. }))), "{err:?}");
+        // Control: the same archive with all three entries opens.
+        Package::open(&zip_of(&items)).expect("the complete archive opens");
+    }
+
+    #[test]
+    fn an_entry_name_damaged_past_both_index_halves_still_has_its_local_header_compared() {
+        // The round-nine blocker: a central name damaged so it loses BOTH
+        // index halves — here `Index/Document.iwa` renamed to
+        // `metadata.plist`, two byte changes — passes both name gates and
+        // was classified as no part, so its local header was never
+        // compared and the package opened `Ok` with that part's tables
+        // gone. Every central entry's local header is now compared,
+        // before classification; this one stores a different name and
+        // must refuse.
+        let local = Item::stored("Index/Document.iwa", b"payload");
+        let mut damaged = Item::stored("metadata.plist", b"payload");
+        damaged.local_at = Some(0); // names the record that stores `Index/Document.iwa`
+        let bytes = zip_of(&[local, damaged]);
+        let err = Package::open(&bytes).err();
+        assert!(matches!(err, Some(Error::Format(FormatError::LocalHeaderMismatch { .. }))), "{err:?}");
+    }
+
+    #[test]
+    fn a_signature_in_an_entry_name_is_not_a_zip64_locator() {
+        // The over-refusal: the locator probe read the 20 bytes before
+        // the end record, and the last central entry's NAME ends inside
+        // those bytes — a stored package can hold `PK\x06\x07` in a name
+        // while using no zip64 structure at all. A locator is only a
+        // locator where the declared directory does not reach: all 40
+        // application-written documents end their directory exactly at the end
+        // record, as does every file in the sweep, so
+        // bytes inside the declared directory are directory content.
+        // Built by hand: the shared builder writes one name into both
+        // headers, and no valid 20-byte index name can end under the
+        // probe. Before the fix this refuses `Guard::Zip64` on the name.
+        let data = [0x00u8, 0x00, 0x00, 0x00];
+        // 26 bytes: the two index halves AND the signature exactly 20
+        // bytes from the end record — `Index/` + `PK\x06\x07` + padding +
+        // `.iwa`. A shorter valid name cannot reach the probe: the last
+        // 20 bytes must hold the signature at their start and the suffix
+        // at their end.
+        let name: [u8; 26] = [b'I', b'n', b'd', b'e', b'x', b'/', 0x50, 0x4b, 0x06, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, b'.', b'i', b'w', b'a'];
+        let mut body = local_entry(&name, &data);
+        let cd_at = body.len() as u32;
+        let central = central_entry(&name, crc32(&data), 4, 0);
+        assert_eq!(central.len(), 46 + name.len(), "header 46 plus the raw name");
+        body.extend_from_slice(&central);
+        let cd_len = body.len() - usize::try_from(cd_at).unwrap();
+        let record_at = body.len();
+        let mut record = [0u8; 22];
+        record[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        record[8..10].copy_from_slice(&1u16.to_le_bytes());
+        record[10..12].copy_from_slice(&1u16.to_le_bytes());
+        record[12..16].copy_from_slice(&u32le(cd_len as u32));
+        record[16..20].copy_from_slice(&u32le(cd_at));
+        body.extend_from_slice(&record);
+        assert_eq!(body.len() - record_at, 22, "the record is the measured 22 bytes");
+        assert_eq!(usize::try_from(cd_at).unwrap() + cd_len, record_at, "the directory reaches the record");
+        let eocd = find_eocd(&body).expect("the built archive's record");
+        assert_eq!(
+            &body[eocd - 20..eocd],
+            [0x50, 0x4b, 0x06, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x2e, 0x69, 0x77, 0x61],
+            "the test archive really puts the locator signature at the start of the probe window"
+        );
+        Package::open(&body).expect("a package that uses no zip64 structure opens, signature in a name or not");
+    }
+
+    #[test]
+    fn a_name_refuses_or_reports_its_utf8_before_its_bytes_are_owned() {
+        // The ordering nit, made observable: the UTF-8 validation runs on
+        // the borrowed directory slice and the byte length is charged
+        // before the owned `String` is built — neither step may allocate.
+        // Built by hand: the directory LEADS with one 60,000-byte invalid
+        // name. Under the old order the owned copy was made first, so the
+        // tiny budget never saw the name and the answer was `NameNotUtf8`
+        // after a 60,000-byte allocation.
+        let raw: Vec<u8> = vec![0xff; 60_000];
+        let mut body = local_entry(b"", b"\x00");
+        let cd_at = body.len();
+        body.extend_from_slice(&central_entry(&raw, 1, 1, 0));
+        let cd_len = body.len() - cd_at;
+        // One end-of-central-directory record, fields at their measured
+        // offsets: counts at 8 and 10, directory size at 12, offset at 16,
+        // comment length at 20.
+        let record_at = body.len();
+        let mut record = [0u8; 22];
+        record[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        record[8..10].copy_from_slice(&1u16.to_le_bytes()); // entries on disk
+        record[10..12].copy_from_slice(&1u16.to_le_bytes()); // entries total
+        record[12..16].copy_from_slice(&u32le(cd_len as u32));
+        record[16..20].copy_from_slice(&u32le(cd_at as u32));
+        body.extend_from_slice(&record);
+        assert_eq!(body.len() - record_at, 22, "the record is the measured 22 bytes");
+        let err = Package::open_with_budget(&body, 10_000).err();
+        assert!(matches!(err, Some(Error::Guard(Guard::BudgetExceeded { limit: 10_000 }))), "{err:?}");
+        // Control: on the real budget the same invalid name answers
+        // `NameNotUtf8` — the borrowed-slice check still reports it.
+        let err = Package::open(&body).err();
+        assert!(matches!(err, Some(Error::Format(FormatError::NameNotUtf8 { .. }))), "{err:?}");
     }
 
     #[test]
@@ -741,7 +1641,8 @@ mod tests {
         // declared entry count, so a total below the real entry count
         // leaves the trailing entries unread — index parts holding whole
         // tables vanish from the document an `Ok` still returns. Every
-        // measured document states its directory exactly (49 of 49), so a
+        // application-written document states its directory exactly (40 of
+        // 40), as does every file in the sweep (49 of 49), so a
         // disagreement is corruption and must refuse, not shorten.
         let items = [
             Item::stored("Index/A.iwa", &[0x00, 0x00, 0x00, 0x00]),
@@ -774,7 +1675,8 @@ mod tests {
         // declared size, the consumed check passes, and the third index
         // part — a whole table with it — sits unread inside an `Ok`
         // document. The directory's range must end at the end record:
-        // all 49 measured documents end theirs exactly there, so the gap
+        // all 40 application-written documents end theirs exactly there, and
+        // so does every file in the sweep, so the gap
         // is corruption and refuses.
         let mut both = zip_of(&three_parts());
         let eocd = find_eocd(&both).expect("the built archive's record");
@@ -807,9 +1709,10 @@ mod tests {
         // entry while every total still adds up: declare two entries,
         // give the first a comment covering the second, and the walk
         // ends exactly at the directory's end having read only A and C —
-        // `Index/B.iwa`, a whole table, never opened. The 2,130 central
-        // entries of the 49 measured documents carry no comment and no
-        // extra field at all, so either one inside the directory is
+        // `Index/B.iwa`, a whole table, never opened. The 1,734 central entries
+        // of the 40 application-written documents carry no comment and no extra
+        // field at all — nor do the sweep's 2,130 — so either one inside the
+        // directory is
         // corruption and refuses.
         let mut swallowed = zip_of(&three_parts());
         let eocd = find_eocd(&swallowed).expect("the built archive's record");
@@ -839,11 +1742,12 @@ mod tests {
         // Moving the declared directory start to the SECOND entry with a
         // matching size hides the first from every check the walk can
         // see: the consumed bytes add up and the range still ends at the
-        // end record. The measured layout answers it: every one of the
-        // 49 documents begins its directory with the entry whose local
-        // header sits at byte 0 — the file's first bytes are that header
-        // — so a first entry naming any other offset means bytes before
-        // the directory hold an entry the walk will never read.
+        // end record. The measured layout answers it: every one of the 40
+        // application-written documents begins its directory with the entry
+        // whose local header sits at byte 0 — the file's first bytes are that
+        // header — and so does every file in the sweep, so a first entry that
+        // names any other offset means bytes before the directory hold an
+        // entry the walk will never read.
         let mut shifted = zip_of(&three_parts());
         let eocd = find_eocd(&shifted).expect("the built archive's record");
         let cd = usize::try_from(u32::from_le_bytes(shifted[eocd + 16..eocd + 20].try_into().unwrap())).expect("the built offset");
@@ -861,8 +1765,9 @@ mod tests {
         // read the local header blindly, so part A's bytes answered
         // under the name `Index/B.iwa` and `read_numbers` returned `Ok`
         // with one table where the archive holds two. Measured: all
-        // 2,130 central entries of the 49 documents name and size their
-        // local header exactly as the central entry states — so a
+        // 1,734 central entries of the 40 application-written documents name
+        // and size their local header exactly as the central entry states, as
+        // do the sweep's 2,130 — so a
         // disagreement is corruption and refuses by name.
         let honest = [Item::stored("Index/A.iwa", &[0x00, 0x00, 0x00, 0x00]), Item::stored("Index/B.iwa", &[0x01, 0x01, 0x01, 0x01])];
         let mut hijacked = zip_of(&honest);
@@ -883,8 +1788,9 @@ mod tests {
     #[test]
     fn a_central_entry_lying_about_the_sizes_of_its_local_header_refuses() {
         // The size half of the same check: the entry declares sizes its
-        // local header does not. Measured: 0 of the 49 documents ever
-        // let the two halves disagree.
+        // local header does not. Measured: no application-written document
+        // ever lets the two halves disagree (0 of 40, 1,734 entries; 0 across
+        // the sweep's 2,130).
         let mut lying = zip_of(&[iwa()]);
         let eocd = find_eocd(&lying).expect("the built archive's record");
         let cd = usize::try_from(u32::from_le_bytes(lying[eocd + 16..eocd + 20].try_into().unwrap())).expect("the built offset");
@@ -917,7 +1823,8 @@ mod tests {
         // central-directory name, and each made the reader answer `Ok`
         // with zero tables — the renamed part is not recognised as an
         // index part, so the walk skips it and no total misses it.
-        // Measured across the 49 documents: NO entry starts `Index/`
+        // Measured across the 40 application-written documents: NO entry starts
+        // `Index/`
         // without ending `.iwa`. A split name is corruption and refuses
         // by name; it never opens short.
         let mut renamed = three_parts();
@@ -930,7 +1837,7 @@ mod tests {
     #[test]
     fn an_iwa_part_moved_out_of_the_index_refuses() {
         // The flip's mirror image: a byte inside `Index/` changes leaves
-        // `B.iwa` ending `.iwa` outside its folder. The 49 measured
+        // `B.iwa` ending `.iwa` outside its folder. The 40 application-written
         // documents hold NO entry ending `.iwa` outside `Index/`; read
         // past in silence, the same whole-table loss follows.
         let mut moved = three_parts();
@@ -945,7 +1852,8 @@ mod tests {
         // the declared range stop short of the record — but the honest
         // name for that shape is the zip64 guard the container already
         // carries, not the range error. The locator's signature sits at
-        // eocd - 20: check it there, first.
+        // eocd - 20 and the declared end falls before it: the probe reads
+        // the declared end and runs before the range check.
         let located = zip_of(&three_parts());
         let eocd = find_eocd(&located).expect("the built archive's record");
         let mut patched = located[..eocd].to_vec();

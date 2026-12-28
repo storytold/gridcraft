@@ -149,9 +149,11 @@ fn index_object<'a>(map: &mut BTreeMap<u64, &'a Vec<u8>>, identifier: u64, paylo
     Ok(())
 }
 
-/// The version gate for a trusted object. Measured across 49 documents and
-/// 3,831 rows: every 6001, 6002 and 6005 carries a version entry — none is
-/// absent. So a walked object must declare one, and it must be a version the
+/// The version gate for a trusted object. Measured across all 49 files in the
+/// sweep and their 3,831 rows (1,427 of those rows in the 40
+/// application-written documents, the rest in files our tools rebuilt from
+/// them): every 6001, 6002 and 6005 carries a version entry — none is absent,
+/// in either class. So a walked object must declare one, and it must be a version the
 /// measurement corpus actually showed; either failure refuses by name.
 fn check_version(object: &stream::Object) -> Result<(), Error> {
     let Some(version) = &object.version else {
@@ -500,7 +502,7 @@ impl Table {
     /// [`crate::CellValue::Empty`] where the row or the column is simply not
     /// stored — the proven meaning of "no row record" (§6c) and of the
     /// `0xFFFF` slot (§3) — and refuses with a typed [`Guard`] where the
-    /// address leaves the table, or a [`Refusal`] where a cell stores
+    /// address leaves the table, or a [`crate::Refusal`] where a cell stores
     /// something this reader may not interpret. Columns at or past the
     /// table's declared count are outside the table even though every row's
     /// slot array reaches the 255-slot sheet floor.
@@ -595,10 +597,15 @@ impl Table {
 /// minimum-length record's worth of buffer remains after it, in whole u32
 /// slots.
 ///
-/// Measured over 49 documents and 3,831 rows: 3,803 rows fit the direct
-/// reading only, 5 (all of `WIDE_256col.numbers`) fit the word reading
-/// only, and 23 fit both vacuously — each is a row with one filled slot,
-/// value 0, where the readings agree. So: if neither fits, the row is
+/// Measured over all 49 files in the sweep and their 3,831 rows: 3,803 rows
+/// fit the direct reading only, 5 (all of `WIDE_256col.numbers`, an
+/// application-written document) fit the word reading only, and 23 fit both
+/// vacuously — each is a row with one filled slot,
+/// value 0, where the readings agree. The population is uneven and that is
+/// worth knowing: 1,427 rows carry application-written content, while 2,404
+/// sit in files our tools rebuilt from the same 300-row `A` document and its
+/// duplicate, so they repeat one document's rows rather than adding evidence.
+/// So: if neither fits, the row is
 /// corrupt input; if both fit with two or more filled slots and different
 /// offsets, the row is refused naming both readings — a silent preference
 /// would be a guess; when the readings agree (always the case for the 23
@@ -1005,8 +1012,9 @@ mod tests {
 
     #[test]
     fn a_walked_object_without_a_version_entry_refuses_by_name() {
-        // Measured: none of the 49 documents has one; the absent state is
-        // the unmeasured one, so it refuses rather than reads.
+        // Measured: none of the 40 application-written documents has one, and
+        // no file in the sweep does; the absent state is the unmeasured one, so
+        // it refuses rather than reads.
         let mut objects = base_objects();
         objects[2].version = None;
         let err = assemble(objects, true, &mut |_| Ok(())).err();
@@ -1579,9 +1587,13 @@ mod tests {
         // The `Cell` contract: stored tail slots are reported as stored —
         // never silently dropped. A kind-0 record with one u32 after the
         // 12-byte header must surface that tail like every other kind
-        // does. (Every decoded kind-0 record in the 49 measured documents
-        // is exactly 12 bytes — measured, not assumed; this record is
-        // built.)
+        // does. Measured over the 49 files in the sweep and the 12,521 records
+        // they decode, exactly one kind-0 record appears — in `G1.numbers`, an
+        // application-written document — and it is not the bare header: it
+        // spans 20 bytes, two slots past the 12-byte header, which is what the
+        // record-layer test in `value.rs` decodes. This row is built rather
+        // than lifted from that file, because the corpus holds one such cell
+        // and this test is about the row walk carrying a tail at all.
         let mut record = empty_cell();
         record.extend(7u32.to_le_bytes());
         let row = [vfield(1, 0), vfield(2, 1), vfield(5, 5), bfield(6, &record), bfield(7, &slots_one_filled())].concat();

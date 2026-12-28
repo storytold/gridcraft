@@ -304,8 +304,9 @@ pub enum FormatError {
         eocd: usize,
     },
     /// A central-directory entry claims room inside the directory as its
-    /// extra field or comment. All 2,130 central entries of the 49
-    /// measured documents carry neither, and either one, sized up, lets
+    /// extra field or comment. All 1,734 central entries of the 40
+    /// application-written documents carry neither, and so do the 2,130
+    /// entries of the whole sweep, and either one, sized up, lets
     /// an entry swallow the next entry's header while every total the
     /// walk checks still adds up — so the swallowed entry, an index part
     /// with a table in it, never opens.
@@ -322,7 +323,11 @@ pub enum FormatError {
     },
     /// The directory does not begin where the measured layout begins it:
     /// with the entry whose local header is the file's first four bytes.
-    /// Bytes before a later start are an entry the walk never reads.
+    /// Bytes before a later start are an entry the walk never reads — a
+    /// self-extracting stub, or an entry the walk is told to skip.
+    ///
+    /// Reached only from `Package::open`, so it stops the open: the document
+    /// yields nothing.
     #[error(
         "the first central-directory entry names its local header at byte {offset}, but the measured layout opens the file with that header at byte 0 — bytes before the declared start hold an entry the walk would never read"
     )]
@@ -331,9 +336,10 @@ pub enum FormatError {
         offset: u32,
     },
     /// A central-directory entry opens its name with `Index/` but does
-    /// not close it with the `.iwa` suffix. Measured across the 49
-    /// documents: no entry starts `Index/` without the suffix — the two
-    /// always travel together. A name split apart is a flipped byte in
+    /// not close it with the `.iwa` suffix. Measured across the 40
+    /// application-written documents (1,734 entries): no entry starts `Index/`
+    /// without the suffix, and no entry of the whole sweep's 2,130 does — the
+    /// two always travel together. A name split apart is a flipped byte in
     /// the name that used to select an index part; read past in silence,
     /// it drops a table and still answers `Ok`.
     #[error("central-directory entry {name} opens Index/ without the .iwa suffix the measured layout joins to every part under it")]
@@ -358,10 +364,54 @@ pub enum FormatError {
         /// The offset the central entry named.
         offset: usize,
     },
+    /// The local record a central entry names does not start where the
+    /// records before it ended: the local-entry region `[0, cd_offset)`
+    /// holds a record no entry lists (a gap), or the entry starts again
+    /// inside a record already covered (an overlap). The unlisted record is
+    /// an index part, and the tables inside it, that the walk never reads.
+    /// Measured: all 40 application-written documents list their entries in
+    /// local order and cover the region exactly, every record once, no gap and
+    /// no overlap (40 of 40, 1,734 entries), and the same holds over all 49
+    /// files in the sweep (49 of 49, 2,130 entries), so a disagreement is
+    /// corruption.
+    ///
+    /// Reached only from `Package::open`, so it stops the open: the document
+    /// yields nothing.
+    #[error(
+        "central-directory entry {entry} names its local header at byte {declared_at}, but the records before it end at byte {expected} — the region between holds a local record this entry does not cover"
+    )]
+    LocalRegionGap {
+        /// The entry whose local header broke the coverage.
+        entry: String,
+        /// The local header offset that entry declares.
+        declared_at: usize,
+        /// The byte where the records before it ended.
+        expected: usize,
+    },
+    /// The walk read every entry the directory lists and the local records
+    /// still stop short of the directory's start: `{covered_end}` bytes are
+    /// covered, `{expected}` are needed. The bytes between are a local
+    /// record no entry lists — an index part the walk never reads, and the
+    /// tables inside it. The same measurement as [`FormatError::LocalRegionGap`]:
+    /// all 40 application-written documents reach the directory exactly, and so
+    /// does every file in the sweep.
+    ///
+    /// Reached only from `Package::open`, so it stops the open: the document
+    /// yields nothing. Both fields are byte positions the file itself
+    /// declares — where the records stopped, and where they had to reach.
+    #[error(
+        "the local records cover {covered_end} bytes of the region before the central directory at byte {expected}, which is where they had to reach — the bytes between hold a local record no entry lists"
+    )]
+    LocalRegionStopsShort {
+        /// The byte where the covered local records stop.
+        covered_end: usize,
+        /// The byte they had to reach: the directory's declared start.
+        expected: usize,
+    },
     /// The local file header a central entry names does not agree with the
     /// entry that named it: the stored name bytes differ, or either
-    /// declared size does. All 2,130 entries of the 49 measured documents
-    /// agree on both halves. A disagreement lets one entry's bytes be
+    /// declared size does. All 1,734 entries of the 40 application-written
+    /// documents agree on both halves, and so do the sweep's 2,130. A disagreement lets one entry's bytes be
     /// served under another entry's name — the hidden part answers as a
     /// table no one declared.
     #[error("the local header at byte {offset} does not agree with central-directory entry {name}: {detail}")]
@@ -383,6 +433,120 @@ pub enum FormatError {
     ExtraFieldTruncated { offset: usize },
     #[error("zip entry {name} has a truncated local header at offset {offset}")]
     LocalHeaderTruncated { name: String, offset: usize },
+    /// A local file header declares an extra field the measured layout does
+    /// not use — and the reader measures that entry's payload through it,
+    /// because the payload starts at `30 + name_len + extra_len`. The field is
+    /// therefore a second size the entry declares for itself, and the same
+    /// hiding place the central one was in
+    /// [`FormatError::CentralDirectoryEntryTail`]: made as wide as the record
+    /// that follows, it lets one entry's span swallow a whole local record
+    /// that no directory entry lists, while every other gate still passes.
+    ///
+    /// Measured over the 2,130 entries of all 49 files in the corpus: 1,854
+    /// entries declare no local extra field and 276 declare exactly one
+    /// 20-byte zip64 record — id 0x0001 with a declared size of 16 — and no
+    /// other length and no other record id appears anywhere, in the 40
+    /// application-written documents or in the 9 files our own tools rebuilt
+    /// or duplicated. So the rule is "absent, or exactly that record", not
+    /// "absent": 47 of the 49 files carry the record. The field is never
+    /// parsed and accepted record by record, because one well-formed record
+    /// can be declared as wide as the entry it hides.
+    ///
+    /// What that record is: id 0x0001 is the zip64 extended information extra
+    /// field, and its 16-byte payload is two 8-byte little-endian sizes. The
+    /// payload is not a fixed pattern — the corpus holds 88 distinct payloads
+    /// over the 276 occurrences — but in all 276 the two values equal that
+    /// entry's own declared uncompressed and compressed size. No entry in the
+    /// corpus declares `0xFFFFFFFF` in either size or in its local header
+    /// offset, and a zip64 record is consulted only in place of a 32-bit field
+    /// holding that sentinel. So the payload changes nothing this reader
+    /// measures: it repeats a size the entry already states. The central
+    /// directory carries no such record anywhere (0 of the 2,130 entries), and
+    /// a central entry that declared id 0x0001 still refuses as
+    /// [`Guard::Zip64`], because there those bytes would be the size, not an
+    /// echo of one.
+    ///
+    /// Reached only from `Package::open`, so it stops the open: the document
+    /// yields nothing.
+    #[error(
+        "zip entry {name} declares a local extra field of {extra} bytes at offset {offset}, whose first record is {} — neither absent nor the measured 20-byte zip64 record (id 0x0001, declaring 16 bytes)",
+        local_extra_record(*header_id, *record_len)
+    )]
+    LocalEntryExtra {
+        /// The entry whose local header declares the field.
+        name: String,
+        /// The offset of that local header.
+        offset: usize,
+        /// The extra-field length the local header declares.
+        extra: u16,
+        /// The header id of the first record inside the field, or `None` when
+        /// the declared field holds no complete four-byte record header: a
+        /// field of one, two or three bytes, or one whose header bytes are not
+        /// in the file. Nothing is reported then, because the file declares
+        /// nothing — the bytes after a short field belong to the name or the
+        /// payload, and reading four of them would invent a record.
+        header_id: Option<u16>,
+        /// The payload size that first record declares, or `None` under the
+        /// same condition as `header_id` above.
+        record_len: Option<u16>,
+    },
+    /// The one local extra-field record this reader accepts is the zip64
+    /// extended information record, and its 16-byte payload is a pair of
+    /// 64-bit sizes: the entry's uncompressed size, then its compressed size.
+    /// The entry declares the same two sizes in its 32-bit fields, so the
+    /// record states a size the entry already states. Measured over all 276
+    /// occurrences in the 49 files: the record's uncompressed value equals the
+    /// entry's declared uncompressed size and its compressed value equals the
+    /// entry's declared compressed size in 276 of 276, and disagrees in none —
+    /// 240 of those agreements are in the 1,734 entries of the
+    /// application-written documents. So a record that states other numbers is
+    /// a second, contradictory size for the same entry, and the reader reports
+    /// both pairs as the file declares them rather than choosing one.
+    ///
+    /// The one shape where the zip64 layout expects the record to carry a size
+    /// the 32-bit field cannot hold is an entry declaring `0xFFFFFFFF`. No
+    /// entry in the corpus does (0 of 2,130), and such an entry is not made
+    /// valid by the record: this comparison is skipped for it, so the record is
+    /// never read as a correction, and the entry refuses later in the open — on
+    /// the payload its own declared size asks for and the file does not hold.
+    ///
+    /// This is the record-side twin of [`FormatError::StoredSizeMismatch`],
+    /// which is the entry's own two size fields disagreeing.
+    ///
+    /// Reached only from `Package::open`, so it stops the open: the document
+    /// yields nothing.
+    #[error(
+        "zip entry {name} declares {entry_uncompressed} uncompressed and {entry_compressed} compressed bytes, while its local zip64 record at offset {offset} declares {record_uncompressed} and {record_compressed} — the record carries no size the entry does not already state"
+    )]
+    LocalZip64SizeMismatch {
+        /// The entry whose record disagrees with it.
+        name: String,
+        /// Where the record sits, which is what the message quotes: the local
+        /// header's offset plus its 30-byte fixed part and the entry's name
+        /// length. Not the local header's own start — that is the offset
+        /// [`FormatError::LocalHeaderMismatch`] and
+        /// [`FormatError::LocalEntryExtra`] report.
+        offset: usize,
+        /// The uncompressed size the entry declares in its 32-bit field.
+        entry_uncompressed: u32,
+        /// The compressed size the entry declares in its 32-bit field.
+        entry_compressed: u32,
+        /// The first 64-bit value in the record's payload.
+        record_uncompressed: u64,
+        /// The second 64-bit value in the record's payload.
+        record_compressed: u64,
+    },
+    /// A stored entry declares its size twice, compressed and uncompressed,
+    /// and for a stored entry both are the same number. The reader measures
+    /// an entry's payload range and its place in the local region with the
+    /// uncompressed size, so a wider claim reaches over the record that
+    /// follows it. Measured: no application-written document has an entry
+    /// where the two differ (0 of 40 documents, 1,734 entries, every one
+    /// stored), for any entry, index part or not, and no file in the sweep
+    /// does (0 of 2,130 entries).
+    ///
+    /// Reached only from `Package::open`, so it stops the open: the document
+    /// yields nothing.
     #[error("zip entry {name} does not declare the same size compressed and uncompressed, impossible for a stored entry")]
     StoredSizeMismatch { name: String },
     #[error("zip entry {name} fails its CRC-32 check: stored {expected:#010x}, computed {actual:#010x}")]
@@ -405,4 +569,13 @@ pub enum FormatError {
     RowRecord { detail: String },
     #[error("a cell record in the row buffer is invalid: {detail}")]
     CellRecord { detail: String },
+}
+
+/// The record clause of [`FormatError::LocalEntryExtra`]: what the declared
+/// field holds, or the honest statement that it holds no record header.
+fn local_extra_record(header_id: Option<u16>, record_len: Option<u16>) -> String {
+    match (header_id, record_len) {
+        (Some(id), Some(len)) => format!("id 0x{id:04x} declaring {len} bytes"),
+        _ => "no record header at all".to_string(),
+    }
 }

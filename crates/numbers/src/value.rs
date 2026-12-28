@@ -278,18 +278,22 @@ pub fn decode_record(buffer: &[u8], offset: usize, strings: Option<&StringList>)
         return Err(bad(format!("cell record starts {head:#04x}, not the proven 05")));
     }
     let kind = *record.get(1).ok_or_else(|| bad("cell record lacks a kind byte".to_string()))?;
-    // Every measured record is at least twelve bytes, so the flags byte at
-    // offset 9 — the computed gate — is present for every kind.
+    // Measured over the 12,521 records the 49 files in the sweep decode, none
+    // is shorter than 16 bytes, so the flags byte at offset 9 — the computed
+    // gate — is present for every kind.
     let flags = *record.get(9).ok_or_else(|| bad("cell record is shorter than its flags byte".to_string()))?;
     match kind {
         // An empty record with the computed bit is a formula cell that stores
         // no value: still a formula cell, never a silent empty.
         KIND_EMPTY if flags & COMPUTED_BIT != 0 => Err(Refusal::FormulaCell { kind, flag: flags, entry: None }.into()),
-        // The measured kind-0 record is the 12-byte header — every
-        // decoded kind-0 record in the 49 documents is exactly that — but
-        // a longer stored record's extra slots are STORED bytes, and the
-        // `Cell` contract reports stored tail slots as stored, never
-        // drops them.
+        // Across the 49 files in the sweep and the 12,521 records they decode,
+        // exactly one kind-0 record appears: in `G1.numbers`, an
+        // application-written document, and it is not the bare 12-byte header.
+        // It spans 20 bytes — the header, then two slots holding 3 and 9 — so
+        // the longer shape is the one the corpus actually holds, not a
+        // hypothetical. Those extra slots are STORED bytes, and the `Cell`
+        // contract reports stored tail slots as stored, never drops them: the
+        // reader has no proof that an empty cell's tail carries nothing.
         KIND_EMPTY => {
             let tail = tail_u32s(record, 12)?;
             Ok(Cell { value: CellValue::Empty, tail_u32s: tail })
@@ -531,12 +535,26 @@ mod tests {
         let record: Vec<u8> = [0x05, 0x00, 0, 0, 0, 0, 0, 0, 0x00, COMPUTED_BIT, 0, 0].into();
         let err = decode_record(&record, 0, None).err();
         assert!(matches!(err, Some(Error::Refusal(Refusal::FormulaCell { kind: 0, .. }))), "{err:?}");
-        // The corpus's kind-0 records carry flags `00`, `90` and `30`: all
-        // read empty.
+        // The corpus's one decoded kind-0 record carries flags `90` (measured,
+        // `G1.numbers`); `00` and `30` are probe values, not corpus values —
+        // the gate reads every flag value the same way.
         for flag in [0x00u8, 0x90, 0x30] {
             let record: Vec<u8> = [0x05, 0x00, 0, 0, 0, 0, 0, 0, 0x00, flag, 0, 0].into();
             assert_eq!(decode_record(&record, 0, None).ok(), Some(Cell::empty()), "kind 0 flag {flag:#04x} reads empty");
         }
+    }
+
+    #[test]
+    fn an_empty_record_with_tail_slots_reports_them_stored() {
+        // The one kind-0 record the corpus decodes, measured out of
+        // `G1.numbers` through this reader's own row walk: a 20-byte record,
+        // flags `90`, then two slots holding 3 and 9. The cell is empty and
+        // both slots come back — the reader does not decide that an empty
+        // cell's tail is meaningless.
+        let record: Vec<u8> = [0x05, 0x00, 0, 0, 0, 0, 0x08, 0, 0, 0x90, 0, 0, 3, 0, 0, 0, 9, 0, 0, 0].into();
+        let cell = decode_record(&record, 0, None).expect("a kind-0 record reads as an empty cell");
+        assert_eq!(cell.value, CellValue::Empty, "kind 0 without the computed bit is an empty cell");
+        assert_eq!(cell.tail_u32s.as_ref(), &[3u32, 9u32][..], "the two slots past the 12-byte header are reported, in order");
     }
 
     #[test]
