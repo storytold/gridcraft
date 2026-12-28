@@ -150,7 +150,7 @@ pub(crate) fn table_cells_with_class_formats(
                     // For simple classes, compare declaration priority first and stylesheet order second.
                     let literal_text = !class_formats.is_empty()
                         && attr(attrs, "class").is_some_and(|classes| {
-                            classes
+                            craft_html::unescape_attr(classes)
                                 .split_ascii_whitespace()
                                 .filter_map(|class| class_formats.get(class))
                                 .max_by_key(|(important, order, _)| (*important, *order))

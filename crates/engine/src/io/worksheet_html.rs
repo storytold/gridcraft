@@ -34,13 +34,13 @@ pub(super) fn class_formats(css: &str) -> HashMap<&str, (bool, usize, bool)> {
         let Some(declarations) = parts.next() else { continue };
         for decl in split_css(declarations, b';') {
             if let Some((name, value)) = trim_comments(decl).split_once(':')
-                && name.trim().eq_ignore_ascii_case("mso-number-format")
+                && trim_comments(name).eq_ignore_ascii_case("mso-number-format")
             {
                 let mut parts = split_css(value, b'!');
-                let format = parts.next().unwrap_or_default().trim();
+                let format = trim_comments(parts.next().unwrap_or_default());
                 let important = match parts.next() {
                     None => false,
-                    Some(flag) if flag.trim().eq_ignore_ascii_case("important") && parts.next().is_none() => true,
+                    Some(flag) if trim_comments(flag).eq_ignore_ascii_case("important") && parts.next().is_none() => true,
                     _ => continue,
                 };
                 if !important && classes.get(class).is_some_and(|(priority, _, _)| *priority) {
@@ -61,6 +61,11 @@ fn trim_comments(mut css: &str) -> &str {
     css = css.trim();
     while let Some(comment) = css.strip_prefix("/*") {
         css = comment.split_once("*/").map_or("", |(_, rest)| rest.trim());
+    }
+    // Strip trivia at token boundaries only. A quoted format can itself contain /*...*/.
+    while let Some(comment) = css.strip_suffix("*/") {
+        let Some((before, _)) = comment.rsplit_once("/*") else { break };
+        css = before.trim_end();
     }
     css
 }

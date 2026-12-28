@@ -405,6 +405,13 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
     }
     std::fs::write(&source, html).unwrap();
 
+    // Decode the class attribute before tokenization. Only ASCII space separates HTML classes.
+    for (names, is_text) in [("lit&#101;ral", true), ("other&#9;literal", true), ("other&#x2003;literal", false)] {
+        std::fs::write(&source, html.replace("class=literal", &format!("class='{names}'"))).unwrap();
+        check(&open_file(), is_text);
+    }
+    std::fs::write(&source, html).unwrap();
+
     // The last applicable format wins, regardless of the order of classes on a cell.
     let literal = r".literal {mso-number-format:'\@' !important;}";
     std::fs::write(&stylesheet, literal.replace(" !important", "")).unwrap();
@@ -413,6 +420,11 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
     check(&open_file(), true);
 
     let general = ".general {mso-number-format:General;}";
+    let annotated = r".literal {mso-number-format/**/:/*note*/'\@'/**/ !/**/important;}";
+    std::fs::write(&stylesheet, format!("{annotated}.literal {{mso-number-format:General;}}")).unwrap();
+    check(&open_file(), true);
+    std::fs::write(&stylesheet, r#".literal {mso-number-format:"@/*inside*/";}"#).unwrap();
+    check(&open_file(), false);
     let font = ".literal {font-weight:bold;}";
     for names in ["literal general", "general literal"] {
         std::fs::write(&source, html.replace("class=literal", &format!("class='{names}'"))).unwrap();
