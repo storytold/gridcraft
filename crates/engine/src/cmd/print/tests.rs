@@ -226,6 +226,71 @@ fn a_non_text_shape_camera_does_not_expand_the_print_range() {
 }
 
 #[test]
+fn header_footer_room_counts_each_line_slack() {
+    let room = super::hf_text_room("a\nb\nc");
+    assert_eq!(room, super::objects::text_room("a") + super::objects::text_room("b") + super::objects::text_room("c"));
+    assert!(super::hf_text_room("a\nb") > super::objects::text_room("a\nb"), "each line pays its own wrapper slack");
+    assert_eq!(super::hf_text_room(""), 0);
+}
+
+#[test]
+fn a_fitted_object_only_sheet_keeps_a_far_object_within_budget() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeKind};
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().shapes.push(Shape {
+        id: 1,
+        kind: ShapeKind::Rectangle,
+        anchor: Anchor { cell: CellRef::new(99_999, 0), width: 100.0, height: 60.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: String::new(),
+        format: Default::default(),
+        rotation: 0.0,
+        math: Default::default(),
+    });
+    let opts = PrintOptions { fit_to_page: Some(true), ..Default::default() };
+    let (lays, truncated) = super::layout::layouts_limited(&wb, &opts);
+    assert!(!truncated, "fit-to-page trims leading blank pages before fitting");
+    let pages: usize = lays.iter().map(|l| l.pages.len()).sum();
+    assert!(pages <= 4, "the fitted sheet stays small: {pages}");
+    let area = lays[0].area;
+    assert!(area.start.row > 99_000 && area.end.row >= 99_999, "the far object is kept: {area:?}");
+}
+
+#[test]
+fn object_only_trim_keeps_painted_content_above_the_first_anchor() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.print.row_breaks = vec![100];
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(100, 3), width: 1000.0, height: 20.0, ..Anchor::default() },
+            fill: Color::Rgb(0x336699),
+            line: Color::Auto,
+            text: "A".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d {
+                    format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                    scene: Some(Scene3d {
+                        camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 90.0 }), ..Camera3d::default() },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let layout = super::layout::layout_sheet(&wb, 0, &PrintOptions::default(), None).unwrap();
+    assert!(layout.area.start.row < 100, "the projected card extends above the anchor's band: {:?}", layout.area);
+    assert!(layout.area.end.row >= 100);
+}
+
+#[test]
 fn equation_latex_source_does_not_expand_the_print_range() {
     use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
     let range = |text: String| {

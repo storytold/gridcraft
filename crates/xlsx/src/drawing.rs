@@ -392,7 +392,7 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
     });
     f.rtl = ppr.is_some_and(|p| p.flag("rtl", false));
     f.no_wrap = body.child("bodyPr").is_some_and(|b| b.attr("wrap") == Some("none"));
-    let rpr = body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr"));
+    let rpr = body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr")).or_else(|| body.kids("p").find_map(|p| p.child("endParaRPr")));
     if let Some(r) = rpr {
         // `sz` is in hundredths of a point (100..=400000 in the schema).
         f.font_size = r.attr_f64("sz").filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(1.0, 4000.0) as f32);
@@ -1090,7 +1090,11 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         let (rpr_attrs, rpr_body) = run_props(f, theme, wordart_3d);
         for line in sh.text.split('\n') {
             if line.is_empty() {
-                let _ = write!(s, "<a:p>{ppr}<a:endParaRPr lang=\"en-US\"{rpr_attrs}/></a:p>");
+                if rpr_body.is_empty() {
+                    let _ = write!(s, "<a:p>{ppr}<a:endParaRPr lang=\"en-US\"{rpr_attrs}/></a:p>");
+                } else {
+                    let _ = write!(s, "<a:p>{ppr}<a:endParaRPr lang=\"en-US\"{rpr_attrs}>{rpr_body}</a:endParaRPr></a:p>");
+                }
             } else if rpr_body.is_empty() {
                 let _ = write!(s, "<a:p>{ppr}<a:r><a:rPr lang=\"en-US\"{rpr_attrs}/><a:t>{}</a:t></a:r></a:p>", esc(line));
             } else {

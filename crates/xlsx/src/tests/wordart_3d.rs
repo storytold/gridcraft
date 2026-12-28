@@ -394,6 +394,24 @@ fn explicit_outline_removal_survives_while_wordart_is_flat() {
 }
 
 #[test]
+fn outline_removal_survives_newline_only_wordart() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.text = "\n".into();
+    shape.format.outline_removed = true;
+    shape.format.text_outline = None;
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    let fmt = &back.sheet(0).unwrap().shapes[0].format;
+    assert!(fmt.outline_removed, "the removal marker survives a newline-only body");
+    let mut round = back;
+    round.sheet_mut(0).unwrap().shapes[0].text = "A".into();
+    round.sheet_mut(0).unwrap().shapes[0].format.three_d = Some(Shape3d::default());
+    let xml = drawing_xml(&crate::write_xlsx(&round).unwrap());
+    assert!(!xml.contains("1F3864"), "restoring visible text and 3-D keeps the outline removed: {xml}");
+}
+
+#[test]
 fn outline_removed_3d_wordart_keeps_its_text_fill_visible() {
     let mut wb = Workbook::new();
     let mut shape = word_art(Some(Shape3d { format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() }, scene: None }));

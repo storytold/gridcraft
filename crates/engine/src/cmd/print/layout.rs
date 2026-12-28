@@ -265,6 +265,16 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
     if r.is_none() && has_objects {
         r = Some(RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0)));
     }
+    if let Some(objects) = object_bounds(sh, fit_to_page) {
+        r = Some(r.map_or(objects, |u| u.union(&objects)));
+    }
+    r
+}
+
+/// The painted bounds of every floating object (charts, pictures and shapes, including text
+/// overflow, projection and extrusion reach), without the sheet's data cells.
+fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
+    let mut r: Option<RangeRef> = None;
     fn grow(sh: &Sheet, r: &mut Option<RangeRef>, x0: f64, y0: f64, x1: f64, y1: f64) {
         let ar = RangeRef::new(CellRef::new(sh.row_at(y0), sh.col_at(x0)), CellRef::new(sh.row_at(y1.max(y0)), sh.col_at(x1.max(x0))));
         *r = Some(r.map_or(ar, |u| u.union(&ar)));
@@ -456,8 +466,6 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         let ar = RangeRef::new(CellRef::new(sh.row_at(gy), sh.col_at(gx)), CellRef::new(sh.row_at(gy + gh.max(0.0)), sh.col_at(gx + gw.max(0.0))));
         r = Some(r.map_or(ar, |u| u.union(&ar)));
     }
-    // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
-    // used cell; keep the used range as is.
     r
 }
 
@@ -571,14 +579,23 @@ pub(super) fn bands(start: u32, end: u32, size: impl Fn(u32) -> f32, avail: impl
 }
 
 /// The start of the band containing `target`, computed like [`bands`] without materialising the
-/// bands before it.
+/// bands before it. Work is bounded by the grid rows scanned and the breaks visited, never by the
+/// number of output pages.
 fn band_of(start: u32, target: u32, size: impl Fn(u32) -> f32, avail: impl Fn(u32) -> f32, breaks: &[u32]) -> u32 {
     let mut cur = start;
     let mut used = 0.0f32;
     let mut room = avail(start);
-    for line in start..=target {
+    let mut bi = 0usize;
+    while bi < breaks.len() && breaks[bi] <= start {
+        bi += 1;
+    }
+    let mut line = start;
+    loop {
         let sz = size(line);
-        let manual = line > cur && breaks.binary_search(&line).is_ok();
+        while bi < breaks.len() && breaks[bi] < line {
+            bi += 1;
+        }
+        let manual = line > cur && bi < breaks.len() && breaks[bi] == line;
         if line > cur && (manual || used + sz > room + 0.01) {
             cur = line;
             used = 0.0;
@@ -588,6 +605,7 @@ fn band_of(start: u32, target: u32, size: impl Fn(u32) -> f32, avail: impl Fn(u3
             break;
         }
         used += sz;
+        line += 1;
     }
     cur
 }
@@ -633,7 +651,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     };
     // A print area from a file or JSON can name coordinates past the grid; pagination walks every
     // line of the area (zero-height rows never fill a band), so it is held to the grid first.
-    let area = RangeRef::new(
+    let mut area = RangeRef::new(
         CellRef::new(area.start.row.min(MAX_ROWS - 1), area.start.col.min(MAX_COLS - 1)),
         CellRef::new(area.end.row.min(MAX_ROWS - 1), area.end.col.min(MAX_COLS - 1)),
     );
@@ -646,6 +664,61 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
         Some(false) => None,
         None => st.fit_to.filter(|(w, h)| *w > 0 || *h > 0),
     };
+    if range_override.is_none() && sh.print.print_area.is_none() && sh.used_range().is_none() && !sh.print.draft {
+        let has_objects = !sh.charts.is_empty() || !sh.images.is_empty() || !sh.shapes.is_empty();
+        if has_objects && let Some(painted) = object_bounds(sh, fit.is_some()) {
+            // An object-only sheet seeds its automatic range at A1 so anchors keep their cell, but
+            // counting every blank leading page can exhaust the shared page budget before the
+            // first object (fit-to-page included). Start at the page band holding the first
+            // painted content instead: the band's origin is unchanged, so the object keeps its
+            // offset within its page. A fitted page seeds the band search at its largest scale
+            // (1.0) so trimming spans at most one page and the object stays in the fitted output.
+            let (aw, ah) = ((pw - margins[0] - margins[1]).max(36.0), (ph - margins[2] - margins[3]).max(36.0));
+            let print_scale = (st.scale.clamp(10, 400) as f32) / 100.0;
+            let k_seed = if fit.is_some() { f64::from(PX_TO_PT) } else { f64::from(PX_TO_PT * print_scale) };
+            let (aw, ah) = (aw / k_seed as f32, ah / k_seed as f32);
+            let (br, bc) = if fit.is_none() {
+                let mut rb = st.row_breaks.clone();
+                rb.sort_unstable();
+                let mut cb = st.col_breaks.clone();
+                cb.sort_unstable();
+                (rb, cb)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            let row_title_total: f32 = title_rows.map(|(a, b)| (a..=b).map(|r| sh.row_height(r)).sum()).unwrap_or(0.0);
+            let col_title_total: f32 = title_cols.map(|(a, b)| (a..=b).map(|c| sh.col_width(c)).sum()).unwrap_or(0.0);
+            let title_h = |start: u32| -> f32 {
+                match title_rows {
+                    Some((a, b)) if a < start => {
+                        if start > b {
+                            row_title_total
+                        } else {
+                            (a..=start - 1).map(|r| sh.row_height(r)).sum()
+                        }
+                    }
+                    _ => 0.0,
+                }
+            };
+            let title_w = |start: u32| -> f32 {
+                match title_cols {
+                    Some((a, b)) if a < start => {
+                        if start > b {
+                            col_title_total
+                        } else {
+                            (a..=start - 1).map(|c| sh.col_width(c)).sum()
+                        }
+                    }
+                    _ => 0.0,
+                }
+            };
+            let row = painted.start.row.clamp(area.start.row, area.end.row);
+            let col = painted.start.col.clamp(area.start.col, area.end.col);
+            let row_start = band_of(area.start.row, row, |r| sh.row_height(r), |start| (ah - heading_h - title_h(start)).max(1.0), &br);
+            let col_start = band_of(area.start.col, col, |c| sh.col_width(c), |start| (aw - heading_w - title_w(start)).max(1.0), &bc);
+            area = RangeRef::new(CellRef::new(row_start, col_start), area.end);
+        }
+    }
     let mut lay = SheetLayout {
         sheet: si,
         settings: st.clone(),
@@ -668,52 +741,6 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
         (lay.row_bands, lay.col_bands) = split_bands(sh, lay, MAX_PAGES);
         lay.pages = page_sequence(lay.row_bands.len(), lay.col_bands.len(), lay.settings.page_order, MAX_PAGES);
     };
-    if fit.is_none() && range_override.is_none() && sh.print.print_area.is_none() && sh.used_range().is_none() {
-        // An object-only sheet seeds its automatic range at A1 so anchors keep their cell, but
-        // counting every blank leading page can exhaust the shared page budget before the first
-        // object. Start at the page band that holds the first anchor instead: the band's own
-        // origin is unchanged, so the object keeps its offset within its page.
-        let mut first = None::<(u32, u32)>;
-        for (row, col) in sh
-            .charts
-            .iter()
-            .map(|c| (c.anchor.cell.row, c.anchor.cell.col))
-            .chain(sh.images.iter().map(|i| (i.anchor.cell.row, i.anchor.cell.col)))
-            .chain(sh.shapes.iter().map(|s| (s.anchor.cell.row, s.anchor.cell.col)))
-        {
-            first = Some(match first {
-                Some((r, c)) => (r.min(row), c.min(col)),
-                None => (row, col),
-            });
-        }
-        if let Some((row, col)) = first {
-            let (aw, ah) = lay.avail();
-            let (heading_w, heading_h) = (lay.heading_w, lay.heading_h);
-            let title_rows = lay.title_rows;
-            let title_cols = lay.title_cols;
-            let title_h = |start: u32| -> f32 {
-                match title_rows {
-                    Some((a, b)) if a < start => (a..=b.min(start - 1)).map(|r| sh.row_height(r)).sum(),
-                    _ => 0.0,
-                }
-            };
-            let title_w = |start: u32| -> f32 {
-                match title_cols {
-                    Some((a, b)) if a < start => (a..=b.min(start - 1)).map(|c| sh.col_width(c)).sum(),
-                    _ => 0.0,
-                }
-            };
-            let mut rb = st.row_breaks.clone();
-            rb.sort_unstable();
-            let mut cb = st.col_breaks.clone();
-            cb.sort_unstable();
-            let row = row.clamp(lay.area.start.row, lay.area.end.row);
-            let col = col.clamp(lay.area.start.col, lay.area.end.col);
-            let row_start = band_of(lay.area.start.row, row, |r| sh.row_height(r), |start| (ah - heading_h - title_h(start)).max(1.0), &rb);
-            let col_start = band_of(lay.area.start.col, col, |c| sh.col_width(c), |start| (aw - heading_w - title_w(start)).max(1.0), &cb);
-            lay.area = RangeRef::new(CellRef::new(row_start, col_start), lay.area.end);
-        }
-    }
     match fit {
         Some((fw, fh)) => {
             let total_w: f32 = (area.start.col..=area.end.col).map(|c| sh.col_width(c)).sum::<f32>() + heading_w;

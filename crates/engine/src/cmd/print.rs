@@ -130,6 +130,12 @@ pub struct RenderedPdf {
     pub missing_indic_font: bool,
 }
 
+/// Page-stream bytes a header/footer section's shaped text needs: every line pays its own fixed
+/// wrapper slack, not just the section as a whole.
+fn hf_text_room(text: &str) -> usize {
+    text.lines().map(objects::text_room).sum()
+}
+
 // No usable face was found, or the face found lacks a character or a readable outline.
 const MISSING_ARABIC_FONT: &str = "Some Arabic text in this PDF shows as missing characters because no available font could draw it.";
 const MISSING_INDIC_FONT: &str = "Some Devanagari or Gujarati text in this PDF shows as missing characters because no available font could draw it.";
@@ -244,7 +250,7 @@ fn render_pdf_with_image_budget(
                     .into_iter()
                     .filter(|(spec, _)| !spec.is_empty())
                     .flat_map(|(spec, _)| expand_header_footer(spec, &cx))
-                    .map(|sec| super::print::objects::text_room(&sec.text))
+                    .map(|sec| hf_text_room(&sec.text))
                     .sum::<usize>()
             };
             if !lay.settings.draft
