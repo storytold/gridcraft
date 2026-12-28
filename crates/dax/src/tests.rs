@@ -180,6 +180,7 @@ fn logical_operators_and_not_precedence() {
         ("NOT TRUE && FALSE", "NOT TRUE && FALSE"),
         ("NOT (TRUE && FALSE)", "NOT (TRUE && FALSE)"),
         ("NOT NOT TRUE", "NOT NOT TRUE"),
+        ("NOT NOT (TRUE || FALSE) IN {TRUE, FALSE}", "NOT NOT (TRUE || FALSE) IN { TRUE, FALSE }"),
     ] {
         assert_eq!(round_trip(src), canonical, "{src}");
     }
@@ -204,6 +205,12 @@ fn logical_operators_and_not_precedence() {
     let expr = expression("NOT (TRUE && FALSE)");
     assert!(matches!(&expr.kind, ExprKind::Unary { op: UnaryOp::Not, expr: inner }
         if matches!(&inner.kind, ExprKind::Binary { op: BinaryOp::And, .. })));
+
+    // A lowered primary `NOT (a || b)` printed as the left operand of `IN` must not parenthesize
+    // itself into `NOT (...)`, which would reparse as the function form and move the `IN` out.
+    let expr = expression("NOT NOT (TRUE || FALSE) IN {TRUE, FALSE}");
+    assert!(matches!(&expr.kind, ExprKind::Unary { op: UnaryOp::Not, expr: inner }
+        if matches!(&inner.kind, ExprKind::Binary { op: BinaryOp::In, .. })));
 }
 
 #[test]

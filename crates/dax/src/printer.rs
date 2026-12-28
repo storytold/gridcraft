@@ -239,6 +239,13 @@ fn write_call_head(out: &mut String, call: &Call) {
     out.push('(');
 }
 
+/// Whether a `NOT` node is the lowered primary form the parser builds from `NOT(<logical>)`:
+/// its operand is a binary below `NOT`'s precedence, so the printed `NOT (a && b)` reparses as
+/// that primary through the function form, not as a prefix operator with precedence 30.
+fn is_lowered_not(bp: u8, expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Binary { op, .. } if op.precedence() < bp)
+}
+
 /// One element of the printer's work stack. Expressions are expanded here rather than by
 /// recursion; text tasks cover operators and separators.
 enum Task<'a> {
@@ -262,7 +269,7 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
             Task::NotOperand(expr, min_bp, var_not) => {
                 if let ExprKind::Unary { op: UnaryOp::Not, expr: inner } = &expr.kind {
                     let bp = UnaryOp::Not.precedence();
-                    let parens = bp < min_bp || (var_not && min_bp > 0 && min_bp != bp);
+                    let parens = !is_lowered_not(bp, inner) && (bp < min_bp || (var_not && min_bp > 0 && min_bp != bp));
                     if parens {
                         out.push('(');
                         stack.push(Task::Text(")"));
@@ -286,7 +293,8 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
                     // as a whole when a following operator would otherwise join the RETURN body;
                     // a nested prefix NOT operand (min_bp == bp) stays unparenthesized.
                     let var_not = matches!(op, UnaryOp::Not) && not_var_chain(expr);
-                    let parens = bp < min_bp || (var_not && min_bp > 0 && min_bp != bp);
+                    let lowered_not = matches!(op, UnaryOp::Not) && is_lowered_not(bp, expr);
+                    let parens = (!lowered_not && bp < min_bp) || (var_not && min_bp > 0 && min_bp != bp);
                     if parens {
                         out.push('(');
                         stack.push(Task::Text(")"));

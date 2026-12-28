@@ -2,7 +2,7 @@
 
 use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable, Relationship};
 use gridcraft_dax::value::{Scalar, TableValue};
-use gridcraft_dax::{Binder, Evaluator, FilterContext, parse_expression};
+use gridcraft_dax::{Binder, Evaluator, FilterContext, parse_expression, print_expression};
 
 fn model() -> DataModel {
     let mut model = DataModel {
@@ -61,6 +61,11 @@ fn parenthesized_not_applies_before_a_following_binary_operator() {
     assert_eq!(eval("NOT(FALSE()) IN {TRUE(), FALSE()}"), Scalar::Boolean(true));
     // The prefix form keeps its documented low precedence: the `IN` is inside the negation.
     assert_eq!(eval("NOT FALSE() IN {TRUE(), FALSE()}"), Scalar::Boolean(false));
+    // A prefix `NOT` over a lowered `NOT (a || b)` left operand must round-trip: the printed text
+    // keeps the `IN` inside the outer negation instead of reparsing it as a function call.
+    let printed = print_expression(&parse_expression("NOT NOT (TRUE || FALSE) IN {TRUE, FALSE}").expect("parse"));
+    assert_eq!(printed, "NOT NOT (TRUE || FALSE) IN { TRUE, FALSE }");
+    assert_eq!(eval(&printed), Scalar::Boolean(false));
 }
 
 fn eval_table(src: &str) -> TableValue {
