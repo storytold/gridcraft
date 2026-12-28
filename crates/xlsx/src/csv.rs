@@ -339,22 +339,40 @@ fn cp932_text(text: &str) -> std::borrow::Cow<'_, str> {
     )
 }
 
+/// Characters that encoding in CP932 writes as different characters: the wave dash and the
+/// double vertical line [`cp932_text`] translates, plus the yen sign, the overline and the minus
+/// sign, which WHATWG `shift_jis` writes as the bytes that decode to `\`, `~` and `－` (U+FF0D).
+/// These are the whole set for `encoding_rs` 0.8: every other character either round-trips or is
+/// unmappable (and counted as replaced). A caller that named Shift-JIS accepts these Excel-
+/// compatible aliases; a save that only remembered Shift-JIS can give them up for UTF-8 instead.
+fn cp932_normalized(text: &str) -> usize {
+    text.chars().filter(|c| matches!(c, '\u{301C}' | '\u{2016}' | '\u{00A5}' | '\u{203E}' | '\u{2212}')).count()
+}
+
 /// Encodes CSV text in `encoding`. `Auto` writes UTF-8: it applies to reading only. The text is
 /// taken by value so the UTF-8 paths reuse its buffer instead of copying it (`into_bytes`): a
-/// near-limit export would otherwise hold the CSV twice.
-pub(crate) fn encode_text(text: String, encoding: CsvEncoding) -> (Vec<u8>, usize) {
+/// near-limit export would otherwise hold the CSV twice. Also reports the characters the code
+/// page replaced with `?` and those CP932 would write as different characters.
+pub(crate) fn encode_text(text: String, encoding: CsvEncoding) -> CsvWritten {
     match encoding {
-        CsvEncoding::Auto | CsvEncoding::Utf8 => (text.into_bytes(), 0),
+        CsvEncoding::Auto | CsvEncoding::Utf8 => CsvWritten::new(text.into_bytes(), 0, 0),
         CsvEncoding::Utf8Bom => {
             // The BOM goes into the buffer's own spare capacity (reserved first, so it does not
             // grow): one allocation and one shift, not a second copy of the whole text.
             let mut text = text;
             text.reserve(3);
             text.insert(0, '\u{FEFF}');
-            (text.into_bytes(), 0)
+            CsvWritten::new(text.into_bytes(), 0, 0)
         }
-        CsvEncoding::ShiftJis => encode_legacy(&cp932_text(&text), encoding_rs::SHIFT_JIS),
-        CsvEncoding::Windows1252 => encode_legacy(&text, encoding_rs::WINDOWS_1252),
+        CsvEncoding::ShiftJis => {
+            let normalized = cp932_normalized(&text);
+            let (bytes, replaced) = encode_legacy(&cp932_text(&text), encoding_rs::SHIFT_JIS);
+            CsvWritten::new(bytes, replaced, normalized)
+        }
+        CsvEncoding::Windows1252 => {
+            let (bytes, replaced) = encode_legacy(&text, encoding_rs::WINDOWS_1252);
+            CsvWritten::new(bytes, replaced, 0)
+        }
     }
 }
 
@@ -758,11 +776,23 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
     report.fields = u32::try_from(widest).unwrap_or(MAX_COLS);
     Ok((wb, report))
 }
-/// CSV/TSV bytes, and how many characters the code page could not spell (each became `?`).
+/// CSV/TSV bytes, how many characters the code page could not spell (each became `?`), and how
+/// many an Excel-compatible CP932 write would spell as different characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CsvWritten {
     pub bytes: Vec<u8>,
     pub replaced: usize,
+    /// Characters a Shift-JIS write would change: the wave dash and double vertical line it
+    /// translates, and the yen/overline/minus aliases that read back as `\`, `~` and `－`.
+    /// Zero for UTF-8 and Windows-1252. A named Shift-JIS export accepts them (as Excel does);
+    /// a save only remembering Shift-JIS can fall back to UTF-8 instead.
+    pub normalized: usize,
+}
+
+impl CsvWritten {
+    fn new(bytes: Vec<u8>, replaced: usize, normalized: usize) -> Self {
+        Self { bytes, replaced, normalized }
+    }
 }
 
 /// Writes the sheet as CSV from A1 to the end of its used range, so leading empty columns and rows
@@ -798,8 +828,10 @@ pub fn write_csv_encoded(
 }
 
 /// [`write_csv_encoded`], reporting how many characters the code page replaced with `?`
-/// ([`CsvWritten::replaced`]): a caller that named the code page can report them, and one that only
-/// remembered it can write the sheet again as UTF-8 instead of losing them. `min_columns` pads
+/// ([`CsvWritten::replaced`]) and how many an Excel-compatible Shift-JIS write would spell as a
+/// different character ([`CsvWritten::normalized`]): a caller that named the code page can report
+/// the first, and one that only remembered it can write the sheet again as UTF-8 instead of losing
+/// or altering them. `min_columns` pads
 /// every emitted row to at least that many fields, for a source CSV whose trailing fields were
 /// empty (see [`write_csv_with_min_columns`]).
 pub fn write_csv_encoded_report(
@@ -848,7 +880,7 @@ fn write_delimited(
 ) -> Result<CsvWritten, IoError> {
     let delim = if delimiter == 0 { ',' } else { delimiter as char };
     let mut out = String::new();
-    let Some(r) = sheet.used_range() else { return Ok(CsvWritten { bytes: Vec::new(), replaced: 0 }) };
+    let Some(r) = sheet.used_range() else { return Ok(CsvWritten::new(Vec::new(), 0, 0)) };
     let too_large =
         |what: String| IoError::TooLarge(format!("the CSV would be {what}, over the limit of {} MiB; export a smaller range", limit >> 20));
     // Every row has a delimiter between its fields and a CRLF, whatever the cells hold: a lower
@@ -894,9 +926,9 @@ fn write_delimited(
     // UTF-8 is the widest of the encodings here, so the check above is the conservative one; this
     // exact check catches the BOM pushing a just-under-the-limit export over it. `out` is moved in:
     // the UTF-8 path reuses its buffer, so an accepted export is not held twice.
-    let (bytes, replaced) = encode_text(out, encoding);
-    if bytes.len() > limit {
+    let written = encode_text(out, encoding);
+    if written.bytes.len() > limit {
         return Err(too_large(format!("more than {} MiB when encoded as {}", limit >> 20, encoding.as_str())));
     }
-    Ok(CsvWritten { bytes, replaced })
+    Ok(written)
 }

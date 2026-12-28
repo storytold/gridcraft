@@ -2,7 +2,9 @@ use gridcraft_core::{CellRef, DateSystem, MAX_COLS, Value};
 use gridcraft_model::{CsvEncoding, Sheet, Workbook};
 
 use crate::csv::{decode_text, decode_text_as, sniff_delimiter};
-use crate::{CsvOptions, Format, IoError, read_csv, read_csv_with_report, sniff, write_csv, write_csv_encoded, write_csv_limited};
+use crate::{
+    CsvOptions, Format, IoError, read_csv, read_csv_with_report, sniff, write_csv, write_csv_encoded, write_csv_encoded_report, write_csv_limited,
+};
 use craft_csv::parse_records;
 
 fn v(wb: &Workbook, r: u32, c: u32) -> Value {
@@ -385,6 +387,32 @@ fn cp932_symbols_whatwg_only_maps_when_decoding_still_export() {
     let back = read_csv(&bytes, &CsvOptions { encoding: CsvEncoding::ShiftJis, ..Default::default() }).unwrap();
     assert_eq!(v(&back, 0, 0), Value::text("1～5"));
     assert_eq!(v(&back, 0, 1), Value::text("a∥b"));
+}
+
+/// An Excel-compatible Shift-JIS export changes five characters: the wave dash and the double
+/// vertical line (translated to their CP932 equivalents) and the yen/overline/minus aliases
+/// (written as the bytes that read back as `\`, `~` and `－`). The report counts them, so a save
+/// that only remembered Shift-JIS can give the code page up for UTF-8 instead of changing text;
+/// the code points they read back as are not changes.
+#[test]
+fn cp932_aliases_are_reported_as_normalized() {
+    let mut s = Sheet::new("S");
+    s.set_value(CellRef::new(0, 0), Value::text("1〜5a‖b¥‾−"));
+    let written = write_csv_encoded_report(&s, b',', 0, CsvEncoding::ShiftJis, text_of(&s)).unwrap();
+    assert_eq!(written.replaced, 0, "all five have a CP932 byte");
+    assert_eq!(written.normalized, 5);
+    assert_eq!(written.bytes, b"1\x81\x605a\x81\x61b\\~\x81\x7c\r\n", "{:?}", written.bytes);
+    // Reading the explicit export back gives the aliases, exactly as Excel does.
+    let back = read_csv(&written.bytes, &CsvOptions { encoding: CsvEncoding::ShiftJis, ..Default::default() }).unwrap();
+    assert_eq!(v(&back, 0, 0), Value::text("1～5a∥b\\~－"));
+
+    // The same symbols as the code points CP932 reads those bytes as are written unchanged.
+    let mut safe = Sheet::new("S");
+    safe.set_value(CellRef::new(0, 0), Value::text("～∥\\~－"));
+    let written = write_csv_encoded_report(&safe, b',', 0, CsvEncoding::ShiftJis, text_of(&safe)).unwrap();
+    assert_eq!(written.normalized, 0);
+    assert_eq!(written.replaced, 0);
+    assert_eq!(written.bytes, b"\x81\x60\x81\x61\\~\x81\x7c\r\n");
 }
 
 /// A character the code page cannot map becomes `?`, as Word and Excel write it — never encoding_rs'

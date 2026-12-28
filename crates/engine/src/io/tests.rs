@@ -1041,6 +1041,53 @@ fn csv_save_of_a_remembered_code_page_never_drops_characters() {
     assert_eq!(loss, None);
 }
 
+/// A plain save of a file opened as Shift-JIS must give up the code page for UTF-8 rather than
+/// change a character through CP932's Excel-compatible aliases: the wave dash and double vertical
+/// line (translated to `～` U+FF5E and `∥` U+2225) and the yen/overline/minus signs (whose bytes
+/// read back as `\`, `~` and `－`). The explicit export may still use the aliases because the caller
+/// named Shift-JIS.
+#[test]
+fn csv_save_of_a_remembered_shift_jis_keeps_the_original_cp932_alias_characters() {
+    let changed = [("〜", "～"), ("‖", "∥"), ("¥", "\\"), ("‾", "~"), ("−", "－")];
+    for (original, alias) in changed {
+        let (mut wb, _) = open_bytes("jp.csv", &japanese_cp932_csv()).unwrap();
+        assert_eq!(wb.csv_encoding, Some(CsvEncoding::ShiftJis));
+        wb.sheet_mut(0).unwrap().set_value(CellRef::new(1, 0), gridcraft_core::Value::text(original));
+
+        // No encoding named: UTF-8, and reopening gives the original character back.
+        let (saved, loss) = save_bytes_as_encoded_report(&wb, "jp.csv", FileKind::Csv, None).unwrap();
+        assert_eq!(loss, Some(CsvLoss { encoding: CsvEncoding::ShiftJis, replaced: 0, fell_back_to_utf8: true }), "plain save of {original:?}");
+        assert!(!saved.contains(&b'?'), "plain save of {original:?}: {saved:?}");
+        let (again, _) = open_bytes("jp.csv", &saved).unwrap();
+        assert_eq!(
+            again.sheet(0).unwrap().value(CellRef::new(1, 0)),
+            gridcraft_core::Value::text(original),
+            "reopen after plain save of {original:?}"
+        );
+
+        // Naming Shift-JIS keeps Excel's bytes: the character that reads back is the alias.
+        let explicit = save_bytes_encoded(&wb, "jp.csv", Some(CsvEncoding::ShiftJis)).unwrap();
+        assert!(!explicit.contains(&b'?'), "explicit save of {original:?}: {explicit:?}");
+        let (reopened, _) = open_bytes("jp.csv", &explicit).unwrap();
+        assert_eq!(
+            reopened.sheet(0).unwrap().value(CellRef::new(1, 0)),
+            gridcraft_core::Value::text(alias),
+            "reopen after explicit save of {original:?}"
+        );
+    }
+
+    // The code points the aliases read back as are written unchanged, so a plain save keeps
+    // Shift-JIS and the text.
+    let safe = "～∥\\~－";
+    let (mut wb, _) = open_bytes("jp.csv", &japanese_cp932_csv()).unwrap();
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(1, 0), gridcraft_core::Value::text(safe));
+    let (saved, loss) = save_bytes_as_encoded_report(&wb, "jp.csv", FileKind::Csv, None).unwrap();
+    assert_eq!(loss, None);
+    let (again, _) = open_bytes("jp.csv", &saved).unwrap();
+    assert_eq!(again.csv_encoding, Some(CsvEncoding::ShiftJis));
+    assert_eq!(again.sheet(0).unwrap().value(CellRef::new(1, 0)), gridcraft_core::Value::text(safe));
+}
+
 /// The raw-values export takes the same encoding as Save As CSV: the caller's code page, else the
 /// one the workbook was opened with.
 #[test]

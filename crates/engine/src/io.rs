@@ -718,9 +718,9 @@ fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>, encoding: CsvEncoding, 
     write_delimited(sh, delimiter, encoding, explicit, |c| crate::display::value_text(wb, sh, c))
 }
 
-/// A delimited-file write that could not spell every character: the code page the caller named
-/// turned some into `?`, or a code page the workbook only remembered could not spell them and the
-/// file was written as UTF-8 instead of losing them.
+/// A delimited-file write that could not spell every character exactly: the code page the caller
+/// named turned some into `?`, or a code page the workbook only remembered could not write them
+/// unchanged and the file was written as UTF-8 instead of losing them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CsvLoss {
     /// The code page that could not spell the text.
@@ -736,7 +736,7 @@ impl CsvLoss {
     pub fn message(&self) -> String {
         if self.fell_back_to_utf8 {
             format!(
-                "This file was opened as {}, which cannot write every character the sheet now holds, so it was saved as UTF-8 instead of losing them.",
+                "This file was opened as {}, which cannot write every character the sheet now holds as it is, so it was saved as UTF-8 instead of losing them.",
                 self.encoding.as_str()
             )
         } else {
@@ -752,8 +752,10 @@ impl CsvLoss {
 
 /// Writes one sheet as CSV/TSV in `encoding` (`delimiter` `None`: tabs). `explicit` says the caller
 /// named that code page: characters it cannot spell then become `?` and are counted
-/// ([`CsvLoss::replaced`]). A code page the workbook only remembered is never allowed to lose
-/// characters — the sheet is written as UTF-8 instead ([`CsvLoss::fell_back_to_utf8`]).
+/// ([`CsvLoss::replaced`]), and Excel-compatible CP932 aliases (the wave dash, the double vertical
+/// line, the yen/overline/minus signs) are allowed. A code page the workbook only remembered is
+/// never allowed to lose or change a character — if anything would become `?` or a CP932 alias, the
+/// sheet is written as UTF-8 instead ([`CsvLoss::fell_back_to_utf8`]).
 fn write_delimited(
     sh: &Sheet,
     delimiter: Option<u8>,
@@ -766,7 +768,7 @@ fn write_delimited(
         None => gridcraft_xlsx::write_tsv_encoded_report(sh, encoding, &cell_text),
     }
     .map_err(|e| EngineError::Other(e.to_string()))?;
-    if written.replaced == 0 {
+    if written.replaced == 0 && (explicit || written.normalized == 0) {
         return Ok((written.bytes, None));
     }
     if explicit {
