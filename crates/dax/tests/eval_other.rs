@@ -97,6 +97,34 @@ fn eval_table(src: &str) -> Result<TableValue, String> {
 }
 
 #[test]
+fn wildcard_matching_bounds_its_backtracking_work() {
+    let pattern = format!("{}b", "a".repeat(1000));
+    let text = "a".repeat(2000);
+    let error = eval(&format!("KEYWORDMATCH(\"{pattern}\", \"{text}\")")).expect_err("work limit");
+    assert!(error.contains("work limit"), "{error}");
+}
+
+#[test]
+fn rank_rejects_parent_reset_modes() {
+    let error = eval("RANK(SKIP, Sales, ORDERBY(Sales[Amount]), DEFAULT, PARTITIONBY(Sales[Region]), MATCHBY(Sales[Amount]), LOWESTPARENT)")
+        .expect_err("unsupported reset");
+    assert!(error.contains("visual parent hierarchy"), "{error}");
+}
+
+#[test]
+fn rownumber_rejects_ambiguous_duplicate_rows() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Dupes".into(),
+        columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(1)]],
+    });
+    model.parse_formulas().expect("parse");
+    let error = eval_other_with_model(&model, "SUMX(Dupes, ROWNUMBER(Dupes, ORDERBY(Dupes[Value])))").expect_err("ambiguous rows");
+    assert!(error.contains("uniquely identify"), "{error}");
+}
+
+#[test]
 fn bit_shifts_follow_two_complement_semantics() {
     assert_eq!(scalar("BITLSHIFT(4, 2)"), Scalar::Integer(16));
     assert_eq!(scalar("BITLSHIFT(128, -1)"), Scalar::Integer(64));

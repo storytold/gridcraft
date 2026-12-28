@@ -291,10 +291,10 @@ fn blank_placement(word: &str) -> Result<Option<BlankPlacement>, EvalError> {
         Ok(Some(BlankPlacement::Last))
     } else if word.eq_ignore_ascii_case("DEFAULT") || word.eq_ignore_ascii_case("KEEP") {
         Ok(Some(BlankPlacement::Default))
-    } else if word.eq_ignore_ascii_case("NONE") || word.eq_ignore_ascii_case("LOWESTPARENT") || word.eq_ignore_ascii_case("HIGHESTPARENT") {
-        // `reset` is a visual-calculation slot; the evaluator has no visual shape, so it is
-        // accepted and ignored without disturbing the `blanks` placement.
+    } else if word.eq_ignore_ascii_case("NONE") {
         Ok(None)
+    } else if word.eq_ignore_ascii_case("LOWESTPARENT") || word.eq_ignore_ascii_case("HIGHESTPARENT") {
+        Err(EvalError::new(format!("reset mode `{word}` needs a visual parent hierarchy that is not available")))
     } else {
         Err(EvalError::new(format!("unknown window clause value `{word}`")))
     }
@@ -404,7 +404,7 @@ fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause, ctx: &Context) ->
         if projected.len() != selected.len() {
             continue;
         }
-        let key: Vec<ScalarKey> = projected.iter().map(ScalarKey::from).collect();
+        let key: Vec<ScalarKey> = projected.iter().map(crate::value::distinct_key).collect();
         if seen.insert(key) {
             rows.push(projected);
         }
@@ -562,6 +562,16 @@ fn partition_ranges(entries: &[RowEntry]) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
+/// The current row's value for a model column, from the innermost matching row frame or a
+/// single-value filter.
+fn current_column(table: usize, column: usize, ctx: &Context) -> Option<Scalar> {
+    if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
+        return frame.get(column).cloned();
+    }
+    let keys = ctx.filters.filters.get(&(table, column))?;
+    (keys.len() == 1).then(|| keys.iter().next().map(ScalarKey::to_scalar)).flatten()
+}
+
 /// Position of the current row in the sorted relation, identified by `MATCHBY` columns or by the
 /// whole relation row.
 fn current_entry(
@@ -604,16 +614,26 @@ fn current_entry(
         }
     }
 
+    let partition_needle: Vec<Option<Scalar>> = clause.partitions.iter().map(|(table, column)| current_column(*table, *column, ctx)).collect();
+    let in_partition = |entry: &RowEntry| {
+        partition_needle.iter().enumerate().all(|(index, expected)| match expected {
+            Some(value) => entry.partition.get(index).is_some_and(|key| *key == crate::value::folded_key(&ScalarKey::from(value))),
+            None => true,
+        })
+    };
     if clause.match_by.is_empty() {
-        return Ok(entries.iter().position(|entry| entry.row.iter().zip(&needle).all(|(value, needle)| value.strict_eq(needle))));
+        return Ok(entries
+            .iter()
+            .position(|entry| in_partition(entry) && entry.row.iter().zip(&needle).all(|(value, needle)| values_equal(value, needle))));
     }
     let positions: Vec<usize> =
         clause.match_by.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;
     Ok(entries.iter().position(|entry| {
-        needle
-            .iter()
-            .enumerate()
-            .all(|(needle_index, value)| entry.row.get(positions[needle_index]).is_some_and(|candidate| candidate.strict_eq(value)))
+        in_partition(entry)
+            && needle
+                .iter()
+                .enumerate()
+                .all(|(needle_index, value)| entry.row.get(positions[needle_index]).is_some_and(|candidate| values_equal(candidate, value)))
     }))
 }
 
@@ -676,18 +696,29 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     }
 
     let source = ev.table(result_table, &FilterContext::default());
+    let same_table_pairs: Vec<&LookupValuePair> = pairs.iter().filter(|pair| pair.related.is_none()).collect();
+    let mut related_groups: Vec<(&RelatedSearch, Vec<(usize, &Scalar)>)> = Vec::new();
+    for pair in pairs.iter().filter_map(|pair| pair.related.as_ref().map(|link| (pair, link))) {
+        let (pair, link) = pair;
+        if let Some((_, columns)) = related_groups.iter_mut().find(|(group, _)| group.row_key == link.row_key && group.search_key == link.search_key)
+        {
+            columns.push((pair.column, &pair.needle));
+        } else {
+            related_groups.push((link, vec![(pair.column, &pair.needle)]));
+        }
+    }
     let mut found: Option<Scalar> = None;
     for row in &source.rows {
-        let matches = pairs.iter().all(|pair| match &pair.related {
-            None => row.get(pair.column).is_some_and(|value| values_equal(value, &pair.needle)),
-            Some(link) => row.get(link.row_key).is_some_and(|key| {
+        let same_ok = same_table_pairs.iter().all(|pair| row.get(pair.column).is_some_and(|value| values_equal(value, &pair.needle)));
+        let related_ok = related_groups.iter().all(|(link, columns)| {
+            row.get(link.row_key).is_some_and(|key| {
                 link.rows.iter().any(|related| {
                     related.get(link.search_key).is_some_and(|value| value.strict_eq(key))
-                        && related.get(pair.column).is_some_and(|value| values_equal(value, &pair.needle))
+                        && columns.iter().all(|(column, needle)| related.get(*column).is_some_and(|value| values_equal(value, needle)))
                 })
-            }),
+            })
         });
-        if !matches {
+        if !(same_ok && related_ok) {
             continue;
         }
         let value = row.get(result_column).cloned().unwrap_or(Scalar::Blank);
@@ -803,7 +834,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         BoundExpr::Column { .. } if matches.len() > 1 => Err(EvalError::new(format!("{name} result column matches more than one row"))),
         BoundExpr::Column { table, column } if *table != search_table => related_lookup(ev, search_table, &row, *table, *column, &filters),
         BoundExpr::Column { column, .. } => Ok(source.rows.get(first_match).and_then(|row| row.get(*column)).cloned().unwrap_or(Scalar::Blank)),
-        expression => eval_with(ev, expression, ctx, &filters),
+        expression => eval_without_rows(ev, expression, ctx, &filters),
     }
 }
 
@@ -899,7 +930,10 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
 /// Whether a filter-table argument is wrapped in `NONFILTER`, whose lineage stays out of the
 /// filter context even though the table rows participate normally.
 fn is_nonfilter(expr: &BoundExpr) -> bool {
-    matches!(expr, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("NONFILTER"))
+    matches!(
+        expr,
+        BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("NONFILTER") || spec.name.eq_ignore_ascii_case("ALLSELECTEDAPPLY")
+    )
 }
 
 /// Splits a `GROUPCROSSAPPLY`/`FILTERCLUSTER` argument list into group-by columns, filter tables,
@@ -1002,32 +1036,14 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             apply_table_filter(ev, table, &mut filters);
         }
         for ((table, column), value) in split.groups.iter().zip(group) {
+            if filters.filters.get(&(*table, *column)).is_some_and(|keys| keys.is_empty()) {
+                continue;
+            }
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
 
         if table_mode {
-            let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
-            for expression in &scans {
-                let table = eval_table_with(ev, expression, ctx, &filters)?;
-                // Every scan table is cross-joined into the row, so every scan contributes its
-                // columns to the header (not just the first one).
-                if scan_columns.len() < scans.len() {
-                    scan_columns.push(table.columns.clone());
-                }
-                let size = combinations.len().saturating_mul(table.rows.len());
-                if size > MAX_APPLY_ROWS || rows.len().saturating_add(size) > MAX_APPLY_ROWS {
-                    return Err(EvalError::new(format!("{name} result is too large")));
-                }
-                let mut next = Vec::with_capacity(size);
-                for prefix in &combinations {
-                    for row in &table.rows {
-                        let mut combined = prefix.clone();
-                        combined.extend(row.clone());
-                        next.push(combined);
-                    }
-                }
-                combinations = next;
-            }
+            let combinations = scan_combinations(ev, group_table, &scans, ctx, &filters, rows.len(), &mut scan_columns)?;
             for combination in combinations {
                 let mut row = group.clone();
                 row.extend(combination);
@@ -1082,6 +1098,97 @@ fn distinct_group_values(ev: &Evaluator<'_>, table: usize, groups: &[(usize, usi
     Ok(values)
 }
 
+/// Evaluates and joins table scans under one group's filters. Scans of the group's model table
+/// use the model rows after filters (auto-exist), so tuples that do not exist in the source table
+/// are never generated; scans of other tables cross-join as before.
+fn scan_combinations(
+    ev: &Evaluator<'_>,
+    group_table: usize,
+    scans: &[BoundExpr],
+    ctx: &mut Context,
+    filters: &FilterContext,
+    rows_so_far: usize,
+    scan_columns: &mut Vec<Vec<TableColumn>>,
+) -> Result<Vec<Vec<Scalar>>, EvalError> {
+    let mut tables = Vec::with_capacity(scans.len());
+    for scan in scans {
+        let table = eval_table_with(ev, scan, ctx, filters)?;
+        if scan_columns.len() < scans.len() {
+            scan_columns.push(table.columns.clone());
+        }
+        tables.push(table);
+    }
+    let correlated = tables.iter().all(|table| table.lineage == Some(group_table))
+        && tables.iter().flat_map(|table| &table.columns).all(|column| {
+            ev.model()
+                .tables
+                .get(group_table)
+                .is_some_and(|model_table| model_table.columns.iter().any(|candidate| candidate.name.eq_ignore_ascii_case(&column.name)))
+        });
+    let mut combinations = Vec::new();
+    if correlated {
+        let model = ev.model();
+        let source = ev.table(group_table, filters);
+        let mut positions: Vec<Vec<Option<usize>>> = Vec::with_capacity(tables.len());
+        for table in &tables {
+            let mut scan_positions = Vec::with_capacity(table.columns.len());
+            for column in &table.columns {
+                let index = model
+                    .tables
+                    .get(group_table)
+                    .and_then(|model_table| model_table.columns.iter().position(|candidate| candidate.name.eq_ignore_ascii_case(&column.name)));
+                scan_positions.push(index);
+            }
+            positions.push(scan_positions);
+        }
+        let mut seen = BTreeSet::new();
+        for row in &source.rows {
+            let mut combined = Vec::new();
+            let mut complete = true;
+            for scan_positions in &positions {
+                for position in scan_positions {
+                    let Some(value) = position.and_then(|index| row.get(index).cloned()) else {
+                        complete = false;
+                        break;
+                    };
+                    combined.push(value);
+                }
+                if !complete {
+                    break;
+                }
+            }
+            if !complete {
+                continue;
+            }
+            let key: Vec<ScalarKey> = combined.iter().map(crate::value::distinct_key).collect();
+            if seen.insert(key) {
+                combinations.push(combined);
+                if combinations.len().saturating_add(rows_so_far) > MAX_APPLY_ROWS {
+                    return Err(EvalError::new("apply result is too large"));
+                }
+            }
+        }
+        return Ok(combinations);
+    }
+    combinations.push(Vec::new());
+    for table in &tables {
+        let size = combinations.len().saturating_mul(table.rows.len());
+        if size > MAX_APPLY_ROWS || rows_so_far.saturating_add(size) > MAX_APPLY_ROWS {
+            return Err(EvalError::new("apply result is too large"));
+        }
+        let mut next = Vec::with_capacity(size);
+        for prefix in &combinations {
+            for row in &table.rows {
+                let mut combined = prefix.clone();
+                combined.extend(row.clone());
+                next.push(combined);
+            }
+        }
+        combinations = next;
+    }
+    Ok(combinations)
+}
+
 fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let split = split_apply_args(args)?;
     let separator = split.separator.ok_or_else(|| EvalError::new("FILTERCLUSTER needs a separator between filter tables and table scans"))?;
@@ -1128,28 +1235,12 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
             apply_table_filter(ev, table, &mut filters);
         }
         for ((table, column), value) in split.groups.iter().zip(group) {
+            if filters.filters.get(&(*table, *column)).is_some_and(|keys| keys.is_empty()) {
+                continue;
+            }
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
-        let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
-        for scan in &scans {
-            let table = eval_table_with(ev, scan, ctx, &filters)?;
-            if scan_columns.len() < scans.len() {
-                scan_columns.push(table.columns.clone());
-            }
-            let size = combinations.len().saturating_mul(table.rows.len());
-            if size > MAX_APPLY_ROWS || rows.len().saturating_add(size) > MAX_APPLY_ROWS {
-                return Err(EvalError::new("FILTERCLUSTER result is too large"));
-            }
-            let mut next = Vec::with_capacity(size);
-            for prefix in &combinations {
-                for row in &table.rows {
-                    let mut combined = prefix.clone();
-                    combined.extend(row.clone());
-                    next.push(combined);
-                }
-            }
-            combinations = next;
-        }
+        let combinations = scan_combinations(ev, group_table, &scans, ctx, &filters, rows.len(), &mut scan_columns)?;
         for combination in combinations {
             let mut row = group.clone();
             row.extend(combination);
@@ -1175,6 +1266,15 @@ fn apply_table_filter(ev: &Evaluator<'_>, table: &TableValue, filters: &mut Filt
         let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
         filters.set(lineage, model_column, keys);
     }
+}
+
+fn eval_without_rows(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, filters: &FilterContext) -> Result<Scalar, EvalError> {
+    let saved = std::mem::replace(&mut ctx.filters, filters.clone());
+    let rows = std::mem::take(&mut ctx.rows);
+    let result = ev.eval(expr, ctx);
+    ctx.rows = rows;
+    ctx.filters = saved;
+    result
 }
 
 fn eval_with(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, filters: &FilterContext) -> Result<Scalar, EvalError> {

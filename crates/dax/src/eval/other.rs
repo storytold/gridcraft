@@ -305,11 +305,11 @@ fn keyword_match(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut 
     if pattern.is_empty() || text.is_empty() {
         return Ok(Scalar::Boolean(false));
     }
-    Ok(Scalar::Boolean(keyword_pattern_matches(&pattern, &text)))
+    Ok(Scalar::Boolean(keyword_pattern_matches(&pattern, &text)?))
 }
 
 /// Implicitly surrounds the pattern with `*` so it matches anywhere in the text.
-fn keyword_pattern_matches(pattern: &str, text: &str) -> bool {
+fn keyword_pattern_matches(pattern: &str, text: &str) -> Result<bool, EvalError> {
     let mut chars: Vec<char> = Vec::with_capacity(pattern.chars().count() + 2);
     chars.push('*');
     chars.extend(pattern.to_lowercase().chars());
@@ -318,10 +318,16 @@ fn keyword_pattern_matches(pattern: &str, text: &str) -> bool {
 }
 
 /// Greedy wildcard matcher with single-star backtracking: linear in practice, never recursive.
-fn wildcard_match(pattern: &[char], text: &[char]) -> bool {
+fn wildcard_match(pattern: &[char], text: &[char]) -> Result<bool, EvalError> {
+    const MAX_WILDCARD_STEPS: usize = 1_000_000;
     let (mut pattern_index, mut text_index) = (0usize, 0usize);
     let mut star: Option<(usize, usize)> = None;
+    let mut steps = 0usize;
     while text_index < text.len() {
+        steps += 1;
+        if steps > MAX_WILDCARD_STEPS {
+            return Err(EvalError::new("wildcard match exceeded the work limit"));
+        }
         if pattern_index < pattern.len() && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index]) {
             pattern_index += 1;
             text_index += 1;
@@ -333,13 +339,13 @@ fn wildcard_match(pattern: &[char], text: &[char]) -> bool {
             text_index = star_text + 1;
             star = Some((star_pattern, star_text + 1));
         } else {
-            return false;
+            return Ok(false);
         }
     }
     while pattern_index < pattern.len() && pattern[pattern_index] == '*' {
         pattern_index += 1;
     }
-    pattern_index == pattern.len()
+    Ok(pattern_index == pattern.len())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -421,8 +427,10 @@ fn parse_window<'a>(name: &str, exprs: &'a [BoundExpr], rank: bool) -> Result<Wi
                     "LAST" => BlanksOrder::Last,
                     _ => BlanksOrder::Default,
                 };
-            } else if matches!(keyword.as_str(), "NONE" | "LOWESTPARENT" | "HIGHESTPARENT") {
-                // Reset: no visual parent hierarchy exists, so it is accepted and ignored.
+            } else if keyword == "NONE" {
+                // No visual reset requested.
+            } else if matches!(keyword.as_str(), "LOWESTPARENT" | "HIGHESTPARENT") {
+                return Err(EvalError::new(format!("{name} reset mode `{text}` needs a visual parent hierarchy that is not available")));
             } else if spec.relation.is_none() && spec.relation_keyword.is_none() {
                 // Resolved against the model's table names while evaluating (see `window`).
                 spec.relation_keyword = Some(text.clone());
@@ -751,11 +759,18 @@ fn current_row_index(
     if wanted.is_empty() {
         return Err(EvalError::new("RANK/ROWNUMBER requires a row context or a single-value filter context"));
     }
-    table
+    let matches: Vec<usize> = table
         .rows
         .iter()
-        .position(|row| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| scalars_equal(candidate, value))))
-        .ok_or_else(|| EvalError::new("RANK/ROWNUMBER could not match the current row in the relation"))
+        .enumerate()
+        .filter(|(_, row)| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| scalars_equal(candidate, value))))
+        .map(|(index, _)| index)
+        .collect();
+    match matches.as_slice() {
+        [index] => Ok(*index),
+        [] => Err(EvalError::new("RANK/ROWNUMBER could not match the current row in the relation")),
+        _ => Err(EvalError::new("RANK/ROWNUMBER could not uniquely identify the current row; add MATCHBY or a unique key")),
+    }
 }
 
 fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {

@@ -298,7 +298,7 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             let upper = observations[count / 2];
             match (lower, upper) {
                 (StatValue::Blank, StatValue::Blank) => Ok(Scalar::Blank),
-                _ => Ok(Scalar::Decimal((lower.number() + upper.number()) / 2.0)),
+                _ => Ok(Scalar::Decimal(lower.number() / 2.0 + upper.number() / 2.0)),
             }
         }
         Statistic::GeoMean => {
@@ -461,23 +461,22 @@ impl SortOrder {
         }
     }
 
-    fn better(self, candidate: f64, reference: f64) -> bool {
-        match self {
-            SortOrder::Ascending => candidate < reference,
-            SortOrder::Descending => candidate > reference,
+    fn better(self, candidate: &Scalar, reference: &Scalar) -> bool {
+        match candidate.compare(reference) {
+            Some(Ordering::Less) => self == SortOrder::Ascending,
+            Some(Ordering::Greater) => self == SortOrder::Descending,
+            _ => false,
         }
     }
 }
 
-fn rank_of(value: f64, values: &[f64], order: SortOrder, dense: bool) -> i64 {
+fn rank_of(value: &Scalar, values: &[Scalar], order: SortOrder, dense: bool) -> i64 {
     if dense {
-        // Count distinct better values in an ordered set: the `Vec::contains` scan was quadratic,
-        // and `RANKX(..., Dense)` runs once per row in the usual calculated-column pattern.
-        let better: std::collections::BTreeSet<u64> =
-            values.iter().filter(|candidate| order.better(**candidate, value)).map(|candidate| (*candidate + 0.0).to_bits()).collect();
+        let better: std::collections::BTreeSet<ScalarKey> =
+            values.iter().filter(|candidate| order.better(candidate, value)).map(crate::value::distinct_key).collect();
         1 + better.len() as i64
     } else {
-        let count = values.iter().filter(|candidate| order.better(**candidate, value)).count();
+        let count = values.iter().filter(|candidate| order.better(candidate, value)).count();
         1 + count as i64
     }
 }
@@ -495,15 +494,19 @@ fn rank_eq(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     if value.is_blank() {
         return Ok(Scalar::Blank);
     }
-    let Some(value_number) = value.to_number().filter(|number| number.is_finite()) else {
-        return Err(EvalError::new("RANK.EQ value must be numeric"));
-    };
+    let value = rank_key(&value, "RANK.EQ value")?;
     let column = column_values(ev, column_expr, ctx, name)?;
-    let numbers = numeric_values(&column);
-    if !numbers.contains(&value_number) {
+    let values: Vec<Scalar> = column
+        .iter()
+        .filter_map(|value| match value {
+            Scalar::Blank | Scalar::Boolean(_) | Scalar::String(_) => None,
+            _ => rank_key(value, "RANK.EQ column").ok(),
+        })
+        .collect();
+    if !values.iter().any(|candidate| candidate.compare(&value) == Some(Ordering::Equal)) {
         return Ok(Scalar::Blank);
     }
-    Ok(Scalar::Integer(rank_of(value_number, &numbers, order, false)))
+    Ok(Scalar::Integer(rank_of(&value, &values, order, false)))
 }
 
 fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -520,13 +523,13 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
         ctx.rows.pop();
         results.push(value?);
     }
-    // A BLANK value or expression result counts as 0 for numeric ranks; text and other
-    // non-numeric results are rejected instead of silently ranking as zero.
-    let numbers: Vec<f64> = results.iter().map(|value| rank_number(value, "RANKX expression")).collect::<Result<_, _>>()?;
+    // A BLANK value or expression result counts as 0 for numeric ranks; non-numeric results are
+    // rejected instead of silently ranking as zero.
+    let values: Vec<Scalar> = results.iter().map(|value| rank_key(value, "RANKX expression")).collect::<Result<_, _>>()?;
     let value = match args.get(2) {
-        Some(expr) => rank_number(&ev.eval(expr, ctx)?, "RANKX value")?,
+        Some(expr) => rank_key(&ev.eval(expr, ctx)?, "RANKX value")?,
         // Without an explicit value, RANKX ranks the expression at the current row.
-        None => rank_number(&ev.eval(expression, ctx)?, "RANKX value")?,
+        None => rank_key(&ev.eval(expression, ctx)?, "RANKX value")?,
     };
     let order = match args.get(3) {
         Some(expr) => SortOrder::from_scalar(Some(&ev.eval(expr, ctx)?), name)?,
@@ -539,14 +542,29 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
         }
         None => false,
     };
-    Ok(Scalar::Integer(rank_of(value, &numbers, order, dense)))
+    Ok(Scalar::Integer(rank_of(&value, &values, order, dense)))
 }
 
-fn rank_number(value: &Scalar, context: &str) -> Result<f64, EvalError> {
+fn rank_key(value: &Scalar, context: &str) -> Result<Scalar, EvalError> {
     if value.is_blank() {
-        return Ok(0.0);
+        return Ok(Scalar::Integer(0));
     }
-    value.to_number().filter(|number| number.is_finite()).ok_or_else(|| EvalError::new(format!("{context} must be numeric")))
+    match value {
+        Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_) => {
+            if value.to_number().is_some_and(f64::is_finite) {
+                Ok(value.clone())
+            } else {
+                Err(EvalError::new(format!("{context} must be numeric")))
+            }
+        }
+        Scalar::Boolean(flag) => Ok(Scalar::Integer(i64::from(*flag))),
+        Scalar::String(_) => value
+            .to_number()
+            .filter(|number| number.is_finite())
+            .map(Scalar::Decimal)
+            .ok_or_else(|| EvalError::new(format!("{context} must be numeric"))),
+        Scalar::Blank => Ok(Scalar::Integer(0)),
+    }
 }
 
 fn dense_ties(value: &Scalar) -> Result<bool, EvalError> {

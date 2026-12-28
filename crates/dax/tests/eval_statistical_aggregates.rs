@@ -73,6 +73,13 @@ fn eval(src: &str) -> Result<Scalar, String> {
     evaluator.evaluate(&bound).map_err(|error| error.to_string())
 }
 
+fn eval_in_model(model: &DataModel, src: &str) -> Result<Scalar, String> {
+    let evaluator = Evaluator::new(model).map_err(|error| error.to_string())?;
+    let expr = parse_expression(src).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate(&bound).map_err(|error| error.to_string())
+}
+
 fn eval_table(src: &str) -> Result<TableValue, String> {
     let model = model();
     let evaluator = Evaluator::new(&model).map_err(|error| error.to_string())?;
@@ -512,4 +519,29 @@ fn statistical_aggregate_matches_documented_values() {
     let (value, stats) = eval_with_stats(&model, "STDEV.S(Sales[Amount])");
     assert_close_to(&value, (squares / 5.0).sqrt(), "STDEV.S");
     assert!(stats.aggregates > 0, "STDEV.S must read observations from storage, got {stats:?}");
+}
+
+#[test]
+fn median_midpoint_and_integer_ranks_keep_precision() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Huge".into(),
+                columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Double".into()) }],
+                rows: vec![vec![Scalar::Decimal(1e308)], vec![Scalar::Decimal(1e308)]],
+            },
+            ModelTable {
+                name: "Big".into(),
+                columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(9_007_199_254_740_992)], vec![Scalar::Integer(9_007_199_254_740_993)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    assert_eq!(eval_in_model(&model, "MEDIAN(Huge[Value])").expect("median"), Scalar::Decimal(1e308));
+    assert_eq!(eval_in_model(&model, "RANKX(Big, Big[Value], 9007199254740993, 0)").expect("rankx"), Scalar::Integer(1));
+    assert_eq!(eval_in_model(&model, "RANKX(Big, Big[Value], 9007199254740992, 0)").expect("rankx"), Scalar::Integer(2));
+    assert_eq!(eval_in_model(&model, "RANK.EQ(9007199254740992, Big[Value], 0)").expect("rank.eq"), Scalar::Integer(2));
 }

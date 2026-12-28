@@ -92,6 +92,20 @@ fn eval_table(src: &str) -> Result<TableValue, String> {
     evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
 }
 
+fn eval_in_model(model: &DataModel, src: &str) -> Result<Scalar, String> {
+    let evaluator = evaluator(model);
+    let expr = parse_expression(src).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate(&bound).map_err(|error| error.to_string())
+}
+
+fn eval_table_in_model(model: &DataModel, src: &str) -> Result<TableValue, String> {
+    let evaluator = evaluator(model);
+    let expr = parse_expression(src).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
+}
+
 fn eval_east(src: &str) -> Result<Scalar, String> {
     let model = model();
     let evaluator = evaluator(&model);
@@ -582,6 +596,83 @@ fn allcrossfiltered_removes_cross_filtering_table_filters() {
 }
 
 #[test]
+fn window_default_relation_folds_text_and_orders_large_integers_exactly() {
+    let model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Names".into(),
+                columns: vec![ModelColumn { name: "Name".into(), data_type: Some("String".into()) }],
+                rows: vec![vec![Scalar::String("A".into())], vec![Scalar::String("a".into())]],
+            },
+            ModelTable {
+                name: "Items".into(),
+                columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(9_007_199_254_740_993)], vec![Scalar::Integer(9_007_199_254_740_992)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    assert!(eval_table_in_model(&model, "INDEX(2, ORDERBY(Names[Name]))").expect("dedup").rows.is_empty());
+    let first = eval_table_in_model(&model, "INDEX(1, Items, ORDERBY(Items[Value]))").expect("integer order");
+    assert_eq!(column(&first, "Value"), vec![Scalar::Integer(9_007_199_254_740_992)]);
+}
+
+#[test]
+fn offset_matchby_searches_the_current_partition_and_folds_text() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Visits".into(),
+        columns: vec![
+            ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+            ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::String("East".into()), Scalar::Integer(100)],
+            vec![Scalar::String("West".into()), Scalar::Integer(200)],
+            vec![Scalar::String("East".into()), Scalar::Integer(300)],
+            vec![Scalar::String("West".into()), Scalar::Integer(300)],
+        ],
+    });
+    model.parse_formulas().expect("parse");
+    let table = eval_table_in_model(
+        &model,
+        "ADDCOLUMNS(Visits, \"Prev\", SUMX(OFFSET(-1, Visits, ORDERBY(Visits[Amount]), PARTITIONBY(Visits[Region]), MATCHBY(Visits[Amount])), Visits[Amount]))",
+    )
+    .expect("OFFSET with partition");
+    assert_eq!(column(&table, "Prev"), vec![Scalar::Blank, Scalar::Blank, Scalar::Decimal(100.0), Scalar::Decimal(200.0)]);
+
+    assert_eq!(
+        eval(
+            "CALCULATE(COUNTROWS(OFFSET(-1, ALL(Sales[Region]), ORDERBY(Sales[Region]), MATCHBY(Sales[Region]))), TREATAS({\"west\"}, Sales[Region]))"
+        ),
+        Ok(Scalar::Integer(1))
+    );
+}
+
+#[test]
+fn lookupvalue_requires_one_related_row_to_match_all_predicates() {
+    let mut model = model();
+    model.relationships[0].bidirectional = true;
+    assert_eq!(eval_in_model(&model, "LOOKUPVALUE(Products[Name], Sales[Region], \"East\", Sales[Amount], 200)"), Ok(Scalar::Blank));
+}
+
+#[test]
+fn allselectedapply_starts_hidden_until_activation() {
+    let table = eval_table("GROUPCROSSAPPLY(Sales[Region], ALLSELECTEDAPPLY(FILTER(Sales, Sales[Amount] > 100)), \"Total\", SUM(Sales[Amount]))")
+        .expect("GROUPCROSSAPPLY with hidden wrapper");
+    assert_eq!(column(&table, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
+    assert_eq!(column(&table, "Total"), vec![Scalar::Decimal(400.0), Scalar::Decimal(600.0)]);
+}
+
+#[test]
+fn alwaysapply_empty_filter_is_not_overwritten_by_the_group() {
+    let table = eval_table("GROUPCROSSAPPLY(Sales[Region], ALWAYSAPPLY(FILTER(VALUES(Sales[Region]), FALSE)), \"Total\", SUM(Sales[Amount]))")
+        .expect("GROUPCROSSAPPLY with empty filter");
+    assert!(table.rows.is_empty(), "the empty filter blanks every group's measure: {:?}", table.rows);
+}
+
+#[test]
 fn apply_wrappers_return_their_table_expression() {
     let colors = eval_table("ALLSELECTEDAPPLY(VALUES(Products[Color]))").expect("ALLSELECTEDAPPLY");
     assert_eq!(colors.rows.len(), 3);
@@ -642,13 +733,18 @@ fn nonfilter_keeps_the_filter_table_out_of_the_filter_context() {
 }
 
 #[test]
+fn lookup_measure_results_ignore_the_callers_row_frames() {
+    assert_eq!(eval("SUMX(Sales, LOOKUP([Total Amount], Sales[OrderKey], 2))"), Ok(Scalar::Decimal(800.0)));
+}
+
+#[test]
 fn filtercluster_accepts_different_scan_columns() {
     let table = eval_table("FILTERCLUSTER(Sales[Region], ALL(Sales), \"\", VALUES(Sales[OrderKey]), VALUES(Sales[ProductKey]))")
         .expect("FILTERCLUSTER with heterogeneous scans");
     let names: Vec<&str> = table.columns.iter().map(|column| column.name.as_str()).collect();
     assert_eq!(names, vec!["Region", "OrderKey", "ProductKey"]);
-    // Two East groups x two OrderKeys x two ProductKeys = 4 rows per region.
-    assert_eq!(table.rows.len(), 8);
+    // Auto-exist keeps only real Sales tuples: East has (1,1),(3,2), West has (2,1),(4,3).
+    assert_eq!(table.rows.len(), 4);
 }
 
 #[test]
