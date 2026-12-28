@@ -598,13 +598,15 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     }
     if let Scalar::DateTime(serial) = value
         && *serial < 0.0
-        && number_format.selected_date_unit(*serial).is_some()
+        && number_format.date_shape(*serial).is_some()
     {
         // A negative serial's clock is the fraction of the day its floor leaves (`-0.25` is the
         // previous day at `18:00`), the same clock the calendar rendering above shows. Through
-        // `format_value` the negative section would take the magnitude instead (`06:00`)
-        // (CodeRabbit, #3412).
-        return number_format.format_serial(*serial, *serial, *serial, DateSystem::D1900, false).0.text;
+        // `format_value` the negative section would take the magnitude instead (`06:00`), and
+        // passing the serial as the calendar input would trip the renderer's lower range; the
+        // fraction keeps that input in range. Elapsed-time sections stay on the magnitude path,
+        // since their other fields are durations, not a clock (CodeRabbit, #3412).
+        return number_format.format_serial(*serial, serial - serial.floor(), *serial, DateSystem::D1900, false).0.text;
     }
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }

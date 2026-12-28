@@ -222,16 +222,28 @@ fn formatting_rejects_unknown_measures_and_bad_parameters() {
 #[test]
 fn a_negative_datetime_shows_the_same_clock_in_clock_and_calendar_formats() {
     let mut s = Session::new();
-    s.execute(
-        "dataModel.load",
-        json!({"json": r#"{"tables":[{"name":"T","columns":[{"name":"When","data_type":"DateTime"}],"rows":[[{"$dateTime":-0.25}]]}],"relationships":[],"measures":[{"name":"Earliest","formula":"MIN(T[When])","table":"T"}]}"#}),
-    )
-    .expect("load model");
-    s.execute("dataModel.setFormat", json!({"name": "Earliest", "format": "0;hh:mm"})).expect("clock format");
-    let clock = s.execute("dataModel.evaluate", json!({"measure": "Earliest"})).expect("evaluate");
+    let load = |s: &mut Session, serial: f64| {
+        let model = format!(
+            r#"{{"tables":[{{"name":"T","columns":[{{"name":"When","data_type":"DateTime"}}],"rows":[[{{"$dateTime":{serial}}}]]}}],"relationships":[],"measures":[{{"name":"Earliest","formula":"MIN(T[When])","table":"T"}}]}}"#
+        );
+        s.execute("dataModel.load", json!({"json": model})).expect("load model");
+    };
+    let show = |s: &mut Session, format: &str| {
+        s.execute("dataModel.setFormat", json!({"name": "Earliest", "format": format})).expect("set format");
+        s.execute("dataModel.evaluate", json!({"measure": "Earliest"})).expect("evaluate")
+    };
+    load(&mut s, -0.25);
+    let clock = show(&mut s, "0;hh:mm");
     assert_eq!(clock["display"], json!("18:00"));
-    s.execute("dataModel.setFormat", json!({"name": "Earliest", "format": "0;yyyy-mm-dd hh:mm"})).expect("calendar format");
-    let calendar = s.execute("dataModel.evaluate", json!({"measure": "Earliest"})).expect("evaluate");
+    let calendar = show(&mut s, "0;yyyy-mm-dd hh:mm");
     assert!(calendar["display"].as_str().is_some_and(|text| text.ends_with(" 18:00")), "the calendar format shows the same clock: {calendar}");
     assert_eq!(clock["value"], calendar["value"], "the stored serial is unchanged");
+    // A serial below the renderer's lower calendar range still shows its clock, not overflow.
+    load(&mut s, -2.25);
+    let far = show(&mut s, "0;hh:mm");
+    assert_eq!(far["display"], json!("18:00"));
+    // An elapsed-time section keeps the magnitude path for every field: 0.3 of a day is 7:12.
+    load(&mut s, -0.3);
+    let elapsed = show(&mut s, "0;[h]:mm");
+    assert_eq!(elapsed["display"], json!("7:12"), "the duration fields all use the magnitude: {elapsed}");
 }
