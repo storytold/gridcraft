@@ -88,8 +88,13 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     let rows = source
         .column(*column)
         .into_iter()
-        .filter(|value| direct.is_none_or(|keys| keys.contains(&ScalarKey::from(value))))
-        .filter(|value| seen.insert(ScalarKey::from(value)))
+        .filter(|value| {
+            direct.is_none_or(|keys| {
+                let key = crate::value::folded_key(&ScalarKey::from(value));
+                keys.iter().any(|direct_key| crate::value::folded_key(direct_key) == key)
+            })
+        })
+        .filter(|value| seen.insert(crate::value::distinct_key(value)))
         .map(|value| vec![value])
         .collect();
     Ok(TableValue::new(vec![TableColumn { name }], rows).with_lineage(*table))

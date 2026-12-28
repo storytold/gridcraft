@@ -738,6 +738,28 @@ fn lookup_measure_results_ignore_the_callers_row_frames() {
 }
 
 #[test]
+fn filters_matches_direct_filters_with_model_equality_and_dedups() {
+    let model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Items".into(),
+                columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Double".into()) }],
+                rows: vec![vec![Scalar::Decimal(10.0)]],
+            },
+            ModelTable {
+                name: "Names".into(),
+                columns: vec![ModelColumn { name: "Name".into(), data_type: Some("String".into()) }],
+                rows: vec![vec![Scalar::String("A".into())], vec![Scalar::String("a".into())]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    assert_eq!(eval_in_model(&model, "CALCULATE(COUNTROWS(FILTERS(Items[Value])), TREATAS({10}, Items[Value]))"), Ok(Scalar::Integer(1)));
+    assert_eq!(eval_in_model(&model, "CALCULATE(COUNTROWS(FILTERS(Names[Name])), TREATAS({\"a\"}, Names[Name]))"), Ok(Scalar::Integer(1)));
+}
+
+#[test]
 fn filtercluster_accepts_different_scan_columns() {
     let table = eval_table("FILTERCLUSTER(Sales[Region], ALL(Sales), \"\", VALUES(Sales[OrderKey]), VALUES(Sales[ProductKey]))")
         .expect("FILTERCLUSTER with heterogeneous scans");

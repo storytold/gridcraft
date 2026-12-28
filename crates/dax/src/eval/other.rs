@@ -162,7 +162,7 @@ fn no_outer_row_context(name: &str, ev: &Evaluator<'_>, table: usize, column: us
 }
 
 /// Resolves the column reference of `EARLIER`, `EARLIEST` and `MATCHBY`.
-fn resolve_column_reference(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &Context, name: &str) -> Result<(usize, usize), EvalError> {
+pub(crate) fn resolve_column_reference(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &Context, name: &str) -> Result<(usize, usize), EvalError> {
     match expr {
         BoundExpr::Column { table, column } => Ok((*table, *column)),
         BoundExpr::UnqualifiedColumn { name: column_name } => {

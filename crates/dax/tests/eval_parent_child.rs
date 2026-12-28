@@ -204,3 +204,16 @@ fn path_rejects_broken_hierarchies() {
     ];
     assert!(path_of(duplicate, Scalar::Integer(5)).expect_err("two parents is an error").contains("more than one parent"));
 }
+
+#[test]
+fn path_resolves_decimal_filter_keys_and_unqualified_columns() {
+    let model = hierarchy(chain());
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    for expression in ["PATH(Account[AccountKey], Account[ParentAccountKey])", "PATH([AccountKey], [ParentAccountKey])"] {
+        let expr = parse_expression(expression).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let mut filters = gridcraft_dax::FilterContext::default();
+        filters.set(0, 0, [gridcraft_dax::ScalarKey::from(&Scalar::Decimal(3.0))]);
+        assert_eq!(evaluator.evaluate_with(&bound, filters).expect(expression), Scalar::String("1|2|3".into()));
+    }
+}

@@ -341,3 +341,12 @@ fn domain_errors() {
     let message = eval_table("LINEST(Sales[Amount], Fit[X1])").expect_err("mismatched tables");
     assert!(message.contains("same table"), "{message}");
 }
+
+#[test]
+fn linest_accepts_unqualified_columns_and_numerics_reject_non_convergence() {
+    let qualified = eval_table("LINEST(Fit[Y], Fit[X1])").expect("qualified LINEST");
+    let unqualified = eval_table("LINEST([Y], [X1])").expect("unqualified LINEST");
+    assert_eq!(unqualified.rows, qualified.rows);
+    assert!(eval("BETA.DIST(0.5, 1e12, 1e12, TRUE)").is_err());
+    assert!(eval("BETA.INV(0.5, 1e300, 1e300)").is_err());
+}

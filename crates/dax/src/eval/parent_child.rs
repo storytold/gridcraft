@@ -33,8 +33,8 @@ const SEPARATOR: char = '|';
 /// an ID containing the separator, an ID with two different parents, a parent that is not an ID,
 /// and a cycle are all errors.
 fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-    let (id_table, id_column) = column_argument(name, args, 0)?;
-    let (parent_table, parent_column) = column_argument(name, args, 1)?;
+    let (id_table, id_column) = column_argument(ev, ctx, name, args, 0)?;
+    let (parent_table, parent_column) = column_argument(ev, ctx, name, args, 1)?;
     if id_table != parent_table {
         return Err(EvalError::new(format!("{name} needs two columns of the same table")));
     }
@@ -85,9 +85,14 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         }
     }
 
-    let mut chain = vec![ScalarKey::from(&id)];
+    let selected = parents
+        .keys()
+        .find(|key| key.to_scalar().compare(&id) == Some(std::cmp::Ordering::Equal))
+        .cloned()
+        .ok_or_else(|| EvalError::new(format!("{name} ID `{}` is not part of the hierarchy", id.to_text())))?;
+    let mut chain = vec![selected.clone()];
     let mut seen: BTreeSet<ScalarKey> = chain.iter().cloned().collect();
-    let mut current = ScalarKey::from(&id);
+    let mut current = selected;
     loop {
         let Some(parent) = parents.get(&current).cloned() else {
             return Err(EvalError::new(format!("{name} ID `{}` is not part of the hierarchy", current.to_scalar().to_text())));
@@ -145,11 +150,11 @@ fn path_column_kind(column: &crate::model::ModelColumn, table: &crate::model::Mo
 }
 
 /// The table and column a `PATH` argument names; anything else is an error, as the catalog says.
-fn column_argument(name: &str, args: &[BoundExpr], index: usize) -> Result<(usize, usize), EvalError> {
-    match args.get(index) {
-        Some(BoundExpr::Column { table, column }) => Ok((*table, *column)),
-        _ => Err(EvalError::new(format!("{name} arguments must be column references"))),
-    }
+fn column_argument(ev: &Evaluator<'_>, ctx: &Context, name: &str, args: &[BoundExpr], index: usize) -> Result<(usize, usize), EvalError> {
+    let Some(expr) = args.get(index) else {
+        return Err(EvalError::new(format!("{name} arguments must be column references")));
+    };
+    super::other::resolve_column_reference(ev, expr, ctx, name).map_err(|_| EvalError::new(format!("{name} arguments must be column references")))
 }
 
 /// `PATHITEMREVERSE ( <Path>, <Position> [, <Type> ] )`.

@@ -504,15 +504,14 @@ fn linest(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     let mut table_index = None;
     let mut columns = Vec::with_capacity(end);
     for arg in &args[..end] {
-        let BoundExpr::Column { table, column } = arg else {
-            return Err(domain(name, "every argument must be a column reference"));
-        };
+        let (table, column) = super::super::other::resolve_column_reference(ev, arg, ctx, name)
+            .map_err(|_| domain(name, "every argument must be a column reference"))?;
         match table_index {
-            None => table_index = Some(*table),
-            Some(existing) if existing == *table => {}
+            None => table_index = Some(table),
+            Some(existing) if existing == table => {}
             Some(_) => return Err(domain(name, "all column references must come from the same table")),
         }
-        columns.push(*column);
+        columns.push(column);
     }
     if columns.len() < 2 {
         return Err(domain(name, "at least one X column is required"));
@@ -1063,6 +1062,7 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
     }
     d = 1.0 / d;
     let mut h = d;
+    let mut converged = false;
     for m in 1..10_000 {
         let step = m as f64;
         let doubled = 2.0 * step;
@@ -1090,10 +1090,11 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
         let delta = d * c;
         h *= delta;
         if (delta - 1.0).abs() < 1e-17 {
+            converged = true;
             break;
         }
     }
-    h
+    if converged { h } else { f64::NAN }
 }
 
 /// Standard normal density.
@@ -1187,6 +1188,9 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
             break;
         }
         let f_mid = f(mid) - target;
+        if !f_mid.is_finite() {
+            return f64::NAN;
+        }
         if f_mid == 0.0 {
             return mid;
         }
