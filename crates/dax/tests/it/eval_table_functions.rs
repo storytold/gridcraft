@@ -667,3 +667,158 @@ fn treatas_mixed_tables_match_same_table_targets_as_a_tuple() {
     let other_miss = eval_table(r#"TREATAS(ROW("x", 1, "y", 2, "z", 11), A[X], A[Y], B[Z])"#).expect("evaluate mixed TREATAS");
     assert!(other_miss.rows.is_empty(), "expected no match for z=11, got {:?}", other_miss.rows);
 }
+
+fn region_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::Integer(10)],
+                vec![Scalar::String("West".into()), Scalar::Integer(20)],
+                vec![Scalar::String("West".into()), Scalar::Integer(30)],
+            ],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+#[test]
+fn keepfilters_intersects_with_the_inherited_filter_in_both_argument_orders() {
+    // KEEPFILTERS keeps the filter context from before the CALCULATE call: the inherited East
+    // filter intersects with the KEEPFILTERS argument, and the sibling West predicate narrows
+    // the same column, so both argument orders select nothing.
+    let model = region_model();
+    for source in [
+        r#"CALCULATE(CALCULATE(COUNTROWS(Sales), Sales[Region] = "West", KEEPFILTERS(Sales[Region] IN {"East", "West"})), Sales[Region] = "East")"#,
+        r#"CALCULATE(CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Region] IN {"East", "West"}), Sales[Region] = "West"), Sales[Region] = "East")"#,
+    ] {
+        let count = eval_scalar_in(&model, source).expect("an empty intersection is valid");
+        assert!(count.is_blank(), "{source}: expected an empty selection, got {count:?}");
+    }
+    // Without an inherited filter both orders keep the sibling's West restriction.
+    for source in [
+        r#"CALCULATE(COUNTROWS(Sales), Sales[Region] = "West", KEEPFILTERS(Sales[Region] IN {"East", "West"}))"#,
+        r#"CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Region] IN {"East", "West"}), Sales[Region] = "West")"#,
+    ] {
+        let count = eval_scalar_in(&model, source).expect("the sibling restriction survives");
+        assert_eq!(count.to_number(), Some(2.0), "{source}: {count:?}");
+    }
+}
+
+#[test]
+fn table_expression_intersects_with_an_earlier_sibling_predicate() {
+    // VALUES(Sales[Region]) replaces the column filter like any table expression, but the
+    // sibling predicate applied before it still narrows the result to East.
+    let model = region_model();
+    for source in [
+        r#"CALCULATE(COUNTROWS(Sales), Sales[Region] = "East", VALUES(Sales[Region]))"#,
+        r#"CALCULATE(COUNTROWS(Sales), VALUES(Sales[Region]), Sales[Region] = "East")"#,
+    ] {
+        let count = eval_scalar_in(&model, source).expect("the sibling restriction survives");
+        assert_eq!(count.to_number(), Some(1.0), "{source}: {count:?}");
+    }
+}
+
+#[test]
+fn tuple_proofs_are_retired_when_their_last_coordinate_is_removed() {
+    // The inherited TREATAS proof over (A, B, C) is emptied by T[A] = 3. Removing B and C then
+    // leaves the proof without a coordinate, so it must be retired rather than reject the row
+    // the removal exposed.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "T".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "C".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::Integer(0)],
+                vec![Scalar::Integer(2), Scalar::Integer(20), Scalar::Integer(0)],
+                vec![Scalar::Integer(3), Scalar::Integer(10), Scalar::Integer(1)],
+            ],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(CALCULATE(CALCULATE(COUNTROWS(T), REMOVEFILTERS(T[B], T[C])), T[A] = 3), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, "c", INTEGER, {{1, 10, 0}, {2, 20, 0}}), T[A], T[B], T[C]))"#,
+    )
+    .expect("removing every proof coordinate retires the proof");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+fn mixed_projection_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "AKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "BKey".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(2)],
+                    vec![Scalar::Integer(1), Scalar::Integer(3)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2)],
+                    vec![Scalar::Integer(2), Scalar::Integer(3)],
+                ],
+            },
+            ModelTable {
+                name: "A".into(),
+                columns: vec![ModelColumn { name: "X".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "AKey".into(),
+                to_table: "A".into(),
+                to_column: "X".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "BKey".into(),
+                to_table: "B".into(),
+                to_column: "Y".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+#[test]
+fn calculate_filters_a_mixed_table_projection_by_each_mapped_table() {
+    // A mixed-table TREATAS has no single source lineage, but every column maps to its own
+    // table; the table filter must be applied to both mapped tables instead of rejected.
+    let model = mixed_projection_model();
+    let filtered =
+        eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), FILTER(TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}}), A[X], B[Y]), TRUE()))"#)
+            .expect("a mixed-table projection is a valid CALCULATE filter");
+    assert_eq!(filtered.to_number(), Some(1.0));
+    // Both mapped tables filter at once: A[X] = {1, 2} and B[Y] = {2, 3} admit every T row.
+    let both = eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}, {2, 3}}), A[X], B[Y]))"#)
+        .expect("the two-table filter applies");
+    assert_eq!(both.to_number(), Some(4.0));
+}

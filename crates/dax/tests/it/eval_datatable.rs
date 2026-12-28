@@ -182,6 +182,22 @@ fn datatable_validates_the_schema_and_normalizes_aliases() {
 }
 
 #[test]
+fn datatable_currency_text_keeps_full_precision() {
+    // A text cell converts directly to the four-decimal scaled integer: through f64 the value
+    // 900719925474099.0001 would round to 900719925474099.0 and store 9007199254740990000
+    // (9007199254740989952 before the range check).
+    let table = eval_table(r#"DATATABLE("A", CURRENCY, "B", DECIMAL, {{"900719925474099.0001", "900719925474099.0001"}})"#)
+        .expect("currency text conversion");
+    assert_eq!(table.rows[0][0], Scalar::Currency(9_007_199_254_740_990_001));
+    assert_eq!(table.rows[0][1], Scalar::Currency(9_007_199_254_740_990_001));
+    // The four-decimal rounding rule still applies to text, in both signs.
+    let table = eval_table(r#"DATATABLE("A", CURRENCY, {{"1.23456"}})"#).expect("text rounds to four decimals");
+    assert_eq!(table.rows[0][0], Scalar::Currency(12_346));
+    let table = eval_table(r#"DATATABLE("A", CURRENCY, {{"-1.23456"}})"#).expect("negative text rounds to four decimals");
+    assert_eq!(table.rows[0][0], Scalar::Currency(-12_346));
+}
+
+#[test]
 fn datatable_datetime_cells_accept_date_text() {
     // Microsoft's DATATABLE reference lists `"2009-04-15 02:45:21"` as a valid value.
     let table = eval_table(r#"DATATABLE("When", DATETIME, {{"2009-04-15 02:45:21"}})"#).expect("date text");

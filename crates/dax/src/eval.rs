@@ -165,6 +165,9 @@ impl RelationshipFlow {
     }
 }
 
+/// Per-column key sets of a filter context, keyed by `(table, column)`.
+type ColumnKeyMap = BTreeMap<(usize, usize), BTreeSet<ScalarKey>>;
+
 /// A tuple-membership constraint recorded by a same-table table filter. The filter context only
 /// stores per-column key sets, which can admit cross-combinations; the constraint is validated
 /// against the final context after every CALCULATE/CALCULATETABLE argument has been applied.
@@ -262,7 +265,8 @@ impl FilterContext {
     }
 
     /// Drops one coordinate from tuple proofs on `table`, keeping correlations on the remaining
-    /// columns. Proofs that become zero-column are removed.
+    /// columns. Proofs that become zero-column are removed: after their last constrained column
+    /// is cleared there is no longer anything to validate, the same as a whole-table removal.
     fn remove_tuple_column(&mut self, table: usize, column: usize) {
         for tuple_filter in &mut self.tuple_filters {
             if tuple_filter.table != table {
@@ -283,10 +287,12 @@ impl FilterContext {
                     .collect();
             }
         }
+        self.tuple_filters.retain(|tuple_filter| !tuple_filter.columns.is_empty());
     }
 
     /// Projects only proofs inherited from an older CALCULATE scope, retaining proofs installed
-    /// by the current call until final validation.
+    /// by the current call until final validation. A proof whose last coordinate is dropped is
+    /// retired, matching [`Self::remove_tuple_column`].
     fn remove_inherited_tuple_column(&mut self, table: usize, column: usize) {
         let scope = self.tuple_scope;
         for tuple_filter in &mut self.tuple_filters {
@@ -308,6 +314,7 @@ impl FilterContext {
                     .collect();
             }
         }
+        self.tuple_filters.retain(|tuple_filter| !tuple_filter.columns.is_empty());
     }
 
     pub fn remove_table(&mut self, table: usize) {
@@ -1146,12 +1153,16 @@ impl<'a> Evaluator<'a> {
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
                     if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx, None)?;
                     }
                 }
+                // `KEEPFILTERS` keeps the context the call started from: snapshot its keys after
+                // the removal modifiers narrow it, so a sibling filter argument in the same call
+                // cannot hide the inherited keys.
+                let pre_call = args[1..].iter().any(contains_keepfilters).then(|| filters.filters.clone());
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx, pre_call.as_ref())?;
                     }
                 }
                 self.validate_tuple_filters(&filters)?;
@@ -1281,12 +1292,16 @@ impl<'a> Evaluator<'a> {
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
                     if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx, None)?;
                     }
                 }
+                // `KEEPFILTERS` keeps the context the call started from: snapshot its keys after
+                // the removal modifiers narrow it, so a sibling filter argument in the same call
+                // cannot hide the inherited keys.
+                let pre_call = args[1..].iter().any(contains_keepfilters).then(|| filters.filters.clone());
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                        self.apply_filter(arg, &mut filters, ctx, pre_call.as_ref())?;
                     }
                 }
                 self.validate_tuple_filters(&filters)?;
@@ -2042,15 +2057,62 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// Whether a model column is the date-dimension key a time-intelligence filter overrides:
+    /// a typed date column, the key of a relationship, or a column holding date serials.
+    fn is_date_dimension_column(&self, target_table: usize, target_column: usize) -> bool {
+        let column_type = self
+            .model
+            .tables
+            .get(target_table)
+            .and_then(|model_table| model_table.columns.get(target_column))
+            .and_then(|column| column.data_type.as_deref());
+        let typed_date = column_type.is_some_and(|ty| ty.eq_ignore_ascii_case("date") || ty.eq_ignore_ascii_case("datetime"));
+        let untyped_relationship_key = column_type.is_none()
+            && self.model.relationships.iter().any(|relationship| {
+                self.model.table_index(&relationship.to_table) == Some(target_table)
+                    && self.model.column_index(target_table, &relationship.to_column) == Some(target_column)
+            });
+        let untyped_date_values = column_type.is_none()
+            && self
+                .model
+                .tables
+                .get(target_table)
+                .and_then(|model_table| model_table.rows.iter().find_map(|row| row.get(target_column)))
+                .filter(|value| !value.is_blank())
+                .is_some_and(|value| {
+                    matches!(value, Scalar::DateTime(_))
+                        || value.to_number().is_some_and(|number| number.is_finite() && (0.0..=2_958_465.0).contains(&number))
+                });
+        typed_date || untyped_relationship_key || untyped_date_values
+    }
+
     /// Whether a `CALCULATE` argument is a removal modifier (`ALL`, `REMOVEFILTERS`, `ALLEXCEPT`):
     /// those narrow the outer context first, whatever their position in the call.
-    fn apply_filter(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
-        self.apply_filter_with(expr, filters, ctx, false)
+    fn apply_filter(
+        &self,
+        expr: &BoundExpr,
+        filters: &mut FilterContext,
+        ctx: &mut Context,
+        pre_call: Option<&ColumnKeyMap>,
+    ) -> Result<(), EvalError> {
+        self.apply_filter_with(expr, filters, ctx, false, pre_call)
     }
 
     /// `intersection` is set by `KEEPFILTERS`: a disjoint replacement may leave an empty
     /// intersection, which is a valid result rather than an unsupported tuple filter.
-    fn apply_filter_with(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context, intersection: bool) -> Result<(), EvalError> {
+    /// `pre_call` is the per-column key map the CALCULATE call started from; only a
+    /// `KEEPFILTERS` argument intersects with it, an ordinary argument replaces its column.
+    fn apply_filter_with(
+        &self,
+        expr: &BoundExpr,
+        filters: &mut FilterContext,
+        ctx: &mut Context,
+        intersection: bool,
+        pre_call: Option<&ColumnKeyMap>,
+    ) -> Result<(), EvalError> {
+        // Only a `KEEPFILTERS` argument intersects with the pre-call context; an ordinary filter
+        // argument replaces the column filter it names.
+        let inherited = if intersection { pre_call } else { None };
         match expr {
             BoundExpr::Binary { op, left, right }
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge) =>
@@ -2077,7 +2139,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                let keys = sibling_keys(filters, table, column, keys);
+                let keys = argument_keys(filters, inherited, table, column, keys);
                 filters.sibling_columns.insert((table, column));
                 filters.set(table, column, keys.clone());
                 filters.restrict_tuple_proofs(table, column, &keys, intersection)?;
@@ -2102,7 +2164,7 @@ impl<'a> Evaluator<'a> {
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                let keys = sibling_keys(filters, *table, *column, keys);
+                let keys = argument_keys(filters, inherited, *table, *column, keys);
                 filters.sibling_columns.insert((*table, *column));
                 filters.set(*table, *column, keys.clone());
                 filters.restrict_tuple_proofs(*table, *column, &keys, intersection)?;
@@ -2198,7 +2260,7 @@ impl<'a> Evaluator<'a> {
                     };
                     let position = index;
                     let keys: BTreeSet<ScalarKey> = kept.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    let keys = sibling_keys(filters, target_table, target_column, keys);
+                    let keys = argument_keys(filters, inherited, target_table, target_column, keys);
                     filters.set(target_table, target_column, keys);
                     filters.sibling_columns.insert((target_table, target_column));
                 }
@@ -2252,7 +2314,7 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("KEEPFILTERS needs a filter"));
                 };
                 let mut narrowed = filters.clone();
-                self.apply_filter_with(inner, &mut narrowed, ctx, true)?;
+                self.apply_filter_with(inner, &mut narrowed, ctx, true, pre_call)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
                         Some(existing) => fold_intersect(existing, &keys),
@@ -2276,12 +2338,18 @@ impl<'a> Evaluator<'a> {
                 // what makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month
                 // slicer); filters on other tables keep applying.
                 let table = self.eval_table(expr, ctx)?;
-                let Some(table_index) = table.lineage else {
-                    return Err(EvalError::new("CALCULATE table filter has no source table"));
-                };
+                // A table expression may expose a subset/reordering of the model columns
+                // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
+                // When an explicit mapping is present it is authoritative: a computed
+                // ADDCOLUMNS column has no model column and must not become a filter just
+                // because its name happens to match one.
                 let mapped = table.column_lineage.len() == table.columns.len();
-                // Resolve every output column to its model column (explicit mapping when present,
-                // otherwise by name) so the tuple guard also covers unmapped projections.
+                if !mapped && table.lineage.is_none() {
+                    return Err(EvalError::new("CALCULATE table filter has no source table"));
+                }
+                // Resolve every output column to its model column so the tuple guard also covers
+                // unmapped projections. A mixed-table projection maps each column to its own
+                // table, so the filter is applied per mapped table rather than to one lineage.
                 let projected: Vec<Option<(usize, usize)>> = table
                     .columns
                     .iter()
@@ -2290,75 +2358,50 @@ impl<'a> Evaluator<'a> {
                         if mapped {
                             table.column_lineage[position]
                         } else {
-                            self.model.column_index(table_index, &column.name).map(|index| (table_index, index))
+                            table.lineage.and_then(|table_index| self.model.column_index(table_index, &column.name).map(|index| (table_index, index)))
                         }
                     })
                     .collect();
-                let ordered_targets: Vec<(usize, usize)> = projected.iter().flatten().copied().collect();
                 let positioned_targets: Vec<(usize, usize, usize)> =
                     projected.iter().enumerate().filter_map(|(position, mapped)| mapped.map(|(table, column)| (position, table, column))).collect();
+                let mut grouped: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+                for (_, target_table, target_column) in &positioned_targets {
+                    grouped.entry(*target_table).or_default().insert(*target_column);
+                }
                 // A time-intelligence filter emits the date-dimension key but must override every
                 // filter on the date table (a Month slicer); other table filters replace only the
                 // model columns they actually emit, keeping sibling restrictions.
                 let time_intelligence = contains_time_intelligence(expr);
-                let dimension_key = time_intelligence
-                    && ordered_targets.iter().any(|(target_table, target_column)| {
-                        let column_type = self
-                            .model
-                            .tables
-                            .get(*target_table)
-                            .and_then(|model_table| model_table.columns.get(*target_column))
-                            .and_then(|column| column.data_type.as_deref());
-                        let typed_date = column_type.is_some_and(|ty| ty.eq_ignore_ascii_case("date") || ty.eq_ignore_ascii_case("datetime"));
-                        let untyped_relationship_key = column_type.is_none()
-                            && self.model.relationships.iter().any(|relationship| {
-                                self.model.table_index(&relationship.to_table) == Some(*target_table)
-                                    && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
-                            });
-                        let untyped_date_values = column_type.is_none()
-                            && self
-                                .model
-                                .tables
-                                .get(*target_table)
-                                .and_then(|model_table| model_table.rows.iter().find_map(|row| row.get(*target_column)))
-                                .filter(|value| !value.is_blank())
-                                .is_some_and(|value| {
-                                    matches!(value, Scalar::DateTime(_))
-                                        || value.to_number().is_some_and(|number| number.is_finite() && (0.0..=2_958_465.0).contains(&number))
-                                });
-                        typed_date || untyped_relationship_key || untyped_date_values
-                    });
-                if dimension_key {
-                    filters.remove_table(table_index);
-                } else {
-                    let emitted: BTreeSet<usize> =
-                        ordered_targets.iter().filter(|(table, _)| *table == table_index).map(|(_, column)| *column).collect();
-                    filters.filters.retain(|(filter_table, column), _| *filter_table != table_index || !emitted.contains(column));
-                    for column in &emitted {
-                        filters.remove_inherited_tuple_column(table_index, *column);
+                // Keys a sibling predicate set on an emitted column: the table expression
+                // replaces that filter, but the sibling must still narrow the replacement.
+                let mut sibling_restrictions: ColumnKeyMap = BTreeMap::new();
+                for (table_index, emitted) in &grouped {
+                    let dimension_key = time_intelligence && emitted.iter().any(|column| self.is_date_dimension_column(*table_index, *column));
+                    if dimension_key {
+                        filters.remove_table(*table_index);
+                        continue;
+                    }
+                    for column in emitted {
+                        let key = (*table_index, *column);
+                        if let Some(keys) = filters.filters.get(&key).filter(|_| filters.sibling_columns.contains(&key)) {
+                            sibling_restrictions.insert(key, keys.clone());
+                        }
+                    }
+                    filters.filters.retain(|(filter_table, column), _| *filter_table != *table_index || !emitted.contains(column));
+                    for column in emitted {
+                        filters.remove_inherited_tuple_column(*table_index, *column);
                     }
                 }
                 self.record_tuple_filter(&positioned_targets, &table.rows, filters);
-                for (position, column) in table.columns.iter().enumerate() {
-                    // A table expression may expose a subset/reordering of the model columns
-                    // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
-                    // When an explicit mapping is present it is authoritative: a computed
-                    // ADDCOLUMNS column has no model column and must not become a filter just
-                    // because its name happens to match one.
-                    let model_column = if mapped {
-                        match table.column_lineage[position] {
-                            Some((mapped_table, mapped_column)) if mapped_table == table_index => Some(mapped_column),
-                            _ => None,
-                        }
-                    } else {
-                        self.model.column_index(table_index, &column.name)
+                for (position, target_table, model_column) in &positioned_targets {
+                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+                    let keys = match sibling_restrictions.get(&(*target_table, *model_column)) {
+                        Some(restriction) => fold_intersect(restriction, &keys),
+                        None => keys,
                     };
-                    let Some(model_column) = model_column else { continue };
-                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    let keys = sibling_keys(filters, table_index, model_column, keys);
-                    filters.sibling_columns.insert((table_index, model_column));
-                    filters.set(table_index, model_column, keys);
-                    filters.sibling_columns.insert((table_index, model_column));
+                    let keys = argument_keys(filters, inherited, *target_table, *model_column, keys);
+                    filters.sibling_columns.insert((*target_table, *model_column));
+                    filters.set(*target_table, *model_column, keys);
                 }
                 Ok(())
             }
@@ -2723,6 +2766,9 @@ fn datatable_currency(value: &Scalar) -> Option<Scalar> {
     match value {
         Scalar::Integer(number) => number.checked_mul(10_000).map(Scalar::Currency),
         Scalar::Currency(scaled) => Some(Scalar::Currency(*scaled)),
+        // Text converts directly into the scaled integer: routing it through `f64` would round
+        // values beyond 2^53 (for example "900719925474099.0001").
+        Scalar::String(text) => currency_from_text(text),
         _ => {
             let number = value.to_number()?;
             let scaled = (number * 10_000.0).round();
@@ -2732,6 +2778,51 @@ fn datatable_currency(value: &Scalar) -> Option<Scalar> {
             Some(Scalar::Currency(scaled as i64))
         }
     }
+}
+
+/// Parses decimal text into the four-decimal scaled integer the numeric path produces, rounding
+/// halves away from zero at the fourth decimal place without an `f64` intermediate.
+fn currency_from_text(text: &str) -> Option<Scalar> {
+    let trimmed = text.trim();
+    let (negative, magnitude_text) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let (mantissa, exponent) = match magnitude_text.find(['e', 'E']) {
+        Some(position) => (magnitude_text.split_at(position).0, magnitude_text[position + 1..].parse::<i32>().ok()?),
+        None => (magnitude_text, 0),
+    };
+    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if integer.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    if !integer.bytes().all(|byte| byte.is_ascii_digit()) || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let mut digits: i128 = 0;
+    for byte in integer.bytes().chain(fraction.bytes()) {
+        digits = digits.checked_mul(10)?.checked_add(i128::from(byte - b'0'))?;
+    }
+    // `value * 10_000` shifts the decimal point right by four places; the exponent and the
+    // fraction move it back.
+    let shift = exponent + 4 - i32::try_from(fraction.len()).ok()?;
+    let scaled = if shift >= 0 {
+        if digits == 0 {
+            0
+        } else if shift > 19 {
+            return None;
+        } else {
+            digits.checked_mul(10i128.pow(shift as u32))?
+        }
+    } else if shift < -30 {
+        0
+    } else {
+        let divisor = 10i128.pow((-shift) as u32);
+        let quotient = digits / divisor;
+        let remainder = digits % divisor;
+        if remainder * 2 >= divisor { quotient + 1 } else { quotient }
+    };
+    i64::try_from(if negative { -scaled } else { scaled }).ok().map(Scalar::Currency)
 }
 
 /// Whether a `DATATABLE` data cell is one of the constant forms the function accepts.
@@ -2815,6 +2906,35 @@ fn sibling_keys(filters: &FilterContext, table: usize, column: usize, keys: BTre
     match filters.filters.get(&(table, column)) {
         Some(existing) => fold_intersect(existing, &keys),
         None => keys,
+    }
+}
+
+/// Narrows a filter argument's keys with the sibling filter on the same column and, for a
+/// `KEEPFILTERS` argument, with the keys the column held before the CALCULATE call
+/// (`pre_call`): a sibling replacement made earlier in the same call must not hide those.
+fn argument_keys(
+    filters: &FilterContext,
+    pre_call: Option<&ColumnKeyMap>,
+    table: usize,
+    column: usize,
+    keys: BTreeSet<ScalarKey>,
+) -> BTreeSet<ScalarKey> {
+    let keys = sibling_keys(filters, table, column, keys);
+    match pre_call.and_then(|pre_call| pre_call.get(&(table, column))) {
+        Some(inherited) => fold_intersect(inherited, &keys),
+        None => keys,
+    }
+}
+
+/// Whether an expression contains a `KEEPFILTERS` call, directly or through a wrapper.
+fn contains_keepfilters(expr: &BoundExpr) -> bool {
+    match expr {
+        BoundExpr::Call { spec, args } => spec.name == "KEEPFILTERS" || args.iter().any(contains_keepfilters),
+        BoundExpr::Unary { expr, .. } => contains_keepfilters(expr),
+        BoundExpr::Binary { left, right, .. } => contains_keepfilters(left) || contains_keepfilters(right),
+        BoundExpr::TableConstructor(items) | BoundExpr::Tuple(items) => items.iter().any(contains_keepfilters),
+        BoundExpr::VarReturn { vars, body } => vars.iter().any(|var| contains_keepfilters(&var.expr)) || contains_keepfilters(body),
+        _ => false,
     }
 }
 
