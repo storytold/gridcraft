@@ -48,6 +48,9 @@ impl SheetApp {
             ctrl_wheel: false,
             synthetic_pending: false,
             synthetic_injected_at_pass: None,
+            applying_synthetic: false,
+            quit_within: None,
+            close_within: None,
             links_from_synthetic: false,
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -225,6 +228,7 @@ impl SheetApp {
             ctx.request_repaint();
             return;
         }
+        self.applying_synthetic = self.synthetic_pending && ctx.viewport_id() == egui::ViewportId::ROOT;
         let t0 = now_ms();
         // A script may have switched windows since the last frame.
         self.follow_active_window();
@@ -324,6 +328,7 @@ impl SheetApp {
             self.synthetic.pop_front();
             self.synthetic_pending = false;
             self.synthetic_injected_at_pass = None;
+            self.applying_synthetic = false;
         }
     }
 

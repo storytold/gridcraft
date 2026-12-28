@@ -439,6 +439,10 @@ impl SheetApp {
         if self.session.active().is_some_and(|d| self.other_window_with_draft(d.uid).is_some()) {
             return false;
         }
+        // Input still queued was sent for this workbook, or to an app that is still open.
+        if self.synthetic.len() > usize::from(self.applying_synthetic) {
+            return false;
+        }
         // What AutoSave's batches wait for is asked about.
         if self.autosave_hold().is_some() || self.autosave_waits_for_pass() {
             return false;

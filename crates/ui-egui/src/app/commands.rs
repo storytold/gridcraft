@@ -275,6 +275,7 @@ impl SheetApp {
                 Ok(Json::Null)
             }
             "ui.window.close" => {
+                self.close_within = gridcraft_engine::file_access::current();
                 self.viewport_commands.push(egui::ViewportCommand::Close);
                 Ok(Json::Null)
             }

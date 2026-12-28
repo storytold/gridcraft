@@ -18,6 +18,7 @@ impl SheetApp {
         if self.native_windows {
             return CloseDecision::Hold;
         }
+        self.quit_within = crate::control::roots_to_go_on(self.close_within.take());
         // A cell still being edited is part of the workbook, as for File › Close.
         if !self.commit_edit(0, 0, false, false) {
             return CloseDecision::Hold;
@@ -51,7 +52,8 @@ impl SheetApp {
                 Some(window) => {
                     // Its window comes forward (the native window too: see `doc_windows`).
                     self.enter_window(window);
-                    if self.autosave_before_close() {
+                    let within = crate::control::roots_to_go_on(self.quit_within.clone());
+                    if gridcraft_engine::file_access::confine(within.as_ref(), || self.autosave_before_close()) {
                         continue;
                     }
                     let title = self.session.active().map(|d| d.display_title()).unwrap_or_default();
@@ -247,6 +249,7 @@ impl SheetApp {
     /// window; Cancel on any of them stops the quit. A draft its
     /// workbook refuses stops the quit too, with its window in front and the reason shown.
     pub fn request_quit(&mut self, ctx: &egui::Context) {
+        self.quit_within = gridcraft_engine::file_access::current();
         while let Some(window) = self.parked_window_with_draft() {
             self.enter_window(window);
             if self.settle_drafts().is_err() {

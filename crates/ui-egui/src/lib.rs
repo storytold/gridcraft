@@ -319,6 +319,15 @@ pub struct SheetApp {
     /// did not apply it (the font gate's early return) consumed the events with `begin_pass`
     /// without reaching input handling, so the hook must offer the same step again.
     pub(crate) synthetic_injected_at_pass: Option<u64>,
+    /// The pass running now applies the front synthetic batch: what else is queued still waits.
+    pub(crate) applying_synthetic: bool,
+    /// The folders of the agent that asked for the quit going on (`None`: the person). Every way
+    /// of quitting sets it when it begins, and AutoSave saves within them until it ends, also once
+    /// the person has answered about a workbook.
+    pub(crate) quit_within: Option<AgentRoots>,
+    /// The folders of the agent that asked a native window to close, until the close arrives as
+    /// the window's own close button does.
+    pub(crate) close_within: Option<AgentRoots>,
     /// A pass since the last `before_input` applied control-channel input. The framework queues the links the
     /// passes click as requests that run at the next `before_input`, so this carries the input's origin to it.
     pub(crate) links_from_synthetic: bool,

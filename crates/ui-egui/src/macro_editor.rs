@@ -86,8 +86,8 @@ pub struct Editor {
     /// The workbook (or the editor's window) is closing: once the editor has closed, this close
     /// runs again, in the window it was asked in.
     pub then_close: Option<PendingClose>,
-    /// The folders of the agent that asked for that close or quit (`None`: the person): it goes on
-    /// within them, whoever answers, so AutoSave doesn't save outside them.
+    /// The folders of the agent that asked for that close (`None`: the person): it goes on within
+    /// them, whoever answers, so AutoSave doesn't save outside them.
     pub(crate) asked_within: Option<crate::AgentRoots>,
     /// Asking whether to save before closing.
     pub ask_close: bool,
@@ -977,12 +977,7 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
         if home {
             restore_home(app, &ed.refs);
         }
-        let within = match (ed.asked_within.take(), file_access::current()) {
-            // An agent's input gave the answer: its own folders hold too.
-            (Some(asked), Some(answered)) => Some(crate::control::common_roots(&asked, &answered)),
-            (asked, _) => asked,
-        };
-        file_access::confine(within.as_ref(), || go_on_closing(app, ctx, &mut ed));
+        go_on_closing(app, ctx, &mut ed);
     }
 }
 
@@ -997,6 +992,7 @@ fn go_on_closing(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor) {
             // the quit goes on directly.
             app.continue_quit(ctx);
         } else {
+            app.close_within = app.quit_within.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     } else if let Some(close) = ed.then_close.take() {
@@ -1004,7 +1000,8 @@ fn go_on_closing(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor) {
         // activated meanwhile: `file.close` acts on the active window and workbook.
         if app.session.window(close.window).is_some() {
             app.enter_window(close.window);
-            app.run_or_alert(&close.id, close.params);
+            let within = crate::control::roots_to_go_on(ed.asked_within.take());
+            file_access::confine(within.as_ref(), || app.run_or_alert(&close.id, close.params));
         } else {
             app.message = Some(("Close".into(), "The window that was closing has closed already; nothing else was closed.".into()));
         }
@@ -1018,7 +1015,6 @@ pub fn request_close(app: &mut SheetApp, quit: bool) {
     if let Some(ed) = app.macros.editor.as_mut() {
         ed.close_requested = true;
         ed.quit = quit;
-        ed.asked_within = file_access::current();
     }
 }
 

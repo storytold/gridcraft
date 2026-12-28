@@ -1679,6 +1679,56 @@ mod agent_autosave {
         }
     }
 
+    /// The person's answer about one workbook goes on with the quit an agent asked for, but doesn't
+    /// let it save the next one outside that agent's folders. A quit of the person's own does.
+    #[test]
+    fn answering_one_workbook_keeps_an_agents_quit_within_its_folders() {
+        use gridcraft_engine::file_access::{AutomationRoots, confine};
+        let dir = temp("quit-scope");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        for (asking, saves) in [(Some(&roots), false), (None, true)] {
+            let mut app = test_app();
+            app.native_windows = true;
+            app.run("cell.set", json!({"cell": "A1", "input": "never saved"})).unwrap();
+            app.run("file.new", json!({})).unwrap();
+            let path = dir.join("person.xlsx");
+            app.run("file.saveAs", json!({"path": path, "overwrite": true})).unwrap();
+            let saved = std::fs::read(&path).unwrap();
+            app.run("cell.set", json!({"cell": "A1", "input": "the person's"})).unwrap();
+            app.ui.autosave = true;
+            // An earlier quit an agent asked for, which was cancelled, says nothing about this one.
+            let ctx = egui::Context::default();
+            confine(Some(&roots), || app.request_quit(&ctx));
+            app.dialog = None;
+            confine(asking, || app.request_quit(&ctx));
+            assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"), "the workbook without a file is asked about");
+            app.dialog = None;
+            app.answer_save_changes(crate::SaveAnswer::DontSave, true, &ctx);
+            assert_eq!(std::fs::read(&path).unwrap() != saved, saves, "asked by an agent: {}", asking.is_some());
+            assert_eq!(app.dialog.is_some(), !saves, "the person is asked about what wasn't saved");
+        }
+    }
+
+    /// A workbook that input still waits for isn't saved and closed unasked: the rest of the input
+    /// would go to another workbook, or nowhere once the app has quit.
+    #[test]
+    fn a_close_asks_while_queued_input_waits() {
+        for (batches, applying, closes) in [(0, false, true), (1, false, false), (1, true, true), (2, true, false)] {
+            let dir = temp("close-queued");
+            let mut app = test_app();
+            app.run("file.saveAs", json!({"path": dir.join("book.xlsx")})).unwrap();
+            app.run("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+            app.ui.autosave = true;
+            app.synthetic.extend(std::iter::repeat_n(vec![egui::Event::Text("y".into())], batches));
+            app.applying_synthetic = applying;
+            app.run("file.close", json!({})).unwrap();
+            assert_eq!(app.session.documents().is_empty(), closes, "{batches} queued, applying one: {applying}");
+            assert_eq!(app.dialog.is_none(), closes);
+        }
+    }
+
     /// Input of two agents waits together: what the first one's changes is not saved within the
     /// second one's folders, which hold the file.
     #[test]
