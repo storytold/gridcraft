@@ -365,6 +365,12 @@ struct Plan<'a> {
     /// ends in the BLANK label: the BLANK cell restricts its source rows to these keys, so matched
     /// facts joined to a non-BLANK label (through any hop) do not leak in. Built once per render.
     blank_source_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+    /// For each related group field with a BLANK leaf, the dimension key values of the rows that
+    /// leaf holds: the rows whose key at the field's last hop is BLANK and whose label the leaf
+    /// admits. A one-way relationship cannot propagate the source-key restriction back to the
+    /// dimension, so a dimension measure needs this key membership to keep the keyed rows the
+    /// other leaf owns out of the BLANK cell. Built once per render.
+    blank_leaf_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
 }
 
 /// The narrowing of a related field's BLANK leaf under a slicer that lacks BLANK.
@@ -457,6 +463,7 @@ impl<'a> Plan<'a> {
         }
         let mut blank_leaves: BTreeMap<(usize, usize), BlankLeaf> = BTreeMap::new();
         let mut blank_source_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
+        let mut blank_leaf_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
         for field in row_fields.iter().chain(&column_fields) {
             let key = (field.field.table, field.field.column);
             if field.hops.is_empty() || blank_leaves.contains_key(&key) {
@@ -513,6 +520,33 @@ impl<'a> Plan<'a> {
                 let lookups = hop_key_lookups(model, std::iter::once(field));
                 blank_source_keys.insert(key, blank_source_keys_for(model, table, field, &lookups));
             }
+            // The dimension keys of the rows this BLANK leaf holds: a row belongs to the leaf when
+            // its label is one of the members and its own key at the last hop is BLANK (or never
+            // joins). The keyed rows that share the label belong to their own leaf.
+            if let (Some(last), Some(dimension)) = (field.hops.last(), model.tables.get(field.field.table)) {
+                let mut keys: BTreeSet<ScalarKey> = BTreeSet::new();
+                for row in &dimension.rows {
+                    let Some(member) = row.get(field.field.column) else { continue };
+                    let label = crate::value::folded_key(&ScalarKey::from(member));
+                    if !members.contains(&label) {
+                        continue;
+                    }
+                    match row.get(last.to_column) {
+                        Some(value) => {
+                            let relationship = crate::value::relationship_key(value);
+                            if relationship == ScalarKey::Blank || crate::value::is_nan_key(&relationship) {
+                                keys.insert(ScalarKey::from(value));
+                            }
+                        }
+                        None => {
+                            keys.insert(ScalarKey::Blank);
+                        }
+                    }
+                }
+                if !keys.is_empty() {
+                    blank_leaf_keys.insert(key, keys);
+                }
+            }
             blank_leaves.insert(key, BlankLeaf { members });
         }
         Ok(Plan {
@@ -529,6 +563,7 @@ impl<'a> Plan<'a> {
             related_source_key_sets,
             blank_leaves,
             blank_source_keys,
+            blank_leaf_keys,
         })
     }
 
@@ -753,6 +788,13 @@ impl<'a> Plan<'a> {
                     context.set(key.0, key.1, leaf.members.iter().cloned());
                     if let (Some(source_keys), Some(first)) = (self.blank_source_keys.get(&key), field.hops.first()) {
                         context.set_membership(self.table, first.from_column, key, source_keys, &ScalarKey::Blank, &source_relationships);
+                    }
+                    // The dimension's own key column is restricted to the rows the BLANK leaf holds,
+                    // tied to the label origin so `REMOVEFILTERS(label)` still clears it: a one-way
+                    // relationship cannot propagate the source-key restriction back, so a
+                    // dimension measure would otherwise count keyed rows another leaf owns.
+                    if let Some(keys) = self.blank_leaf_keys.get(&key) {
+                        context.set_membership(field.field.table, hop.to_column, key, keys, &ScalarKey::Blank, &BTreeSet::new());
                     }
                     return;
                 }

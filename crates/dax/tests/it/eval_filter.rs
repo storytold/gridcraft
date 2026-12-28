@@ -4042,4 +4042,152 @@ mod inner {
         assert_eq!(eval("LOOKUP([Total Amount], Products[Category], \"A\", Sales[Region], \"East\")"), Ok(Scalar::Decimal(400.0)));
         assert_eq!(eval("LOOKUPWITHTOTALS([Total Amount], Products[Category], \"A\", Sales[Region], \"East\")"), Ok(Scalar::Decimal(400.0)));
     }
+
+    #[test]
+    fn lookup_coordinates_that_name_no_cell_answer_blank() {
+        // Order 3 belongs to product 2, so the combined coordinates name no cell: the lookup
+        // answers BLANK, whichever order the search pairs are written in.
+        assert_eq!(eval("LOOKUP(1, Sales[OrderKey], 3, Products[ProductKey], 1)"), Ok(Scalar::Blank));
+        assert_eq!(eval("LOOKUP(1, Products[ProductKey], 1, Sales[OrderKey], 3)"), Ok(Scalar::Blank));
+        // A result column of another table answers BLANK for the same absent cell.
+        assert_eq!(eval("LOOKUP(Products[Name], Sales[OrderKey], 3, Products[ProductKey], 1)"), Ok(Scalar::Blank));
+        // A combination that names a cell keeps its answer.
+        assert_eq!(eval("LOOKUP(1, Sales[OrderKey], 3, Products[ProductKey], 2)"), Ok(Scalar::Integer(1)));
+        assert_eq!(eval("LOOKUP(Products[Name], Sales[OrderKey], 3, Products[ProductKey], 2)"), Ok(Scalar::String("Gadget".into())));
+    }
+
+    #[test]
+    fn correlation_reachability_follows_reverse_propagation() {
+        // Both relationships to Dim are bidirectional, so a filter on A (or B) restricts Dim too.
+        // Dim is therefore a consumer of both filtered tables and the independent projections of
+        // the TREATAS pairs admit Dim rows no listed pair corresponds to: the correlated filter
+        // must be refused instead of returning the widened count.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: true,
+            inactive: false,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "Dim".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![column("X"), column("K")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![column("Y"), column("K")],
+                    rows: vec![vec![Scalar::Integer(2), Scalar::Integer(1)], vec![Scalar::Integer(1), Scalar::Integer(2)]],
+                },
+            ],
+            relationships: vec![relationship("A", "K", "Dim", "K"), relationship("B", "K", "Dim", "K")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let expr =
+            parse_expression(r#"CALCULATE(COUNTROWS(Dim), TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[X], B[Y]))"#).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator(&model).evaluate(&bound).expect_err("the independent projections widen Dim");
+        assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+    }
+
+    #[test]
+    fn nested_and_summarized_correlation_validation_sees_all_siblings() {
+        // A KEEPFILTERS-nested correlated filter is validated after every sibling restriction is
+        // installed, and SUMMARIZECOLUMNS validates each correlated filter against the completed
+        // filter context, so the argument order cannot decide whether the call succeeds.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BJ"), column("Keep")],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                        vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Blank],
+                        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Blank],
+                        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(1)],
+                    ],
+                },
+            ],
+            relationships: vec![relationship("Fact", "AK", "A", "K"), relationship("Fact", "BJ", "B", "J")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        let diagonal = r#"TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[K], B[J])"#;
+        assert_eq!(
+            run(&format!("CALCULATE(COUNTROWS(Fact), KEEPFILTERS({diagonal}), Fact[Keep] = 1)")),
+            Ok(Scalar::Integer(2)),
+            "KEEPFILTERS before the sibling restriction"
+        );
+        assert_eq!(
+            run(&format!("CALCULATE(COUNTROWS(Fact), Fact[Keep] = 1, KEEPFILTERS({diagonal}))")),
+            Ok(Scalar::Integer(2)),
+            "KEEPFILTERS after the sibling restriction"
+        );
+        for source in [
+            format!(r#"SUMMARIZECOLUMNS({diagonal}, Fact[Keep] = 1, "N", COUNTROWS(Fact))"#),
+            format!(r#"SUMMARIZECOLUMNS(Fact[Keep] = 1, {diagonal}, "N", COUNTROWS(Fact))"#),
+        ] {
+            let expr = parse_expression(&source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).expect("the completed sibling context is valid");
+            assert_eq!(table.rows, vec![vec![Scalar::Integer(2)]], "{source}");
+        }
+    }
+
+    #[test]
+    fn group_cross_apply_resolves_a_grouped_column_through_its_correlation() {
+        // The filter pairs A[K] with B[J]. The grouping uses A[Name], another column of A: the
+        // grouped values must be resolved through the correlated A[K], so only ("p",1) and
+        // ("q",2) form groups instead of the full product.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let text = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![column("K"), text("Name")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::String("p".into())], vec![Scalar::Integer(2), Scalar::String("q".into())]],
+                },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"GROUPCROSSAPPLY(A[Name], B[J], TREATAS(UNION(ROW("K", 1, "J", 1), ROW("K", 2, "J", 2)), A[K], B[J]), "Mark", 1)"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("correlated grouping");
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::String("p".into()), Scalar::Integer(1), Scalar::Integer(1)],
+                vec![Scalar::String("q".into()), Scalar::Integer(2), Scalar::Integer(1)],
+            ]
+        );
+    }
 }

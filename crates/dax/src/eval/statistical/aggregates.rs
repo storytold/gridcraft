@@ -727,7 +727,9 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     let requested = if size_number <= 0.0 { 0 } else { size_number.trunc().min(available as f64) as usize };
     // A zero-sized sample is the documented empty table and never evaluates the order keys.
     if requested == 0 {
-        return Ok(TableValue::from_rows(table.columns.clone(), Vec::new(), table.lineage).with_column_origins(table.origins.clone()));
+        return Ok(TableValue::from_rows(table.columns.clone(), Vec::new(), table.lineage)
+            .with_column_origins(table.origins.clone())
+            .with_cleared_filters(table.cleared_filters.iter().copied()));
     }
 
     let fingerprint = table_fingerprint(&table.rows);
@@ -771,7 +773,8 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     }
     Ok(TableValue::from_rows(table.columns.clone(), rows, table.lineage)
         .with_column_origins(table.origins.clone())
-        .with_projected_row_positions(&table, &selected))
+        .with_projected_row_positions(&table, &selected)
+        .with_cleared_filters(table.cleared_filters.iter().copied()))
 }
 
 /// Reads a literal Order argument without evaluating arbitrary expressions, so a column-valued

@@ -1156,7 +1156,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
         let columns = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
         let origins = parsed.expressions.iter().map(|_| None).collect();
-        let result = TableValue::new(columns, vec![row]).with_column_origins(origins);
+        let result = TableValue::new(columns, vec![row]).with_column_origins(origins).with_cleared_filters(table.cleared_filters.iter().copied());
         check_table_payload(&result, "SUMMARIZE")?;
         return Ok(result);
     }
@@ -1226,7 +1226,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         .map(|(column, derived)| if *derived { None } else { Some((column.table, column.column)) })
         .chain(parsed.expressions.iter().map(|_| None))
         .collect();
-    Ok(TableValue::new(columns, output).with_column_origins(origins))
+    Ok(TableValue::new(columns, output).with_column_origins(origins).with_cleared_filters(table.cleared_filters.iter().copied()))
 }
 
 fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -1266,7 +1266,9 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         charge_summarize_bytes(&mut retained_bytes, &row, "GROUPBY")?;
         let output_columns = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
         let origins = parsed.expressions.iter().map(|_| None).collect();
-        return Ok(TableValue::new(output_columns, vec![row]).with_column_origins(origins));
+        return Ok(TableValue::new(output_columns, vec![row])
+            .with_column_origins(origins)
+            .with_cleared_filters(table.cleared_filters.iter().copied()));
     }
     for (index, column) in columns.iter().enumerate() {
         if columns[..index].iter().any(|other| same_group_column(other, column)) {
@@ -1306,7 +1308,7 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         .map(|column| column.derived.map_or(Some((column.table, column.column)), |_| None))
         .chain(parsed.expressions.iter().map(|_| None))
         .collect();
-    Ok(TableValue::new(output_columns, rows).with_column_origins(origins))
+    Ok(TableValue::new(output_columns, rows).with_column_origins(origins).with_cleared_filters(table.cleared_filters.iter().copied()))
 }
 
 fn parse_summarize_columns<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr]) -> Result<SummarizeColumnsArgs<'a>, EvalError> {
@@ -1448,9 +1450,10 @@ fn parse_rollup_dimension<'a>(
     Ok(dimension)
 }
 
-/// Applies one level-scoped rollup filter. A `NONVISUAL` filter restricts the group domain only,
-/// so it never narrows the measure context of the rows it keeps; an ordinary visual filter applies
-/// to both.
+/// Evaluates one level-scoped rollup filter and installs it. A `NONVISUAL` filter restricts the
+/// group domain only, so it never narrows the measure context of the rows it keeps; an ordinary
+/// visual filter applies to both. The correlation is validated later, once every level filter of
+/// the selection is installed, so the argument order cannot decide whether the selection succeeds.
 fn apply_level_filter(
     ev: &Evaluator<'_>,
     expr: &BoundExpr,
@@ -1459,16 +1462,17 @@ fn apply_level_filter(
     inherited: &FilterContext,
     domains: &mut Vec<CrossTableDomain>,
     ctx: &mut Context,
-) -> Result<(), EvalError> {
+) -> Result<(EvaluatedFilter, bool), EvalError> {
     let evaluated = evaluate_filter_arg(ev, expr, ctx)?;
     if let Some(domain) = cross_table_domain_of_filter(ev, &evaluated) {
         domains.push(domain);
     }
-    apply_evaluated_filter(ev, &evaluated, level_filters, inherited, false)?;
-    if !matches!(expr, BoundExpr::Call { spec, .. } if spec.name == "NONVISUAL") {
-        apply_evaluated_filter(ev, &evaluated, selection_filters, inherited, false)?;
+    let visual = !matches!(expr, BoundExpr::Call { spec, .. } if spec.name == "NONVISUAL");
+    apply_evaluated_filter(ev, &evaluated, level_filters, inherited, false, false)?;
+    if visual {
+        apply_evaluated_filter(ev, &evaluated, selection_filters, inherited, false, false)?;
     }
-    Ok(())
+    Ok((evaluated, visual))
 }
 
 /// One filter argument whose expressions have been evaluated once. The same value can then be
@@ -1483,21 +1487,42 @@ enum EvaluatedFilter {
     RemoveColumns(Vec<(usize, usize)>),
 }
 
-/// Applies one filter argument to `filters`.
-///
-/// `inherited` holds the filters the evaluation carried into the call. A filter argument replaces
-/// an inherited filter on the columns it names, but a filter a sibling argument installed stays:
-/// the arguments of a call are ANDed with each other, so the order of the arguments must not
-/// change the result.
-fn apply_filter_arg(
+/// Validates the correlation of an already installed filter argument against the completed
+/// sibling context. A correlated filter is refused only when the finished context still shows a
+/// widening row, so the order of the filter arguments cannot decide whether the call succeeds.
+fn validate_evaluated_filter(
     ev: &Evaluator<'_>,
-    expr: &BoundExpr,
-    filters: &mut FilterContext,
-    inherited: &FilterContext,
-    ctx: &mut Context,
+    evaluated: &EvaluatedFilter,
+    filters: &FilterContext,
+    retain_inherited: bool,
 ) -> Result<(), EvalError> {
-    let evaluated = evaluate_filter_arg(ev, expr, ctx)?;
-    apply_evaluated_filter(ev, &evaluated, filters, inherited, false)
+    match evaluated {
+        EvaluatedFilter::KeepFilters(inner) => validate_evaluated_filter(ev, inner, filters, true),
+        EvaluatedFilter::Treatas { table, targets } => {
+            let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+            for (position, (target_table, target_column)) in targets.iter().enumerate() {
+                by_table.entry(*target_table).or_default().push((position, *target_column));
+            }
+            let relationships = BTreeMap::new();
+            crate::eval::reject_correlated_table_filter(
+                ev,
+                &crate::eval::CorrelationCheck { filters, relationships: &relationships, retain_inherited },
+                table,
+                &by_table,
+            )
+        }
+        EvaluatedFilter::Table(table) => {
+            let by_table = table_value_groups(ev, table, true);
+            let relationships = BTreeMap::new();
+            crate::eval::reject_correlated_table_filter(
+                ev,
+                &crate::eval::CorrelationCheck { filters, relationships: &relationships, retain_inherited },
+                table,
+                &by_table,
+            )
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Evaluates a filter argument once: every table, key set or predicate is computed here, so the
@@ -1572,6 +1597,7 @@ fn apply_evaluated_filter(
     filters: &mut FilterContext,
     inherited: &FilterContext,
     retain_inherited: bool,
+    validate: bool,
 ) -> Result<(), EvalError> {
     match evaluated {
         EvaluatedFilter::KeepFilters(inner) => {
@@ -1581,7 +1607,7 @@ fn apply_evaluated_filter(
             // inner argument added are merged; re-appending the inherited ones would multiply
             // them with every filter argument.
             let mut applied = filters.clone();
-            apply_evaluated_filter(ev, inner, &mut applied, inherited, true)?;
+            apply_evaluated_filter(ev, inner, &mut applied, inherited, true, validate)?;
             filters.intersect_scalar_filters(&applied);
             filters.merge_new_tuples(&applied.tuples);
         }
@@ -1596,13 +1622,15 @@ fn apply_evaluated_filter(
             // Targets on different tables drop the tuples that tie the columns together, so each
             // table's columns become independent filters: exact only when the table holds every
             // combination of its per-table projections.
-            let relationships = BTreeMap::new();
-            crate::eval::reject_correlated_table_filter(
-                ev,
-                &crate::eval::CorrelationCheck { filters, relationships: &relationships, retain_inherited },
-                table,
-                &by_table,
-            )?;
+            if validate {
+                let relationships = BTreeMap::new();
+                crate::eval::reject_correlated_table_filter(
+                    ev,
+                    &crate::eval::CorrelationCheck { filters, relationships: &relationships, retain_inherited },
+                    table,
+                    &by_table,
+                )?;
+            }
             for (target_table, entries) in by_table {
                 if entries.len() == 1 {
                     let (position, column) = entries[0];
@@ -1624,7 +1652,7 @@ fn apply_evaluated_filter(
             filters.set_argument(inherited, *table, *column, keys.iter().cloned());
         }
         EvaluatedFilter::Table(table) => {
-            apply_table_values(ev, table, filters, Some(inherited), true, true, retain_inherited)?;
+            apply_table_values(ev, table, filters, Some(inherited), true, validate, retain_inherited)?;
         }
         EvaluatedFilter::RemoveAll => filters.clear_inherited(),
         EvaluatedFilter::RemoveTable(table) => filters.remove_inherited_table(*table),
@@ -2022,10 +2050,11 @@ fn selection_level_filters(
 ) -> Result<(FilterContext, FilterContext), EvalError> {
     let mut selection_filters = base.0.clone();
     let mut level_filters = base.1.clone();
+    let mut applied: Vec<(EvaluatedFilter, bool)> = Vec::new();
     for (dimension, depth) in parsed.dimensions.iter().zip(selection) {
         for expr in &dimension.grandtotal {
             if *depth == dimension.levels.len() {
-                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, domains, ctx)?;
+                applied.push(apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, domains, ctx)?);
             }
         }
         for (level, expr) in &dimension.filters {
@@ -2033,8 +2062,15 @@ fn selection_level_filters(
             // start: a filter after level L applies exactly to the selection that retains L
             // as its deepest level, and never to the grand total.
             if *depth + *level + 1 == dimension.levels.len() {
-                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, domains, ctx)?;
+                applied.push(apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, domains, ctx)?);
             }
+        }
+    }
+    // Validate the correlated level filters against the completed selection contexts.
+    for (evaluated, visual) in &applied {
+        validate_evaluated_filter(ev, evaluated, &level_filters, false)?;
+        if *visual {
+            validate_evaluated_filter(ev, evaluated, &selection_filters, false)?;
         }
     }
     Ok((selection_filters, level_filters))
@@ -2441,10 +2477,18 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             if is_removal(evaluated) != removals_first {
                 continue;
             }
-            apply_evaluated_filter(ev, evaluated, &mut group_filters, &inherited, false)?;
+            apply_evaluated_filter(ev, evaluated, &mut group_filters, &inherited, false, false)?;
             if !*non_visual {
-                apply_evaluated_filter(ev, evaluated, &mut measure_filters, &inherited, false)?;
+                apply_evaluated_filter(ev, evaluated, &mut measure_filters, &inherited, false, false)?;
             }
+        }
+    }
+    // Each correlated filter is validated against the completed sibling context, whichever order
+    // the filter arguments come in.
+    for (evaluated, non_visual) in &evaluated_filters {
+        validate_evaluated_filter(ev, evaluated, &group_filters, false)?;
+        if !*non_visual {
+            validate_evaluated_filter(ev, evaluated, &measure_filters, false)?;
         }
     }
     let columns = summarize_output_columns(&parsed);
@@ -2864,8 +2908,14 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         let mut inherited = domain_filters.clone();
         inherited.mark_inherited();
         domain_filters.mark_inherited();
+        let mut applied_filters: Vec<EvaluatedFilter> = Vec::with_capacity(filters.len());
         for expr in &filters {
-            apply_filter_arg(ev, expr, &mut domain_filters, &inherited, ctx)?;
+            let evaluated = evaluate_filter_arg(ev, expr, ctx)?;
+            apply_evaluated_filter(ev, &evaluated, &mut domain_filters, &inherited, false, false)?;
+            applied_filters.push(evaluated);
+        }
+        for evaluated in &applied_filters {
+            validate_evaluated_filter(ev, evaluated, &domain_filters, false)?;
         }
         let rolled_columns: Vec<&ColumnRef> = subtotal.iter().zip(&flags).filter(|(_, flag)| **flag).map(|((column, _), _)| column).collect();
         let projections = restore_projections(ev, &show_all, &rolled_columns, &domain_filters);

@@ -177,6 +177,9 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     let first = args.first().ok_or_else(|| EvalError::new("GENERATE needs two table arguments"))?;
     let second = args.get(1).ok_or_else(|| EvalError::new("GENERATE needs two table arguments"))?;
     let left = ev.eval_table(first, ctx)?;
+    // The iterated table's filter-removal provenance survives the generation: a later context
+    // transition from its rows still treats the cleared columns as removed.
+    let left_cleared: Vec<(usize, usize)> = left.cleared_filters.clone();
     let mut evaluated: Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)> = Vec::with_capacity(left.rows.len());
     let mut schema: Option<ScanSchema> = None;
     let mut output_rows = 0usize;
@@ -266,7 +269,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
             rows.push(row);
         }
     }
-    Ok(TableValue::new(columns, rows).with_column_origins(origins))
+    Ok(TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(left_cleared))
 }
 
 /// The raw `(start, end, increment)` of a series whose arguments are all Currency. An omitted
@@ -637,7 +640,7 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
             return Err(EvalError::new("natural join result is too large"));
         }
     }
-    Ok(TableValue::new(columns, rows).with_column_origins(origins))
+    Ok(TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(crate::eval::filter::cleared_filters_of([&left, &right])))
 }
 
 /// `NATURALJOINUSAGE(<Table>)` only has meaning as a value filter of `SUMMARIZECOLUMNS`, where it
@@ -1010,5 +1013,5 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
         output.push(Scalar::Integer(*position as i64));
         rows.push(output);
     }
-    Ok(TableValue::new(columns, rows).with_column_origins(origins))
+    Ok(TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(table.cleared_filters.iter().copied()))
 }

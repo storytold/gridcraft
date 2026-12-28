@@ -2073,3 +2073,83 @@ fn blank_leaf_preparation_considers_intermediate_table_slicers() {
         ]
     );
 }
+
+#[test]
+fn blank_leaf_excludes_keyed_dimension_rows_from_dimension_measures() {
+    // "Widget" names both the physical BLANK-key row and the keyed row 1: the BLANK leaf must
+    // keep only the BLANK-key Item row, so a dimension measure does not count the keyed row the
+    // Widget leaf owns.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let measure = |name: &str, formula: &str, table: &str| Measure {
+        name: name.into(),
+        formula: formula.into(),
+        table: Some(table.into()),
+        format: None,
+        expr: None,
+    };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ItemKey", "Int64"), column("Amount", "Double")],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20)],
+                    vec![Scalar::Integer(99), Scalar::Integer(40)],
+                    vec![Scalar::Blank, Scalar::Integer(20)],
+                ],
+            },
+            ModelTable {
+                name: "Item".into(),
+                columns: vec![column("ItemKey", "Int64"), column("Name", "String")],
+                rows: vec![
+                    vec![Scalar::Blank, Scalar::String("Widget".into())],
+                    vec![Scalar::Integer(1), Scalar::String("Widget".into())],
+                    vec![Scalar::Integer(2), Scalar::String("Gadget".into())],
+                ],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "ItemKey".into(),
+            to_table: "Item".into(),
+            to_column: "ItemKey".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![
+            measure("Total Sales", "SUM(Sales[Amount])", "Sales"),
+            measure("Items", "COUNTROWS(Item)", "Item"),
+            measure("AllLabels", "SUMX(ALL(Item[Name]), CALCULATE(SUM(Sales[Amount])))", "Sales"),
+            measure("Crossjoined", "SUMX(CROSSJOIN(ALL(Item[Name]), ROW(\"X\", 1)), CALCULATE(SUM(Sales[Amount])))", "Sales"),
+        ],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = PivotTable::new("blank leaf items", "Total Sales")
+        .with_row_fields(vec!["Item[Name]".into()])
+        .with_values(vec!["Total Sales".to_string(), "Items".to_string()])
+        .with_filter(PivotFilter::new("Item[Name]", [Scalar::String("Widget".into())]))
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("render");
+    let blank_leaf = table.rows.iter().find(|row| row[0].is_blank()).expect("BLANK leaf");
+    assert_eq!(blank_leaf[1], Scalar::Decimal(60.0), "BLANK leaf total: {blank_leaf:?}");
+    assert_eq!(blank_leaf[2], Scalar::Integer(1), "COUNTROWS(Item) counts only the BLANK-key row: {blank_leaf:?}");
+    let widget_leaf = table.rows.iter().find(|row| row[0] == Scalar::String("Widget".into())).expect("Widget leaf");
+    assert_eq!(widget_leaf[1], Scalar::Decimal(10.0), "Widget leaf total: {widget_leaf:?}");
+    assert_eq!(widget_leaf[2], Scalar::Integer(1), "COUNTROWS(Item) counts the keyed row: {widget_leaf:?}");
+
+    // A table transformation must keep the ALL(label) filter-removal provenance: iterating the
+    // CROSSJOIN answers the same whole-label total as iterating ALL(label) directly.
+    let table = PivotTable::new("blank leaf crossjoin", "Total Sales")
+        .with_row_fields(vec!["Item[Name]".into()])
+        .with_values(vec!["AllLabels".to_string(), "Crossjoined".to_string()])
+        .with_filter(PivotFilter::new("Item[Name]", [Scalar::String("Widget".into())]))
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("render");
+    for row in &table.rows {
+        assert_eq!(row[1], Scalar::Decimal(90.0), "ALL(label) control: {row:?}");
+        assert_eq!(row[2], Scalar::Decimal(90.0), "CROSSJOIN keeps the removal provenance: {row:?}");
+    }
+}

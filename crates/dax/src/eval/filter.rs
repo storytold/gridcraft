@@ -1499,6 +1499,14 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
                 .all(|(_, column, needle)| row.get(*column).is_some_and(|value| search_equal(value, needle)))
         })
         .collect();
+    // The coordinates of a lookup name one cell of the matrix. With one coordinate table the cell
+    // exists when a visible row matches it; with several it exists when every coordinate table
+    // holds a row that matches its own coordinates and two related coordinate tables hold rows
+    // that join on their relationship. A coordinate value that exists on its own but names no cell
+    // together with the other coordinates leaves the cell empty, and the check does not depend
+    // on the order the pairs are written in.
+    let cell_exists =
+        if multi_table { combined_coordinates_exist(ev, &filters, &pairs) && !visible_rows.is_empty() } else { !visible_rows.is_empty() };
 
     // A result column needs a single visible row; an aggregate/measure is evaluated with the
     // search filters only, so its argument rows may be many (LOOKUP maps visual coordinates, not
@@ -1534,6 +1542,9 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         }
         BoundExpr::Column { table, column } => {
             if multi_table && *table != search_table {
+                if !cell_exists {
+                    return Ok(Scalar::Blank);
+                }
                 let result = ev.table(*table, &filters);
                 let rows: Vec<&Vec<Scalar>> = result
                     .rows
@@ -1551,6 +1562,9 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
                     _ => Err(EvalError::new(format!("{name} result column matches more than one row"))),
                 };
             }
+            if !cell_exists {
+                return Ok(Scalar::Blank);
+            }
             match visible_rows.as_slice() {
                 [row] => Ok(row.get(*column).cloned().unwrap_or(Scalar::Blank)),
                 [] => Ok(Scalar::Blank),
@@ -1558,7 +1572,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
             }
         }
         expression => {
-            if !multi_table && visible_rows.is_empty() {
+            if !cell_exists {
                 Ok(Scalar::Blank)
             } else {
                 // Context transition has already folded the caller's row into the search
@@ -1578,6 +1592,86 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
     }
 }
 
+/// Whether the coordinates of a multi-table lookup name a cell that exists.
+///
+/// The coordinates of several tables name one cell only when every coordinate table holds a
+/// visible row that matches its own coordinates and the rows of two related coordinate tables
+/// join on their relationship. A coordinate value that exists on its own but names no cell
+/// together with the other coordinates leaves the cell empty, and the answer does not depend on
+/// the order the search pairs are written in.
+fn combined_coordinates_exist(ev: &Evaluator<'_>, filters: &FilterContext, pairs: &[(usize, usize, Scalar)]) -> bool {
+    // The coordinates of each table, and the rows that match them.
+    let mut coordinates: BTreeMap<usize, Vec<(usize, Scalar)>> = BTreeMap::new();
+    for (table, column, value) in pairs {
+        coordinates.entry(*table).or_default().push((*column, value.clone()));
+    }
+    let mut matched: BTreeMap<usize, Vec<Vec<Scalar>>> = BTreeMap::new();
+    for (table, needles) in &coordinates {
+        // The rows the coordinates name, read from the source table: the coordinates of the other
+        // tables do not restrict them, so the check does not depend on the order the pairs are
+        // written in.
+        let source = ev.table(*table, &FilterContext::default());
+        let rows: Vec<Vec<Scalar>> = source
+            .rows
+            .iter()
+            .filter(|row| needles.iter().all(|(column, needle)| row.get(*column).is_some_and(|value| search_equal(value, needle))))
+            .cloned()
+            .collect();
+        if rows.is_empty() {
+            return false;
+        }
+        matched.insert(*table, rows);
+    }
+    // Two coordinate tables that a relationship joins must hold rows that join on it: a
+    // coordinate pair whose tables hold no matching rows names no cell.
+    let model = ev.model();
+    let mut joined: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut linked: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (index, relationship) in model.relationships.iter().enumerate() {
+        // An inactive link (or one a modifier turned off) joins nothing, so it does not
+        // constrain the cell.
+        let flow = filters
+            .relationships
+            .get(&index)
+            .copied()
+            .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+        if flow == RelationshipFlow::NONE {
+            continue;
+        }
+        let (Some(from), Some(to)) = (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) else { continue };
+        if !matched.contains_key(&from) || !matched.contains_key(&to) {
+            continue;
+        }
+        linked.insert((from.min(to), from.max(to)));
+        let (Some(from_column), Some(to_column)) =
+            (model.column_index(from, &relationship.from_column), model.column_index(to, &relationship.to_column))
+        else {
+            continue;
+        };
+        let (Some(from_rows), Some(to_rows)) = (matched.get(&from), matched.get(&to)) else { continue };
+        let joins = from_rows.iter().any(|row| {
+            row.get(from_column).is_some_and(|value| {
+                let key = relationship_key(value);
+                !crate::value::is_nan_key(&key)
+                    && to_rows.iter().any(|other| other.get(to_column).is_some_and(|candidate| relationship_key(candidate) == key))
+            })
+        });
+        if joins {
+            joined.insert((from.min(to), from.max(to)));
+        }
+    }
+    // Every pair of coordinate tables a relationship joins must hold joined rows; a pair no
+    // relationship joins does not constrain the cell.
+    for pair in &linked {
+        if !joined.contains(pair) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Per-call state for resolving a `LOOKUP` result column through the active relationship into
+/// `target_table`.
 /// Per-call state for resolving a `LOOKUP` result column through the active relationship into
 /// `target_table`.
 struct RelatedLookup<'a> {
@@ -1864,7 +1958,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     let correlations = filter_correlations(ev, &filter_tables);
     let correlation_indexes: Vec<CorrelationIndex> = correlations.iter().map(|correlation| correlation.index(&split.groups)).collect();
     let mut constraints = group_tuple_constraints(&base, &split.groups);
-    constraints.extend(correlation_constraints(&correlations, &split.groups));
+    constraints.extend(correlation_constraints(ev, &correlations, &split.groups));
     let mut work = 0usize;
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false, &constraints, &mut work)?;
 
@@ -2332,31 +2426,108 @@ fn group_tuple_constraints(filters: &FilterContext, groups: &[(usize, usize)]) -
     constraints
 }
 
-fn correlation_constraints(correlations: &[FilterCorrelation], groups: &[(usize, usize)]) -> Vec<GroupConstraint> {
+fn correlation_constraints(ev: &Evaluator<'_>, correlations: &[FilterCorrelation], groups: &[(usize, usize)]) -> Vec<GroupConstraint> {
     let mut constraints = Vec::with_capacity(correlations.len());
     for correlation in correlations {
-        let mut positions = Vec::new();
-        let mut columns = Vec::new();
+        let mut positions: Vec<usize> = Vec::new();
+        let mut selectors: Vec<CorrelationSelector> = Vec::new();
         for (column, pair) in correlation.columns.iter().enumerate() {
             if let Some(position) = groups.iter().position(|group| group == pair) {
                 positions.push(position);
-                columns.push(column);
+                selectors.push(CorrelationSelector::Column(column));
+                continue;
+            }
+            // The correlation column is not a group column, but its table carries one: the
+            // grouped values have to be the ones the correlated row's model row holds, or the
+            // projection would admit group combinations the filter never held.
+            let grouped: Vec<(usize, usize)> =
+                groups.iter().enumerate().filter(|(_, (table, _))| *table == pair.0).map(|(position, (_, column))| (position, *column)).collect();
+            if grouped.is_empty() {
+                continue;
+            }
+            for (position, _) in &grouped {
+                positions.push(*position);
+            }
+            selectors.push(CorrelationSelector::Resolved {
+                column,
+                table: pair.0,
+                correlated_column: pair.1,
+                group_columns: grouped.iter().map(|(_, column)| *column).collect(),
+            });
+        }
+        // An empty projection constrains nothing: every correlation row projects to the empty
+        // tuple, so the constraint admits every group combination.
+        let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+        for row in &correlation.rows {
+            let mut partial: Vec<Vec<ScalarKey>> = vec![Vec::new()];
+            let mut resolvable = true;
+            for selector in &selectors {
+                let Some(value) = row.get(selector.column()) else {
+                    resolvable = false;
+                    break;
+                };
+                let values: Vec<Vec<ScalarKey>> = match selector {
+                    CorrelationSelector::Column(_) => vec![vec![folded_key(&ScalarKey::from(value))]],
+                    CorrelationSelector::Resolved { table, correlated_column, group_columns, .. } => {
+                        // The model rows carrying the correlated value hold the group values.
+                        let rows = ev.model().tables.get(*table).map_or(&[][..], |model_table| model_table.rows.as_slice());
+                        let needle = folded_key(&ScalarKey::from(value));
+                        let mut found: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+                        for model_row in rows {
+                            let Some(candidate) = model_row.get(*correlated_column) else { continue };
+                            if folded_key(&ScalarKey::from(candidate)) != needle {
+                                continue;
+                            }
+                            let mut key = Vec::with_capacity(group_columns.len());
+                            for column in group_columns {
+                                key.push(model_row.get(*column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank));
+                            }
+                            found.insert(key);
+                        }
+                        if found.is_empty() {
+                            resolvable = false;
+                            break;
+                        }
+                        found.into_iter().collect()
+                    }
+                };
+                let mut combined = Vec::new();
+                for prefix in &partial {
+                    for value in &values {
+                        let mut next = prefix.clone();
+                        next.extend(value.iter().cloned());
+                        combined.push(next);
+                        if combined.len() > MAX_APPLY_ROWS {
+                            return constraints;
+                        }
+                    }
+                }
+                partial = combined;
+            }
+            if resolvable {
+                tuples.extend(partial);
             }
         }
-        let tuples = correlation
-            .rows
-            .iter()
-            .filter_map(|row| {
-                let mut key = Vec::with_capacity(columns.len());
-                for &column in &columns {
-                    key.push(folded_key(&ScalarKey::from(row.get(column)?)));
-                }
-                Some(key)
-            })
-            .collect();
         constraints.push(GroupConstraint { positions, tuples });
     }
     constraints
+}
+
+/// One column of a correlation constraint, projected onto the group positions it constrains.
+enum CorrelationSelector {
+    /// The correlation column is itself a group column; the row index in the correlation row.
+    Column(usize),
+    /// The correlation column is not a group column but its table carries grouped columns: the
+    /// grouped values are resolved through the correlated column's model rows.
+    Resolved { column: usize, table: usize, correlated_column: usize, group_columns: Vec<usize> },
+}
+
+impl CorrelationSelector {
+    fn column(&self) -> usize {
+        match self {
+            CorrelationSelector::Column(column) | CorrelationSelector::Resolved { column, .. } => *column,
+        }
+    }
 }
 
 /// The source tables of the group-by columns, with the positions of their columns in the group
@@ -2451,7 +2622,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
     let correlation_indexes: Vec<CorrelationIndex> = correlations.iter().map(|correlation| correlation.index(&split.groups)).collect();
-    let constraints = correlation_constraints(&correlations, &split.groups);
+    let constraints = correlation_constraints(ev, &correlations, &split.groups);
     let mut work = 0usize;
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &constraints, &mut work)?;
     let mut rows = Vec::new();
@@ -2530,6 +2701,19 @@ fn join_scans(
     Ok(joined.unwrap_or_else(|| TableValue::new(Vec::new(), Vec::new())))
 }
 
+/// The filter-removal provenance of several source tables, deduplicated in source order.
+pub(crate) fn cleared_filters_of<'a>(sources: impl IntoIterator<Item = &'a TableValue>) -> Vec<(usize, usize)> {
+    let mut cleared: Vec<(usize, usize)> = Vec::new();
+    for source in sources {
+        for pair in &source.cleared_filters {
+            if !cleared.contains(pair) {
+                cleared.push(*pair);
+            }
+        }
+    }
+    cleared
+}
+
 /// Natural join of two scans: only the columns they share must agree, so compatible projections
 /// of the same rows pair while their different payload columns are both carried.
 fn natural_join(left: TableValue, right: TableValue) -> Result<TableValue, EvalError> {
@@ -2580,7 +2764,7 @@ fn natural_join(left: TableValue, right: TableValue) -> Result<TableValue, EvalE
             }
         }
     }
-    Ok(TableValue::new(columns, rows))
+    Ok(TableValue::new(columns, rows).with_cleared_filters(cleared_filters_of([&left, &right])))
 }
 
 /// Applies a table expression as a CALCULATE filter: every column it carries restricts the model

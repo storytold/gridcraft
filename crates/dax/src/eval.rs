@@ -406,6 +406,14 @@ fn reaches_without(links: &[EffectiveLink], from: usize, to: usize, skip: usize)
                 queue.push(link.from);
             }
         }
+        for link in links.iter().filter(|link| link.from == current && link.flow.many_to_one) {
+            if link.to == skip {
+                continue;
+            }
+            if seen.insert(link.to) {
+                queue.push(link.to);
+            }
+        }
     }
     false
 }
@@ -492,6 +500,14 @@ fn correlated_filter_widens(
             for link in links.iter().filter(|link| link.to == current && link.flow.one_to_many) {
                 if seen.insert(link.from) {
                     queue.push(link.from);
+                }
+            }
+            // The other propagation direction reaches the key side of a link whose filter runs
+            // many-to-one: a filter on the foreign-key side restricts the key side too, so the
+            // tables it restricts are reached as well.
+            for link in links.iter().filter(|link| link.from == current && link.flow.many_to_one) {
+                if seen.insert(link.to) {
+                    queue.push(link.to);
                 }
             }
         }
@@ -3274,6 +3290,14 @@ impl<'a> Evaluator<'a> {
         let evaluated = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
         let mut columns: Vec<TableColumn> = Vec::new();
         let mut result_origins: Vec<Option<(usize, usize)>> = Vec::new();
+        let mut cleared: Vec<(usize, usize)> = Vec::new();
+        for table in &evaluated {
+            for pair in &table.cleared_filters {
+                if !cleared.contains(pair) {
+                    cleared.push(*pair);
+                }
+            }
+        }
         for table in &evaluated {
             let right_origins = self.resolved_origins(table);
             // Only the same model column appearing twice is ambiguous; distinct model columns may
@@ -3297,7 +3321,7 @@ impl<'a> Evaluator<'a> {
             result_origins.extend(right_origins);
         }
         if evaluated.iter().any(|table| table.rows.is_empty()) {
-            return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins));
+            return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins).with_cleared_filters(cleared));
         }
         let mut tables = evaluated.into_iter();
         let Some(mut result) = tables.next() else {
@@ -3331,7 +3355,7 @@ impl<'a> Evaluator<'a> {
             }
             result = TableValue::new(Vec::new(), rows);
         }
-        Ok(TableValue::new(columns, result.rows).with_column_origins(result_origins))
+        Ok(TableValue::new(columns, result.rows).with_column_origins(result_origins).with_cleared_filters(cleared))
     }
 
     /// Evaluates `FILTER(table, predicate)`, preserving the source lineage, column origins, and
@@ -4088,18 +4112,41 @@ impl<'a> Evaluator<'a> {
         filters.mark_inherited();
         // The remaining column and table filters stay after the removals: a removal modifier
         // never clears a sibling filter argument the same call installed. Correlation checks run
-        // after every sibling restriction, so argument order cannot hide a widening row.
+        // after every sibling restriction, so argument order cannot hide a widening row — a check
+        // nested in KEEPFILTERS included.
         for op in filter_ops {
             if !matches!(op, FilterOp::Relationships { .. } | FilterOp::CorrelationCheck { .. }) {
                 self.apply_filter_op(op, &mut filters, &inherited, validate)?;
             }
         }
         for op in filter_ops {
-            if matches!(op, FilterOp::CorrelationCheck { .. }) {
-                self.apply_filter_op(op, &mut filters, &inherited, validate)?;
+            match op {
+                FilterOp::CorrelationCheck { .. } => self.apply_filter_op(op, &mut filters, &inherited, validate)?,
+                FilterOp::KeepFilters(inner) => self.apply_deferred_checks(inner, &mut filters, &inherited, validate)?,
+                _ => {}
             }
         }
         Ok(filters)
+    }
+
+    /// Applies the correlation checks nested inside a `KEEPFILTERS` argument once every sibling
+    /// restriction of the call is installed, so a sibling that removes the widening rows is seen
+    /// whichever order the arguments come in.
+    fn apply_deferred_checks(
+        &self,
+        ops: &[FilterOp],
+        filters: &mut FilterContext,
+        inherited: &FilterContext,
+        validate: bool,
+    ) -> Result<(), EvalError> {
+        for op in ops {
+            match op {
+                FilterOp::CorrelationCheck { .. } => self.apply_filter_op(op, filters, inherited, validate)?,
+                FilterOp::KeepFilters(inner) => self.apply_deferred_checks(inner, filters, inherited, validate)?,
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Evaluates one `CALCULATE` filter argument into operations that do not depend on the
@@ -4476,13 +4523,9 @@ impl<'a> Evaluator<'a> {
                 // Only the groups the inner argument added intersect the context: re-appending the
                 // inherited groups would multiply them with every filter argument.
                 filters.merge_new_tuples(&narrowed.tuples);
-                // The check runs against the intersected context, so the inherited restrictions the
-                // KEEPFILTERS argument narrows stay in the scope and only rows both sides admit count.
-                for inner in inner_ops {
-                    if matches!(inner, FilterOp::CorrelationCheck { .. }) {
-                        self.apply_filter_op(inner, filters, inherited, validate)?;
-                    }
-                }
+                // The inner correlation checks run with the call's other checks, after every
+                // sibling restriction: the register phase below keeps the inherited restrictions
+                // the KEEPFILTERS argument narrows in the scope.
                 Ok(())
             }
         }

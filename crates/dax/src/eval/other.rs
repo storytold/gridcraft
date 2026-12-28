@@ -1375,7 +1375,10 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
     }
     // The sampler changes the rows, not the columns, so the input's column origins stay with the
     // result and a later filter can still map an output column back to its model column.
-    Ok(TableValue::new(table.columns, kept).with_lineage_if(table.lineage).with_column_origins(table.origins))
+    Ok(TableValue::new(table.columns, kept)
+        .with_lineage_if(table.lineage)
+        .with_column_origins(table.origins)
+        .with_cleared_filters(table.cleared_filters.iter().copied()))
 }
 
 fn coordinate(value: &Scalar) -> Option<f64> {
