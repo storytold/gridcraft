@@ -313,7 +313,7 @@ fn apply_craft_sheet_part(
         }
         if let Some(w) = fmt.default_col_width {
             let px = col_width_to_px(w);
-            if px > 0.0 {
+            if w.is_finite() && (px > 0.0 || w == 0.0) {
                 sheet.default_col_width = px;
                 if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::DEFAULT_COL_WIDTH || px_to_col_width(px) != w) {
                     sheet.xlsx_default_col_width = Some(w);
