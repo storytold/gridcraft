@@ -596,6 +596,16 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         let date = if rounded < 61.0 { rounded - 1.0 } else { rounded };
         return number_format.format_serial(*serial, date, rounded, DateSystem::D1900, false).0.text;
     }
+    if let Scalar::DateTime(serial) = value
+        && *serial < 0.0
+        && number_format.selected_date_unit(*serial).is_some()
+    {
+        // A negative serial's clock is the fraction of the day its floor leaves (`-0.25` is the
+        // previous day at `18:00`), the same clock the calendar rendering above shows. Through
+        // `format_value` the negative section would take the magnitude instead (`06:00`)
+        // (CodeRabbit, #3412).
+        return number_format.format_serial(*serial, *serial, *serial, DateSystem::D1900, false).0.text;
+    }
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 

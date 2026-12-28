@@ -486,9 +486,16 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
             return Err(IoError::Format(format!("the model PivotTable relationship refers to unknown column {}[{}]", r.to_table, r.to_column)));
         }
     }
+    let mut filtered: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
     for f in &spec.filters {
         if !declared_columns.contains(&(f.field.table.as_str(), f.field.column.as_str())) {
             return Err(IoError::Format(format!("the model PivotTable filters unknown column {}[{}]", f.field.table, f.field.column)));
+        }
+        // One page-filter position per field: `plan_fields` keeps a single selection per field
+        // position, so a second filter would silently show the first selection twice
+        // (CodeRabbit, #3412).
+        if !filtered.insert((f.field.table.as_str(), f.field.column.as_str())) {
+            return Err(IoError::Format(format!("the model PivotTable has more than one page filter on {}[{}]", f.field.table, f.field.column)));
         }
         if spec.row_fields.contains(&f.field) || spec.column_fields.contains(&f.field) {
             return Err(IoError::Format(format!(
@@ -811,6 +818,7 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
     let measures_dimension =
         if spec.measures.is_empty() { None } else { Some(table_names.iter().position(|n| n.as_str() > "Measures").unwrap_or(table_names.len())) };
     let mut dimension_of: HashMap<&str, usize> = HashMap::new();
+    let mut group_of: HashMap<&str, usize> = HashMap::new();
     {
         let mut index = 0usize;
         for (i, name) in table_names.iter().enumerate() {
@@ -818,6 +826,7 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
                 index += 1;
             }
             dimension_of.insert(name.as_str(), index);
+            group_of.insert(name.as_str(), i);
             index += 1;
         }
     }
@@ -863,7 +872,9 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
         if !seen_maps.insert((table.clone(), dim.clone())) {
             continue;
         }
-        if let Some(group) = table_names.iter().position(|n| *n == table) {
+        // The group number is the table's position in the sorted group list; the map keeps it so a
+        // spec with many tables does not scan that list once per map (CodeRabbit, #3412).
+        if let Some(&group) = group_of.get(table.as_str()) {
             let _ = write!(map_xml, "<map measureGroup=\"{group}\" dimension=\"{dim}\"/>");
             count += 1;
         }
@@ -2667,24 +2678,34 @@ fn read_table(
     spec.subtotal_top = layout_field.map(|f| f.flag("subtotalTop", true)).unwrap_or(true);
     spec.grand_totals = x.flag("rowGrandTotals", true) || x.flag("colGrandTotals", true);
 
-    // Columns from the cache hierarchies, grouped into tables.
+    // Columns from the cache hierarchies, grouped into tables. A name-to-position map keeps the
+    // dimension, measure-home and column lookups out of the table list, which a cache with many
+    // tables would otherwise scan once per entry (CodeRabbit, #3412). The first table of a name
+    // keeps its position, as the list scan did.
     let mut tables: Vec<ModelPivotTable> = model_tables.to_vec();
+    let mut table_pos: HashMap<String, usize> = HashMap::new();
+    for (i, table) in tables.iter().enumerate() {
+        table_pos.entry(table.name.clone()).or_insert(i);
+    }
     for name in &cache.dimensions {
-        if !tables.iter().any(|table| table.name == *name) {
+        if !table_pos.contains_key(name) {
+            table_pos.insert(name.clone(), tables.len());
             tables.push(ModelPivotTable { name: name.clone(), connection: String::new(), columns: Vec::new() });
         }
     }
     for h in cache.hierarchies.iter().flatten() {
         if h.measure {
-            if !h.table.is_empty() && !tables.iter().any(|table| table.name == h.table) {
+            if !h.table.is_empty() && !table_pos.contains_key(&h.table) {
+                table_pos.insert(h.table.clone(), tables.len());
                 tables.push(ModelPivotTable { name: h.table.clone(), connection: String::new(), columns: Vec::new() });
             }
             spec.measures.push(ModelPivotMeasure { table: h.table.clone(), name: h.name.clone(), formula: String::new(), number_format: None });
             continue;
         }
-        let index = match tables.iter().position(|table| table.name == h.table) {
-            Some(index) => index,
+        let index = match table_pos.get(&h.table) {
+            Some(&index) => index,
             None => {
+                table_pos.insert(h.table.clone(), tables.len());
                 tables.push(ModelPivotTable { name: h.table.clone(), connection: String::new(), columns: Vec::new() });
                 tables.len() - 1
             }

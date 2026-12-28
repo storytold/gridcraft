@@ -637,6 +637,18 @@ fn invalid_specs_are_refused_before_anything_is_written() {
         ("no name", "needs a name", Box::new(|s| s.name = "  ".into())),
         ("filter on an axis", "both as a page filter and on an axis", Box::new(|s| s.filters[0].field = field("Sales", "Region"))),
         ("filter keeps nothing", "keeps no values", Box::new(|s| s.filters[0].allowed.clear())),
+        (
+            "two filters on one field",
+            "more than one page filter",
+            Box::new(|s| {
+                s.filters.push(ModelPivotFilter {
+                    field: field("Customers", "Segment"),
+                    allowed: vec![ModelPivotScalar::Text("SMB".into())],
+                    include_blank: false,
+                    all: false,
+                });
+            }),
+        ),
     ];
     for (why, expected, change) in mutations {
         let mut wb = workbook();
@@ -1674,4 +1686,48 @@ fn axis_members_are_read_in_the_pivot_item_order() {
 /// parts a save keeps and a reopen brings back.
 fn written_with_model() -> Vec<u8> {
     write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec(), &report(), Some(b"the model database")).unwrap()
+}
+
+/// The `<maps>` keep the sorted measure-group numbers — with "Measures" where it sorts — and one
+/// entry per (group, dimension) pair (CodeRabbit, #3412).
+#[test]
+fn map_measure_groups_keep_sorted_numbers_and_one_entry_per_pair() {
+    let parts = entries(&written());
+    let cache = text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml");
+    let maps: Vec<&str> = cache.split("<map ").skip(1).map(|piece| piece.split('/').next().unwrap_or("")).collect();
+    // Sorted tables: Customers, Products, Sales. "Measures" sorts after Customers, so dimensions
+    // are Customers=0, Measures=1, Products=2, Sales=3 and the group numbers are the sorted
+    // positions Customers=0, Products=1, Sales=2.
+    assert_eq!(
+        maps,
+        [
+            "measureGroup=\"0\" dimension=\"0\"",
+            "measureGroup=\"1\" dimension=\"2\"",
+            "measureGroup=\"2\" dimension=\"3\"",
+            "measureGroup=\"2\" dimension=\"2\"",
+            "measureGroup=\"1\" dimension=\"3\"",
+            "measureGroup=\"2\" dimension=\"0\"",
+            "measureGroup=\"0\" dimension=\"3\"",
+        ]
+    );
+}
+
+/// A columnless table and a measure homed on another table come back in their spec order, and
+/// each table keeps its own columns (CodeRabbit, #3412).
+#[test]
+fn columnless_tables_and_measure_homes_round_trip_in_order() {
+    let mut spec = spec();
+    spec.tables.push(ModelPivotTable { name: "Empty".into(), connection: String::new(), columns: Vec::new() });
+    spec.tables.push(ModelPivotTable { name: "Home".into(), connection: String::new(), columns: Vec::new() });
+    spec.measures.push(ModelPivotMeasure { table: "Home".into(), name: "Extra".into(), formula: "1".into(), number_format: None });
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    let read = &pivots[0].spec;
+    let names: Vec<&str> = read.tables.iter().map(|table| table.name.as_str()).collect();
+    assert_eq!(names, ["Sales", "Products", "Customers", "Empty", "Home", "Measures"]);
+    let homes: Vec<(&str, &str)> = read.measures.iter().map(|measure| (measure.name.as_str(), measure.table.as_str())).collect();
+    assert_eq!(homes, [("Total Amount", "Sales"), ("Extra", "Home")]);
+    let columns = |name: &str| read.tables.iter().find(|table| table.name == name).map(|table| table.columns.len());
+    assert_eq!((columns("Empty"), columns("Home"), columns("Sales")), (Some(0), Some(0), Some(5)));
 }

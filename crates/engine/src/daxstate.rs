@@ -604,12 +604,12 @@ impl Writes {
                 return Some(self.date_mark_blocker(change, Some(name)));
             }
         }
-        if rows.iter().any(|row| row.len() > model.tables[table].columns.len()) {
-            return Some(Blocker::Superseded);
-        }
         for row in rows {
             for (index, value) in row.iter().enumerate() {
-                let column = &model.tables[table].columns[index];
+                // The loader accepts rows with trailing cells past the columns, so a restored row
+                // may carry cells that have no column to check a type against: only the columns
+                // that exist are validated, and the accepted rows come back (CodeRabbit, #3412).
+                let Some(column) = model.tables[table].columns.get(index) else { break };
                 if column.data_type.as_deref().is_some_and(|kind| !crate::cmd::dax::model_value_fits(kind, value)) {
                     let key = Key::ColumnType(name.to_string(), column.name.to_ascii_lowercase());
                     if let Some(id) = self.current.get(&key).copied().filter(|id| *id > change.write) {

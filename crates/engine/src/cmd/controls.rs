@@ -513,6 +513,9 @@ fn set_value(s: &mut Session, p: &Json) -> Result<Json> {
 fn press(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "control.press";
     let (_, _, c) = find(s, CMD, p)?;
+    // A stored script's step is not the person: what it supplies cannot stand in for the approval
+    // a button action asks for, nor be cached for a later press (CodeRabbit, #3412).
+    let scripted = crate::io::script_sandbox_active();
     if c.kind != ControlKind::Button {
         return Err(bad(CMD, "only buttons can be pressed; use control.setValue for a slider or spin button"));
     }
@@ -527,10 +530,13 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
             if let Some(o) = output {
                 params["output"] = json!(o);
             }
-            for key in ["approve", "onConflict", "overwrite", "timeLimit"] {
+            for key in ["onConflict", "overwrite", "timeLimit"] {
                 if let Some(v) = p.get(key) {
                     params[key] = v.clone();
                 }
+            }
+            if !scripted && let Some(v) = p.get("approve") {
+                params["approve"] = v.clone();
             }
             // The macro runner gates every step with the document's trust.
             crate::macros::run::run(s, &mac, &params)
@@ -548,7 +554,7 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
             if let Some(why) = why {
                 let key = (doc, approval_key(&id, &params));
                 if !s.macro_approvals.contains(&key) {
-                    if bool_param(p, "approve") != Some(true) {
+                    if scripted || bool_param(p, "approve") != Some(true) {
                         return Err(EngineError::Approve(format!("Run {id} from '{name}'? It {why}{}.", path_note(&params))));
                     }
                     s.macro_approvals.insert(key);

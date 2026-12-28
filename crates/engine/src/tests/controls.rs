@@ -845,3 +845,24 @@ fn a_link_to_another_sheet_obeys_that_sheets_protection() {
     assert!(err(s.execute("control.format", json!({"id": c, "link": "Nowhere!B1"}))).contains("isn't a cell of this workbook"));
     assert_eq!(control(&s, c).link.as_deref(), Some("Data!$B$1"));
 }
+
+/// A stored script's `control.press` step cannot supply the approval a button's command asks for,
+/// and its press leaves no approval cached for a later direct press (CodeRabbit, #3412).
+#[test]
+fn a_script_cannot_approve_a_button_action() {
+    let mut s = s();
+    let b = id(&s.execute("insert.button", json!({"command": "cell.set", "params": {"cell": "A1", "input": "7"}})).unwrap());
+    s.execute("automate.newScript", json!({"name": "Press", "commands": [{"command": "control.press", "params": {"id": b, "approve": true}}]}))
+        .unwrap();
+    s.doc_mut().unwrap().trust = Trust::FromFile;
+    let refused = err(s.execute("automate.runScript", json!({"name": "Press"})));
+    assert!(refused.contains("came with a workbook you opened"), "{refused}");
+    assert_eq!(v(&s, "A1"), Value::Empty, "the button's command never ran");
+    assert!(matches!(s.execute("control.press", json!({"id": b})), Err(EngineError::Approve(_))), "no approval was cached");
+    // The person's own approval runs it and is remembered for the session.
+    s.execute("control.press", json!({"id": b, "approve": true})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(7.0));
+    s.execute("cell.set", json!({"cell": "A1", "input": ""})).unwrap();
+    s.execute("control.press", json!({"id": b})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(7.0), "the person's approval stays for the session");
+}

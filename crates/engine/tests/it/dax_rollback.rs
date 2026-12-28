@@ -415,3 +415,19 @@ fn a_closed_groups_recording_owner_is_only_the_steps_it_owns() {
     assert!(s.documents().is_empty());
     assert!(!status(&mut s)["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "AfterClose"));
 }
+
+/// Rows wider than the table's columns — which `dataModel.load` accepts — come back on rollback
+/// instead of blocking the row inverse (CodeRabbit, #3412).
+#[test]
+fn a_load_rollback_restores_rows_wider_than_the_columns() {
+    let wide = r#"{"tables":[{"name":"K","columns":[{"name":"C","data_type":"Int64"}],"rows":[[1,99]]}],"relationships":[],"measures":[]}"#;
+    let narrow = r#"{"tables":[{"name":"K","columns":[{"name":"C","data_type":"Int64"}],"rows":[[2]]}],"relationships":[],"measures":[]}"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, wide);
+    let a = s.group_begin("A").expect("group A");
+    load(&mut s, narrow);
+    s.group_rollback(a).expect("roll back A");
+    let sum = s.execute("dataModel.evaluate", json!({"formula": "SUM(K[C])"})).expect("evaluate");
+    assert_eq!(sum["value"].as_f64(), Some(1.0), "the loader-accepted row came back: {sum}");
+}

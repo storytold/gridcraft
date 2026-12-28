@@ -216,3 +216,22 @@ fn formatting_rejects_unknown_measures_and_bad_parameters() {
     // Formatting is a measure operation: a column is not a measure, and the model has no such measure.
     assert!(s.execute("dataModel.setFormat", json!({"name": "Amount", "format": "0.0"})).is_err());
 }
+
+/// A negative DateTime serial shows the same clock with a clock-only section as with a calendar
+/// one: the fraction of the day its floor leaves (CodeRabbit, #3412).
+#[test]
+fn a_negative_datetime_shows_the_same_clock_in_clock_and_calendar_formats() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{"tables":[{"name":"T","columns":[{"name":"When","data_type":"DateTime"}],"rows":[[{"$dateTime":-0.25}]]}],"relationships":[],"measures":[{"name":"Earliest","formula":"MIN(T[When])","table":"T"}]}"#}),
+    )
+    .expect("load model");
+    s.execute("dataModel.setFormat", json!({"name": "Earliest", "format": "0;hh:mm"})).expect("clock format");
+    let clock = s.execute("dataModel.evaluate", json!({"measure": "Earliest"})).expect("evaluate");
+    assert_eq!(clock["display"], json!("18:00"));
+    s.execute("dataModel.setFormat", json!({"name": "Earliest", "format": "0;yyyy-mm-dd hh:mm"})).expect("calendar format");
+    let calendar = s.execute("dataModel.evaluate", json!({"measure": "Earliest"})).expect("evaluate");
+    assert!(calendar["display"].as_str().is_some_and(|text| text.ends_with(" 18:00")), "the calendar format shows the same clock: {calendar}");
+    assert_eq!(clock["value"], calendar["value"], "the stored serial is unchanged");
+}
