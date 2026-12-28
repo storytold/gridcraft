@@ -238,9 +238,10 @@ for a cell without a formula) are included for selections up to 100,000 cells. E
 hidden ones) and `context.names` (`[{name, scope, hidden, refersTo}]`, at most 10,000, with
 `namesTruncated: true` when there were more). The plugin answers with engine
 commands to run. They are the same commands the CLI, MCP and control channel use (see
-`gridcraft-cli commands`), except `plugins.*`, `edit.undo`/`edit.redo`, `file.new`/`file.open`/
-`file.close`, `window.activate`/`window.close`, and `collab.join`/`collab.share`/`collab.leave`;
-host-sync batches refuse those before running anything. GridCraft runs them in order, as **one undoable
+`gridcraft-cli commands`), except `plugins.*`, `file.export*`, `file.new`, `file.open`, `file.close`,
+`file.save`, `file.saveAs`, `edit.undo`/`edit.redo`, `window.activate`/`window.close`,
+`view.switchWindows`/`view.hideWindow`/`view.unhideWindow`, `collab.join`/`collab.share`/`collab.leave`,
+and `automate.runScript`; host-sync batches refuse those before running anything. GridCraft runs them in order, as **one undoable
 step**: if any fails, the workbook goes back to how it was and the error is shown. Settings saved
 through `host/sync` live in the settings store, not the workbook: undo restores the workbook but
 does not roll back a settings save. `message` is
@@ -500,7 +501,7 @@ code from workbooks (R, Python) runs into: it can decide per workbook what its f
 ```
 
 `path` is the local file the workbook was opened from or last saved to (absolute), `null` for a
-workbook without one (a new Book1, an imported `.ods`, a sample); `name` is what the title bar
+workbook without one (a new Book1, a sample); `name` is what the title bar
 shows; `id` is an opaque text that stays the same for the workbook while GridCraft runs, saved or
 not, and is never reused for another workbook in that run. So a plugin can key trust on `path`,
 or on `id` for a workbook with no file. The same `id` is in `context.document` (`commands/run`,
@@ -515,9 +516,9 @@ When a workbook is opened from a local file, GridCraft reads it, sends `events/d
 {path, name, id}` to the plugins that declared it, **waits for each one's answer (at most 10 s)**,
 and only then calculates the workbook. Guaranteed: no formula of a workbook opened from a file
 calls a plugin function before every plugin that declared `documentOpened` answered that event or
-timed out, and those calls carry the event's `id` (and `path`, unless the file was imported).
-Events queued before it are delivered first. Not covered: a plugin whose own command opened the file
-(`file.open` among its reply's commands) is busy, so it gets the event afterwards, as before; a
+timed out, and those calls carry the event's `id` and `path`.
+Events queued before it are delivered first. Not covered: a plugin that is already busy when the file
+opens (for example handling another command) gets the event afterwards, as before; a
 plugin that takes longer than 10 s (or fails) doesn't hold the workbook up, its timeout counts as a
 failure, and the calculation goes ahead; and workbooks that aren't opened from a file (new, samples,
 `file.open {base64}`) get no event. The plugin must not wait for the user while it answers.

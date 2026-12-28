@@ -200,12 +200,12 @@ impl Run<'_> {
     }
 
     /// Calls `f` until it answers `Some` or `ms` milliseconds have elapsed, including the time
-    /// each call takes.
+    /// each call takes. A result that arrives after the deadline counts as a timeout.
     pub fn wait<T>(&mut self, ms: u64, mut f: impl FnMut(&mut Self) -> Result<Option<T>, Abort>) -> Result<Option<T>, Abort> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
         loop {
             if let Some(v) = f(self)? {
-                return Ok(Some(v));
+                return Ok((std::time::Instant::now() <= deadline).then_some(v));
             }
             if std::time::Instant::now() >= deadline {
                 return Ok(None);

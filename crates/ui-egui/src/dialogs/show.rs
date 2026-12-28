@@ -601,6 +601,13 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     }
     if !open
         && !confirm
+        && d.name == "openPassword"
+        && let Some(path) = d.values.get("path").and_then(Json::as_str)
+    {
+        crate::plugin_ui::cancel_pending_follow(app, path);
+    }
+    if !open
+        && !confirm
         && let Err(e) = end_pick(app, &mut d)
     {
         // Cancelled or closed: back to the sheet and selection from before picking. A confirmed

@@ -237,8 +237,9 @@ pub struct Panes {
     pub open: Vec<OfficePane>,
     /// Which of `open` shows.
     pub current: usize,
-    /// Pages running a function command (no pane): key, add-in, function file URL.
-    pub function_pages: Vec<(String, String, String)>,
+    /// Pages running a function command (no pane): key, add-in, function file URL, and the
+    /// workbook whose function command owns the page.
+    pub function_pages: Vec<(String, String, String, Option<u64>)>,
     /// Function commands not finished yet.
     pub calls: Vec<FunctionCall>,
     next_call: u64,
@@ -289,15 +290,16 @@ pub fn run_function(app: &mut SheetApp, plugin: String, url: String, function: S
         return;
     }
     host.load_hidden(&k, &url);
+    let doc = app.session.active().map(|d| d.uid);
     if !app.office.function_pages.iter().any(|(fk, ..)| *fk == k) {
-        app.office.function_pages.push((k.clone(), plugin.clone(), url.clone()));
+        app.office.function_pages.push((k.clone(), plugin.clone(), url.clone(), doc));
     }
     app.office.next_call = app.office.next_call.wrapping_add(1);
     let id = app.office.next_call;
     app.office.calls.push(FunctionCall {
         id,
         key: k,
-        doc: app.session.active().map(|d| d.uid),
+        doc,
         plugin,
         function,
         control,
@@ -406,7 +408,7 @@ pub fn list(app: &SheetApp) -> Json {
             "visible": o.shown.as_deref() == Some(p.key.as_str()), "ready": o.ready.contains(&p.key), "current": i == o.current,
         })
     });
-    let functions = o.function_pages.iter().map(|(k, plugin, url)| {
+    let functions = o.function_pages.iter().map(|(k, plugin, url, _)| {
         json!({"key": k, "plugin": plugin, "url": url, "title": "", "kind": "function", "visible": false, "ready": o.ready.contains(k), "current": false})
     });
     Json::Array(panes.chain(functions).collect())
@@ -423,7 +425,7 @@ pub fn find_page(app: &SheetApp, pane: &str) -> Option<String> {
     current
         .or_else(|| o.open.iter().find(|p| p.plugin == pane))
         .map(|p| p.key.clone())
-        .or_else(|| o.function_pages.iter().find(|(_, p, _)| p == pane).map(|(k, ..)| k.clone()))
+        .or_else(|| o.function_pages.iter().find(|(_, p, _, _)| p == pane).map(|(k, ..)| k.clone()))
 }
 
 /// Runs `script` in the page `key` for the control channel; `reply` gets
@@ -551,8 +553,16 @@ pub fn pump(app: &mut SheetApp) {
             .iter()
             .find(|p| p.key == k)
             .map(|p| p.plugin.clone())
-            .or_else(|| app.office.function_pages.iter().find(|(fk, ..)| *fk == k).map(|(_, p, _)| p.clone()));
-        let answer = answer(app, plugin.as_deref(), &text);
+            .or_else(|| app.office.function_pages.iter().find(|(fk, ..)| *fk == k).map(|(_, p, _, _)| p.clone()));
+        let page_doc = app.office.function_pages.iter().find(|(fk, ..)| *fk == k).map(|(_, _, _, doc)| *doc);
+        let answer = if let Some(doc) = page_doc
+            && doc != app.session.active().map(|d| d.uid)
+        {
+            let id = serde_json::from_str::<Json>(&text).ok().and_then(|m| m.get("id").cloned()).unwrap_or(Json::Null);
+            json!({"id": id, "error": {"code": "GeneralException", "message": "the workbook that started this function is no longer active"}})
+        } else {
+            answer(app, plugin.as_deref(), &text)
+        };
         if let Some(host) = app.services.office.as_mut() {
             host.reply(&k, &answer.to_string());
         }
@@ -602,8 +612,8 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         .office
         .function_pages
         .iter()
-        .filter(|(_, plugin, _)| !gridcraft_engine::plugin::get(plugin).is_some_and(|q| q.active()))
-        .map(|(k, _, _)| k.clone())
+        .filter(|(_, plugin, _, _)| !gridcraft_engine::plugin::get(plugin).is_some_and(|q| q.active()))
+        .map(|(k, _, _, _)| k.clone())
         .collect();
     for k in gone_keys {
         if let Some(host) = app.services.office.as_mut() {
@@ -611,7 +621,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         }
         app.office.ready.remove(&k);
         app.office.calls.retain(|c| c.key != k);
-        app.office.function_pages.retain(|(fk, _, _)| *fk != k);
+        app.office.function_pages.retain(|(fk, _, _, _)| *fk != k);
     }
     let covered = app.backstage.is_some()
         || app.dialog.is_some()

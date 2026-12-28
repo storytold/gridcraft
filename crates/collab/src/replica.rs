@@ -202,6 +202,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
+/// An independent document with the same root types, used to validate incoming updates before
+/// they reach the shared document.
+fn shadow_doc(client_id: u64) -> Doc {
+    let mut options = Options::with_client_id(yrs::block::ClientID::new(client_id));
+    options.skip_gc = true;
+    let doc = Doc::with_options(options);
+    doc.get_or_insert_array("sheets");
+    doc.get_or_insert_map("book");
+    doc.get_or_insert_map("meta");
+    doc.get_or_insert_map("styles");
+    doc.get_or_insert_map("names");
+    doc.get_or_insert_array(crate::chat::ROOT);
+    doc.get_or_insert_map(crate::chat::META);
+    doc
+}
+
 fn origin_is(txn: &TransactionMut, name: &str) -> bool {
     txn.origin().is_some_and(|o| *o == Origin::from(name))
 }
@@ -527,6 +543,10 @@ fn unique_name(want: &str, taken: &HashSet<String>) -> String {
 /// A shared workbook: the Yjs document, kept in step with the engine's model.
 pub struct Replica {
     doc: Doc,
+    /// Independent mirror of `doc` for update validation without rebuilding the whole state.
+    shadow: Doc,
+    /// Updates observed on `doc`, waiting to be replayed onto `shadow`.
+    shadow_pending: Arc<Mutex<Vec<Vec<u8>>>>,
     client_id: u64,
     undo: UndoManager,
     changes: Arc<Mutex<Changes>>,
@@ -567,14 +587,18 @@ impl Replica {
         let doc = Doc::with_options(options);
         let changes: Arc<Mutex<Changes>> = Default::default();
         let outbox: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
+        let shadow_pending: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
         let ob = outbox.clone();
+        let sp = shadow_pending.clone();
         if let Err(e) = doc.observe_update_v1("gridcraft/out", move |txn, e| {
+            lock(&sp).push(e.update.clone());
             if !origin_is(txn, REMOTE) {
                 lock(&ob).push(e.update.clone());
             }
         }) {
             log::warn!("collab: can't observe updates: {e}");
         }
+        let shadow = shadow_doc(client_id);
         let sheets = doc.get_or_insert_array("sheets");
         let book = doc.get_or_insert_map("book");
         let meta = doc.get_or_insert_map("meta");
@@ -637,6 +661,8 @@ impl Replica {
         undo.expand_scope(&doc, &names);
         Replica {
             doc,
+            shadow,
+            shadow_pending,
             client_id,
             undo,
             changes,
@@ -1410,55 +1436,97 @@ impl Replica {
 
     // ------------------------------------------------------------ remote changes
 
+    /// Runs pending observed updates onto the shadow document, or rebuilds it if a replay fails.
+    fn sync_shadow(&mut self) {
+        let updates: Vec<Vec<u8>> = std::mem::take(&mut *lock(&self.shadow_pending));
+        if updates.is_empty() {
+            return;
+        }
+        let shadow = &self.shadow;
+        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut txn = shadow.transact_mut();
+            for update in &updates {
+                if let Ok(u) = Update::decode_v1(update)
+                    && txn.apply_update(u).is_err()
+                {
+                    return false;
+                }
+            }
+            true
+        }));
+        if !matches!(ok, Ok(true)) {
+            self.rebuild_shadow();
+        }
+    }
+
+    /// Rebuilds the shadow from the shared document (used after an invalid candidate update or a
+    /// failed replay).
+    fn rebuild_shadow(&mut self) {
+        lock(&self.shadow_pending).clear();
+        let shadow = shadow_doc(self.client_id);
+        let state = self.doc.transact().encode_state_as_update_v1(&StateVector::default());
+        if let Ok(u) = Update::decode_v1(&state) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut txn = shadow.transact_mut();
+                let _ = txn.apply_update(u);
+            }));
+        }
+        self.shadow = shadow;
+    }
+
+    /// Checks the `meta` map that `update` would produce on top of the current document.
+    /// This catches overwrites encoded without the parent name `meta`.
+    fn validate_metadata(&mut self, update: &[u8]) -> Result<(), CollabError> {
+        let Ok(u) = Update::decode_v1(update) else { return Ok(()) };
+        self.sync_shadow();
+        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut txn = self.shadow.transact_mut();
+            txn.apply_update(u).is_ok()
+        }));
+        if !matches!(applied, Ok(true)) {
+            self.rebuild_shadow();
+            return Ok(());
+        }
+        let had_meta = {
+            let before = self.doc.transact();
+            before.get_map("meta").is_some_and(|m| {
+                out_str(m.get(&before, "app")).is_some()
+                    || schema_number(m.get(&before, "schema")).is_some()
+                    || out_str(m.get(&before, "title")).is_some()
+            })
+        };
+        let result = {
+            let txn = self.shadow.transact();
+            match txn.get_map("meta") {
+                None => {
+                    if had_meta {
+                        Err(CollabError::Mismatch { app: "a document without meta".into(), schema: 0 })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Some(meta) => {
+                    let app = out_str(meta.get(&txn, "app"));
+                    let schema = schema_number(meta.get(&txn, "schema"));
+                    match (app, schema) {
+                        (Some(a), Some(s)) if &*a == APP && s == u64::from(SCHEMA) => Ok(()),
+                        (None, None) if !had_meta => Ok(()),
+                        (a, s) => Err(CollabError::Mismatch { app: a.map(|a| a.to_string()).unwrap_or_else(|| "another app".into()), schema: s.unwrap_or(0) }),
+                    }
+                }
+            }
+        };
+        if result.is_err() {
+            self.rebuild_shadow();
+        }
+        result
+    }
+
     /// Applies a remote update (sync step 2 or an incremental update) to the shared document.
     /// The model follows at the next [`Replica::refresh`]. An update that skips some of a peer's
     /// changes (they were lost, or arrive later) waits until the gap is filled, by a later update
     /// or a sync step 2 (see [`Replica::has_gaps`]): applied early, its changes inside existing
     /// shared types wouldn't be reported.
-    /// Checks the `meta` map that `update` would produce on top of the current document.
-    /// This catches overwrites encoded without the parent name `meta`.
-    fn validate_metadata(&self, update: &[u8]) -> Result<(), CollabError> {
-        let Ok(u) = Update::decode_v1(update) else { return Ok(()) };
-        // `Doc: Clone` shares its store, so build an independent scratch document from the
-        // current state before applying the candidate update to it.
-        let state = self.doc.transact().encode_state_as_update_v1(&StateVector::default());
-        let Ok(state) = Update::decode_v1(&state) else { return Ok(()) };
-        let scratch = Doc::new();
-        {
-            let mut txn = scratch.transact_mut();
-            if txn.apply_update(state).is_err() {
-                return Ok(());
-            }
-        }
-        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut txn = scratch.transact_mut();
-            txn.apply_update(u).is_ok()
-        }));
-        if !matches!(applied, Ok(true)) {
-            return Ok(());
-        }
-        let txn = scratch.transact();
-        let before = self.doc.transact();
-        let had_meta = before.get_map("meta").is_some_and(|m| {
-            out_str(m.get(&before, "app")).is_some()
-                || schema_number(m.get(&before, "schema")).is_some()
-                || out_str(m.get(&before, "title")).is_some()
-        });
-        let Some(meta) = txn.get_map("meta") else {
-            if had_meta {
-                return Err(CollabError::Mismatch { app: "a document without meta".into(), schema: 0 });
-            }
-            return Ok(());
-        };
-        let app = out_str(meta.get(&txn, "app"));
-        let schema = schema_number(meta.get(&txn, "schema"));
-        match (app, schema) {
-            (Some(a), Some(s)) if &*a == APP && s == u64::from(SCHEMA) => Ok(()),
-            (None, None) if !had_meta => Ok(()),
-            (a, s) => Err(CollabError::Mismatch { app: a.map(|a| a.to_string()).unwrap_or_else(|| "another app".into()), schema: s.unwrap_or(0) }),
-        }
-    }
-
     pub fn apply_update(&mut self, update: &[u8]) -> Result<(), CollabError> {
         if update.len() > crate::MAX_UPDATE {
             return Err(CollabError::TooLarge { size: update.len(), limit: crate::MAX_UPDATE });
@@ -1466,9 +1534,8 @@ impl Replica {
         let u = Update::decode_v1(update).map_err(|e| CollabError::Corrupt(e.to_string()))?;
         // An incremental overwrite of an existing `meta` entry encodes the entry's origin ID,
         // not the parent name `meta`, so the byte filter below cannot see it. Apply the update
-        // to a clone of the current document first and reject it when the resulting `meta` is
-        // another app/schema; only a valid update reaches the shared document.
-        self.validate_metadata(update)?;
+        // to the validation mirror first and reject it when the resulting `meta` is another
+        // app/schema; only a valid update reaches the shared document.
         foreign_meta(update)?;
         if self.gap(&u) {
             // A resend of the same update is already waiting; keep one copy.
@@ -1487,7 +1554,11 @@ impl Replica {
             self.held.push(update.to_vec());
             return Ok(());
         }
-        self.integrate(u)?;
+        self.validate_metadata(update)?;
+        if let Err(e) = self.integrate(u) {
+            self.rebuild_shadow();
+            return Err(e);
+        }
         // Updates that waited for this one.
         loop {
             let ready = self.held.iter().position(|h| Update::decode_v1(h).is_ok_and(|u| !self.gap(&u)));
@@ -1500,10 +1571,11 @@ impl Replica {
                 self.repair.merge(end_clocks(&h));
                 continue;
             }
-            if let Ok(u) = Update::decode_v1(&h)
-                && let Err(e) = self.integrate(u)
-            {
-                log::warn!("collab: a held update failed: {e}");
+            if let Ok(u) = Update::decode_v1(&h) {
+                if let Err(e) = self.integrate(u) {
+                    self.rebuild_shadow();
+                    log::warn!("collab: a held update failed: {e}");
+                }
             }
         }
         Ok(())
@@ -1709,7 +1781,6 @@ impl Replica {
             .filter(|s| txn.get_map(root_name(s).as_str()).is_some_and(|m| m.len(txn) > 0))
             .map(|s| s.to_string())
             .collect();
-        out.truncate(4_096);
         if out.is_empty() {
             out.push(FALLBACK_SHEET.to_string());
         }
@@ -2126,8 +2197,14 @@ fn read_names<R: ReadTxn>(txn: &R, wb: &mut Workbook, sheet_ids: &[String]) {
                 let key = k.to_string();
                 let mut n: gridcraft_model::DefinedName = serde_json::from_str(&out_str(Some(v))?).ok()?;
                 if !n.name.is_empty() && n.scope.is_some() {
-                    let scope = key.rsplit_once('@')?.1;
-                    n.scope = sheet_ids.iter().position(|id| id.as_str() == scope).or_else(|| scope.parse::<usize>().ok());
+                    let (_, scope) = key.rsplit_once('@')?;
+                    n.scope = sheet_ids
+                        .iter()
+                        .position(|id| id.as_str() == scope)
+                        .or_else(|| scope.parse::<usize>().ok().filter(|i| *i < sheet_ids.len()));
+                    if n.scope.is_none() {
+                        return None;
+                    }
                 }
                 Some((key, n))
             })
@@ -2167,7 +2244,7 @@ fn match_sheets(base: &Workbook, cur: &Workbook) -> Vec<Option<usize>> {
         if out.get(i).copied().flatten().is_some() {
             continue;
         }
-        if let Some(j) = base.sheets.iter().enumerate().position(|(j, b)| !used[j] && b.uid == s.uid) {
+        if let Some(j) = base.sheets.iter().enumerate().position(|(j, b)| !used[j] && b.uid.get() == s.uid.get()) {
             out[i] = Some(j);
             used[j] = true;
         }

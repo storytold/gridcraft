@@ -73,7 +73,7 @@ Requirement sets reported as supported (`isSetSupported`, and the manifest check
 
 | Set | Version | How much of it |
 |---|---|---|
-| ExcelApi | 1.4 | **A subset**: the objects in the table below. It is reported so that add-ins written for ExcelApi 1.1–1.4 load; what's missing (charts, bindings, object events on worksheets, pivot tables…) throws `NotImplemented` when used |
+| ExcelApi | 1.4 | **A subset**: the objects in the table below. It is reported so that add-ins written for ExcelApi 1.1–1.4 load; the explicit unsupported-method stubs throw `NotImplemented` when called. Absent API objects and properties (charts, bindings, object events on worksheets, pivot tables…) are not present on the proxies and can produce ordinary JavaScript errors such as `TypeError` |
 | AddinCommands | 1.1 | All: ShowTaskpane and ExecuteFunction commands |
 | DocumentEvents | 1.1 | All: `addHandlerAsync`/`removeHandlerAsync` with `DocumentSelectionChanged` |
 | Settings, Selection, TextCoercion, MatrixCoercion | 1.1 | All |

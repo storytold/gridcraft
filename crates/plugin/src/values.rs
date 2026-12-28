@@ -23,8 +23,26 @@ use serde_json::{Value as Json, json};
 
 /// Most cells sent to or accepted from a plugin in one call.
 pub const MAX_CELLS: usize = 1_000_000;
+/// Most text bytes across one call's arguments, before building the JSON request.
+pub const MAX_ARG_BYTES: usize = 16 << 20;
 /// Excel's cell text limit.
 const MAX_TEXT: usize = 32_767;
+
+/// Whether the arguments' text fits the cumulative byte budget for one call.
+pub fn within_arg_limit(args: &[Value]) -> bool {
+    fn add(v: &Value, total: &mut usize) -> bool {
+        match v {
+            Value::Text(t) => {
+                *total = total.saturating_add(t.len());
+                *total <= MAX_ARG_BYTES
+            }
+            Value::Array(a) => a.data.iter().all(|x| add(x, total)),
+            _ => true,
+        }
+    }
+    let mut total = 0;
+    args.iter().all(|a| add(a, &mut total))
+}
 
 pub fn to_json(v: &Value) -> Json {
     match v {

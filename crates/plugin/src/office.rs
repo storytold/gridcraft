@@ -676,13 +676,17 @@ pub fn https_origin(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end];
-    if authority.is_empty() || authority.starts_with(':') || authority.contains(char::is_whitespace) {
+    if authority.is_empty()
+        || authority.starts_with(':')
+        || authority.contains(char::is_whitespace)
+        || authority.contains('@')
+    {
         return None;
     }
     let mut authority = authority.to_string();
     if let Some(bracketed) = authority.strip_prefix('[') {
         let (inside, after) = bracketed.split_once(']')?;
-        if inside.is_empty() {
+        if inside.parse::<std::net::Ipv6Addr>().is_err() {
             return None;
         }
         if let Some(port) = after.strip_prefix(':') {
@@ -695,13 +699,26 @@ pub fn https_origin(url: &str) -> Option<String> {
         } else if !after.is_empty() {
             return None;
         }
-    } else if let Some((_, port)) = authority.rsplit_once(':') {
-        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+    } else {
+        let (host, port) = if let Some((host, port)) = authority.rsplit_once(':') {
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+                return None;
+            }
+            (host, if port == "443" { None } else { Some(port) })
+        } else {
+            (authority.as_str(), None)
+        };
+        if host.is_empty()
+            || host.split('.').any(|label| label.is_empty())
+            || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        {
             return None;
         }
-        if port == "443" {
-            authority = authority.strip_suffix(":443").unwrap_or(&authority).to_string();
-        }
+        let norm = match port {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_string(),
+        };
+        authority = norm;
     }
     Some(format!("https://{}", authority.to_ascii_lowercase()))
 }
@@ -714,5 +731,19 @@ mod origin_tests {
         assert_eq!(super::https_origin("https://[::1]:443/pane.html").as_deref(), Some("https://[::1]"));
         assert_eq!(super::https_origin("https://[::1]:8443/pane.html").as_deref(), Some("https://[::1]:8443"));
         assert!(super::https_origin("https://[::1]:bad/").is_none());
+        assert!(super::https_origin("https://[::1/").is_none());
+        assert!(super::https_origin("https://[not-ipv6]/").is_none());
+    }
+
+    #[test]
+    fn https_origin_requires_a_valid_host() {
+        assert_eq!(super::https_origin("https://Example.COM:443/a").as_deref(), Some("https://example.com"));
+        assert_eq!(super::https_origin("https://example.com:8443/a").as_deref(), Some("https://example.com:8443"));
+        assert!(super::https_origin("https://@/pane.html").is_none(), "an authority without a host is rejected");
+        assert!(super::https_origin("https://user@example.com/").is_none());
+        assert!(super::https_origin("https://./").is_none());
+        assert!(super::https_origin("https://a..b/").is_none());
+        assert!(super::https_origin("https://a b/").is_none());
+        assert!(super::https_origin("https://:443/").is_none());
     }
 }

@@ -999,7 +999,7 @@ impl Plugin {
 
     /// Calls one of the plugin's functions. Errors become `#VALUE!` (logged).
     fn call_function(&self, decl: &FunctionDecl, args: &[Value]) -> Value {
-        if values::cell_count(args) > values::MAX_CELLS {
+        if values::cell_count(args) > values::MAX_CELLS || !values::within_arg_limit(args) {
             return Value::Error(CellError::Value);
         }
         let args_json: Vec<Json> = args.iter().map(values::to_json).collect();
@@ -1020,7 +1020,11 @@ impl Plugin {
         let timeout = Duration::from_millis(decl.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(1, MAX_TIMEOUT_MS));
         match self.request("functions/call", json!({"name": decl.name, "args": args_json, "document": document}), timeout) {
             Ok(result) => {
-                let (v, blanks) = values::from_json_result(result.get("value").unwrap_or(&Json::Null));
+                let Some(value) = result.get("value") else {
+                    log::warn!("plugin {}: {}: the reply has no `value`", self.manifest.id, decl.name);
+                    return Value::Error(CellError::Value);
+                };
+                let (v, blanks) = values::from_json_result(value);
                 if blanks {
                     gridcraft_calc::external::note_blanks_from(&decl.name);
                 }
@@ -1515,8 +1519,8 @@ pub fn set_enabled(id: &str, on: bool) -> Result<bool, String> {
     } else {
         plugin.enabled.store(false, std::sync::atomic::Ordering::Relaxed);
         plugin.stop();
-        lock(&plugin.cache).clear();
         plugin.invalidated.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        lock(&plugin.cache).clear();
     }
     log::info!("plugin {id} turned {}", if on { "on" } else { "off" });
     // Registers or unregisters its functions, and blocks or unblocks the plugins that need it.

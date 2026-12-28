@@ -129,9 +129,18 @@ pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
             app.pending_doc_label = Some((o.path.clone(), label.clone()));
         }
         if !app.open_path(&o.path) {
-            // A pending password dialog (or a failed open) leaves the old workbook active.
-            // Keep the rest of the response; `after_open` replays it only after success.
-            app.pending_plugin_follow = Some((plugin.to_string(), r.clone()));
+            // A pending password dialog keeps the rest of the response (without `open`, so the
+            // replay does not open the workbook again); `after_open` replays it for the same path.
+            // A permanent open failure drops it.
+            if app.dialog.as_ref().is_some_and(|d| d.name() == "openPassword") {
+                let mut rest = r.clone();
+                if let Some(obj) = rest.as_object_mut() {
+                    obj.remove("open");
+                }
+                app.pending_plugin_follow = Some((plugin.to_string(), o.path.clone(), rest));
+            } else {
+                app.pending_plugin_follow = None;
+            }
             return;
         }
         // The label shows where the app shows the document's location (the status bar). GridCraft
@@ -148,6 +157,12 @@ pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
             }
         }
     }
+    follow_after_open(app, plugin, r);
+}
+
+/// Performs the actions of a plugin command's response that follow its `open` (already validated
+/// by the engine and already handled): `collab.join` and `dialog`.
+pub fn follow_after_open(app: &mut SheetApp, plugin: &str, r: &Json) {
     // Protocol 2: the room the transport's command set up (its Share or Join). The invitation
     // it returned (`result.link`) is kept for the title bar's Share › Copy invitation.
     if let Some(join) = r.get("collab").and_then(|c| c.get("join")).filter(|j| j.is_object()) {
@@ -839,11 +854,20 @@ fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched, force
         },
         None => err,
     };
+    let previous_owner = previous.as_ref().and_then(|dir| std::fs::read_to_string(dir.join(".install-owner")).ok());
     let (dir, old, token) = match fetched.unpack_keep_old(&root) {
         Ok(v) => v,
-        // The unpack failed before this installer owned the managed path; do not reload whatever
-        // another installer may have published there.
-        Err(e) => return Err(e),
+        // The unpack failed before this installer owned the managed path. Reload the predecessor
+        // only if its folder still holds the install it was unloaded from.
+        Err(e) => {
+            if let Some(dir) = previous.as_deref()
+                && dir.exists()
+                && std::fs::read_to_string(dir.join(".install-owner")).ok() == previous_owner
+            {
+                return Err(restore(app, e));
+            }
+            return Err(e);
+        }
     };
     match load_unpacked(app, &dir, force) {
         Ok(info) => {
@@ -858,6 +882,22 @@ fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched, force
                 Err(restore) => format!("{e}; restoring the previous install failed: {restore}"),
             })
         }
+    }
+}
+
+/// Takes the pending plugin follow only when `path` is the workbook it was waiting for.
+pub fn take_pending_follow(pending: &mut Option<(String, String, Json)>, path: Option<&str>) -> Option<(String, Json)> {
+    let matches = pending.as_ref().is_some_and(|(_, want, _)| path == Some(want.as_str()));
+    if matches { pending.take().map(|(plugin, _, r)| (plugin, r)) } else { None }
+}
+
+/// Drops a pending plugin follow when the password dialog for its workbook was cancelled.
+pub fn cancel_pending_follow(app: &mut SheetApp, path: &str) {
+    if app.pending_plugin_follow.as_ref().is_some_and(|(_, want, _)| want == path) {
+        app.pending_plugin_follow = None;
+    }
+    if app.pending_doc_label.as_ref().is_some_and(|(want, _)| want == path) {
+        app.pending_doc_label = None;
     }
 }
 
@@ -1278,5 +1318,62 @@ mod tests {
         plugin::unload("t.ui.dependent");
         plugin::unload("t.ui.target");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn pending_follow_matches_the_opened_path_only() {
+        let mut pending = Some(("p".to_string(), "/a.xlsx".to_string(), json!({"dialog": {"kind": "message"}})));
+        assert!(take_pending_follow(&mut pending, Some("/b.xlsx")).is_none());
+        assert!(pending.is_some(), "an unrelated open leaves the pending follow intact");
+        let (plugin, rest) = take_pending_follow(&mut pending, Some("/a.xlsx")).expect("the requested path replays it");
+        assert_eq!(plugin, "p");
+        assert!(rest.get("open").is_none(), "the replay carries only the actions after open");
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn cancelling_a_password_dialog_drops_its_pending_follow() {
+        let mut a = app();
+        a.pending_plugin_follow = Some(("p".to_string(), "/a.xlsx".to_string(), json!({})));
+        a.pending_doc_label = Some(("/a.xlsx".to_string(), "label".to_string()));
+        cancel_pending_follow(&mut a, "/b.xlsx");
+        assert!(a.pending_plugin_follow.is_some());
+        cancel_pending_follow(&mut a, "/a.xlsx");
+        assert!(a.pending_plugin_follow.is_none());
+        assert!(a.pending_doc_label.is_none());
+    }
+
+    #[test]
+    fn a_failed_unpack_keeps_the_previous_registration() {
+        let _g = test_lock();
+        let root = temp_dir("root_dup");
+        let old_dir = temp_dir("old_dup");
+        plugin::install::set_install_dir(Some(root.clone()));
+        std::fs::write(
+            old_dir.join("plugin.json"),
+            json!({"id": "t.ui.dupunpack", "name": "Dup", "version": "1.0.0", "run": {"command": "true"}}).to_string(),
+        )
+        .unwrap();
+        plugin::load(&old_dir).unwrap();
+        let manifest = json!({"id": "t.ui.dupunpack", "name": "Dup", "version": "2.0.0", "run": {"command": "true"}});
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        out.start_file("plugin.json", opts).unwrap();
+        out.write_all(manifest.to_string().as_bytes()).unwrap();
+        out.start_file("README.txt", opts).unwrap();
+        out.write_all(b"a").unwrap();
+        out.start_file("readme.txt", opts).unwrap();
+        out.write_all(b"b").unwrap();
+        let bytes = out.finish().unwrap().into_inner();
+        let bad = plugin::install::fetched_from_zip(bytes, json!({})).unwrap();
+        let mut a = app();
+        let err = install_fetched(&mut a, &bad, false).expect_err("duplicate paths are refused before the swap");
+        assert!(err.contains("more than one entry"), "{err}");
+        let restored = plugin::get("t.ui.dupunpack").expect("the predecessor stays registered");
+        assert_eq!(restored.manifest.version, "1.0.0");
+        plugin::unload("t.ui.dupunpack");
+        plugin::install::set_install_dir(None);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(old_dir);
     }
 }

@@ -1,8 +1,18 @@
 use gridcraft_core::{CellError, Value};
 use serde_json::json;
 
-use crate::values::{from_json, to_json};
+use crate::values::{MAX_ARG_BYTES, from_json, to_json, within_arg_limit};
 use crate::{Manifest, parse_reply};
+
+#[test]
+fn argument_text_bytes_are_bounded() {
+    let small = Value::Text("x".repeat(1024).into());
+    assert!(within_arg_limit(&[small]));
+    let half = Value::Text("x".repeat(MAX_ARG_BYTES / 2 + 1).into());
+    assert!(!within_arg_limit(&[half.clone(), half.clone()]), "the cumulative byte budget rejects oversized arguments");
+    let array = Value::Array(gridcraft_core::Array::new(1, 2, vec![half, half]).unwrap());
+    assert!(!within_arg_limit(&[array]), "nested array text counts toward the budget");
+}
 
 fn manifest(functions: serde_json::Value) -> String {
     json!({"id": "t.plugin", "name": "T", "run": {"command": "true"}, "functions": functions}).to_string()

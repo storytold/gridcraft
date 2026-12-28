@@ -57,7 +57,7 @@ pub fn pump(app: &mut SheetApp, ctx: &egui::Context) {
     }
     note_moves(app, now);
     for n in app.session.collab_take_notices() {
-        app.status_message = Some((n, now));
+        app.status_message = Some((n, crate::monotonic_ms()));
     }
     if now - app.collab_recovery_at > RECOVERY_MS {
         app.collab_recovery_at = now;
@@ -746,8 +746,8 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
     // A room by name, through any transport.
     ui.add_space(6.0);
     egui::CollapsingHeader::new(lang.tr("Room name and key")).default_open(!(can_share || can_join)).show(ui, |ui| {
-        fn text(ui: &mut Ui, values: &mut serde_json::Map<String, Json>, key: &str, label: &str, password: bool) {
-            let label = ui.label(label);
+        let text = |ui: &mut Ui, values: &mut serde_json::Map<String, Json>, key: &str, label: &str, password: bool| {
+            let label = ui.label(lang.tr(label));
             let mut s = values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
             // Associate the label without replacing the widget role TextEdit chose (`password`
             // keeps the PasswordInput role for screen readers).
@@ -755,7 +755,7 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
             if resp.changed() {
                 values.insert(key.into(), json!(s));
             }
-        }
+        };
         let mode = d.values.get("mode").and_then(Json::as_str).unwrap_or("share").to_string();
         ui.horizontal(|ui| {
             for (value, label) in [("share", "Share this workbook"), ("join", "Join (a new workbook)")] {
@@ -768,7 +768,7 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
         text(ui, &mut d.values, "name", "Your name:", false);
         text(ui, &mut d.values, "color", "Your colour (#RRGGBB):", false);
         let mut encrypt = d.values.get("encrypt").and_then(Json::as_bool).unwrap_or(false);
-        if ui.checkbox(&mut encrypt, "Encrypt end to end (a new room key)").changed() {
+        if ui.checkbox(&mut encrypt, lang.tr("Encrypt end to end (a new room key)")).changed() {
             d.values.insert("encrypt".into(), json!(encrypt));
         }
         text(ui, &mut d.values, "key", "Room key (base64, from the invitation):", true);

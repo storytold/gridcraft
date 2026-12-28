@@ -231,11 +231,38 @@ mod native {
                                     }
                                     continue;
                                 }
+                                // A busy macro's `host/functions/invalidate` request also cannot
+                                // wait for the main loop. Invalidation is safe from any thread, so
+                                // answer it here; a notification still invalidates without a reply.
+                                if busy.load(Ordering::SeqCst) && method == Some("host/functions/invalidate") {
+                                    if meter.hit(start.elapsed().as_secs()) {
+                                        log::warn!("plugin {rid}: more than {} messages a second: stopped", push::FLOOD_RATE);
+                                        flooded = true;
+                                        push::flood(&rid, generation);
+                                        continue;
+                                    }
+                                    let params = msg.get("params").cloned().unwrap_or(Json::Null);
+                                    let answer = crate::invalidate_request(&rid, &params);
+                                    if let Some(id) = msg.get("id") {
+                                        let reply = match answer {
+                                            Ok(result) => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                                            Err(e) => serde_json::json!({
+                                                "jsonrpc": "2.0", "id": id,
+                                                "error": {"code": e.code, "message": e.message, "data": e.data}
+                                            }),
+                                        };
+                                        if let Ok(mut bytes) = serde_json::to_vec(&reply) {
+                                            bytes.push(b'\n');
+                                            let _ = reply_tx.try_send(bytes);
+                                        }
+                                    }
+                                    continue;
+                                }
                                 // `host/log` is an anytime request even while an app request is in
                                 // flight: it belongs on the main loop, not in the active request's
                                 // reply inbox (protocol 1.1 calls stay). `host/message` belongs to
                                 // the request that is busy (a macro or event), which shows it.
-                                let anytime = method.is_some_and(|m| matches!(m, "host/log" | "host/functions/invalidate"));
+                                let anytime = method.is_some_and(|m| matches!(m, "host/log"));
                                 // Protocol 2: what the plugin says on its own goes to the app's
                                 // main loop; other `host/…` requests during an app request are
                                 // answered by that request.

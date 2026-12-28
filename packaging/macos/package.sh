@@ -59,6 +59,7 @@ if [[ "$SKIP_BUILD" = 0 ]]; then
   args=()
   for t in "${TARGETS[@]}"; do args+=(--target "$t"); done
   (cd "$ROOT" && cargo build --release --locked -p gridcraft -p gridcraft-cli "${args[@]}")
+  (cd "$ROOT" && cargo xtask office-js)
 fi
 
 rm -rf "$WORK"

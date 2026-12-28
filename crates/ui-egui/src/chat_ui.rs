@@ -274,15 +274,19 @@ pub fn links(text: &str) -> Vec<(usize, usize)> {
         {
             end -= text.get(..end).and_then(|s| s.chars().next_back()).map(char::len_utf8).unwrap_or(1);
         }
-        // Trim only trailing closing parentheses that don't have a matching opener inside the
-        // link, counting the trailing run once instead of rescanning the whole URL per character.
+        // Trim trailing closing parentheses beyond the URL's unmatched openers, counting the
+        // trailing run once instead of rescanning the whole URL per character.
         let mut run = end;
         while run > start && text.get(..run).is_some_and(|s| s.ends_with(')')) {
             run -= 1;
         }
-        let opens = text.get(start..run).map(|s| s.matches('(').count()).unwrap_or(0);
+        let (opens, inner_closes) = text
+            .get(start..run)
+            .map(|s| (s.matches('(').count(), s.matches(')').count()))
+            .unwrap_or((0, 0));
+        let unmatched = opens.saturating_sub(inner_closes);
         let closers = text.get(run..end).map(|s| s.matches(')').count()).unwrap_or(0);
-        end = run + opens.min(closers);
+        end = run + unmatched.min(closers);
         if end > start + 8 {
             out.push((start, end));
         }
@@ -343,7 +347,17 @@ enum Action {
 }
 
 #[allow(clippy::too_many_arguments)] // The message's context and theme travel together; one call site.
-fn message(ui: &mut Ui, c: &Chat, m: &ChatMessage, me: &str, names: &[String], now: f64, offset: i32, t: &Tokens) -> Option<Action> {
+fn message(
+    ui: &mut Ui,
+    c: &Chat,
+    m: &ChatMessage,
+    me: &str,
+    names: &[String],
+    now: f64,
+    offset: i32,
+    t: &Tokens,
+    lang: crate::i18n::Language,
+) -> Option<Action> {
     let mut open_link: Option<String> = None;
     let mut action = None;
     let inner = ui.horizontal_top(|ui| {
@@ -414,16 +428,16 @@ fn message(ui: &mut Ui, c: &Chat, m: &ChatMessage, me: &str, names: &[String], n
     let id = m.id.clone();
     let mine = m.author.id == me && !m.deleted;
     inner.response.interact(Sense::click()).context_menu(|ui| {
-        if !m.deleted && ui.button("Reply").clicked() {
+        if !m.deleted && ui.button(lang.tr("Reply")).clicked() {
             action = Some(Action::Reply(id.clone()));
         }
-        if !m.deleted && ui.button("Copy Text").clicked() {
+        if !m.deleted && ui.button(lang.tr("Copy Text")).clicked() {
             ui.ctx().copy_text(m.text.clone().unwrap_or_default());
         }
-        if mine && ui.button("Edit").clicked() {
+        if mine && ui.button(lang.tr("Edit")).clicked() {
             action = Some(Action::Edit(id.clone(), m.text.clone().unwrap_or_default()));
         }
-        if mine && ui.button("Delete").clicked() {
+        if mine && ui.button(lang.tr("Delete")).clicked() {
             action = Some(Action::Delete(id.clone()));
         }
     });
@@ -563,7 +577,7 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
                     ui.label(egui::RichText::new(hint).font(theme::ui_font(12.5)).italics().color(t.text_dim));
                 }
                 for m in &c.messages {
-                    if let Some(a) = message(ui, &c, m, &me.id, &names, now, offset, &t) {
+                    if let Some(a) = message(ui, &c, m, &me.id, &names, now, offset, &t, lang) {
                         actions.push(a);
                     }
                     ui.add_space(6.0);
@@ -675,6 +689,9 @@ mod tests {
         let t = "(https://example.org/a_(b))";
         let l: Vec<&str> = links(t).iter().map(|(a, b)| &t[*a..*b]).collect();
         assert_eq!(l, ["https://example.org/a_(b)"], "only the unmatched outer closer is dropped");
+        let t = "(https://example.org/a(b)c)";
+        let l: Vec<&str> = links(t).iter().map(|(a, b)| &t[*a..*b]).collect();
+        assert_eq!(l, ["https://example.org/a(b)c"], "a closed inner parenthesis does not keep the outer closer");
     }
 
     #[test]

@@ -113,7 +113,12 @@ impl Launcher for ProcessLauncher {
         }
         let child = cmd.spawn().map_err(|e| format!("{}: {e}", self.app.display()))?;
         let mut app = Process { child, conn: None, next_id: 0, log: log_path, dead: None, token };
-        app.connect(SocketAddr::from(([127, 0, 0, 1], port)))?;
+        if let Err(e) = app.connect(SocketAddr::from(([127, 0, 0, 1], port))) {
+            if let Err(cleanup) = app.terminate() {
+                return Err(format!("{e} (cleanup: {cleanup})"));
+            }
+            return Err(e);
+        }
         Ok(Box::new(app))
     }
     fn poll_ms(&self) -> u64 {
@@ -145,14 +150,39 @@ impl Process {
                 return Ok(());
             }
             if started.elapsed() > START_TIMEOUT {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                let _ = self.child.wait();
-                let _ = self.child.wait();
-                return Err(format!("no control channel on {addr} after {} s; see {}", START_TIMEOUT.as_secs(), self.log.display()));
+                let cleanup = self.terminate();
+                let cleanup = cleanup.err().map(|e| format!("; cleanup: {e}")).unwrap_or_default();
+                return Err(format!("no control channel on {addr} after {} s{cleanup}; see {}", START_TIMEOUT.as_secs(), self.log.display()));
             }
             std::thread::sleep(Duration::from_millis(250));
         }
+    }
+
+    /// Kills the child and reaps it within a bounded time; reports kill or wait failures.
+    fn terminate(&mut self) -> Result<(), String> {
+        let mut problems = Vec::new();
+        match self.child.kill() {
+            Ok(()) => {}
+            // Already reaped or exited: nothing left to kill.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {}
+            Err(e) => problems.push(format!("kill failed: {e}")),
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                Ok(None) => {
+                    problems.push("child did not exit after kill".to_string());
+                    break;
+                }
+                Err(e) => {
+                    problems.push(format!("wait failed: {e}"));
+                    break;
+                }
+            }
+        }
+        if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
     }
 
     /// How the process ended, if it has.
@@ -221,9 +251,8 @@ impl App for Process {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        Some(format!("forced kill after app.quit didn't exit; quit: {quit:?}; see {}", self.log.display()))
+        let cleanup = self.terminate().err().map(|e| format!("; cleanup: {e}")).unwrap_or_default();
+        Some(format!("forced kill after app.quit didn't exit{cleanup}; quit: {quit:?}; see {}", self.log.display()))
     }
 }
 

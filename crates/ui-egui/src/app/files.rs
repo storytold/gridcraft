@@ -37,8 +37,8 @@ impl SheetApp {
             self.ui.recent.insert(0, path.to_string());
             self.ui.recent.truncate(20);
         }
-        if let Some((plugin, r)) = self.pending_plugin_follow.take() {
-            crate::plugin_ui::follow(self, &plugin, &r);
+        if let Some((plugin, r)) = crate::plugin_ui::take_pending_follow(&mut self.pending_plugin_follow, path) {
+            crate::plugin_ui::follow_after_open(self, &plugin, &r);
         }
         if let Some((pending, label)) = self.pending_doc_label.as_ref()
             && path.is_some_and(|p| p == pending.as_str())

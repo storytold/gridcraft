@@ -224,8 +224,21 @@
       var target = standIn[name];
       var earlyInitialize = name === "Office" ? target.initialize : undefined;
       Object.keys(value).forEach(function (key) {
+        // `initialize` stays a forwarding accessor: a page that captured this object before
+        // startup must reach the library's setter when it assigns `office.initialize` later.
+        if (name === "Office" && key === "initialize") return;
         try { target[key] = value[key]; } catch (e) { console.error(e); }
       });
+      if (name === "Office") {
+        try {
+          Object.defineProperty(target, "initialize", {
+            configurable: true,
+            enumerable: true,
+            get: function () { return value.initialize; },
+            set: function (v) { value.initialize = v; }
+          });
+        } catch (e) { console.error(e); }
+      }
       // A page may have assigned `Office.initialize` before startup; the adopted object's
       // accessor is initially undefined and must not erase that callback.
       if (typeof earlyInitialize === "function") target.initialize = earlyInitialize;
