@@ -534,6 +534,55 @@ fn consolidate_default_destination_follows_a_renamed_sheet() {
     assert_eq!(replacement.value(CellRef::parse("D1").unwrap()).display(), "", "the replacement sheet is untouched");
 }
 
+/// A failed confirmation leaves the dialog open with its resolved default; renaming the sheet
+/// again must still re-qualify that internal value against the opening worksheet's identity.
+#[test]
+fn consolidate_retries_keep_the_default_destination_on_the_opening_sheet() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [[5]]}));
+    run(&mut h, "selection.set", json!({"cell": "D1"}));
+    run(&mut h, "home.insertSheet", json!({"name": "Sheet2"}));
+    run(&mut h, "sheet.activate", json!({"sheet": "Sheet1"}));
+    tab(&mut h, "Data");
+    click(&mut h, "Consolidate");
+    run(&mut h, "sheet.rename", json!({"sheet": 0, "name": "Renamed"}));
+    let r = control(&mut h, "ui.dialog.confirm", json!({}));
+    assert_eq!(r["ok"], json!(false), "empty sources fail and keep the dialog: {r}");
+    assert!(h.state().dialog.is_some(), "the failed dialog stays open");
+    assert_eq!(
+        h.state().dialog.as_ref().and_then(|d| d.values.get("destination")).and_then(Json::as_str),
+        Some("Renamed!D1"),
+        "the resolver stored the current sheet name"
+    );
+    run(&mut h, "sheet.rename", json!({"sheet": 0, "name": "Final"}));
+    run(&mut h, "sheet.rename", json!({"sheet": 1, "name": "Renamed"}));
+    run(&mut h, "sheet.activate", json!({"sheet": "Final"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "sources", "value": "Final!A1"}));
+    control(&mut h, "ui.dialog.confirm", json!({}));
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    let doc = h.state().session.active().expect("active workbook");
+    let final_sheet = doc.wb.sheets.iter().find(|s| s.name == "Final").expect("the opening sheet");
+    assert_eq!(final_sheet.value(CellRef::parse("D1").unwrap()).display(), "5", "the retry still targets Final");
+    let replacement = doc.wb.sheets.iter().find(|s| s.name == "Renamed").expect("the sheet that took the old name");
+    assert_eq!(replacement.value(CellRef::parse("D1").unwrap()).display(), "", "the replacement sheet is untouched");
+}
+
+/// A nonempty PivotChart chooser refuses a cleared selection rather than letting the engine fall
+/// back to the active cell or last report.
+#[test]
+fn pivot_chart_chooser_refuses_a_missing_selection() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    run(&mut h, "insert.pivotTable", json!({"source": "Sheet1!A1:B3", "rows": ["Region"], "values": ["Sales"], "destination": "Sheet1!D1"}));
+    run(&mut h, "selection.set", json!({"cell": "H2"}));
+    control(&mut h, "ui.dialog", json!({"name": "pivotChart"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "pivot", "value": null}));
+    let r = control(&mut h, "ui.dialog.confirm", json!({}));
+    assert_eq!(r["ok"], json!(false), "a missing selection is refused: {r}");
+    assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.charts.len())), Some(0), "no default report is charted");
+}
+
 /// Recommended PivotTables pins its source by worksheet identity: renaming the source sheet and
 /// giving another sheet its old name must not build the PivotTable from the replacement's data.
 #[test]
@@ -643,7 +692,7 @@ fn pivot_chart_chooser_scrolls_the_report_list_and_labels_its_type_selector() {
         h.state_mut()
             .run(
                 "insert.pivotTable",
-                json!({"source": "Sheet1!A1:B3", "rows": ["Region"], "values": ["Sales"], "destination": "Sheet1!D1", "name": format!("Report {i}")}),
+                json!({"source": "Sheet1!A1:B3", "rows": ["Region"], "values": ["Sales"], "destination": format!("Sheet1!D{}", 1 + i * 8), "name": format!("Report {i}")}),
             )
             .unwrap();
     }

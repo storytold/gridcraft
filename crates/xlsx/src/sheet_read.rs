@@ -436,6 +436,10 @@ fn read_sheet_background(cx: &mut Ctx<'_>, root: &crate::xml::El, rels: &[crate:
     let Some(rid) = root.child("picture").and_then(|p| p.attr("id")) else { return false };
     let Some(rel) = rels.iter().find(|r| r.id == rid && !r.external && r.kind == "image") else { return false };
     let Ok(Some(data)) = cx.pkg.read(&rel.target) else { return false };
+    // The writer never emits an empty picture, so an empty part stays with passthrough instead.
+    if data.is_empty() {
+        return false;
+    }
     let id = cx.next_object_id();
     let mime = match crate::drawing::mime_for(&rel.target) {
         "application/octet-stream" => crate::drawing::mime_from_bytes(&data).to_string(),
@@ -1499,6 +1503,25 @@ mod tests {
         assert_eq!(cx.cells, 3);
         cx.cells = MAX_CELLS - 2;
         assert!(matches!(read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data"), Err(IoError::TooLarge(_))));
+    }
+
+    /// A background part with zero bytes is not adopted: the writer cannot reproduce it, so
+    /// passthrough must keep the original `<picture>` reference.
+    #[test]
+    fn an_empty_background_part_is_not_adopted() {
+        let sheet_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>"#;
+        let bytes = crate::tests::minimal(
+            r#"<sheetData/><picture r:id="rId1"/>"#,
+            &[("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels), ("xl/media/image1.png", "")],
+            "",
+            "",
+        );
+        let pkg = crate::package::Package::open(&bytes).unwrap();
+        let mut cx = ctx(pkg);
+        let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
+        assert!(sheet.background.is_none(), "an empty part is not a background");
+        assert!(sheet.images.is_empty(), "no empty image is stored");
+        assert!(!cx.sheet_background, "passthrough keeps the original picture");
     }
 
     /// A failed table read after the background was seen must not leave the adoption flag set:

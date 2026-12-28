@@ -348,7 +348,7 @@ mod tests {
         let mut app = SheetApp::new(session, Default::default());
         let mut windows = DocWindows::new(&mut app, egui::ViewportBuilder::default(), true);
         let ctx = egui::Context::default();
-        app.session.start_recording();
+        app.run("automate.recordActions", json!({})).unwrap();
         // A View › Hide during the window's drawing pass hid it and moved the engine to W2.
         app.session.hide_window(w1);
         assert_eq!(app.session.active_window(), Some(w2));

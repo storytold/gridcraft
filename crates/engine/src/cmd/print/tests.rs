@@ -1209,6 +1209,9 @@ fn sheet_backgrounds_are_excluded_from_print_bounds_and_drawing() {
         assert_eq!(range.start, CellRef::parse("Z100").unwrap(), "the A1 background does not extend the print range");
         assert_eq!(range.end, CellRef::parse("Z100").unwrap());
     }
+    // Put content at A1 too, so the background overlaps the printed page and the drawing guard
+    // (not just the page's visibility culling) is what keeps it out of the PDF.
+    s.execute("range.setValues", json!({"range": "A1", "values": [["near"]]})).unwrap();
     let (pdf, _) = pdf_of(&mut s, json!({}));
     assert!(!contains(&pdf, "/Subtype /Image"), "the sheet background is not painted as a picture over the cells");
     // With no cells, a background alone has nothing to print.

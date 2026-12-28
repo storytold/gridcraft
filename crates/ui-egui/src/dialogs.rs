@@ -110,7 +110,9 @@ pub struct Dialog {
 struct SheetDefault {
     key: &'static str,
     sheet: (u64, u64),
-    initial: String,
+    /// The last value this resolver wrote (initially the dialog's opening default): an untouched
+    /// default still equals it after a failed confirmation, so a retry keeps following the sheet.
+    value: String,
     body: String,
 }
 
@@ -163,15 +165,17 @@ impl Dialog {
     /// rename while the dialog stays open must not redirect the command to another sheet that
     /// took the old name. Values the user edited are kept as typed.
     fn resolve_sheet_defaults(&mut self, app: &SheetApp) -> Result<(), String> {
-        for def in &self.sheet_defaults {
-            if self.values.get(def.key).and_then(Json::as_str) != Some(def.initial.as_str()) {
+        let Dialog { values, sheet_defaults, .. } = self;
+        for def in sheet_defaults {
+            if values.get(def.key).and_then(Json::as_str) != Some(def.value.as_str()) {
                 continue;
             }
             let Some(name) = Self::sheet_name_for(app, def.sheet) else {
                 return Err(SHEET_DELETED.into());
             };
-            let value = format!("{}!{}", gridcraft_engine::formula::quote_sheet(&name), def.body);
-            self.values.insert(def.key.into(), json!(value));
+            let resolved = format!("{}!{}", gridcraft_engine::formula::quote_sheet(&name), def.body);
+            values.insert(def.key.into(), json!(resolved.clone()));
+            def.value = resolved;
         }
         Ok(())
     }
@@ -179,10 +183,13 @@ impl Dialog {
     /// Refuses a PivotChart selection whose report changed while the chooser stayed open: a report
     /// deleted and replaced with the same numeric id must not be charted as the displayed one.
     fn validate_pivot_chart(&self, app: &mut SheetApp) -> Result<(), String> {
-        if self.name != "pivotChart" {
+        // The empty chooser registers no command and refuses confirmation with that message.
+        if self.name != "pivotChart" || self.command.is_none() {
             return Ok(());
         }
-        let Some(selected) = self.values.get("pivot").filter(|v| !v.is_null()) else { return Ok(()) };
+        let Some(selected) = self.values.get("pivot").filter(|v| !v.is_null()) else {
+            return Err("Choose a PivotTable to chart, or cancel the dialog.".into());
+        };
         let Some(shown) = self.result.as_ref().and_then(Json::as_array).and_then(|rows| rows.iter().find(|p| p.get("id") == Some(selected))) else {
             return Err("The selected PivotTable is no longer in the list: open PivotChart again.".into());
         };
@@ -1366,7 +1373,7 @@ fn consolidate_dialog(app: &SheetApp) -> Dialog {
     let (cell, default) = match (sheet, active) {
         (Some(key), Some((name, a1))) => {
             let initial = format!("{}!{}", gridcraft_engine::formula::quote_sheet(&name), a1);
-            (initial.clone(), Some(SheetDefault { key: "destination", sheet: key, initial, body: a1 }))
+            (initial.clone(), Some(SheetDefault { key: "destination", sheet: key, value: initial, body: a1 }))
         }
         _ => ("A1".into(), None),
     };
@@ -1475,7 +1482,7 @@ fn recommended_pivot_tables_dialog(app: &mut SheetApp) -> Option<Dialog> {
         let (sheet_name, body) = gridcraft_engine::core::split_sheet(initial);
         let sheet_name = sheet_name?;
         let sh = doc.wb.sheets.iter().find(|s| s.name.eq_ignore_ascii_case(&sheet_name))?;
-        Some(SheetDefault { key: "source", sheet: (doc.uid, sh.uid.get()), initial: initial.to_string(), body: body.to_string() })
+        Some(SheetDefault { key: "source", sheet: (doc.uid, sh.uid.get()), value: initial.to_string(), body: body.to_string() })
     }) {
         d.sheet_defaults.push(def);
     }
