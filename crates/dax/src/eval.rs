@@ -910,7 +910,14 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
+                    if !is_removal_modifier(arg) && !is_all_cross_filtered_modifier(arg) {
+                        self.apply_filter(arg, &mut filters, ctx)?;
+                    }
+                }
+                // ALLCROSSFILTERED removes every filter on the expanded table, including filters
+                // supplied by the same CALCULATE, so it runs after the ordinary filter arguments.
+                for arg in &args[1..] {
+                    if is_all_cross_filtered_modifier(arg) {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
@@ -1038,7 +1045,14 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
+                    if !is_removal_modifier(arg) && !is_all_cross_filtered_modifier(arg) {
+                        self.apply_filter(arg, &mut filters, ctx)?;
+                    }
+                }
+                // ALLCROSSFILTERED removes every filter on the expanded table, including filters
+                // supplied by the same CALCULATE, so it runs after the ordinary filter arguments.
+                for arg in &args[1..] {
+                    if is_all_cross_filtered_modifier(arg) {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
@@ -1524,6 +1538,40 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Removes the filters on `table` and on every table whose filters cross-filter it through
+    /// an active relationship (the expanded table). Relationship overrides from `USERELATIONSHIP`
+    /// and `CROSSFILTER` determine the directions that propagate.
+    fn remove_cross_filters(&self, table: usize, filters: &mut FilterContext) {
+        let mut visited = BTreeSet::new();
+        let mut pending = vec![table];
+        while let Some(current) = pending.pop() {
+            if !visited.insert(current) {
+                continue;
+            }
+            filters.remove_table(current);
+            for (index, relationship) in self.model.relationships.iter().enumerate() {
+                let flow = filters
+                    .relationships
+                    .get(&index)
+                    .copied()
+                    .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+                let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) else {
+                    continue;
+                };
+                let other = if from == current && flow.one_to_many {
+                    Some(to)
+                } else if to == current && flow.many_to_one {
+                    Some(from)
+                } else {
+                    None
+                };
+                if let Some(other) = other {
+                    pending.push(other);
+                }
+            }
+        }
+    }
+
     /// Whether a `CALCULATE` argument is a removal modifier (`ALL`, `REMOVEFILTERS`, `ALLEXCEPT`):
     /// those narrow the outer context first, whatever their position in the call.
     fn apply_filter(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
@@ -1650,6 +1698,13 @@ impl<'a> Evaluator<'a> {
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
                 }
+                Ok(())
+            }
+            BoundExpr::Call { spec, args } if spec.name.eq_ignore_ascii_case("ALLCROSSFILTERED") => {
+                let Some(BoundExpr::Table(table)) = args.first() else {
+                    return Err(EvalError::new("ALLCROSSFILTERED needs a table reference"));
+                };
+                self.remove_cross_filters(*table, filters);
                 Ok(())
             }
             _ => {
@@ -1934,6 +1989,10 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
         if spec.name.eq_ignore_ascii_case("ALL")
             || spec.name.eq_ignore_ascii_case("REMOVEFILTERS")
             || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
+}
+
+fn is_all_cross_filtered_modifier(expr: &BoundExpr) -> bool {
+    matches!(expr, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ALLCROSSFILTERED"))
 }
 
 /// Whether a scalar is a NaN number. [`ScalarKey`] folds NaNs into one key while `strict_eq`

@@ -47,7 +47,7 @@ pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut
 
 pub(crate) fn call_table(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<TableValue, EvalError>> {
     match name.to_ascii_uppercase().as_str() {
-        "ALLCROSSFILTERED" => Some(all_cross_filtered(ev, args)),
+        "ALLCROSSFILTERED" => Some(Err(EvalError::new("ALLCROSSFILTERED can only be used as a CALCULATE or CALCULATETABLE modifier"))),
         "ALLSELECTEDAPPLY" | "ALLSELECTEDREMOVE" | "ALWAYSAPPLY" | "NONFILTER" | "SHADOWCLUSTER" => Some(apply_wrapper(ev, name, args, ctx)),
         "DEPENDON" => Some(depend_on(ev, args, ctx)),
         "INDEX" => Some(index_table(ev, args, ctx)),
@@ -82,6 +82,8 @@ struct OrderKey {
 #[derive(Clone)]
 struct WindowClause {
     order: Vec<OrderKey>,
+    /// Relation column positions used as ascending keys when `ORDERBY` is omitted.
+    default_order: Vec<usize>,
     partitions: Vec<(usize, usize)>,
     match_by: Vec<(usize, usize)>,
     blanks: BlankPlacement,
@@ -89,7 +91,7 @@ struct WindowClause {
 
 impl Default for WindowClause {
     fn default() -> Self {
-        WindowClause { order: Vec::new(), partitions: Vec::new(), match_by: Vec::new(), blanks: BlankPlacement::Default }
+        WindowClause { order: Vec::new(), default_order: Vec::new(), partitions: Vec::new(), match_by: Vec::new(), blanks: BlankPlacement::Default }
     }
 }
 
@@ -274,8 +276,11 @@ fn relation_and_clause(ev: &Evaluator<'_>, args: &[BoundExpr], start: usize, ctx
     }
     let relation = match relation {
         Some(relation) => relation,
-        None => default_relation(ev, &clause)?,
+        None => default_relation(ev, &clause, ctx)?,
     };
+    if clause.order.is_empty() {
+        clause.default_order = default_order_positions(ev, &relation, &clause.partitions);
+    }
     Ok((relation, clause))
 }
 
@@ -322,17 +327,22 @@ fn parse_order_by(expr: &BoundExpr) -> Result<Vec<OrderKey>, EvalError> {
 }
 
 fn direction_of(expr: &BoundExpr) -> Option<bool> {
-    let word = match expr {
-        BoundExpr::Keyword(word) => word.as_str(),
-        BoundExpr::Literal(Literal::String(word)) => word.as_str(),
-        _ => return None,
-    };
-    if word.eq_ignore_ascii_case("ASC") {
-        Some(false)
-    } else if word.eq_ignore_ascii_case("DESC") {
-        Some(true)
-    } else {
-        None
+    match expr {
+        BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => {
+            if word.eq_ignore_ascii_case("ASC") {
+                Some(false)
+            } else if word.eq_ignore_ascii_case("DESC") {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        // The documented alternatives: 1/TRUE mean ascending, 0/FALSE mean descending.
+        BoundExpr::Literal(Literal::Integer(1)) | BoundExpr::Literal(Literal::Boolean(true)) => Some(false),
+        BoundExpr::Literal(Literal::Integer(0)) | BoundExpr::Literal(Literal::Boolean(false)) => Some(true),
+        BoundExpr::Literal(Literal::Decimal(value)) if *value == 1.0 => Some(false),
+        BoundExpr::Literal(Literal::Decimal(value)) if *value == 0.0 => Some(true),
+        _ => None,
     }
 }
 
@@ -351,9 +361,9 @@ fn column_ref(expr: &BoundExpr, context: &str) -> Result<(usize, usize), EvalErr
 }
 
 /// `ALLSELECTED()` of the ordering and partitioning columns, used when a window function omits
-/// its relation. This evaluator has no outer shadow filter context, so the unfiltered model table
-/// is the bounded equivalent.
-fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause) -> Result<TableValue, EvalError> {
+/// its relation. `ALLSELECTED` keeps the outer filter context this evaluator has, so the caller's
+/// filters are retained the same way the explicit `ALLSELECTED` path keeps them.
+fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause, ctx: &Context) -> Result<TableValue, EvalError> {
     let mut columns: Vec<(usize, usize)> = Vec::new();
     let mut seen_columns = BTreeSet::new();
     for key in &clause.order {
@@ -386,7 +396,7 @@ fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause) -> Result<TableVa
         names.push(TableColumn { name: model_column.name.clone() });
         selected.push(*column);
     }
-    let source = ev.table(table, &FilterContext::default());
+    let source = ev.table(table, &ctx.filters);
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
     for row in &source.rows {
@@ -402,6 +412,29 @@ fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause) -> Result<TableVa
     Ok(TableValue::new(names, rows).with_lineage(table))
 }
 
+/// Relation column positions used as ascending sort keys when `ORDERBY` is omitted: every
+/// relation column outside `PARTITIONBY`. A relation can be a projection, so partition columns
+/// are matched to the relation by column name.
+fn default_order_positions(ev: &Evaluator<'_>, relation: &TableValue, partitions: &[(usize, usize)]) -> Vec<usize> {
+    let mut excluded = BTreeSet::new();
+    if let Some(lineage) = relation.lineage {
+        let model = ev.model();
+        for (table, column) in partitions {
+            if *table != lineage {
+                continue;
+            }
+            let Some(name) = model.tables.get(*table).and_then(|model_table| model_table.columns.get(*column)).map(|column| column.name.as_str())
+            else {
+                continue;
+            };
+            if let Some(position) = relation.column_index(name) {
+                excluded.insert(position);
+            }
+        }
+    }
+    (0..relation.columns.len()).filter(|position| !excluded.contains(position)).collect()
+}
+
 fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClause, ctx: &mut Context) -> Result<Vec<RowEntry>, EvalError> {
     let split = partition_values(clause, ctx);
     let mut entries = Vec::with_capacity(relation.rows.len());
@@ -413,9 +446,14 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
                 let value = ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?;
                 partition.push(crate::value::folded_key(&ScalarKey::from(&value)));
             }
-            let mut order = Vec::with_capacity(clause.order.len());
+            let mut order = Vec::with_capacity(clause.order.len().max(clause.default_order.len()));
             for key in &clause.order {
                 order.push(ev.eval(&key.expr, ctx)?);
+            }
+            if clause.order.is_empty() {
+                for position in &clause.default_order {
+                    order.push(row.get(*position).cloned().unwrap_or(Scalar::Blank));
+                }
             }
             Ok((partition, order))
         })();
@@ -454,8 +492,10 @@ fn partition_values(clause: &WindowClause, ctx: &Context) -> Option<Vec<Option<S
 }
 
 fn compare_orders(left: &[Scalar], right: &[Scalar], clause: &WindowClause) -> Ordering {
-    for (index, key) in clause.order.iter().enumerate() {
-        let ordering = compare_window_values(left.get(index), right.get(index), key.desc, clause.blanks);
+    let key_count = if clause.order.is_empty() { left.len().min(right.len()) } else { clause.order.len() };
+    for index in 0..key_count {
+        let desc = clause.order.get(index).is_some_and(|key| key.desc);
+        let ordering = compare_window_values(left.get(index), right.get(index), desc, clause.blanks);
         if ordering != Ordering::Equal {
             return ordering;
         }
@@ -531,7 +571,7 @@ fn current_entry(
     entries: &[RowEntry],
     ctx: &mut Context,
 ) -> Result<Option<usize>, EvalError> {
-    if ctx.rows.is_empty() {
+    if ctx.rows.is_empty() && clause.match_by.is_empty() {
         return Ok(None);
     }
     let mut needle: Vec<Scalar> = Vec::new();
@@ -594,6 +634,20 @@ fn relation_position(ev: &Evaluator<'_>, relation: &TableValue, table: usize, co
 // LOOKUP / LOOKUPVALUE / LOOKUPWITHTOTALS
 // ---------------------------------------------------------------------------------------------
 
+/// One search pair of `LOOKUPVALUE`. A column outside the result table is resolved through an
+/// active relationship from each candidate result row.
+struct LookupValuePair {
+    column: usize,
+    needle: Scalar,
+    related: Option<RelatedSearch>,
+}
+
+struct RelatedSearch {
+    row_key: usize,
+    search_key: usize,
+    rows: Vec<Vec<Scalar>>,
+}
+
 fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     if args.len() < 3 {
         return Err(EvalError::new("LOOKUPVALUE needs a result column and at least one search pair"));
@@ -601,14 +655,20 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let (result_table, result_column) = column_ref(&args[0], "LOOKUPVALUE result")?;
     let has_alternate = (args.len() - 1) % 2 == 1;
     let pair_end = if has_alternate { args.len() - 1 } else { args.len() };
-    let mut pairs: Vec<(usize, Scalar)> = Vec::new();
+    let mut pairs: Vec<LookupValuePair> = Vec::new();
     let mut index = 1;
     while index < pair_end {
         let (table, column) = column_ref(&args[index], "LOOKUPVALUE search column")?;
-        if table != result_table {
-            return Err(EvalError::new("LOOKUPVALUE search columns must belong to the result column's table"));
-        }
-        pairs.push((column, ev.eval(&args[index + 1], ctx)?));
+        let needle = ev.eval(&args[index + 1], ctx)?;
+        let related = if table == result_table {
+            None
+        } else {
+            let Some((row_key, search_key)) = related_search_link(ev, result_table, table) else {
+                return Err(EvalError::new("LOOKUPVALUE search columns must belong to the result column's table or a related table"));
+            };
+            Some(RelatedSearch { row_key, search_key, rows: ev.table(table, &FilterContext::default()).rows })
+        };
+        pairs.push(LookupValuePair { column, needle, related });
         index += 2;
     }
     if pairs.is_empty() {
@@ -618,7 +678,15 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let source = ev.table(result_table, &FilterContext::default());
     let mut found: Option<Scalar> = None;
     for row in &source.rows {
-        let matches = pairs.iter().all(|(column, needle)| row.get(*column).is_some_and(|value| values_equal(value, needle)));
+        let matches = pairs.iter().all(|pair| match &pair.related {
+            None => row.get(pair.column).is_some_and(|value| values_equal(value, &pair.needle)),
+            Some(link) => row.get(link.row_key).is_some_and(|key| {
+                link.rows.iter().any(|related| {
+                    related.get(link.search_key).is_some_and(|value| value.strict_eq(key))
+                        && related.get(pair.column).is_some_and(|value| values_equal(value, &pair.needle))
+                })
+            }),
+        });
         if !matches {
             continue;
         }
@@ -638,6 +706,31 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         Some(value) => Ok(value),
         None => alternate(args, has_alternate, ev, ctx).unwrap_or(Ok(Scalar::Blank)),
     }
+}
+
+/// Returns `(result-row key column, related-table search key column)` when an active relationship
+/// connects `result_table` to `search_table` in a direction that can resolve a related value.
+fn related_search_link(ev: &Evaluator<'_>, result_table: usize, search_table: usize) -> Option<(usize, usize)> {
+    let model = ev.model();
+    for relationship in &model.relationships {
+        if relationship.inactive {
+            continue;
+        }
+        let (Some(from), Some(to)) = (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) else {
+            continue;
+        };
+        if from == result_table && to == search_table {
+            let row_key = model.column_index(result_table, &relationship.from_column)?;
+            let search_key = model.column_index(search_table, &relationship.to_column)?;
+            return Some((row_key, search_key));
+        }
+        if relationship.bidirectional && to == result_table && from == search_table {
+            let row_key = model.column_index(result_table, &relationship.to_column)?;
+            let search_key = model.column_index(search_table, &relationship.from_column)?;
+            return Some((row_key, search_key));
+        }
+    }
+    None
 }
 
 fn alternate(args: &[BoundExpr], has_alternate: bool, ev: &Evaluator<'_>, ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
@@ -725,6 +818,7 @@ fn related_lookup(
     filters: &FilterContext,
 ) -> Result<Scalar, EvalError> {
     let model = ev.model();
+    let mut found: Option<Scalar> = None;
     for relationship in &model.relationships {
         if relationship.inactive {
             continue;
@@ -749,11 +843,19 @@ fn related_lookup(
         };
         for related in ev.table(other, filters).rows {
             if related.get(other_key).is_some_and(|value| value.strict_eq(key)) {
-                return related.get(target_column).cloned().ok_or_else(|| EvalError::new("lookup result column is out of range"));
+                // LOOKUP's result column must identify a single cell, not only a single search row:
+                // a unique search row can still reach several related rows.
+                if found.is_some() {
+                    return Err(EvalError::new("LOOKUP result column matches more than one row"));
+                }
+                found = Some(related.get(target_column).cloned().ok_or_else(|| EvalError::new("lookup result column is out of range"))?);
             }
         }
     }
-    Err(EvalError::new("LOOKUP result column needs an active relationship to the search table"))
+    match found {
+        Some(value) => Ok(value),
+        None => Err(EvalError::new("LOOKUP result column needs an active relationship to the search table")),
+    }
 }
 
 fn values_equal(left: &Scalar, right: &Scalar) -> bool {
@@ -763,18 +865,6 @@ fn values_equal(left: &Scalar, right: &Scalar) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Apply/cluster forms
 // ---------------------------------------------------------------------------------------------
-
-fn all_cross_filtered(ev: &Evaluator<'_>, args: &[BoundExpr]) -> Result<TableValue, EvalError> {
-    let table = match args.first() {
-        Some(BoundExpr::Table(table)) => *table,
-        _ => return Err(EvalError::new("ALLCROSSFILTERED needs a table reference")),
-    };
-    // The documented semantics also remove filters on tables that cross-filter this one. The
-    // model's active relationships are single-column and the evaluator propagates filters
-    // through them, so materialising the unfiltered table is the bounded equivalent: applying it
-    // as a CALCULATE filter replaces every filter on the target table.
-    Ok(ev.table(table, &FilterContext::default()))
-}
 
 fn apply_wrapper(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let expression = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a table expression")))?;
@@ -804,6 +894,12 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
     }
     Ok(TableValue::new(table.columns[width..].to_vec(), rows).with_lineage_if(table.lineage))
+}
+
+/// Whether a filter-table argument is wrapped in `NONFILTER`, whose lineage stays out of the
+/// filter context even though the table rows participate normally.
+fn is_nonfilter(expr: &BoundExpr) -> bool {
+    matches!(expr, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("NONFILTER"))
 }
 
 /// Splits a `GROUPCROSSAPPLY`/`FILTERCLUSTER` argument list into group-by columns, filter tables,
@@ -846,7 +942,10 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     }
     let mut filter_tables = Vec::with_capacity(split.filters.len());
     for expr in &split.filters {
-        filter_tables.push(support_eval_table(ev, expr, ctx)?);
+        let table = support_eval_table(ev, expr, ctx)?;
+        if !is_nonfilter(expr) {
+            filter_tables.push(table);
+        }
     }
 
     // Tail: either name/expression pairs (GROUPCROSSAPPLY) or a separator followed by table
@@ -995,7 +1094,10 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     }
     let mut filter_tables = Vec::with_capacity(split.filters.len());
     for expr in &split.filters {
-        filter_tables.push(support_eval_table(ev, expr, ctx)?);
+        let table = support_eval_table(ev, expr, ctx)?;
+        if !is_nonfilter(expr) {
+            filter_tables.push(table);
+        }
     }
     let scans: Vec<BoundExpr> = args[separator + 1..].to_vec();
     if scans.iter().any(|scan| matches!(scan, BoundExpr::Literal(Literal::String(_)))) {
@@ -1031,11 +1133,6 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
         for scan in &scans {
             let table = eval_table_with(ev, scan, ctx, &filters)?;
-            if let Some(first) = scan_columns.first()
-                && *first != table.columns
-            {
-                return Err(EvalError::new("FILTERCLUSTER table scans must have the same columns"));
-            }
             if scan_columns.len() < scans.len() {
                 scan_columns.push(table.columns.clone());
             }

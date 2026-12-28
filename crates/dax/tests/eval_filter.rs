@@ -239,6 +239,58 @@ fn index_rejects_non_integer_positions() {
     assert!(error.contains("unknown DAX function") || error.contains("PRODUCTBY"), "{error}");
 }
 
+#[test]
+fn window_functions_default_to_ordering_the_relation_columns() {
+    let items = ModelTable {
+        name: "Items".into(),
+        columns: vec![
+            ModelColumn { name: "Order".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Group".into(), data_type: Some("String".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::Integer(2), Scalar::String("p".into())],
+            vec![Scalar::Integer(1), Scalar::String("p".into())],
+            vec![Scalar::Integer(3), Scalar::String("q".into())],
+        ],
+    };
+    let model = DataModel { tables: vec![items], relationships: vec![], measures: vec![] };
+    let evaluator = evaluator(&model);
+    let first = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate_table(&bound).expect("INDEX")
+    };
+
+    let ordered = first("INDEX(1, Items)");
+    assert_eq!(column(&ordered, "Order"), vec![Scalar::Integer(1)], "omitted ORDERBY sorts by every relation column");
+
+    // The partitioned column is excluded from the default keys; Order still decides inside `p`.
+    let partitioned = first("INDEX(1, Items, PARTITIONBY(Items[Group]))");
+    assert_eq!(column(&partitioned, "Order"), vec![Scalar::Integer(1), Scalar::Integer(3)]);
+}
+
+#[test]
+fn orderby_accepts_numeric_and_boolean_directions() {
+    let largest = eval_table("INDEX(1, Sales, ORDERBY(Sales[Amount], 0))").expect("numeric descending");
+    assert_eq!(column(&largest, "Amount"), vec![Scalar::Integer(400)]);
+    let largest_false = eval_table("INDEX(1, Sales, ORDERBY(Sales[Amount], FALSE))").expect("Boolean descending");
+    assert_eq!(column(&largest_false, "Amount"), vec![Scalar::Integer(400)]);
+
+    let smallest = eval_table("INDEX(1, Sales, ORDERBY(Sales[Amount], 1))").expect("numeric ascending");
+    assert_eq!(column(&smallest, "Amount"), vec![Scalar::Integer(100)]);
+    let smallest_true = eval_table("INDEX(1, Sales, ORDERBY(Sales[Amount], TRUE))").expect("Boolean ascending");
+    assert_eq!(column(&smallest_true, "Amount"), vec![Scalar::Integer(100)]);
+}
+
+#[test]
+fn default_window_relation_keeps_the_outer_filter_context() {
+    // The omitted relation is ALLSELECTED over OrderKey, so the West filter still applies and
+    // only OrderKey 2 is the first row (not OrderKey 1 from the unfiltered table).
+    let value = eval("CALCULATE(SUMX(INDEX(1, ORDERBY(Sales[OrderKey])), Sales[OrderKey]), Sales[Region] = \"West\")")
+        .expect("INDEX with an omitted filtered relation");
+    assert_eq!(value, Scalar::Decimal(2.0));
+}
+
 // ---------------------------------------------------------------------------------------------
 // OFFSET
 // ---------------------------------------------------------------------------------------------
@@ -268,6 +320,14 @@ fn offset_identifies_the_row_with_matchby() {
         eval_table("ADDCOLUMNS(Sales, \"Previous\", SUMX(OFFSET(-1, Sales, ORDERBY(Sales[OrderKey]), MATCHBY(Sales[OrderKey])), Sales[Amount]))")
             .expect("OFFSET with MATCHBY");
     assert_eq!(column(&table, "Previous"), vec![Scalar::Blank, Scalar::Decimal(100.0), Scalar::Decimal(200.0), Scalar::Decimal(300.0)]);
+}
+
+#[test]
+fn offset_with_matchby_uses_a_single_value_filter_without_a_row_context() {
+    let value =
+        eval("CALCULATE(SUMX(OFFSET(-1, ALL(Sales), ORDERBY(Sales[OrderKey]), MATCHBY(Sales[OrderKey])), Sales[Amount]), Sales[OrderKey] = 2)")
+            .expect("MATCHBY identifies the row from the filter");
+    assert_eq!(value, Scalar::Decimal(100.0));
 }
 
 #[test]
@@ -390,8 +450,21 @@ fn lookupvalue_handles_duplicates_and_errors() {
     assert!(error.contains("multiple different values"), "{error}");
     assert_eq!(eval("LOOKUPVALUE(Products[Name], Products[Category], \"A\", \"Ambiguous\")"), Ok(Scalar::String("Ambiguous".into())));
 
-    let error = eval("LOOKUPVALUE(Sales[Amount], Products[ProductKey], 1)").expect_err("different tables");
-    assert!(error.contains("result column's table"), "{error}");
+    let error = eval("LOOKUPVALUE(Sales[Amount], Products[ProductKey], 1)").expect_err("ambiguous related matches");
+    assert!(error.contains("multiple different values"), "{error}");
+}
+
+#[test]
+fn lookupvalue_resolves_related_search_columns() {
+    // Products[Name] is related to Sales through ProductKey; Gadget is product 2 with one sale.
+    assert_eq!(eval("LOOKUPVALUE(Sales[Amount], Products[Name], \"Gadget\")"), Ok(Scalar::Integer(300)));
+    // Widget (product 1) has two sales with different amounts, so the result is ambiguous.
+    let error = eval("LOOKUPVALUE(Sales[Amount], Products[Name], \"Widget\")").expect_err("ambiguous related matches");
+    assert!(error.contains("multiple different values"), "{error}");
+    assert_eq!(eval("LOOKUPVALUE(Sales[Amount], Products[Name], \"Widget\", \"Ambiguous\")"), Ok(Scalar::String("Ambiguous".into())));
+    // A column from an unrelated table is still rejected.
+    let error = eval("LOOKUPVALUE(Sales[Amount], Notes[Key], 1)").expect_err("unrelated search table");
+    assert!(error.contains("result column's table") || error.contains("related table"), "{error}");
 }
 
 #[test]
@@ -437,6 +510,21 @@ fn lookup_by_a_related_column_and_with_totals() {
 }
 
 #[test]
+fn lookup_rejects_multiple_related_result_cells() {
+    let mut model = model();
+    model.relationships[0].bidirectional = true;
+    let evaluator = evaluator(&model);
+    let evaluate = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate(&bound).map_err(|error| error.to_string())
+    };
+    let error = evaluate("LOOKUP(Sales[Amount], Products[ProductKey], 1)").expect_err("two related Sales rows");
+    assert!(error.contains("more than one row"), "{error}");
+    assert_eq!(evaluate("LOOKUP(Sales[Amount], Products[ProductKey], 2)"), Ok(Scalar::Integer(300)));
+}
+
+#[test]
 fn lookup_replaces_the_outer_filter_on_search_columns() {
     // CALCULATE pins OrderKey to 1, but LOOKUP's own coordinate 2 replaces it.
     assert_eq!(eval("CALCULATE(LOOKUP(Sales[Amount], Sales[OrderKey], 2), Sales[OrderKey] = 1)"), Ok(Scalar::Integer(200)));
@@ -473,6 +561,16 @@ fn allcrossfiltered_removes_the_table_filters_as_a_modifier() {
     assert_eq!(eval_east("CALCULATE([Total Amount], ALLCROSSFILTERED(Sales))"), Ok(Scalar::Decimal(1000.0)));
     let error = eval("ALLCROSSFILTERED(Sales)").expect_err("modifier only");
     assert!(error.contains("CALCULATE"), "{error}");
+}
+
+#[test]
+fn allcrossfiltered_removes_cross_filtering_table_filters() {
+    let mut model = model();
+    model.relationships[0].bidirectional = true;
+    let evaluator = evaluator(&model);
+    let expr = parse_expression("CALCULATE([Total Amount], Products[Color] = \"Blue\", ALLCROSSFILTERED(Sales))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Decimal(1000.0));
 }
 
 #[test]
@@ -525,6 +623,26 @@ fn groupcrossapplytable_adds_table_expressions() {
         vec![Scalar::String("East".into()), Scalar::String("East".into()), Scalar::String("West".into()), Scalar::String("West".into())]
     );
     assert_eq!(column(&table, "ProductKey"), vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(3)]);
+}
+
+#[test]
+fn nonfilter_keeps_the_filter_table_out_of_the_filter_context() {
+    let table = eval_table(
+        "GROUPCROSSAPPLY(Sales[Region], NONFILTER(FILTER(Sales, Sales[Amount] > 100)), \"Total\", SUM(Sales[Amount]))",
+    )
+    .expect("GROUPCROSSAPPLY with NONFILTER");
+    assert_eq!(column(&table, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
+    assert_eq!(column(&table, "Total"), vec![Scalar::Decimal(400.0), Scalar::Decimal(600.0)]);
+}
+
+#[test]
+fn filtercluster_accepts_different_scan_columns() {
+    let table = eval_table("FILTERCLUSTER(Sales[Region], ALL(Sales), \"\", VALUES(Sales[OrderKey]), VALUES(Sales[ProductKey]))")
+        .expect("FILTERCLUSTER with heterogeneous scans");
+    let names: Vec<&str> = table.columns.iter().map(|column| column.name.as_str()).collect();
+    assert_eq!(names, vec!["Region", "OrderKey", "ProductKey"]);
+    // Two East groups x two OrderKeys x two ProductKeys = 4 rows per region.
+    assert_eq!(table.rows.len(), 8);
 }
 
 #[test]
