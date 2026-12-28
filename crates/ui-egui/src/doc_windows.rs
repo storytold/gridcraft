@@ -239,9 +239,11 @@ impl DocWindows {
         let Some(rec) = app.session.recording_doc() else { return false };
         let doc_of = |id: Option<u64>| id.and_then(|w| app.session.window(w)).map(|w| w.doc_uid);
         let focused = focused.filter(|f| app.session.window(*f).is_some());
-        // The recording belongs to its workbook wherever focus or the engine was moved before or
-        // during this frame: allow only when every participating window shows that workbook.
-        if doc_of(focused) == Some(rec) && doc_of(target) == Some(rec) && doc_of(app.session.active_window()) == Some(rec) {
+        // The recording belongs to its workbook wherever focus or the requested target was moved:
+        // allow only when both windows show that workbook. The engine's active window is ignored
+        // here because drawing a child window of another workbook leaves it on that child until
+        // the normal restore below; it is not a focus or activation request.
+        if doc_of(focused) == Some(rec) && doc_of(target) == Some(rec) {
             return false;
         }
         // Put the engine back on a window of the recording workbook before saying no. A hidden

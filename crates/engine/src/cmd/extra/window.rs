@@ -121,7 +121,7 @@ pub(super) fn custom_views(s: &mut Session, p: &Json) -> Result<Json> {
         let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
         views[name] = json!({
             "sheet": d.wb.active_sheet(),
-            "sheetUid": sh.uid.get(),
+            "sheetName": sh.name.clone(),
             "selection": d.selection.a1(),
             "zoom": sh.zoom,
             "freeze": sh.freeze
@@ -133,16 +133,20 @@ pub(super) fn custom_views(s: &mut Session, p: &Json) -> Result<Json> {
         })?;
     } else if let Some(name) = str_param(p, "show") {
         let v = views.get(name).cloned().ok_or_else(|| bad("view.customViews", "no such view"))?;
-        // A saved view names its worksheet by stable uid; existing index-based views still work.
-        let sheet = if let Some(uid) = v.get("sheetUid").and_then(Json::as_u64) {
+        // A saved view names its worksheet by its persistent sheet name; existing index-based
+        // views still work. The name is updated by sheet.rename and survives saving/reopening.
+        let sheet = if let Some(name) = v.get("sheetName").and_then(Json::as_str) {
             Some(
                 s.doc()?
                     .wb
                     .sheets
                     .iter()
-                    .position(|sh| sh.uid.get() == uid)
+                    .position(|sh| sh.name.eq_ignore_ascii_case(name))
                     .ok_or_else(|| bad("view.customViews", "the worksheet saved with that view is no longer in the workbook"))?,
             )
+        } else if let Some(uid) = v.get("sheetUid").and_then(Json::as_u64) {
+            // Compatibility for views written before persistent sheet names.
+            s.doc()?.wb.sheets.iter().position(|sh| sh.uid.get() == uid).or_else(|| v["sheet"].as_u64().map(|si| si as usize))
         } else {
             v["sheet"].as_u64().map(|si| si as usize)
         };
@@ -236,7 +240,10 @@ pub(super) fn unhide_window(s: &mut Session, p: &Json) -> Result<Json> {
         s.last_hidden_window()
     };
     if let Some(id) = id {
+        let doc = s.window(id).map(|w| w.doc_uid).unwrap_or_default();
+        s.ensure_recording_workbook(doc)?;
         s.unhide_window(id);
+        s.journal_recording_sheet();
     }
     ok()
 }
@@ -244,9 +251,31 @@ pub(super) fn unhide_window(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn switch_windows(s: &mut Session, p: &Json) -> Result<Json> {
     if p.get("window").is_some_and(|v| !v.is_null()) || p.get("doc").is_some_and(|v| !v.is_null()) {
         let id = window_param(s, "view.switchWindows", p)?;
+        let doc = s.window(id).map(|w| w.doc_uid).unwrap_or_default();
+        s.ensure_recording_workbook(doc)?;
         s.unhide_window(id);
+        s.journal_recording_sheet();
     }
     Ok(s.window_list())
+}
+
+/// Keeps saved custom views pointing at a renamed sheet by its persistent name.
+pub(crate) fn rename_sheet_in_views(wb: &mut Workbook, old: &str, new: &str) {
+    let mut views = stash_map(wb, VIEWS_NAME);
+    let mut changed = false;
+    if let Some(map) = views.as_object_mut() {
+        for v in map.values_mut() {
+            if v.get("sheetName").and_then(Json::as_str).is_some_and(|n| n.eq_ignore_ascii_case(old))
+                && let Some(o) = v.as_object_mut()
+            {
+                o.insert("sheetName".into(), json!(new));
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        stash_set(wb, VIEWS_NAME, &views);
+    }
 }
 
 pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {

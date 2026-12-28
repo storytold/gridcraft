@@ -1440,6 +1440,23 @@ impl Session {
     pub fn recording_doc(&self) -> Option<u64> {
         self.recording_doc
     }
+    /// Refuses a window action that would leave the workbook Record Actions is recording.
+    pub(crate) fn ensure_recording_workbook(&self, doc: u64) -> Result<()> {
+        if self.recording_doc.is_some_and(|rec| rec != doc) {
+            return Err(EngineError::Other(cmd::extra::RECORDING_WINDOW_BLOCK.into()));
+        }
+        Ok(())
+    }
+    /// Journals the active sheet after a same-workbook window activation; the window navigation
+    /// itself is omitted from the saved script, so the script replays on the sheet it showed.
+    pub(crate) fn journal_recording_sheet(&mut self) {
+        if self.recording.is_some()
+            && self.journal_paused == 0
+            && let Some(sheet) = self.active().map(|d| d.wb.active_sheet())
+        {
+            self.push_journal("sheet.activate", serde_json::json!({"sheet": sheet}));
+        }
+    }
 
     /// How many commands are running: 0 between top-level commands, 1 inside one, 2 inside a
     /// command run by a command, and so on.

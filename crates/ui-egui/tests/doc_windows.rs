@@ -568,6 +568,23 @@ fn recording_restores_the_recording_workbook_after_a_pre_frame_switch() {
     assert!(desk.app.message.is_some(), "the cross-workbook switch is refused");
 }
 
+/// Drawing another workbook's child window is not a focus or activation request: recording keeps
+/// running quietly across frames while that child is drawn.
+#[test]
+fn recording_ignores_another_workbooks_child_window_drawn_between_frames() {
+    let mut desk = Desk::new(true);
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.frames(3);
+    let (w1, _w2) = (desk.window_of(0), desk.window_of(1));
+    desk.app.enter_window(w1);
+    desk.app.run("automate.recordActions", json!({})).unwrap();
+    desk.frames(3);
+    assert_eq!(desk.app.session.active_window(), Some(w1));
+    assert!(desk.app.message.is_none(), "drawing another child window is not a switch: {:?}", desk.app.message);
+    desk.frames(2);
+    assert!(desk.app.message.is_none(), "the warning does not reappear on later frames");
+}
+
 /// Closing the last window of the recording workbook while recording is refused before the
 /// workbook is removed; recording must not continue in another workbook.
 #[test]

@@ -441,18 +441,25 @@ fn read_sheet_background(cx: &mut Ctx<'_>, root: &crate::xml::El, rels: &[crate:
         return false;
     }
     let id = cx.next_object_id();
-    let declared = cx.pkg.content_type(&rel.target).filter(|t| t.starts_with("image/"));
-    let mime = if let Some(declared) = declared {
-        declared
-    } else {
-        match crate::drawing::mime_for(&rel.target) {
-            "application/octet-stream" => match crate::drawing::mime_from_bytes(&data) {
-                // Unknown bytes must stay with passthrough instead of being written as a PNG.
-                "application/octet-stream" => return false,
-                mime => mime.to_string(),
-            },
-            mime => mime.to_string(),
-        }
+    let sniffed = || match crate::drawing::mime_for(&rel.target) {
+        "application/octet-stream" => match crate::drawing::mime_from_bytes(&data) {
+            // Unknown bytes must stay with passthrough instead of being written as a PNG.
+            "application/octet-stream" => None,
+            mime if crate::drawing::writable_image_mime(mime).is_some() => Some(mime.to_string()),
+            _ => None,
+        },
+        mime if crate::drawing::writable_image_mime(mime).is_some() => Some(mime.to_string()),
+        _ => None,
+    };
+    let mime = match cx.pkg.content_type(&rel.target) {
+        Some(declared) if declared.to_ascii_lowercase().starts_with("image/") => match crate::drawing::writable_image_mime(&declared) {
+            Some(mime) => mime.to_string(),
+            None => return false,
+        },
+        _ => match sniffed() {
+            Some(mime) => mime,
+            None => return false,
+        },
     };
     sheet.images.push(gridcraft_model::Image {
         id,
@@ -1514,14 +1521,17 @@ mod tests {
         assert!(matches!(read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data"), Err(IoError::TooLarge(_))));
     }
 
-    fn background_package(content_type: &str, bytes: &[u8]) -> Vec<u8> {
+    fn background_package(file: &str, content_type: &str, bytes: &[u8]) -> Vec<u8> {
+        let part = format!("xl/media/{file}");
         let types = format!(
-            r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="bin" ContentType="{content_type}"/></Types>"#
+            r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/{part}" ContentType="{content_type}"/></Types>"#
         );
         let workbook = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
         let wb_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
         let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData/><picture r:id="rId1"/></worksheet>"#;
-        let sheet_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/background.bin"/></Relationships>"#;
+        let sheet_rels = format!(
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/{file}"/></Relationships>"#
+        );
         crate::tests::make_zip(&[
             ("[Content_Types].xml", types.as_bytes()),
             ("_rels/.rels", crate::tests::ROOT_RELS.as_bytes()),
@@ -1529,7 +1539,7 @@ mod tests {
             ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
             ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
             ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
-            ("xl/media/background.bin", bytes),
+            (&part, bytes),
         ])
     }
 
@@ -1538,14 +1548,26 @@ mod tests {
     #[test]
     fn a_declared_background_type_is_preserved() {
         let tiff = [b'I', b'I', 42, 0, 8, 0, 0, 0];
-        let bytes = background_package("image/tiff", &tiff);
+        let bytes = background_package("background.bin", "image/tiff", &tiff);
         let pkg = crate::package::Package::open(&bytes).unwrap();
         let mut cx = ctx(pkg);
         let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
         assert!(cx.sheet_background);
         let image = sheet.images.first().expect("the background is modelled");
         assert_eq!(image.mime, "image/tiff", "the package content type is kept, not guessed from .bin");
-        let bytes = background_package("application/octet-stream", b"raw");
+        let bmp = [b'B', b'M', 0, 0, 0, 0];
+        let bytes = background_package("background.bmp", "image/x-ms-bmp", &bmp);
+        let pkg = crate::package::Package::open(&bytes).unwrap();
+        let mut cx = ctx(pkg);
+        let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
+        assert_eq!(sheet.images.first().expect("BMP background").mime, "image/bmp", "the BMP alias is normalized to the writer's type");
+        let bytes = background_package("background.bin", "image/x-unsupported", b"raw");
+        let pkg = crate::package::Package::open(&bytes).unwrap();
+        let mut cx = ctx(pkg);
+        let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
+        assert!(!cx.sheet_background, "unsupported declared image types stay in passthrough");
+        assert!(sheet.background.is_none());
+        let bytes = background_package("background.bin", "application/octet-stream", b"raw");
         let pkg = crate::package::Package::open(&bytes).unwrap();
         let mut cx = ctx(pkg);
         let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();

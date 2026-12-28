@@ -405,6 +405,28 @@ fn every_ribbon_control_points_at_a_registered_command() {
     assert!(missing.is_empty(), "ribbon controls with no registered command: {missing:#?}");
 }
 
+/// Consolidate's quote-aware splitter keeps unquoted literal apostrophes in sheet names while
+/// still ignoring separators inside a quoted name.
+#[test]
+fn consolidate_splits_references_at_semicolons_outside_quotes() {
+    let mut h = harness();
+    run(&mut h, "home.insertSheet", json!({"name": "O'Brien"}));
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [[3]]}));
+    run(&mut h, "home.insertSheet", json!({"name": "West"}));
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [[4]]}));
+    run(&mut h, "sheet.activate", json!({"sheet": 0}));
+    run(&mut h, "selection.set", json!({"cell": "D1"}));
+    tab(&mut h, "Data");
+    click(&mut h, "Consolidate");
+    control(&mut h, "ui.dialog.set", json!({"field": "sources", "value": "O'Brien!A1;West!A1"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "destination", "value": "D1"}));
+    control(&mut h, "ui.dialog.confirm", json!({}));
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    let sheet = h.state().session.active().and_then(|d| d.wb.active().cloned()).expect("active sheet");
+    assert_eq!(sheet.value(CellRef::parse("D1").unwrap()).display(), "7", "both unquoted sources consolidated");
+}
+
 /// Insert › PivotTable › Recommended PivotTables asks which suggestion to apply instead of
 /// throwing the list away: the dialog lists them, and OK inserts the picked one.
 #[test]

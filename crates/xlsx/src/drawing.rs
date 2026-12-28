@@ -882,6 +882,23 @@ pub fn image_ext(mime: &str, data: &[u8]) -> &'static str {
     }
 }
 
+/// The MIME type the writer can reproduce for a declared image type, normalizing common aliases;
+/// `None` when the writer would not reproduce the format and the part must stay in passthrough.
+pub(crate) fn writable_image_mime(mime: &str) -> Option<&'static str> {
+    match mime.to_ascii_lowercase().as_str() {
+        "image/png" | "image/x-png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" | "image/pjpeg" => Some("image/jpeg"),
+        "image/gif" => Some("image/gif"),
+        "image/bmp" | "image/x-ms-bmp" | "image/x-bmp" => Some("image/bmp"),
+        "image/tiff" | "image/tif" => Some("image/tiff"),
+        "image/svg+xml" => Some("image/svg+xml"),
+        "image/x-emf" | "image/emf" => Some("image/x-emf"),
+        "image/x-wmf" | "image/wmf" => Some("image/x-wmf"),
+        "image/webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
 pub fn image_content_type(ext: &str) -> &'static str {
     match ext {
         "jpeg" => "image/jpeg",

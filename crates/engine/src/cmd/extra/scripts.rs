@@ -4,19 +4,13 @@ use super::{EngineError, Json, Result, SCRIPTS_NAME, Session, Workbook, bad, boo
 /// workbook) and that would move an Automate recording away from its workbook: refused while
 /// Record Actions is recording, so they never reach the journal or the saved script.
 pub(crate) fn blocked_while_recording(id: &str) -> bool {
-    matches!(
-        id,
-        "file.new"
-            | "file.open"
-            | "file.close"
-            | "window.activate"
-            | "window.close"
-            | "view.newWindow"
-            | "view.hideWindow"
-            | "view.unhideWindow"
-            | "view.switchWindows"
-    )
+    matches!(id, "file.new" | "file.open" | "file.close" | "window.close" | "view.newWindow" | "view.hideWindow")
 }
+
+/// Window navigation that is allowed within the recording workbook (the engine checks the target
+/// workbook) but is not replayed by the saved script; a synthetic `sheet.activate` records where it
+/// landed.
+pub(crate) const WINDOW_NAVIGATION: [&str; 3] = ["window.activate", "view.switchWindows", "view.unhideWindow"];
 
 /// The message for a window or workbook action refused during Record Actions.
 pub(crate) const RECORDING_WINDOW_BLOCK: &str = "Stop recording before switching or closing workbooks: a script belongs to one workbook.";
@@ -39,7 +33,8 @@ pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
                 && let Some(steps) = params.get("commands").and_then(Json::as_array)
             {
                 cmds.extend(steps.iter().cloned());
-            } else if !id.starts_with("automate.") && !crate::record::NOT_RECORDED.contains(&id.as_str()) {
+            } else if !id.starts_with("automate.") && !crate::record::NOT_RECORDED.contains(&id.as_str()) && !WINDOW_NAVIGATION.contains(&id.as_str())
+            {
                 cmds.push(json!({"command": id, "params": params}));
             }
         }

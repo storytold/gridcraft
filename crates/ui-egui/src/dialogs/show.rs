@@ -44,7 +44,7 @@ fn split_source_list(text: &str) -> Vec<String> {
     let mut quoted = false;
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
-        if c == '\'' {
+        if c == '\'' && (quoted || text[start..i].trim().is_empty()) {
             if quoted && chars.peek().is_some_and(|&(_, n)| n == '\'') {
                 chars.next();
             } else {

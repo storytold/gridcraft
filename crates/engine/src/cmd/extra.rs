@@ -27,6 +27,7 @@ use data::{from_csv, from_table_range, queries, table_resize};
 use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline};
 pub(crate) use scripts::{RECORDING_WINDOW_BLOCK, blocked_while_recording, has_scripts};
 use scripts::{all_scripts, delete_script, new_script, record, run_script, stop_action, trust_scripts};
+pub(crate) use window::rename_sheet_in_views;
 use window::{arrange_all, custom_views, hide_window, new_window, ruler, set_view, split, switch_windows, unhide_window, watch_window};
 pub(crate) use window::{keep_page_breaks, keep_view_modes, keep_watch_list, window_param};
 

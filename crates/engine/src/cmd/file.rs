@@ -332,7 +332,10 @@ fn activate_window(s: &mut Session, p: &Json) -> Result<Json> {
         }
         None => super::extra::window_param(s, "window.activate", p)?,
     };
+    let doc = s.window(id).map(|w| w.doc_uid).unwrap_or_default();
+    s.ensure_recording_workbook(doc)?;
     s.unhide_window(id);
+    s.journal_recording_sheet();
     ok()
 }
 

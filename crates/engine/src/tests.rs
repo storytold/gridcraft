@@ -9614,8 +9614,8 @@ fn recording_refuses_window_and_workbook_actions() {
     assert_eq!(r["steps"], 0, "{r}");
 }
 
-/// A saved view follows its worksheet's uid when sheet movement changes its index, and refuses
-/// showing once that worksheet was deleted instead of activating whatever sheet holds its old index.
+/// A saved view follows its worksheet by persistent name when movement or renaming changes its
+/// index, survives saving/reopening, and refuses showing once that worksheet was deleted.
 #[test]
 fn custom_views_follow_the_saved_worksheet_identity() {
     let mut s = s();
@@ -9623,13 +9623,49 @@ fn custom_views_follow_the_saved_worksheet_identity() {
     s.execute("selection.set", json!({"range": "B2"})).unwrap();
     s.execute("view.customViews", json!({"save": "at second"})).unwrap();
     s.execute("sheet.move", json!({"sheet": 1, "to": 0})).unwrap();
+    s.execute("sheet.rename", json!({"sheet": 0, "name": "Renamed"})).unwrap();
     s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
     s.execute("view.customViews", json!({"show": "at second"})).unwrap();
-    assert_eq!(s.doc().unwrap().wb.active_sheet(), 0, "the view follows the sheet that moved to index 0");
+    assert_eq!(s.doc().unwrap().wb.active_sheet(), 0, "the view follows the moved and renamed sheet");
     assert_eq!(s.doc().unwrap().selection.active, CellRef::parse("B2").unwrap());
-    s.execute("home.deleteSheet", json!({"sheet": 0})).unwrap();
-    let e = s.execute("view.customViews", json!({"show": "at second"})).unwrap_err().to_string();
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "book.xlsx").unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let mut reopened = Session::new();
+    reopened.add_document(crate::DocState::new(wb, None, "Book".into(), crate::Trust::FromFile));
+    reopened.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    reopened.execute("view.customViews", json!({"show": "at second"})).unwrap();
+    assert_eq!(reopened.doc().unwrap().wb.active_sheet(), 0, "the view opens after saving and reopening");
+    assert_eq!(reopened.doc().unwrap().selection.active, CellRef::parse("B2").unwrap());
+    reopened.execute("home.deleteSheet", json!({"sheet": 0})).unwrap();
+    let e = reopened.execute("view.customViews", json!({"show": "at second"})).unwrap_err().to_string();
     assert!(e.contains("no longer in the workbook"), "{e}");
+}
+
+/// Same-workbook window activation stays available during Record Actions; the saved script drops
+/// the unreplayable window command and records the sheet it showed instead.
+#[test]
+fn recording_allows_same_workbook_window_activation() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({})).unwrap();
+    let first = s.active_window().unwrap();
+    let second = s.execute("view.newWindow", json!({})).unwrap()["window"].as_u64().unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    assert_eq!(s.active_window(), Some(first), "same-workbook window activation is allowed");
+    assert_eq!(s.doc().unwrap().wb.active_sheet(), 0);
+    let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "Switch"})).unwrap();
+    assert_eq!(saved["steps"], json!(1), "{saved}");
+    let formula = s.doc().unwrap().wb.names.iter().find(|n| n.name == "_sc_scripts").expect("scripts stash").formula.clone();
+    assert!(formula.contains("sheet.activate"), "{formula}");
+    assert!(!formula.contains("window.activate"), "{formula}");
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Switch"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active_sheet(), 0, "the script replays the sheet the recording showed");
 }
 
 #[test]
