@@ -566,3 +566,47 @@ fn a_joint_restore_keeps_a_surviving_column_type_constraint() {
     let sum = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[C])"})).expect("evaluate").clone();
     assert_eq!(sum["value"].as_f64(), Some(3.0), "the numeric C values stayed: {sum}");
 }
+
+/// A pre-existing accepted row snapshot does not supersede a type rollback, while a later
+/// conflicting row write still does (CodeRabbit, #3412).
+#[test]
+fn an_older_permanent_row_snapshot_does_not_block_a_type_restore() {
+    let typed = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[]}"#;
+    let accepted = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[["bad"]]}],"relationships":[],"measures":[]}"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, typed);
+    load(&mut s, accepted);
+    let g = s.group_begin("G").expect("group G");
+    s.execute("dataModel.setColumnType", json!({"table": "T", "column": "K", "data_type": "String"})).expect("K becomes String");
+    s.group_rollback(g).expect("roll back G");
+    let state = status(&mut s);
+    assert_eq!(column(&state, "T", "K")["type"], json!("Int64"), "the type came back: {state}");
+}
+
+/// A joint restore does not overwrite a summarization rule a later document assigned
+/// (CodeRabbit, #3412).
+#[test]
+fn a_joint_restore_keeps_a_later_summarization_rule() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"String"},{"name":"B","data_type":"DateTime"},{"name":"N","data_type":"Int64"}],"date_column":"B","rows":[["bad",{"$dateTime":45292},1],["worse",{"$dateTime":45293},1]]}],"relationships":[],"measures":[]}"#,
+    );
+    let g = s.group_begin("G").expect("group G");
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"DateTime"},{"name":"B","data_type":"String"},{"name":"N","data_type":"Int64"}],"date_column":"A","rows":[[{"$dateTime":45292},"x",5],[{"$dateTime":45293},"y",5]]}],"relationships":[],"measures":[]}"#,
+    );
+    s.new_workbook();
+    s.execute("dataModel.setSummarizeBy", json!({"table": "T", "column": "N", "summarize_by": "Average"})).expect("N summarizes Average");
+    s.group_rollback(g).expect("roll back G");
+    let state = status(&mut s);
+    assert_eq!(column(&state, "T", "N")["summarize_by"], json!("Average"), "the later summarization stayed: {state}");
+    assert_eq!(state["tables"][0]["date_column"], json!("B"), "the original mark came back: {state}");
+    assert_eq!(state["tables"][0]["columns"][0]["type"], json!("String"), "column A's type came back: {state}");
+    assert_eq!(state["tables"][0]["columns"][1]["type"], json!("DateTime"), "column B's type came back: {state}");
+    let total = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[N])"})).expect("evaluate").clone();
+    assert_eq!(total["value"].as_f64(), Some(2.0), "the original rows came back: {total}");
+}

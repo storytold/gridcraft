@@ -631,6 +631,29 @@ impl Writes {
         None
     }
 
+    /// Restoring a column type must not leave rows that cannot be held as it: wait for a live
+    /// row inverse from the same load or a later row write, or keep the type when a later row
+    /// write is permanent; an older permanent row stamp is the accepted snapshot (CodeRabbit,
+    /// #3412).
+    fn column_type_rows_blocker(&self, change: &Change, table: &str, column: &str, declared: &str, model: &Option<DataModel>) -> Option<Blocker> {
+        let model = model.as_ref()?;
+        let table_index = model.table_index(table)?;
+        let column_index = model.column_index(table_index, column)?;
+        let incompatible = model.tables[table_index]
+            .rows
+            .iter()
+            .any(|row| row.get(column_index).is_some_and(|value| !crate::cmd::dax::model_value_fits(declared, value)));
+        if !incompatible {
+            return None;
+        }
+        let rows_key = Key::TableRows(table.to_ascii_lowercase());
+        let id = self.current.get(&rows_key).copied().filter(|id| *id != change.write)?;
+        if id > change.write {
+            return Some(if self.is_live(id) { Blocker::Wait(id) } else { Blocker::Superseded });
+        }
+        self.is_live(id).then_some(Blocker::Wait(id))
+    }
+
     /// A measure removed by a recorded rename must not come back when a later equal-name claim
     /// holds the name it was renamed to: the claim owns the name, so the rename rollback is
     /// superseded (CodeRabbit, #3412). Only the recorded rename association identifies the
@@ -860,24 +883,10 @@ impl Writes {
                     }
                     return Some(Blocker::Superseded);
                 }
-                // Restoring a type must not leave row values that cannot be held as it: wait for
-                // a live row inverse that can bring compatible rows back, or keep the current
-                // type when no row inverse can (CodeRabbit, #3412).
                 if let Entity::ColumnType(Some(declared)) = &change.before
-                    && let Some(model) = model.as_ref()
-                    && let Some(table_index) = model.table_index(table)
-                    && let Some(column_index) = model.column_index(table_index, column)
-                    && model.tables[table_index]
-                        .rows
-                        .iter()
-                        .any(|row| row.get(column_index).is_some_and(|value| !crate::cmd::dax::model_value_fits(declared, value)))
+                    && let Some(blocker) = self.column_type_rows_blocker(change, table, column, declared, model)
                 {
-                    let rows_key = Key::TableRows(table.to_ascii_lowercase());
-                    if let Some(&id) = self.current.get(&rows_key)
-                        && id != change.write
-                    {
-                        return Some(if self.is_live(id) { Blocker::Wait(id) } else { Blocker::Superseded });
-                    }
+                    return Some(blocker);
                 }
                 None
             }
@@ -1256,7 +1265,10 @@ impl Writes {
                     continue;
                 }
                 for pending in waiting {
-                    if !cycle.iter().any(|member| member.write == pending.write) {
+                    // Whole-state snapshots must not join the joint restore: writing the old
+                    // metadata/model snapshot would overwrite a child write owned by a surviving
+                    // group (CodeRabbit, #3412).
+                    if !matches!(pending.key, Key::Model | Key::Metadata) && !cycle.iter().any(|member| member.write == pending.write) {
                         cycle.push(pending.clone());
                         added = true;
                     }
