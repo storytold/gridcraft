@@ -81,6 +81,43 @@ mod inner {
     }
 
     #[test]
+    fn window_aggregates_count_only_numeric_observations() {
+        // Boolean and text cells are not numeric observations, as in ordinary aggregates: they
+        // are ignored instead of being coerced into 1/0 or parsed from text.
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Flags".into(),
+                columns: vec![
+                    ModelColumn { name: "K".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "V".into(), data_type: Some("Boolean".into()) },
+                    ModelColumn { name: "T".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::String("a".into()), Scalar::Boolean(true), Scalar::String("5".into())],
+                    vec![Scalar::String("b".into()), Scalar::Boolean(false), Scalar::String("6".into())],
+                ],
+            }],
+            relationships: vec![],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |source: &str| -> Vec<Option<f64>> {
+            let expr = parse_expression(source).expect("parse");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+            let table = evaluator.evaluate_table(&bound).expect("table");
+            table
+                .column(table.column_index("Result").expect("Result"))
+                .into_iter()
+                .map(|value| if value.is_blank() { None } else { value.to_number() })
+                .collect()
+        };
+        assert_eq!(run("ADDCOLUMNS(Flags, \"Result\", RUNNINGSUM(Flags[V]))"), vec![None, None]);
+        assert_eq!(run("ADDCOLUMNS(Flags, \"Result\", MOVINGAVERAGE(Flags[V], 2))"), vec![None, None]);
+        assert_eq!(run("ADDCOLUMNS(Flags, \"Result\", RUNNINGSUM(Flags[T]))"), vec![None, None]);
+    }
+
+    #[test]
     fn first_and_last_return_the_axis_boundaries() {
         // Without ORDERBY the default order is ascending on the axis grouping columns (Month), so the
         // first axis row is Feb: FIRST returns that row's Amount, not the smallest Amount.

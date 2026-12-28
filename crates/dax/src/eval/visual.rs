@@ -317,7 +317,7 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
     result
 }
 
-/// Evaluates `expr` over `start..=end` and returns the non-blank numeric values.
+/// Evaluates `expr` over `start..=end` and returns the numeric values.
 fn window(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis, start: usize, end: usize) -> Result<Vec<f64>, EvalError> {
     if start > end || axis.rows.is_empty() {
         return Ok(Vec::new());
@@ -329,7 +329,9 @@ fn window(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis, 
     let mut values = Vec::with_capacity(last - start + 1);
     for position in start..=last {
         let value = eval_at(ev, expr, ctx, axis, position)?;
-        if !value.is_blank()
+        // Only numeric observations count, as in the ordinary aggregates: Boolean and text cells
+        // are ignored rather than coerced into numbers.
+        if value.is_numeric()
             && let Some(number) = value.to_number()
         {
             values.push(number);
