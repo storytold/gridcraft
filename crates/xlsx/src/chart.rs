@@ -1247,14 +1247,17 @@ fn read_data_label_options(
     let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).collect();
     // The first group whose `dLbls` actually shows labels speaks for the options; a later group
     // can be the visible one when an earlier chart group deletes or hides its labels.
-    let group = groups.iter().find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl)));
+    let options_group = groups.iter().position(|g| g.child("dLbls").is_some_and(d_lbls_shows));
+    let group = options_group.and_then(|i| groups.get(i)).and_then(|g| g.child("dLbls"));
     // Point overrides belong to the group that states them: a deletion in a column group must
-    // not hide the same point in a line group. Store them against the group's member series.
+    // not hide the same point in a line group. When the chart-wide options block is kept, the
+    // options group's own points stay chart-wide (merged with the stored point overrides);
+    // otherwise — or for another group's points — they are stored against the member series.
     // Members are recorded by their ordinal among the plot's `c:ser` elements, the same order
     // `xml_series` is built in, so each maps to the model position `read_series_formats` uses.
-    let mut group_points: Vec<(Vec<usize>, std::collections::BTreeMap<u16, NativePointLabel>)> = Vec::new();
+    let mut group_points: Vec<(bool, Vec<usize>, std::collections::BTreeMap<u16, NativePointLabel>)> = Vec::new();
     let mut member_ordinal = 0usize;
-    for g in &groups {
+    for (index, g) in groups.iter().enumerate() {
         let members: Vec<usize> = {
             let count = g.kids("ser").count();
             let range = member_ordinal..member_ordinal + count;
@@ -1265,7 +1268,7 @@ fn read_data_label_options(
             let mut points = std::collections::BTreeMap::new();
             read_point_labels(&mut points, dl, pictures);
             if !points.is_empty() {
-                group_points.push((members, points));
+                group_points.push((Some(index) == options_group, members, points));
             }
         }
     }
@@ -1385,20 +1388,42 @@ fn read_data_label_options(
         // An empty native effect list is left for that ownership-aware merge, which clears the
         // layer that owns the effects instead of unconditionally clearing the options layer.
     }
-    for (members, points) in group_points {
+    apply_group_points(group_points, &mut options, &mut native_labels, &model_index);
+    format.data_label_options = (!options.is_default()).then_some(options);
+    native_labels
+}
+
+/// Places each group's `dLbls` point overrides: a retained chart-wide block owns the options
+/// group's points (merged with the stored overrides, so an explicit source link clears a stored
+/// number format there); other groups' points — and every point when the block is dropped as
+/// default — move to the group's member series at their model position.
+fn apply_group_points(
+    group_points: Vec<(bool, Vec<usize>, std::collections::BTreeMap<u16, NativePointLabel>)>,
+    options: &mut gridcraft_model::ChartDataLabels,
+    native_labels: &mut std::collections::BTreeMap<usize, (gridcraft_model::ChartDataLabels, bool)>,
+    model_index: &dyn Fn(usize) -> usize,
+) {
+    let keep_options = !options.is_default();
+    for (is_options_group, members, points) in group_points {
+        if is_options_group && keep_options {
+            for (point_index, native) in &points {
+                let merged = merge_point_labels(options.points.get(point_index), native);
+                options.points.insert(*point_index, merged);
+            }
+            continue;
+        }
         for ordinal in members {
             let index = model_index(ordinal);
             let (block, _) = native_labels.entry(index).or_insert_with(|| (gridcraft_model::ChartDataLabels::default(), true));
             for (point_index, native) in &points {
                 // A series-specific point override is more specific and was already merged.
                 if !block.points.contains_key(point_index) {
-                    block.points.insert(*point_index, native.label.clone());
+                    let merged = merge_point_labels(block.points.get(point_index), native);
+                    block.points.insert(*point_index, merged);
                 }
             }
         }
     }
-    format.data_label_options = (!options.is_default()).then_some(options);
-    native_labels
 }
 
 /// Overlays one native axis's explicit options over the extension's stored axis options.
@@ -1870,6 +1895,9 @@ fn read_text_props(rpr: &El, pictures: PictureLookup<'_>) -> gridcraft_model::Ch
         pattern,
         picture,
         effects: read_effects(rpr.child("effectLst")),
+        // The stored extension carries an explicit local fill choice; native `a:rPr` only states
+        // the resulting fill, which an Automatic role also inherits.
+        fill_choice: None,
     }
 }
 
@@ -4504,6 +4532,18 @@ mod marker_safety_tests {
             first_slice_angle: 0,
             format: Default::default(),
         }
+    }
+
+    #[test]
+    fn group_point_labels_land_on_the_series_model_position() {
+        // A single series with a non-zero native `c:idx` (a pivot-style chart) still takes model
+        // position 0: the group's point deletion must reach it there, not under key 7.
+        let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="7"/><c:order val="0"/></c:ser><c:dLbls><c:dLbl><c:idx val="2"/><c:delete val="1"/></c:dLbl><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLegendKey val="0"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axPos val="b"/><c:scaling><c:min val="0"/><c:max val="1"/></c:scaling><c:axId val="1"/></c:catAx><c:valAx><c:axPos val="l"/><c:scaling><c:min val="0"/><c:max val="1"/></c:scaling><c:axId val="2"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+        let root = crate::xml::parse(xml.as_bytes()).unwrap();
+        let (ch, _) = read_chart(&root).unwrap();
+        let labels = ch.format.series.get(&0).and_then(|s| s.data_labels.as_ref()).expect("series 0 owns the group point");
+        assert!(labels.points[&2].delete, "the group deletion reached model position 0");
+        assert!(!ch.format.series.contains_key(&7), "nothing was keyed by the native idx");
     }
 
     #[test]

@@ -138,6 +138,9 @@ impl SheetApp {
                     return Some(Err("Invalid chart font color".into()));
                 };
                 style.color = color;
+                // An explicit font colour is a solid fill choice: it replaces a No Fill override
+                // that would otherwise keep the text invisible.
+                style.fill_choice = None;
             }
             "home.bold" => style.bold = Some(p["on"].as_bool().unwrap_or(!current.bold.unwrap_or(false))),
             "home.italic" => style.italic = Some(p["on"].as_bool().unwrap_or(!current.italic.unwrap_or(false))),
@@ -157,7 +160,10 @@ impl SheetApp {
             match command {
                 "home.fontName" => options.text.name = style.name.clone(),
                 "home.fontSize" | "home.increaseFontSize" | "home.decreaseFontSize" => options.text.size = style.size,
-                "home.fontColor" => options.text.color = style.color,
+                "home.fontColor" => {
+                    options.text.color = style.color;
+                    options.text.fill_choice = None;
+                }
                 "home.bold" => options.text.bold = style.bold,
                 "home.italic" => options.text.italic = style.italic,
                 _ => {}

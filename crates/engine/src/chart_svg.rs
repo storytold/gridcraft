@@ -1149,4 +1149,16 @@ mod tests {
         assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", 1_000, 0), None);
         assert!(prims_svg(&[prim], 10.0, 10.0, "").contains("data:image/png;base64,"));
     }
+
+    #[test]
+    fn svg_measures_styled_text_with_the_painted_family() {
+        use gridcraft_chart::Measure;
+        let styled = ChartTextFormat { name: Some("Courier".into()), ..Default::default() };
+        let courier = HelveticaMeasure.text_width_styled("iiiiii", 10.0, false, &styled);
+        let default = HelveticaMeasure.text_width_styled("iiiiii", 10.0, false, &ChartTextFormat::default());
+        let explicit =
+            gridcraft_pdf::text_width(gridcraft_pdf::Font::styled(gridcraft_pdf::Font::family_for("Courier"), false, false), 10.0, "iiiiii");
+        assert!((courier - explicit).abs() < 1e-4, "Courier is measured with the family SVG paints: {courier} vs {explicit}");
+        assert!((courier - default).abs() > 0.01 || default == 0.0, "a configured family differs from Helvetica's metrics");
+    }
 }

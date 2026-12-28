@@ -50,6 +50,48 @@ pub struct Path {
     pub closed: bool,
     /// `true` for a closed contour that subtracts from the outline before it.
     pub hole: bool,
+    /// How this contour's fill relates to the shape's fill (`a:path/@fill`).
+    pub fill: PathFill,
+}
+
+/// The DrawingML path fill mode (`a:path/@fill`): a preset contour painted with the shape's fill
+/// unchanged, or a darkened/lightened variant of it. Action-button glyphs, the can's top, the
+/// cube's faces and the folded corner use distinct modes, so a solid fill with no outline still
+/// shows them as separate areas instead of one flat silhouette.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PathFill {
+    /// The shape's fill colour unchanged (`norm`).
+    #[default]
+    Normal,
+    /// Darkened towards black (`darken`): 25 %.
+    Darken,
+    /// Darkened towards black (`darkenLess`): 10 %.
+    DarkenLess,
+    /// Lightened towards white (`lighten`): 25 %.
+    Lighten,
+    /// Lightened towards white (`lightenLess`): 10 %.
+    LightenLess,
+    /// No fill (`none`): stroke only.
+    None,
+}
+
+impl PathFill {
+    /// Whether the mode fills the contour at all.
+    pub fn paints(self) -> bool {
+        self != PathFill::None
+    }
+
+    /// One colour channel adjusted for the mode (alpha is never changed).
+    pub fn channel(self, c: u8) -> u8 {
+        let c = u16::from(c);
+        match self {
+            PathFill::Normal | PathFill::None => c as u8,
+            PathFill::Darken => (c * 3 / 4) as u8,
+            PathFill::DarkenLess => (c * 9 / 10) as u8,
+            PathFill::Lighten => (c + (255 - c) / 4) as u8,
+            PathFill::LightenLess => (c + (255 - c) / 10) as u8,
+        }
+    }
 }
 
 /// The indices of the contours cut out of `paths[outline]`: the run of `hole` contours after it.

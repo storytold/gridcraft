@@ -7,21 +7,26 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use super::polygon;
-use crate::{Path, ShapePreset};
+use crate::{Path, PathFill, ShapePreset};
 
 /// A closed path from a point list.
 fn closed(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: true, hole: false }
+    closed_with(points, PathFill::Normal)
+}
+
+/// A closed path painted with its own fill mode (a darkened glyph, a lightened top face).
+fn closed_with(points: Vec<[f32; 2]>, fill: PathFill) -> Path {
+    Path { points, closed: true, hole: false, fill }
 }
 
 /// A closed contour cut out of the filled contour before it (`donut`, `frame`, `noSmoking`).
 fn holed(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: true, hole: true }
+    Path { points, closed: true, hole: true, fill: PathFill::Normal }
 }
 
 /// A stroked (unfilled) path from a point list.
 fn open(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: false, hole: false }
+    Path { points, closed: false, hole: false, fill: PathFill::Normal }
 }
 
 fn clamp_paths(mut paths: Vec<Path>, w: f32, h: f32) -> Vec<Path> {
@@ -87,14 +92,45 @@ fn ellipse(w: f32, h: f32) -> Vec<Path> {
     polygon(ellipse_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, 40))
 }
 
-/// Regular `n`-gon inscribed in the box, first vertex at 12 o'clock.
-fn regular_polygon(w: f32, h: f32, sides: usize) -> Vec<[f32; 2]> {
-    (0..sides)
+/// Regular `sides`-gon tight to the box: the unit circumcircle polygon is rotated so its top is
+/// a vertex (`flat_top = false`, Pentagon/Heptagon) or a horizontal edge (`flat_top = true`,
+/// Decagon/Dodecagon), then its own bounding box is mapped onto `[0, w] × [0, h]`. This keeps
+/// the presets' orientation and makes them reach every box edge, as the ECMA-376 guides do; an
+/// ellipse-inscribed polygon put a vertex at the top of every preset and left a flat base short
+/// of the bottom edge.
+fn regular_polygon_tight(w: f32, h: f32, sides: usize, flat_top: bool) -> Vec<[f32; 2]> {
+    let offset = if flat_top { FRAC_PI_2 + PI / sides as f32 } else { FRAC_PI_2 };
+    let unit: Vec<[f32; 2]> = (0..sides)
         .map(|i| {
-            let angle = -FRAC_PI_2 + TAU * i as f32 / sides as f32;
-            [w / 2.0 + w / 2.0 * angle.cos(), h / 2.0 + h / 2.0 * angle.sin()]
+            let angle = offset + TAU * i as f32 / sides as f32;
+            [angle.cos(), -angle.sin()]
         })
-        .collect()
+        .collect();
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    for p in &unit {
+        min_x = min_x.min(p[0]);
+        max_x = max_x.max(p[0]);
+        min_y = min_y.min(p[1]);
+        max_y = max_y.max(p[1]);
+    }
+    let (span_x, span_y) = ((max_x - min_x).max(f32::EPSILON), (max_y - min_y).max(f32::EPSILON));
+    unit.iter().map(|p| [(p[0] - min_x) / span_x * w, (p[1] - min_y) / span_y * h]).collect()
+}
+
+/// Hexagon from the ECMA-376 `hexagon` guides (`adj` default 25000): a horizontal top and bottom
+/// edge inset by a quarter of the smaller side, with the side vertices at half height.
+fn hexagon(w: f32, h: f32) -> Vec<[f32; 2]> {
+    let inset = 0.25 * w.min(h);
+    let (x1, x2) = ((w / 2.0 - inset).max(0.0), (w / 2.0 + inset).min(w));
+    vec![[x1, 0.0], [x2, 0.0], [w, h / 2.0], [x2, h], [x1, h], [0.0, h / 2.0]]
+}
+
+/// Octagon from the ECMA-376 `octagon` guides (`adj` default 29289 = 1 - 1/√2 of `ss`): the four
+/// corners cut by that distance along both axes.
+fn octagon(w: f32, h: f32) -> Vec<[f32; 2]> {
+    let cut = (1.0 - std::f32::consts::FRAC_1_SQRT_2) * w.min(h);
+    let (cx, cy) = (cut.min(w / 2.0), cut.min(h / 2.0));
+    vec![[cx, 0.0], [w - cx, 0.0], [w, cy], [w, h - cy], [w - cx, h], [cx, h], [0.0, h - cy], [0.0, cy]]
 }
 
 /// Star with `points` tips; `inner_ratio` is the waist radius relative to the tip radius.
@@ -336,21 +372,33 @@ fn can(w: f32, h: f32) -> Vec<Path> {
     let top = arc_points(w / 2.0, ry, w / 2.0, ry, 0.0, -PI, 16);
     points.extend_from_slice(&top[1..]);
     points.pop(); // repeats the starting point
-    vec![closed(points), closed(ellipse_points(w / 2.0, ry, w / 2.0, ry, 32))]
+    // The raised top ellipse is lighter than the body, so the lid reads without a stroke.
+    vec![closed(points), closed_with(ellipse_points(w / 2.0, ry, w / 2.0, ry, 32), PathFill::Lighten)]
 }
 
 fn cube(w: f32, h: f32) -> Vec<Path> {
     let d = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
     vec![
         closed(vec![[0.0, d], [w - d, d], [w - d, h], [0.0, h]]),
-        closed(vec![[0.0, d], [d, 0.0], [w, 0.0], [w - d, d]]),
-        closed(vec![[w - d, d], [w, 0.0], [w, h - d], [w - d, h]]),
+        closed_with(vec![[0.0, d], [d, 0.0], [w, 0.0], [w - d, d]], PathFill::Lighten),
+        closed_with(vec![[w - d, d], [w, 0.0], [w, h - d], [w - d, h]], PathFill::DarkenLess),
     ]
 }
 
 fn bevel(w: f32, h: f32) -> Vec<Path> {
+    // A beveled rectangle: the inset inner rectangle and four trapezoid faces connecting it to
+    // the rectangular outside boundary. The five contours partition the box, so fills do not
+    // double and the strokes draw the outside rectangle, the inset rectangle and the diagonals.
     let t = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
-    polygon(vec![[t, 0.0], [w - t, 0.0], [w, t], [w, h - t], [w - t, h], [t, h], [0.0, h - t], [0.0, t]])
+    let outer = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+    let inner = [[t, t], [w - t, t], [w - t, h - t], [t, h - t]];
+    vec![
+        closed(inner.to_vec()),
+        closed(vec![outer[0], outer[1], inner[1], inner[0]]),
+        closed(vec![outer[1], outer[2], inner[2], inner[1]]),
+        closed(vec![outer[2], outer[3], inner[3], inner[2]]),
+        closed(vec![outer[3], outer[0], inner[0], inner[3]]),
+    ]
 }
 
 fn block_arc(w: f32, h: f32) -> Vec<Path> {
@@ -368,8 +416,8 @@ fn smiley_face(w: f32, h: f32) -> Vec<Path> {
     let face = polygon(ellipse_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, 40));
     vec![
         face[0].clone(),
-        closed(ellipse_points(0.32 * w, 0.35 * h, eye_rx, eye_ry, 16)),
-        closed(ellipse_points(0.68 * w, 0.35 * h, eye_rx, eye_ry, 16)),
+        closed_with(ellipse_points(0.32 * w, 0.35 * h, eye_rx, eye_ry, 16), PathFill::DarkenLess),
+        closed_with(ellipse_points(0.68 * w, 0.35 * h, eye_rx, eye_ry, 16), PathFill::DarkenLess),
         open(arc_points(0.5 * w, 0.5 * h, 0.28 * w, 0.30 * h, 0.35, PI - 0.35, 16)),
     ]
 }
@@ -398,7 +446,7 @@ fn no_smoking(w: f32, h: f32) -> Vec<Path> {
 
 fn folded_corner(w: f32, h: f32) -> Vec<Path> {
     let d = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
-    vec![closed(vec![[0.0, 0.0], [w - d, 0.0], [w, d], [w, h], [0.0, h]]), closed(vec![[w - d, 0.0], [w, d], [w - d, d]])]
+    vec![closed(vec![[0.0, 0.0], [w - d, 0.0], [w, d], [w, h], [0.0, h]]), closed_with(vec![[w - d, 0.0], [w, d], [w - d, d]], PathFill::DarkenLess)]
 }
 
 /// Normalised brace "{" points: strokes from the top-right end to the bottom-right end, with the
@@ -455,6 +503,11 @@ fn funnel(w: f32, h: f32) -> Vec<Path> {
 
 fn button(w: f32, h: f32, mut glyphs: Vec<Path>) -> Vec<Path> {
     let mut paths = rounded_rect(w, h, 0.14 * w.min(h));
+    // The glyph sits on the button face in a darkened fill, so an opaque fill with no outline
+    // still shows it instead of burying it in the identically filled base.
+    for glyph in &mut glyphs {
+        glyph.fill = PathFill::DarkenLess;
+    }
     paths.append(&mut glyphs);
     paths
 }
@@ -606,12 +659,12 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::Trapezoid => polygon(vec![[0.25 * w, 0.0], [0.75 * w, 0.0], [w, h], [0.0, h]]),
         ShapePreset::NonIsoscelesTrapezoid => polygon(vec![[0.15 * w, 0.0], [0.65 * w, 0.0], [w, h], [0.0, h]]),
         ShapePreset::Diamond => polygon(vec![[w / 2.0, 0.0], [w, h / 2.0], [w / 2.0, h], [0.0, h / 2.0]]),
-        ShapePreset::Pentagon => polygon(regular_polygon(w, h, 5)),
-        ShapePreset::Hexagon => polygon(regular_polygon(w, h, 6)),
-        ShapePreset::Heptagon => polygon(regular_polygon(w, h, 7)),
-        ShapePreset::Octagon => polygon(regular_polygon(w, h, 8)),
-        ShapePreset::Decagon => polygon(regular_polygon(w, h, 10)),
-        ShapePreset::Dodecagon => polygon(regular_polygon(w, h, 12)),
+        ShapePreset::Pentagon => polygon(regular_polygon_tight(w, h, 5, false)),
+        ShapePreset::Hexagon => polygon(hexagon(w, h)),
+        ShapePreset::Heptagon => polygon(regular_polygon_tight(w, h, 7, false)),
+        ShapePreset::Octagon => polygon(octagon(w, h)),
+        ShapePreset::Decagon => polygon(regular_polygon_tight(w, h, 10, true)),
+        ShapePreset::Dodecagon => polygon(regular_polygon_tight(w, h, 12, true)),
         ShapePreset::Pie => {
             let (cx, cy) = (w / 2.0, h / 2.0);
             let mut points = vec![[cx, cy]];
@@ -781,5 +834,81 @@ mod tests {
         assert_eq!(moon.len(), 1);
         assert!(moon[0].points.len() >= 30);
         assert!(moon[0].closed);
+    }
+
+    #[test]
+    fn polygon_presets_follow_their_orientation_and_scaling_guides() {
+        let pts = |preset: ShapePreset, w: f32, h: f32| path(preset, w, h)[0].points.clone();
+        // Hexagon: flat top and bottom edges from x=25..75 at 100x100, side vertices at half height.
+        let hex = pts(ShapePreset::Hexagon, 100.0, 100.0);
+        assert_eq!(hex, vec![[25.0, 0.0], [75.0, 0.0], [100.0, 50.0], [75.0, 100.0], [25.0, 100.0], [0.0, 50.0]]);
+        assert!(!hex.contains(&[50.0, 0.0]), "no apex at the top centre");
+        // Octagon: the four corners are cut by (1 - 1/sqrt(2)) of the smaller side.
+        let oct = pts(ShapePreset::Octagon, 100.0, 100.0);
+        let cut = (1.0 - std::f32::consts::FRAC_1_SQRT_2) * 100.0;
+        assert_eq!(oct.len(), 8);
+        assert!((oct[0][0] - cut).abs() < 0.01 && oct[0][1] == 0.0, "{oct:?}");
+        assert!((oct[2][1] - cut).abs() < 0.01 && oct[2][0] == 100.0, "{oct:?}");
+        // Pentagon: apex at the top centre and the base on the bottom edge (it used to stop at 90.45).
+        let pent = pts(ShapePreset::Pentagon, 100.0, 100.0);
+        assert!(pent.iter().any(|p| (p[0] - 50.0).abs() < 0.01 && p[1] == 0.0), "apex: {pent:?}");
+        assert!(pent.iter().any(|p| p[1] == 100.0), "base reaches the bottom edge: {pent:?}");
+        assert!(pent.iter().all(|p| (0.0..=100.0).contains(&p[0]) && (0.0..=100.0).contains(&p[1])));
+        // Decagon and Dodecagon: horizontal top edge (two vertices on y = 0), not an apex.
+        for preset in [ShapePreset::Decagon, ShapePreset::Dodecagon] {
+            let poly = pts(preset, 100.0, 100.0);
+            let top: Vec<_> = poly.iter().filter(|p| p[1] < 1e-3).collect();
+            assert_eq!(top.len(), 2, "{preset:?}: a flat top edge: {poly:?}");
+            assert!(top.iter().all(|p| p[0] != 50.0), "{preset:?}: no apex at the top centre");
+            assert!(poly.iter().any(|p| p[1] == 100.0), "{preset:?}: reaches the bottom edge");
+        }
+    }
+
+    #[test]
+    fn bevel_keeps_its_rectangular_boundary_and_inset_rectangle() {
+        let paths = path(ShapePreset::Bevel, 100.0, 100.0);
+        assert_eq!(paths.len(), 5, "inner rectangle plus four faces: {paths:?}");
+        assert!(paths.iter().all(|p| p.closed && p.points.len() >= 4));
+        // The contours partition the box: their areas sum to 100x100.
+        let area = |pts: &[[f32; 2]]| {
+            let n = pts.len();
+            (0..n).map(|i| pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1]).sum::<f32>().abs() / 2.0
+        };
+        let total: f32 = paths.iter().map(|p| area(&p.points)).sum();
+        assert!((total - 10_000.0).abs() < 0.01, "areas partition the box: {total}");
+        let inside = |p: [f32; 2], contour: &[[f32; 2]]| {
+            let n = contour.len();
+            let mut inside = false;
+            for i in 0..n {
+                let (a, b) = (contour[i], contour[(i + 1) % n]);
+                if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                    inside = !inside;
+                }
+            }
+            inside
+        };
+        assert!(inside([50.0, 50.0], &paths[0].points), "the inset rectangle covers the centre");
+        assert!(inside([1.0, 1.0], &paths[1].points), "the outer corner is part of the bevel face");
+        assert!(!inside([50.0, 50.0], &paths[1].points), "no face spans the centre");
+    }
+
+    #[test]
+    fn preset_contour_fill_modes_distinguish_their_contours() {
+        let modes = |preset: ShapePreset| path(preset, 100.0, 100.0).iter().map(|p| p.fill).collect::<Vec<_>>();
+        assert_eq!(modes(ShapePreset::ActionButtonBackPrevious), vec![PathFill::Normal, PathFill::DarkenLess], "glyph darkened");
+        assert_eq!(
+            modes(ShapePreset::ActionButtonHelp),
+            vec![PathFill::Normal, PathFill::DarkenLess, PathFill::DarkenLess],
+            "both glyph contours darkened"
+        );
+        assert_eq!(modes(ShapePreset::Can), vec![PathFill::Normal, PathFill::Lighten]);
+        assert_eq!(modes(ShapePreset::Cube), vec![PathFill::Normal, PathFill::Lighten, PathFill::DarkenLess]);
+        assert_eq!(modes(ShapePreset::FoldedCorner), vec![PathFill::Normal, PathFill::DarkenLess]);
+        assert_eq!(modes(ShapePreset::SmileyFace), vec![PathFill::Normal, PathFill::DarkenLess, PathFill::DarkenLess, PathFill::Normal]);
+        // The modes move a channel towards black or white, and none paints nothing.
+        assert_eq!(PathFill::Darken.channel(200), 150);
+        assert_eq!(PathFill::Lighten.channel(100), 138);
+        assert_eq!(PathFill::Normal.channel(77), 77);
+        assert!(!PathFill::None.paints() && PathFill::DarkenLess.paints());
     }
 }

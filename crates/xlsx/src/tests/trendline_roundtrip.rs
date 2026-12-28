@@ -390,11 +390,14 @@ fn pie_doughnut_and_stock_keep_native_series_defaults_with_extension_styles() {
             ..Default::default()
         };
         c.format.series.insert(0, spec.clone());
+        // The writer records the series' own colour beside the override (an Automatic series
+        // colour here), so clearing the override can restore it on reopen.
+        let stored = gridcraft_model::ChartSeriesFormat { base_fill_color: Some(gridcraft_model::Color::Auto), ..spec.clone() };
         let after = crate::xml::parse(crate::chart::write_chart(&wb, 0, &c, "Book.xlsx").as_bytes()).unwrap();
         let native = |root: &crate::xml::El| root.path(&["chart", "plotArea", group]).unwrap().kids("ser").cloned().collect::<Vec<_>>();
         assert_eq!(native(&after), native(&before), "{kind:?}: series-wide overrides must not replace native defaults");
-        assert_eq!(crate::chart::read_custom_format(&after, None).unwrap().series.get(&0), Some(&spec));
-        assert_eq!(crate::chart::read_chart(&after).unwrap().0.format.series.get(&0), Some(&spec), "{kind:?}: extension style must survive import");
+        assert_eq!(crate::chart::read_custom_format(&after, None).unwrap().series.get(&0), Some(&stored));
+        assert_eq!(crate::chart::read_chart(&after).unwrap().0.format.series.get(&0), Some(&stored), "{kind:?}: extension style must survive import");
     }
 }
 
@@ -440,7 +443,9 @@ fn independent_marker_fills_surfaces_spacing_and_axis_masks_are_native_and_prese
     c.format
         .series
         .insert(0, gridcraft_model::ChartSeriesFormat { fill_color: Some([40, 80, 120, 128]), border_width: Some(2.0), ..Default::default() });
-    let expected = c.format.clone();
+    let mut expected = c.format.clone();
+    // The writer records the series' own colour (the helper's RGB accent) beside the override.
+    expected.series.get_mut(&0).unwrap().base_fill_color = Some(gridcraft_model::Color::Rgb(0x4472C4));
     let bytes = write_xlsx(&wb).unwrap();
     let xml = chart_parts(&bytes).remove(2);
     assert!(xml.contains("<c:gapWidth val=\"80\"/>"));

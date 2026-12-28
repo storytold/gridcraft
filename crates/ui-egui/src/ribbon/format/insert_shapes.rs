@@ -167,7 +167,10 @@ fn paint_preset(ui: &Ui, rect: Rect, preset: ShapePreset, accent: Color32) {
             // part of it that the sheet leaves empty.
             let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
             contours.extend(holes.iter().map(|&j| paths[j].points.as_slice()));
-            crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), fill);
+            let contour = crate::chartview::contour_fill(fill, path.fill);
+            if contour != Color32::TRANSPARENT {
+                crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), contour);
+            }
             ui.painter().add(egui::Shape::Path(outline));
         }
     }

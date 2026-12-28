@@ -9,7 +9,7 @@
 use std::f32::consts::{PI, TAU};
 
 use super::polygon;
-use crate::{Path, ShapePreset};
+use crate::{Path, PathFill, ShapePreset};
 
 /// `irregularSeal1` ("Explosion 1") on a 21600-unit grid, normalised to `[0, 1]`.
 const SEAL1: [[f32; 2]; 24] = [
@@ -212,7 +212,7 @@ fn normalised(points: &[[f32; 2]], w: f32, h: f32, flip_y: bool) -> Vec<[f32; 2]
 /// A banner outline: `curved` selects the ellipse-ribbon silhouette, `flip_y` the down variant.
 fn ribbon(w: f32, h: f32, curved: bool, flip_y: bool) -> Vec<Path> {
     let outline = if curved { &ELLIPSE_RIBBON[..] } else { &RIBBON[..] };
-    vec![Path { points: normalised(outline, w, h, flip_y), closed: true, hole: false }]
+    vec![Path { points: normalised(outline, w, h, flip_y), closed: true, hole: false, fill: PathFill::Normal }]
 }
 
 /// Sample an elliptical arc that starts at `from` with the given OOXML start angle/sweep.
@@ -259,14 +259,22 @@ fn vertical_scroll(w: f32, h: f32) -> Vec<Path> {
     append_arc(&mut curl, ch2, ch2, 0.0, 90.0, 8);
     append_arc(&mut curl, ch4, ch4, 90.0, 180.0, 8);
 
-    vec![Path { points: outer, closed: true, hole: false }, Path { points: curl, closed: true, hole: false }]
+    vec![
+        Path { points: outer, closed: true, hole: false, fill: PathFill::Normal },
+        Path { points: curl, closed: true, hole: false, fill: PathFill::Normal },
+    ]
 }
 
 /// Horizontal scroll: the vertical scroll rotated a quarter turn clockwise.
 fn horizontal_scroll(w: f32, h: f32) -> Vec<Path> {
     vertical_scroll(h, w)
         .into_iter()
-        .map(|path| Path { points: path.points.into_iter().map(|[x, y]| [w - y, x]).collect(), closed: path.closed, hole: path.hole })
+        .map(|path| Path {
+            points: path.points.into_iter().map(|[x, y]| [w - y, x]).collect(),
+            closed: path.closed,
+            hole: path.hole,
+            fill: path.fill,
+        })
         .collect()
 }
 

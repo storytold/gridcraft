@@ -9,7 +9,7 @@
 use std::f32::consts::TAU;
 
 use super::polygon;
-use crate::{Path, ShapePreset};
+use crate::{Path, PathFill, ShapePreset};
 
 /// Default `adj1` shared by the equation presets, in 1/100000 of the shape extent.
 const ADJ1: f32 = 23520.0;
@@ -107,9 +107,14 @@ fn math_divide(w: f32, h: f32) -> Vec<Path> {
     let bar_right = hc + w * BAR_HALF;
 
     vec![
-        Path { points: circle(hc, upper_centre, radius), closed: true, hole: false },
-        Path { points: circle(hc, lower_centre, radius), closed: true, hole: false },
-        Path { points: vec![[bar_left, bar_top], [bar_right, bar_top], [bar_right, bar_bottom], [bar_left, bar_bottom]], closed: true, hole: false },
+        Path { points: circle(hc, upper_centre, radius), closed: true, hole: false, fill: PathFill::Normal },
+        Path { points: circle(hc, lower_centre, radius), closed: true, hole: false, fill: PathFill::Normal },
+        Path {
+            points: vec![[bar_left, bar_top], [bar_right, bar_top], [bar_right, bar_bottom], [bar_left, bar_bottom]],
+            closed: true,
+            hole: false,
+            fill: PathFill::Normal,
+        },
     ]
 }
 
@@ -126,8 +131,18 @@ fn math_equal(w: f32, h: f32) -> Vec<Path> {
     let lower_bottom = vc + offset + bar_thickness;
 
     vec![
-        Path { points: vec![[x1, upper_top], [x2, upper_top], [x2, upper_bottom], [x1, upper_bottom]], closed: true, hole: false },
-        Path { points: vec![[x1, lower_top], [x2, lower_top], [x2, lower_bottom], [x1, lower_bottom]], closed: true, hole: false },
+        Path {
+            points: vec![[x1, upper_top], [x2, upper_top], [x2, upper_bottom], [x1, upper_bottom]],
+            closed: true,
+            hole: false,
+            fill: PathFill::Normal,
+        },
+        Path {
+            points: vec![[x1, lower_top], [x2, lower_top], [x2, lower_bottom], [x1, lower_bottom]],
+            closed: true,
+            hole: false,
+            fill: PathFill::Normal,
+        },
     ]
 }
 

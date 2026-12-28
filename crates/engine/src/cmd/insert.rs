@@ -939,4 +939,23 @@ mod tests {
         s.execute("insert.shape", json!({"preset": "plaque", "at": "A2", "width": 100, "height": 96})).unwrap();
         assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes.len(), 2);
     }
+
+    #[test]
+    fn chart_set_rejects_invalid_nested_data_label_text() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+        let id = s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap()["chart"].as_u64().unwrap() as u32;
+        let before = s.doc().unwrap().wb.active().unwrap().charts[0].format.clone();
+        for format in [
+            json!({"data_label_options": {"text": {"size": -1}}}),
+            json!({"data_label_options": {"points": {"1": {"text": {"size": -1}}}}}),
+            json!({"series": {"0": {"data_labels": {"text": {"size": -1}}}}}),
+            json!({"series": {"0": {"data_labels": {"points": {"1": {"text": {"size": -1}}}}}}}),
+            json!({"data_label_options": {"text": {"name": "x".repeat(257)}}}),
+        ] {
+            assert!(s.execute("chart.set", json!({"chart": id, "format": format})).is_err(), "{format} must be refused");
+        }
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().charts[0].format, before, "a refused format mutates nothing");
+    }
 }

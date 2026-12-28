@@ -1777,3 +1777,23 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
 }
+
+#[test]
+fn an_open_preset_with_an_automatic_colour_keeps_a_default_stroke() {
+    // An imported `line`/`straightConnector1` has an Automatic line colour, which resolves to
+    // None; the open preset path must still print in the pre-preset default black stroke.
+    let auto = {
+        let mut s = s();
+        s.execute("insert.shape", json!({"preset": "line", "at": "A1", "width": 120, "height": 80, "line": "auto"})).unwrap();
+        pdf_pages(&mut s).remove(0)
+    };
+    let explicit = {
+        let mut s = s();
+        s.execute("insert.shape", json!({"preset": "line", "at": "A1", "width": 120, "height": 80, "line": "#000000"})).unwrap();
+        pdf_pages(&mut s).remove(0)
+    };
+    // Both pages draw the open path as one stroked segment in the same black colour.
+    let strokes = |page: &str| page.matches("0 0 0 RG").count();
+    assert!(strokes(&auto) > 0, "the automatic colour must fall back to a black stroke: {auto}");
+    assert_eq!(strokes(&auto), strokes(&explicit), "same stroke as an explicit black line");
+}

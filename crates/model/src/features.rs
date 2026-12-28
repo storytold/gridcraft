@@ -1095,6 +1095,22 @@ pub struct ChartTextFormat {
     /// Effects written into the text's `a:effectLst`.
     #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
     pub effects: ChartEffects,
+    /// An explicit local fill choice, distinct from leaving the fill Automatic: a solid fill or
+    /// No Fill suppresses a competing chart-wide gradient/pattern/picture, while `None` keeps
+    /// inheriting it. Clearing the local fields cannot express that choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_choice: Option<ChartTextFill>,
+}
+
+/// How a text role's fill was chosen explicitly; `None` on [`ChartTextFormat::fill_choice`]
+/// means the fill is Automatic (inherited from the chart-wide text role).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChartTextFill {
+    /// Solid fill: the local `color` applies and inherited gradient/pattern/picture are ignored.
+    Solid,
+    /// No Fill: nothing is painted, including any inherited fill.
+    None,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1358,17 +1374,27 @@ impl ChartFormat {
     pub fn text_style(&self, role: &str) -> ChartTextFormat {
         let base = self.text.get("chart").cloned().unwrap_or_default();
         let local = self.text.get(role).cloned().unwrap_or_default();
+        // An explicit local fill — Solid Fill or No Fill — suppresses the inherited competing
+        // fills; Automatic (`fill_choice == None`) keeps inheriting them.
+        let (color, gradient, pattern, picture) = match local.fill_choice {
+            // No Fill paints nothing: keep the local (transparent) colour rather than letting
+            // the renderer fall back to its default text colour.
+            Some(ChartTextFill::None) => (local.color.or(Some([0, 0, 0, 0])), None, None, None),
+            Some(ChartTextFill::Solid) => (local.color.or(base.color), None, None, None),
+            None => (local.color.or(base.color), local.gradient.or(base.gradient), local.pattern.or(base.pattern), local.picture.or(base.picture)),
+        };
         ChartTextFormat {
             name: local.name.or(base.name),
             size: local.size.or(base.size),
-            color: local.color.or(base.color),
-            gradient: local.gradient.or(base.gradient),
-            pattern: local.pattern.or(base.pattern),
-            picture: local.picture.or(base.picture),
+            color,
+            gradient,
+            pattern,
+            picture,
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
             caps: local.caps.or(base.caps),
             effects: if local.effects.is_default() { base.effects } else { local.effects },
+            fill_choice: local.fill_choice,
         }
     }
 }
@@ -2291,6 +2317,44 @@ mod series_kind_tests {
         // Its scatter series are drawn as lines on its category axes; stock series have no table.
         assert!(chart(Combo, &[None, Some(Scatter)]).supports_data_table());
         assert!(!chart(Combo, &[None, Some(Stock)]).supports_data_table());
+    }
+}
+
+#[cfg(test)]
+mod text_fill_choice_tests {
+    use super::{ChartFormat, ChartGradient, ChartPictureFill, ChartTextFill, ChartTextFormat};
+
+    #[test]
+    fn an_explicit_local_text_fill_suppresses_the_inherited_one() {
+        let mut format = ChartFormat::default();
+        format.text.insert(
+            "chart".into(),
+            ChartTextFormat {
+                color: Some([1, 2, 3, 255]),
+                gradient: Some(ChartGradient::two_stop([9, 9, 9, 255], [8, 8, 8, 255])),
+                picture: Some(ChartPictureFill { data: std::sync::Arc::new(vec![0]), ..Default::default() }),
+                ..Default::default()
+            },
+        );
+        // Automatic keeps inheriting the chart-wide fill.
+        format.text.insert("title".into(), ChartTextFormat::default());
+        let automatic = format.text_style("title");
+        assert!(automatic.picture.is_some() || automatic.gradient.is_some(), "Automatic inherits the chart-wide fill");
+        // Solid Fill: the local colour wins and the inherited gradient/picture are suppressed.
+        format.text.insert(
+            "title".into(),
+            ChartTextFormat { color: Some([10, 20, 30, 255]), fill_choice: Some(ChartTextFill::Solid), ..Default::default() },
+        );
+        let solid = format.text_style("title");
+        assert_eq!(solid.color, Some([10, 20, 30, 255]));
+        assert!(solid.gradient.is_none() && solid.picture.is_none(), "no inherited fill is painted over a local Solid Fill");
+        // No Fill: nothing is painted, inherited or local.
+        format
+            .text
+            .insert("title".into(), ChartTextFormat { color: Some([0, 0, 0, 0]), fill_choice: Some(ChartTextFill::None), ..Default::default() });
+        let none = format.text_style("title");
+        assert!(none.gradient.is_none() && none.picture.is_none() && none.pattern.is_none());
+        assert_eq!(none.color, Some([0, 0, 0, 0]));
     }
 }
 

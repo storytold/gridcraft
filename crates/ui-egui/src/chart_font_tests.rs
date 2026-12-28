@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn used_fonts_include_the_data_label_formatting_blocks() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell":"A1","input":"1"})).unwrap();
+    let id = session.execute("insert.chart", json!({"range":"A1","type":"column"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    session
+        .execute(
+            "chart.set",
+            json!({"chart": id, "format": {
+                "data_label_options": {"text": {"name": "Label Block Font"}, "points": {"0": {"text": {"name": "Label Point Font"}}}},
+                "series": {"0": {"data_labels": {"text": {"name": "Series Label Font"}, "points": {"1": {"text": {"name": "Series Point Font"}}}}}}
+            }}),
+        )
+        .unwrap();
+    let app = SheetApp::new(session, Default::default());
+    let fonts = app.used_fonts();
+    for family in ["Label Block Font", "Label Point Font", "Series Label Font", "Series Point Font"] {
+        assert!(fonts.contains(&family.to_string()), "{family} is missing from {fonts:?}");
+    }
+}
+
+#[test]
 fn chart_axis_title_font_steps_from_the_displayed_default_without_changing_cells() {
     for element in [chartview::ChartElement::XAxisTitle, chartview::ChartElement::YAxisTitle] {
         for (command, expected) in [("home.increaseFontSize", 11.0), ("home.decreaseFontSize", 9.0)] {

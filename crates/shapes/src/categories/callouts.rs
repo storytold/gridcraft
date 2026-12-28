@@ -8,7 +8,7 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use super::polygon;
-use crate::{Path, ShapePreset};
+use crate::{Path, PathFill, ShapePreset};
 
 /// Height of the wedge-callout body as a fraction of the box; the rest holds the pointer.
 const WEDGE_BODY: f32 = 0.82;
@@ -102,7 +102,7 @@ fn circle(center: [f32; 2], radius: f32, w: f32, h: f32) -> Path {
             [cx + radius * angle.cos(), cy + radius * angle.sin()]
         })
         .collect();
-    Path { points, closed: true, hole: false }
+    Path { points, closed: true, hole: false, fill: PathFill::Normal }
 }
 
 /// Scalloped cloud body plus three bubbles narrowing towards the pointer tip.
@@ -124,7 +124,7 @@ fn cloud_callout(w: f32, h: f32) -> Vec<Path> {
         .collect();
 
     let tip = wedge_tip(w, h);
-    let mut paths = vec![Path { points, closed: true, hole: false }];
+    let mut paths = vec![Path { points, closed: true, hole: false, fill: PathFill::Normal }];
     let direction = [tip[0] - cx, tip[1] - cy];
     for (progress, radius) in [(0.60, 0.085), (0.78, 0.060), (0.91, 0.042)] {
         let center = [cx + direction[0] * progress, cy + direction[1] * progress];
@@ -146,11 +146,12 @@ fn line_callout(w: f32, h: f32, segments: usize, accent: bool) -> Vec<Path> {
     let right = w - margin;
     let bottom = h - margin;
 
-    let mut paths = vec![Path { points: vec![[left, top], [right, top], [right, bottom], [left, bottom]], closed: true, hole: false }];
+    let mut paths =
+        vec![Path { points: vec![[left, top], [right, top], [right, bottom], [left, bottom]], closed: true, hole: false, fill: PathFill::Normal }];
 
     if accent {
         let x = left + 0.10 * (right - left);
-        paths.push(Path { points: vec![[x, top], [x, bottom]], closed: false, hole: false });
+        paths.push(Path { points: vec![[x, top], [x, bottom]], closed: false, hole: false, fill: PathFill::Normal });
     }
 
     let pointer = match segments {
@@ -158,7 +159,7 @@ fn line_callout(w: f32, h: f32, segments: usize, accent: bool) -> Vec<Path> {
         2 => vec![[left, bottom], [0.5 * margin, bottom], [0.0, h]],
         _ => vec![[left, bottom], [0.5 * margin, bottom], [0.5 * margin, h - 0.5 * margin], [0.0, h]],
     };
-    paths.push(Path { points: pointer, closed: false, hole: false });
+    paths.push(Path { points: pointer, closed: false, hole: false, fill: PathFill::Normal });
     paths
 }
 
@@ -412,7 +413,8 @@ mod tests {
     #[test]
     fn all_twenty_three_callouts_are_implemented() {
         assert_eq!(callouts().count(), 23);
-        let fallback = vec![Path { points: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], closed: true, hole: false }];
+        let fallback =
+            vec![Path { points: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], closed: true, hole: false, fill: PathFill::Normal }];
         for preset in callouts() {
             assert_ne!(geometry(preset, 100.0, 100.0), fallback, "{} still uses the fallback", preset.xml_name());
         }

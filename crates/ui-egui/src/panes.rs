@@ -1066,8 +1066,9 @@ mod label_position_tests {
 
 #[cfg(test)]
 mod text_effects_tests {
-    use super::can_clear_effects;
-    use gridcraft_engine::model::{ChartEffects, ChartShadow};
+    use super::{can_clear_effects, text_effects_clearable};
+    use crate::chartview::ChartElement;
+    use gridcraft_engine::model::{ChartDataLabels, ChartEffects, ChartFormat, ChartShadow, ChartTextFormat};
 
     #[test]
     fn no_effects_is_hidden_while_anything_is_inherited() {
@@ -1077,6 +1078,35 @@ mod text_effects_tests {
         assert!(!can_clear_effects(&base, false), "clearing a child block falls back to the chart-wide effects");
         assert!(can_clear_effects(&base, true), "the chart-wide block is cleared by the edit itself");
         assert!(can_clear_effects(&ChartEffects::default(), false), "nothing inherited, so clearing leaves no effects");
+    }
+
+    #[test]
+    fn a_data_label_point_inherits_the_label_block_and_role_effects() {
+        let shadow = ChartEffects { outer_shadow: Some(ChartShadow::default()), ..Default::default() };
+        // A chart-wide label-block shadow is inherited by a point's own (default) effects block.
+        let format = ChartFormat {
+            data_label_options: Some(ChartDataLabels {
+                text: ChartTextFormat { effects: shadow.clone(), ..Default::default() },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(!text_effects_clearable(&format, ChartElement::DataLabels, 1), "the point inherits the label-wide shadow");
+        assert!(!text_effects_clearable(&format, ChartElement::DataLabels, 0), "the chart-wide label block inherits its role");
+        // A shadow on the data_labels text role is inherited by the chart-wide label block.
+        let mut role_only = ChartFormat::default();
+        role_only.text.insert("data_labels".into(), ChartTextFormat { effects: shadow.clone(), ..Default::default() });
+        assert!(!text_effects_clearable(&role_only, ChartElement::DataLabels, 0));
+        // With no inherited layer, No Effects can clear the block.
+        let empty = ChartFormat::default();
+        assert!(text_effects_clearable(&empty, ChartElement::DataLabels, 1));
+        assert!(text_effects_clearable(&empty, ChartElement::DataLabels, 0));
+        // Chart Area's block is cleared by the edit itself; non-text elements keep an un-inherited block.
+        let mut chart_wide = ChartFormat::default();
+        chart_wide.text.insert("chart".into(), ChartTextFormat { effects: shadow.clone(), ..Default::default() });
+        assert!(text_effects_clearable(&chart_wide, ChartElement::ChartArea, 0));
+        assert!(text_effects_clearable(&chart_wide, ChartElement::Series(0), 0));
+        assert!(!text_effects_clearable(&chart_wide, ChartElement::Title, 0), "a child text role inherits the chart-wide shadow");
     }
 }
 
@@ -1315,10 +1345,28 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                             let mut pattern = text.pattern.clone();
                             let mut picture = text.picture.clone();
                             if chart_fill_gradient(app, ui, &mut color, &mut gradient, &mut pattern, &mut picture, false) {
+                                // Record an explicit local fill so Solid Fill / No Fill suppress a
+                                // chart-wide gradient, pattern or picture this role would inherit;
+                                // Automatic leaves `None` to keep inheriting, and a local
+                                // gradient/pattern/picture wins on its own.
+                                let choice = if gradient.is_none()
+                                    && pattern.is_none()
+                                    && picture.is_none()
+                                    && let Some(color) = color
+                                {
+                                    Some(if color[3] == 0 {
+                                        gridcraft_engine::model::ChartTextFill::None
+                                    } else {
+                                        gridcraft_engine::model::ChartTextFill::Solid
+                                    })
+                                } else {
+                                    None
+                                };
                                 text.color = color;
                                 text.gradient = gradient;
                                 text.pattern = pattern;
                                 text.picture = picture;
+                                text.fill_choice = choice;
                                 changed = true;
                             }
                         }

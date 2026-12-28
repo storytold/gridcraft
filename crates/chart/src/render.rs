@@ -206,17 +206,36 @@ pub(crate) fn point_label<'a>(
 
 /// Applies a label text format's set properties over `style`, leaving the rest untouched.
 fn merge_label_text(style: &mut ChartTextFormat, text: &ChartTextFormat) {
+    use gridcraft_model::ChartTextFill;
     style.name = text.name.clone().or_else(|| style.name.clone());
     style.size = text.size.or(style.size);
-    style.color = text.color.or(style.color);
-    if text.gradient.is_some() {
-        style.gradient = text.gradient.clone();
-    }
-    if text.pattern.is_some() {
-        style.pattern = text.pattern.clone();
-    }
-    if text.picture.is_some() {
-        style.picture = text.picture.clone();
+    // An explicit local fill choice suppresses the inherited competing fills; Automatic keeps
+    // merging property by property.
+    match text.fill_choice {
+        Some(ChartTextFill::None) => {
+            style.color = text.color;
+            style.gradient = None;
+            style.pattern = None;
+            style.picture = None;
+        }
+        Some(ChartTextFill::Solid) => {
+            style.color = text.color.or(style.color);
+            style.gradient = None;
+            style.pattern = None;
+            style.picture = None;
+        }
+        None => {
+            style.color = text.color.or(style.color);
+            if text.gradient.is_some() {
+                style.gradient = text.gradient.clone();
+            }
+            if text.pattern.is_some() {
+                style.pattern = text.pattern.clone();
+            }
+            if text.picture.is_some() {
+                style.picture = text.picture.clone();
+            }
+        }
     }
     style.bold = text.bold.or(style.bold);
     style.italic = text.italic.or(style.italic);

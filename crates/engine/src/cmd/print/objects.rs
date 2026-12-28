@@ -298,13 +298,17 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             if path.hole {
                 continue; // cut out of the outline before it, which strokes it
             }
+            // The contour's DrawingML path fill mode adjusts the shape fill per contour, so a
+            // solid fill with no outline still shows action-button glyphs, the can's top and the
+            // cube's faces as distinct areas.
+            let contour = fill.filter(|_| path.fill.paints()).map(|c| c.map(|v| path.fill.channel(v)));
             if holes.is_empty() {
-                pg.polygon(&turned[i], fill, line);
+                pg.polygon(&turned[i], contour, line);
             } else {
                 // One even-odd path: the inner contour leaves the page beneath the shape visible.
                 let mut contours: Vec<&[[f32; 2]]> = vec![turned[i].as_slice()];
                 contours.extend(holes.into_iter().map(|j| turned[j].as_slice()));
-                pg.compound(&contours, fill, line);
+                pg.compound(&contours, contour, line);
             }
         }
     } else {

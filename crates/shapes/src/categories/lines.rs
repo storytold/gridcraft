@@ -6,7 +6,7 @@
 
 use std::f32::consts::PI;
 
-use crate::{Path, ShapePreset};
+use crate::{Path, PathFill, ShapePreset};
 
 /// Number of samples per cubic Bézier segment; enough to read as a smooth curve at sheet scale.
 const CURVE_STEPS: usize = 24;
@@ -16,7 +16,7 @@ const ARC_STEPS: usize = 72;
 
 /// Wraps open polyline points as a single stroke-only path.
 fn open(points: Vec<[f32; 2]>) -> Vec<Path> {
-    vec![Path { points, closed: false, hole: false }]
+    vec![Path { points, closed: false, hole: false, fill: PathFill::Normal }]
 }
 
 /// Appends a cubic Bézier from `p0` (already present) to `p3`, excluding `p0`.

@@ -1076,6 +1076,15 @@ pub(crate) fn fill_preset(p: &Painter, contours: &[&[[f32; 2]]], world: impl Fn(
     p.add(egui::Shape::mesh(mesh));
 }
 
+/// One preset contour's fill: the shape's fill adjusted by the contour's DrawingML path fill mode
+/// (darkened glyphs, lightened top faces), or transparent for a `none` contour.
+pub(crate) fn contour_fill(fill: Color32, mode: gridcraft_shapes::PathFill) -> Color32 {
+    if !mode.paints() {
+        return Color32::TRANSPARENT;
+    }
+    Color32::from_rgba_unmultiplied(mode.channel(fill.r()), mode.channel(fill.g()), mode.channel(fill.b()), fill.a())
+}
+
 /// Paints `sp`'s outline inside `r` and returns whether its text label still has to be painted.
 ///
 /// A preset draws the shared ECMA-376 geometry (also used by the gallery and PDF output);
@@ -1092,10 +1101,11 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
             if path.closed {
                 // A hole contour takes no fill of its own: it is cut out of the outline before it
                 // and only stroked here, so a donut's centre stays the sheet's colour.
-                if fill != Color32::TRANSPARENT && !path.hole {
+                let contour = contour_fill(fill, path.fill);
+                if contour != Color32::TRANSPARENT && !path.hole {
                     let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
                     contours.extend(gridcraft_shapes::holes(&paths, i).into_iter().map(|j| paths[j].points.as_slice()));
-                    fill_preset(p, &contours, |q| pos2(r.left() + q[0], r.top() + q[1]), fill);
+                    fill_preset(p, &contours, |q| pos2(r.left() + q[0], r.top() + q[1]), contour);
                 }
                 p.add(PathShape::closed_line(pts, stroke));
             } else {

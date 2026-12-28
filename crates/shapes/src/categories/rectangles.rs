@@ -8,7 +8,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::fallback;
-use crate::{Path, ShapePreset};
+use crate::{Path, PathFill, ShapePreset};
 
 /// DrawingML's default corner adjustment: 16667/100000 of the shorter side.
 const DEFAULT_ADJ: f32 = 16667.0 / 100000.0;
@@ -39,7 +39,7 @@ fn line_to(points: &mut Vec<[f32; 2]>, x: f32, y: f32) {
 }
 
 fn closed(points: Vec<[f32; 2]>) -> Vec<Path> {
-    vec![Path { points, closed: true, hole: false }]
+    vec![Path { points, closed: true, hole: false, fill: PathFill::Normal }]
 }
 
 /// A closed polygon, dropping repeated vertices that a zero adjustment produces.
