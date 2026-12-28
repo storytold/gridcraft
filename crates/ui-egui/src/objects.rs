@@ -211,7 +211,7 @@ mod tests {
             MathModelStatus::ready("Fake math model", None)
         }
         fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
-            self.0.clone().map(str::to_string).map_err(|message| MathRecognizeError::Refused(message.into()))
+            self.0.map(str::to_string).map_err(|message| MathRecognizeError::Refused(message.into()))
         }
         fn setup_help(&self) -> Option<&'static str> {
             Some("Install Qwen3VL in the model folder.")
