@@ -104,6 +104,24 @@ fn generateall_keeps_rows_with_blanks() {
 }
 
 #[test]
+fn generate_keeps_the_second_schema_when_the_first_table_is_empty() {
+    for function in ["GENERATE", "GENERATEALL"] {
+        let result = table(&format!("{function} ( FILTER ( ROW ( \"L\", 1 ), FALSE() ), ROW ( \"R\", 2 ) )"));
+        assert_eq!(names(&result), vec!["L", "R"], "{function}");
+        assert!(result.rows.is_empty(), "{function}");
+    }
+}
+
+#[test]
+fn generateseries_keeps_large_integers_exact() {
+    let result = table("GENERATESERIES ( 9007199254740993, 9007199254740993 )");
+    assert_eq!(result.rows, vec![vec![Scalar::Integer(9007199254740993)]]);
+
+    let two = table("GENERATESERIES ( 9007199254740993, 9007199254740994 )");
+    assert_eq!(two.rows, vec![vec![Scalar::Integer(9007199254740993)], vec![Scalar::Integer(9007199254740994)]]);
+}
+
+#[test]
 fn generate_rejects_duplicate_column_names() {
     let message = error("GENERATE ( Sales, ROW ( \"Region\", \"x\" ) )");
     assert!(message.contains("both tables"), "{message}");

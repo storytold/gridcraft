@@ -256,6 +256,111 @@ fn summarize_rejects_malformed_argument_lists() {
     assert!(error("SUMMARIZE(Sales, 1)").contains("must be a column reference"));
 }
 
+fn eval_table_with(model: &DataModel, source: &str) -> Result<TableValue, String> {
+    let evaluator = Evaluator::new(model).map_err(|error| error.to_string())?;
+    let expr = parse_expression(source).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
+}
+
+#[test]
+fn grouping_keys_fold_case_like_the_model() {
+    let mut custom = DataModel {
+        tables: vec![table(
+            "Sales",
+            vec![column("Region", "String"), column("Amount", "Double")],
+            vec![vec![text("East"), int(3)], vec![text("east"), int(5)]],
+        )],
+        relationships: vec![],
+        measures: vec![],
+    };
+    custom.parse_formulas().expect("model parses");
+
+    let summarized = eval_table_with(&custom, "SUMMARIZE(Sales, Sales[Region], \"Total\", SUM(Sales[Amount]))").expect("SUMMARIZE");
+    assert_eq!(summarized.rows.len(), 1, "East and east are one group");
+    assert_eq!(summarized.rows[0][1], money(8.0));
+
+    let columns = eval_table_with(&custom, "SUMMARIZECOLUMNS(Sales[Region], \"Total\", SUM(Sales[Amount]))").expect("SUMMARIZECOLUMNS");
+    assert_eq!(columns.rows.len(), 1, "one label and total for the folded value");
+    assert_eq!(columns.rows[0][1], money(8.0));
+}
+
+#[test]
+fn summarize_columns_allows_extension_only_calls() {
+    let result = eval_table("SUMMARIZECOLUMNS(\"Total\", SUM(Sales[Amount]))").expect("extension-only SUMMARIZECOLUMNS");
+    assert_columns(&result, &["Total"]);
+    assert_eq!(result.rows, vec![vec![money(122.0)]]);
+    // The no-argument call still needs a group-by column.
+    assert!(error("SUMMARIZECOLUMNS()").contains("group-by column"));
+}
+
+#[test]
+fn summarize_columns_handles_removefilters_as_a_modifier() {
+    let removed = eval_table(
+        "CALCULATETABLE(SUMMARIZECOLUMNS(Sales[Region], REMOVEFILTERS(Sales[Region]), \"Total\", SUM(Sales[Amount])), Sales[Region] = \"East\")",
+    )
+    .expect("REMOVEFILTERS in SUMMARIZECOLUMNS");
+    assert_eq!(removed.rows.len(), 4, "the outer Region filter is removed for grouping and measures");
+    let kept = eval_table("CALCULATETABLE(SUMMARIZECOLUMNS(Sales[Region], \"Total\", SUM(Sales[Amount])), Sales[Region] = \"East\")")
+        .expect("without REMOVEFILTERS");
+    assert_eq!(kept.rows.len(), 1);
+}
+
+#[test]
+fn summarize_resolves_related_columns_through_effective_relationships() {
+    let mut custom = DataModel {
+        tables: vec![
+            table(
+                "Sales",
+                vec![column("OrderDateKey", "Int64"), column("ShipDateKey", "Int64"), column("Amount", "Int64")],
+                vec![vec![int(1), int(2), int(10)], vec![int(1), int(1), int(20)]],
+            ),
+            table(
+                "Calendar",
+                vec![column("DateKey", "Int64"), column("Year", "Int64")],
+                vec![vec![int(1), int(2023)], vec![int(2), int(2024)]],
+            ),
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "OrderDateKey".into(),
+                to_table: "Calendar".into(),
+                to_column: "DateKey".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "ShipDateKey".into(),
+                to_table: "Calendar".into(),
+                to_column: "DateKey".into(),
+                bidirectional: false,
+                inactive: true,
+            },
+        ],
+        measures: vec![],
+    };
+    custom.parse_formulas().expect("model parses");
+    let result = eval_table_with(
+        &custom,
+        "CALCULATETABLE(SUMMARIZE(Sales, Calendar[Year], \"Amount\", SUM(Sales[Amount])), USERELATIONSHIP(Sales[ShipDateKey], Calendar[DateKey]))",
+    )
+    .expect("SUMMARIZE with USERELATIONSHIP");
+    assert_eq!(result.rows, vec![vec![int(2023), money(20.0)], vec![int(2024), money(10.0)]]);
+}
+
+#[test]
+fn topnskip_consumes_asc_and_desc_keywords() {
+    let ascending = eval_table("TOPNSKIP(1, 0, Sales, Sales[Amount], ASC)").expect("TOPNSKIP ASC");
+    assert_eq!(ascending.rows[0][2], money(5.0));
+    let numeric = eval_table("TOPNSKIP(1, 0, Sales, Sales[Amount], 1)").expect("TOPNSKIP numeric ascending");
+    assert_eq!(ascending.rows, numeric.rows);
+
+    let descending = eval_table("TOPNSKIP(1, 0, Sales, Sales[Amount], DESC)").expect("TOPNSKIP DESC");
+    assert_eq!(descending.rows[0][2], money(50.0));
+}
+
 #[test]
 fn summarize_columns_cross_joins_groups_and_drops_blank_rows() {
     let table = eval_table("SUMMARIZECOLUMNS(Sales[Product], Sales[Region], \"Amount\", SUM(Sales[Amount]))").expect("summarize columns");

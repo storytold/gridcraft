@@ -89,7 +89,14 @@ pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) 
         Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
         None => vec![None; names.len()],
     };
-    RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns }
+    RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns, row_index: None }
+}
+
+/// Builds a row frame that also records the row's position in the iteration.
+pub(crate) fn frame_for_index(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], index: usize) -> RowFrame {
+    let mut frame = frame_for(ev, table, row);
+    frame.row_index = Some(index);
+    frame
 }
 
 /// Builds a frame for a plain model table row whose values follow the model column order.
@@ -97,12 +104,12 @@ pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scal
     let names: Vec<String> =
         ev.model().tables.get(table).map(|table| table.columns.iter().map(|column| column.name.clone()).collect()).unwrap_or_default();
     let model_columns: Vec<Option<usize>> = (0..names.len()).map(Some).collect();
-    RowFrame { lineage: Some(table), names, values, model_columns }
+    RowFrame { lineage: Some(table), names, values, model_columns, row_index: None }
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
 pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<usize>>) -> RowFrame {
-    RowFrame { lineage, names, values, model_columns }
+    RowFrame { lineage, names, values, model_columns, row_index: None }
 }
 
 /// Eagerly evaluated scalar argument access for functions that already hold `Vec<Scalar>`.

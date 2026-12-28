@@ -117,9 +117,12 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     }
 
     // The second table's schema is the same for every row. Take it from the first evaluation that
-    // produced columns (an empty result still carries its columns).
+    // produced columns (an empty result still carries its columns). When the first table has no
+    // rows at all, evaluate the second expression once outside the row loop so its columns are
+    // still part of the empty result.
+    let probe = if left.rows.is_empty() { Some(ev.eval_table(second, ctx)?) } else { None };
     let mut schema: Option<Vec<TableColumn>> = None;
-    for (_, right) in &evaluated {
+    for right in evaluated.iter().map(|(_, right)| right).chain(probe.iter()) {
         if right.columns.is_empty() {
             continue;
         }
@@ -180,6 +183,38 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
         return Err(EvalError::new("GENERATESERIES increment must be a positive value"));
     }
     let columns = vec![TableColumn { name: "Value".into() }];
+    // All-integer arguments use checked integer arithmetic so values above 2^53 are not rounded
+    // through f64; dates and decimal arguments keep the floating-point path below.
+    let integer = matches!(values.first(), Some(Scalar::Integer(_)))
+        && matches!(values.get(1), Some(Scalar::Integer(_)))
+        && values.get(2).is_none_or(|value| matches!(value, Scalar::Integer(_)));
+    if integer {
+        let (Some(Scalar::Integer(start_integer)), Some(Scalar::Integer(end_integer))) = (values.first(), values.get(1)) else {
+            return Err(EvalError::new("GENERATESERIES arguments must be integers"));
+        };
+        let increment_integer = match values.get(2) {
+            Some(Scalar::Integer(value)) => *value,
+            None => 1,
+            _ => return Err(EvalError::new("GENERATESERIES increment must be an integer")),
+        };
+        if *end_integer < *start_integer {
+            return Ok(TableValue::new(columns, Vec::new()));
+        }
+        let step = i128::from(increment_integer);
+        let span = i128::from(*end_integer) - i128::from(*start_integer);
+        let steps = span / step;
+        if steps >= MAX_GENERATED_ROWS as i128 {
+            return Err(EvalError::new("GENERATESERIES result is too large"));
+        }
+        let count = steps as usize + 1;
+        let mut rows = Vec::with_capacity(count);
+        for index in 0..count {
+            let value = i128::from(*start_integer) + index as i128 * step;
+            let value = i64::try_from(value).map_err(|_| EvalError::new("GENERATESERIES value is out of range"))?;
+            rows.push(vec![Scalar::Integer(value)]);
+        }
+        return Ok(TableValue::new(columns, rows));
+    }
     if end < start {
         return Ok(TableValue::new(columns, Vec::new()));
     }
@@ -194,22 +229,12 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     if count > MAX_GENERATED_ROWS {
         return Err(EvalError::new("GENERATESERIES result is too large"));
     }
-    // The result type follows the arguments: dates stay dates, all-integer arguments stay
-    // integers, anything else is a decimal.
+    // The result type follows the arguments: dates stay dates, anything else is a decimal.
     let date = matches!(values.first(), Some(Scalar::DateTime(_)));
-    let integer = matches!(values.first(), Some(Scalar::Integer(_)))
-        && matches!(values.get(1), Some(Scalar::Integer(_)))
-        && values.get(2).is_none_or(|value| matches!(value, Scalar::Integer(_)));
     let mut rows = Vec::with_capacity(count);
     for step in 0..count {
         let value = start + step as f64 * increment;
-        let scalar = if date {
-            Scalar::DateTime(value)
-        } else if integer {
-            Scalar::Integer(value.round() as i64)
-        } else {
-            Scalar::Decimal(value)
-        };
+        let scalar = if date { Scalar::DateTime(value) } else { Scalar::Decimal(value) };
         rows.push(vec![scalar]);
     }
     Ok(TableValue::new(columns, rows))
@@ -274,20 +299,23 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
         match matches.get(&key) {
             Some(indices) => {
                 for index in indices {
+                    if rows.len() >= MAX_GENERATED_ROWS {
+                        return Err(EvalError::new("natural join result is too large"));
+                    }
                     let mut row = left_row.clone();
                     row.extend(right_only.iter().map(|column| right.rows[*index].get(*column).cloned().unwrap_or(Scalar::Blank)));
                     rows.push(row);
                 }
             }
             None if outer => {
+                if rows.len() >= MAX_GENERATED_ROWS {
+                    return Err(EvalError::new("natural join result is too large"));
+                }
                 let mut row = left_row.clone();
                 row.extend(vec![Scalar::Blank; right_only.len()]);
                 rows.push(row);
             }
             None => {}
-        }
-        if rows.len() > MAX_GENERATED_ROWS {
-            return Err(EvalError::new("natural join result is too large"));
         }
     }
     Ok(TableValue::new(columns, rows))

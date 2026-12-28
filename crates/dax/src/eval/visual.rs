@@ -47,11 +47,15 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context) -> Result<Axis, EvalError> {
         return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
     }
     let value = ev.table(table, &ctx.filters);
-    let current = value
-        .rows
-        .iter()
-        .position(|row| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value))))
-        .ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?;
+    let matches = |row: &[Scalar]| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
+    let current = match frame.row_index {
+        Some(index) if value.rows.get(index).is_some_and(|row| matches(row)) => index,
+        _ => value
+            .rows
+            .iter()
+            .position(|row| matches(row))
+            .ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?,
+    };
     Ok(Axis { table, columns: value.columns, rows: value.rows, current })
 }
 

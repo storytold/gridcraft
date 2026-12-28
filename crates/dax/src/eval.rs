@@ -222,6 +222,9 @@ pub(crate) struct RowFrame {
     pub(crate) names: Vec<String>,
     pub(crate) values: Vec<Scalar>,
     pub(crate) model_columns: Vec<Option<usize>>,
+    /// Position of this row in the iteration that pushed the frame, when known. Visual
+    /// calculations use it to distinguish duplicate rows that have identical cell values.
+    pub(crate) row_index: Option<usize>,
 }
 
 impl RowFrame {
@@ -929,8 +932,8 @@ impl<'a> Evaluator<'a> {
                 let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for_index(self, &table, row, index));
                     let keep =
                         self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
                     ctx.rows.pop();
@@ -1022,8 +1025,8 @@ impl<'a> Evaluator<'a> {
                 let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for_index(self, &table, row, index));
                     let keep =
                         self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
                     ctx.rows.pop();
@@ -1210,8 +1213,8 @@ impl<'a> Evaluator<'a> {
                     expressions.push(expr);
                 }
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for_index(self, &table, row, index));
                     let mut out = if select { Vec::new() } else { row.clone() };
                     for expr in &expressions {
                         out.push(self.eval(expr, ctx)?);
@@ -1367,8 +1370,8 @@ impl<'a> Evaluator<'a> {
         let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("iterator needs a table"))?, ctx)?;
         let expression = args.get(1).ok_or_else(|| EvalError::new("iterator needs an expression"))?;
         let mut values = Vec::with_capacity(table.rows.len());
-        for row in &table.rows {
-            ctx.rows.push(frame_for(self, &table, row));
+        for (index, row) in table.rows.iter().enumerate() {
+            ctx.rows.push(frame_for_index(self, &table, row, index));
             let value = self.eval(expression, ctx);
             ctx.rows.pop();
             values.push(value?);

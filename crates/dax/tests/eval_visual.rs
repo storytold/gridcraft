@@ -70,6 +70,43 @@ fn visual_column(expression: &str) -> Vec<Option<f64>> {
 }
 
 #[test]
+fn duplicate_axis_rows_keep_their_own_positions() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Month".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("Jan".into()), Scalar::Integer(10)],
+                vec![Scalar::String("Jan".into()), Scalar::Integer(10)],
+                vec![Scalar::String("Feb".into()), Scalar::Integer(20)],
+            ],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |source: &str| {
+        let expr = parse_expression(source).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("table");
+        let index = table.column_index("Result").expect("Result");
+        table.rows.iter().map(|row| row.get(index).cloned().unwrap_or(Scalar::Blank)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        run("ADDCOLUMNS(Sales, \"Result\", RUNNINGSUM(Sales[Amount]))"),
+        vec![Scalar::Decimal(10.0), Scalar::Decimal(20.0), Scalar::Decimal(40.0)]
+    );
+    assert_eq!(
+        run("ADDCOLUMNS(Sales, \"Result\", PREVIOUS(Sales[Amount]))"),
+        vec![Scalar::Blank, Scalar::Integer(10), Scalar::Integer(10)]
+    );
+}
+
+#[test]
 fn running_sum_accumulates_from_the_first_row() {
     assert_eq!(visual_column("RUNNINGSUM(Sales[Amount])"), vec![Some(10.0), Some(30.0), Some(60.0)]);
 }
