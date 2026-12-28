@@ -283,11 +283,14 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
                 // undo already restored the originals the transfer is over:
                 // neither the marks nor the payload come back.
                 let restored = paste.clip.cut_from.is_some_and(|(_, cut_id)| s.restored_object_cuts.contains(&cut_id));
-                if let Some((_, cut_id)) = paste.clip.cut_from
-                    && !restored
-                {
-                    s.spent_object_cuts.remove(&cut_id);
+                if let Some((_, cut_id)) = paste.clip.cut_from {
+                    // The destination no longer holds the cut, restored or
+                    // not: leaving the committed mark would block every
+                    // retained paste redo once the source deletion is redone.
                     s.committed_object_cuts.remove(&cut_id);
+                    if !restored {
+                        s.spent_object_cuts.remove(&cut_id);
+                    }
                 }
                 // Re-arm only while the clipboard still stands as the paste left
                 // it: the sequence has not moved on through a copy or transfer
@@ -298,6 +301,10 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
                 let standing = seq_before == paste.seq || seq_before.saturating_sub(paste.seq) == accounted;
                 if !restored && s.object_clipboard.is_none() && s.clipboard.is_none() && standing {
                     s.object_clipboard = Some(paste.clip);
+                } else if restored {
+                    // Not pasteable beside the restored originals, but
+                    // redoing the source deletion still needs the payload.
+                    s.suspend_restored_cut(paste.clip);
                 }
             }
         }
@@ -337,6 +344,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let allowed = {
         let d = s.doc()?;
         let mut spent = s.spent_object_cuts.clone();
+        let mut restored = s.restored_object_cuts.clone();
         let mut allowed = 0usize;
         for e in d.redo.iter().rev().take(steps as usize) {
             let mut events = cut_events(std::slice::from_ref(e));
@@ -345,6 +353,9 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
             for (_, event) in &events {
                 match event {
                     CutEvent::Cut(id) => {
+                        // Replaying the source deletion in this call clears
+                        // the restoration before its own paste is simulated.
+                        restored.remove(id);
                         // Replaying the source deletion clears the spent mark
                         // only when no destination still holds the cut through
                         // a committed paste: that acknowledgment is not the
@@ -355,7 +366,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
                     }
                     CutEvent::Paste(paste) => {
                         if let Some((_, cut_id)) = paste.clip.cut_from {
-                            if spent.contains(&cut_id) {
+                            if spent.contains(&cut_id) || restored.contains(&cut_id) {
                                 blocked = true;
                             }
                             spent.insert(cut_id);

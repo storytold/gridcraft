@@ -1492,6 +1492,10 @@ fn undoing_both_sides_of_a_move_does_not_re_arm_the_cut() {
     s.new_workbook();
     assert!(s.execute("object.paste", json!({})).is_err(), "no second copy lands elsewhere");
     assert_eq!(shape_count(&s), 0);
+    // Nor can the destination redo recreate it beside the restored original.
+    s.set_active(1);
+    assert!(s.execute("edit.redo", json!({})).is_err(), "the paste redo is blocked while the cut is restored");
+    assert_eq!(shape_count(&s), 0);
     // Redoing the source cut deletes the original again, and the destination
     // paste can then redo: the move completes exactly once.
     s.set_active(0);
@@ -1588,4 +1592,118 @@ fn an_open_group_retains_only_bounded_clipboard_snapshots() {
     assert!(s.clipboard_log.len() <= 2, "superseded snapshots coalesce, kept {}", s.clipboard_log.len());
     s.group_rollback(token).unwrap();
     assert!(s.clipboard.is_none(), "the group's copies went with its rollback");
+}
+
+#[test]
+fn a_redirected_move_can_still_finish_after_both_sides_undo() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    // Paste back into the source, undo it, then redirect the cut to B.
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "redirected into the second workbook");
+    // Undo the source cut, then B's paste: no destination holds the shape,
+    // and the original is back, so nothing may paste or redo yet.
+    s.set_active(0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    s.set_active(1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "B's copy is gone");
+    assert!(s.execute("edit.redo", json!({})).is_err(), "not beside the restored original");
+    // Redoing the source cut deletes the original again; one destination
+    // paste can then redo, and the other stays blocked.
+    s.set_active(0);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the cut is applied again");
+    s.set_active(1);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "B's paste redoes once the originals are gone");
+    s.set_active(0);
+    assert!(s.execute("edit.redo", json!({})).is_err(), "the first destination cannot also recreate it");
+    assert_eq!(shape_count(&s), 0);
+}
+
+#[test]
+fn rolling_back_two_groups_keeps_an_independent_pending_cut() {
+    let mut s = s();
+    // Group A opens with an empty clipboard.
+    let group_a = s.group_begin("A").unwrap();
+    // In workbook B a shape is cut independently, then group B opens and
+    // copies cells, superseding the pending cut in the clipboard log.
+    s.new_workbook();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    let group_b = s.group_begin("B").unwrap();
+    s.execute("edit.copy", json!({ "range": "A1" })).unwrap();
+    // Rolling B back exposes the pending cut again; rolling A back right
+    // after, with no command between, must not lose it.
+    s.group_rollback(group_b).unwrap();
+    assert!(s.object_clipboard.is_some(), "the pending cut is exposed again");
+    s.set_active(0);
+    s.group_rollback(group_a).unwrap();
+    assert!(s.object_clipboard.is_some(), "the independent cut survives both rollbacks");
+    s.set_active(1);
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the cut still pastes");
+}
+
+#[test]
+fn redoing_a_source_cut_after_a_group_rollback_restores_its_pending_cut() {
+    let mut s = s();
+    s.new_workbook();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    // Paste inside a group in the first workbook, undo the source cut, then
+    // roll the group back: the insertion and the pending cut both go, but
+    // the source deletion can still redo.
+    s.set_active(0);
+    let token = s.group_begin("Paste").unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    s.set_active(1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    s.set_active(0);
+    s.group_rollback(token).unwrap();
+    assert_eq!(shape_count(&s), 0, "the grouped insertion is gone");
+    assert!(s.object_clipboard.is_none(), "not pasteable beside the original");
+    // Redoing the source cut deletes the original and makes the cut pending
+    // again, so the move can still finish.
+    s.set_active(1);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the cut is applied again");
+    assert!(s.object_clipboard.is_some(), "the cut is pending again");
+    s.set_active(0);
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the recovered cut pastes");
+}
+
+#[test]
+fn redoing_a_source_cut_after_the_destination_undo_restores_its_pending_cut() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    // Undo the source cut, then the destination paste: the payload is
+    // suppressed beside the restored original, not discarded.
+    s.set_active(0);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.set_active(1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.object_clipboard.is_none(), "not pasteable beside the original");
+    // Redoing the source cut makes it pending again.
+    s.set_active(0);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the cut is applied again");
+    assert!(s.object_clipboard.is_some(), "the cut is pending again");
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the recovered cut pastes exactly once");
+    s.set_active(1);
+    assert!(s.execute("edit.redo", json!({})).is_err(), "the old destination cannot also recreate it");
+    assert_eq!(shape_count(&s), 0);
 }

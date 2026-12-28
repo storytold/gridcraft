@@ -1706,6 +1706,19 @@ impl Session {
         }
     }
 
+    /// Preserves `clip` as the suspended cut when its source deletion still
+    /// has a redo step: the originals are back, so it must not paste, but
+    /// redoing that deletion makes it pending again instead of losing the
+    /// only payload. A different suspended cut already held keeps its place.
+    pub(crate) fn suspend_restored_cut(&mut self, clip: ObjectClipboard) {
+        let Some((doc, id)) = clip.cut_from else { return };
+        let redoable = self.docs.iter().any(|d| d.uid == doc && d.redo.iter().any(|e| e.object_cuts.iter().any(|(cut, _, _)| *cut == id)));
+        let slot_free = self.undone_object_cut.as_ref().and_then(|c| c.cut_from).is_none_or(|(_, held)| held == id);
+        if redoable && slot_free {
+            self.undone_object_cut = Some(clip);
+        }
+    }
+
     /// The clipboard was replaced outside the copy commands (a front end publishing
     /// other text, say): transfers recorded before it no longer stand as they left
     /// the clipboard, and a suspended cut goes with the copy it replaced.
@@ -2063,8 +2076,12 @@ impl Session {
         // not pending any more, whatever the snapshot says.
         if let Some((_, cut_id)) = self.object_clipboard.as_ref().and_then(|c| c.cut_from)
             && self.restored_object_cuts.contains(&cut_id)
+            && let Some(clip) = self.object_clipboard.take()
         {
-            self.object_clipboard = None;
+            // Not pending while the originals stand, but a redoable source
+            // deletion still needs its payload: suspend it rather than
+            // discarding the only copy.
+            self.suspend_restored_cut(clip);
         }
         for clip in discarded {
             if let Some((_, cut_id)) = clip.cut_from {
@@ -2089,6 +2106,16 @@ impl Session {
         }
         if self.groups.is_empty() {
             self.clipboard_log.clear();
+        } else {
+            // The state this rollback exposed may be one coalescing dropped
+            // from the log (a newer state another group needed superseded
+            // it): log it again, so a later rollback of a group still open
+            // finds the independent state instead of its own starting one.
+            let logged = self.clipboard_log.last().is_some_and(|c| c.seq == self.clipboard_seq && c.ids == self.clipboard_ids());
+            if !logged {
+                let owner = self.clipboard_owner;
+                self.push_clipboard_log(owner);
+            }
         }
         self.prune_restored_object_cuts();
         Ok(())
