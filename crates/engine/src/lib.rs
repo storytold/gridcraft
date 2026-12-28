@@ -993,8 +993,8 @@ impl Session {
                 // A toggle (Bold) is recorded with the state it set, as Excel records
                 // `Bold = True`: playing it back sets that state rather than flipping it again.
                 let params = match &result {
-                    Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(&params), r),
-                    _ => cmd::journal_params(&params),
+                    Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(id, &params), r),
+                    _ => cmd::journal_params(id, &params),
                 };
                 let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
                 if kept {
@@ -1025,7 +1025,7 @@ impl Session {
                 }
             }
             if self.journal_paused == 0 {
-                self.push_journal(id, cmd::journal_params(&params));
+                self.push_journal(id, cmd::journal_params(id, &params));
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
         }

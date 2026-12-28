@@ -130,10 +130,16 @@ pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSy
         dt.weekday = day.rem_euclid(7) as u32;
     }
     let ampm = sec.ampm;
-    let hour = ms / 3_600_000;
-    let minute = (ms / 60_000) % 60;
-    let second = (ms / 1000) % 60;
-    let milli = ms % 1000;
+    // A section that shows an elapsed total (`[h]`, `[m]`, `[s]`) measures its clock remainders on
+    // the elapsed base too: the minutes after `[h]` are the remainder of the elapsed total, not of
+    // the signed calendar day (CodeRabbit, #3412).
+    let elapsed_section =
+        sec.toks.iter().any(|t| matches!(t, Tok::Date(d) if matches!(d, DatePart::ElapsedH(_) | DatePart::ElapsedM(_) | DatePart::ElapsedS(_))));
+    let (hour, minute, second, milli) = if elapsed_section {
+        (elapsed_total_ms / 3_600_000, (elapsed_total_ms / 60_000) % 60, (elapsed_total_ms / 1000) % 60, elapsed_total_ms % 1000)
+    } else {
+        (ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
+    };
     // No date in the section's calendar (serial 60 under `B2`): shown like an out-of-range date.
     let date = sec.calendar.date(&dt)?;
     let mut out = Out::default();

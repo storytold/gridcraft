@@ -30,3 +30,13 @@ fn an_exact_large_integer_joins_the_same_through_the_index_and_a_filtered_scan()
     assert_eq!(indexed.as_f64(), Some(1.0), "the indexed lookup finds the row");
     assert_eq!(scanned, indexed, "the scanned lookup must agree with the indexed one");
 }
+
+/// The journal keeps the command, not the inline model rows it loaded (CodeRabbit, #3412).
+#[test]
+fn the_journal_does_not_retain_inline_model_rows() {
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": MODEL})).expect("load model");
+    let (id, params) = s.journal.iter().rev().find(|(id, _)| id == "dataModel.load").cloned().expect("the load is journaled");
+    assert_eq!(id, "dataModel.load");
+    assert!(params.get("json").is_none() && params.get("model").is_none(), "the inline model payload stays out of the journal: {params}");
+}

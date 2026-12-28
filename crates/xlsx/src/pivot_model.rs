@@ -2570,6 +2570,16 @@ fn read_cache_xml(x: &El, part: &str, connections: &WorkbookConnections, report:
     Some(CacheRead { connection_id, dimensions, fields, hierarchies })
 }
 
+/// The first axis position of every field of an axis, so a field's members are found without
+/// scanning the axis positions once per field (CodeRabbit, #3412).
+fn axis_slots(positions: &[usize]) -> HashMap<usize, usize> {
+    let mut slots: HashMap<usize, usize> = HashMap::new();
+    for (k, position) in positions.iter().enumerate() {
+        slots.entry(*position).or_insert(k);
+    }
+    slots
+}
+
 fn parse_unique_name(name: &str) -> Option<(String, String)> {
     let inner = name.strip_prefix('[')?.strip_suffix(']')?;
     let (table, column) = inner.split_once("].[")?;
@@ -2819,6 +2829,7 @@ fn read_table(
     if let Some(rows) = x.child("rowFields") {
         let positions = axis_positions("rowFields");
         let shown = members_of("rowItems", &positions);
+        let slots = axis_slots(&positions);
         for f in rows.kids("field") {
             if f.attr_i64("x") == Some(-2) {
                 report.warn(format!("model PivotTable \"{}\": Σ Values on rows is not supported", spec.name));
@@ -2827,13 +2838,7 @@ fn read_table(
             let Some(idx) = f.attr_i64("x").filter(|i| *i >= 0).map(|i| i as usize) else { continue };
             let Some(r) = field_ref(idx) else { continue };
             // The field's members in display order; cache order when the pivot lists none.
-            let members = positions
-                .iter()
-                .position(|p| *p == idx)
-                .and_then(|k| shown.get(k))
-                .filter(|m| !m.is_empty())
-                .cloned()
-                .unwrap_or_else(|| cache_members(idx));
+            let members = slots.get(&idx).and_then(|k| shown.get(*k)).filter(|m| !m.is_empty()).cloned().unwrap_or_else(|| cache_members(idx));
             spec.row_fields.push(r);
             spec.row_members.push(members);
         }
@@ -2841,19 +2846,14 @@ fn read_table(
     if let Some(cols) = x.child("colFields") {
         let positions = axis_positions("colFields");
         let shown = members_of("colItems", &positions);
+        let slots = axis_slots(&positions);
         for f in cols.kids("field") {
             if f.attr_i64("x") == Some(-2) {
                 continue;
             }
             let Some(idx) = f.attr_i64("x").filter(|i| *i >= 0).map(|i| i as usize) else { continue };
             let Some(r) = field_ref(idx) else { continue };
-            let members = positions
-                .iter()
-                .position(|p| *p == idx)
-                .and_then(|k| shown.get(k))
-                .filter(|m| !m.is_empty())
-                .cloned()
-                .unwrap_or_else(|| cache_members(idx));
+            let members = slots.get(&idx).and_then(|k| shown.get(*k)).filter(|m| !m.is_empty()).cloned().unwrap_or_else(|| cache_members(idx));
             spec.column_fields.push(r);
             spec.column_members.push(members);
         }

@@ -252,6 +252,10 @@ fn a_negative_datetime_shows_the_same_clock_in_clock_and_calendar_formats() {
     assert_eq!(midpoint_clock["display"], json!("00:00:00"));
     let midpoint_calendar = show(&mut s, "0;yyyy-mm-dd hh:mm:ss");
     assert_eq!(midpoint_calendar["display"], json!("1899-12-30 00:00:00"), "the calendar format rounds in the same clock space: {midpoint_calendar}");
+    // A mixed calendar/elapsed section keeps its remainders on the elapsed base: 0.3 of a day is 7:12.
+    load(&mut s, -0.3);
+    let mixed = show(&mut s, "0;yyyy-mm-dd [h]:mm");
+    assert!(mixed["display"].as_str().is_some_and(|text| text.ends_with(" 7:12")), "the elapsed minutes come from the elapsed total: {mixed}");
 }
 
 /// A colour directive or a quoted literal makes a numeric section look like a date to a raw scan;

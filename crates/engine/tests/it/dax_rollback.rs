@@ -454,3 +454,55 @@ fn a_load_rollback_restores_rows_and_date_mark_that_validate_each_other() {
     let total = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[N])"})).expect("evaluate").clone();
     assert_eq!(total["value"].as_f64(), Some(2.0), "the original rows came back: {total}");
 }
+
+/// A load that swaps two columns' declared types and moves the date mark rolls back even though
+/// the rows, the column type and the mark each wait on the next (CodeRabbit, #3412).
+#[test]
+fn a_load_rollback_breaks_a_three_way_type_rows_and_mark_wait() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"String"},{"name":"B","data_type":"DateTime"},{"name":"N","data_type":"Int64"}],"date_column":"B","rows":[["bad",{"$dateTime":45292},1],["worse",{"$dateTime":45293},1]]}],"relationships":[],"measures":[]}"#,
+    );
+    let g = s.group_begin("G").expect("group G");
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"DateTime"},{"name":"B","data_type":"String"},{"name":"N","data_type":"Int64"}],"date_column":"A","rows":[[{"$dateTime":45292},"x",5],[{"$dateTime":45293},"y",5]]}],"relationships":[],"measures":[]}"#,
+    );
+    s.group_rollback(g).expect("roll back G");
+    let state = status(&mut s);
+    assert_eq!(state["tables"][0]["date_column"], json!("B"), "the original mark came back: {state}");
+    assert_eq!(state["tables"][0]["columns"][0]["type"], json!("String"), "column A's type came back: {state}");
+    assert_eq!(state["tables"][0]["columns"][1]["type"], json!("DateTime"), "column B's type came back: {state}");
+    let total = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[N])"})).expect("evaluate").clone();
+    assert_eq!(total["value"].as_f64(), Some(2.0), "the original rows came back: {total}");
+}
+
+/// An equal-name `updateMeasure` claim leaves an earlier group's formula rollback alone, while it
+/// still keeps that group's rename rollback from undoing the name (CodeRabbit, #3412).
+#[test]
+fn an_equal_name_measure_claim_blocks_a_rename_but_not_a_formula_rollback() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "1"})).expect("A edits the formula");
+    s.new_workbook();
+    s.execute("dataModel.updateMeasure", json!({"name": "Total", "new_name": "Total"})).expect("B claims the name");
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert_eq!(measure(&state, "Total")["formula"], json!("SUM(Sales[Amount])"), "A's formula edit went back");
+
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.updateMeasure", json!({"name": "Total", "new_name": "Grand"})).expect("A renames");
+    s.new_workbook();
+    s.execute("dataModel.updateMeasure", json!({"name": "Grand", "new_name": "Grand"})).expect("B claims the name");
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert_eq!(measure(&state, "Grand")["name"], json!("Grand"), "B's name claim kept the rename: {state}");
+    assert_eq!(measure(&state, "Total"), Json::Null, "the old name did not come back: {state}");
+}

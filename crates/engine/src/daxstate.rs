@@ -46,6 +46,9 @@ pub(crate) enum Key {
     ColumnType(String, String),
     /// A measure as a whole: added, removed or renamed.
     Measure(String),
+    /// An explicit claim of a measure's name (an equal-name `updateMeasure`): it stops an earlier
+    /// rename rollback from undoing the name, but never a formula or format rollback.
+    MeasureName(String),
     /// One measure's formula (and parsed expression), independently of its format.
     MeasureFormula(String),
     /// One measure's format code, independently of its formula.
@@ -181,7 +184,7 @@ fn table_of(key: &Key) -> Option<&str> {
 /// The measure name shared by a measure's whole, formula and format keys.
 fn measure_of(key: &Key) -> Option<&str> {
     match key {
-        Key::Measure(name) | Key::MeasureFormula(name) | Key::MeasureFormat(name) => Some(name),
+        Key::Measure(name) | Key::MeasureName(name) | Key::MeasureFormula(name) | Key::MeasureFormat(name) => Some(name),
         _ => None,
     }
 }
@@ -198,6 +201,7 @@ fn is_child_key(key: &Key) -> bool {
             | Key::RelationshipOrder
             | Key::ColumnType(..)
             | Key::Measure(_)
+            | Key::MeasureName(_)
             | Key::MeasureFormula(_)
             | Key::MeasureFormat(_)
             | Key::Relationship(_)
@@ -661,7 +665,9 @@ impl Writes {
     fn formula_wait_blocker(&self, change: &Change) -> Blocker {
         let mut wait: Option<u64> = None;
         for (key, id) in &self.current {
-            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_) | Key::Table(_) | Key::ColumnType(..) | Key::Model) {
+            if *id <= change.write
+                || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_) | Key::MeasureName(_) | Key::Table(_) | Key::ColumnType(..) | Key::Model)
+            {
                 continue;
             }
             if self.is_live(*id) {
@@ -693,7 +699,7 @@ impl Writes {
         }
         let mut wait: Option<u64> = None;
         for (key, id) in &self.current {
-            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_)) || !self.is_live(*id) {
+            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_) | Key::MeasureName(_)) || !self.is_live(*id) {
                 continue;
             }
             // Only a later write whose payload contributes a reference to the restored measure
@@ -747,7 +753,7 @@ impl Writes {
         // formula is in the write's before/after payload rather than the current model
         // (CodeRabbit, #3412).
         for (key, id) in &self.current {
-            if !matches!(key, Key::Measure(_) | Key::MeasureFormula(_)) {
+            if !matches!(key, Key::Measure(_) | Key::MeasureName(_) | Key::MeasureFormula(_)) {
                 continue;
             }
             let Some(written) = self.history.get(id) else { continue };
@@ -956,6 +962,11 @@ impl Writes {
                     return Some(blocker);
                 }
                 let lower = name.to_ascii_lowercase();
+                // A later equal-name claim owns the name: an earlier rename must not invert it
+                // (CodeRabbit, #3412).
+                if let Some(blocker) = self.parent_blocker(change, &Key::MeasureName(lower.clone())) {
+                    return Some(blocker);
+                }
                 for key in [Key::MeasureFormula(lower.clone()), Key::MeasureFormat(lower)] {
                     if let Some(blocker) = self.parent_blocker(change, &key) {
                         return Some(blocker);
@@ -965,6 +976,12 @@ impl Writes {
                     return Some(blocker);
                 }
                 self.measure_dependency_blocker(change, name, model)
+            }
+            Key::MeasureName(name) => {
+                if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+                    return Some(blocker);
+                }
+                self.parent_blocker(change, &Key::Measure(name.to_ascii_lowercase()))
             }
             Key::TableOrder | Key::MeasureOrder | Key::RelationshipOrder => self.parent_blocker(change, &Key::Model),
             _ => None,
@@ -1007,6 +1024,20 @@ impl Writes {
             }
             match self.dependency_blocker(&change, model, metadata) {
                 Some(Blocker::Wait(id)) => {
+                    // A cycle of inverses, each waiting on the next, only a joint restore can
+                    // satisfy: apply the whole cycle when its combined before-state is valid
+                    // (CodeRabbit, #3412).
+                    if let Some(cycle) = self.wait_cycle(&change, id)
+                        && self.joint_restore_is_valid(&cycle, model, metadata)
+                    {
+                        for pending in &cycle {
+                            write(model, metadata, view, &pending.key, pending.before.clone(), pending.at);
+                        }
+                        for pending in &cycle {
+                            self.finish_reverted(pending, &mut done, &mut queue);
+                        }
+                        continue;
+                    }
                     self.deferred.entry(id).or_default().push(change);
                     continue;
                 }
@@ -1143,6 +1174,41 @@ impl Writes {
             self.supersede(change, done, queue);
         }
     }
+
+    /// The chain of deferred changes that wait, one on the next, back on `change`'s write.
+    fn wait_cycle(&self, change: &Change, first: u64) -> Option<Vec<Change>> {
+        let mut chain = vec![change.clone()];
+        let mut write = first;
+        let mut seen = HashSet::new();
+        while seen.insert(write) {
+            if write == change.write {
+                return Some(chain);
+            }
+            let (next, blocker) = self
+                .deferred
+                .iter()
+                .find_map(|(blocker, waiting)| waiting.iter().find(|pending| pending.write == write).map(|pending| (pending.clone(), *blocker)))?;
+            chain.push(next);
+            write = blocker;
+        }
+        None
+    }
+
+    /// Whether restoring every change of a wait cycle together leaves valid state: each entity
+    /// reads back its before-value and the surviving date marks hold.
+    fn joint_restore_is_valid(&self, cycle: &[Change], model: &Option<DataModel>, metadata: &ModelMetadata) -> bool {
+        let mut candidate_model = model.clone();
+        let mut candidate_metadata = metadata.clone();
+        let mut candidate_view = ModelView::default();
+        for pending in cycle {
+            write(&mut candidate_model, &mut candidate_metadata, &mut candidate_view, &pending.key, pending.before.clone(), pending.at);
+        }
+        if !cycle.iter().all(|pending| entity_is(&read(&candidate_model, &candidate_metadata, &candidate_view, &pending.key), &pending.before)) {
+            return false;
+        }
+        let Some(candidate_model) = candidate_model.as_ref() else { return false };
+        crate::cmd::dax::validate_loaded_date_tables(candidate_model, &candidate_metadata).is_ok()
+    }
 }
 
 /// The changes that take `after` back to `before` for the model.
@@ -1252,7 +1318,7 @@ pub(crate) fn explicit_measure_name_change(before: &Option<DataModel>, after: &D
     let at = after.measure_index(name)?;
     let was = before.measures.get(at)?;
     let is = after.measures.get(at)?;
-    Some(Change::new(Key::Measure(name.to_ascii_lowercase()), Entity::Measure(Some(was.clone())), Entity::Measure(Some(is.clone())), at))
+    Some(Change::new(Key::MeasureName(name.to_ascii_lowercase()), Entity::Measure(Some(was.clone())), Entity::Measure(Some(is.clone())), at))
 }
 
 /// Records an explicitly assigned measure formula even when its value did not change: the write's
@@ -1738,7 +1804,7 @@ fn read(model: &Option<DataModel>, metadata: &ModelMetadata, view: &ModelView, k
             let column = model.column_index(table, column)?;
             Entity::ColumnType(model.tables[table].columns[column].data_type.clone())
         }
-        Key::Measure(name) => {
+        Key::Measure(name) | Key::MeasureName(name) => {
             let model = model.as_ref()?;
             Entity::Measure(model.measure_index(name).map(|index| model.measures[index].clone()))
         }
@@ -1855,7 +1921,7 @@ fn write(model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut
             let Some(column) = model.column_index(table, column) else { return };
             model.tables[table].columns[column].data_type = data_type;
         }
-        (Key::Measure(name), Entity::Measure(state)) => {
+        (Key::Measure(name) | Key::MeasureName(name), Entity::Measure(state)) => {
             let Some(model) = model.as_mut() else { return };
             let found = model.measure_index(name);
             match (state, found) {
