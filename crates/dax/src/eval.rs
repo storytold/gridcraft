@@ -883,7 +883,7 @@ impl PartialEq for TupleGroup {
 /// revalidated if a nested removal widens that context.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ActiveCorrelation {
-    table: TableValue,
+    table: Arc<TableValue>,
     groups: BTreeMap<usize, Vec<(usize, usize)>>,
     retain_inherited: bool,
 }
@@ -4257,38 +4257,42 @@ impl<'a> Evaluator<'a> {
         }
         // The part of each inherited correlation that is still in force: the columns the context
         // still filters once the removals ran, minus the columns a sibling argument of this call
-        // replaces with a fresh filter. A column filtered again by a new filter no longer pairs
-        // with the other tables, so the re-check must not read it as the old restriction.
-        let inherited_correlations = if validate && !removal_ops.is_empty() { filters.active_correlations.len() } else { 0 };
-        let in_force: Vec<BTreeMap<usize, Vec<(usize, usize)>>> = {
-            let mut replaced: BTreeSet<(usize, usize)> = BTreeSet::new();
-            for op in filter_ops {
-                match op {
-                    FilterOp::Scalar { table, column, .. } => {
-                        replaced.insert((*table, *column));
-                    }
-                    FilterOp::Tuples { table, columns, .. } => replaced.extend(columns.iter().map(|column| (*table, *column))),
-                    _ => {}
+        // replaces with a fresh filter. Retire the removed/replaced columns permanently, so a
+        // later independent filter cannot reactivate an old correlation.
+        let mut replaced: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for op in filter_ops {
+            match op {
+                FilterOp::Scalar { table, column, .. } => {
+                    replaced.insert((*table, *column));
+                }
+                FilterOp::Tuples { table, columns, .. } => replaced.extend(columns.iter().map(|column| (*table, *column))),
+                _ => {}
+            }
+        }
+        if validate {
+            let mut kept_correlations = Vec::new();
+            for mut correlation in std::mem::take(&mut filters.active_correlations) {
+                let groups: BTreeMap<usize, Vec<(usize, usize)>> = correlation
+                    .groups
+                    .iter()
+                    .filter_map(|(table, entries)| {
+                        let kept: Vec<(usize, usize)> = entries
+                            .iter()
+                            .filter(|(_, column)| filters.column_is_filtered(*table, *column) && !replaced.contains(&(*table, *column)))
+                            .copied()
+                            .collect();
+                        (!kept.is_empty()).then_some((*table, kept))
+                    })
+                    .collect();
+                correlation.groups = groups;
+                if correlation.groups.len() >= 2 {
+                    kept_correlations.push(correlation);
                 }
             }
-            filters.active_correlations[..inherited_correlations]
-                .iter()
-                .map(|correlation| {
-                    correlation
-                        .groups
-                        .iter()
-                        .filter_map(|(table, entries)| {
-                            let kept: Vec<(usize, usize)> = entries
-                                .iter()
-                                .filter(|(_, column)| filters.column_is_filtered(*table, *column) && !replaced.contains(&(*table, *column)))
-                                .copied()
-                                .collect();
-                            (!kept.is_empty()).then_some((*table, kept))
-                        })
-                        .collect()
-                })
-                .collect()
-        };
+            filters.active_correlations = kept_correlations;
+        }
+        let inherited_correlations =
+            if validate && (!removal_ops.is_empty() || !filter_ops.is_empty()) { filters.active_correlations.len() } else { 0 };
         let mut inherited = filters.clone();
         inherited.mark_inherited();
         filters.mark_inherited();
@@ -4304,12 +4308,12 @@ impl<'a> Evaluator<'a> {
         self.apply_correlation_checks(filter_ops, &mut filters, &inherited, validate)?;
         // Re-check what was inherited from the context: a single remaining table is an exact
         // per-table filter, so only a correlation that still spans two tables is checked.
-        for (correlation, groups) in filters.active_correlations[..inherited_correlations].iter().zip(&in_force) {
-            if groups.len() < 2 {
+        for correlation in &filters.active_correlations[..inherited_correlations] {
+            if correlation.groups.len() < 2 {
                 continue;
             }
             let check = CorrelationCheck { filters: &filters, relationships: &filters.relationships, retain_inherited: correlation.retain_inherited };
-            reject_correlated_table_filter(self, &check, &correlation.table, groups)?;
+            reject_correlated_table_filter(self, &check, correlation.table.as_ref(), &correlation.groups)?;
         }
         Ok(filters)
     }
@@ -4721,7 +4725,7 @@ impl<'a> Evaluator<'a> {
                 let check = CorrelationCheck { filters: scope, relationships: &scope.relationships, retain_inherited: *retain_inherited };
                 reject_correlated_table_filter(self, &check, table, groups)?;
                 filters.active_correlations.push(ActiveCorrelation {
-                    table: table.clone(),
+                    table: Arc::new(table.clone()),
                     groups: groups.clone(),
                     retain_inherited: *retain_inherited,
                 });

@@ -687,9 +687,12 @@ mod inner {
         close(number("BETA.DIST(-2, 1e16, 1, FALSE, -1e16, 0)"), 0.135_335_283_236_613);
         close(number("BETA.DIST(3e-20, 1, 1e20, TRUE)"), 0.950_212_931_632_136);
         close(number("T.DIST(2, 1e20, TRUE)"), 0.977_249_868_051_820_8);
-        close(number("BETA.DIST(0.8, 200, 5, TRUE)"), 5.044_494_705_420_838e-15);
-        close(number("BETA.DIST(0.6, 1000, 1, TRUE)"), 0.6_f64.powi(1000));
-        close(number("BETA.DIST(0.75, 200, 1, TRUE)"), 0.75_f64.powi(200));
+        let relative = |actual: f64, expected: f64| {
+            assert!(expected > 0.0 && (actual / expected - 1.0).abs() < 1e-9, "expected {expected:e}, got {actual:e}");
+        };
+        relative(number("BETA.DIST(0.8, 200, 5, TRUE)"), 5.044_494_705_420_838e-15);
+        relative(number("BETA.DIST(0.6, 1000, 1, TRUE)"), 0.6_f64.powi(1000));
+        relative(number("BETA.DIST(0.75, 200, 1, TRUE)"), 0.75_f64.powi(200));
         close(number("BETA.DIST(0.75, 3e20, 1e20, FALSE)"), 1.842_635_463_85e10);
     }
 

@@ -4449,6 +4449,13 @@ mod inner {
         let expr = parse_expression(source).expect("parses");
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         assert_eq!(evaluator.evaluate(&bound).expect("the cleared pairs stay cleared"), Scalar::Integer(2));
+        // Replacing the inherited Year filter with a wider independent filter also widens the
+        // context, so the inherited correlation must be revalidated.
+        let replacement = "CALCULATE(CALCULATE(CALCULATE(COUNTROWS(Sales), Sales[Year] >= 2023), SUMMARIZE(Sales, Sales[Channel], Product[Color])), Sales[Year] = 2024)";
+        let expr = parse_expression(replacement).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate(&bound).expect_err("a replacing filter widens the inherited correlation");
+        assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
     }
 
     #[test]
