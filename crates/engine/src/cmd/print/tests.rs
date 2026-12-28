@@ -278,7 +278,7 @@ fn painted_bounds_cover_the_maximum_bevel_fringe_reach() {
         math: Default::default(),
     };
     let (_, y0, _, _) = super::objects::painted_bounds(&shape, (100.0, 100.0, 400.0, 200.0), 1.0, 1.0, false);
-    assert!(y0 <= 93.75 && y0 >= 93.0, "the 4 pt bevel fringe can reach 4*sqrt(1+1.2^2) ~ 6.25 sheet pixels: y0={y0}");
+    assert!((93.0..=93.75).contains(&y0), "the 4 pt bevel fringe can reach 4*sqrt(1+1.2^2) ~ 6.25 sheet pixels: y0={y0}");
 }
 
 #[test]
