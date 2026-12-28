@@ -54,12 +54,13 @@ fn string_literals(f: &str) -> String {
 }
 
 fn store_scenarios(wb: &mut Workbook, list: &[Scenario]) {
-    wb.names.retain(|n| !(n.scope.is_none() && n.name.eq_ignore_ascii_case(SCENARIO_NAME)));
+    let mut names = wb.names_mut();
+    names.retain(|n| !(n.scope.is_none() && n.name.eq_ignore_ascii_case(SCENARIO_NAME)));
     if list.is_empty() {
         return;
     }
     let text = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
-    wb.names.push(DefinedName {
+    names.push(DefinedName {
         name: SCENARIO_NAME.into(),
         scope: None,
         // Excel caps string literals at 255 characters: store `"…"&"…"` chunks.
@@ -258,10 +259,17 @@ pub(super) fn scenario_summary(s: &mut Session, p: &Json) -> Result<Json> {
     let current_results: Vec<Value> = results.iter().map(|c| sh.value(*c)).collect();
     let mut trial = Trial::new(d);
     let reads: Vec<(usize, CellRef)> = results.iter().map(|c| (si, *c)).collect();
+    let mut displayed_precision = d.wb.calc.precision_as_displayed.then(gridcraft_calc::DisplayedPrecision::new);
     let scenario_results: Vec<Vec<Value>> = per
         .iter()
         .map(|m| {
-            let sets: Vec<(usize, CellRef, Value)> = m.iter().map(|(c, v)| (si, *c, v.clone())).collect();
+            let sets: Vec<(usize, CellRef, Value)> = m
+                .iter()
+                .map(|(c, v)| {
+                    let value = displayed_precision.as_mut().map_or_else(|| v.clone(), |precision| precision.round_value(&d.wb, si, *c, v.clone()));
+                    (si, *c, value)
+                })
+                .collect();
             trial.run(&sets, &reads)
         })
         .collect();

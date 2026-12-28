@@ -120,6 +120,9 @@ impl Bridge {
     fn listen(&self, inbox: Inbox, ctx: egui::Context) {
         self.host.listen(move |message| {
             if let Message::Open { name, data } = message {
+                // `None` when the page sent no usable name; the pinned crate used to pass
+                // "document" for that, and `open_name` maps it to the default file name.
+                let name = name.unwrap_or_else(|| "document".to_string());
                 deliver_open(&inbox, &ctx, &name, &data);
             }
         });

@@ -42,11 +42,13 @@ impl SheetApp {
             notice: None,
             services,
             printing: Default::default(),
+            print_pages: Default::default(),
             print_feedback_seen: None,
             synthetic: Default::default(),
             ctrl_wheel: false,
             synthetic_pending: false,
             synthetic_injected_at_pass: None,
+            links_from_synthetic: false,
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
@@ -86,6 +88,8 @@ impl SheetApp {
             capture_geometry_from_raw: false,
             selected_object: None,
             chart_cache: Default::default(),
+            spark_cache: Default::default(),
+            name_volatility: Default::default(),
             clipboard_text_at_copy: None,
             cut_text: None,
             accepted_losses: Default::default(),
@@ -121,6 +125,9 @@ impl SheetApp {
 
     /// Sets up fonts and visuals for a specific persisted interface language.
     pub fn setup_context_for_language(ctx: &egui::Context, dark: bool, language: i18n::Language) {
+        #[cfg(target_arch = "wasm32")]
+        crate::framework::install_web_fonts(ctx, language);
+        #[cfg(not(target_arch = "wasm32"))]
         craft_ui::fonts::load(ctx, theme::font_definitions_for_language(language));
         theme::apply(ctx, dark);
     }
@@ -137,6 +144,7 @@ impl SheetApp {
         let open: Vec<u64> = self.session.documents().iter().map(|d| d.uid).collect();
         floating_pictures::forget_closed(ctx, &open);
         self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).retain_docs(open.iter().copied());
+        self.spark_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).retain_docs(&open);
         self.apply_font_state(ctx);
         if let Some(answer) = self.desktop_theme.take_change() {
             self.desktop_dark = Some(answer);

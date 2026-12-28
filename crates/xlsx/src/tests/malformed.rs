@@ -145,9 +145,11 @@ fn hostile_threaded_comments_persons_and_note_vml() {
     let mut wb = Workbook::new();
     let s = std::sync::Arc::make_mut(&mut wb.sheets[0]);
     let c = |threaded| Comment {
+        uid: Default::default(),
         author: "A".into(),
         text: "t".into(),
         replies: vec![],
+        other_threads: vec![],
         threaded,
         resolved: false,
         visible: false,
@@ -497,11 +499,11 @@ fn style_copies_are_bounded() {
     );
     let st = crate::styles::read_styles(&crate::xml::parse(styles.as_bytes()).unwrap(), &[], "");
     assert_eq!(st.xfs.len(), 10_002);
-    let first = &st.xfs[0].num_fmt.0;
+    let first = st.xfs[0].num_fmt.shared_code();
     assert_eq!(first.len(), 50_000);
-    assert!(st.xfs[..10_000].iter().all(|s| std::sync::Arc::ptr_eq(&s.num_fmt.0, first) && s.font.name.chars().count() == 255));
+    assert!(st.xfs[..10_000].iter().all(|s| std::sync::Arc::ptr_eq(s.num_fmt.shared_code(), first) && s.font.name.chars().count() == 255));
     assert_eq!(st.xfs[10_000].num_fmt.as_str(), "0.000\"x\"");
-    assert!(std::sync::Arc::ptr_eq(&st.xfs[10_000].num_fmt.0, &st.xfs[10_001].num_fmt.0));
+    assert!(std::sync::Arc::ptr_eq(st.xfs[10_000].num_fmt.shared_code(), st.xfs[10_001].num_fmt.shared_code()));
     assert_eq!(st.dxfs[0].num_fmt.as_str(), code);
 
     // The same styles part read through the package.
@@ -694,4 +696,36 @@ fn refused_shared_copies_keep_their_values_inside_array_ranges() {
     assert!(s.cell(c2).is_some_and(|c| c.formula.is_none()));
     assert_eq!(s.value(c2), gridcraft_core::Value::Number(7.0));
     assert!(rep.warnings.iter().any(|w| w.contains("longer than")), "{:?}", rep.warnings);
+}
+
+/// #4455: a typed date with a negative UTC offset reads like one with a positive offset instead of
+/// importing blank; a multi-byte offset is malformed, not a crash, and so is a suffix left over after
+/// the seconds or the day (`10:34:56:ZZ`, `2025-01-02-05Z`): blank, not a misread time.
+#[test]
+fn typed_dates_with_negative_utc_offsets_are_read() {
+    use gridcraft_core::{CellRef, Value};
+    let row = |r: u32, v: &str| format!(r#"<row r="{r}"><c r="A{r}" t="d"><v>{v}</v></c><c r="B{r}"><v>{r}</v></c></row>"#);
+    let body = format!(
+        "<sheetData>{}{}{}{}{}{}{}</sheetData>",
+        row(1, "2025-01-02T10:34:56-00:00"),
+        row(2, "2025-01-02T10:34:56-08:00"),
+        row(3, "2025-01-02T10:34:56+00:00"),
+        row(4, "2025-01-02T10:34:56-€0"),
+        row(5, "2025-01-02T10:34:56:ZZ"),
+        row(6, "2025-01-02T10:34:56:-05:00"),
+        row(7, "2025-01-02-05Z")
+    );
+    let (wb, _) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+    let s = wb.sheet(0).unwrap();
+    let at = |a: &str| s.value(CellRef::parse(a).unwrap());
+    let want = Value::number(45659.0 + (10.0 * 3600.0 + 34.0 * 60.0 + 56.0) / 86400.0);
+    for a in ["A1", "A2", "A3"] {
+        assert_eq!(at(a), want, "{a}");
+    }
+    for a in ["A4", "A5", "A6", "A7"] {
+        assert_eq!(at(a), Value::Empty, "{a}");
+    }
+    for r in 1..=7 {
+        assert_eq!(at(&format!("B{r}")), Value::Number(f64::from(r)), "sentinel B{r}");
+    }
 }
