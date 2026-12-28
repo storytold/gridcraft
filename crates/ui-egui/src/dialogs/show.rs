@@ -162,23 +162,30 @@ pub(crate) fn confirm_params(app: &SheetApp, d: &Dialog) -> Result<Json, String>
         return Ok(params);
     }
     let date = d.values.get("type").and_then(Json::as_str) == Some("date");
-    let number = stop.as_f64().or_else(|| text?.parse::<f64>().ok()).filter(|n| n.is_finite());
-    let number = number.or_else(|| {
-        if !date {
-            return None;
-        }
-        let wb = &app.session.active()?.wb;
-        let parsed = gridcraft_engine::core::parse::parse_input_in(text?, wb.date_system, wb.region);
-        let gridcraft_engine::core::Value::Number(n) = parsed.value else { return None };
-        let (calendar, _) = gridcraft_engine::display::number_format(parsed.format?).date_shape(n)?;
-        calendar.then_some(n)
-    });
+    let number = stop.as_f64().or_else(|| series_stop_text(app, text?, date)).filter(|n| n.is_finite());
     let Some(number) = number else {
         let message = if date { "Enter a valid date or numeric stop value." } else { "Enter a valid numeric stop value." };
         return Err(app.ui.language.tr(message).to_string());
     };
     params["stop"] = json!(number);
     Ok(params)
+}
+
+/// Read a regional plain number or, for a Date series, a calendar date. Grouping and the
+/// decimal mark follow the workbook rather than interpreting ambiguous text as an en-US number.
+fn series_stop_text(app: &SheetApp, text: &str, date: bool) -> Option<f64> {
+    use gridcraft_engine::core::parse::{canonical_number_input, parse_input_in};
+    let wb = &app.session.active()?.wb;
+    let parsed = parse_input_in(text, wb.date_system, wb.region);
+    let gridcraft_engine::core::Value::Number(n) = parsed.value else { return None };
+    if canonical_number_input(text, wb.region).is_some() {
+        return Some(n);
+    }
+    if date {
+        let (calendar, _) = gridcraft_engine::display::number_format(parsed.format?).date_shape(n)?;
+        return calendar.then_some(n);
+    }
+    None
 }
 
 fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {

@@ -393,6 +393,33 @@ impl Dialog {
         dialog
     }
 
+    fn series_form(app: &SheetApp, rows: bool) -> Dialog {
+        use Field::*;
+        let date = app.session.active().is_some_and(|d| {
+            let range = d.selection.ranges.first().copied().unwrap_or_default();
+            gridcraft_engine::fill::starts_with_date(&d.wb, d.wb.active_sheet(), range)
+        });
+        let kind = if date { "date" } else { "linear" };
+        let date_unit = date.then_some("day");
+        Dialog::form(
+            "series",
+            "Series",
+            "edit.fillSeries",
+            vec![
+                Choice { key: "direction", label: "Series in", options: vec![("columns", "Columns"), ("rows", "Rows")] },
+                Choice { key: "type", label: "Type", options: vec![("linear", "Linear"), ("growth", "Growth"), ("date", "Date")] },
+                Choice {
+                    key: "dateUnit",
+                    label: "Date unit",
+                    options: vec![("day", "Day"), ("weekday", "Weekday"), ("month", "Month"), ("year", "Year")],
+                },
+                Number { key: "step", label: "Step value:" },
+                Text { key: "stop", label: "Stop value:" },
+            ],
+            json!({"direction": if rows { "rows" } else { "columns" }, "type": kind, "dateUnit": date_unit, "step": 1}),
+        )
+    }
+
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
         let sel = app.session.active().map(|d| d.selection.current().a1()).unwrap_or_default();
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();
@@ -665,31 +692,7 @@ impl Dialog {
                 ],
                 json!({"what": "all", "operation": "none"}),
             ),
-            "series" => {
-                let date = app.session.active().is_some_and(|d| {
-                    let range = d.selection.ranges.first().copied().unwrap_or_default();
-                    gridcraft_engine::fill::starts_with_date(&d.wb, d.wb.active_sheet(), range)
-                });
-                let kind = if date { "date" } else { "linear" };
-                let date_unit = date.then_some("day");
-                Dialog::form(
-                    "series",
-                    "Series",
-                    "edit.fillSeries",
-                    vec![
-                        Choice { key: "direction", label: "Series in", options: vec![("columns", "Columns"), ("rows", "Rows")] },
-                        Choice { key: "type", label: "Type", options: vec![("linear", "Linear"), ("growth", "Growth"), ("date", "Date")] },
-                        Choice {
-                            key: "dateUnit",
-                            label: "Date unit",
-                            options: vec![("day", "Day"), ("weekday", "Weekday"), ("month", "Month"), ("year", "Year")],
-                        },
-                        Number { key: "step", label: "Step value:" },
-                        Text { key: "stop", label: "Stop value:" },
-                    ],
-                    json!({"direction": if p("direction") == "rows" { "rows" } else { "columns" }, "type": kind, "dateUnit": date_unit, "step": 1}),
-                )
-            }
+            "series" => Self::series_form(app, p("direction") == "rows"),
             "comment" => {
                 let threaded = p("threaded").as_bool().unwrap_or(true);
                 let existing = app
@@ -1474,6 +1477,36 @@ mod tests {
         let sh = app.session.active().unwrap().wb.active().unwrap();
         assert_eq!(sh.value(CellRef::new(1, 0)), Value::number(46055.0));
         assert_eq!(sh.value(CellRef::new(2, 0)), Value::Empty);
+    }
+
+    #[test]
+    fn series_dialog_uses_the_workbook_region_for_numeric_stop() {
+        use gridcraft_engine::core::{CellRef, Value};
+        let mut session = gridcraft_engine::Session::default();
+        session.set_system_region(gridcraft_engine::core::region::find("de-DE").unwrap());
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+        app.run("selection.set", json!({"cell": "A1"})).unwrap();
+        let mut dialog = Dialog::open(&mut app, "series", json!({})).unwrap();
+        dialog.set_value("step", json!(0.5));
+        dialog.set_value("stop", json!("1.234"));
+        assert_eq!(confirm_params(&app, &dialog).unwrap()["stop"], 1234.0);
+        dialog.set_value("stop", json!("2.2.2026"));
+        assert!(confirm_params(&app, &dialog).is_err());
+        dialog.set_value("stop", json!(2.5));
+        assert_eq!(confirm_params(&app, &dialog).unwrap()["stop"], 2.5);
+        dialog.set_value("stop", json!("2,5"));
+        app.dialog = Some(dialog);
+        let ctx = egui::Context::default();
+        let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &ctx, "ui.dialog.confirm", &json!({})) else {
+            panic!("dialog confirmation must return immediately");
+        };
+        assert_eq!(reply["ok"], true, "{reply}");
+        let sh = app.session.active().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::new(1, 0)), Value::number(1.5));
+        assert_eq!(sh.value(CellRef::new(3, 0)), Value::number(2.5));
+        assert_eq!(sh.value(CellRef::new(4, 0)), Value::Empty);
     }
 
     #[test]
