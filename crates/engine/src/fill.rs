@@ -472,7 +472,7 @@ impl Pattern {
             let nums: Vec<f64> = vals.iter().filter_map(Value::as_f64).collect();
             let first = nums.first().copied().unwrap_or(0.0);
             let last = nums.last().copied().unwrap_or(0.0);
-            let is_date = fmt.contains('d') || fmt.contains('y') || (fmt.contains('m') && !fmt.contains('h'));
+            let is_date = is_date_format(fmt);
             if nums.len() == 1 {
                 // A single number copies; a single date increments by a day, a single time by an hour.
                 return if is_date {

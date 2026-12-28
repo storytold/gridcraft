@@ -2116,6 +2116,29 @@ fn fill_without_formatting_extends_the_series_and_keeps_the_target_formats() {
     assert_eq!([v(&s, "B3"), v(&s, "B4")], [Value::from("Product 2"), Value::from("On backorder")]);
 }
 
+/// #1451: a fill tells a date from a number by the parsed format, not by letters in a colour tag
+/// or a quoted text, and in either letter case.
+#[test]
+fn autofill_reads_dates_from_the_parsed_format() {
+    let filled = |code: &str, seed: &[f64]| {
+        let mut s = s();
+        for (i, x) in seed.iter().enumerate() {
+            s.execute("cell.set", json!({"cell": format!("A{}", i + 1), "input": x.to_string()})).unwrap();
+        }
+        let source = format!("A1:A{}", seed.len());
+        s.execute("home.numberFormat", json!({"range": source, "code": code})).unwrap();
+        s.execute("edit.autoFill", json!({"source": source, "target": "A1:A4"})).unwrap();
+        ["A1", "A2", "A3", "A4"].map(|c| v(&s, c).as_f64().unwrap())
+    };
+    for code in ["[Red]0", "[Cyan]0", "0 \"days\"", "0 \"km\""] {
+        // A lone number copies, and two numbers a month apart as dates go on in a straight line.
+        assert_eq!(filled(code, &[5.0]), filled("0", &[5.0]), "{code}");
+        assert_eq!(filled(code, &[1.0, 32.0]), filled("0", &[1.0, 32.0]), "{code}");
+    }
+    assert_eq!(filled("DD.MM.YYYY", &[45000.0]), filled("dd.mm.yyyy", &[45000.0]));
+    assert_ne!(filled("DD.MM.YYYY", &[45000.0]), filled("0", &[45000.0]), "a date steps");
+}
+
 #[test]
 fn fill_days_weekdays_months_and_years_step_a_date_by_that_unit() {
     let mut s = s();
