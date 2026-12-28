@@ -249,23 +249,29 @@ fn is_lowered_not(bp: u8, expr: &Expr) -> bool {
 /// Whether printing `expr` at `min_bp` starts with a parenthesized subexpression, which would
 /// make the text right after a prefix `NOT ` look like the function form `NOT (...)`.
 fn printed_starts_with_paren(expr: &Expr, min_bp: u8) -> bool {
-    match &expr.kind {
-        ExprKind::Binary { op, left, .. } => {
-            let bp = op.precedence();
-            if bp < min_bp {
-                return true;
+    let mut current = expr;
+    let mut min_bp = min_bp;
+    loop {
+        match &current.kind {
+            ExprKind::Binary { op, left, .. } => {
+                let bp = op.precedence();
+                if bp < min_bp {
+                    return true;
+                }
+                let (left_min, _) = if op.is_right_associative() { (bp + 1, bp) } else { (bp, bp + 1) };
+                current = left;
+                min_bp = left_min;
             }
-            let (left_min, _) = if op.is_right_associative() { (bp + 1, bp) } else { (bp, bp + 1) };
-            printed_starts_with_paren(left, left_min)
-        }
-        ExprKind::Unary { op, expr } => {
-            let bp = op.precedence();
-            if matches!(op, UnaryOp::Not) && is_lowered_not(bp, expr) {
-                return false;
+            ExprKind::Unary { op, expr } => {
+                let bp = op.precedence();
+                if matches!(op, UnaryOp::Not) && is_lowered_not(bp, expr) {
+                    return false;
+                }
+                // A printed unary starts with its operator/sign, not with its operand's left edge.
+                return bp < min_bp;
             }
-            bp < min_bp || printed_starts_with_paren(expr, bp)
+            _ => return false,
         }
-        _ => false,
     }
 }
 

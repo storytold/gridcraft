@@ -116,7 +116,7 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     // remarks).
     let clause = match clause.order.is_empty() {
         true => clause,
-        false => disambiguated_clause(ev, &relation, clause)?,
+        false => disambiguated_clause(ev, &relation, clause, ctx)?,
     };
     let entries = sorted_entries(ev, &relation, &clause, ctx)?;
     let ranges = partition_ranges(&entries);
@@ -142,12 +142,15 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let first = args.first().ok_or_else(|| EvalError::new("OFFSET needs a delta"))?;
     let delta = whole_number(ev.eval(first, ctx)?, "OFFSET delta")?;
     let (relation, clause) = relation_and_clause(ev, args, 1, ctx)?;
+    if !relation_column_origins(ev, &relation).iter().any(Option::is_some) {
+        return Err(EvalError::new("OFFSET needs a relation with at least one model-backed column"));
+    }
     // An omitted ORDERBY already sorts by every non-partition column, which identifies the rows;
     // an explicit plain-column ordering that does not gets the least additional relation columns
     // appended, for both the sort and the identity (OFFSET remarks).
     let clause = match clause.order.is_empty() {
         true => clause,
-        false => disambiguated_clause(ev, &relation, clause)?,
+        false => disambiguated_clause(ev, &relation, clause, ctx)?,
     };
     let entries = sorted_entries(ev, &relation, &clause, ctx)?;
     // Without a row frame the outer filter context names the current row. Columns it leaves open
@@ -233,7 +236,7 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     // column, and an explicit ordering that cannot identify the rows is extended.
     let clause = match clause.order.is_empty() {
         true => clause,
-        false => disambiguated_clause(ev, &relation, clause)?,
+        false => disambiguated_clause(ev, &relation, clause, ctx)?,
     };
     let entries = sorted_entries(ev, &relation, &clause, ctx)?;
     let ranges = partition_ranges(&entries);
@@ -872,7 +875,7 @@ fn indexed_match(index: &BTreeMap<Vec<ScalarKey>, Option<usize>>, identity: &[(u
 /// sort each partition by that extended set and to use it to identify the current row; an already
 /// unique ordering, a `MATCHBY` clause and an expression key are left unchanged, and an ordering
 /// no schema column can make unique is an error.
-fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: WindowClause) -> Result<WindowClause, EvalError> {
+fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: WindowClause, ctx: &mut Context) -> Result<WindowClause, EvalError> {
     if !clause.match_by.is_empty() {
         return Ok(clause);
     }
@@ -921,10 +924,28 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
             appended.push(*origin);
             positions.push(relation_position(ev, relation, origin.0, origin.1)?);
         }
-        if !unique(&positions) {
-            return Err(EvalError::new(
-                "the window function cannot identify every relation row from its ORDERBY and PARTITIONBY columns; add a MATCHBY clause",
-            ));
+        let mut seen = BTreeSet::new();
+        for (row_position, row) in relation.rows.iter().enumerate() {
+            ctx.rows.push(frame_for_index(ev, relation, row, row_position));
+            let computed = (|| -> Result<Vec<ScalarKey>, EvalError> {
+                let mut key = Vec::new();
+                for order in &clause.order {
+                    if matches!(order.expr, BoundExpr::Column { .. }) {
+                        continue;
+                    }
+                    key.push(identity_key(&ev.eval(&order.expr, ctx)?));
+                }
+                for &position in &positions {
+                    key.push(identity_key(row.get(position).unwrap_or(&Scalar::Blank)));
+                }
+                Ok(key)
+            })();
+            ctx.rows.pop();
+            if !seen.insert(computed?) {
+                return Err(EvalError::new(
+                    "the window function cannot identify every relation row from its ORDERBY and PARTITIONBY columns; add a MATCHBY clause",
+                ));
+            }
         }
         return Ok(extended_clause(clause, &appended));
     }

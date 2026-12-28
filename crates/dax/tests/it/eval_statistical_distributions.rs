@@ -197,6 +197,19 @@ mod inner {
                     ],
                 },
                 ModelTable {
+                    name: "ResidualBins".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(7.0)],
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(18_014_398_509_481_984.0)],
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(1.0)],
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(-18_014_398_509_481_984.0)],
+                    ],
+                },
+                ModelTable {
                     name: "OrderResponseB".into(),
                     columns: vec![
                         ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
@@ -674,6 +687,18 @@ mod inner {
         close(number("BETA.DIST(-2, 1e16, 1, FALSE, -1e16, 0)"), 0.135_335_283_236_613);
         close(number("BETA.DIST(3e-20, 1, 1e20, TRUE)"), 0.950_212_931_632_136);
         close(number("T.DIST(2, 1e20, TRUE)"), 0.977_249_868_051_820_8);
+        close(number("BETA.DIST(0.8, 200, 5, TRUE)"), 5.044_494_705_420_838e-15);
+        close(number("BETA.DIST(0.6, 1000, 1, TRUE)"), 0.6_f64.powi(1000));
+        close(number("BETA.DIST(0.75, 200, 1, TRUE)"), 0.75_f64.powi(200));
+        close(number("BETA.DIST(0.75, 3e20, 1e20, FALSE)"), 1.842_635_463_85e10);
+    }
+
+    #[test]
+    fn linest_keeps_rounding_residual_when_merging_response_bins() {
+        for source in ["LINEST(ResidualBins[Y], ResidualBins[X], FALSE)", "LINESTX(ResidualBins, ResidualBins[Y], ResidualBins[X], FALSE)"] {
+            let table = eval_table(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            close(cell(&table, "Slope1"), 2.0);
+        }
     }
 
     #[test]

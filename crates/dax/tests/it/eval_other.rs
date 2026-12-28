@@ -608,6 +608,30 @@ mod inner {
     }
 
     #[test]
+    fn match_by_reads_the_outer_row_before_the_filter_fallback() {
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Sales".into(),
+                    columns: vec![int("Quantity"), int("Amount")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)]],
+                },
+                ModelTable { name: "Points".into(), columns: vec![int("Value")], rows: vec![vec![Scalar::Integer(1)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = r#"CALCULATETABLE(ADDCOLUMNS(ALL(Sales[Quantity]), "R", RANK(SKIP, CROSSJOIN(ALL(Sales[Amount]), ALL(Points[Value])), ORDERBY(Sales[Amount]), MATCHBY(Sales[Quantity]))), Sales[Amount] = 10, Points[Value] = 1)"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("outer row supplies MATCHBY");
+        assert_eq!(table.rows, vec![vec![Scalar::Integer(1), Scalar::Integer(1)]]);
+    }
+
+    #[test]
     fn match_by_ignores_unrelated_singleton_filters() {
         // Quantity=5 identifies the row; the unrelated Amount=30 singleton filter must not join
         // the identity and make the relation match nothing.

@@ -4349,6 +4349,40 @@ mod inner {
     }
 
     #[test]
+    fn offset_rejects_an_all_derived_relation_before_matchby() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable { name: "T".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)]] }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"CALCULATE(COUNTROWS(OFFSET(0, ROW("K", 1), ORDERBY([K]), MATCHBY(T[K]))), T[K] = 1)"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate(&bound).expect_err("an all-derived relation is refused");
+        assert!(error.message.contains("model-backed"), "{}", error.message);
+    }
+
+    #[test]
+    fn index_disambiguates_using_the_evaluated_expression_key() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable { name: "T".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)]] }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"INDEX(1, CROSSJOIN(T, {2, 1}), ORDERBY([Value]))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("anonymous ordering value is unique");
+        assert_eq!(table.rows, vec![vec![Scalar::Integer(1), Scalar::Integer(1)]]);
+    }
+
+    #[test]
     fn nested_removal_revalidates_inherited_correlated_filters() {
         let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
         let text = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };

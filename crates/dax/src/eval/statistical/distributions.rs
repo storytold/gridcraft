@@ -143,22 +143,20 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     let distance = if wide { x * 0.5 - lo * 0.5 } else { x - lo };
     let complement = if wide { hi * 0.5 - x * 0.5 } else { hi - x };
     let z = distance / scale;
-    // The complementary normalized coordinate can stay representable when `z` rounds to one
-    // (`(1e16 - 1) / 1e16`): evaluate the upper tail and the density logarithm from it then.
     let complement_z = complement / scale;
-    // The complementary coordinate stays more accurate than `1 - z` whenever z is in the upper
-    // half and the direct subtraction loses tail digits, not only when z rounds to one exactly.
-    let rounded_one = complement_z > 0.0 && complement_z < 1.0 && z > 0.5;
-    // The normalized coordinate can underflow to zero for an interior x when the interval is
-    // wide; keep its logarithm so the density and the CDF's leading term stay representable.
-    let log_z = if rounded_one {
+    // Keep each logarithmic coordinate accurate without forcing subtraction from a rounded tail:
+    // near the upper endpoint `1 - z` derives from the accurate complement; near the lower
+    // endpoint `log(1 - z)` uses `ln_1p(-z)` so a tiny `z` survives.
+    let log_z = if z > 0.5 && complement_z > 0.0 && complement_z < 1.0 {
         (-complement_z).ln_1p()
     } else if distance > 0.0 {
         distance.ln() - ratio_log_scale
     } else {
         f64::NEG_INFINITY
     };
-    let log_one_minus_z = if rounded_one {
+    let log_one_minus_z = if z > 0.0 && z <= 0.5 {
+        (-z).ln_1p()
+    } else if complement_z > 0.0 && complement_z < 1.0 {
         complement_z.ln()
     } else if complement > 0.0 {
         complement.ln() - ratio_log_scale
@@ -172,20 +170,14 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             0.0
         } else if at_hi {
             1.0
-        } else if rounded_one {
-            // The complementary coordinate stays representable and accurate when z is in the
-            // upper half, so evaluate the full complementary tail I_{1-z}(beta, alpha) from it.
-            let tail = reg_inc_beta(complement_z, beta, alpha);
-            if !tail.is_finite() {
-                return Err(domain("BETA.DIST", "the beta tail did not converge (non-finite result)"));
+        } else if alpha == 1.0 {
+            let log_tail = beta * log_one_minus_z;
+            if !log_tail.is_finite() {
+                return Err(domain("BETA.DIST", "the beta cumulative distribution did not converge (non-finite result)"));
             }
-            // A tail above one half leaves a small CDF that `1 - tail` cancels down to a few
-            // digits or to zero; read the lower tail directly instead, from its continued fraction
-            // below the mean. The leading factor takes its logarithms from the complementary
-            // coordinate, so the rounding of `z` does not move it by `alpha * epsilon` and no
-            // shape size forces the subtraction.
-            let direct = if tail > 0.5 && z < 1.0 { lower_tail_from_complement(alpha, beta, z, log_z, log_one_minus_z) } else { f64::NAN };
-            if direct.is_finite() { direct.clamp(0.0, 1.0) } else { (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0) }
+            (-log_tail.exp_m1()).clamp(0.0, 1.0)
+        } else if beta == 1.0 {
+            (alpha * log_z).exp().clamp(0.0, 1.0)
         } else if z > 0.0 && z < 1.0 {
             let value = reg_inc_beta(z, alpha, beta);
             if !value.is_finite() {
@@ -195,6 +187,12 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         } else if z <= 0.0 {
             // Interior with an underflowed normalized coordinate: I_z(a, b) ~ z^a / (a B(a, b)).
             (alpha * log_z - alpha.ln() - ln_beta(alpha, beta)).exp().clamp(0.0, 1.0)
+        } else if complement_z > 0.0 && complement_z < 1.0 {
+            let tail = reg_inc_beta(complement_z, beta, alpha);
+            if !tail.is_finite() {
+                return Err(domain("BETA.DIST", "the beta tail did not converge (non-finite result)"));
+            }
+            (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0)
         } else {
             let tail = (beta * log_one_minus_z - beta.ln() - ln_beta(alpha, beta)).exp();
             (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0)
@@ -216,7 +214,8 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             let total_sum = sum;
             // The displacement `z * sum - alpha` is `beta - (1 - z) * sum`: with a rounded
             // coordinate the complementary one carries it exactly.
-            let (coordinate, target, sign) = if rounded_one { (complement_z, beta, -1.0) } else { (z, -alpha, 1.0) };
+            let use_complement = complement_z > 0.0 && complement_z < 1.0 && z > 0.5;
+            let (coordinate, target, sign) = if use_complement { (complement_z, beta, -1.0) } else { (z, -alpha, 1.0) };
             let product_hi = coordinate * sum_hi;
             let product_lo = coordinate.mul_add(sum_hi, -product_hi);
             let correction_hi = coordinate * sum_lo;
@@ -224,9 +223,7 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             let (product_hi, product_lo) = double_double_sum(product_hi, product_lo, correction_hi, correction_lo);
             let (residual_hi, residual_lo) = double_double_sum(sign * product_hi, sign * product_lo, target, 0.0);
             let displacement = (residual_hi + residual_lo) / total_sum;
-            // The logarithms of `z` and `1 - z`, taken from the complementary coordinate when `z`
-            // rounds.
-            let (ln_z, ln_one_minus_z) = if rounded_one { (log_z, log_one_minus_z) } else { (z.ln(), (-z).ln_1p()) };
+            let (ln_z, ln_one_minus_z) = if use_complement { (log_z, log_one_minus_z) } else { (z.ln(), (-z).ln_1p()) };
             let ratio_a = displacement * total_sum / alpha;
             let ratio_b = -displacement * total_sum / beta;
             // Near the mean, use f(x)=ln(1+x)-x for both ratios; the linear terms cancel
@@ -243,7 +240,6 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             log_center - ln_z - ln_one_minus_z - 0.5 * (2.0 * PI).ln() - 0.5 * (sum.ln() - alpha.ln() - beta.ln()) - (inv_a + inv_b - inv_s) / 12.0
                 + (inv_a * inv_a * inv_a + inv_b * inv_b * inv_b - inv_s * inv_s * inv_s) / 360.0
         } else {
-            let (log_z, log_one_minus_z) = if z > 0.0 && z < 1.0 && !rounded_one { (z.ln(), (-z).ln_1p()) } else { (log_z, log_one_minus_z) };
             (alpha - 1.0) * log_z + (beta - 1.0) * log_one_minus_z - ln_beta(alpha, beta)
         };
         (log_density - log_scale).exp()
@@ -1016,14 +1012,14 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             for j in 0..k {
                 let factor = row.and_then(|values| values.get(j)).copied().unwrap_or(0.0);
                 let Some(cross) = xty.get(j) else { continue };
-                if factor == 0.0 || cross.bins.is_empty() {
+                if factor == 0.0 || (cross.bins.is_empty() && cross.extra.is_empty()) {
                     continue;
                 }
                 let Some((factor_mantissa, factor_exponent)) = split_power_of_two(factor) else {
                     imprecise = true;
                     break;
                 };
-                for (&cross_exponent, &cross_mantissa) in &cross.bins {
+                for (cross_mantissa, cross_exponent) in cross.terms() {
                     let mut mantissa = factor_mantissa * cross_mantissa;
                     let mut exponent = factor_exponent + cross_exponent;
                     if mantissa.abs() >= 2.0 {
@@ -1199,6 +1195,8 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
 #[derive(Clone, Debug, Default)]
 struct ScaledResponse {
     bins: BTreeMap<i32, f64>,
+    /// Residuals produced when a merge rounded, kept as separate terms until the slope sum.
+    extra: Vec<(f64, i32)>,
     non_finite: bool,
 }
 
@@ -1227,7 +1225,13 @@ impl ScaledResponse {
                 return;
             };
             let existing = self.bins.remove(&key).unwrap_or(0.0);
-            let sum = existing + scale_power_of_two(mantissa, exponent - key);
+            let scaled = scale_power_of_two(mantissa, exponent - key);
+            let (sum, residual) = two_sum(existing, scaled);
+            if residual != 0.0
+                && let Some((residual_mantissa, residual_shift)) = split_power_of_two(residual)
+            {
+                self.extra.push((residual_mantissa, key.saturating_add(residual_shift)));
+            }
             if sum == 0.0 {
                 return;
             }
@@ -1240,15 +1244,19 @@ impl ScaledResponse {
         }
     }
 
+    fn terms(&self) -> impl Iterator<Item = (f64, i32)> + '_ {
+        self.bins.iter().map(|(&exponent, &mantissa)| (mantissa, exponent)).chain(self.extra.iter().copied())
+    }
+
     fn is_finite(&self) -> bool {
-        !self.non_finite && self.bins.values().all(|value| value.is_finite())
+        !self.non_finite && self.bins.values().all(|value| value.is_finite()) && self.extra.iter().all(|(value, _)| value.is_finite())
     }
 
     fn value(&self) -> f64 {
-        let Some((&top, _)) = self.bins.iter().next_back() else { return 0.0 };
+        let Some(top) = self.terms().map(|(_, exponent)| exponent).max() else { return 0.0 };
         let mut sum = 0.0_f64;
         let mut compensation = 0.0_f64;
-        for (&exponent, &mantissa) in self.bins.iter().rev() {
+        for (mantissa, exponent) in self.terms() {
             let term = scale_power_of_two(mantissa, exponent - top);
             let adjusted = term - compensation;
             let total = sum + adjusted;
@@ -1557,25 +1565,6 @@ fn erfc(x: f64) -> f64 {
         return 1.0 - erf(x);
     }
     if x > 0.0 { reg_gamma_q(0.5, x * x) } else { 1.0 + reg_gamma_p(0.5, x * x) }
-}
-
-/// The lower regularized incomplete beta I_z(a, b) read from its continued fraction, with the
-/// leading factor built from caller-supplied logarithms of `z` and `1 - z`. Valid only below the
-/// mean `(a + 1) / (a + b + 2)`, where the fraction converges; returns NaN elsewhere (and for the
-/// shape combinations `reg_inc_beta` refuses), so the caller keeps the complementary form.
-fn lower_tail_from_complement(a: f64, b: f64, z: f64, log_z: f64, log_one_minus_z: f64) -> f64 {
-    if !a.is_finite() || !b.is_finite() || a <= 0.0 || b <= 0.0 || !(z > 0.0 && z < 1.0) {
-        return f64::NAN;
-    }
-    if a.max(b) > 1.0e6 && a.min(b) > 100.0 {
-        return f64::NAN;
-    }
-    if z >= (a + 1.0) / (a + b + 2.0) {
-        return f64::NAN;
-    }
-    let cf = beta_cf(a, b, z);
-    let log_value = -ln_beta(a, b) + a * log_z + b * log_one_minus_z + cf.ln() - a.ln();
-    if cf.is_finite() && cf > 0.0 && log_value.is_finite() { log_value.exp() } else { f64::NAN }
 }
 
 /// Regularized incomplete beta I_x(a, b).

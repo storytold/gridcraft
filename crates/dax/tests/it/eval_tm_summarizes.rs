@@ -1859,6 +1859,30 @@ mod inner {
     }
 
     #[test]
+    fn rollup_releases_temporary_bucket_key_charges_between_depths() {
+        let mut payload = String::with_capacity(3_145_728);
+        for _ in 0..1_572_864 {
+            payload.push('\u{0130}');
+        }
+        let mut row = vec![Scalar::String(payload)];
+        for _ in 0..15 {
+            row.push(int(1));
+        }
+        let mut columns = vec![column("Payload", "String")];
+        for index in 0..15 {
+            columns.push(column(&format!("C{index}"), "Int64"));
+        }
+        let mut model = DataModel { tables: vec![table("T", columns, vec![row])], relationships: Vec::new(), measures: Vec::new() };
+        model.parse_formulas().expect("model parses");
+        let rollup = (0..15).map(|index| format!("T[C{index}]")).collect::<Vec<_>>().join(", ");
+        let source = format!("SUMMARIZE(T, T[Payload], ROLLUP({rollup}))");
+        let expr = parse_expression(&source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect("rollup fits");
+        assert_eq!(table.rows.len(), 16);
+    }
+
+    #[test]
     fn group_building_accepts_a_grouping_whose_output_fits_the_budget() {
         // 40 distinct 1 MiB group values are 40 MiB of output, under the 64 MiB budget; the group
         // keys mirror them, so values plus keys must not be held to the output budget alone.

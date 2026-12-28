@@ -320,7 +320,7 @@ pub(crate) fn reject_correlated_table_filter(
     // The projection is only exact when no row the calling context can see carries an unlisted
     // combination: a table that reaches two filtered tables holds combinations the filter table
     // may not list.
-    if !correlated_filter_widens(ev, check, table, groups) {
+    if !correlated_filter_widens(ev, check, table, groups)? {
         return Ok(());
     }
     Err(correlated_filter_error())
@@ -474,7 +474,7 @@ fn correlated_filter_widens(
     check: &CorrelationCheck<'_>,
     table: &TableValue,
     groups: &BTreeMap<usize, Vec<(usize, usize)>>,
-) -> bool {
+) -> Result<bool, EvalError> {
     let filtered_tables: Vec<usize> = groups.keys().copied().collect();
     // The combinations the filter table holds, in the order of the filtered tables and their
     // columns.
@@ -549,15 +549,15 @@ fn correlated_filter_widens(
     // A consumer that resolves every filtered table restricting it carries the pairing in its own
     // rows. The other consumers inherit the restriction from it, so a consumer that resolves none
     // of them proves nothing and the widening stays unproven.
-    let verify = |scope: RowScope<'_>| -> bool {
+    let verify = |scope: RowScope<'_>| -> Result<bool, EvalError> {
         let mut verified: Vec<usize> = Vec::new();
         for (candidate, restricted) in &restricted {
             if !restricted.iter().all(|filtered| resolves_value(&links, *candidate, *filtered)) {
                 continue;
             }
             let inputs = WideningInputs { candidate: *candidate, restricted, links: &links, groups, listed: &listed, allowed: &allowed };
-            if consumer_widens(ev, scope, &inputs) {
-                return true;
+            if consumer_widens(ev, scope, &inputs)? {
+                return Ok(true);
             }
             verified.push(*candidate);
         }
@@ -572,10 +572,10 @@ fn correlated_filter_widens(
                     .all(|filtered| !reaches_without(&links, *filtered, *candidate, *verified))
             });
             if !inherited {
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     };
     // A row the per-table projections admit only matters when the calling context leaves it
     // visible; a combination no model row carries cannot be admitted at all. The model-wide
@@ -593,13 +593,13 @@ fn correlated_filter_widens(
         None => {
             #[cfg(test)]
             CORRELATED_FILTER_CHECKS.with(|count| count.set(count.get() + 1));
-            let verdict = verify(RowScope::ModelWide);
+            let verdict = verify(RowScope::ModelWide)?;
             cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert(key, verdict);
             verdict
         }
     };
     if !model_wide {
-        return false;
+        return Ok(false);
     }
     verify(RowScope::Visible(&scope))
 }
@@ -665,7 +665,7 @@ type RelatedTuples = BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<Vec<S
 const MAX_CORRELATION_COMBINATIONS: usize = 1_000_000;
 
 /// Whether a consumer row carries a combination the filter table does not list.
-fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInputs<'_>) -> bool {
+fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInputs<'_>) -> Result<bool, EvalError> {
     let (candidate, restricted, links, groups, listed, allowed) =
         (inputs.candidate, inputs.restricted, inputs.links, inputs.groups, inputs.listed, inputs.allowed);
     // The combinations the filter lists, restricted to the tables this consumer resolves.
@@ -779,14 +779,14 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
             continue;
         }
         if product > projection.len() {
-            return true;
+            return Ok(true);
         }
         // Traverse the combination product lazily and stop at the first unlisted combination.
         let mut indices = vec![0usize; lists.len()];
         let mut checked = 0usize;
         'combinations: loop {
             if checked >= MAX_CORRELATION_COMBINATIONS {
-                return false;
+                return Err(EvalError::new("correlated filter validation exceeded its combination budget"));
             }
             checked += 1;
             let mut combination = Vec::new();
@@ -794,7 +794,7 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
                 combination.extend(tuples[indices[index]].iter().cloned());
             }
             if !projection.contains(&combination) {
-                return true;
+                return Ok(true);
             }
             let mut position = lists.len();
             loop {
@@ -810,7 +810,7 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
             }
         }
     }
-    false
+    Ok(false)
 }
 
 /// Whether a consumer resolves the value of a filtered table: through a link, or as the filtered

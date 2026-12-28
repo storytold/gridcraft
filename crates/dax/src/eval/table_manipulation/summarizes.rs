@@ -897,6 +897,7 @@ fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout, name: &str) -> R
     let mut retained_values = 0usize;
     let mut retained_keys = 0usize;
     for depth in 1..=count {
+        let mut depth_bucket_keys = 0usize;
         let rolled: BTreeSet<usize> = layout.levels[count - depth..].iter().flat_map(|(start, len)| *start..start + len).collect();
         let mut active = vec![true; layout.columns.len()];
         for index in &rolled {
@@ -932,6 +933,7 @@ fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout, name: &str) -> R
                 return Err(EvalError::new(format!("{name} result is too large to materialize")));
             }
             retained_keys = retained_keys.saturating_add(key_payload);
+            depth_bucket_keys = depth_bucket_keys.saturating_add(key_payload);
             let mut subtotal = values.clone();
             for index in &rolled {
                 if let Some(value) = subtotal.get_mut(*index) {
@@ -943,6 +945,9 @@ fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout, name: &str) -> R
         }
         for (subtotal, covered) in collected {
             let key = (group_key(&subtotal), active.clone());
+            if seen.contains(&key) {
+                continue;
+            }
             let key_payload = key_bytes(&key.0);
             if retained_keys.saturating_add(key_payload) > MAX_SUMMARIZE_BYTES.saturating_mul(2) {
                 return Err(EvalError::new(format!("{name} result is too large to materialize")));
@@ -955,6 +960,9 @@ fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout, name: &str) -> R
                 rows.push((subtotal, active.clone(), covered));
             }
         }
+        // The bucket map is dropped at the end of this depth; only the keys retained in `seen`
+        // continue to occupy the budget.
+        retained_keys = retained_keys.saturating_sub(depth_bucket_keys);
     }
     Ok(rows)
 }

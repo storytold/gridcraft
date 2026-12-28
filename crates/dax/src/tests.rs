@@ -214,6 +214,29 @@ fn logical_operators_and_not_precedence() {
 }
 
 #[test]
+fn caller_built_prefix_not_over_unary_sign_round_trips() {
+    let inner = expression("TRUE || FALSE");
+    let span = inner.span;
+    let plus = Expr::new(ExprKind::Unary { op: UnaryOp::Plus, expr: Box::new(inner) }, span);
+    let ast = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(plus) }, span);
+    let printed = print_expression(&ast);
+    assert_eq!(expression(&printed), ast, "printed {printed:?}");
+}
+
+#[test]
+fn printer_handles_a_deep_left_binary_tree_under_not_without_recursion() {
+    let mut expr = expression("TRUE");
+    let span = expr.span;
+    for _ in 0..100_000 {
+        expr = Expr::new(ExprKind::Binary { op: BinaryOp::And, left: Box::new(expr), right: Box::new(expression("TRUE")) }, span);
+    }
+    let ast = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(expr) }, span);
+    let printed = print_expression(&ast);
+    std::mem::forget(ast);
+    assert!(printed.starts_with("NOT "));
+}
+
+#[test]
 fn caller_built_prefix_not_over_parenthesized_comparison_round_trips() {
     let left = expression("TRUE || FALSE");
     let right = expression("TRUE");

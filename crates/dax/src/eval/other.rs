@@ -1092,7 +1092,7 @@ fn current_row_index(
             if !sources.contains(&match_table) {
                 return Err(EvalError::new("MATCHBY column must belong to the relation table"));
             }
-            let Some(value) = single_filter_value(ctx, match_table, column) else {
+            let Some(value) = identity_value(match_table, column) else {
                 return Ok(CurrentRow::Missing);
             };
             if relation_model_position(ev, table, match_table, column).is_none() {
@@ -1111,7 +1111,7 @@ fn current_row_index(
             if wanted.iter().any(|((existing_source, existing_column), _)| (*existing_source, *existing_column) == (partition_table, column)) {
                 continue;
             }
-            let Some(value) = single_filter_value(ctx, partition_table, column) else {
+            let Some(value) = identity_value(partition_table, column) else {
                 return Ok(CurrentRow::Missing);
             };
             if relation_model_position(ev, table, partition_table, column).is_none() {
@@ -1122,7 +1122,7 @@ fn current_row_index(
         if missing_match {
             wanted.clear();
             for &(source, column) in &origins {
-                if let Some(value) = single_filter_value(ctx, source, column) {
+                if let Some(value) = identity_value(source, column) {
                     wanted.push(((source, column), value));
                 }
             }
