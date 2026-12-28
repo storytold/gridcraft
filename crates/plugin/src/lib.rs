@@ -1604,6 +1604,11 @@ pub(crate) fn hold_install_lease(id: &str, file: std::fs::File) {
     lock(install_leases()).insert(id.to_string(), file);
 }
 
+/// Whether this process already holds the install lease for `id`.
+pub(crate) fn holds_install_lease(id: &str) -> bool {
+    lock(install_leases()).contains_key(id)
+}
+
 pub(crate) fn release_install_lease(id: &str) {
     lock(install_leases()).remove(id);
 }

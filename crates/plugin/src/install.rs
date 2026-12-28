@@ -319,7 +319,8 @@ pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
 pub fn restore_old(target: &Path, old: Option<&Path>, token: &str) -> Result<(), String> {
     let id = target.file_name().and_then(|n| n.to_str()).ok_or("the install has no plugin id")?;
     let root = target.parent().ok_or("the install has no root")?;
-    let _lock = crate::install_lock(root, id).map_err(|e| format!("{}: {e}", root.display()))?;
+    let _lock =
+        if crate::holds_install_lease(id) { None } else { Some(crate::install_lock(root, id).map_err(|e| format!("{}: {e}", root.display()))?) };
     if target.exists() {
         let have = std::fs::read_to_string(target.join(".install-owner")).unwrap_or_default();
         if have != token {
