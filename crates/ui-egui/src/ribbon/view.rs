@@ -120,7 +120,7 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
     });
     ui.vertical(|ui| {
         for (icon, visible, tip, name, cmd) in [
-            (Icon::PageBreak, "Split", "Split", "Split", "view.split"),
+            (Icon::PageBreak, "Split", "Split (toggles frozen panes)", "Split", "view.split"),
             (Icon::Close, "Hide", "Hide Window", "Hide", "view.hideWindow"),
             (Icon::OpenFolder, "Unhide", "Unhide Window", "Unhide", "view.unhideWindow"),
         ] {

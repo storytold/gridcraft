@@ -656,6 +656,19 @@ fn pivot_chart_chooser_scrolls_the_report_list_and_labels_its_type_selector() {
     assert!(h.query_by_role_and_label(egui::accesskit::Role::ComboBox, "Chart type:").is_some(), "the Chart type label names its combo box");
 }
 
+/// The Split control says what the engine's split actually does: it toggles frozen panes rather
+/// than creating independently scrollable panes.
+#[test]
+fn split_control_discloses_the_frozen_pane_fallback() {
+    let mut h = harness();
+    tab(&mut h, "View");
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let rect = h.query_all_by_label("Split").map(|n| n.rect()).find(|r| r.min.y < 170.0).expect("Split on the View tab");
+    h.hover_at(rect.center());
+    h.run_steps(4);
+    assert!(h.query_all_by_value("Split (toggles frozen panes)").next().is_some(), "the Split tooltip explains the frozen-pane fallback");
+}
+
 /// Page Layout › Background asks for its picture through the picture dialog, but confirms through
 /// `pageLayout.background`: the picture is stored as the sheet's background (marked, at A1), not
 /// as a floating picture that Background › Clear could not remove.
