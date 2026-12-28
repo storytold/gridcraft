@@ -3,7 +3,7 @@ use super::{Area, Evaluator, Host, SavedFormula, SavedFormulaReason, Workbook, s
 use crate::eval::NameLookup;
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
-use gridcraft_formula::Expr;
+use gridcraft_formula::{Expr, RefKind, SheetSel};
 
 /// Formulas a formula may calculate on demand one inside the other (each needing one another's
 /// value before it is done). Each level takes stack, so a chain deeper than this is suspended and
@@ -20,7 +20,9 @@ const MAX_NESTED: usize = 64;
 /// evidence that the formula read any one cell inside them. A read past the bound that
 /// lands on a spill the sheet already shows is the one exception: the spill's own range
 /// is kept exact too (see `PassHost::note_read`), one area per anchor, so the settling
-/// freeze can follow a feed through it.
+/// freeze can follow a feed through it. A read that lands on a plain scalar copy of a
+/// spill cell counts the same: the copy's value is the spill cell's, so the feed runs
+/// through the spill (see `PassHost::spill_behind_scalar`).
 const MAX_RUNTIME_READS: usize = 4096;
 
 /// Formula evaluations iterative calculation may spend on one recalculation (passes × formulas
@@ -445,6 +447,7 @@ impl PassHost<'_> {
             // anchors read, not by the reads. A spill laid out in this
             // same pass is not the sheet's yet; the record is replaced
             // every evaluation, so the next round records it.
+            let kept = self.read_buf.len();
             if let Some(sh) = self.wb.sheet(sheet)
                 && sh.spill.range(range.start..=range.end).next().is_some()
             {
@@ -454,7 +457,68 @@ impl PassHost<'_> {
                     }
                 }
             }
+            // The same evidence through a scalar copy: a read past the
+            // bound that lands on a plain copy of a spill cell (`G1` is
+            // `=H2`) is a feed through that spill, though the copy is not
+            // itself a spill and the check above misses it — the freeze
+            // would take the reader for a head and freeze it in the same
+            // pass as the anchor, one roll behind, exactly as for a
+            // direct landing the bound cannot name. Keep the spill's
+            // range exact, as for a direct landing.
+            if range.start == range.end
+                && self.read_buf.len() == kept
+                && let Some((spill_sheet, anchor, spill_range)) = self.spill_behind_scalar(sheet, range.start)
+                && self.read_spill_seen.insert((spill_sheet, anchor))
+            {
+                self.read_buf.push(Area { sheet: spill_sheet, range: spill_range });
+            }
         }
+    }
+
+    /// Follows a chain of plain scalar copies from the single cell a read
+    /// landed on — `G1` is `=H2`, `G2` is `=G1`, and so on — and returns
+    /// the (sheet, anchor, range) of the published spill the chain ends
+    /// in, if it ends in one. A copy's value is the spill cell's value, so
+    /// a feed through copies is a feed through the spill itself. The chain
+    /// stops at the first formula that is not a plain reference to one
+    /// cell: a computed scalar's feed is the graph's business, and the
+    /// freeze's walk already follows it through the scalar's own exact
+    /// edges. It also stops at a cell with no formula and at a cycle of
+    /// copies (a circular reference), and never revisits a cell.
+    fn spill_behind_scalar(&self, sheet: usize, cell: CellRef) -> Option<(usize, CellRef, RangeRef)> {
+        let mut seen: HashSet<Key> = HashSet::default();
+        let mut at = (sheet, cell);
+        while seen.insert(at) {
+            let sh = self.wb.sheet(at.0)?;
+            if let Some((anchor, range)) = sh.spill_ranges.iter().find(|(_, r)| r.contains(at.1)) {
+                return Some((at.0, *anchor, *range));
+            }
+            let formula = sh.cell(at.1).and_then(|c| c.formula.as_ref())?;
+            let next = formula
+                .with_expr(|e| {
+                    let mut e = e;
+                    while let Expr::Paren(inner) = e {
+                        e = inner;
+                    }
+                    match e {
+                        Expr::Ref(r) => match &r.kind {
+                            RefKind::Cell(a) => {
+                                let target_sheet = match &r.sheet {
+                                    SheetSel::Current => Some(at.0),
+                                    SheetSel::Named(n) => self.wb.sheet_index(n),
+                                    SheetSel::Span(..) => None,
+                                };
+                                target_sheet.map(|s| (s, a.cell()))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                })
+                .flatten()?;
+            at = next;
+        }
+        None
     }
 
     /// Calculates `k` (and the formulas it reads) with bounded stack: when [`Self::compute`] would
