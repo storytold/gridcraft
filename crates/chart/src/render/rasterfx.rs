@@ -307,15 +307,17 @@ pub(super) fn coverage(points: &[[f32; 2]], pad: f32) -> Option<Mask> {
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w.saturating_mul(h) > MAX_PIXELS {
         return None;
     }
-    // The scan converter stops at its work cap and would return a partially covered mask; refuse
-    // the whole raster so the caller keeps the vector fallback or crisp fill.
+    // The scanner charges four sub-scanline edge tests plus the row width per row, so the cheap
+    // height × vertex precheck can still let a dense, tall outline reach the work cap mid-scan.
+    // Require the checked completeness flag as well: a scan stopped at the cap is refused whole,
+    // so the caller keeps the vector fallback or crisp fill instead of a partial mask.
     if (h as u64).saturating_mul(points.len() as u64) > crate::raster::MAX_SCAN_WORK {
         return None;
     }
     let local: Vec<[f32; 2]> = points.iter().map(|p| [p[0] - x0, p[1] - y0]).collect();
     let prim = Prim::Polygon { pts: local, fill: [255, 255, 255, 255], stroke: None };
-    let buf = crate::rasterize(std::slice::from_ref(&prim), w as u32, h as u32, [0, 0, 0, 0]);
-    if buf.len() != w * h * 4 {
+    let (buf, complete) = crate::rasterize_checked(std::slice::from_ref(&prim), w as u32, h as u32, [0, 0, 0, 0]);
+    if !complete || buf.len() != w * h * 4 {
         return None;
     }
     let alpha = buf.chunks(4).map(|px| px[3] as f32 / 255.0).collect();
@@ -395,6 +397,16 @@ mod tests {
         let mut alpha = vec![0.0; size * size];
         alpha[at * size + at] = 1.0;
         Mask { x: 0.0, y: 0.0, w: size, h: size, alpha, shape_bottom: size as f32 }
+    }
+
+    #[test]
+    fn a_dense_tall_outline_that_stops_mid_scan_is_refused_by_checked_coverage() {
+        // Height × vertex count (4096 × 48,000 ≈ 197M) passes the cheap precheck, but the scanner
+        // charges four sub-scanline edge tests per active edge per row (~787M > 268M allowance)
+        // and stops early; a partial buffer must not become an effect mask.
+        let points: Vec<[f32; 2]> = (0..48_000).map(|i| [if i % 2 == 0 { 0.0 } else { 3.0 }, if i % 2 == 0 { 0.0 } else { 4095.0 }]).collect();
+        assert!((points.len() as u64) * 4096 <= crate::raster::MAX_SCAN_WORK, "the cheap precheck would pass this outline");
+        assert!(coverage(&points, 0.0).is_none(), "a scan stopped at the work cap is refused instead of accepted as a full mask");
     }
 
     #[test]
