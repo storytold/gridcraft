@@ -3176,7 +3176,13 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
                 .and_then(|position| data.get("column_indexes").and_then(Json::as_array).and_then(|indexes| indexes.get(position)))
                 .and_then(Json::as_i64);
             let Some(column_index) = column_index else {
-                d.values.insert("error".into(), json!(tr(ui, "The matched column is not available in the current view.")));
+                let known = power_pivot_table_columns(d, &table).iter().any(|name| name.eq_ignore_ascii_case(&column));
+                let message = if known {
+                    "The matched column is hidden; turn on Show Hidden to see it."
+                } else {
+                    "The matched column is not available in the current view."
+                };
+                d.values.insert("error".into(), json!(tr(ui, message)));
                 return;
             };
             d.values.insert("column".into(), json!(column));
