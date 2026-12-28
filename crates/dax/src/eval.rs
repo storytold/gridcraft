@@ -3793,13 +3793,19 @@ impl<'a> Evaluator<'a> {
                 for table in tables {
                     rows.extend(table.rows);
                 }
-                Ok(TableValue::new(first.columns, rows))
+                Ok(TableValue::new(first.columns, rows)
+                    .with_lineage_if(first.lineage)
+                    .with_column_origins(first.origins)
+                    .with_cleared_filters(first.cleared_filters))
             }
             "INTERSECT" | "EXCEPT" => {
                 let left = self.eval_table(args.first().ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
                 let right = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
                 let right_keys: BTreeSet<Vec<ScalarKey>> = right.rows.iter().map(|row| row.iter().map(ScalarKey::from).collect()).collect();
                 let keep = name.eq_ignore_ascii_case("INTERSECT");
+                let lineage = left.lineage;
+                let origins = left.origins.clone();
+                let cleared = left.cleared_filters.clone();
                 let rows = left
                     .rows
                     .into_iter()
@@ -3808,7 +3814,7 @@ impl<'a> Evaluator<'a> {
                         right_keys.contains(&key) == keep
                     })
                     .collect();
-                Ok(TableValue::new(left.columns, rows))
+                Ok(TableValue::new(left.columns, rows).with_lineage_if(lineage).with_column_origins(origins).with_cleared_filters(cleared))
             }
             "CROSSJOIN" => self.crossjoin(args, ctx),
             "TOPN" => {

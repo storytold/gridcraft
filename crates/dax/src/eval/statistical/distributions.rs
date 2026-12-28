@@ -172,14 +172,23 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             1.0
         } else if alpha == 1.0 {
             let log_tail = beta * log_one_minus_z;
-            if !log_tail.is_finite() {
+            if log_tail.is_nan() || log_tail > 0.0 {
                 return Err(domain("BETA.DIST", "the beta cumulative distribution did not converge (non-finite result)"));
             }
             (-log_tail.exp_m1()).clamp(0.0, 1.0)
         } else if beta == 1.0 {
             (alpha * log_z).exp().clamp(0.0, 1.0)
         } else if z > 0.0 && z < 1.0 {
-            let value = reg_inc_beta(z, alpha, beta);
+            let threshold = (alpha + 1.0) / (alpha + beta + 2.0);
+            let value = if z > 0.5 && complement_z > 0.0 && complement_z < 1.0 && z >= threshold {
+                let tail = reg_inc_beta(complement_z, beta, alpha);
+                if !tail.is_finite() {
+                    return Err(domain("BETA.DIST", "the beta tail did not converge (non-finite result)"));
+                }
+                (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+            } else {
+                reg_inc_beta(z, alpha, beta)
+            };
             if !value.is_finite() {
                 return Err(domain("BETA.DIST", "the beta cumulative distribution did not converge (non-finite result)"));
             }

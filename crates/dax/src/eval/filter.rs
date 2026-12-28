@@ -114,11 +114,11 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     // An omitted ORDERBY already sorts by every non-partition column, which identifies the rows;
     // an explicit ordering that cannot is extended with the least additional columns (INDEX
     // remarks).
-    let clause = match clause.order.is_empty() {
-        true => clause,
+    let (clause, precomputed) = match clause.order.is_empty() {
+        true => (clause, None),
         false => disambiguated_clause(ev, &relation, clause, ctx)?,
     };
-    let entries = sorted_entries(ev, &relation, &clause, ctx)?;
+    let entries = sorted_entries(ev, &relation, &clause, precomputed.as_deref(), ctx)?;
     let ranges = partition_ranges(&entries);
     let mut rows = Vec::new();
     if position != 0 {
@@ -148,11 +148,11 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     // An omitted ORDERBY already sorts by every non-partition column, which identifies the rows;
     // an explicit plain-column ordering that does not gets the least additional relation columns
     // appended, for both the sort and the identity (OFFSET remarks).
-    let clause = match clause.order.is_empty() {
-        true => clause,
+    let (clause, precomputed) = match clause.order.is_empty() {
+        true => (clause, None),
         false => disambiguated_clause(ev, &relation, clause, ctx)?,
     };
-    let entries = sorted_entries(ev, &relation, &clause, ctx)?;
+    let entries = sorted_entries(ev, &relation, &clause, precomputed.as_deref(), ctx)?;
     // Without a row frame the outer filter context names the current row. Columns it leaves open
     // take every existing combination in the parent context, and each evaluation contributes a
     // row to the union. A frame that names no relation row is an outer row outside `relation`, and
@@ -234,11 +234,11 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let (relation, clause) = relation_and_clause(ev, args, relation_start, ctx)?;
     // Same ordering rules as INDEX/OFFSET: an omitted ORDERBY sorts by every non-partition
     // column, and an explicit ordering that cannot identify the rows is extended.
-    let clause = match clause.order.is_empty() {
-        true => clause,
+    let (clause, precomputed) = match clause.order.is_empty() {
+        true => (clause, None),
         false => disambiguated_clause(ev, &relation, clause, ctx)?,
     };
-    let entries = sorted_entries(ev, &relation, &clause, ctx)?;
+    let entries = sorted_entries(ev, &relation, &clause, precomputed.as_deref(), ctx)?;
     let ranges = partition_ranges(&entries);
     let relative = from_type == BoundaryType::Rel || to_type == BoundaryType::Rel;
     // A relative window is evaluated once per anchor. A row frame names the anchor directly;
@@ -565,7 +565,13 @@ fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause, filters: &FilterC
     Ok(TableValue::new(names, rows).with_lineage(table))
 }
 
-fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClause, ctx: &mut Context) -> Result<Vec<RowEntry>, EvalError> {
+fn sorted_entries(
+    ev: &Evaluator<'_>,
+    relation: &TableValue,
+    clause: &WindowClause,
+    precomputed_order: Option<&[Vec<Scalar>]>,
+    ctx: &mut Context,
+) -> Result<Vec<RowEntry>, EvalError> {
     let split = partition_values(clause, ctx);
     let open_partitions: Vec<usize> = split.iter().enumerate().filter(|(_, value)| value.is_none()).map(|(index, _)| index).collect();
     let allowed_partitions = parent_partitions(ev, relation, clause, &open_partitions, ctx);
@@ -591,8 +597,12 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
                     }
                 }
                 None => {
-                    for key in &clause.order {
-                        order.push(ev.eval(&key.expr, ctx)?);
+                    for (key_index, key) in clause.order.iter().enumerate() {
+                        if let Some(value) = precomputed_order.and_then(|rows| rows.get(position)).and_then(|values| values.get(key_index)) {
+                            order.push(value.clone());
+                        } else {
+                            order.push(ev.eval(&key.expr, ctx)?);
+                        }
                     }
                 }
             }
@@ -875,13 +885,20 @@ fn indexed_match(index: &BTreeMap<Vec<ScalarKey>, Option<usize>>, identity: &[(u
 /// sort each partition by that extended set and to use it to identify the current row; an already
 /// unique ordering, a `MATCHBY` clause and an expression key are left unchanged, and an ordering
 /// no schema column can make unique is an error.
-fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: WindowClause, ctx: &mut Context) -> Result<WindowClause, EvalError> {
+type DisambiguatedClause = (WindowClause, Option<Vec<Vec<Scalar>>>);
+
+fn disambiguated_clause(
+    ev: &Evaluator<'_>,
+    relation: &TableValue,
+    clause: WindowClause,
+    ctx: &mut Context,
+) -> Result<DisambiguatedClause, EvalError> {
     if !clause.match_by.is_empty() {
-        return Ok(clause);
+        return Ok((clause, None));
     }
     let origins = relation_column_origins(ev, relation);
     if !origins.iter().any(Option::is_some) {
-        return Ok(clause);
+        return Ok((clause, None));
     }
     let mut columns: Vec<(usize, usize)> = Vec::new();
     let mut has_expression_key = false;
@@ -925,36 +942,37 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
             positions.push(relation_position(ev, relation, origin.0, origin.1)?);
         }
         let mut seen = BTreeSet::new();
+        let mut precomputed_order = Vec::with_capacity(relation.rows.len());
         for (row_position, row) in relation.rows.iter().enumerate() {
             ctx.rows.push(frame_for_index(ev, relation, row, row_position));
-            let computed = (|| -> Result<Vec<ScalarKey>, EvalError> {
-                let mut key = Vec::new();
+            let computed = (|| -> Result<(Vec<Scalar>, Vec<ScalarKey>), EvalError> {
+                let mut values = Vec::with_capacity(clause.order.len());
                 for order in &clause.order {
-                    if matches!(order.expr, BoundExpr::Column { .. }) {
-                        continue;
-                    }
-                    key.push(identity_key(&ev.eval(&order.expr, ctx)?));
+                    values.push(ev.eval(&order.expr, ctx)?);
                 }
+                let mut key: Vec<ScalarKey> = values.iter().map(identity_key).collect();
                 for &position in &positions {
                     key.push(identity_key(row.get(position).unwrap_or(&Scalar::Blank)));
                 }
-                Ok(key)
+                Ok((values, key))
             })();
             ctx.rows.pop();
-            if !seen.insert(computed?) {
+            let (values, key) = computed?;
+            if !seen.insert(key) {
                 return Err(EvalError::new(
                     "the window function cannot identify every relation row from its ORDERBY and PARTITIONBY columns; add a MATCHBY clause",
                 ));
             }
+            precomputed_order.push(values);
         }
-        return Ok(extended_clause(clause, &appended));
+        return Ok((extended_clause(clause, &appended), Some(precomputed_order)));
     }
     // The order columns alone decide this first: an order that already identifies every row needs
     // no partition lookup (a related-table `PARTITIONBY` column stays out of this path).
     let order_positions: Vec<usize> =
         columns.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;
     if unique(&order_positions) {
-        return Ok(clause);
+        return Ok((clause, None));
     }
     let mut positions = order_positions;
     for (table, column) in &clause.partitions {
@@ -963,12 +981,12 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
         }
         // A partition column of a related table has no physical column in `relation`; the relation
         // navigation resolves those per row, so the extension search leaves the clause alone.
-        let Ok(position) = relation_position(ev, relation, *table, *column) else { return Ok(clause) };
+        let Ok(position) = relation_position(ev, relation, *table, *column) else { return Ok((clause, None)) };
         columns.push((*table, *column));
         positions.push(position);
     }
     if unique(&positions) {
-        return Ok(clause);
+        return Ok((clause, None));
     }
     // The candidates that can still be appended, in recorded schema order.
     let mut candidates: Vec<(usize, usize)> = Vec::new();
@@ -984,7 +1002,7 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
         let mut probe = positions.clone();
         probe.push(*position);
         if unique(&probe) {
-            return Ok(extended_clause(clause, std::slice::from_ref(&candidates[index])));
+            return Ok((extended_clause(clause, std::slice::from_ref(&candidates[index])), None));
         }
     }
     // No single column suffices: start from every candidate and drop each column the ordering does
@@ -1008,7 +1026,7 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
         }
     }
     let columns: Vec<(usize, usize)> = chosen.iter().map(|(column, _)| *column).collect();
-    Ok(extended_clause(clause, &columns))
+    Ok((extended_clause(clause, &columns), None))
 }
 
 /// The clause with the chosen relation columns appended as ascending `ORDERBY` keys.

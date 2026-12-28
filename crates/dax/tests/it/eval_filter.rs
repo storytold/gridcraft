@@ -4349,6 +4349,45 @@ mod inner {
     }
 
     #[test]
+    fn offset_accepts_set_operation_relations_with_model_origins() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![column("K")],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"ADDCOLUMNS(EXCEPT(VALUES(T[K]), {3}), "Prev", MAXX(OFFSET(-1, EXCEPT(VALUES(T[K]), {3}), ORDERBY([K])), [K]))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("set operation keeps model origins");
+        assert_eq!(table.rows, vec![vec![Scalar::Integer(1), Scalar::Blank], vec![Scalar::Integer(2), Scalar::Integer(1)]]);
+    }
+
+    #[test]
+    fn index_expression_key_is_evaluated_once_per_row() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let rows: Vec<Vec<Scalar>> = (1..=2000i64).map(|value| vec![Scalar::Integer(value), Scalar::Integer(value)]).collect();
+        let mut model = DataModel {
+            tables: vec![ModelTable { name: "T".into(), columns: vec![column("Id"), column("Amount")], rows }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = "INDEX(1, T, ORDERBY(RUNNINGSUM(T[Amount])))";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("expression key is evaluated once per row");
+        assert_eq!(table.rows.len(), 1);
+    }
+
+    #[test]
     fn offset_rejects_an_all_derived_relation_before_matchby() {
         let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
         let mut model = DataModel {
