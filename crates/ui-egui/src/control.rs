@@ -218,6 +218,11 @@ fn dialog_cancel(app: &mut SheetApp) -> Outcome {
             app.dialog = Some(d);
             return err(e);
         }
+        if d.name == "openPassword"
+            && let Some(path) = d.values.get("path").and_then(Json::as_str)
+        {
+            crate::plugin_ui::cancel_pending_follow(app, path);
+        }
     }
     ok(if deleted { json!({"sheetDeleted": true}) } else { Json::Null })
 }

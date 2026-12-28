@@ -296,7 +296,7 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
     }
     let replaced = backup.exists();
     if replaced {
-        crate::hold_install_lease(&manifest.id, install_lock);
+        crate::hold_install_lease(root, &manifest.id, install_lock);
     }
     Ok((target, replaced.then_some(backup), token))
 }
@@ -307,7 +307,7 @@ pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
     if let Some(old) = old {
         let _ = std::fs::remove_dir_all(old);
         if let Some(id) = dir.file_name().and_then(|n| n.to_str()) {
-            crate::release_install_lease(id);
+            crate::release_install_lease(root, id);
         }
     }
     Ok(dir)
@@ -319,34 +319,40 @@ pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
 pub fn restore_old(target: &Path, old: Option<&Path>, token: &str) -> Result<(), String> {
     let id = target.file_name().and_then(|n| n.to_str()).ok_or("the install has no plugin id")?;
     let root = target.parent().ok_or("the install has no root")?;
-    let _lock =
-        if crate::holds_install_lease(id) { None } else { Some(crate::install_lock(root, id).map_err(|e| format!("{}: {e}", root.display()))?) };
-    if target.exists() {
-        let have = std::fs::read_to_string(target.join(".install-owner")).unwrap_or_default();
-        if have != token {
-            return Err("another installation replaced this plugin; refusing to restore the backup".into());
+    let _lock = if crate::holds_install_lease(root, id) {
+        None
+    } else {
+        Some(crate::install_lock(root, id).map_err(|e| format!("{}: {e}", root.display()))?)
+    };
+    let result = (|| -> Result<(), String> {
+        if target.exists() {
+            let have = std::fs::read_to_string(target.join(".install-owner")).unwrap_or_default();
+            if have != token {
+                return Err("another installation replaced this plugin; refusing to restore the backup".into());
+            }
         }
-    }
-    let aside = root.join(format!(".failed-{id}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&aside);
-    if target.exists() {
-        std::fs::rename(target, &aside).map_err(|e| format!("{}: {e}", target.display()))?;
-    }
-    if let Some(old) = old
-        && let Err(e) = std::fs::rename(old, target)
-    {
-        if aside.exists() {
-            let _ = std::fs::rename(&aside, target);
+        let aside = root.join(format!(".failed-{id}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&aside);
+        if target.exists() {
+            std::fs::rename(target, &aside).map_err(|e| format!("{}: {e}", target.display()))?;
         }
-        return Err(format!("{}: {e}", target.display()));
-    }
-    let _ = std::fs::remove_dir_all(&aside);
-    crate::release_install_lease(id);
-    Ok(())
+        if let Some(old) = old
+            && let Err(e) = std::fs::rename(old, target)
+        {
+            if aside.exists() {
+                let _ = std::fs::rename(&aside, target);
+            }
+            return Err(format!("{}: {e}", target.display()));
+        }
+        let _ = std::fs::remove_dir_all(&aside);
+        Ok(())
+    })();
+    crate::release_install_lease(root, id);
+    result
 }
 
 /// Disposes of a backup once the replacement has loaded.
-pub fn commit_old(old: Option<PathBuf>) {
+pub fn commit_old(root: &Path, old: Option<PathBuf>) {
     let id = old
         .as_ref()
         .and_then(|p| p.file_name())
@@ -358,7 +364,7 @@ pub fn commit_old(old: Option<PathBuf>) {
     }
     // Released after the backup is gone, never before its final filesystem transition.
     if let Some(id) = id {
-        crate::release_install_lease(&id);
+        crate::release_install_lease(root, &id);
     }
 }
 
@@ -552,7 +558,7 @@ mod tests {
         assert!(dir.join("plugin.json").exists());
         restore_old(&dir, old.as_deref(), &token).unwrap();
         assert_eq!(std::fs::read_to_string(target.join("old.txt")).unwrap(), "old");
-        commit_old(old);
+        commit_old(&root, old);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

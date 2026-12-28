@@ -1053,6 +1053,7 @@ struct Saved {
     sheet_selections: Vec<Selection>,
     unlocked_ranges: Vec<(String, String)>,
     trust: Trust,
+    macros_enabled: bool,
     go_to_recent: Vec<String>,
     clipboard: Option<crate::Clipboard>,
     prefs: crate::Prefs,
@@ -1083,6 +1084,7 @@ impl Saved {
             sheet_selections: d.map(|d| d.sheet_selections.clone()).unwrap_or_default(),
             unlocked_ranges: d.map(|d| d.unlocked_ranges.clone()).unwrap_or_default(),
             trust: d.map_or(Trust::Local, |d| d.trust),
+            macros_enabled: d.is_some_and(|d| d.macros_enabled),
             go_to_recent: d.map(|d| d.go_to_recent.clone()).unwrap_or_default(),
             clipboard: s.clipboard.clone(),
             prefs: s.prefs.clone(),
@@ -1114,6 +1116,7 @@ impl Saved {
             d.sheet_selections = self.sheet_selections;
             d.unlocked_ranges = self.unlocked_ranges;
             d.trust = self.trust;
+            d.macros_enabled = self.macros_enabled;
             d.go_to_recent = self.go_to_recent;
         }
         s.active = self.active.min(s.docs.len().saturating_sub(1));

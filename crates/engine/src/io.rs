@@ -1242,7 +1242,15 @@ fn atomic_write(
         .and_then(|()| file.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }));
     // Close before rename, including on Windows; no other attempt ever owns this name.
     drop(file);
-    let result = result.and_then(|()| dir.rename(&tmp, dir, name));
+    let result = result.and_then(|()| {
+        if replace {
+            dir.rename(&tmp, dir, name)
+        } else {
+            // Atomic create-only publication: a hard link fails when the destination appeared
+            // after the check, instead of replacing an unrelated file.
+            dir.hard_link(&tmp, dir, name).and_then(|()| dir.remove_file(&tmp))
+        }
+    });
     if result.is_err() {
         let _ = dir.remove_file(&tmp);
     }

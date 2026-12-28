@@ -37,9 +37,8 @@ impl SheetApp {
             self.ui.recent.insert(0, path.to_string());
             self.ui.recent.truncate(20);
         }
-        if let Some((plugin, r)) = crate::plugin_ui::take_pending_follow(&mut self.pending_plugin_follow, path) {
-            crate::plugin_ui::follow_after_open(self, &plugin, &r);
-        }
+        // Assign the label to the opened workbook before the deferred continuation (a collab.join
+        // can make another workbook active).
         if let Some((pending, label)) = self.pending_doc_label.as_ref()
             && path.is_some_and(|p| p == pending.as_str())
         {
@@ -49,6 +48,9 @@ impl SheetApp {
                 let uid = d.uid;
                 self.doc_labels.insert(uid, label);
             }
+        }
+        if let Some((plugin, r)) = crate::plugin_ui::take_pending_follow(&mut self.pending_plugin_follow, path) {
+            crate::plugin_ui::follow_after_open(self, &plugin, &r);
         }
         self.show_open_warnings(r);
     }

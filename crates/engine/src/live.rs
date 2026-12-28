@@ -677,10 +677,11 @@ impl LiveClient {
         s.collab.rooms.iter().position(|r| r.room == self.cfg.room && r.plugin == TRANSPORT)
     }
 
-    /// Keeps only `uid` open (the web build edits one document here).
+    /// Keeps only `uid` open (the web build edits one document here), preserving dirty documents
+    /// that may hold edits made while the seed was loading.
     fn only_document(s: &mut Session, uid: u64) {
         for i in (0..s.documents().len()).rev() {
-            if s.documents().get(i).is_some_and(|d| d.uid != uid) {
+            if s.documents().get(i).is_some_and(|d| d.uid != uid && !d.is_dirty()) {
                 s.close_document(i);
             }
         }

@@ -91,6 +91,7 @@ fn launch_profile_argument(args: &[std::ffi::OsString]) -> Option<String> {
     None
 }
 
+#[allow(clippy::disallowed_methods)] // desktop CLI: the process never runs on wasm
 fn main() -> ExitCode {
     // A confined launcher run (and its probes) comes first, before anything else starts.
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -807,7 +808,7 @@ mod tests {
         let path = dir.to_string_lossy().into_owned();
         let args: Vec<String> = ["--plugin", &path, "--", "prog", "--plugin", "not-a-folder"].iter().map(|s| s.to_string()).collect();
         let (rest, dirs) = take_plugins(args).unwrap();
-        assert_eq!(dirs, [dir.clone()]);
+        assert_eq!(dirs.as_slice(), std::slice::from_ref(&dir));
         assert_eq!(rest, ["--", "prog", "--plugin", "not-a-folder"], "the program's own --plugin is not consumed");
         std::fs::remove_dir_all(&dir).unwrap();
     }

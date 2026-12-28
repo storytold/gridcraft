@@ -40,6 +40,7 @@ const DENIED: &[(&str, &str)] = &[
     ("view.hideWindow", "macros don't open, hide or show windows"),
     ("view.unhideWindow", "macros don't open, hide or show windows"),
     ("control.press", "macros don't press form controls"),
+    ("office.sync", "macros don't drive Office add-in pages"),
 ];
 
 /// Commands under a denied prefix that only change the workbook.
@@ -85,7 +86,7 @@ pub fn macro_policy(id: &str, params: &Json, trust: Trust) -> Policy {
 /// Whether the footprint dry run can preview a command. Solver can take long, so a dry run stops
 /// before it and reports the footprint as partial.
 pub fn previewable(id: &str) -> bool {
-    id != "data.solver"
+    !matches!(id, "data.solver" | "developer.runMacro" | "developer.pressRibbonButton")
 }
 
 #[cfg(test)]

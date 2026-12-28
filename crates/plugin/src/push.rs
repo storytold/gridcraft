@@ -144,6 +144,12 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
                     q.bytes = q.bytes.saturating_sub(old.bytes);
                 }
                 if q.bytes.saturating_add(bytes) > MAX_QUEUED_BYTES {
+                    for (plugin, generation) in overflowed {
+                        q.items.retain(|m| {
+                            !(matches!(m.pushed.incoming, Incoming::Overflow) && m.pushed.plugin == plugin && m.pushed.generation == generation)
+                        });
+                        q.items.push_back(Queued { pushed: Pushed { plugin, incoming: Incoming::Overflow, generation }, bytes: 0 });
+                    }
                     log::warn!("plugin {plugin}: the push queue's byte budget is full; the close notification was dropped");
                     return;
                 }

@@ -570,7 +570,7 @@ impl Ctx {
 
     /// Moves cached worksheet properties from `old` to `new` when the host resolves a rename the
     /// client did not move speculatively.
-    fn move_sheet_cache(&mut self, old: &str, new: &str) {
+    fn move_sheet_cache(&mut self, old: &str, new: &str, active: bool) {
         let new_lower = new.to_ascii_lowercase();
         let moved: Vec<(String, String)> = self
             .cache
@@ -583,7 +583,7 @@ impl Ctx {
                         continue;
                     }
                     match path[i].get("m").and_then(Json::as_str) {
-                        Some("getActiveWorksheet") => {
+                        Some("getActiveWorksheet") if active => {
                             path[i] = method("getItem", vec![json!(new_lower)]);
                             changed = true;
                         }
@@ -800,7 +800,7 @@ impl Ctx {
 
     /// The rename epoch captured when this collection loaded its items.
     pub fn collection_epoch(&self, path: &[Json]) -> u64 {
-        self.collection_epochs.get(&key(path)).copied().unwrap_or(self.next_rename_id)
+        self.collection_epochs.get(&key(&self.with_current_names(path))).copied().unwrap_or(self.next_rename_id)
     }
 
     /// The id a proxy created now should use as its rename boundary.
@@ -1111,6 +1111,7 @@ impl Ctx {
         let mut active = None;
         for pair in list {
             if let (Some(old), Some(new)) = (pair.get("old").and_then(Json::as_str), pair.get("new").and_then(Json::as_str)) {
+                let is_active = pair.get("active").and_then(Json::as_bool) == Some(true);
                 let id = if let Some((_, _, id)) =
                     self.sheet_renames.iter().find(|(f, t, _)| f.eq_ignore_ascii_case(old) && t.eq_ignore_ascii_case(new))
                 {
@@ -1119,10 +1120,10 @@ impl Ctx {
                     let id = self.next_rename_id;
                     self.next_rename_id = self.next_rename_id.wrapping_add(1);
                     self.sheet_renames.push((old.to_string(), new.to_string(), id));
-                    self.move_sheet_cache(old, new);
+                    self.move_sheet_cache(old, new, is_active);
                     id
                 };
-                if pair.get("active").and_then(Json::as_bool) == Some(true) {
+                if is_active {
                     active = Some((new.to_string(), id));
                 }
             }

@@ -116,8 +116,11 @@ pub(crate) fn restore_settings(backup: &SettingsBackup) {
 }
 
 /// Worksheets added without a name, per open workbook: the library's token → (sheet uid, name).
-fn added_store() -> &'static std::sync::Mutex<HashMap<(u64, String), (u64, String)>> {
-    static S: std::sync::LazyLock<std::sync::Mutex<HashMap<(u64, String), (u64, String)>>> = std::sync::LazyLock::new(Default::default);
+type TokenEntry = (u64, String);
+type TokenStore = HashMap<(u64, String), TokenEntry>;
+
+fn added_store() -> &'static std::sync::Mutex<TokenStore> {
+    static S: std::sync::LazyLock<std::sync::Mutex<TokenStore>> = std::sync::LazyLock::new(Default::default);
     &S
 }
 
@@ -137,7 +140,7 @@ pub(crate) fn release_workbook(uid: u64) {
 const MAX_ADDED: usize = 10_000;
 
 /// The token store, for a macro call that must undo token renames when its whole call fails.
-pub(crate) fn token_store_snapshot() -> HashMap<(u64, String), (u64, String)> {
+pub(crate) fn token_store_snapshot() -> TokenStore {
     match added_store().lock() {
         Ok(g) => g.clone(),
         Err(p) => p.into_inner().clone(),
@@ -145,7 +148,7 @@ pub(crate) fn token_store_snapshot() -> HashMap<(u64, String), (u64, String)> {
 }
 
 /// Puts the token store back after a failed macro call.
-pub(crate) fn restore_token_store(snapshot: HashMap<(u64, String), (u64, String)>) {
+pub(crate) fn restore_token_store(snapshot: TokenStore) {
     match added_store().lock() {
         Ok(mut g) => *g = snapshot,
         Err(p) => *p.into_inner() = snapshot,
@@ -216,7 +219,7 @@ fn stage_settings(addin: &str, all: Json) {
     });
 }
 
-fn added_entry(s: &Session, token: &str) -> Option<(u64, String)> {
+fn added_entry(s: &Session, token: &str) -> Option<TokenEntry> {
     let uid = s.active().map(|d| d.uid).unwrap_or(0);
     let store = match added_store().lock() {
         Ok(g) => g,

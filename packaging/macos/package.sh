@@ -59,8 +59,29 @@ if [[ "$SKIP_BUILD" = 0 ]]; then
   args=()
   for t in "${TARGETS[@]}"; do args+=(--target "$t"); done
   (cd "$ROOT" && cargo build --release --locked -p gridcraft -p gridcraft-cli "${args[@]}")
-  (cd "$ROOT" && cargo xtask office-js)
 fi
+
+# Office.js task-pane assets are needed on both paths (including --skip-build, where a separate
+# build job only uploads the binaries). Build them here when absent; install the pinned toolchain
+# pieces on a clean runner first.
+ensure_office_js() {
+  local dir="$CARGO_TARGET_DIR/office-js"
+  if [[ -f "$dir/office_js.js" && -f "$dir/office_js_bg.wasm" && -f "$dir/bootstrap.js" ]]; then
+    return 0
+  fi
+  command -v rustup >/dev/null || { echo "package: missing $dir/office_js.js and rustup is unavailable" >&2; return 1; }
+  if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then
+    rustup target add wasm32-unknown-unknown
+  fi
+  if ! command -v wasm-bindgen >/dev/null; then
+    local ver
+    ver="$(awk '/^name = "wasm-bindgen"$/{f=1;next} f&&/^version =/{gsub(/[" ]/,"",$3);print $3;exit}' "$ROOT/Cargo.lock")"
+    [[ -n "$ver" ]] || { echo "package: no wasm-bindgen entry in Cargo.lock" >&2; return 1; }
+    cargo install wasm-bindgen-cli --version "$ver" --locked
+  fi
+  (cd "$ROOT" && cargo xtask office-js)
+}
+ensure_office_js
 
 rm -rf "$WORK"
 mkdir -p "$WORK/bin"
@@ -129,7 +150,7 @@ copy_font_licences "$APP/Contents/Resources"
 # complete app bundle.
 for f in office_js.js office_js_bg.wasm bootstrap.js; do
   if [ ! -f "$CARGO_TARGET_DIR/office-js/$f" ]; then
-    echo "package: missing $CARGO_TARGET_DIR/office-js/$f (run cargo xtask office-js)" >&2
+    echo "package: missing $CARGO_TARGET_DIR/office-js/$f (ensure_office_js failed; run cargo xtask office-js)" >&2
     exit 1
   fi
 done

@@ -382,11 +382,13 @@ fn check_inner(path: &str, bytes: &[u8], opts: &Options) -> FileReport {
     let mut fresh = cached.clone();
     let mut calc = Calc::new();
     let absolute = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
-    gridcraft_engine::cmd::plugins::emit_opened_before_calc(&absolute, &absolute);
+    static NEXT_CHECK_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = format!("check-{}-{}", std::process::id(), NEXT_CHECK_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    gridcraft_engine::cmd::plugins::emit_opened_before_calc(&absolute, &id);
     let doc = gridcraft_engine::calc::external::CallingDocument {
-        path: Some(absolute.clone()),
+        path: Some(absolute),
         name: std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string(),
-        id: absolute,
+        id,
     };
     gridcraft_engine::calc::external::with_document(Some(doc), || calc.recalc_all(&mut fresh));
     let trust_cache = !full_calc_on_load(bytes);

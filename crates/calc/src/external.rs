@@ -159,3 +159,10 @@ pub(crate) fn swap_blanks_named(v: bool) -> (bool, Option<String>) {
 pub(crate) fn swap_blanks(v: bool) -> bool {
     swap_blanks_named(v).0
 }
+
+/// Clears nested blank metadata when a LAMBDA returns, so a shadowing LAMBDA cannot inherit the
+/// plugin call's blank flag as if the root formula were the plugin call itself.
+pub(crate) fn clear_blanks() {
+    BLANKS.with(|b| b.set(false));
+    BLANK_CALL.with(|n| n.borrow_mut().take());
+}

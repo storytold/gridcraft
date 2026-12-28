@@ -129,16 +129,20 @@ pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
             app.pending_doc_label = Some((o.path.clone(), label.clone()));
         }
         if !app.open_path(&o.path) {
-            // A pending password dialog keeps the rest of the response (without `open`, so the
-            // replay does not open the workbook again); `after_open` replays it for the same path.
-            // A permanent open failure drops it.
-            if app.dialog.as_ref().is_some_and(|d| d.name() == "openPassword") {
+            // A pending password dialog for this workbook keeps the rest of the response (without
+            // `open`, so the replay does not open it again); `after_open` replays it for the same
+            // path. A permanent failure drops only a pending entry for this same path.
+            let waiting = app
+                .dialog
+                .as_ref()
+                .is_some_and(|d| d.name() == "openPassword" && d.values.get("path").and_then(Json::as_str) == Some(o.path.as_str()));
+            if waiting {
                 let mut rest = r.clone();
                 if let Some(obj) = rest.as_object_mut() {
                     obj.remove("open");
                 }
                 app.pending_plugin_follow = Some((plugin.to_string(), o.path.clone(), rest));
-            } else {
+            } else if app.pending_plugin_follow.as_ref().is_some_and(|(_, want, _)| *want == o.path) {
                 app.pending_plugin_follow = None;
             }
             return;
@@ -871,7 +875,7 @@ fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched, force
     };
     match load_unpacked(app, &dir, force) {
         Ok(info) => {
-            plugin::install::commit_old(old);
+            plugin::install::commit_old(&root, old);
             Ok(info)
         }
         Err(e) => {

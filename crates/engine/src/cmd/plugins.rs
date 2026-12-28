@@ -173,7 +173,7 @@ pub fn install_fetched(
             });
         }
     };
-    gridcraft_plugin::install::commit_old(old);
+    gridcraft_plugin::install::commit_old(root, old);
     let plugin = fetched.manifest.id.clone();
     info["release"] = json!(fetched.release);
     if with_requirements {
@@ -229,7 +229,7 @@ pub fn install_requirements(s: &mut Session, plugin: &str, root: &std::path::Pat
                         Err(restore) => format!("{e}; restoring the previous install failed: {restore}"),
                     });
                 }
-                gridcraft_plugin::install::commit_old(old);
+                gridcraft_plugin::install::commit_old(root, old);
                 Ok(json!({"id": m.id, "name": got.name, "version": got.version, "release": fetched.release}))
             })();
             match outcome {
@@ -613,6 +613,7 @@ fn forbidden_batch_command(id: &str) -> bool {
                 | "file.saveAs"
                 | "window.activate"
                 | "window.close"
+                | "view.newWindow"
                 | "view.switchWindows"
                 | "view.hideWindow"
                 | "view.unhideWindow"

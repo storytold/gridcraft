@@ -542,6 +542,18 @@ fn leave_room(s: &mut Session, room: &str, reason: Option<&str>, tell: bool) {
     let Some(i) = s.collab.rooms.iter().position(|r| r.room == room) else { return };
     let mut r = s.collab.rooms.remove(i);
     flush(s, &mut r);
+    // Remote changes already received must reach the retained workbook before the replica is
+    // discarded.
+    if r.refused.is_none()
+        && r.replica.has_changes()
+        && let Some(cur) = s.docs.iter().find(|d| d.uid == r.doc).map(|d| d.wb.clone())
+    {
+        let uid = r.doc;
+        let rep = &mut r.replica;
+        if let Ok(Ok(Some(out))) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rep.refresh(&cur))) {
+            apply_refreshed(s, uid, out, Some(&mut r));
+        }
+    }
     if tell {
         let bye = r.awareness.set_local(None);
         if let Ok(u) = seal(&r, "collab/awareness", &bye) {

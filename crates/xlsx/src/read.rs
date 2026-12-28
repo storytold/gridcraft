@@ -415,11 +415,10 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
         if !seen_targets.insert(r.target.clone()) {
             continue;
         }
-        match cx.pkg.read_limited(&r.target, RIBBON_PART_MAX) {
+        match cx.pkg.read_optional_limited(&r.target, RIBBON_PART_MAX) {
             Ok(Some(data)) => parts.push((r.target.clone(), data)),
             Ok(None) => {}
-            Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
-            Err(_) => return Ok(()),
+            Err(e) => cx.warn(format!("the ribbon part {} couldn't be read and was left out: {e}", r.target)),
         }
     }
     let Some((target, data)) = parts.iter().find(|(_, d)| crate::custom_ui::is_v14(d)).or(parts.first()) else { return Ok(()) };
@@ -429,14 +428,13 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
     }
     if let Some(mut ribbon) = crate::custom_ui::parse_exact(data) {
         if let Some(meta) = root_rels.iter().find(|r| r.kind == crate::RIBBON_REL && !r.external) {
-            match cx.pkg.read_limited(&meta.target, RIBBON_PART_MAX) {
+            match cx.pkg.read_optional_limited(&meta.target, RIBBON_PART_MAX) {
                 Ok(Some(bytes)) => {
                     crate::custom_ui::apply_plugins(&bytes, &mut ribbon);
                     ids.push(meta.id.clone());
                 }
                 Ok(None) => {}
-                Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
-                Err(_) => {}
+                Err(e) => cx.warn(format!("the ribbon metadata couldn't be read and was left out: {e}")),
             }
         }
         wb.ribbon = Some(ribbon);
@@ -458,13 +456,12 @@ const CHAT_PART_MAX: u64 = crate::package::MAX_PART;
 /// skipped with a warning; it never stops the file from opening.
 fn read_chat(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook) -> Result<(), IoError> {
     let Some(r) = root_rels.iter().find(|r| r.kind == crate::CHAT_REL && !r.external) else { return Ok(()) };
-    let bytes = match cx.pkg.read_limited(&r.target, CHAT_PART_MAX) {
+    let bytes = match cx.pkg.read_optional_limited(&r.target, CHAT_PART_MAX) {
         Ok(Some(b)) => b,
         Ok(None) => {
             cx.warn("the document chat's part is missing; the workbook opened without it");
             return Ok(());
         }
-        Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
         Err(e) => {
             cx.warn(format!("the document chat couldn't be read and was left out: {e}"));
             return Ok(());

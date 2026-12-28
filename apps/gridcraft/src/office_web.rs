@@ -180,13 +180,28 @@ impl Host {
                 let nav_inbox = inbox.clone();
                 let origin = view.origin.clone();
                 let loaded = view.url.clone();
-                // The web view's first navigation callback is its initial load of `loaded`.
-                // Later callbacks (including a return to `loaded`) are new documents.
+                // The web view's first page-load callback is its initial load of `loaded`.
+                // Later document loads (including a return to `loaded`) are new documents.
                 let initial = Rc::new(std::cell::Cell::new(true));
+                let load_initial = initial.clone();
+                let load_loaded = loaded.clone();
+                let load_inbox = nav_inbox.clone();
+                let load_k = nav_k.clone();
                 let mut builder = WebViewBuilder::new()
                     .with_url(view.url.clone())
                     .with_bounds(bounds)
                     .with_visible(view.visible)
+                    .with_on_page_load_handler(move |event, url| {
+                        if matches!(event, wry::PageLoadEvent::Started) && new_document(&load_initial, &load_loaded, &url) {
+                            let mut q = match load_inbox.lock() {
+                                Ok(g) => g,
+                                Err(p) => p.into_inner(),
+                            };
+                            if q.len() < 10_000 {
+                                q.push((load_k.clone(), r#"{"event":"navigated"}"#.into(), gridcraft_ui_egui::monotonic_ms()));
+                            }
+                        }
+                    })
                     // Links that open a new window go to the browser, never a second web view —
                     // and only https, like a cross-origin navigation, so a script can't hand the
                     // system a `file:` or custom-app URL.
@@ -203,15 +218,6 @@ impl Host {
                         let allowed = allowed_navigation(&origin.borrow(), &url);
                         if !allowed && url.starts_with("https://") {
                             crate::open_with_system(&url);
-                        }
-                        if allowed && new_document(&initial, &loaded, &url) {
-                            let mut q = match nav_inbox.lock() {
-                                Ok(g) => g,
-                                Err(p) => p.into_inner(),
-                            };
-                            if q.len() < 10_000 {
-                                q.push((nav_k.clone(), r#"{"event":"navigated"}"#.into(), gridcraft_ui_egui::now_ms()));
-                            }
                         }
                         allowed
                     })
@@ -367,7 +373,7 @@ impl OfficeHost for Host {
     fn eval(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<u64> {
         let mut inner = self.0.borrow_mut();
         if !inner.views.get(key).is_some_and(|v| !v.closed) {
-            reply(Err(format!("no add-in page {key}")), gridcraft_ui_egui::now_ms());
+            reply(Err(format!("no add-in page {key}")), gridcraft_ui_egui::monotonic_ms());
             return None;
         }
         let Some((id, wrapped)) = inner.evals.start(key, script, reply) else { return None };

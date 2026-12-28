@@ -1595,22 +1595,28 @@ pub(crate) fn install_lock(root: &Path, id: &str) -> std::io::Result<std::fs::Fi
     Ok(file)
 }
 
-fn install_leases() -> &'static Mutex<HashMap<String, std::fs::File>> {
-    static LEASES: std::sync::LazyLock<Mutex<HashMap<String, std::fs::File>>> = std::sync::LazyLock::new(Default::default);
+type InstallLeaseKey = (std::path::PathBuf, String);
+
+fn install_leases() -> &'static Mutex<HashMap<InstallLeaseKey, std::fs::File>> {
+    static LEASES: std::sync::LazyLock<Mutex<HashMap<InstallLeaseKey, std::fs::File>>> = std::sync::LazyLock::new(Default::default);
     &LEASES
 }
 
-pub(crate) fn hold_install_lease(id: &str, file: std::fs::File) {
-    lock(install_leases()).insert(id.to_string(), file);
+fn install_lease_key(root: &Path, id: &str) -> InstallLeaseKey {
+    (std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()), id.to_string())
 }
 
-/// Whether this process already holds the install lease for `id`.
-pub(crate) fn holds_install_lease(id: &str) -> bool {
-    lock(install_leases()).contains_key(id)
+pub(crate) fn hold_install_lease(root: &Path, id: &str, file: std::fs::File) {
+    lock(install_leases()).insert(install_lease_key(root, id), file);
 }
 
-pub(crate) fn release_install_lease(id: &str) {
-    lock(install_leases()).remove(id);
+/// Whether this process already holds the install lease for `(root, id)`.
+pub(crate) fn holds_install_lease(root: &Path, id: &str) -> bool {
+    lock(install_leases()).contains_key(&install_lease_key(root, id))
+}
+
+pub(crate) fn release_install_lease(root: &Path, id: &str) {
+    lock(install_leases()).remove(&install_lease_key(root, id));
 }
 
 fn install_is_live(root: &Path, id: &str) -> bool {

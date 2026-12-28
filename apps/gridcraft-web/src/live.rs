@@ -362,10 +362,16 @@ async fn fetch(r: HttpRequest) -> Result<HttpResponse, String> {
     let js = |e: JsValue| e.as_string().unwrap_or_else(|| format!("{e:?}"));
     let window = web_sys::window().ok_or("no window")?;
     let init = web_sys::RequestInit::new();
+    let method = r.method.clone();
     init.set_method(r.method);
     // The bearer token is the credential: no cookies, nothing cached.
     init.set_credentials(web_sys::RequestCredentials::Omit);
     init.set_cache(web_sys::RequestCache::NoStore);
+    // Writes (the workbook upload) must not follow a redirect to another origin: the body would
+    // leave the configured craft-live endpoint.
+    if method != "GET" {
+        init.set_redirect(web_sys::RequestRedirect::Error);
+    }
     let headers = web_sys::Headers::new().map_err(js)?;
     for (k, v) in &r.headers {
         headers.set(k, v).map_err(js)?;

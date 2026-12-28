@@ -132,6 +132,7 @@ impl<'h> Evaluator<'h> {
         };
         self.env = saved;
         self.calls -= 1;
+        crate::external::clear_blanks();
         r
     }
 

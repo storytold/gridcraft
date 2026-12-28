@@ -280,7 +280,8 @@ pub fn open(app: &mut SheetApp, plugin: String, title: String, url: String, pane
 /// Runs an add-in's function command in a page with no pane: loads its function file (hidden)
 /// and, once the library there is ready, calls the function with `event.source.id` = `control`.
 pub fn run_function(app: &mut SheetApp, plugin: String, url: String, function: String, control: String) {
-    let k = key(&plugin, "function", &url);
+    let doc = app.session.active().map(|d| d.uid);
+    let k = key(&plugin, "function", &format!("{}#{doc:?}", url));
     let Some(host) = app.services.office.as_mut() else {
         app.message = Some(("Office Add-in".into(), "Office add-ins need the GridCraft desktop app on macOS or Windows.".into()));
         return;
@@ -290,7 +291,6 @@ pub fn run_function(app: &mut SheetApp, plugin: String, url: String, function: S
         return;
     }
     host.load_hidden(&k, &url);
-    let doc = app.session.active().map(|d| d.uid);
     if !app.office.function_pages.iter().any(|(fk, ..)| *fk == k) {
         app.office.function_pages.push((k.clone(), plugin.clone(), url.clone(), doc));
     }
@@ -671,7 +671,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         return;
     };
     let ppp = ui.ctx().pixels_per_point();
-    match (page_rect, covered) {
+    // Native web views are parented to the root window only; a pane drawn in another viewport
+    // must not record bounds for the root host or show over root content.
+    let root_viewport = ui.ctx().viewport_id() == egui::ViewportId::ROOT;
+    match (page_rect, covered || !root_viewport) {
         (Some(rect), false) => {
             if app.office.shown.as_deref() != Some(pane.key.as_str()) {
                 hide_shown(app);

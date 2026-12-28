@@ -161,14 +161,13 @@ impl Precedents<'_> {
                 self.dynamic = true
             }
             Expr::Name(_) | Expr::Struct(_) => self.dynamic = true,
-            // A defined name wins over a plugin at evaluation time; treating it as a nonvolatile
-            // plugin here would miss the LAMBDA body's precedents and leave stale results.
-            Expr::Call(n, _) if self.wb.names.iter().any(|name| name.name.eq_ignore_ascii_case(n)) => self.dynamic = true,
-            // Unknown names (a plugin may provide them later) and volatile plugin functions.
-            Expr::Call(n, _)
-                if gridcraft_functions::lookup(n).is_none() && !is_special(n) && crate::external::get(n).is_none_or(|f| f.volatile()) =>
-            {
-                self.dynamic = true
+            // Built-in and special calls never consult defined names or plugins; skip the name
+            // scan for them. Otherwise a defined name wins over a plugin, and unknown or
+            // volatile plugin functions are dynamic.
+            Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) => {
+                if self.wb.names.iter().any(|name| name.name.eq_ignore_ascii_case(n)) || crate::external::get(n).is_none_or(|f| f.volatile()) {
+                    self.dynamic = true;
+                }
             }
             // A range ending in a function's result (`A1:INDEX(B1:B9,n)`), or a chain of plain
             // references the parser can't fold into one (`A1:B2:C3`), covers the cells between the
