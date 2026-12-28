@@ -641,6 +641,9 @@ pub struct Session {
     pub hide_ruler: bool,
     /// Journal position where Automate › Record Actions started.
     pub recording: Option<usize>,
+    /// The workbook where that Automate recording started: a recording belongs to one workbook
+    /// and switching, hiding or closing it waits until recording stops.
+    recording_doc: Option<u64>,
     /// The recording buffer while a recorder runs ([`Session::start_recording`]): top-level
     /// commands with the place they ran in, kept apart from the journal.
     pub recorder: Option<record::Recorder>,
@@ -990,6 +993,9 @@ impl Session {
         // modes, stopping Record Actions, which saves a script), also when another command runs
         // it. Only the run's own steps go ahead. Other workbooks stay editable.
         self.ensure_command_unlocked(id, query)?;
+        if self.recording_doc.is_some() && cmd::extra::blocked_while_recording(id) {
+            return Err(EngineError::Other(cmd::extra::RECORDING_WINDOW_BLOCK.into()));
+        }
         Ok((spec, query))
     }
 
@@ -1428,6 +1434,11 @@ impl Session {
     /// Whether the recording buffer is collecting commands.
     pub fn is_recording(&self) -> bool {
         self.recorder.is_some()
+    }
+
+    /// The workbook an Automate › Record Actions recording belongs to, while it records.
+    pub fn recording_doc(&self) -> Option<u64> {
+        self.recording_doc
     }
 
     /// How many commands are running: 0 between top-level commands, 1 inside one, 2 inside a

@@ -236,26 +236,22 @@ impl DocWindows {
     /// Another window on the same workbook is not a workbook switch and is allowed. Returns true
     /// after resetting the frame to the recording window's view.
     fn reject_recording_switch(&mut self, app: &mut SheetApp, ctx: &egui::Context, focused: Option<u64>, target: Option<u64>) -> bool {
-        if app.session.recording.is_none() {
+        let Some(rec) = app.session.recording_doc() else { return false };
+        let doc_of = |id: Option<u64>| id.and_then(|w| app.session.window(w)).map(|w| w.doc_uid);
+        let focused = focused.filter(|f| app.session.window(*f).is_some());
+        // The recording belongs to its workbook wherever focus or the engine was moved before or
+        // during this frame: allow only when every participating window shows that workbook.
+        if doc_of(focused) == Some(rec) && doc_of(target) == Some(rec) && doc_of(app.session.active_window()) == Some(rec) {
             return false;
         }
-        let Some(from) = focused.filter(|f| app.session.window(*f).is_some()) else { return false };
-        let from_doc = app.session.window(from).map(|w| w.doc_uid);
-        let same_workbook = matches!(
-            (from_doc, target.and_then(|t| app.session.window(t))),
-            (Some(from_doc), Some(to)) if to.doc_uid == from_doc
-        );
-        if same_workbook {
-            return false;
+        // Put the engine back on a window of the recording workbook before saying no. A hidden
+        // native window is restored too, or sync would close it and leave the engine on a hidden one.
+        if let Some(previous) = focused.filter(|f| app.session.window(*f).is_some_and(|w| w.doc_uid == rec)).or_else(|| app.session.doc_window(rec)) {
+            if app.session.window(previous).is_some_and(|w| w.hidden) {
+                app.session.unhide_window(previous);
+            }
+            app.enter_window(previous);
         }
-        // Drawing the children moved the engine's active window; put it back before saying no.
-        // A View › Hide that ran during drawing already hid this window and activated another:
-        // restore visibility as well, else sync would close its native window and leave the
-        // engine targeting a hidden window.
-        if app.session.window(from).is_some_and(|w| w.hidden) {
-            app.session.unhide_window(from);
-        }
-        app.enter_window(from);
         app.message = Some(("Record Actions".into(), "Stop recording before switching workbooks: a script belongs to one workbook.".into()));
         self.sync(app, ctx);
         true

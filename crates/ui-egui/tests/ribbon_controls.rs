@@ -452,6 +452,12 @@ fn recommended_pivot_tables_apply_the_pinned_source() {
     );
     // Another range with its own suggestions: OK still builds from the pinned one.
     run(&mut h, "selection.set", json!({"range": "D1:E3"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "source", "value": "D1:E3"}));
+    assert_eq!(
+        h.state().dialog.as_ref().and_then(|d| d.values.get("source")).and_then(Json::as_str),
+        Some(pinned.as_str()),
+        "a control cannot swap the source behind the displayed suggestions"
+    );
     control(&mut h, "ui.dialog.set", json!({"field": "apply", "value": 1}));
     control(&mut h, "ui.dialog.confirm", json!({}));
     h.run_steps(3);
@@ -510,9 +516,9 @@ fn pivot_chart_preselects_the_id_of_a_report_named_like_a_cell() {
 fn consolidate_default_destination_follows_a_renamed_sheet() {
     let mut h = harness();
     run(&mut h, "range.setValues", json!({"range": "A1", "values": [[5]]}));
-    run(&mut h, "selection.set", json!({"cell": "D1"}));
     run(&mut h, "home.insertSheet", json!({"name": "Sheet2"}));
     run(&mut h, "sheet.activate", json!({"sheet": "Sheet1"}));
+    run(&mut h, "selection.set", json!({"cell": "D1"}));
     tab(&mut h, "Data");
     click(&mut h, "Consolidate");
     assert_eq!(
@@ -540,9 +546,9 @@ fn consolidate_default_destination_follows_a_renamed_sheet() {
 fn consolidate_retries_keep_the_default_destination_on_the_opening_sheet() {
     let mut h = harness();
     run(&mut h, "range.setValues", json!({"range": "A1", "values": [[5]]}));
-    run(&mut h, "selection.set", json!({"cell": "D1"}));
     run(&mut h, "home.insertSheet", json!({"name": "Sheet2"}));
     run(&mut h, "sheet.activate", json!({"sheet": "Sheet1"}));
+    run(&mut h, "selection.set", json!({"cell": "D1"}));
     tab(&mut h, "Data");
     click(&mut h, "Consolidate");
     run(&mut h, "sheet.rename", json!({"sheet": 0, "name": "Renamed"}));
@@ -569,7 +575,7 @@ fn consolidate_retries_keep_the_default_destination_on_the_opening_sheet() {
 }
 
 /// A nonempty PivotChart chooser refuses a cleared selection rather than letting the engine fall
-/// back to the active cell or last report.
+/// back to the active cell or last report, even after a rendering pass.
 #[test]
 fn pivot_chart_chooser_refuses_a_missing_selection() {
     let mut h = harness();
@@ -578,9 +584,58 @@ fn pivot_chart_chooser_refuses_a_missing_selection() {
     run(&mut h, "selection.set", json!({"cell": "H2"}));
     control(&mut h, "ui.dialog", json!({"name": "pivotChart"}));
     control(&mut h, "ui.dialog.set", json!({"field": "pivot", "value": null}));
+    h.run_steps(3);
+    assert!(
+        h.state().dialog.as_ref().and_then(|d| d.values.get("pivot")).is_some_and(|v| v.is_null()),
+        "rendering must keep an explicit null selection cleared"
+    );
     let r = control(&mut h, "ui.dialog.confirm", json!({}));
     assert_eq!(r["ok"], json!(false), "a missing selection is refused: {r}");
     assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.charts.len())), Some(0), "no default report is charted");
+}
+
+/// Consolidate parses its Reference text quote-aware, so a semicolon inside a quoted sheet name is
+/// not a source separator.
+#[test]
+fn consolidate_reads_a_quoted_sheet_name_with_a_semicolon() {
+    let mut h = harness();
+    run(&mut h, "home.insertSheet", json!({"name": "East;West"}));
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [[7]]}));
+    run(&mut h, "sheet.activate", json!({"sheet": 0}));
+    run(&mut h, "selection.set", json!({"cell": "D1"}));
+    tab(&mut h, "Data");
+    click(&mut h, "Consolidate");
+    control(&mut h, "ui.dialog.set", json!({"field": "sources", "value": "'East;West'!A1"}));
+    control(&mut h, "ui.dialog.confirm", json!({}));
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    let sheet = h.state().session.active().and_then(|d| d.wb.active().cloned()).expect("active sheet");
+    assert_eq!(sheet.value(CellRef::parse("D1").unwrap()).display(), "7", "the quoted semicolon sheet name is one source");
+}
+
+/// Recommended PivotTables pins a named table by its identity: renaming the table and letting
+/// another table take its old name must apply the suggestion to the original table.
+#[test]
+fn recommended_pivot_tables_bind_a_named_table_across_rename_and_reuse() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    run(&mut h, "insert.table", json!({"range": "A1:B3", "name": "Sales"}));
+    run(&mut h, "selection.set", json!({"cell": "A1"}));
+    tab(&mut h, "Insert");
+    click(&mut h, "PivotTable options");
+    click(&mut h, "Recommended PivotTables");
+    let d = h.state().dialog.as_ref().expect("Recommended PivotTables opens its dialog");
+    assert_eq!(d.values.get("source").and_then(Json::as_str), Some("Sales"), "the table default is the source");
+    run(&mut h, "table.rename", json!({"table": "Sales", "name": "Original"}));
+    run(&mut h, "home.insertSheet", json!({"name": "Other"}));
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["North", 90], ["South", 80]]}));
+    run(&mut h, "insert.table", json!({"range": "A1:B3", "name": "Sales"}));
+    run(&mut h, "sheet.activate", json!({"sheet": 0}));
+    control(&mut h, "ui.dialog.confirm", json!({}));
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    let source = h.state().session.active().and_then(|d| d.wb.sheets.iter().flat_map(|s| s.pivots.iter()).next().map(|p| p.source.clone()));
+    assert_eq!(source.as_deref(), Some("Original"), "the PivotTable follows the table the chooser listed, not the one that took its name");
 }
 
 /// Recommended PivotTables pins its source by worksheet identity: renaming the source sheet and

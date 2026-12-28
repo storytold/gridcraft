@@ -9580,6 +9580,58 @@ fn hide_unhide_and_switch_by_window_id() {
     assert_eq!(s.active_window(), Some(w2));
 }
 
+/// Record Actions refuses window/workbook actions that a script cannot replay and that would
+/// leave the recording's workbook: they never enter the journal or the saved script.
+#[test]
+fn recording_refuses_window_and_workbook_actions() {
+    let mut s = s();
+    s.execute("file.new", json!({})).unwrap();
+    let doc_a = s.doc().unwrap().uid;
+    let w_a = s.active_window().unwrap();
+    let w_b = s.windows().iter().find(|w| w.doc_uid != doc_a).unwrap().id;
+    s.execute("automate.recordActions", json!({})).unwrap();
+    for (id, params) in [
+        ("window.activate", json!({"window": w_b})),
+        ("window.close", json!({})),
+        ("view.hideWindow", json!({})),
+        ("view.switchWindows", json!({"window": w_b})),
+        ("view.newWindow", json!({})),
+        ("file.new", json!({})),
+        ("file.close", json!({})),
+    ] {
+        let e = s.execute(id, params).unwrap_err().to_string();
+        assert!(e.contains("Stop recording"), "{id}: {e}");
+        assert_eq!(s.active_window(), Some(w_a), "{id} keeps the recording window");
+        assert_eq!(s.doc().unwrap().uid, doc_a, "{id} keeps the recording workbook");
+    }
+    assert_eq!(s.documents().len(), 2, "no workbook was opened or closed");
+    assert!(
+        !s.journal.iter().any(|(id, _)| matches!(id.as_str(), "view.hideWindow" | "window.activate" | "window.close" | "file.new" | "file.close")),
+        "refused actions were not journaled: {:?}",
+        s.journal
+    );
+    let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Clean"})).unwrap();
+    assert_eq!(r["steps"], 0, "{r}");
+}
+
+/// A saved view follows its worksheet's uid when sheet movement changes its index, and refuses
+/// showing once that worksheet was deleted instead of activating whatever sheet holds its old index.
+#[test]
+fn custom_views_follow_the_saved_worksheet_identity() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Second"})).unwrap();
+    s.execute("selection.set", json!({"range": "B2"})).unwrap();
+    s.execute("view.customViews", json!({"save": "at second"})).unwrap();
+    s.execute("sheet.move", json!({"sheet": 1, "to": 0})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    s.execute("view.customViews", json!({"show": "at second"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active_sheet(), 0, "the view follows the sheet that moved to index 0");
+    assert_eq!(s.doc().unwrap().selection.active, CellRef::parse("B2").unwrap());
+    s.execute("home.deleteSheet", json!({"sheet": 0})).unwrap();
+    let e = s.execute("view.customViews", json!({"show": "at second"})).unwrap_err().to_string();
+    assert!(e.contains("no longer in the workbook"), "{e}");
+}
+
 #[test]
 fn open_replaces_an_untouched_blank_workbook_and_its_windows() {
     let mut s = s();

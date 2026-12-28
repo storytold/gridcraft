@@ -25,7 +25,7 @@ use cells::{background, checkbox, draw_border, new_cell_style, recently_used, th
 use chart::{add_element, change_colors, format_series, move_chart, quick_layout, select_data, set_scatter_series_x, set_values_range};
 use data::{from_csv, from_table_range, queries, table_resize};
 use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline};
-pub(crate) use scripts::has_scripts;
+pub(crate) use scripts::{RECORDING_WINDOW_BLOCK, blocked_while_recording, has_scripts};
 use scripts::{all_scripts, delete_script, new_script, record, run_script, stop_action, trust_scripts};
 use window::{arrange_all, custom_views, hide_window, new_window, ruler, set_view, split, switch_windows, unhide_window, watch_window};
 pub(crate) use window::{keep_page_breaks, keep_view_modes, keep_watch_list, window_param};

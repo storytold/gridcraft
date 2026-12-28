@@ -441,9 +441,18 @@ fn read_sheet_background(cx: &mut Ctx<'_>, root: &crate::xml::El, rels: &[crate:
         return false;
     }
     let id = cx.next_object_id();
-    let mime = match crate::drawing::mime_for(&rel.target) {
-        "application/octet-stream" => crate::drawing::mime_from_bytes(&data).to_string(),
-        mime => mime.to_string(),
+    let declared = cx.pkg.content_type(&rel.target).filter(|t| t.starts_with("image/"));
+    let mime = if let Some(declared) = declared {
+        declared
+    } else {
+        match crate::drawing::mime_for(&rel.target) {
+            "application/octet-stream" => match crate::drawing::mime_from_bytes(&data) {
+                // Unknown bytes must stay with passthrough instead of being written as a PNG.
+                "application/octet-stream" => return false,
+                mime => mime.to_string(),
+            },
+            mime => mime.to_string(),
+        }
     };
     sheet.images.push(gridcraft_model::Image {
         id,
@@ -1503,6 +1512,45 @@ mod tests {
         assert_eq!(cx.cells, 3);
         cx.cells = MAX_CELLS - 2;
         assert!(matches!(read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data"), Err(IoError::TooLarge(_))));
+    }
+
+    fn background_package(content_type: &str, bytes: &[u8]) -> Vec<u8> {
+        let types = format!(
+            r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="bin" ContentType="{content_type}"/></Types>"#
+        );
+        let workbook = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+        let wb_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
+        let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData/><picture r:id="rId1"/></worksheet>"#;
+        let sheet_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/background.bin"/></Relationships>"#;
+        crate::tests::make_zip(&[
+            ("[Content_Types].xml", types.as_bytes()),
+            ("_rels/.rels", crate::tests::ROOT_RELS.as_bytes()),
+            ("xl/workbook.xml", workbook.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+            ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+            ("xl/media/background.bin", bytes),
+        ])
+    }
+
+    /// A declared image type is kept for a background part whose extension does not name it, and
+    /// bytes whose format cannot be identified stay with passthrough rather than being written as PNG.
+    #[test]
+    fn a_declared_background_type_is_preserved() {
+        let tiff = [b'I', b'I', 42, 0, 8, 0, 0, 0];
+        let bytes = background_package("image/tiff", &tiff);
+        let pkg = crate::package::Package::open(&bytes).unwrap();
+        let mut cx = ctx(pkg);
+        let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
+        assert!(cx.sheet_background);
+        let image = sheet.images.first().expect("the background is modelled");
+        assert_eq!(image.mime, "image/tiff", "the package content type is kept, not guessed from .bin");
+        let bytes = background_package("application/octet-stream", b"raw");
+        let pkg = crate::package::Package::open(&bytes).unwrap();
+        let mut cx = ctx(pkg);
+        let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
+        assert!(!cx.sheet_background, "unknown bytes are left in passthrough");
+        assert!(sheet.background.is_none());
     }
 
     /// A background part with zero bytes is not adopted: the writer cannot reproduce it, so

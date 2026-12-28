@@ -21,6 +21,8 @@ pub struct Package<'a> {
     craft: craft_xlsx::Package<'a>,
     /// The archive bytes, for questions only the zip directory can answer (a part's size).
     bytes: &'a [u8],
+    /// Parsed `[Content_Types].xml`, read once when a part's declared type is asked for.
+    content_types: Option<craft_opc::ContentTypes>,
 }
 
 /// A relationship.
@@ -63,7 +65,7 @@ impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Package<'a>, IoError> {
         let opc = craft_opc::LazyPackage::open(bytes, &LIMITS).map_err(error)?;
         let craft = craft_xlsx::Package::open(bytes, &craft_xlsx::Limits::default()).map_err(craft_error)?;
-        Ok(Package { opc, craft, bytes })
+        Ok(Package { opc, craft, bytes, content_types: None })
     }
 
     pub(crate) fn craft_mut(&mut self) -> &mut craft_xlsx::Package<'a> {
@@ -118,6 +120,15 @@ impl<'a> Package<'a> {
     /// read the part again keeps them, e.g. for the data model's declaration).
     pub fn read_xml_with_source(&mut self, part: &str) -> Result<Option<(El, Vec<u8>)>, IoError> {
         self.read(part)?.map(|bytes| xml::parse(&bytes).map(|xml| (xml, bytes)).map_err(|e| prefix(part, e))).transpose()
+    }
+
+    /// The content type declared for `part` in `[Content_Types].xml`.
+    pub fn content_type(&mut self, part: &str) -> Option<String> {
+        if self.content_types.is_none() {
+            let types = self.opc.read("[Content_Types].xml").ok().flatten().map(|bytes| craft_opc::ContentTypes::parse(&bytes)).unwrap_or_default();
+            self.content_types = Some(types);
+        }
+        self.content_types.as_ref().and_then(|types| types.of(part)).map(str::to_string)
     }
 
     /// Relationships of a part (`xl/workbook.xml` → `xl/_rels/workbook.xml.rels`). Missing or

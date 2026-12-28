@@ -1,8 +1,30 @@
 use super::{EngineError, Json, Result, SCRIPTS_NAME, Session, Workbook, bad, bool_param, edit, json, stash_get, stash_map, stash_set, str_param};
 
+/// Window and workbook actions that a saved script cannot replay (scripts stay inside their
+/// workbook) and that would move an Automate recording away from its workbook: refused while
+/// Record Actions is recording, so they never reach the journal or the saved script.
+pub(crate) fn blocked_while_recording(id: &str) -> bool {
+    matches!(
+        id,
+        "file.new"
+            | "file.open"
+            | "file.close"
+            | "window.activate"
+            | "window.close"
+            | "view.newWindow"
+            | "view.hideWindow"
+            | "view.unhideWindow"
+            | "view.switchWindows"
+    )
+}
+
+/// The message for a window or workbook action refused during Record Actions.
+pub(crate) const RECORDING_WINDOW_BLOCK: &str = "Stop recording before switching or closing workbooks: a script belongs to one workbook.";
+
 pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "stop").unwrap_or(false) || s.recording.is_some() {
         let Some(start) = s.recording.take() else { return Ok(json!({"recording": false})) };
+        s.recording_doc = None;
         if s.recording_lost > 0 {
             // The journal limit dropped steps the recording had already seen: the script would be
             // missing earlier work, so it is not saved as if complete.
@@ -26,6 +48,7 @@ pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"recording": false, "saved": name, "steps": cmds.len()}));
     }
     s.recording = Some(s.journal.len());
+    s.recording_doc = s.active().map(|d| d.uid);
     s.recording_lost = 0;
     Ok(json!({"recording": true}))
 }

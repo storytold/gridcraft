@@ -36,6 +36,41 @@ fn go_to_special_params(d: &Dialog) -> Json {
     params
 }
 
+/// Splits Consolidate's `Reference` box at `;`, ignoring separators inside a quoted sheet name
+/// (`'East;West'!A1`; doubled quotes are literal apostrophes in the name).
+fn split_source_list(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\'' {
+            if quoted && chars.peek().is_some_and(|&(_, n)| n == '\'') {
+                chars.next();
+            } else {
+                quoted = !quoted;
+            }
+        } else if c == ';' && !quoted {
+            parts.push(text[start..i].trim().to_string());
+            start = i + 1;
+        }
+    }
+    parts.push(text[start..].trim().to_string());
+    parts
+}
+
+/// Reshapes Consolidate's form values: a blank destination is omitted and the Reference text is
+/// split quote-aware into the `sources` array the engine accepts.
+fn consolidate_params(v: &mut Json) {
+    let Some(m) = v.as_object_mut() else { return };
+    if m.get("destination").and_then(Json::as_str).is_some_and(|s| s.trim().is_empty()) {
+        m.remove("destination");
+    }
+    if let Some(text) = m.get("sources").and_then(Json::as_str).map(str::to_string) {
+        m.insert("sources".into(), json!(split_source_list(&text)));
+    }
+}
+
 /// Builds the command params from form values for dialogs that need translation.
 /// The parameters OK sends to the dialog's command: its field values, reshaped per dialog.
 /// Unchanged hyperlink display text is omitted so its number or formula stays intact.
@@ -104,13 +139,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
             }
         }
         // A blank destination means the active cell, so it is left out rather than sent empty.
-        "consolidate" => {
-            if let Some(m) = v.as_object_mut()
-                && m.get("destination").and_then(Json::as_str).is_some_and(|s| s.trim().is_empty())
-            {
-                m.remove("destination");
-            }
-        }
+        "consolidate" => consolidate_params(&mut v),
         "allowEditRanges" => {
             if let Some(m) = v.as_object_mut() {
                 // Blank fields mean "unchanged"; the check box clears a password.
@@ -384,6 +413,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                             open = false;
                         }
                     }
+                }
+                "consolidate" => {
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        form(app, ui, &mut d, &mut confirm, &mut open);
+                    });
                 }
                 "saveCopy" => {
                     let fmt = d.values.get("format").and_then(Json::as_str).unwrap_or("xlsx").to_string();

@@ -119,7 +119,13 @@ pub(super) fn custom_views(s: &mut Session, p: &Json) -> Result<Json> {
     let mut views = stash_map(&d.wb, VIEWS_NAME);
     if let Some(name) = str_param(p, "save") {
         let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
-        views[name] = json!({"sheet": d.wb.active_sheet(), "selection": d.selection.a1(), "zoom": sh.zoom, "freeze": sh.freeze});
+        views[name] = json!({
+            "sheet": d.wb.active_sheet(),
+            "sheetUid": sh.uid.get(),
+            "selection": d.selection.a1(),
+            "zoom": sh.zoom,
+            "freeze": sh.freeze
+        });
         let v = views.clone();
         edit(s, |cx| {
             stash_set(&mut cx.wb, VIEWS_NAME, &v);
@@ -127,7 +133,20 @@ pub(super) fn custom_views(s: &mut Session, p: &Json) -> Result<Json> {
         })?;
     } else if let Some(name) = str_param(p, "show") {
         let v = views.get(name).cloned().ok_or_else(|| bad("view.customViews", "no such view"))?;
-        if let Some(si) = v["sheet"].as_u64() {
+        // A saved view names its worksheet by stable uid; existing index-based views still work.
+        let sheet = if let Some(uid) = v.get("sheetUid").and_then(Json::as_u64) {
+            Some(
+                s.doc()?
+                    .wb
+                    .sheets
+                    .iter()
+                    .position(|sh| sh.uid.get() == uid)
+                    .ok_or_else(|| bad("view.customViews", "the worksheet saved with that view is no longer in the workbook"))?,
+            )
+        } else {
+            v["sheet"].as_u64().map(|si| si as usize)
+        };
+        if let Some(si) = sheet {
             s.execute("sheet.activate", json!({"sheet": si}))?;
         }
         if let Some(sel) = v["selection"].as_str() {

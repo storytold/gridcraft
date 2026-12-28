@@ -549,6 +549,45 @@ fn recording_refuses_switching_to_another_workbook() {
     assert!(desk.windows.shown_windows().contains(&w1), "the recording window keeps its native window");
 }
 
+/// A cross-workbook switch made before the drawing pass is refused against the recording's own
+/// workbook, not against whatever window focus shows when the pass starts.
+#[test]
+fn recording_restores_the_recording_workbook_after_a_pre_frame_switch() {
+    let mut desk = Desk::new(true);
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.frames(3);
+    let (w1, w2) = (desk.window_of(0), desk.window_of(1));
+    desk.app.enter_window(w1);
+    desk.app.run("automate.recordActions", json!({})).unwrap();
+    desk.frames(2);
+    // Move the engine's active window before the frame, as a host/activation can.
+    desk.app.session.activate_window(w2);
+    desk.app.message = None;
+    desk.frames(2);
+    assert_eq!(desk.app.session.active_window(), Some(w1), "the recording workbook's window is restored");
+    assert!(desk.app.message.is_some(), "the cross-workbook switch is refused");
+}
+
+/// Closing the last window of the recording workbook while recording is refused before the
+/// workbook is removed; recording must not continue in another workbook.
+#[test]
+fn recording_refuses_closing_the_recording_workbook() {
+    let mut desk = Desk::new(true);
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.frames(3);
+    let (w1, w2) = (desk.window_of(0), desk.window_of(1));
+    desk.app.enter_window(w1);
+    desk.app.run("automate.recordActions", json!({})).unwrap();
+    desk.frames(2);
+    let sent = desk.close(w1);
+    assert!(desk.app.session.window(w1).is_some(), "the recording workbook stays open");
+    assert_eq!(desk.app.session.documents().len(), 2, "both workbooks stay open");
+    assert!(desk.app.session.window(w2).is_some());
+    assert!(desk.app.message.is_some(), "closing the recording workbook is refused");
+    assert!(desk.windows.shown_windows().contains(&w1));
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "{sent:?}");
+}
+
 #[test]
 fn arrange_all_lays_out_the_native_windows_active_first() {
     let mut desk = Desk::new(true);

@@ -113,7 +113,15 @@ struct SheetDefault {
     /// The last value this resolver wrote (initially the dialog's opening default): an untouched
     /// default still equals it after a failed confirmation, so a retry keeps following the sheet.
     value: String,
-    body: String,
+    target: SheetDefaultTarget,
+}
+
+#[derive(Clone, Debug)]
+enum SheetDefaultTarget {
+    /// A range body qualified by the worksheet's current name.
+    Range(String),
+    /// A named table bound to the table it was when the dialog opened.
+    Table { id: u32, range: RangeRef, headers: Vec<String> },
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -156,11 +164,6 @@ impl Dialog {
         self.view_target
     }
 
-    fn sheet_name_for(app: &SheetApp, key: (u64, u64)) -> Option<String> {
-        let doc = app.session.documents().iter().find(|d| d.uid == key.0)?;
-        doc.wb.sheets.iter().find(|s| s.uid.get() == key.1).map(|s| s.name.clone())
-    }
-
     /// Re-qualifies untouched sheet-qualified defaults with their worksheet's current name: a
     /// rename while the dialog stays open must not redirect the command to another sheet that
     /// took the old name. Values the user edited are kept as typed.
@@ -170,10 +173,25 @@ impl Dialog {
             if values.get(def.key).and_then(Json::as_str) != Some(def.value.as_str()) {
                 continue;
             }
-            let Some(name) = Self::sheet_name_for(app, def.sheet) else {
+            let Some(doc) = app.session.documents().iter().find(|d| d.uid == def.sheet.0) else {
                 return Err(SHEET_DELETED.into());
             };
-            let resolved = format!("{}!{}", gridcraft_engine::formula::quote_sheet(&name), def.body);
+            let Some(sh) = doc.wb.sheets.iter().find(|s| s.uid.get() == def.sheet.1) else {
+                return Err(SHEET_DELETED.into());
+            };
+            let resolved = match &def.target {
+                SheetDefaultTarget::Range(body) => {
+                    format!("{}!{}", gridcraft_engine::formula::quote_sheet(&sh.name), body)
+                }
+                SheetDefaultTarget::Table { id, range, headers } => {
+                    let Some(table) = sh.tables.iter().find(|t| {
+                        t.id == *id && t.range == *range && t.columns.iter().map(|c| c.name.as_str()).eq(headers.iter().map(String::as_str))
+                    }) else {
+                        return Err("The table this dialog listed is no longer the same: open Recommended PivotTables again.".into());
+                    };
+                    table.name.clone()
+                }
+            };
             values.insert(def.key.into(), json!(resolved.clone()));
             def.value = resolved;
         }
@@ -257,9 +275,9 @@ impl Dialog {
         if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
             self.values.insert("separator".into(), json!("other"));
         }
-        // The Recommended PivotTables pin is the suggestion its selected row names: a control sets
-        // the row (`apply`), never the pin behind the shown suggestion.
-        if self.name == "recommendedPivotTables" && key == "suggestion" {
+        // The Recommended PivotTables pin and source are what the dialog listed: a control sets the
+        // row (`apply`), never the pin or source behind the shown suggestions.
+        if self.name == "recommendedPivotTables" && matches!(key, "suggestion" | "source") {
             return;
         }
         // Recommended PivotTables applies the suggestion it shows: choosing another index re-pins
@@ -1373,7 +1391,7 @@ fn consolidate_dialog(app: &SheetApp) -> Dialog {
     let (cell, default) = match (sheet, active) {
         (Some(key), Some((name, a1))) => {
             let initial = format!("{}!{}", gridcraft_engine::formula::quote_sheet(&name), a1);
-            (initial.clone(), Some(SheetDefault { key: "destination", sheet: key, value: initial, body: a1 }))
+            (initial.clone(), Some(SheetDefault { key: "destination", sheet: key, value: initial, target: SheetDefaultTarget::Range(a1) }))
         }
         _ => ("A1".into(), None),
     };
@@ -1480,9 +1498,24 @@ fn recommended_pivot_tables_dialog(app: &mut SheetApp) -> Option<Dialog> {
     if let Some(def) = app.session.active().and_then(|doc| {
         let initial = source.as_str()?;
         let (sheet_name, body) = gridcraft_engine::core::split_sheet(initial);
-        let sheet_name = sheet_name?;
-        let sh = doc.wb.sheets.iter().find(|s| s.name.eq_ignore_ascii_case(&sheet_name))?;
-        Some(SheetDefault { key: "source", sheet: (doc.uid, sh.uid.get()), value: initial.to_string(), body: body.to_string() })
+        if let Some(sheet_name) = sheet_name {
+            let sh = doc.wb.sheets.iter().find(|s| s.name.eq_ignore_ascii_case(&sheet_name))?;
+            return Some(SheetDefault {
+                key: "source",
+                sheet: (doc.uid, sh.uid.get()),
+                value: initial.to_string(),
+                target: SheetDefaultTarget::Range(body.to_string()),
+            });
+        }
+        let (si, ti) = doc.wb.table(initial)?;
+        let sh = doc.wb.sheets.get(si)?;
+        let table = sh.tables.get(ti)?;
+        Some(SheetDefault {
+            key: "source",
+            sheet: (doc.uid, sh.uid.get()),
+            value: initial.to_string(),
+            target: SheetDefaultTarget::Table { id: table.id, range: table.range, headers: table.columns.iter().map(|c| c.name.clone()).collect() },
+        })
     }) {
         d.sheet_defaults.push(def);
     }

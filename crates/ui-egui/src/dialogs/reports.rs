@@ -211,12 +211,18 @@ pub(super) fn pivot_chart(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, con
     let selected = d.values.get("pivot").cloned().unwrap_or(Json::Null);
     // The report at the active cell is preselected; otherwise the first one, so OK always targets
     // one. The selection is submitted as the row's `id`: the engine reads a string `pivot` as a
-    // name or a cell, so a report named `A1` would be taken for a cell reference.
-    let mut picked = pivots
-        .iter()
-        .find(|p| selected.as_str() == p.get("name").and_then(Json::as_str) || p.get("id").is_some_and(|id| id == &selected))
-        .or_else(|| pivots.first())
-        .and_then(|p| p.get("id").cloned());
+    // name or a cell, so a report named `A1` would be taken for a cell reference. A control that
+    // explicitly cleared the selection (`pivot: null`) stays cleared until a radio is picked.
+    let cleared = d.values.get("pivot").is_some_and(Json::is_null);
+    let mut picked = if cleared {
+        None
+    } else {
+        pivots
+            .iter()
+            .find(|p| selected.as_str() == p.get("name").and_then(Json::as_str) || p.get("id").is_some_and(|id| id == &selected))
+            .or_else(|| pivots.first())
+            .and_then(|p| p.get("id").cloned())
+    };
     egui::ScrollArea::vertical().max_height(220.0).id_salt("pivot_chart_reports").show(ui, |ui| {
         for p in &pivots {
             let name = p.get("name").and_then(Json::as_str).unwrap_or("");
