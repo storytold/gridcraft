@@ -3,10 +3,14 @@
 //! Token spans are byte offsets into the source, which the editor uses to colour references.
 
 use gridcraft_core::CellError;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::ast::TrimMode;
 
+/// A formula token. More kinds may be added (another syntax's tokenizer can need one), so a
+/// match outside this crate keeps a catch-all arm.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Tok {
     Number(f64),
     Text(String),
@@ -31,6 +35,9 @@ pub enum Tok {
     Colon,
     /// Trim reference range operator `.:`, `:.` or `.:.`.
     Trim(TrimMode),
+    /// A reference another syntax's tokenizer has already read (OpenFormula's `[.A1:.B2]`). The
+    /// A1 tokenizer never produces it.
+    Ref(crate::ast::Reference),
     Space,
     Eof,
 }
@@ -118,19 +125,29 @@ fn quoted(src: &str, chars: &[(usize, char)], i: usize, start: usize, out: &mut 
     Ok(j + 1)
 }
 
-fn error_literal(src: &str, chars: &[(usize, char)], i: usize, start: usize, out: &mut Vec<Token>) -> Result<usize, LexError> {
+fn error_literal(
+    src: &str,
+    chars: &[(usize, char)],
+    locale: crate::FormulaLocale,
+    i: usize,
+    start: usize,
+    out: &mut Vec<Token>,
+) -> Result<usize, LexError> {
     let rest = src.get(start..).unwrap_or("");
-    let error = CellError::ALL
-        .iter()
-        .copied()
-        .find(|error| rest.get(..error.as_str().len()).is_some_and(|text| text.eq_ignore_ascii_case(error.as_str())))
-        .ok_or_else(|| LexError { msg: "unknown error literal".into(), pos: start })?;
-    let end = i + error.as_str().chars().count();
+    let (error, len) = locale.error_prefix(rest).ok_or_else(|| LexError { msg: "unknown error literal".into(), pos: start })?;
+    let end = i + len;
     emit(src, chars, out, Tok::Error(error), start, end);
     Ok(end)
 }
 
-fn structured_ref(src: &str, chars: &[(usize, char)], i: usize, start: usize, out: &mut Vec<Token>) -> Result<usize, LexError> {
+fn structured_ref(
+    src: &str,
+    chars: &[(usize, char)],
+    locale: crate::FormulaLocale,
+    i: usize,
+    start: usize,
+    out: &mut Vec<Token>,
+) -> Result<usize, LexError> {
     let mut depth = 0;
     let mut j = i;
     loop {
@@ -151,8 +168,8 @@ fn structured_ref(src: &str, chars: &[(usize, char)], i: usize, start: usize, ou
             Some(_) => j += 1,
         }
     }
-    let inner = src.get(byte_pos(src, chars, i + 1)..byte_pos(src, chars, j.saturating_sub(1))).unwrap_or("").to_string();
-    emit(src, chars, out, Tok::Struct(inner), start, j);
+    let inner = src.get(byte_pos(src, chars, i + 1)..byte_pos(src, chars, j.saturating_sub(1))).unwrap_or("");
+    emit(src, chars, out, Tok::Struct(locale.table_reference(inner, false)), start, j);
     Ok(j)
 }
 
@@ -217,19 +234,22 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
     while ch(j).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
         j += 1;
     }
-    let value: String = chars.get(i..j).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default();
-    if ch(j) == Some('!') {
-        emit(src, chars, out, Tok::Sheet(value, None), start, j + 1);
-        j + 1
-    } else if ch(j) == Some(':') && sheet_range_end(chars, locale, array_depth, &value, j, out) {
-        let mut end = j + 1;
-        while ch(end).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
-            end += 1;
-        }
-        let last: String = chars.get(j + 1..end).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default();
-        emit(src, chars, out, Tok::Sheet(value, Some(last)), start, end + 1);
-        end + 1
-    } else if ch(j) == Some('(') {
+    let local = !after_workbook_prefix(out, start);
+    let sheet_end = sheet_name_tail(chars, locale, array_depth, j, local);
+    let sheet = &src[start..byte_pos(src, chars, sheet_end)];
+    if ch(sheet_end) == Some('!') {
+        emit(src, chars, out, Tok::Sheet(sheet.to_string(), None), start, sheet_end + 1);
+        return sheet_end + 1;
+    }
+    if ch(sheet_end) == Some(':')
+        && let Some(end) = sheet_range_end(chars, locale, array_depth, sheet, sheet_end, out, local)
+    {
+        let last = &src[byte_pos(src, chars, sheet_end + 1)..byte_pos(src, chars, end)];
+        emit(src, chars, out, Tok::Sheet(sheet.to_string(), Some(last.to_string())), start, end + 1);
+        return end + 1;
+    }
+    let value = src[start..byte_pos(src, chars, j)].to_string();
+    if ch(j) == Some('(') {
         emit(src, chars, out, Tok::Func(value), start, j + 1);
         j + 1
     } else if value.eq_ignore_ascii_case("TRUE") && ch(j) != Some('[') {
@@ -247,16 +267,52 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
     }
 }
 
-fn sheet_range_end(chars: &[(usize, char)], locale: crate::FormulaLocale, array_depth: usize, value: &str, colon: usize, out: &[Token]) -> bool {
-    let ch = |index| char_at(chars, index);
-    let mut end = colon + 1;
-    while ch(end).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
+/// A bracketed workbook prefix can precede either a sheet or a 3D range. A range whose
+/// second endpoint did not qualify on the first scan can reach the next word after the colon.
+fn after_workbook_prefix(tokens: &[Token], start: usize) -> bool {
+    match tokens {
+        [.., Token { tok: Tok::Struct(_), end, .. }] => *end == start,
+        [
+            ..,
+            Token { tok: Tok::Struct(_), end: prefix_end, .. },
+            Token { tok: Tok::Word(_), start: word_start, end: word_end },
+            Token { tok: Tok::Colon, start: colon_start, end: colon_end },
+        ] => prefix_end == word_start && word_end == colon_start && *colon_end == start,
+        _ => false,
+    }
+}
+
+/// Looks past combining marks after a valid sheet-name stem. Only local sheet qualifiers accept
+/// the extra characters. The word scan still determines the end of a bare name or function.
+fn sheet_name_tail(chars: &[(usize, char)], locale: crate::FormulaLocale, array_depth: usize, mut end: usize, local: bool) -> usize {
+    while char_at(chars, end).is_some_and(|c| {
+        (array_depth == 0 || c != locale.array_column_separator())
+            && (is_word_char(c)
+                || (local && !c.is_ascii() && matches!(get_general_category(c), GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark)))
+    }) {
         end += 1;
     }
+    end
+}
+
+fn sheet_range_end(
+    chars: &[(usize, char)],
+    locale: crate::FormulaLocale,
+    array_depth: usize,
+    value: &str,
+    colon: usize,
+    out: &[Token],
+    local: bool,
+) -> Option<usize> {
+    let start = colon + 1;
+    if !char_at(chars, start).is_some_and(|c| is_word_char(c) && (array_depth == 0 || c != locale.array_column_separator())) {
+        return None;
+    }
+    let end = sheet_name_tail(chars, locale, array_depth, start + 1, local);
     let repeats_sheet = is_range_end(value)
         && matches!(out.last(), Some(Token { tok: Tok::Sheet(previous, None), .. })
-            if chars.get(colon + 1..end).is_some_and(|s| crate::same_name(&s.iter().map(|c| c.1).collect::<String>(), previous)));
-    end > colon + 1 && ch(end) == Some('!') && !repeats_sheet
+            if chars.get(start..end).is_some_and(|s| crate::same_name(&s.iter().map(|c| c.1).collect::<String>(), previous)));
+    (char_at(chars, end) == Some('!') && !repeats_sheet).then_some(end)
 }
 
 /// Tokenizes formula text (without the leading `=`).
@@ -293,10 +349,21 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                 i += 1;
             }
             '#' => {
-                i = error_literal(src, &chars, i, start, &mut out)?;
+                i = error_literal(src, &chars, locale, i, start, &mut out)?;
+            }
+            '[' if src[start..].starts_with(crate::WORKBOOK_NAME_PREFIX)
+                && ch(i + crate::WORKBOOK_NAME_PREFIX.len()).is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '\\')) =>
+            {
+                // Preserve the workbook qualifier as part of the defined name, not a sheet.
+                let mut end = i + crate::WORKBOOK_NAME_PREFIX.len() + 1;
+                while ch(end).is_some_and(is_word_char) {
+                    end += 1;
+                }
+                push(&mut out, Tok::Word(src[start..pos_of(end)].to_string()), end);
+                i = end;
             }
             '[' => {
-                i = structured_ref(src, &chars, i, start, &mut out)?;
+                i = structured_ref(src, &chars, locale, i, start, &mut out)?;
             }
             '.' if ch(i + 1) == Some(':') => {
                 // Trim reference `A1.:E10` / `A1.:.E10` (the word before stopped at the dot).
