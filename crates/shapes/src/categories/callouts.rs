@@ -478,4 +478,17 @@ mod tests {
         assert!(paths.len() >= 4, "cloud + three bubbles expected, got {}", paths.len());
         assert!(paths.iter().all(|p| p.closed));
     }
+
+    #[test]
+    fn a_zero_size_callout_keeps_a_finite_pointer_tip() {
+        // A collapsed box used to divide 0 by 0 for the tip; insertion permits a zero-size shape.
+        let tip = wedge_tip(0.0, 0.0);
+        assert!(tip[0].is_finite() && tip[1].is_finite(), "zero-size tip must be finite: {tip:?}");
+        assert_eq!(tip, [0.0, 0.0]);
+        for preset in [ShapePreset::WedgeRectCallout, ShapePreset::WedgeEllipseCallout, ShapePreset::CloudCallout] {
+            for path in geometry(preset, 0.0, 0.0) {
+                assert!(path.points.iter().flatten().all(|v| v.is_finite()), "{preset:?}: non-finite point at 0x0");
+            }
+        }
+    }
 }

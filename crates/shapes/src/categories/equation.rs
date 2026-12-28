@@ -205,6 +205,14 @@ mod tests {
     }
 
     #[test]
+    fn not_equal_is_one_union_outline() {
+        let paths = geometry(ShapePreset::MathNotEqual, 100.0, 100.0);
+        assert_eq!(paths.len(), 1, "a single exterior contour, so no slash edges are stroked through the bars");
+        assert!(paths[0].closed && paths[0].points.len() >= 12, "{:?}", paths[0].points);
+        assert_eq!(geometry(ShapePreset::MathEqual, 100.0, 100.0).len(), 2, "equals keeps two disjoint bars");
+    }
+
+    #[test]
     fn math_plus_has_at_least_twelve_points() {
         let paths = geometry(ShapePreset::MathPlus, 100.0, 100.0);
         assert_eq!(paths.len(), 1);
@@ -228,15 +236,5 @@ mod tests {
         assert_eq!(paths[0].points.len(), 32);
         assert_eq!(paths[1].points.len(), 32);
         assert_eq!(paths[2].points.len(), 4);
-    }
-
-    #[test]
-    fn not_equal_is_equal_plus_a_slash() {
-        let equal = geometry(ShapePreset::MathEqual, 100.0, 100.0);
-        let not_equal = geometry(ShapePreset::MathNotEqual, 100.0, 100.0);
-        assert_eq!(equal.len(), 2);
-        assert_eq!(not_equal.len(), 3);
-        assert!(not_equal[0].points == equal[0].points);
-        assert!(not_equal[1].points == equal[1].points);
     }
 }

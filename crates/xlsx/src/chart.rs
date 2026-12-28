@@ -4507,6 +4507,14 @@ mod marker_safety_tests {
     }
 
     #[test]
+    fn a_marker_border_nofill_hides_a_positive_native_width() {
+        let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:lineChart><c:ser><c:idx val="0"/><c:order val="0"/><c:marker><c:symbol val="circle"/><c:spPr><a:ln w="25400"><a:noFill/></a:ln></c:spPr></c:marker></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axPos val="b"/><c:scaling><c:min val="0"/><c:max val="1"/></c:scaling><c:axId val="1"/></c:catAx><c:valAx><c:axPos val="l"/><c:scaling><c:min val="0"/><c:max val="1"/></c:scaling><c:axId val="2"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+        let root = crate::xml::parse(xml.as_bytes()).unwrap();
+        let (ch, _) = read_chart(&root).unwrap();
+        assert_eq!(ch.format.series.get(&0).and_then(|s| s.marker_border_width), Some(0.0), "noFill wins over the 2pt w");
+    }
+
+    #[test]
     fn mixed_scatter_line_override_preserves_unstyled_and_marker_styled_siblings() {
         for color in [None, Color::from_hex("#123456")] {
             let mut ch = chart(ChartKind::Scatter);

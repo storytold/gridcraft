@@ -166,3 +166,21 @@ impl SheetApp {
         Some(self.run_command("chart.set", json!({"chart":id,"format":format})))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridcraft_engine::model::{ChartDataLabels, ChartFormat, ChartTextFormat};
+
+    #[test]
+    fn the_data_label_font_reads_the_label_block_over_the_role() {
+        let mut format = ChartFormat::default();
+        format.text.insert("data_labels".into(), ChartTextFormat { size: Some(12.0), ..Default::default() });
+        format.data_label_options =
+            Some(ChartDataLabels { text: ChartTextFormat { size: Some(20.0), bold: Some(true), ..Default::default() }, ..Default::default() });
+        let style = chart_font_style(&format, "data_labels");
+        assert_eq!(style.size, Some(20.0), "the label-owned size is what Home shows and steps from");
+        assert_eq!(style.bold, Some(true));
+        assert_eq!(chart_font_style(&format, "title").size, None, "other roles keep the chart inheritance");
+    }
+}

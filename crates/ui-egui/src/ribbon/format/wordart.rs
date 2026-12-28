@@ -121,3 +121,19 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
         });
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wordart_accents_come_from_the_workbook_theme() {
+        let mut colors = gridcraft_engine::model::Theme::default().colors;
+        colors[4] = 0x11_22_33;
+        colors[7] = 0x44_55_66;
+        let tiles = style_tiles(&colors);
+        assert_eq!((tiles[1].text.r(), tiles[1].text.g(), tiles[1].text.b()), (0x11, 0x22, 0x33), "Accent 1 preview uses the theme");
+        assert_eq!(style_colours(&colors)[1], [0x11, 0x22, 0x33, 255], "the applied colour matches the preview");
+        assert_eq!(style_colours(&colors)[3], [0x44, 0x55, 0x66, 255], "Accent 4 uses theme entry 7");
+    }
+}

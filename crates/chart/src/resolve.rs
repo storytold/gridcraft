@@ -352,8 +352,8 @@ fn collect_ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize,
             if out.len() >= count {
                 break;
             }
-            let rest = count - out.len();
-            collect_ref_formats(wb, sheet, p, rest, depth + 1, out);
+            // `count` caps the accumulator itself, so each part fills what is left of it.
+            collect_ref_formats(wb, sheet, p, count, depth + 1, out);
         }
         return;
     }

@@ -693,6 +693,26 @@ mod tests {
 
     const SIZES: [(f32, f32); 3] = [(100.0, 100.0), (200.0, 60.0), (60.0, 200.0)];
 
+    #[test]
+    fn plaque_corners_are_cut_inward() {
+        let path = &crate::geometry(ShapePreset::Plaque, 100.0, 100.0)[0];
+        let inside = |p: [f32; 2]| {
+            let n = path.points.len();
+            let mut inside = false;
+            for i in 0..n {
+                let (a, b) = (path.points[i], path.points[(i + 1) % n]);
+                if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                    inside = !inside;
+                }
+            }
+            inside
+        };
+        assert!(inside([50.0, 50.0]), "the centre is filled");
+        assert!(inside([50.0, 1.0]), "the top edge is filled");
+        assert!(!inside([2.0, 2.0]), "the corner is cut out, not rounded outward");
+        assert!(!inside([98.0, 98.0]), "every corner is cut out");
+    }
+
     fn basic_presets() -> Vec<ShapePreset> {
         ShapePreset::ALL.iter().copied().filter(|preset| preset.category() == Category::BasicShapes).collect()
     }

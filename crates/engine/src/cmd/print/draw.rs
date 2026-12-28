@@ -914,6 +914,15 @@ mod image_tests {
     }
 
     #[test]
+    fn a_fractional_crop_resamples_between_source_pixels() {
+        // A 49% left crop used to round to the same integer columns as no crop at all.
+        let image = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba([(x * 255) as u8, 0, 0, 255]));
+        let (whole, _, _) = picture_pixels(&image, None, 1, 1, 1.0).expect("uncropped");
+        let (cropped, _, _) = picture_pixels(&image, Some([0.49, 0.0, 1.0, 1.0]), 1, 1, 1.0).expect("cropped");
+        assert!(whole[0] < 140 && cropped[0] >= 240, "the fractional crop keeps the right pixel: {} vs {}", whole[0], cropped[0]);
+    }
+
+    #[test]
     fn a_polygon_mask_clears_hidden_rgb_samples() {
         let mut rgba = vec![0xFFu8; 2 * 4];
         mask_picture_to_polygon(&mut rgba, 2, 1, (0.0, 0.0, 1.0, 1.0), &[[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]);
