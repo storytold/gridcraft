@@ -2387,10 +2387,16 @@ impl<'a> Evaluator<'a> {
                             .filter(|(key, _)| key.0 == *table_index && filters.sibling_columns.contains(key))
                             .map(|(key, keys)| (*key, keys.clone()))
                             .collect();
+                        // A same-call proof is not inherited either: keep it so the emitted
+                        // window still validates the selection its keys describe.
+                        let scope = filters.tuple_scope;
+                        let proofs: Vec<TupleFilter> =
+                            filters.tuple_filters.iter().filter(|proof| proof.table == *table_index && proof.scope == scope).cloned().collect();
                         filters.remove_table(*table_index);
                         for (key, keys) in siblings {
                             filters.set(key.0, key.1, keys);
                         }
+                        filters.tuple_filters.extend(proofs);
                         continue;
                     }
                     for column in emitted {

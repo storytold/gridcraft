@@ -340,6 +340,21 @@ fn comparison_and_unqualified_column_filters_are_applied() {
 }
 
 #[test]
+fn total_accepts_a_mixed_target_treatas_filter() {
+    // The optional TOTALYTD filter is a mixed-target TREATAS (Date[Year] and Sales[Region]): it
+    // carries per-column lineage but no single source table, and must still filter both targets.
+    let mut model = model();
+    model.measures.push(measure(
+        "YTD Mixed Treatas",
+        "TOTALYTD([Total Amount], 'Date'[Date], TREATAS(DATATABLE(\"y\", INTEGER, \"r\", TEXT, {{2024, \"East\"}}), 'Date'[Year], Sales[Region]))",
+    ));
+    model.parse_formulas().expect("model formulas parse");
+    // January 2024 East rows: 2024-01-03 (40) + 2024-01-05 (100).
+    let january = date_filter(&model, &[date(2024, 1, 5)]);
+    assert_number(eval_measure(&model, "YTD Mixed Treatas", january), 140.0);
+}
+
+#[test]
 fn related_dimension_filters_reach_the_visible_date_range() {
     // Snowflaked calendar: `Date` is many-to-one against a `Year` dimension on its one side.
     // Filtering `Year` propagates to `Date`, so the dates visible to the range functions narrow

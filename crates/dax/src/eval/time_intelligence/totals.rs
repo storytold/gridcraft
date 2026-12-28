@@ -435,35 +435,34 @@ fn apply_filter_arg_with(
         }
         _ => {
             let table = ev.eval_table(expr, ctx)?;
-            let Some(index) = table.lineage else {
-                return Err(EvalError::new("a filter table needs a source table"));
-            };
             let mapped = table.column_lineage.len() == table.columns.len();
-            let resolved: Vec<Option<usize>> = table
+            if !mapped && table.lineage.is_none() {
+                return Err(EvalError::new("a filter table needs a source table"));
+            }
+            // Resolve every output column to its model column: an explicit mapping is
+            // authoritative and may name several tables (a mixed-target TREATAS), so the filter
+            // is applied to each mapped column rather than to one source lineage.
+            let resolved: Vec<Option<(usize, usize)>> = table
                 .columns
                 .iter()
                 .enumerate()
                 .map(|(position, column)| {
                     if mapped {
-                        match table.column_lineage[position] {
-                            Some((mapped_table, mapped_column)) if mapped_table == index => Some(mapped_column),
-                            _ => None,
-                        }
+                        table.column_lineage[position]
                     } else {
-                        ev.model().column_index(index, &column.name)
+                        table.lineage.and_then(|index| ev.model().column_index(index, &column.name).map(|column| (index, column)))
                     }
                 })
                 .collect();
             let targets: Vec<(usize, usize, usize)> =
-                resolved.iter().enumerate().filter_map(|(position, model_column)| model_column.map(|column| (position, index, column))).collect();
-            for (position, model_column) in resolved.iter().enumerate() {
-                let Some(model_column) = *model_column else { continue };
-                let mut keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                if intersection && let Some(existing) = filters.filters.get(&(index, model_column)) {
+                resolved.iter().enumerate().filter_map(|(position, target)| target.map(|(table, column)| (position, table, column))).collect();
+            for (position, target_table, model_column) in &targets {
+                let mut keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+                if intersection && let Some(existing) = filters.filters.get(&(*target_table, *model_column)) {
                     keys = existing.intersection(&keys).cloned().collect();
                 }
-                filters.set(index, model_column, keys.clone());
-                filters.restrict_tuple_proofs(index, model_column, &keys, intersection)?;
+                filters.set(*target_table, *model_column, keys.clone());
+                filters.restrict_tuple_proofs(*target_table, *model_column, &keys, intersection)?;
             }
             ev.record_tuple_filter(&targets, &table.rows, filters);
             Ok(())

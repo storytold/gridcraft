@@ -420,6 +420,22 @@ fn date_axis_override_keeps_a_sibling_restriction_in_both_argument_orders() {
 }
 
 #[test]
+fn date_axis_override_keeps_a_sibling_tuple_proof() {
+    // The TREATAS accepts the pairs (2024, 2) and (2023, 3), so its proof forbids the cross
+    // pair (2024, 3) even though both separate keys admit it. The date-window override replaces
+    // the calendar's filters but must keep the same-call proof, so March 2024 is still refused
+    // in either argument order.
+    let june = dates((2024, 6, 1), (2024, 6, 30));
+    for source in [
+        r#"CALCULATE(COUNTROWS('Date'), TREATAS(DATATABLE("y", INTEGER, "m", INTEGER, {{2024, 2}, {2023, 3}}), 'Date'[Year], 'Date'[Month]), DATESYTD('Date'[Date]))"#,
+        r#"CALCULATE(COUNTROWS('Date'), DATESYTD('Date'[Date]), TREATAS(DATATABLE("y", INTEGER, "m", INTEGER, {{2024, 2}, {2023, 3}}), 'Date'[Year], 'Date'[Month]))"#,
+    ] {
+        let error = evaluate(source, june.clone()).expect_err("the cross pair must be refused");
+        assert!(error.contains("tuple membership"), "{source}: {error}");
+    }
+}
+
+#[test]
 fn sibling_time_intelligence_windows_intersect() {
     // Two time-intelligence filters in one CALCULATE intersect instead of the last window
     // replacing the first, in either argument order: February 2024 is inside the 2024 YTD window.
