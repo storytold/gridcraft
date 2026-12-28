@@ -258,7 +258,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
 
 // ---------------------------------------------------------------- clear
 
-/// Hidden rows to preserve when clearing cells under an active filter.
+/// Hidden rows to skip when copying or editing a filtered range.
 fn filtered_rows(sh: &gridcraft_model::Sheet, range: RangeRef) -> std::collections::BTreeSet<u32> {
     let mut spans = sh.filter_row_spans();
     // Older filters could hide the total. Keep Clear from deleting it while the

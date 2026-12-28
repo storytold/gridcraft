@@ -472,3 +472,24 @@ fn full_table_filter_keeps_totals_out_of_choices_and_rankings() {
     assert!(!sh.is_row_hidden(1));
     assert!(sh.is_row_hidden(3));
 }
+
+#[test]
+fn slicer_does_not_hide_the_vacated_row_when_totals_are_toggled() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","values":[["Item","Amount"],["a",10],["b",20],["c",30]]})).unwrap();
+    s.execute("insert.table", json!({"range":"A1:B4","header":true,"name":"Orders"})).unwrap();
+    s.execute("table.totalRow", json!({"table":"Orders","on":true})).unwrap();
+    let id = s.execute("insert.slicer", json!({"table":"Orders","column":"Item"})).unwrap()["slicer"].as_u64().unwrap();
+    s.execute("slicer.toggle", json!({"slicer":id,"value":"b"})).unwrap();
+    s.execute("table.totalRow", json!({"table":"Orders","on":false})).unwrap();
+    s.execute("slicer.toggle", json!({"slicer":id,"value":"c"})).unwrap();
+    s.execute("table.totalRow", json!({"table":"Orders","on":true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1));
+    assert!(!sh.is_row_hidden(4));
+    s.execute("slicer.clear", json!({"slicer":id})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1));
+    assert!(!sh.is_row_hidden(4));
+}
