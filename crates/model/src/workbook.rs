@@ -683,14 +683,14 @@ impl Workbook {
     /// differential styles of conditional-format rules. Call after deserialising and before
     /// rebuilding the style index.
     pub fn normalize_styles(&mut self) {
-        self.styles.normalize_fills();
+        let mut canonical = self.styles.normalize_fills();
         for (_, style) in &mut self.cell_styles {
-            style.fill.normalize();
+            crate::style::normalize_shared_gradient(style, &mut canonical);
         }
         for sheet in &mut self.sheets {
             for cf in &mut std::sync::Arc::make_mut(sheet).cond_formats {
                 if let Some(style) = cf.rule.style_mut() {
-                    style.fill.normalize();
+                    crate::style::normalize_shared_gradient(style, &mut canonical);
                 }
             }
         }
@@ -1368,6 +1368,43 @@ mod tests {
     /// A file can use the largest id and the one below it: nothing is free above them, so the free
     /// ids are the lowest unused ones from 1 (0 is never an object's id), and a large request is
     /// served in time linear in the count and the ids in use.
+    #[test]
+    fn normalize_styles_shares_equal_gradients_across_styles_and_rules() {
+        use crate::features::{CfRule, CondFormat};
+        use crate::style::{Fill, GradientKind, GradientStop, Style, StyleId};
+        let kind = GradientKind::Linear { degree: 90.0 };
+        let stops =
+            || (0..4).map(|i| GradientStop { position: i as f64 / 3.0, color: crate::style::Color::rgb(0x10 * i, 0x20, 0x30) }).collect::<Vec<_>>();
+        let mut wb = Workbook::new();
+        let a = wb.styles.derive(StyleId::DEFAULT, |s| s.fill = Fill::gradient(kind, stops()));
+        let b = wb.styles.derive(StyleId::DEFAULT, |s| {
+            s.font.bold = true;
+            s.fill = Fill::gradient(kind, stops());
+        });
+        for (priority, at) in [(1, "A1"), (2, "A2")] {
+            wb.sheet_mut(0).unwrap().cond_formats.push(CondFormat {
+                ranges: vec![RangeRef::parse(at).unwrap()],
+                rule: CfRule::Expression {
+                    formula: "A1>0".into(),
+                    style: Box::new(Style { fill: Fill::gradient(kind, stops()), ..Style::default() }),
+                },
+                priority,
+                stop_if_true: false,
+            });
+        }
+        let before_a = wb.styles.get(a).fill.gradient.clone().unwrap();
+        let before_b = wb.styles.get(b).fill.gradient.clone().unwrap();
+        assert!(!before_a.ptr_eq(&before_b), "constructed as separate equal allocations");
+        wb.normalize_styles();
+        let after_a = wb.styles.get(a).fill.gradient.clone().unwrap();
+        let after_b = wb.styles.get(b).fill.gradient.clone().unwrap();
+        let rules = &wb.sheet(0).unwrap().cond_formats;
+        let rule_0 = rules[0].rule.style().and_then(|s| s.fill.gradient.clone()).unwrap();
+        let rule_1 = rules[1].rule.style().and_then(|s| s.fill.gradient.clone()).unwrap();
+        assert!(after_a.ptr_eq(&after_b), "equal style gradients share one handle");
+        assert!(after_a.ptr_eq(&rule_0) && after_a.ptr_eq(&rule_1), "equal rule gradients share the same handle");
+    }
+
     #[test]
     fn free_object_ids_come_from_below_when_nothing_is_free_above() {
         let mut wb = Workbook::new();

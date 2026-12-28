@@ -945,10 +945,25 @@ impl StyleTable {
     }
     /// Applies [`Fill::normalize`] to every style: workbook JSON can arrive with gradient stops in
     /// file order and with a gradient and pattern both active.
-    pub fn normalize_fills(&mut self) {
+    /// Repairs gradient fills and shares one handle between equal gradients in the table.
+    pub fn normalize_fills(&mut self) -> HashMap<SharedGradient, SharedGradient> {
+        let mut canonical = HashMap::new();
         for style in &mut self.styles {
-            style.fill.normalize();
+            normalize_shared_gradient(style, &mut canonical);
         }
+        canonical
+    }
+}
+
+/// Normalizes a style's fill and replaces an equal gradient handle with the canonical one.
+pub(crate) fn normalize_shared_gradient(style: &mut Style, canonical: &mut HashMap<SharedGradient, SharedGradient>) {
+    style.fill.normalize();
+    let Some(gradient) = style.fill.gradient.as_ref() else { return };
+    if let Some(existing) = canonical.get(gradient) {
+        style.fill.gradient = Some(existing.clone());
+    } else {
+        let gradient = gradient.clone();
+        canonical.insert(gradient.clone(), gradient);
     }
 }
 
