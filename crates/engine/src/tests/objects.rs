@@ -1817,3 +1817,164 @@ fn clearing_the_clipboard_is_not_undone_by_a_destination_undo() {
     assert!(s.execute("object.paste", json!({})).is_err(), "the cleared cut does not paste");
     assert_eq!(shape_count(&s), 0);
 }
+
+#[test]
+fn closing_after_pasting_back_into_the_saved_source_returns_the_cut() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    // The deletion is saved; only the paste back is not. Closing without
+    // saving discards the insertion, and the saved workbook lacks the
+    // original, so the payload must return instead of vanishing.
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "pasted back into the source");
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_some(), "the cut returned with the discard");
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the returned cut pastes exactly once");
+    assert!(s.execute("object.paste", json!({})).is_err(), "and only once");
+}
+
+#[test]
+fn closing_an_unsaved_destination_returns_every_cut_it_accepted() {
+    let mut s = s();
+    let first = insert_shape(&mut s, "B2");
+    let second = insert_shape(&mut s, "B6");
+    s.new_workbook();
+    // Two unsaved moves into one destination, clipboard empty at the end.
+    s.set_active(0);
+    s.execute("object.copy", json!({ "kind": "shape", "id": first, "cut": true })).unwrap();
+    s.set_active(1);
+    s.execute("object.paste", json!({})).unwrap();
+    s.set_active(0);
+    s.execute("object.copy", json!({ "kind": "shape", "id": second, "cut": true })).unwrap();
+    s.set_active(1);
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 2, "both moves landed");
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    // Each payload recovers, one paste at a time: neither source is left
+    // with its deletion saved-away and nothing to paste.
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the most recent cut pastes");
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 2, "the earlier cut pastes next");
+    assert!(s.execute("object.paste", json!({})).is_err(), "and no third copy");
+}
+
+#[test]
+fn closing_the_source_first_does_not_re_arm_a_consumed_cut() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    // Close the source without saving: its saved original returns, so the
+    // transfer is over even though the payload was already consumed.
+    s.set_active(0);
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    // Closing the destination unsaved must not return the payload beside
+    // that restored original.
+    s.set_active(0);
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_none(), "no payload beside the restored original");
+    s.new_workbook();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the consumed cut does not paste again");
+    assert_eq!(shape_count(&s), 0);
+}
+
+#[test]
+fn clearing_the_clipboard_is_not_undone_by_closing_the_destination() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("edit.clearClipboard", json!({})).unwrap();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_none(), "the explicit clear stands");
+    s.new_workbook();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the cleared cut does not paste");
+    assert_eq!(shape_count(&s), 0);
+}
+
+#[test]
+fn a_saved_destination_holds_its_claim_until_the_removal_is_saved() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the paste is undone, unsaved");
+    // Redirecting into a third workbook now would leave the transfer in
+    // the second workbook's saved file as well.
+    s.new_workbook();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the saved destination still claims the cut");
+    assert_eq!(shape_count(&s), 0);
+    // Closing the second workbook discards its undo, restoring the saved
+    // insertion and consuming the re-armed payload.
+    s.set_active(1);
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_none(), "the saved acceptance consumed the payload");
+    s.set_active(1);
+    assert!(s.execute("object.paste", json!({})).is_err(), "no copy beside the saved one");
+    assert_eq!(shape_count(&s), 0);
+}
+
+#[test]
+fn another_workbooks_macro_cannot_invalidate_a_completed_pastes_recovery() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    // The source undo restores the original; the payload now lives only in
+    // the destination's history and both clipboard slots are empty.
+    s.set_active(0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    // A third workbook's macro clearing the empty clipboard would move
+    // the sequence on and invalidate the recovery, owning neither side.
+    s.new_workbook();
+    s.execute("macro.save", json!({ "name": "ClearIt", "steps": [{ "command": "edit.clearClipboard", "params": {} }] })).unwrap();
+    assert!(s.execute("macro.run", json!({ "name": "ClearIt" })).is_err(), "the macro cannot invalidate the recovery");
+    // Recovery still works: destination undo, source redo, paste once.
+    s.set_active(1);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.set_active(0);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the cut is applied again");
+    assert!(s.object_clipboard.is_some(), "the cut is pending again");
+    s.set_active(2);
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the recovered cut pastes exactly once");
+}
+
+#[test]
+fn a_pasted_buttons_macro_brings_no_keyboard_shortcut() {
+    let mut s = s();
+    s.execute(
+        "macro.save",
+        json!({ "name": "Mark", "shortcut": "Ctrl+Shift+Q", "steps": [{ "command": "cell.set", "params": { "cell": "A1", "input": "source" } }] }),
+    )
+    .unwrap();
+    let button = id_of(&s.execute("insert.button", json!({ "at": "B2", "text": "Mark", "macro": "Mark" })).unwrap(), "control");
+    s.execute("object.copy", json!({ "kind": "control", "id": button })).unwrap();
+    s.new_workbook();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    let installed = &s.doc().unwrap().wb.macros[0];
+    assert_eq!(installed.name, "Mark");
+    assert_eq!(installed.shortcut, None, "the shortcut was not assigned in this workbook");
+    s.execute("control.press", json!({ "id": pasted[0].id })).unwrap();
+    assert_eq!(
+        s.doc().unwrap().wb.sheet(0).unwrap().cell(at("A1")).map(|c| c.value.clone()),
+        Some(gridcraft_core::Value::text("source")),
+        "the pasted button still runs the macro it brought"
+    );
+}

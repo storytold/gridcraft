@@ -95,6 +95,11 @@ impl SheetApp {
                 if self.session.object_clipboard.is_none() {
                     // A cut pastes once; the copy is spent.
                     self.forget_object_copy();
+                } else if let Some(clip) = &self.session.object_clipboard {
+                    // Another returned cut took the clipboard behind the one
+                    // just pasted: it is the current copy now, under the
+                    // same published names text.
+                    self.object_clipboard_id = Some(clip.copy_id());
                 }
             }
             Err(e) => self.alert(e),

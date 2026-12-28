@@ -73,7 +73,7 @@ connection; nothing sent after it runs. Blank lines are skipped.
 | `cell.get` | `{cell?}` | One cell: value, formula, displayed text, style, merge, comment, link |
 | `ui.inspect` | | UI state: ribbon tab, editor (`python` is true in Python mode; a draft in Python mode or of a Python cell's code has `text` null (a draft typed over a Python cell holds only what was typed and is shown) and `hidden` true while that cell's code is hidden on a protected sheet, or once the draft's sheet is gone; the sheet is found by its identity, whatever was inserted, deleted or moved before it), open dialog, Backstage page, message, selected object, grid rect, scroll, perf, `windows` (as `window.list`) and `activeWindow` |
 | `view.scrollTo` | `{x?, y?}` | Set one or both finite absolute scroll offsets in the active sheet of the active window without changing its selection or draft. Omitted axes keep their offsets. Uses the unzoomed coordinates reported by `ui.inspect.scroll`. The origin is the start of the scrollable grid in sheet views and the start of the page desk in Page Layout, where offsets include margins and gaps. Negative offsets clamp to zero, and the grid clamps the upper extent when it renders. Returns `null`. Read `ui.inspect` after a rendered frame for the effective offsets. |
-| `ui.object.select` | `{id?, kind?}` or `{objects: [{kind, id}...]}` | Selects a floating object on the active sheet and replies `{selected, rect}`, the rect in window points; `objects` selects several at once and replies `{selected: [...]}`; with neither it clears the selection and replies `null` |
+| `ui.object.select` | `{id?, kind?}` or `{objects: [{kind, id}...]}` | Selects a floating object on the active sheet and replies `{selected, rect}`, the rect in window points; `objects` selects several at once, takes precedence over `id`, and replies `{selected: [...]}`; omitting both `id` and `objects` (even when `kind` is supplied) clears the selection and replies `null` |
 | `ui.click` / `ui.drag` / `ui.move` | `{x, y, toX?, toY?, button?, count?, shift?, cmd?, alt?}` | Real pointer input in window points; refused with an error if it would leave more than 10,000 synthetic events or 8 MiB of synthetic input queued (pointer, key, text and move events share this budget) |
 | `ui.cell.click` / `ui.cell.drag` | `{cell}` / `{from, to}` | Pointer input at a cell's centre (works in point mode while editing); same shared queue limits |
 | `ui.key` / `ui.text` | `{key, shift?, cmd?, alt?, ctrl?}` / `{text}` | Keyboard input (typing in the grid starts editing); same shared queue limits, and one `ui.text` string may be at most 1 MiB |
@@ -118,8 +118,14 @@ workbook (`object.duplicate`, `object.delete`, `object.move`, and `object.copy` 
 `cut: true`) do so as one undo step, while a plain `object.copy` only fills the clipboard.
 `object.paste` pastes what `object.copy` copied; a cut pastes once. Inside a workbook
 macro, and as a command button's command, `object.paste` pastes only objects copied
-from that workbook, never whatever another workbook last copied, and a copy made
-inside one cannot discard another workbook's pending or suspended cut either. A cut made inside a
+from that workbook, never whatever another workbook last copied, and a copy or
+clear made inside one cannot discard another workbook's pending or suspended
+cut, or invalidate the recovery of a completed paste between two other
+workbooks, either. A cut whose paste another workbook saved and then undid
+pastes elsewhere only once that workbook saves the removal or closes, so the
+transfer never lands durably in two files. A pasted button's macro installs
+without its keyboard shortcut, which was assigned only in the source
+workbook. A cut made inside a
 macro run that is still open (paused in the debugger, say) pastes into another
 workbook only once that run commits. An
 equation is a shape too, so its id works under `shape`; a plain shape's id given as `equation`,

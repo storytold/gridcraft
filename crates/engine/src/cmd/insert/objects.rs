@@ -392,6 +392,9 @@ fn insert_copies(
             if let Some(existing) = dest_macros.iter().chain(&installs).find(|m| {
                 let mut same = mac.clone();
                 same.name = m.name.clone();
+                // The shortcut is not carried (below), so it does not tell
+                // an installed copy from the macro it came from.
+                same.shortcut = m.shortcut.clone();
                 same == **m
             }) {
                 if existing.name != mac.name {
@@ -415,6 +418,11 @@ fn insert_copies(
             }
             let mut installed = mac.clone();
             installed.name = name;
+            // The button needs the macro's steps, not its keyboard entry
+            // point: a shortcut assigned in the source workbook must not
+            // become live in this one unassigned, where it could invoke
+            // the imported macro from the keyboard.
+            installed.shortcut = None;
             // Validate as installed, under its conflict name: a macro that only
             // just fitted under its own name can exceed the size a save can hold
             // once renamed, and installing it would make the next save fail. The
@@ -546,6 +554,7 @@ pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
     s.clipboard_seq = s.clipboard_seq.saturating_add(1);
     s.clipboard = None;
     s.undone_object_cut = None;
+    s.recovered_object_cuts.clear();
     s.object_clipboard = Some(crate::ObjectClipboard { id, source_doc, macros, objects: copies, cut, pastes: 0, trust, cut_from });
     if let Some((doc, cut_id)) = cut_from {
         // Recorded now, not read back from the clipboard when the command or
@@ -595,6 +604,28 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return Err(bad("object.paste", "the cut objects are back in their workbook; cut them again to move them"));
     }
+    // A destination that saved this cut's paste and then undid it still
+    // holds the objects in its saved file until that removal is saved:
+    // redirecting the re-armed cut into another workbook before then
+    // would leave the transfer durably in both. The claim releases when
+    // that workbook saves the removal or closes.
+    if let Some((_, cut_id)) = clip.cut_from {
+        let here = s.doc()?.uid;
+        let claimed = s.transfer_pastes.iter().any(|t| {
+            t.doc != here
+                && t.clip.cut_from.is_some_and(|(_, id)| id == cut_id)
+                && s.docs.iter().find(|d| d.uid == t.doc).is_some_and(|d| {
+                    let holds = |wb: &crate::model::Workbook| t.inserted.iter().any(|o| wb.sheets.iter().any(|sh| sh.has_object(*o)));
+                    holds(&d.saved) && !holds(&d.wb)
+                })
+        });
+        if claimed {
+            return Err(bad(
+                "object.paste",
+                "the cut objects are still in another workbook's saved file; save or close that workbook before pasting them elsewhere",
+            ));
+        }
+    }
     let sheet = s.doc()?.wb.active_sheet();
     let step = clip.pastes.saturating_add(1) as f32;
     let (dx, dy) = if clip.cut && p.get("dx").is_none() && p.get("dy").is_none() {
@@ -627,6 +658,10 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
         // one back discards it with the insertion.
         let doc = s.doc()?.uid;
         let groups = s.groups_on(doc);
+        // Kept at session level as well as with the undo step: history is
+        // bounded, and closing this workbook without saving must retract
+        // every unsaved acceptance, not only those still in its history.
+        s.transfer_pastes.push(crate::TransferPaste { doc, clip: clip.clone(), inserted: made.clone(), seq: s.clipboard_seq });
         s.pending_paste_cuts.push(crate::PendingPaste { doc, clip, inserted: made.clone(), seq: s.clipboard_seq, groups });
     } else if let Some(clip) = &mut s.object_clipboard {
         clip.pastes = clip.pastes.saturating_add(1);

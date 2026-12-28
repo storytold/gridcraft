@@ -69,6 +69,7 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     // One copy at a time: copying cells replaces any copied objects.
     s.object_clipboard = None;
     s.undone_object_cut = None;
+    s.recovered_object_cuts.clear();
     let mut result = json!({"range": range.a1(), "text": text});
     if let Some(html) = html {
         result["html"] = Json::String(html);
@@ -318,9 +319,14 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn clear_clipboard(s: &mut Session, _: &Json) -> Result<Json> {
     s.check_authored_clipboard_replace("edit.clearClipboard")?;
     s.clipboard_seq = s.clipboard_seq.saturating_add(1);
+    // An explicit clear is a replacement close recovery must respect:
+    // discarding an unsaved destination afterwards does not resurrect
+    // a cut cleared since its paste.
+    s.clipboard_cleared_seq = s.clipboard_seq;
     s.clipboard = None;
     s.object_clipboard = None;
     s.undone_object_cut = None;
+    s.recovered_object_cuts.clear();
     s.format_painter = None;
     ok()
 }

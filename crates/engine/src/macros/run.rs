@@ -1058,6 +1058,9 @@ struct Saved {
     clipboard: Option<crate::Clipboard>,
     object_clipboard: Option<crate::ObjectClipboard>,
     undone_object_cut: Option<crate::ObjectClipboard>,
+    recovered_object_cuts: Vec<crate::ObjectClipboard>,
+    transfer_pastes: Vec<crate::TransferPaste>,
+    clipboard_cleared_seq: u64,
     clipboard_seq: u64,
     spent_object_cuts: std::collections::HashSet<u64>,
     pending_paste_cuts: Vec<crate::PendingPaste>,
@@ -1099,6 +1102,9 @@ impl Saved {
             clipboard: s.clipboard.clone(),
             object_clipboard: s.object_clipboard.clone(),
             undone_object_cut: s.undone_object_cut.clone(),
+            recovered_object_cuts: s.recovered_object_cuts.clone(),
+            transfer_pastes: s.transfer_pastes.clone(),
+            clipboard_cleared_seq: s.clipboard_cleared_seq,
             clipboard_seq: s.clipboard_seq,
             spent_object_cuts: s.spent_object_cuts.clone(),
             pending_paste_cuts: s.pending_paste_cuts.clone(),
@@ -1142,6 +1148,9 @@ impl Saved {
         s.clipboard = self.clipboard;
         s.object_clipboard = self.object_clipboard;
         s.undone_object_cut = self.undone_object_cut;
+        s.recovered_object_cuts = self.recovered_object_cuts;
+        s.transfer_pastes = self.transfer_pastes;
+        s.clipboard_cleared_seq = self.clipboard_cleared_seq;
         s.clipboard_seq = self.clipboard_seq;
         s.spent_object_cuts = self.spent_object_cuts;
         s.pending_paste_cuts = self.pending_paste_cuts;
