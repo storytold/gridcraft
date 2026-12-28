@@ -495,6 +495,19 @@ fn rasterize_with_budget_status(prims: &[Prim], w: u32, h: u32, background: Rgba
                 }
             }
             Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback: _, fallback_clip: _, decorative: _ } => {
+                // An invisible or degenerate picture draws nothing, so it must not spend the
+                // decoded-image allowance or mark the checked raster incomplete.
+                if !alpha.is_finite()
+                    || *alpha <= 0.0
+                    || !x.is_finite()
+                    || !y.is_finite()
+                    || !w.is_finite()
+                    || !h.is_finite()
+                    || *w <= 0.0
+                    || *h <= 0.0
+                {
+                    continue;
+                }
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
                 // A picture refused by the decoded-image allowance is visible content the drawing
                 // is missing, so the checked raster reports incomplete.
@@ -597,6 +610,13 @@ mod tests {
         assert_eq!(&pixels[0..4], &[255, 0, 0, 255], "the admitted picture still renders");
         assert!(!complete, "the budget-refused picture marks the raster incomplete");
         assert!(!rasterize_with_budget(&prims, 24, 8, [0, 0, 0, 255], 300).is_empty(), "plain rasterize still returns the pixels");
+        // Control: an invisible picture never consumes the allowance or marks the raster partial.
+        let mut invisible = prim(&second, 0.0);
+        if let Prim::Image { alpha, .. } = &mut invisible {
+            *alpha = 0.0;
+        }
+        let (_, complete) = rasterize_with_budget_status(&[invisible], 24, 8, [0, 0, 0, 255], 1);
+        assert!(complete, "a zero-opacity picture does not trigger an image-budget refusal");
     }
 
     #[test]

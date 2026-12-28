@@ -670,6 +670,22 @@ fn merge_tiles(mut tiles: Vec<Rect>) -> Vec<Rect> {
     tiles
 }
 
+/// The bounds highlight drawn for a selected series whose mark list is empty (a line series
+/// without markers), in the painter's space.
+fn series_bounds_highlight(marks: &[SeriesSelectionMark], bounds: Rect, origin: Pos2, z: f32) -> Option<Rect> {
+    marks.is_empty().then(|| Rect::from_min_max(origin + bounds.min.to_vec2() * z, origin + bounds.max.to_vec2() * z).expand(3.0))
+}
+
+/// Paints a selected series' marks, falling back to its bounds when the series draws no shape or
+/// point mark (a line-only series), so the selection stays visible.
+fn paint_series_or_bounds(p: &Painter, marks: &[SeriesSelectionMark], bounds: Rect, origin: Pos2, z: f32) {
+    if let Some(rect) = series_bounds_highlight(marks, bounds, origin, z) {
+        p.rect_stroke(rect, 0.0, Stroke::new(1.5, Tokens::get(p.ctx()).accent), StrokeKind::Outside);
+    } else {
+        paint_series_selection(p, marks, origin, z);
+    }
+}
+
 fn paint_series_selection(p: &Painter, marks: &[SeriesSelectionMark], origin: Pos2, z: f32) {
     let accent = Tokens::get(p.ctx()).accent;
     for mark in marks {
@@ -1490,7 +1506,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 if let ChartElement::Series(index) = element {
                     let colors = series_colors(ch, &data, index);
                     let marks = series_selection_marks(&drawing, &colors, index);
-                    paint_series_selection(&overlay, &marks, r.min, geo.z);
+                    paint_series_or_bounds(&overlay, &marks, bounds, r.min, geo.z);
                 } else {
                     let bounds = Rect::from_min_max(r.min + bounds.min.to_vec2() * geo.z, r.min + bounds.max.to_vec2() * geo.z).expand(3.0);
                     overlay.rect_stroke(bounds, 0.0, Stroke::new(1.5, crate::theme::Tokens::get(p.ctx()).accent), StrokeKind::Outside);
@@ -2176,6 +2192,24 @@ mod selection_tests {
             assert_eq!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(key)).unwrap(), (selected, bounds));
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_line_only_series_falls_back_to_a_bounds_highlight() {
+        let color = [30, 100, 180, 255];
+        let prims = [Prim::Line { pts: vec![[1.0, 30.0], [10.0, 20.0], [20.0, 25.0]], color, width: 1.5, dash: false }];
+        let drawing = Drawing::unowned(prims.to_vec());
+        let marks = series_selection_marks(&drawing, &[color], 0);
+        assert!(marks.is_empty(), "a line segment itself produces no mark");
+        let bounds = Rect::from_min_max(pos2(1.0, 20.0), pos2(20.0, 30.0));
+        let highlight = super::series_bounds_highlight(&marks, bounds, pos2(0.0, 0.0), 2.0).expect("a line-only series gets a bounds highlight");
+        assert!(
+            (highlight.width() - 44.0).abs() < 0.01 && (highlight.height() - 26.0).abs() < 0.01,
+            "bounds scaled by zoom plus padding: {highlight:?}"
+        );
+        let with_points = Drawing::unowned(vec![Prim::Circle { cx: 10.0, cy: 20.0, r: 3.0, fill: Some(color), stroke: None }]);
+        let point_marks = series_selection_marks(&with_points, &[color], 0);
+        assert!(super::series_bounds_highlight(&point_marks, bounds, pos2(0.0, 0.0), 2.0).is_none(), "a series with marks keeps its marks");
     }
 
     #[test]
