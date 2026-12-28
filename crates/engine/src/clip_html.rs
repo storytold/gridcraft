@@ -251,6 +251,7 @@ impl TableFrame {
 pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
     let mut rest = html;
     let mut in_head = false;
+    let mut template_depth = 0usize;
     let mut worksheet = false;
     let mut linked = false;
     while let Some(start) = rest.find('<') {
@@ -264,6 +265,16 @@ pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
         rest = rest.get(end + 1..).unwrap_or_default();
         let name_end = tag.find(char::is_whitespace).unwrap_or(tag.len());
         let (name, attrs) = tag.split_at(name_end);
+        if name.eq_ignore_ascii_case("template") {
+            template_depth += 1;
+        } else if name.eq_ignore_ascii_case("/template") {
+            template_depth = template_depth.saturating_sub(1);
+        } else if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") || name.eq_ignore_ascii_case("title") {
+            rest = find_end_tag(rest, name).and_then(|i| rest.get(i..)).unwrap_or_default();
+        }
+        if template_depth > 0 {
+            continue;
+        }
         if name.eq_ignore_ascii_case("body") || name.eq_ignore_ascii_case("/html") {
             return false;
         }
@@ -273,9 +284,7 @@ pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
         if name.eq_ignore_ascii_case("head") {
             in_head = true;
         }
-        if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") || name.eq_ignore_ascii_case("title") {
-            rest = find_end_tag(rest, name).and_then(|i| rest.get(i..)).unwrap_or_default();
-        } else if in_head && name.eq_ignore_ascii_case("meta") {
+        if in_head && name.eq_ignore_ascii_case("meta") {
             worksheet |= attr(attrs, "name").is_some_and(|v| v.eq_ignore_ascii_case("ProgId"))
                 && attr(attrs, "content").and_then(|v| v.split_once('.')).is_some_and(|(producer, kind)| {
                     !producer.is_empty() && producer.bytes().all(|b| b.is_ascii_alphanumeric()) && kind.eq_ignore_ascii_case("Sheet")

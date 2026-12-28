@@ -58,14 +58,15 @@ pub(super) fn class_formats(css: &str) -> HashMap<&str, (bool, usize, bool)> {
 }
 
 fn trim_comments(mut css: &str) -> &str {
-    css = css.trim();
+    let whitespace = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c');
+    css = css.trim_matches(whitespace);
     while let Some(comment) = css.strip_prefix("/*") {
-        css = comment.split_once("*/").map_or("", |(_, rest)| rest.trim());
+        css = comment.split_once("*/").map_or("", |(_, rest)| rest.trim_matches(whitespace));
     }
     // Strip trivia at token boundaries only. A quoted format can itself contain /*...*/.
     while let Some(comment) = css.strip_suffix("*/") {
         let Some((before, _)) = comment.rsplit_once("/*") else { break };
-        css = before.trim_end();
+        css = before.trim_end_matches(whitespace);
     }
     css
 }

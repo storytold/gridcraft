@@ -388,6 +388,11 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
     std::fs::write(&source, html.replace("<head>", "<head >")).unwrap();
     check(&open_file(), true);
 
+    // A real link following nested templates remains visible.
+    let templates = "<TeMpLaTe><template><script>'</template>'</script></template></TeMpLaTe>";
+    std::fs::write(&source, html.replace("<head>", &format!("<head>{templates}"))).unwrap();
+    check(&open_file(), true);
+
     // A title can quote markup without linking a companion file.
     let quoted = html.replace("<head>", "<head><title>").replace("</head>", "</title></head>");
     std::fs::write(&source, quoted).unwrap();
@@ -396,6 +401,7 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
     // Other document types and links outside the document directory cannot opt in.
     for other in [
         html.replace("<head>", "<!--<head>").replace("</head>", "</head>-->"),
+        html.replace("<head>", "<head><template><template></template>").replace("</head>", "</template></head>"),
         html.replace("Example.Sheet", "Example.Document"),
         html.replace("Example.Sheet", ".Sheet"),
         html.replace("href=stylesheet.css", "href=../stylesheet.css"),
@@ -425,6 +431,11 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
     check(&open_file(), true);
     std::fs::write(&stylesheet, r#".literal {mso-number-format:"@/*inside*/";}"#).unwrap();
     check(&open_file(), false);
+    // A nonbreaking space belongs to the selector, even before a trailing comment.
+    for (space, matches) in [("\u{a0}", false), (" \t\r\n\x0c", true)] {
+        std::fs::write(&stylesheet, literal.replace(".literal ", &format!(".literal{space}/*note*/"))).unwrap();
+        check(&open_file(), matches);
+    }
     let font = ".literal {font-weight:bold;}";
     for names in ["literal general", "general literal"] {
         std::fs::write(&source, html.replace("class=literal", &format!("class='{names}'"))).unwrap();
