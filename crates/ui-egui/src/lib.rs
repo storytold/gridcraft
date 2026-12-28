@@ -325,9 +325,11 @@ pub struct SheetApp {
     /// of quitting sets it when it begins, and AutoSave saves within them until it ends, also once
     /// the person has answered about a workbook.
     pub(crate) quit_within: Option<AgentRoots>,
-    /// The folders of the agent that asked a native window to close, until the close arrives as
-    /// the window's own close button does.
-    pub(crate) close_within: Option<AgentRoots>,
+    /// The folders of the agent that asked for the Close waiting in `viewport_commands`.
+    close_asked_within: Option<AgentRoots>,
+    /// The folders of the agent that asked each of these native windows to close, until the close
+    /// arrives as the window's own close button does.
+    close_within: std::collections::HashMap<egui::ViewportId, AgentRoots>,
     /// A pass since the last `before_input` applied control-channel input. The framework queues the links the
     /// passes click as requests that run at the next `before_input`, so this carries the input's origin to it.
     pub(crate) links_from_synthetic: bool,

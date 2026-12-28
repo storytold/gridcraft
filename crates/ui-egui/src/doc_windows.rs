@@ -238,7 +238,7 @@ impl DocWindows {
         }
         let window = *self.list.get(id)?;
         app.enter_window(window);
-        let within = crate::control::roots_to_go_on(app.close_within.take());
+        let within = app.close_arrived(self.viewports.viewport_id(id));
         gridcraft_engine::file_access::confine(within.as_ref(), || app.run_or_alert("window.close", json!({"window": window})));
         app.session.active_window()
     }

@@ -992,7 +992,7 @@ fn go_on_closing(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor) {
             // the quit goes on directly.
             app.continue_quit(ctx);
         } else {
-            app.close_within = app.quit_within.clone();
+            app.close_window_within(ctx.viewport_id(), app.quit_within.clone());
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     } else if let Some(close) = ed.then_close.take() {

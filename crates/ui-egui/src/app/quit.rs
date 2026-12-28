@@ -18,7 +18,7 @@ impl SheetApp {
         if self.native_windows {
             return CloseDecision::Hold;
         }
-        self.quit_within = crate::control::roots_to_go_on(self.close_within.take());
+        self.quit_within = self.close_arrived(egui::ViewportId::ROOT);
         // A cell still being edited is part of the workbook, as for File › Close.
         if !self.commit_edit(0, 0, false, false) {
             return CloseDecision::Hold;

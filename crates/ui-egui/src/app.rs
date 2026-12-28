@@ -50,7 +50,8 @@ impl SheetApp {
             synthetic_injected_at_pass: None,
             applying_synthetic: false,
             quit_within: None,
-            close_within: None,
+            close_asked_within: None,
+            close_within: Default::default(),
             links_from_synthetic: false,
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -358,9 +359,28 @@ impl SheetApp {
     }
 
     pub(crate) fn flush_viewport_commands(&mut self, ctx: &egui::Context) {
-        for command in self.viewport_commands.drain(..) {
+        for command in std::mem::take(&mut self.viewport_commands) {
+            if command == egui::ViewportCommand::Close {
+                let asked = self.close_asked_within.take();
+                self.close_window_within(ctx.viewport_id(), asked);
+            }
             ctx.send_viewport_cmd(command);
         }
+    }
+
+    /// Notes who asks native window `viewport` to close: the agent with these folders, or the
+    /// person (`None`).
+    pub(crate) fn close_window_within(&mut self, viewport: egui::ViewportId, asked: Option<crate::AgentRoots>) {
+        match asked {
+            Some(roots) => self.close_within.insert(viewport, roots),
+            None => self.close_within.remove(&viewport),
+        };
+    }
+
+    /// Native window `viewport`'s close arrived: the folders it goes on within, if an agent asked
+    /// for it or its input is being applied.
+    pub(crate) fn close_arrived(&mut self, viewport: egui::ViewportId) -> Option<crate::AgentRoots> {
+        control::roots_to_go_on(self.close_within.remove(&viewport))
     }
 }
 
