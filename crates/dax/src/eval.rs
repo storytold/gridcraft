@@ -4255,6 +4255,40 @@ impl<'a> Evaluator<'a> {
         for op in removal_ops {
             self.apply_filter_op(op, &mut filters, &empty, validate)?;
         }
+        // The part of each inherited correlation that is still in force: the columns the context
+        // still filters once the removals ran, minus the columns a sibling argument of this call
+        // replaces with a fresh filter. A column filtered again by a new filter no longer pairs
+        // with the other tables, so the re-check must not read it as the old restriction.
+        let inherited_correlations = if validate && !removal_ops.is_empty() { filters.active_correlations.len() } else { 0 };
+        let in_force: Vec<BTreeMap<usize, Vec<(usize, usize)>>> = {
+            let mut replaced: BTreeSet<(usize, usize)> = BTreeSet::new();
+            for op in filter_ops {
+                match op {
+                    FilterOp::Scalar { table, column, .. } => {
+                        replaced.insert((*table, *column));
+                    }
+                    FilterOp::Tuples { table, columns, .. } => replaced.extend(columns.iter().map(|column| (*table, *column))),
+                    _ => {}
+                }
+            }
+            filters.active_correlations[..inherited_correlations]
+                .iter()
+                .map(|correlation| {
+                    correlation
+                        .groups
+                        .iter()
+                        .filter_map(|(table, entries)| {
+                            let kept: Vec<(usize, usize)> = entries
+                                .iter()
+                                .filter(|(_, column)| filters.column_is_filtered(*table, *column) && !replaced.contains(&(*table, *column)))
+                                .copied()
+                                .collect();
+                            (!kept.is_empty()).then_some((*table, kept))
+                        })
+                        .collect()
+                })
+                .collect()
+        };
         let mut inherited = filters.clone();
         inherited.mark_inherited();
         filters.mark_inherited();
@@ -4268,28 +4302,14 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.apply_correlation_checks(filter_ops, &mut filters, &inherited, validate)?;
-        if validate && !removal_ops.is_empty() {
-            let correlations = filters.active_correlations.clone();
-            for correlation in correlations {
-                // Only the columns the context still filters carry the correlation: a removal that
-                // cleared the others leaves a filter with nothing to pair, and a single remaining
-                // table is an exact per-table filter.
-                let groups: BTreeMap<usize, Vec<(usize, usize)>> = correlation
-                    .groups
-                    .iter()
-                    .filter_map(|(table, entries)| {
-                        let kept: Vec<(usize, usize)> =
-                            entries.iter().filter(|(_, column)| filters.column_is_filtered(*table, *column)).copied().collect();
-                        (!kept.is_empty()).then_some((*table, kept))
-                    })
-                    .collect();
-                if groups.len() < 2 {
-                    continue;
-                }
-                let check =
-                    CorrelationCheck { filters: &filters, relationships: &filters.relationships, retain_inherited: correlation.retain_inherited };
-                reject_correlated_table_filter(self, &check, &correlation.table, &groups)?;
+        // Re-check what was inherited from the context: a single remaining table is an exact
+        // per-table filter, so only a correlation that still spans two tables is checked.
+        for (correlation, groups) in filters.active_correlations[..inherited_correlations].iter().zip(&in_force) {
+            if groups.len() < 2 {
+                continue;
             }
+            let check = CorrelationCheck { filters: &filters, relationships: &filters.relationships, retain_inherited: correlation.retain_inherited };
+            reject_correlated_table_filter(self, &check, &correlation.table, groups)?;
         }
         Ok(filters)
     }

@@ -388,13 +388,25 @@ mod inner {
                 })
                 .sum()
         };
-        close(number("BETA.DIST(0.8, 200, 5, TRUE)"), binomial_tail(0.8, 200, 5));
-        close(number("BETA.DIST(0.6, 1000, 1, TRUE)"), 0.6_f64.powi(1000));
-        close(number("BETA.DIST(0.75, 200, 1, TRUE)"), 0.75_f64.powi(200));
-        // Upper-half densities with shapes of 1e10 and above are the mirror image of the lower
-        // half, which evaluates without cancellation.
+        // `close` has an absolute floor of about 1e-21, which a zero result would satisfy: compare
+        // these tiny values by ratio.
+        let relative = |actual: f64, expected: f64| {
+            assert!(expected > 0.0 && (actual / expected - 1.0).abs() < 1e-9, "expected {expected:e}, got {actual:e}");
+        };
+        relative(number("BETA.DIST(0.8, 200, 5, TRUE)"), binomial_tail(0.8, 200, 5));
+        relative(number("BETA.DIST(0.6, 1000, 1, TRUE)"), 0.6_f64.powi(1000));
+        relative(number("BETA.DIST(0.75, 200, 1, TRUE)"), 0.75_f64.powi(200));
+        // Shapes above 1e6 keep the lower tail too: for beta = 1 the CDF is x^alpha, evaluated
+        // from the complementary coordinate the double x leaves.
+        let power = |x: f64, alpha: f64| (alpha * (-(1.0 - x)).ln_1p()).exp();
+        relative(number("BETA.DIST(0.99999, 10000000, 1, TRUE)"), power(0.99999, 1.0e7));
+        relative(number("BETA.DIST(0.9999954, 10000000, 1, TRUE)"), power(0.9999954, 1.0e7));
+        // Upper-half densities with huge shapes are the mirror image of the lower half, which
+        // evaluates without cancellation; off-centre points keep a nonzero density.
+        relative(number("BETA.DIST(0.75001, 30000000000, 10000000000, FALSE)"), number("BETA.DIST(0.24999, 10000000000, 30000000000, FALSE)"));
         close(number("BETA.DIST(0.75, 30000000000, 10000000000, FALSE)"), number("BETA.DIST(0.25, 10000000000, 30000000000, FALSE)"));
-        close(number("BETA.DIST(0.7501, 30000000000, 10000000000, FALSE)"), number("BETA.DIST(0.2499, 10000000000, 30000000000, FALSE)"));
+        // A coordinate that rounds to one keeps its density from the complementary coordinate.
+        relative(number("BETA.DIST(-15000, 1152921504606846976, 16384, FALSE, -1152921504606846976, 0)"), 4.154_248_469_310_762e-30);
     }
 
     #[test]

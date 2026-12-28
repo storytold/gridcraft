@@ -180,10 +180,11 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
                 return Err(domain("BETA.DIST", "the beta tail did not converge (non-finite result)"));
             }
             // A tail above one half leaves a small CDF that `1 - tail` cancels down to a few
-            // digits or to zero; read it directly when the lower fraction is representable. The
-            // rounding of `z` moves I_z(alpha, beta) by about `alpha * epsilon` relative, so a huge
-            // alpha keeps the complementary form.
-            let direct = if tail > 0.5 && z < 1.0 && alpha <= 1.0e6 { reg_inc_beta(z, alpha, beta) } else { f64::NAN };
+            // digits or to zero; read the lower tail directly instead, from its continued fraction
+            // below the mean. The leading factor takes its logarithms from the complementary
+            // coordinate, so the rounding of `z` does not move it by `alpha * epsilon` and no
+            // shape size forces the subtraction.
+            let direct = if tail > 0.5 && z < 1.0 { lower_tail_from_complement(alpha, beta, z, log_z, log_one_minus_z) } else { f64::NAN };
             if direct.is_finite() { direct.clamp(0.0, 1.0) } else { (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0) }
         } else if z > 0.0 && z < 1.0 {
             let value = reg_inc_beta(z, alpha, beta);
@@ -213,13 +214,19 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             let (sum_hi, sum_lo) = two_sum(alpha, beta);
             let sum = sum_hi + sum_lo;
             let total_sum = sum;
-            let product_hi = z * sum_hi;
-            let product_lo = z.mul_add(sum_hi, -product_hi);
-            let correction_hi = z * sum_lo;
-            let correction_lo = z.mul_add(sum_lo, -correction_hi);
+            // The displacement `z * sum - alpha` is `beta - (1 - z) * sum`: with a rounded
+            // coordinate the complementary one carries it exactly.
+            let (coordinate, target, sign) = if rounded_one { (complement_z, beta, -1.0) } else { (z, -alpha, 1.0) };
+            let product_hi = coordinate * sum_hi;
+            let product_lo = coordinate.mul_add(sum_hi, -product_hi);
+            let correction_hi = coordinate * sum_lo;
+            let correction_lo = coordinate.mul_add(sum_lo, -correction_hi);
             let (product_hi, product_lo) = double_double_sum(product_hi, product_lo, correction_hi, correction_lo);
-            let (residual_hi, residual_lo) = double_double_sum(product_hi, product_lo, -alpha, 0.0);
+            let (residual_hi, residual_lo) = double_double_sum(sign * product_hi, sign * product_lo, target, 0.0);
             let displacement = (residual_hi + residual_lo) / total_sum;
+            // The logarithms of `z` and `1 - z`, taken from the complementary coordinate when `z`
+            // rounds.
+            let (ln_z, ln_one_minus_z) = if rounded_one { (log_z, log_one_minus_z) } else { (z.ln(), (-z).ln_1p()) };
             let ratio_a = displacement * total_sum / alpha;
             let ratio_b = -displacement * total_sum / beta;
             // Near the mean, use f(x)=ln(1+x)-x for both ratios; the linear terms cancel
@@ -228,12 +235,12 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             let log_center = if ratio_a.abs() < 0.25 && ratio_b.abs() < 0.25 {
                 alpha * ln1p_minus_x(ratio_a) + beta * ln1p_minus_x(ratio_b)
             } else {
-                alpha * (z.ln() + (sum / alpha).ln()) + beta * ((-z).ln_1p() + (sum / beta).ln())
+                alpha * (ln_z + (sum / alpha).ln()) + beta * (ln_one_minus_z + (sum / beta).ln())
             };
             let inv_a = 1.0 / alpha;
             let inv_b = 1.0 / beta;
             let inv_s = 1.0 / sum;
-            log_center - z.ln() - (-z).ln_1p() - 0.5 * (2.0 * PI).ln() - 0.5 * (sum.ln() - alpha.ln() - beta.ln()) - (inv_a + inv_b - inv_s) / 12.0
+            log_center - ln_z - ln_one_minus_z - 0.5 * (2.0 * PI).ln() - 0.5 * (sum.ln() - alpha.ln() - beta.ln()) - (inv_a + inv_b - inv_s) / 12.0
                 + (inv_a * inv_a * inv_a + inv_b * inv_b * inv_b - inv_s * inv_s * inv_s) / 360.0
         } else {
             let (log_z, log_one_minus_z) = if z > 0.0 && z < 1.0 && !rounded_one { (z.ln(), (-z).ln_1p()) } else { (log_z, log_one_minus_z) };
@@ -1550,6 +1557,25 @@ fn erfc(x: f64) -> f64 {
         return 1.0 - erf(x);
     }
     if x > 0.0 { reg_gamma_q(0.5, x * x) } else { 1.0 + reg_gamma_p(0.5, x * x) }
+}
+
+/// The lower regularized incomplete beta I_z(a, b) read from its continued fraction, with the
+/// leading factor built from caller-supplied logarithms of `z` and `1 - z`. Valid only below the
+/// mean `(a + 1) / (a + b + 2)`, where the fraction converges; returns NaN elsewhere (and for the
+/// shape combinations `reg_inc_beta` refuses), so the caller keeps the complementary form.
+fn lower_tail_from_complement(a: f64, b: f64, z: f64, log_z: f64, log_one_minus_z: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() || a <= 0.0 || b <= 0.0 || !(z > 0.0 && z < 1.0) {
+        return f64::NAN;
+    }
+    if a.max(b) > 1.0e6 && a.min(b) > 100.0 {
+        return f64::NAN;
+    }
+    if z >= (a + 1.0) / (a + b + 2.0) {
+        return f64::NAN;
+    }
+    let cf = beta_cf(a, b, z);
+    let log_value = -ln_beta(a, b) + a * log_z + b * log_one_minus_z + cf.ln() - a.ln();
+    if cf.is_finite() && cf > 0.0 && log_value.is_finite() { log_value.exp() } else { f64::NAN }
 }
 
 /// Regularized incomplete beta I_x(a, b).

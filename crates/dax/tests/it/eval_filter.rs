@@ -4400,6 +4400,21 @@ mod inner {
             let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
             assert_eq!(evaluator.evaluate(&bound).expect("a cleared correlation is not rechecked"), Scalar::Integer(3), "{removal}");
         }
+        // A column the same call removes and filters again carries a fresh, independent filter:
+        // Channel = "B" and Color in {red, blue} count both B rows, whatever the old pairs were.
+        for removal in ["ALL(Sales), Sales[Channel] = \"B\"", "REMOVEFILTERS(Sales[Year]), Sales[Channel] = \"B\""] {
+            let source = format!(
+                "CALCULATE(CALCULATE(CALCULATE(COUNTROWS(Sales), {removal}), SUMMARIZE(Sales, Sales[Channel], Product[Color])), Sales[Year] = 2024)"
+            );
+            let expr = parse_expression(&source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            assert_eq!(evaluator.evaluate(&bound).expect("a replaced column is not rechecked"), Scalar::Integer(2), "{removal}");
+        }
+        // A later calculation that filters the removed column again must not revive the old pairs.
+        let source = "CALCULATE(CALCULATE(CALCULATE(CALCULATE(COUNTROWS(Sales), Sales[Channel] = \"B\", REMOVEFILTERS(Sales[Year])), ALL(Sales)), SUMMARIZE(Sales, Sales[Channel], Product[Color])), Sales[Year] = 2024)";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        assert_eq!(evaluator.evaluate(&bound).expect("the cleared pairs stay cleared"), Scalar::Integer(2));
     }
 
     #[test]
