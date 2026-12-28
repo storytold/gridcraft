@@ -627,6 +627,34 @@ impl Writes {
         None
     }
 
+    /// A measure removed by a rename must not come back when a later equal-name claim holds the
+    /// name of the measure now at that position: the claim owns the name, so the rename rollback
+    /// is superseded (CodeRabbit, #3412).
+    fn claimed_name_blocker(&self, change: &Change, model: &Option<DataModel>) -> Option<Blocker> {
+        let Entity::Measure(Some(removed)) = &change.before else { return None };
+        let occupant = model.as_ref()?.measures.get(change.at)?;
+        if occupant.name.eq_ignore_ascii_case(&removed.name)
+            || occupant.table != removed.table
+            || occupant.formula != removed.formula
+            || occupant.format != removed.format
+        {
+            return None;
+        }
+        let mut wait: Option<u64> = None;
+        let mut permanent = false;
+        for (key, id) in &self.current {
+            if !matches!(key, Key::MeasureName(name) if name.eq_ignore_ascii_case(&occupant.name)) || *id <= change.write {
+                continue;
+            }
+            if self.is_live(*id) {
+                wait = Some(wait.map_or(*id, |current| current.max(*id)));
+            } else if self.permanent.contains(id) {
+                permanent = true;
+            }
+        }
+        if let Some(id) = wait { Some(Blocker::Wait(id)) } else { permanent.then_some(Blocker::Superseded) }
+    }
+
     /// Whether a date-mark restore already waiting on this write makes these rows valid: when a
     /// load's row inverse and date-mark inverse validate each other, applying this write first
     /// breaks the cycle (CodeRabbit, #3412).
@@ -965,6 +993,9 @@ impl Writes {
                 // A later equal-name claim owns the name: an earlier rename must not invert it
                 // (CodeRabbit, #3412).
                 if let Some(blocker) = self.parent_blocker(change, &Key::MeasureName(lower.clone())) {
+                    return Some(blocker);
+                }
+                if let Some(blocker) = self.claimed_name_blocker(change, model) {
                     return Some(blocker);
                 }
                 for key in [Key::MeasureFormula(lower.clone()), Key::MeasureFormat(lower)] {
