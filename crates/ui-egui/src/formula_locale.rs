@@ -334,33 +334,30 @@ mod tests {
         let mismatched_array_rows = "={1;2\\3}";
 
         for (locale, language) in [(FormulaLocale::Es, Language::Es), (FormulaLocale::Pl, Language::Pl)] {
+            let rejection = |text: &str, reason: &str| {
+                language.tr_fill("Formula “{formula}” was rejected: {reason}.", &[("formula", text), ("reason", reason)])
+            };
             let too_long_error = canonical(&too_long, locale, &workbook, 0, cell).unwrap_err();
             assert_eq!(too_long_error.pos, 0);
             let message = entry_error(&too_long, &too_long_error, locale, language);
-            assert!(message.starts_with("Formula “"), "untranslated English fallback: {message}");
-            assert!(message.contains(&format!("{}-character limit", formula::MAX_FORMULA_LEN)), "{message}");
-            assert!(!message.contains("character 2"), "{message}");
-            assert!(!message.contains("charakter 2"), "{message}");
-            assert!(!message.contains("znaku 2"), "{message}");
+            let limit = formula::MAX_FORMULA_LEN.to_string();
+            let reason = language.tr_fill("The formula exceeds the {limit}-character limit", &[("limit", &limit)]);
+            assert_eq!(message, rejection(&too_long, &reason));
 
             let too_deep_error = canonical(&too_deep, locale, &workbook, 0, cell).unwrap_err();
             assert_eq!(too_deep_error.msg, "formula is nested too deeply");
             let message = entry_error(&too_deep, &too_deep_error, locale, language);
-            assert!(message.starts_with("Formula “"), "untranslated English fallback: {message}");
-            assert!(message.contains("The formula is nested too deeply."), "{message}");
-            assert!(!message.contains("character 2"), "{message}");
+            assert_eq!(message, rejection(&too_deep, language.tr("The formula is nested too deeply")));
 
             let too_many_error = formula::parse_input(&too_many_arguments, locale, |_| false).unwrap_err();
             assert_eq!(too_many_error.msg, "too many arguments");
             let message = entry_error(&too_many_arguments, &too_many_error, locale, language);
-            assert!(message.contains("The formula has too many arguments."), "{message}");
-            assert!(!message.contains("character 2"), "{message}");
+            assert_eq!(message, rejection(&too_many_arguments, language.tr("The formula has too many arguments")));
 
             let array_error = formula::parse_input(mismatched_array_rows, locale, |_| false).unwrap_err();
             assert_eq!(array_error.msg, "array rows must have the same length");
             let message = entry_error(mismatched_array_rows, &array_error, locale, language);
-            assert!(message.contains("Array rows must have the same length."), "{message}");
-            assert!(!message.contains("character 2"), "{message}");
+            assert_eq!(message, rejection(mismatched_array_rows, language.tr("Array rows must have the same length")));
         }
     }
 
@@ -386,7 +383,9 @@ mod tests {
                 assert_eq!(error.pos, 0, "{text}");
                 let message = entry_error(text, &error, locale, language);
                 assert!(message.contains(&format!("{position_word} 4")), "{message}");
-                assert!(message.ends_with("Reason: The formula ends before the expression is complete."), "English fallback label/reason: {message}");
+                let reason = language.tr("The formula ends before the expression is complete");
+                let suffix = language.tr_fill("Reason: {reason}.", &[("reason", reason)]);
+                assert!(message.ends_with(&suffix), "{message}");
                 assert!(!message.contains("unexpected end of formula"), "{message}");
             }
         }
