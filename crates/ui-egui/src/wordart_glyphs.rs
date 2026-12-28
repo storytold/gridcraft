@@ -72,12 +72,7 @@ pub(crate) fn outlines(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Gl
 }
 
 /// [`outlines`] drawing from a shared [`OutlineBudget`].
-pub(crate) fn outlines_with_budget(
-    defs: &FontDefinitions,
-    family: &FontFamily,
-    glyphs: &[Glyph],
-    budget: &mut OutlineBudget,
-) -> Vec<GlyphShape> {
+pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph], budget: &mut OutlineBudget) -> Vec<GlyphShape> {
     let Some(chain) = defs.families.get(family) else { return Vec::new() };
     let faces: Vec<(&[u8], u32)> = chain.iter().filter_map(|key| defs.font_data.get(key).map(|data| (data.bytes(), data.index))).collect();
     if faces.is_empty() {
@@ -395,7 +390,8 @@ mod tests {
         // label with thousands of letters cannot drive unbounded extraction and retained geometry.
         let defs = defs();
         let family = FontFamily::Name(theme::CELL.into());
-        let glyphs: Vec<Glyph> = (0..2_000).map(|i| Glyph { ch: 'o', origin: Pos2::new((i % 100) as f32 * 12.0, (i / 100) as f32 * 20.0), size: 30.0 }).collect();
+        let glyphs: Vec<Glyph> =
+            (0..2_000).map(|i| Glyph { ch: 'o', origin: Pos2::new((i % 100) as f32 * 12.0, (i / 100) as f32 * 20.0), size: 30.0 }).collect();
         assert!(outlines_bounded(&defs, &family, &glyphs).is_none(), "the whole label exceeds the shared budget");
         let few: Vec<Glyph> = "Word".chars().enumerate().map(|(i, ch)| Glyph { ch, origin: Pos2::new(i as f32 * 20.0, 40.0), size: 44.0 }).collect();
         let shapes = outlines_bounded(&defs, &family, &few).expect("a short label fits the budget");

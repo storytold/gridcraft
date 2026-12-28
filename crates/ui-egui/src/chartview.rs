@@ -1212,6 +1212,50 @@ pub(crate) mod tests {
         assert!(checked, "every vertex moved exactly with the card's projection");
     }
 
+    #[test]
+    fn a_removed_3d_wordart_outline_is_not_recreated_in_the_canvas() {
+        use gridcraft_core::CellRef;
+        use gridcraft_engine::model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+
+        let mut wb = Workbook::new();
+        let shape = Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: CellRef::new(0, 0), width: 200.0, height: 60.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "A".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d { format: Sp3d::default(), scene: None }),
+                text_color: Some(Color::Rgb(0x112233)),
+                outline_removed: true,
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        };
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::pinned_font_definitions());
+        let mut painted: Vec<(String, Option<Color32>)> = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let p = ui.painter();
+                paint_shape_text(p, &wb, &shape, Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 60.0)), 1.0);
+            });
+            out.textures_delta.clear();
+            painted = out
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.override_text_color)),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert_eq!(painted.len(), 1, "only the configured text paints, no regenerated outline copies: {painted:?}");
+        assert_eq!(painted[0].1, Some(Color32::from_rgb(0x11, 0x22, 0x33)), "the configured text colour stays visible");
+    }
+
     /// The production measure is not monotone for labels with a line break: egui lays the text out
     /// line by line, so ending a prefix with `\n…` can be narrower than the shorter `iii…`. The
     /// chart's label fitting must not assume otherwise (#1152).

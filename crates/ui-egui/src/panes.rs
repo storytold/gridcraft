@@ -512,14 +512,9 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
         // existing value outside the slider's range (an imported 600 pt) is shown as it is, not
         // clamped back and sent as a change the moment the pane opens.
         let extrusion = td.format.extrusion_height.unwrap_or(6.0);
-        if let Some(v) = drag_commit_f32(
-            ui,
-            wordart_draft("wordart_3d_depth", target, None),
-            extrusion,
-            0.0..=400.0,
-            format!("{} ", lang.tr("Depth")),
-            " pt",
-        ) {
+        if let Some(v) =
+            drag_commit_f32(ui, wordart_draft("wordart_3d_depth", target, None), extrusion, 0.0..=400.0, format!("{} ", lang.tr("Depth")), " pt")
+        {
             td.format.extrusion_height = Some(v);
             changed = true;
         }
@@ -598,21 +593,15 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
             let mut r_changed = false;
             // A stored rotation outside ±90° (an import) shows as it is instead of being clamped
             // back; each drag commits one `shape.set3D` when it stops.
-            if let Some(x) =
-                drag_commit_i32(ui, wordart_draft("wordart_3d_rx", target, None), rotation.x.round() as i32, -90..=90, "° X")
-            {
+            if let Some(x) = drag_commit_i32(ui, wordart_draft("wordart_3d_rx", target, None), rotation.x.round() as i32, -90..=90, "° X") {
                 rotation.x = x as f32;
                 r_changed = true;
             }
-            if let Some(y) =
-                drag_commit_i32(ui, wordart_draft("wordart_3d_ry", target, None), rotation.y.round() as i32, -90..=90, "° Y")
-            {
+            if let Some(y) = drag_commit_i32(ui, wordart_draft("wordart_3d_ry", target, None), rotation.y.round() as i32, -90..=90, "° Y") {
                 rotation.y = y as f32;
                 r_changed = true;
             }
-            if let Some(z) =
-                drag_commit_i32(ui, wordart_draft("wordart_3d_rz", target, None), rotation.z.round() as i32, -90..=90, "° Z")
-            {
+            if let Some(z) = drag_commit_i32(ui, wordart_draft("wordart_3d_rz", target, None), rotation.z.round() as i32, -90..=90, "° Z") {
                 rotation.z = z as f32;
                 r_changed = true;
             }
@@ -778,12 +767,9 @@ mod tests {
 
     #[test]
     fn wordart_drafts_are_scoped_to_their_workbook_sheet_and_shape() {
-        let (here, other_shape, other_sheet, other_doc) =
-            ((0, 10, 20, 1), (0, 10, 20, 2), (0, 10, 21, 1), (0, 11, 20, 1));
-        let keys: Vec<_> = [here, other_shape, other_sheet, other_doc]
-            .into_iter()
-            .map(|target| wordart_draft("wordart_3d_depth", target, None))
-            .collect();
+        let (here, other_shape, other_sheet, other_doc) = ((0, 10, 20, 1), (0, 10, 20, 2), (0, 10, 21, 1), (0, 11, 20, 1));
+        let keys: Vec<_> =
+            [here, other_shape, other_sheet, other_doc].into_iter().map(|target| wordart_draft("wordart_3d_depth", target, None)).collect();
         for (i, a) in keys.iter().enumerate() {
             for b in &keys[i + 1..] {
                 assert_ne!(a, b, "a draft never collides across workbooks, sheets or shapes");

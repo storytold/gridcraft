@@ -153,7 +153,7 @@ fn flat_text_outline_reach_scales_with_the_print_scale() {
         sh.shapes.push(Shape {
             id: 1,
             kind: ShapeKind::TextBox,
-            anchor: Anchor { cell: CellRef::new(1, 2), dx: 3, width: 120.0, height: 40.0, ..Anchor::default() },
+            anchor: Anchor { cell: CellRef::new(1, 2), dx: 3.0, width: 120.0, height: 40.0, ..Anchor::default() },
             fill: Color::Auto,
             line: Color::Auto,
             text: "A".into(),
@@ -226,6 +226,33 @@ fn a_non_text_shape_camera_does_not_expand_the_print_range() {
 }
 
 #[test]
+fn equation_latex_source_does_not_expand_the_print_range() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let range = |text: String| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_value(CellRef::new(1, 2), gridcraft_core::Value::Number(1.0));
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::Equation,
+                anchor: Anchor { cell: CellRef::new(1, 2), width: 40.0, height: 40.0, ..Anchor::default() },
+                fill: Color::Auto,
+                line: Color::Auto,
+                text,
+                format: ShapeFormat::default(),
+                rotation: 0.0,
+                math: Default::default(),
+            });
+        }
+        super::layout::print_range(wb.sheet(0).unwrap()).unwrap()
+    };
+    let short = range("x".into());
+    let long = range(format!("x{}", "\n".repeat(200)));
+    assert_eq!(short, long, "the equation's LaTeX source is not measured as wrapped text");
+}
+
+#[test]
 fn removed_3d_wordart_outline_does_not_expand_the_print_range() {
     use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, ShapeTextAlign, Sp3d};
     let range = |removed: bool| {
@@ -243,7 +270,7 @@ fn removed_3d_wordart_outline_does_not_expand_the_print_range() {
                 format: ShapeFormat {
                     align: Some(ShapeTextAlign::Left),
                     outline_removed: removed,
-                    three_d: Some(Shape3d { format: Sp3d::default(), scene: None }),
+                    three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() }, scene: None }),
                     ..ShapeFormat::default()
                 },
                 rotation: 0.0,

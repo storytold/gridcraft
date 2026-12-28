@@ -375,6 +375,44 @@ fn the_generated_outline_marker_survives_a_second_round_trip() {
 }
 
 #[test]
+fn explicit_outline_removal_survives_while_wordart_is_flat() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.outline_removed = true;
+    shape.format.text_outline = None;
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let bytes = crate::write_xlsx(&wb).unwrap();
+    let (back, _) = crate::read_xlsx(&bytes).unwrap();
+    let fmt = &back.sheet(0).unwrap().shapes[0].format;
+    assert!(fmt.outline_removed, "the removal marker survives a flat save and reopen");
+    assert!(fmt.text_outline.is_none(), "no outline was written for the removed outline");
+    // Re-enabling 3-D after the round trip still respects the explicit removal.
+    let mut round = back;
+    round.sheet_mut(0).unwrap().shapes[0].format.three_d = Some(Shape3d::default());
+    let xml = drawing_xml(&crate::write_xlsx(&round).unwrap());
+    assert!(!xml.contains("1F3864"), "enabling 3-D does not regenerate the removed outline: {xml}");
+}
+
+#[test]
+fn outline_removed_3d_wordart_keeps_its_text_fill_visible() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(Some(Shape3d { format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() }, scene: None }));
+    shape.format.outline_removed = true;
+    shape.format.text_outline = None;
+    shape.format.text_color = Some(Color::Rgb(0x112233));
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let bytes = crate::write_xlsx(&wb).unwrap();
+    let xml = drawing_xml(&bytes);
+    assert!(!xml.contains("1F3864"), "the removed generated outline is not written: {xml}");
+    assert!(xml.contains("srgbClr val=\"112233\""), "the configured text colour is filled: {xml}");
+    assert!(!xml.contains("<a:alpha val=\"0\"/>"), "the text fill is not made transparent without an outline: {xml}");
+    let (back, _) = crate::read_xlsx(&bytes).unwrap();
+    let fmt = &back.sheet(0).unwrap().shapes[0].format;
+    assert!(fmt.outline_removed);
+    assert_eq!(fmt.text_outline, None);
+}
+
+#[test]
 fn an_omitted_bevel_dimension_uses_the_six_point_default() {
     let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
 <xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1828800" cy="571500"/><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="WordArt 1"/><xdr:cNvSpPr/></xdr:nvSpPr>

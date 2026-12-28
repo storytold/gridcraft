@@ -407,8 +407,11 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
             let w = l.attr_f64("w").filter(|w| w.is_finite()).map_or(0.75, |w| (w / 12700.0).clamp(0.0, 100.0)) as f32;
             Some((c, w))
         });
-        // The writer's own marker: this outline was generated for 3-D WordArt, not authored.
-        f.generated_outline = r.child("extLst").is_some_and(|e| e.kids("ext").any(|x| x.attr("uri") == Some(GENERATED_OUTLINE_URI)));
+        // The writer's own markers: this outline was generated for 3-D WordArt, not authored, and
+        // an explicit removal is preserved independently of whether 3-D is currently enabled.
+        let ext = r.child("extLst");
+        f.generated_outline = ext.is_some_and(|e| e.kids("ext").any(|x| x.attr("uri") == Some(GENERATED_OUTLINE_URI)));
+        f.outline_removed = ext.is_some_and(|e| e.kids("ext").any(|x| x.attr("uri") == Some(OUTLINE_REMOVED_URI)));
     }
     f
 }
@@ -418,6 +421,9 @@ const EMU_PER_PT: f64 = 12_700.0;
 
 /// Extension URI marking a run's navy outline as generated for 3-D WordArt by this writer.
 const GENERATED_OUTLINE_URI: &str = "{6E4C1B0A-5A7D-4D2E-9E6B-3F1C2A8D7E10}";
+/// Extension URI marking an explicit WordArt outline removal (`wordArt.set outline:false`),
+/// serialized even while 3-D is disabled so save/reopen does not re-enable the generated outline.
+const OUTLINE_REMOVED_URI: &str = "{7B1D4E62-2C9A-4F83-A6D0-91E5C3B78F22}";
 
 /// A shape's 3-D format from its `xdr:spPr` (`a:scene3d`/`a:sp3d`), or `None` when it has none.
 fn read_shape_3d(sp: &El) -> Option<Shape3d> {
@@ -1113,6 +1119,8 @@ fn run_props(f: &ShapeFormat, theme: &Theme, wordart_3d: bool) -> (String, Strin
     let generating_outline = wordart_3d && f.text_outline.is_none() && !f.outline_removed;
     // The provenance marker travels with an existing generated outline on later saves too.
     let marks_generated = wordart_3d && (generating_outline || f.generated_outline);
+    let marks_removed = f.outline_removed;
+    let effective_outline = generating_outline || f.text_outline.as_ref().is_some_and(|(c, _)| srgb(c, theme).is_some());
     if generating_outline {
         // Excel draws WordArt's 3-D form from the text outline: without one the shape's
         // `a:sp3d` has no letters to extrude and the text stays flat.
@@ -1124,7 +1132,7 @@ fn run_props(f: &ShapeFormat, theme: &Theme, wordart_3d: bool) -> (String, Strin
         let emu = (w.clamp(0.0, 100.0) * 12700.0).round() as u32;
         let _ = write!(body, "<a:ln w=\"{emu}\"><a:solidFill>{c}</a:solidFill></a:ln>");
     }
-    if wordart_3d {
+    if wordart_3d && effective_outline {
         // WordArt's 3-D form is the extruded text outline; an opaque text fill would hide it, so
         // the fill is transparent — alpha 0 rather than noFill when a colour was chosen, because
         // the reader takes the text colour from solidFill and a bare noFill would drop it.
@@ -1146,13 +1154,20 @@ fn run_props(f: &ShapeFormat, theme: &Theme, wordart_3d: bool) -> (String, Strin
     if let Some(font) = &f.font {
         let _ = write!(body, "<a:latin typeface=\"{}\"/>", esc_attr(font));
     }
-    if marks_generated {
-        // Provenance marker in a schema-valid extension slot, so a reopen can tell the
-        // generated stroke from an authored outline of the same colour and width.
-        let _ = write!(
-            body,
-            "<a:extLst><a:ext uri=\"{GENERATED_OUTLINE_URI}\"><a14:gcOutline xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\"/></a:ext></a:extLst>"
-        );
+    if marks_generated || marks_removed {
+        // Provenance/removal markers in a schema-valid extension slot, so a reopen can tell the
+        // generated stroke from an authored outline and keep an explicit removal while flat.
+        body.push_str("<a:extLst>");
+        if marks_generated {
+            let _ = write!(
+                body,
+                "<a:ext uri=\"{GENERATED_OUTLINE_URI}\"><a14:gcOutline xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\"/></a:ext>"
+            );
+        }
+        if marks_removed {
+            let _ = write!(body, "<a:ext uri=\"{OUTLINE_REMOVED_URI}\"/>");
+        }
+        body.push_str("</a:extLst>");
     }
     (attrs, body)
 }
