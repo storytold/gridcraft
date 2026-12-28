@@ -47,6 +47,8 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             let default_size = vec2(230.0, 220.0);
             let desired = size.unwrap_or(default_size);
             ui.set_width(desired.x.min(room.x));
+            // The area starts with its previous size. Let the list grow beyond that frame.
+            ui.set_max_height(room.y);
             let ascending = ui.button("↑  Sort Ascending");
             if ascending.clicked() {
                 let _ = app.run("data.sortAscending", json!({"column": col_to_letters(col)}));
@@ -105,13 +107,15 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             let footer = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y;
             let max_height = (room.y - header - footer).max(0.0);
             let height = desired.y.min(max_height);
-            let list = egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(height).auto_shrink([false, size.is_none()]).show(ui, |ui| {
+            egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(height).auto_shrink([false, size.is_none()]).show(ui, |ui| {
                 for c in checks.iter_mut().filter(|c| matches(&c.label)) {
                     if ui.checkbox(&mut c.checked, c.label.as_str()).changed() {
                         edited = true;
                     }
                 }
             });
+            // ScrollAreaOutput::inner_rect describes the viewport before auto-shrink.
+            let list_height = ui.min_rect().height() - header;
             if edited && app.grid.filter_narrow_search {
                 if needle.is_empty() {
                     app.grid.filter_narrow_search = false;
@@ -189,7 +193,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 });
                 ui.ctx().request_repaint();
             } else if drag.dragged() {
-                let current = vec2(ui.min_rect().width(), list.inner_rect.height());
+                let current = vec2(ui.min_rect().width(), list_height);
                 let next = current + drag.drag_delta();
                 // An auto-sized list can already be shorter than the usual drag minimum.
                 let bounded = vec2(next.x.max(default_size.x).min(room.x), next.y.max(current.y.min(80.0)).min(max_height));
