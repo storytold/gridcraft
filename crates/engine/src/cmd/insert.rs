@@ -257,6 +257,38 @@ fn block(s: &Session, p: &Json) -> Result<RangeRef> {
 
 /// Rejects invalid formatting before a command mutates chart state or consumes undo history.
 /// Bounds on optional values and collection sizes also protect rendering and serialized output.
+/// Decoded bytes of every chart-picture fill the format carries (surfaces, text roles and label
+/// blocks). The XLSX reader bounds an inline picture payload by the same persistence limit.
+fn format_picture_bytes(format: &gridcraft_model::ChartFormat) -> usize {
+    fn text_picture(text: &gridcraft_model::ChartTextFormat) -> usize {
+        text.picture.as_ref().map_or(0, |p| p.data.len())
+    }
+    fn labels_pictures(labels: &gridcraft_model::ChartDataLabels) -> usize {
+        let mut total = labels.fill.picture.as_ref().map_or(0, |p| p.data.len()) + text_picture(&labels.text);
+        for point in labels.points.values() {
+            total = total.saturating_add(point.fill.picture.as_ref().map_or(0, |p| p.data.len()));
+            total = total.saturating_add(text_picture(&point.text));
+        }
+        total
+    }
+    let mut total = format.chart_area.picture.as_ref().map_or(0, |p| p.data.len());
+    total = total.saturating_add(format.plot_area.picture.as_ref().map_or(0, |p| p.data.len()));
+    total = total.saturating_add(format.legend.picture.as_ref().map_or(0, |p| p.data.len()));
+    for text in format.text.values() {
+        total = total.saturating_add(text_picture(text));
+    }
+    if let Some(labels) = &format.data_label_options {
+        total = total.saturating_add(labels_pictures(labels));
+    }
+    for series in format.series.values() {
+        total = total.saturating_add(series.picture.as_ref().map_or(0, |p| p.data.len()));
+        if let Some(labels) = &series.data_labels {
+            total = total.saturating_add(labels_pictures(labels));
+        }
+    }
+    total
+}
+
 fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     if f.alt_title.as_ref().is_some_and(|title| title.chars().count() > 255)
         || f.alt_description.as_ref().is_some_and(|description| description.chars().count() > 32_767)
@@ -283,6 +315,14 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
         })
     {
         return Err(bad(cmd, "Invalid chart text format"));
+    }
+    // Chart pictures may travel inline in the ChartEx extension, so the whole format's picture
+    // bytes share the XLSX reader's persistence bound.
+    if format_picture_bytes(f) > gridcraft_model::MAX_CHART_PICTURE_BYTES {
+        return Err(bad(
+            cmd,
+            format!("Chart pictures are larger than the {} MB chart limit", gridcraft_model::MAX_CHART_PICTURE_BYTES / (1024 * 1024)),
+        ));
     }
     let width_ok = |v: Option<f32>| v.is_none_or(|v| v.is_finite() && (0.0..=20.0).contains(&v));
     // Data-label blocks carry their own text formats and fill surfaces (chart-wide, series-local

@@ -761,11 +761,6 @@ fn probe_picture(data: &[u8], mime: &str) -> Option<(u32, u32, image::ImageForma
     Some((w, h, format))
 }
 
-fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
-    let (_, _, format) = probe_picture(data, mime)?;
-    decode_probed(data, mime, format)
-}
-
 fn decode_probed(data: &[u8], mime: &str, format: image::ImageFormat) -> Option<image::RgbaImage> {
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();

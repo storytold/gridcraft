@@ -1,7 +1,7 @@
 //! Chart tools facade: shared selection snapshot and stable crate-level entry points.
 use crate::SheetApp;
 use crate::chartview::ChartElement;
-use gridcraft_engine::model::{Chart, ChartFormat, ChartKind, LegendPos};
+use gridcraft_engine::model::{Chart, ChartFormat, ChartKind, ChartTextFill, LegendPos};
 
 mod menus;
 
@@ -64,7 +64,9 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
         ChartElement::DataLabels => {
             // Pane-set label fonts, colours and fills live outside the text role: clear the
             // appearance overrides of the chart-wide options and every point, keeping the label
-            // content settings (what is shown, position, format, delete) intact.
+            // content settings (what is shown, position, format, delete) intact. Imported
+            // series-local label blocks are applied after the chart-wide style, so their
+            // appearance is cleared as well (their content and per-point settings stay).
             format.text.remove("data_labels");
             if let Some(options) = format.data_label_options.as_mut() {
                 options.text = Default::default();
@@ -72,6 +74,16 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
                 for point in options.points.values_mut() {
                     point.text = Default::default();
                     point.fill = Default::default();
+                }
+            }
+            for style in format.series.values_mut() {
+                if let Some(labels) = style.data_labels.as_mut() {
+                    labels.text = Default::default();
+                    labels.fill = Default::default();
+                    for point in labels.points.values_mut() {
+                        point.text = Default::default();
+                        point.fill = Default::default();
+                    }
                 }
             }
         }
@@ -268,7 +280,15 @@ pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement, kind: 
 /// Sets the selected element's text colour; returns whether the element has modelled text.
 pub(crate) fn set_text_color(format: &mut ChartFormat, element: ChartElement, color: [u8; 4]) -> bool {
     let Some(role) = text_role(element) else { return false };
-    format.text.entry(role.into()).or_default().color = Some(color);
+    // An explicit Text Fill colour is a local Solid choice: it suppresses an inherited
+    // chart-wide picture/gradient/pattern and clears competing local fills.
+    let fill_choice = if color[3] == 0 { ChartTextFill::None } else { ChartTextFill::Solid };
+    let style = format.text.entry(role.into()).or_default();
+    style.color = Some(color);
+    style.gradient = None;
+    style.pattern = None;
+    style.picture = None;
+    style.fill_choice = Some(fill_choice);
     // The renderer overlays `data_label_options.text` on the `data_labels` role: when the pane
     // has set a label-owned colour there, a WordArt preset or palette pick must update it too
     // or the visible labels keep the old colour.
@@ -276,6 +296,10 @@ pub(crate) fn set_text_color(format: &mut ChartFormat, element: ChartElement, co
         && let Some(options) = format.data_label_options.as_mut()
     {
         options.text.color = Some(color);
+        options.text.gradient = None;
+        options.text.pattern = None;
+        options.text.picture = None;
+        options.text.fill_choice = Some(fill_choice);
     }
     true
 }
@@ -521,6 +545,32 @@ mod tests {
     }
 
     #[test]
+    fn text_fill_colour_records_an_explicit_choice_and_clears_competing_fills() {
+        use gridcraft_engine::model::{ChartDataLabels, ChartGradient, ChartPictureFill};
+        let mut format = ChartFormat::default();
+        let style = format.text.entry("title".into()).or_default();
+        style.gradient = Some(ChartGradient::two_stop([1, 1, 1, 255], [2, 2, 2, 255]));
+        style.picture = Some(ChartPictureFill { data: std::sync::Arc::new(vec![1]), mime: "image/png".into(), ..Default::default() });
+        format.data_label_options = Some(ChartDataLabels {
+            text: gridcraft_engine::model::ChartTextFormat {
+                picture: Some(ChartPictureFill { data: std::sync::Arc::new(vec![1]), mime: "image/png".into(), ..Default::default() }),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert!(set_text_color(&mut format, ChartElement::Title, [10, 20, 30, 255]));
+        let title = &format.text["title"];
+        assert_eq!(title.color, Some([10, 20, 30, 255]));
+        assert_eq!(title.fill_choice, Some(ChartTextFill::Solid), "a Text Fill colour is a local Solid choice");
+        assert!(title.gradient.is_none() && title.picture.is_none(), "competing local fills are cleared");
+        assert!(set_text_color(&mut format, ChartElement::DataLabels, [1, 2, 3, 255]));
+        let options = format.data_label_options.as_ref().unwrap();
+        assert_eq!(options.text.fill_choice, Some(ChartTextFill::Solid));
+        assert_eq!(options.text.color, Some([1, 2, 3, 255]));
+        assert!(options.text.picture.is_none(), "the label-owned picture is cleared too");
+    }
+
+    #[test]
     fn a_data_label_text_colour_reaches_the_label_block() {
         use gridcraft_engine::model::ChartDataLabels;
         let mut format = ChartFormat { data_label_options: Some(ChartDataLabels::default()), ..Default::default() };
@@ -539,6 +589,38 @@ mod tests {
         assert!(clear_line(&mut format, ChartElement::Series(0), ChartKind::Doughnut));
         assert_eq!(format.series[&0].border_width, Some(0.0), "No Outline hides the slice border the renderer reads");
         assert!(format.series[&0].no_line);
+    }
+
+    #[test]
+    fn resetting_data_labels_also_clears_series_local_label_appearance() {
+        use gridcraft_engine::model::{ChartDataLabels, ChartPointLabels, ChartTextFormat};
+        let mut format = ChartFormat::default();
+        format.series.entry(0).or_default().data_labels = Some(ChartDataLabels {
+            show_category_name: true,
+            text: ChartTextFormat { color: Some([9, 9, 9, 255]), ..Default::default() },
+            fill: gridcraft_engine::model::ChartSurface { fill: Some([4, 5, 6, 255]), ..Default::default() },
+            points: [(
+                1,
+                ChartPointLabels {
+                    delete: true,
+                    position: Some("insideEnd".into()),
+                    text: ChartTextFormat { bold: Some(true), ..Default::default() },
+                    fill: gridcraft_engine::model::ChartSurface { fill: Some([1, 1, 1, 255]), ..Default::default() },
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        });
+        reset_element_format(&mut format, ChartElement::DataLabels);
+        let labels = format.series[&0].data_labels.as_ref().unwrap();
+        assert!(labels.show_category_name, "label content is preserved");
+        assert_eq!(labels.text, ChartTextFormat::default());
+        assert_eq!(labels.fill, gridcraft_engine::model::ChartSurface::default());
+        let point = &labels.points[&1];
+        assert!(point.delete && point.position.as_deref() == Some("insideEnd"), "per-point content stays");
+        assert_eq!(point.text, ChartTextFormat::default());
+        assert_eq!(point.fill, gridcraft_engine::model::ChartSurface::default());
     }
 
     #[test]

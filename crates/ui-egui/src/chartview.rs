@@ -1916,12 +1916,9 @@ mod contour_fill_tests {
         let fill = Color32::from_rgba_unmultiplied(200, 100, 50, 89);
         assert_eq!(contour_fill(fill, PathFill::Normal), fill, "Normal must not apply the alpha twice");
         let base = fill.to_srgba_unmultiplied();
-        let expected = Color32::from_rgba_unmultiplied(
-            PathFill::DarkenLess.channel(base[0]),
-            PathFill::DarkenLess.channel(base[1]),
-            PathFill::DarkenLess.channel(base[2]),
-            base[3],
-        );
+        // Independent of the helper under test: DarkenLess is a 10% step towards black.
+        let dark = |c: u8| (u16::from(c) * 9 / 10) as u8;
+        let expected = Color32::from_rgba_unmultiplied(dark(base[0]), dark(base[1]), dark(base[2]), base[3]);
         assert_eq!(contour_fill(fill, PathFill::DarkenLess), expected, "the mode adjusts the unmultiplied colour and keeps alpha");
         assert_eq!(contour_fill(fill, PathFill::None), Color32::TRANSPARENT);
     }

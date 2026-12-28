@@ -233,6 +233,9 @@ pub fn small_toggle_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, on: 
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, 4.0, t.hover);
     }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+    }
     let color = if ui.is_enabled() { t.text } else { t.text_disabled };
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(16.0, 16.0)), icon, color);
     ui.painter().text(pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, label, font, color);

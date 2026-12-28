@@ -194,6 +194,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
                         position,
                         size: [rect.width().max(1.0), rect.height().max(1.0)],
                         edited: false,
+                        revision: None,
                     });
                 }
             }
@@ -232,7 +233,11 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
             }
             return;
         }
-        app.selected_object = None;
+        if app.selected_object.take().is_some() {
+            // A cell click ends the object selection: record it so reselecting the same chart
+            // does not keep the previous element (or its series-delete guard).
+            app.note_selected_object();
+        }
     }
     // A right-click on a chart, picture, shape, slicer or form control opens the object's menu, not
     // the cell's under it; a right press that wobbles into a drag counts too (#2067). On a form
@@ -1374,7 +1379,7 @@ fn rotate_object(app: &mut SheetApp, obj: ObjRef, rect: Rect, p: Pos2, snap: boo
 /// drag to one undo step. The press and the origin stay fixed, so every frame is absolute rather
 /// than incremental. Returns false when the chart is gone, leaving the drag as it was.
 fn move_chart_label(app: &mut SheetApp, sh: &Sheet, drag: &Drag, p: Pos2) -> bool {
-    let Drag::ChartLabel { id, legend, start, position, size, edited } = drag else { return false };
+    let Drag::ChartLabel { id, legend, start, position, size, edited, revision } = drag else { return false };
     let Some(chart) = sh.charts.iter().find(|c| c.id == *id) else { return false };
     let delta = p - *start;
     let new = [(position[0] + delta.x / size[0]).clamp(0.0, 1.0), (position[1] + delta.y / size[1]).clamp(0.0, 1.0)];
@@ -1384,13 +1389,17 @@ fn move_chart_label(app: &mut SheetApp, sh: &Sheet, drag: &Drag, p: Pos2) -> boo
     } else {
         format.trendline_label_position = Some(new);
     }
+    let before = app.session.active().map(|d| d.revision);
     if app.run("chart.set", json!({"chart": id, "format": format})).is_err() {
         return false;
     }
-    if *edited {
+    // Coalesce only when nothing else ran since this drag's previous step: an independent
+    // chart.set shares the undo label, so the label alone cannot identify drag steps.
+    if *edited && *revision == before {
         coalesce_last_undo(app);
     }
-    app.grid.drag = Drag::ChartLabel { id: *id, legend: *legend, start: *start, position: *position, size: *size, edited: true };
+    let after = app.session.active().map(|d| d.revision);
+    app.grid.drag = Drag::ChartLabel { id: *id, legend: *legend, start: *start, position: *position, size: *size, edited: true, revision: after };
     true
 }
 

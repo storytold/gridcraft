@@ -159,7 +159,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     let current = (chart.anchor.width, chart.anchor.height);
     let mut width = ui.data_mut(|d| d.get_temp::<f32>(width_draft)).unwrap_or(current.0);
     let mut height = ui.data_mut(|d| d.get_temp::<f32>(height_draft)).unwrap_or(current.1);
-    let range = |value: f32| 40.0..=value.max(4000.0);
+    let range = |value: f32| 20.0..=value.max(4000.0);
     let height_label = tr(ui, "Height");
     let width_label = tr(ui, "Width");
     let content = ui.max_rect();

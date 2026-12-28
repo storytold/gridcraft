@@ -211,6 +211,9 @@ pub enum Drag {
         position: [f32; 2],
         size: [f32; 2],
         edited: bool,
+        /// Session revision after this drag's previous applied step: another command in between
+        /// changes it, so an independent `chart.set` (same undo label) is never coalesced.
+        revision: Option<u64>,
     },
 }
 

@@ -1002,6 +1002,11 @@ impl ChartTile {
     }
 }
 
+/// Most decoded bytes of chart pictures one chart format may carry. The XLSX reader bounds an
+/// inline picture payload by this, and the edit validator and picture picker enforce it so a
+/// saved chart can always be reopened without dropping its extension.
+pub const MAX_CHART_PICTURE_BYTES: usize = 128 * 1024 * 1024;
+
 /// A picture fill (`a:blipFill`): encoded image bytes, optionally cropped and tiled.
 ///
 /// `data` uses the same shared, base64-in-JSON byte representation as [`Image::data`], so copies

@@ -177,11 +177,11 @@ impl SheetApp {
                 "home.fontColor" => {
                     options.text.color = style.color;
                     options.text.fill_choice = style.fill_choice;
-                    if style.fill_choice.is_some() {
-                        options.text.gradient = None;
-                        options.text.pattern = None;
-                        options.text.picture = None;
-                    }
+                    // Automatic clears label-owned competing fills too, or the renderer would
+                    // reapply the label block's picture over the role.
+                    options.text.gradient = None;
+                    options.text.pattern = None;
+                    options.text.picture = None;
                 }
                 "home.bold" => options.text.bold = style.bold,
                 "home.italic" => options.text.italic = style.italic,

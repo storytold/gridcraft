@@ -109,7 +109,7 @@ fn chart_series_controls(
         ui.ctx().data_mut(|d| d.insert_temp(marker_id, marker));
         if !marker {
             chart_section(ui, "Chart|Line", |ui| {
-                let mut visible = !spec.no_line && (chart.kind != ChartKind::Scatter || spec.line_width.is_some());
+                let mut visible = !spec.no_line && (series_kind != ChartKind::Scatter || spec.line_width.is_some());
                 if ui.checkbox(&mut visible, crate::widgets::tr(ui, "Show Line")).changed() {
                     spec.no_line = !visible;
                     if visible {
@@ -250,6 +250,65 @@ fn chart_point_text(ui: &mut Ui, id: egui::Id, current: &str, hint: &str, label:
         ui.data_mut(|d| d.remove::<String>(draft));
     }
     None
+}
+
+/// Copies the fields the user changed on the chart-wide point-label entries into every
+/// series-local entry for the same point (the renderer prefers the series entry, so an edit to
+/// the chart-wide entry would otherwise have no visible effect on an imported series). Each
+/// series entry keeps its other settings.
+fn sync_point_label_edits(before: &gridcraft_engine::model::ChartFormat, format: &mut gridcraft_engine::model::ChartFormat) {
+    use gridcraft_engine::model::ChartPointLabels;
+    let Some(new_options) = format.data_label_options.as_ref() else { return };
+    let old_options = before.data_label_options.as_ref();
+    let mut edited: Vec<(u16, ChartPointLabels, ChartPointLabels)> = Vec::new();
+    for (&index, new) in &new_options.points {
+        let old = old_options.and_then(|o| o.points.get(&index)).cloned().unwrap_or_default();
+        if old != *new {
+            edited.push((index, old, new.clone()));
+        }
+    }
+    if edited.is_empty() {
+        return;
+    }
+    for style in format.series.values_mut() {
+        let Some(labels) = style.data_labels.as_mut() else { continue };
+        for (index, old, new) in &edited {
+            let Some(entry) = labels.points.get_mut(index) else { continue };
+            if old.delete != new.delete {
+                entry.delete = new.delete;
+            }
+            if old.show_value != new.show_value {
+                entry.show_value = new.show_value;
+            }
+            if old.show_series_name != new.show_series_name {
+                entry.show_series_name = new.show_series_name;
+            }
+            if old.show_category_name != new.show_category_name {
+                entry.show_category_name = new.show_category_name;
+            }
+            if old.show_percentage != new.show_percentage {
+                entry.show_percentage = new.show_percentage;
+            }
+            if old.show_legend_key != new.show_legend_key {
+                entry.show_legend_key = new.show_legend_key;
+            }
+            if old.position != new.position {
+                entry.position = new.position.clone();
+            }
+            if old.number_format != new.number_format {
+                entry.number_format = new.number_format.clone();
+            }
+            if old.number_format_linked != new.number_format_linked {
+                entry.number_format_linked = new.number_format_linked;
+            }
+            if old.fill != new.fill {
+                entry.fill = new.fill.clone();
+            }
+            if old.text != new.text {
+                entry.text = new.text.clone();
+            }
+        }
+    }
 }
 
 /// Content and formatting overrides for one data label, stored in the chart's
@@ -459,14 +518,15 @@ fn alt_text(app: &mut SheetApp, ui: &mut Ui) {
         "Describe what the chart shows and its context for someone who cannot see it. Two detailed sentences are usually enough.",
     ));
     ui.add_space(8.0);
-    chart_alt_text_fields(app, ui, &chart);
+    let mut format = chart.format;
+    if chart_alt_text_fields(ui, &mut format, id) {
+        app.run_or_alert("chart.set", json!({"chart": id, "format": format}));
+    }
 }
 
 /// The chart's alt-text title, description and decorative flag, shared by the Alt Text pane and the
 /// Format pane's `Alt Text` section. One commit is one `chart.set`, so one undo step.
-fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::model::Chart) {
-    let id = chart.id;
-    let mut format = chart.format.clone();
+fn chart_alt_text_fields(ui: &mut Ui, format: &mut gridcraft_engine::model::ChartFormat, id: u32) -> bool {
     let mut changed = false;
 
     ui.label(crate::widgets::tr(ui, "Title"));
@@ -510,9 +570,7 @@ fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     if format.alt_decorative {
         format.alt_description = None;
     }
-    if changed {
-        app.run_or_alert("chart.set", json!({"chart": id, "format": format}));
-    }
+    changed
 }
 
 /// A chart alt-text field that returns the committed text on Enter or focus loss.
@@ -1061,6 +1119,58 @@ mod label_position_tests {
     fn waterfall_does_not_offer_positions_its_renderer_ignores() {
         assert!(!data_label_position_supported(ChartKind::Waterfall, "outsideEnd"));
         assert!(data_label_position_supported(ChartKind::ColumnClustered, "outsideEnd"));
+    }
+}
+
+#[cfg(test)]
+mod picture_file_bound_tests {
+    use super::{MAX_CHART_PICTURE_FILE_BYTES, read_picture_bytes};
+    #[test]
+    fn picture_file_read_is_bounded_before_allocation() {
+        assert_eq!(MAX_CHART_PICTURE_FILE_BYTES, 32 * 1024 * 1024);
+        let dir = std::env::temp_dir().join(format!("gridcraft-pic-bound-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.bin");
+        std::fs::write(&path, vec![0u8; 64]).unwrap();
+        let name = path.to_str().unwrap();
+        let err = read_picture_bytes(name, 16).unwrap_err();
+        assert!(err.contains("larger"), "{err}");
+        assert_eq!(read_picture_bytes(name, 64).unwrap().len(), 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod label_sync_tests {
+    use super::sync_point_label_edits;
+    use gridcraft_engine::model::{ChartDataLabels, ChartFormat, ChartPointLabels, ChartTextFormat};
+    #[test]
+    fn point_label_edits_reach_the_series_owned_entry() {
+        let before = ChartFormat {
+            data_label_options: Some(ChartDataLabels {
+                points: [(1, ChartPointLabels { show_series_name: Some(false), ..Default::default() })].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        let new = after.data_label_options.as_mut().unwrap().points.get_mut(&1).unwrap();
+        new.delete = true;
+        new.text = ChartTextFormat { bold: Some(true), ..Default::default() };
+        after.series.entry(0).or_default().data_labels = Some(ChartDataLabels {
+            points: [(1, ChartPointLabels { number_format: Some("0.0".into()), show_value: Some(false), ..Default::default() })].into(),
+            ..Default::default()
+        });
+        sync_point_label_edits(&before, &mut after);
+        let entry = &after.series[&0].data_labels.as_ref().unwrap().points[&1];
+        assert!(entry.delete, "the edited delete reaches the series entry");
+        assert_eq!(entry.text.bold, Some(true), "the edited text reaches it too");
+        assert_eq!(entry.number_format.as_deref(), Some("0.0"), "the series entry keeps its untouched settings");
+        assert_eq!(entry.show_value, Some(false));
+        // An untouched chart-wide property is not pushed over the series entry.
+        let mut unchanged = after.clone();
+        sync_point_label_edits(&after, &mut unchanged);
+        assert_eq!(unchanged.series[&0].data_labels.as_ref().unwrap().points[&1].number_format.as_deref(), Some("0.0"));
     }
 }
 
@@ -1705,10 +1815,13 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             });
         }
         if category == 0 {
-            chart_section_closed(ui, "Alt Text", |ui| chart_alt_text_fields(app, ui, chart));
+            chart_section_closed(ui, "Alt Text", |ui| changed |= chart_alt_text_fields(ui, &mut format, id));
         }
     });
     if changed {
+        // Point-label edits made on the chart-wide entry must also reach the series-local entries
+        // for the same point, which the renderer prefers over the chart-wide one.
+        sync_point_label_edits(&chart.format, &mut format);
         app.run_or_alert("chart.set", json!({"chart": id, "format": format}));
     }
     ui.separator();
@@ -2345,9 +2458,25 @@ fn chart_picture_mime(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Most bytes read for one picture fill: matches the decoder allowance below, so an oversized
+/// file is refused at the file-read boundary before its bytes enter memory.
+const MAX_CHART_PICTURE_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Reads at most `max` bytes of `path`, refusing larger files without loading them whole.
+fn read_picture_bytes(path: &str, max: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|error| format!("The picture could not be read: {error}"))?;
+    let mut bytes = Vec::new();
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes).map_err(|error| format!("The picture could not be read: {error}"))?;
+    if bytes.len() as u64 > max {
+        return Err(format!("The picture is larger than {} MB.", max / (1024 * 1024)));
+    }
+    Ok(bytes)
+}
+
 /// Reads `path` into a picture fill and the file name shown beside it.
 fn chart_picture_from_path(path: &str) -> Result<(ChartPictureFill, String), String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("The picture could not be read: {error}"))?;
+    let bytes = read_picture_bytes(path, MAX_CHART_PICTURE_FILE_BYTES)?;
     let mime = chart_picture_mime(&bytes).ok_or_else(|| "Choose a PNG, JPEG, GIF, BMP or TIFF picture.".to_string())?;
     // A signature alone passes the MIME check but cannot be decoded: reject it before the pane
     // clears the existing fill. Bound allocations so a huge payload cannot exhaust memory here.
@@ -2361,7 +2490,7 @@ fn chart_picture_from_path(path: &str) -> Result<(ChartPictureFill, String), Str
     let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes));
     reader.set_format(format);
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(32 * 1024 * 1024);
+    limits.max_alloc = Some(MAX_CHART_PICTURE_FILE_BYTES);
     reader.limits(limits);
     reader.decode().map_err(|error| format!("The picture could not be decoded: {error}"))?;
     let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("Picture").to_string();

@@ -2966,25 +2966,141 @@ fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&st
 /// relationship and writes them inline in the extension JSON, so the reader accepts a bounded
 /// inline payload; the bound keeps the extra decoded buffer small next to the part/package
 /// limits, which only bound the encoded text. `base64` expands 4/3.
-const MAX_INLINE_PICTURE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_INLINE_PICTURE_BYTES: usize = gridcraft_model::MAX_CHART_PICTURE_BYTES;
 
-/// Base64 characters of the non-empty `data` strings in the extension JSON. The scan tolerates
-/// whitespace around the key and separator so reformatted JSON cannot slip a payload through.
-fn inline_picture_data_len(json: &str) -> usize {
-    const KEY: &str = "\"data\"";
-    let mut total = 0usize;
-    for (at, _) in json.match_indices(KEY) {
-        let Some(rest) = json[at + KEY.len()..].trim_start().strip_prefix(':') else { continue };
-        let Some(rest) = rest.trim_start().strip_prefix('"') else { continue };
-        let end = rest.find('"').unwrap_or(rest.len());
-        total = total.saturating_add(end);
+/// Ledger of one JSON string value's length (0 for non-strings), without allocating the value.
+struct JsonStringLen(usize);
+impl<'de> serde::Deserialize<'de> for JsonStringLen {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = JsonStringLen;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(JsonStringLen(v.len()))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(JsonStringLen(v.len()))
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(JsonStringLen(0))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(JsonStringLen(0))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(JsonStringLen(0))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(JsonStringLen(0))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(JsonStringLen(0))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(JsonStringLen(0))
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                <JsonStringLen as serde::Deserialize>::deserialize(d)
+            }
+        }
+        deserializer.deserialize_any(V)
     }
-    total
+}
+
+/// An object key, compared after JSON unescaping.
+struct JsonKey(bool);
+impl<'de> serde::Deserialize<'de> for JsonKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = JsonKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object key")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(JsonKey(v == "data"))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(JsonKey(v == "data"))
+            }
+        }
+        deserializer.deserialize_string(V)
+    }
+}
+
+/// Sum of the lengths of every string value under a `data` key (decoded key), without decoding
+/// base64 payloads or building a value tree.
+struct InlineDataScan(usize);
+impl<'de> serde::Deserialize<'de> for InlineDataScan {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = InlineDataScan;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("chart extension JSON")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut total = 0usize;
+                while let Some(key) = map.next_key::<JsonKey>()? {
+                    if key.0 {
+                        total = total.saturating_add(map.next_value::<JsonStringLen>()?.0);
+                    } else {
+                        total = total.saturating_add(map.next_value::<InlineDataScan>()?.0);
+                    }
+                }
+                Ok(InlineDataScan(total))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut total = 0usize;
+                while let Some(item) = seq.next_element::<InlineDataScan>()? {
+                    total = total.saturating_add(item.0);
+                }
+                Ok(InlineDataScan(total))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(InlineDataScan(0))
+            }
+            fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Ok(InlineDataScan(0))
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(InlineDataScan(0))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(InlineDataScan(0))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(InlineDataScan(0))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(InlineDataScan(0))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(InlineDataScan(0))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(InlineDataScan(0))
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                <InlineDataScan as serde::Deserialize>::deserialize(d)
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// Base64 characters of every non-empty `data` string value in the extension JSON, using serde's
+/// decoded keys so an escaped key (`"d\u0061ta"`) cannot hide a payload.
+fn inline_picture_data_len(json: &str) -> Option<usize> {
+    serde_json::from_str::<InlineDataScan>(json).ok().map(|scan| scan.0)
 }
 
 /// Whether the extension's inline picture payload decodes within `limit` bytes.
 fn inline_picture_within(json: &str, limit: usize) -> bool {
-    inline_picture_data_len(json).saturating_mul(3) / 4 <= limit
+    inline_picture_data_len(json).is_some_and(|len| len.saturating_mul(3) / 4 <= limit)
 }
 
 pub(crate) fn read_custom_format(root: &El, pictures: PictureLookup<'_>) -> Option<gridcraft_model::ChartFormat> {
@@ -4610,12 +4726,18 @@ mod marker_safety_tests {
 
     #[test]
     fn inline_picture_data_is_bounded_before_decoding() {
-        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"AQID","mime":"image/png"}}}"#), 4);
-        assert_eq!(inline_picture_data_len(r#"{ "data" : "AQID" }"#), 4, "whitespace cannot hide an inline payload");
-        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"","mime":"image/png"}}}"#), 0);
-        assert_eq!(inline_picture_data_len(r#"{"text":{"title":{"size":12.0}}}"#), 0);
+        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"AQID","mime":"image/png"}}}"#), Some(4));
+        assert_eq!(inline_picture_data_len(r#"{ "data" : "AQID" }"#), Some(4), "whitespace cannot hide an inline payload");
+        assert_eq!(
+            inline_picture_data_len(r#"{"chart_area":{"picture":{"d\u0061ta":"AQID"}}}"#),
+            Some(4),
+            "an escaped key cannot hide an inline payload"
+        );
+        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"","mime":"image/png"}}}"#), Some(0));
+        assert_eq!(inline_picture_data_len(r#"{"text":{"title":{"size":12.0}}}"#), Some(0));
         assert!(inline_picture_within(r#"{"chart_area":{"picture":{"data":"AQID"}}}"#, 3), "4 base64 chars decode to 3 bytes");
         assert!(!inline_picture_within(r#"{"chart_area":{"picture":{"data":"AQID"}}}"#, 2), "an oversized inline payload is refused");
+        assert!(!inline_picture_within(r#"{"chart_area":{"picture":{"d\u0061ta":"AQID"}}}"#, 2), "escaped keys share the bound");
     }
 
     #[test]
