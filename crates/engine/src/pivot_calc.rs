@@ -408,6 +408,8 @@ mod tests {
         let wb = Workbook::new();
         let sum = |_: &str| Value::Number(10.0);
         assert_eq!(set.work.load(Ordering::Relaxed), PIVOT_CALC_WORK);
+        assert_eq!(set.value(&wb, 0, &sum), Value::Number(20.0));
+        assert!(set.work.load(Ordering::Relaxed) > PIVOT_CALC_WORK / 2, "a small expression leaves most of the report budget");
         // A small allowance: the values keep coming until it is spent, then every one is #CALC!.
         set.work.store(40, Ordering::Relaxed);
         assert_eq!(set.value(&wb, 0, &sum), Value::Number(20.0));

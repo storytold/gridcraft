@@ -1014,8 +1014,10 @@ pub fn evaluate_expr_with_work(wb: &Workbook, sheet: usize, at: CellRef, expr: &
     let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
     host.one_shot = true;
     let mut ev = Evaluator::new(&mut host, sheet, at).with_work(work);
+    // The evaluator may grant less than the shared allowance. Only debit what it spent.
+    let granted = ev.work_left();
     let v = ev.value_root(expr);
-    (v, ev.work_left())
+    (v, work - (granted - ev.work_left()))
 }
 
 /// Like [`evaluate_expr`] for a sub-expression of a larger formula (Evaluate Formula's steps): Excel's

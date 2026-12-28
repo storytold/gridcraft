@@ -377,8 +377,13 @@ struct ShowContext<'a> {
     cache: &'a ShowCache,
 }
 
-fn number(value: &Option<Value>) -> Option<f64> {
-    value.as_ref().and_then(Value::as_f64)
+// None aborts the whole group on exhaustion. Other missing or nonnumeric cells
+// still contribute nothing. Cache the refusal so later cells cannot use a partial group.
+fn scan_number(value: Option<Value>) -> Option<Option<f64>> {
+    match value {
+        Some(Value::Error(CellError::Calc)) => None,
+        other => Some(other.as_ref().and_then(Value::as_f64)),
+    }
 }
 
 fn ratio(a: Value, b: Option<Value>) -> Value {
@@ -402,9 +407,9 @@ type ItemsByRest = HashMap<(Vec<u32>, Vec<u32>), Vec<u32>>;
 #[derive(Default)]
 struct ShowCache {
     /// Ranked values' sibling numbers, sorted ascending without repeats, by (parent, column, value).
-    ranks: std::cell::RefCell<HashMap<ShowKey, Vec<f64>>>,
+    ranks: std::cell::RefCell<HashMap<ShowKey, Option<Vec<f64>>>>,
     /// Running totals by top-level item, with the total of all of them, by (rest of path, column, value).
-    running: std::cell::RefCell<HashMap<ShowKey, RunningTotals>>,
+    running: std::cell::RefCell<HashMap<ShowKey, Option<RunningTotals>>>,
     /// The top-level items that have a row path ending in `rest` (with column path `col`), in
     /// top-level order, by (`rest`, `col`): built once from the report's cells, so a running total
     /// visits the items that can hold a number, not every top-level item per distinct `rest`.
@@ -433,7 +438,7 @@ fn running_total(raw: Value, lookup: &ValueLookup<'_>, context: &ShowContext<'_>
         map
     });
     let mut cache = context.cache.running.borrow_mut();
-    let (by_item, all) = cache.entry((rest.to_vec(), context.col_path.to_vec(), context.value_index)).or_insert_with(|| {
+    let totals = cache.entry((rest.to_vec(), context.col_path.to_vec(), context.value_index)).or_insert_with(|| {
         let mut total = 0.0;
         let mut by_item = HashMap::new();
         for item in items_by_rest.get(&(rest.to_vec(), context.col_path.to_vec())).into_iter().flatten() {
@@ -441,12 +446,13 @@ fn running_total(raw: Value, lookup: &ValueLookup<'_>, context: &ShowContext<'_>
             path.push(*item);
             path.extend_from_slice(rest);
             // An item with no number here adds nothing and is not stored (the shown cell always has one).
-            let Some(value) = number(&lookup.get(&path, context.col_path, context.value_index)) else { continue };
+            let Some(value) = scan_number(lookup.get(&path, context.col_path, context.value_index))? else { continue };
             total += value;
             by_item.entry(*item).or_insert(total);
         }
-        (by_item, total)
+        Some((by_item, total))
     });
+    let Some((by_item, all)) = totals else { return Value::Error(CellError::Calc) };
     Value::number(by_item.get(first).copied().unwrap_or(*all))
 }
 
@@ -455,21 +461,19 @@ fn ranked_value(raw: Value, lookup: &ValueLookup<'_>, context: &ShowContext<'_>)
     let Some(me) = raw.as_f64() else { return raw };
     let mut cache = context.cache.ranks.borrow_mut();
     let sorted = cache.entry((parent.to_vec(), context.col_path.to_vec(), context.value_index)).or_insert_with(|| {
-        let mut all: Vec<f64> = context
-            .siblings
-            .get(parent)
-            .into_iter()
-            .flatten()
-            .filter_map(|sibling| {
-                let mut path = parent.to_vec();
-                path.push(*sibling);
-                number(&lookup.get(&path, context.col_path, context.value_index))
-            })
-            .collect();
+        let mut all = Vec::new();
+        for sibling in context.siblings.get(parent).into_iter().flatten() {
+            let mut path = parent.to_vec();
+            path.push(*sibling);
+            if let Some(value) = scan_number(lookup.get(&path, context.col_path, context.value_index))? {
+                all.push(value);
+            }
+        }
         all.sort_by(f64::total_cmp);
         all.dedup();
-        all
+        Some(all)
     });
+    let Some(sorted) = sorted else { return Value::Error(CellError::Calc) };
     // Excel's ranks are dense: ties share a rank and the next value takes the next one
     // (5, 4, 3, 3, 4 rank 1, 2, 3, 3, 2), so count the distinct larger values.
     let larger = sorted.len() - sorted.partition_point(|value| *value <= me);
