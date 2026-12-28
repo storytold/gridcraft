@@ -596,3 +596,62 @@ fn a_calendar_date_column_declared_as_a_non_date_type_is_rejected() {
     let error = eval_measure(&model, "Week To Date", FilterContext::default()).expect_err("an Int64 Date column is not a date axis");
     assert!(error.contains("has no date column"), "{error}");
 }
+
+#[test]
+fn a_correlated_filter_wrapped_in_keepfilters_is_refused_by_totals_and_balances() {
+    // The fact holds every (K, J) pair, but the filter table lists only the diagonal. Installing
+    // A[K] and B[J] one table at a time would admit the off-diagonal pairs, so the totals and the
+    // balances refuse the filter, wrapped in KEEPFILTERS or not, instead of returning a total.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let relationship = |from_column: &str, to: &str, to_column: &str| Relationship {
+        from_table: "Fact".into(),
+        from_column: from_column.into(),
+        to_table: to.into(),
+        to_column: to_column.into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    let diagonal = "FILTER(CROSSJOIN(VALUES(A[K]), VALUES(B[J])), A[K] = B[J])";
+    let single = "FILTER(CROSSJOIN(VALUES(A[K]), VALUES(B[J])), A[K] = 1 && B[J] = 1)";
+    let fact_measure = |name: &str, formula: &str| Measure { table: Some("Fact".into()), ..measure(name, formula) };
+    let mut measures = Vec::new();
+    for (label, filter) in
+        [("Plain", diagonal.to_string()), ("Keep", format!("KEEPFILTERS({diagonal})")), ("Single", format!("KEEPFILTERS({single})"))]
+    {
+        measures.push(fact_measure(&format!("YTD {label}"), &format!("TOTALYTD(SUM(Fact[Amount]), Fact[Date], {filter})")));
+        measures.push(fact_measure(&format!("MTD {label}"), &format!("TOTALMTD(SUM(Fact[Amount]), Fact[Date], {filter})")));
+        measures.push(fact_measure(&format!("CB {label}"), &format!("CLOSINGBALANCEMONTH(SUM(Fact[Amount]), Fact[Date], {filter})")));
+        measures.push(fact_measure(&format!("OB {label}"), &format!("OPENINGBALANCEMONTH(SUM(Fact[Amount]), Fact[Date], {filter})")));
+    }
+    let pairs = [(1, 1), (1, 2), (2, 1), (2, 2)];
+    let rows = |day: Scalar| -> Vec<Vec<Scalar>> {
+        pairs.iter().map(|(a, b)| vec![Scalar::Integer(*a), Scalar::Integer(*b), Scalar::Integer(1), day.clone()]).collect()
+    };
+    let mut fact_rows = rows(date(2024, 3, 31));
+    fact_rows.extend(rows(date(2024, 2, 29)));
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable { name: "A".into(), columns: vec![column("K", "Int64")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ModelTable { name: "B".into(), columns: vec![column("J", "Int64")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![column("AK", "Int64"), column("BJ", "Int64"), column("Amount", "Int64"), column("Date", "DateTime")],
+                rows: fact_rows,
+            },
+        ],
+        relationships: vec![relationship("AK", "A", "K"), relationship("BJ", "B", "J")],
+        measures,
+    };
+    model.parse_formulas().expect("model formulas parse");
+
+    for prefix in ["YTD", "MTD", "CB", "OB"] {
+        for label in ["Plain", "Keep"] {
+            let name = format!("{prefix} {label}");
+            let error = eval_measure(&model, &name, FilterContext::default()).expect_err("a correlated filter is refused, not widened");
+            assert!(error.contains("correlated cross-table filter"), "{name}: {error}");
+        }
+    }
+    // A single combination is exact and stays accepted: one fact row on the boundary day.
+    assert_number(eval_measure(&model, "CB Single", FilterContext::default()), 1.0);
+    assert_number(eval_measure(&model, "YTD Single", FilterContext::default()), 2.0);
+}

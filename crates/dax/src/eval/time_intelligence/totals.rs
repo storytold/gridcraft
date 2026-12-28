@@ -136,9 +136,13 @@ fn apply_filter_ops(ev: &Evaluator<'_>, ops: &[FilterOp], filters: &mut FilterCo
     inherited.mark_inherited();
     filters.mark_inherited();
     for op in ops {
-        ev.apply_filter_op(op, filters, &inherited, validate)?;
+        if !matches!(op, FilterOp::CorrelationCheck { .. }) {
+            ev.apply_filter_op(op, filters, &inherited, validate)?;
+        }
     }
-    Ok(())
+    // Correlation checks run after every sibling restriction, a check nested in KEEPFILTERS
+    // included, exactly as in CALCULATE.
+    ev.apply_correlation_checks(ops, filters, &inherited, validate)
 }
 
 /// `OPENINGBALANCE*`/`CLOSINGBALANCE*`: `CALCULATE(<expression>, <boundary date>)`.

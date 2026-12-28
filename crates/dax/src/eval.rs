@@ -4119,14 +4119,29 @@ impl<'a> Evaluator<'a> {
                 self.apply_filter_op(op, &mut filters, &inherited, validate)?;
             }
         }
-        for op in filter_ops {
+        self.apply_correlation_checks(filter_ops, &mut filters, &inherited, validate)?;
+        Ok(filters)
+    }
+
+    /// The second pass over a call's filter operations: runs the correlation checks, including
+    /// those nested in `KEEPFILTERS`, once every sibling restriction is installed. Every caller
+    /// that applies operations one by one (`apply_calculate_ops`, the time-intelligence totals)
+    /// must skip `CorrelationCheck` in its first pass and finish with this one.
+    fn apply_correlation_checks(
+        &self,
+        ops: &[FilterOp],
+        filters: &mut FilterContext,
+        inherited: &FilterContext,
+        validate: bool,
+    ) -> Result<(), EvalError> {
+        for op in ops {
             match op {
-                FilterOp::CorrelationCheck { .. } => self.apply_filter_op(op, &mut filters, &inherited, validate)?,
-                FilterOp::KeepFilters(inner) => self.apply_deferred_checks(inner, &mut filters, &inherited, validate)?,
+                FilterOp::CorrelationCheck { .. } => self.apply_filter_op(op, filters, inherited, validate)?,
+                FilterOp::KeepFilters(inner) => self.apply_deferred_checks(inner, filters, inherited, validate)?,
                 _ => {}
             }
         }
-        Ok(filters)
+        Ok(())
     }
 
     /// Applies the correlation checks nested inside a `KEEPFILTERS` argument once every sibling
