@@ -81,7 +81,10 @@ impl SheetApp {
         // A later BeforeClose can change a previously checked book or open another.
         if self.session.documents().iter().any(|d| d.is_dirty() || !documents.contains(&d.uid)) {
             let _ = self.run("file.close", json!({"cancel":true,"all":true}));
-            self.message = Some(("GridCraft".into(), "A workbook changed during closing. Review the open workbooks before quitting.".into()));
+            self.message = Some((
+                "GridCraft".into(),
+                self.ui.language.tr("A workbook changed during closing. Review the open workbooks before quitting.").to_owned(),
+            ));
             return;
         }
         self.allow_close = true;

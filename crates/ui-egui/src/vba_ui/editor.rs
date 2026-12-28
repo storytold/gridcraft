@@ -615,7 +615,7 @@ pub(super) fn show(app: &mut SheetApp, ctx: &egui::Context) {
             Action::Save => save(app, draft),
             Action::Reload => refresh(app, draft).and_then(|_| {
                 if draft.pending_reload.take().is_none_or(|key| draft.active().is_none_or(|b| b.key != key)) {
-                    return Err("Select the module again before reloading.".into());
+                    return Err(snap.language.tr("Select the module again before reloading.").to_owned());
                 }
                 let name = draft.active().map(|b| b.name.clone()).ok_or("No module selected")?;
                 let module = draft.modules.iter().find(|m| m.name.eq_ignore_ascii_case(&name)).cloned().ok_or("The module no longer exists")?;

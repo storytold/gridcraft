@@ -823,11 +823,11 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     }
     let _ = write!(s, ">{dx}</dxfs>");
     if let Some(styles) = table_styles {
-        crate::table_styles::write(styles, dxfs.len(), &mut s);
+        crate::table_styles::write(styles, dxfs.len(), &mut s, wb.theme.indexed.is_empty());
     } else {
         s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/>");
     }
-    if !wb.theme.indexed.is_empty() && table_styles.is_none_or(|styles| styles.indexed_colors.is_empty()) {
+    if !wb.theme.indexed.is_empty() {
         s.push_str("<colors><indexedColors>");
         for i in 0..64 {
             let rgb = wb.theme.indexed_color(i).unwrap_or(0);
@@ -901,6 +901,18 @@ pub fn dxf_id(dxfs: &mut Vec<Style>, s: &Style) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_palette_wins_over_preserved_table_colors() {
+        let mut wb = Workbook::new();
+        wb.preserved_table_styles =
+            Some(std::sync::Arc::new(gridcraft_model::preserved::PreservedTableStyles { indexed_colors: vec![0x112233], ..Default::default() }));
+        wb.theme.indexed = vec![0x334455];
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
+        assert_eq!(xml.matches("<indexedColors>").count(), 1);
+        assert!(xml.contains("FF334455"));
+        assert!(!xml.contains("FF112233"));
+    }
 
     #[test]
     fn absent_or_invalid_reading_order_is_unspecified() {

@@ -157,10 +157,23 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     let Some(sh) = s.doc()?.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
     let af = match &sh.autofilter {
-        Some(a) => a.clone(),
+        Some(a) => a,
         None => {
-            install_filter(s, &json!({"sheet":sheet}))?;
-            s.doc()?.wb.sheet(sheet).and_then(|sh| sh.autofilter.clone()).ok_or_else(|| EngineError::Other("no filter".into()))?
+            let mut target = json!({"sheet":sheet});
+            if let Some(range) = p.get("range") {
+                if range.as_str().is_none_or(|v| v.is_empty()) {
+                    return Err(bad("data.filterBy", "invalid filter range"));
+                }
+                target["range"] = range.clone();
+            } else if sheet != s.doc()?.wb.active_sheet() {
+                let data = sh.used_range().ok_or_else(|| bad("data.filterBy", "no data on requested sheet"))?;
+                target["range"] = json!(data.a1());
+            }
+            // Roll back the installation as well if the criterion fails validation.
+            return s.grouped("Filter by", |s| {
+                install_filter(s, &target)?;
+                filter_by(s, p)
+            });
         }
     };
     let col = match col_param(p.get("column"), af.range.start.col) {

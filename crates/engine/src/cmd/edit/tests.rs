@@ -1453,3 +1453,20 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+#[test]
+fn copied_style_resolves_source_indices_without_mutating_the_source() {
+    use gridcraft_model::style::{Color, Style};
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.theme.indexed = vec![0x123456];
+    let mut st = Style::default();
+    st.font.color = Color::Indexed(0);
+    st.fill.fg = Color::Indexed(0);
+    st.borders.left.color = Color::Indexed(0);
+    let id = wb.styles.intern(st);
+    let mapped = super::external_style(&wb, id);
+    assert_eq!(mapped.font.color, Color::Rgb(0x123456));
+    assert_eq!(mapped.fill.fg, Color::Rgb(0x123456));
+    assert_eq!(mapped.borders.left.color, Color::Rgb(0x123456));
+    assert_eq!(wb.styles.get(id).font.color, Color::Indexed(0));
+}

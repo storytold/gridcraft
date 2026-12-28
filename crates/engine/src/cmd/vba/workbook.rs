@@ -267,3 +267,23 @@ fn complete_one(s: &mut Session, uid: u64, success: bool) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_output_rechecks_write_permission() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let uid = s.doc().unwrap().uid;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.xlsm");
+        std::fs::write(&path, b"unchanged").unwrap();
+        s.vba.files.configure(uid, &json!({"path":path,"writable":true})).unwrap();
+        let output = Output::pin(&s, path.to_str().unwrap(), uid).unwrap();
+        s.vba.files.configure(uid, &json!({"path":null})).unwrap();
+        assert!(output.write(&mut s, uid, b"cancelled").is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"unchanged");
+    }
+}

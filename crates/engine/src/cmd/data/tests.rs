@@ -974,3 +974,20 @@ fn hidden_validation_alert_still_reports_invalid_data() {
     s.execute("cell.set", json!({"cell":"A1","input":"z"})).unwrap();
     assert_eq!(s.execute("data.circleInvalid", json!({})).unwrap()["invalid"], json!(["A1"]));
 }
+
+#[test]
+fn fallback_filter_installs_on_requested_inactive_sheet() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"B1","values":[["Tag"],["a"],["b"]]})).unwrap();
+    s.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
+    let target = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
+    assert_ne!(target, s.doc().unwrap().wb.active_sheet());
+    assert!(s.execute("data.filterBy", json!({"sheet":target,"column":"D","values":["a"]})).is_err());
+    assert!(s.doc().unwrap().wb.sheets.iter().all(|sh| sh.autofilter.is_none()));
+    let result = s.execute("data.filterBy", json!({"sheet":target,"column":"B","values":["a"]})).unwrap();
+    assert_eq!(result["hiddenRows"], 1);
+    let wb = &s.doc().unwrap().wb;
+    assert!(wb.active().unwrap().autofilter.is_none());
+    assert_eq!(wb.sheet(target).unwrap().autofilter.as_ref().unwrap().range.a1(), "B1:B3");
+}
