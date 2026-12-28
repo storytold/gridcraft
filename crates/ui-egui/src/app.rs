@@ -368,13 +368,15 @@ impl SheetApp {
         }
     }
 
-    /// Notes who asks native window `viewport` to close: the agent with these folders, or the
-    /// person (`None`).
+    /// Notes that native window `viewport` is asked to close by the agent with these folders, or
+    /// by the person (`None`). Until the close arrives, another request never widens it.
     pub(crate) fn close_window_within(&mut self, viewport: egui::ViewportId, asked: Option<crate::AgentRoots>) {
-        match asked {
-            Some(roots) => self.close_within.insert(viewport, roots),
-            None => self.close_within.remove(&viewport),
+        let Some(asked) = asked else { return };
+        let within = match self.close_within.get(&viewport) {
+            Some(earlier) => control::common_roots(earlier, &asked),
+            None => asked,
         };
+        self.close_within.insert(viewport, within);
     }
 
     /// Native window `viewport`'s close arrived: the folders it goes on within, if an agent asked

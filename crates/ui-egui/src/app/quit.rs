@@ -9,6 +9,9 @@ impl SheetApp {
     /// ([`crate::doc_windows`]) unless the app is quitting. Otherwise unsaved changes hold it while they are asked
     /// about.
     pub fn close_decision(&mut self, ctx: &egui::Context) -> CloseDecision {
+        // Taken before anything holds the close, so none is left for a later one. A native
+        // window's own close takes it instead.
+        let asked = if self.native_windows { None } else { self.close_arrived(egui::ViewportId::ROOT) };
         if self.printing.busy() {
             return CloseDecision::Hold;
         }
@@ -18,7 +21,7 @@ impl SheetApp {
         if self.native_windows {
             return CloseDecision::Hold;
         }
-        self.quit_within = self.close_arrived(egui::ViewportId::ROOT);
+        self.quit_within = asked;
         // A cell still being edited is part of the workbook, as for File › Close.
         if !self.commit_edit(0, 0, false, false) {
             return CloseDecision::Hold;

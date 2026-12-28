@@ -1711,6 +1711,40 @@ mod agent_autosave {
         }
     }
 
+    /// A close an agent asked for that a running print job held is over: the person's own close
+    /// afterwards saves.
+    #[test]
+    fn a_close_held_by_a_print_job_leaves_the_next_one_to_the_person() {
+        use gridcraft_engine::file_access::{AutomationRoots, confine};
+        let dir = temp("print-hold");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let mut app = test_app();
+        let path = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": path})).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        app.run("cell.set", json!({"cell": "A1", "input": "the person's"})).unwrap();
+        app.ui.autosave = true;
+        let (job, receiver) = std::sync::mpsc::channel();
+        let receiver = std::cell::RefCell::new(Some(receiver));
+        app.services.print_native = Some(Box::new(move |_, _| receiver.take().unwrap()));
+        app.printing.printers.push(crate::printing::Printer::new("Queue"));
+        app.run("ui.printSettings", json!({"printer": "Queue"})).unwrap();
+        app.run("ui.printSubmit", json!({"sheets": "active"})).unwrap();
+        let ctx = egui::Context::default();
+        confine(Some(&roots), || app.run("ui.window.close", json!({}))).unwrap();
+        app.flush_viewport_commands(&ctx);
+        app.close_decision(&ctx);
+        assert_eq!(std::fs::read(&path).unwrap(), saved, "the job holds the close");
+        job.send(Ok("queued".into())).unwrap();
+        app.poll_printing(&ctx);
+        assert!(!app.printing.busy());
+        app.close_decision(&ctx);
+        assert!(std::fs::read(&path).unwrap() != saved, "the person's close saves");
+        assert!(app.dialog.is_none());
+    }
+
     /// A workbook that input still waits for isn't saved and closed unasked: the rest of the input
     /// would go to another workbook, or nowhere once the app has quit.
     #[test]

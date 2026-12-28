@@ -728,7 +728,7 @@ fn note_agent_change(app: &mut SheetApp, uid: u64, roots: &crate::AgentRoots) {
 /// The folders a save of changes made under both may write: none unless they are the same grant,
 /// since neither agent's folders answer for the other's changes. (The same path opened again may
 /// be another folder by now.) The person's own Save is left.
-fn common_roots(a: &crate::AgentRoots, b: &crate::AgentRoots) -> crate::AgentRoots {
+pub(crate) fn common_roots(a: &crate::AgentRoots, b: &crate::AgentRoots) -> crate::AgentRoots {
     if std::sync::Arc::ptr_eq(a, b) { a.clone() } else { gridcraft_engine::file_access::AutomationRoots::none() }
 }
 
