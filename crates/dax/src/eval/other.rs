@@ -1013,7 +1013,7 @@ fn current_row_index(
     // A relation with no model origin (a table constructor, for instance) carries no model column
     // to identify the current row with: its own columns match the current row context by name.
     if origins.is_empty() {
-        return Ok(relation_local_row(table, ctx));
+        return Ok(relation_local_row(ev, table, ctx, match_by, partition));
     }
     let sources: BTreeSet<usize> = origins.iter().map(|&(source, _)| source).collect();
     // A mixed-origin frame has no single lineage; select it by its per-column table origins.
@@ -1131,14 +1131,57 @@ fn current_row_index(
 }
 
 /// The relation row a relation without model lineage identifies: the current row context's values
-/// for the relation's own columns, matched by name against the relation's rows.
-fn relation_local_row(table: &TableValue, ctx: &Context) -> CurrentRow {
-    let wanted: Vec<(usize, Scalar)> = table
-        .columns
-        .iter()
-        .enumerate()
-        .filter_map(|(position, column)| ctx.rows.iter().rev().find_map(|frame| frame.get_name(&column.name)).map(|value| (position, value)))
-        .collect();
+/// for the relation's own columns, matched by name against the relation's rows. With `MATCHBY`
+/// only the columns it names (and the `PARTITIONBY` columns the relation carries) take part; the
+/// all-column fallback applies only when `MATCHBY` is absent or names a column the relation omits.
+fn relation_local_row(ev: &Evaluator<'_>, table: &TableValue, ctx: &Context, match_by: &[&BoundExpr], partition: &[&BoundExpr]) -> CurrentRow {
+    let value_by_name = |name: &str| -> Option<Scalar> { ctx.rows.iter().rev().find_map(|frame| frame.get_name(name)) };
+    let all_columns = || -> Vec<(usize, Scalar)> {
+        table.columns.iter().enumerate().filter_map(|(position, column)| value_by_name(&column.name).map(|value| (position, value))).collect()
+    };
+    let wanted: Vec<(usize, Scalar)> = if match_by.is_empty() {
+        all_columns()
+    } else {
+        let column_name = |expr: &BoundExpr| -> Option<String> {
+            match expr {
+                BoundExpr::UnqualifiedColumn { name } => Some(name.clone()),
+                BoundExpr::Column { table, column } => ev.model().tables.get(*table)?.columns.get(*column).map(|column| column.name.clone()),
+                _ => None,
+            }
+        };
+        let mut missing = false;
+        let mut wanted: Vec<(usize, Scalar)> = Vec::new();
+        for expr in match_by {
+            match column_name(expr).and_then(|name| table.column_index(&name)) {
+                Some(position) => {
+                    if let Some(value) = value_by_name(&table.columns[position].name) {
+                        wanted.push((position, value));
+                    }
+                }
+                None => missing = true,
+            }
+        }
+        // A partition column the relation does not carry is ignored, as in the model-lineage path.
+        for expr in partition {
+            if is_constant_expr(expr) {
+                continue;
+            }
+            let Some(position) = column_name(expr).and_then(|name| table.column_index(&name)) else { continue };
+            if wanted.iter().any(|(existing, _)| *existing == position) {
+                continue;
+            }
+            if let Some(value) = value_by_name(&table.columns[position].name) {
+                wanted.push((position, value));
+            }
+        }
+        if missing {
+            // The default relation omits MATCHBY columns, so an absent match column cannot be
+            // compared against its rows: identify the current row by the relation's own columns.
+            all_columns()
+        } else {
+            wanted
+        }
+    };
     if wanted.is_empty() {
         return CurrentRow::Missing;
     }
