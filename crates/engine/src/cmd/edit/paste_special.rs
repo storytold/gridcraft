@@ -475,6 +475,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     }
     if cut_move {
         s.clipboard = None;
+        s.clipboard_writes = s.clipboard_writes.wrapping_add(1);
     }
     Ok(json!({"pasted": s.doc()?.selection.a1()}))
 }

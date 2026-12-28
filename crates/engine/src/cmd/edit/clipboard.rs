@@ -62,6 +62,7 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
     let clip = Clipboard { wb, sheet, range, cut, doc_uid: d.uid, text: text.clone(), areas, selected, id: Clipboard::next_id(), trust: d.trust };
     s.clipboard = Some(clip);
+    s.clipboard_writes = s.clipboard_writes.wrapping_add(1);
     let mut result = json!({"range": range.a1(), "text": text});
     if let Some(html) = html {
         result["html"] = Json::String(html);
@@ -310,6 +311,7 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
 
 pub(super) fn clear_clipboard(s: &mut Session, _: &Json) -> Result<Json> {
     s.clipboard = None;
+    s.clipboard_writes = s.clipboard_writes.wrapping_add(1);
     s.format_painter = None;
     ok()
 }

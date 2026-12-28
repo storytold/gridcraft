@@ -11,6 +11,7 @@ pub mod cf;
 pub mod chart_data;
 mod chart_svg;
 mod clip_html;
+mod clip_log;
 pub mod cmd;
 pub mod display;
 pub mod file_access;
@@ -116,9 +117,6 @@ struct OpenGroup {
     /// The number of the last journal entry when the group began: a rollback takes out the entries
     /// journaled since on its document, so a replay doesn't run discarded edits.
     journaled: u64,
-    /// The clipboard when the group began, or as a command that a rollback doesn't undo (another
-    /// workbook's) left it since: a rollback puts it back, as a replay of the journal has it then.
-    clipboard: Option<Clipboard>,
 }
 
 static NEXT_COPY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -670,8 +668,12 @@ pub struct Session {
     /// raises the count itself, as it is not a journaled command). Only the outermost one is
     /// journaled; Run Script stores its steps together so replay preserves its single undo boundary.
     journal_nesting: u32,
-    /// Which copy the clipboard held when the outermost journaled command began.
-    copied_before: Option<u64>,
+    /// How many times a command copied, cut, pasted a cut or cancelled a copy, also with nothing
+    /// on the clipboard, and the count at the last journal entry or outermost command.
+    pub(crate) clipboard_writes: u64,
+    clipboard_writes_seen: u64,
+    /// The clipboard's history while undo groups are open.
+    clip_log: clip_log::ClipLog,
     /// The steps the last successful `automate.runScript` or `macro.run` ran while a recorder was
     /// on, for the recorder to keep with that step (see [`record::Recorder::ran`]); taken by the
     /// recording hook.
@@ -877,7 +879,11 @@ impl Session {
     pub fn close_document(&mut self, i: usize) {
         if i < self.docs.len() {
             let d = self.docs.remove(i);
-            self.groups.retain(|g| g.doc != d.uid);
+            let (gone, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.groups).into_iter().partition(|g| g.doc == d.uid);
+            self.groups = left;
+            // Its groups can't be rolled back any more.
+            self.clip_log.keep(&gone.iter().map(|g| g.id).collect::<Vec<_>>(), None);
+            self.settle_clip_log();
             // A macro being debugged in this workbook ends with it; its group just went.
             if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid)
                 && let Some(dbg) = self.macro_debug.take()
@@ -920,11 +926,9 @@ impl Session {
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
     /// keeps pointing at the same entry (the steps the trim dropped are lost).
     fn push_journal(&mut self, id: &str, params: Json, doc: Option<u64>) {
-        // What the command did to the clipboard outlasts the rollback of a group it isn't part of.
-        if self.clipboard.as_ref().map(|c| c.id) != self.copied_before {
-            for g in self.groups.iter_mut().filter(|g| doc != Some(g.doc)) {
-                g.clipboard = self.clipboard.clone();
-            }
+        let wrote_clipboard = self.clipboard_writes != std::mem::replace(&mut self.clipboard_writes_seen, self.clipboard_writes);
+        if wrote_clipboard && !self.groups.is_empty() {
+            self.clip_log.note(doc.and_then(|doc| self.innermost_group(doc)), self.clipboard.clone());
         }
         // `journal` is public: if it was changed from outside, measure it again.
         if self.journal_sizes.len() != self.journal.len() {
@@ -1114,7 +1118,7 @@ impl Session {
         let paused_before = self.journal_paused;
         let params = if params.is_null() { Json::Object(Default::default()) } else { params };
         if self.journal_nesting == 0 {
-            self.copied_before = self.clipboard.as_ref().map(|c| c.id);
+            self.clipboard_writes_seen = self.clipboard_writes;
         }
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
         // Whether a group was open on the document before the command, and how long its history was.
@@ -1365,8 +1369,11 @@ impl Session {
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
             journaled: self.journal_seq,
-            clipboard: self.clipboard.clone(),
         };
+        // Also when the clipboard changed without a command (Escape in the grid).
+        if self.groups.is_empty() || self.clip_log.last_id() != Some(self.clipboard.as_ref().map(|c| c.id)) {
+            self.clip_log.note(self.innermost_group(g.doc), self.clipboard.clone());
+        }
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
         self.group_epoch = self.group_epoch.wrapping_add(1);
@@ -1378,7 +1385,12 @@ impl Session {
     /// nested in another open group on the same document, which then owns the step. Groups opened
     /// inside it and still open end with it. Returns whether the workbook changed.
     pub fn group_end(&mut self, token: GroupToken) -> Result<bool> {
+        self.journal_inner_ends(&token);
+        let ended = self.groups_from(&token);
         let g = self.take_group(&token)?;
+        let around = self.innermost_group(g.doc);
+        self.clip_log.keep(&ended, around);
+        self.settle_clip_log();
         let outer = self.in_group(g.doc);
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(false) };
         // Steps pushed directly while the group was open fold into the group's step.
@@ -1454,7 +1466,12 @@ impl Session {
     /// Ends an undo group by putting back the workbook, selection, undo and redo history as they
     /// were when it began, while retaining the current formula region and save point.
     pub fn group_rollback(&mut self, token: GroupToken) -> Result<()> {
+        let gone = self.groups_from(&token);
         let g = self.take_group(&token)?;
+        // A copy made in the group holds cells that are rolled back, and a cut pasted there gets its
+        // cells back. The journal will have neither step any more.
+        self.clipboard = self.clip_log.roll_back(&gone);
+        self.settle_clip_log();
         let region = self.region();
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
         let restored = !Arc::ptr_eq(&d.wb, &g.wb);
@@ -1487,9 +1504,6 @@ impl Session {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
         self.cut_journal(g.journaled, g.doc);
-        // A copy made in the group holds cells that were rolled back, and a cut pasted there has its
-        // cells again. The journal has neither step any more.
-        self.clipboard = g.clipboard;
         Ok(())
     }
 
@@ -1539,6 +1553,36 @@ impl Session {
     /// Whether an undo group is open on the document with this uid.
     pub fn in_group(&self, doc: u64) -> bool {
         self.groups.iter().any(|g| g.doc == doc)
+    }
+
+    /// The innermost undo group open on document `doc`.
+    fn innermost_group(&self, doc: u64) -> Option<u64> {
+        self.groups.iter().filter(|g| g.doc == doc).map(|g| g.id).max()
+    }
+
+    /// `token`'s group and the ones opened inside it, which end with it.
+    fn groups_from(&self, token: &GroupToken) -> Vec<u64> {
+        self.groups.iter().filter(|g| g.doc == token.doc && g.id >= token.id).map(|g| g.id).collect()
+    }
+
+    /// With no group left open there is nothing to roll back to.
+    fn settle_clip_log(&mut self) {
+        if self.groups.is_empty() {
+            self.clip_log.clear();
+        }
+    }
+
+    /// Journals the end of the `history.beginGroup` groups that end with `token`'s, innermost
+    /// first: their beginnings are in the journal, and a replay would leave them open.
+    fn journal_inner_ends(&mut self, token: &GroupToken) {
+        if self.journal_paused > 0 || !self.group_is_open(token) {
+            return;
+        }
+        let inner = self.history_groups.iter().rev().filter(|(_, t)| t.doc == token.doc && t.id > token.id && self.group_is_open(t));
+        let ids: Vec<u64> = inner.map(|(id, _)| *id).collect();
+        for id in ids {
+            self.push_journal("history.endGroup", serde_json::json!({"group": id}), Some(token.doc));
+        }
     }
 
     /// Removes the token's group and any group on the same document opened after it.

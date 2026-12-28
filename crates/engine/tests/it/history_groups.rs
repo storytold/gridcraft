@@ -512,3 +512,67 @@ fn a_rollback_leaves_the_clipboard_another_workbook_changed() {
         }
     }
 }
+
+/// Runs `command` on the workbook with uid `doc`, which stays in front.
+fn on(s: &mut Session, doc: u64, command: &str, params: Value) -> Value {
+    let index = s.documents().iter().position(|d| d.uid == doc).unwrap();
+    s.execute("window.activate", json!({"index": index})).unwrap();
+    s.execute(command, params).unwrap()
+}
+
+fn copied(s: &Session) -> &str {
+    s.clipboard.as_ref().map_or("", |c| c.text.trim_end())
+}
+
+/// Two workbooks with "one" and "two" in A1, and their uids. The first one is copied.
+fn two_workbooks() -> (Session, u64, u64) {
+    let mut s = workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "one"})).unwrap();
+    let one = s.active().unwrap().uid;
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "two"})).unwrap();
+    let two = s.active().unwrap().uid;
+    on(&mut s, one, "edit.copy", json!({"range": "A1"}));
+    (s, one, two)
+}
+
+#[test]
+fn a_rollback_does_not_bring_back_a_copy_another_workbook_cancelled_again() {
+    let (mut s, one, two) = two_workbooks();
+    let g = on(&mut s, one, "history.beginGroup", json!({}))["group"].clone();
+    on(&mut s, one, "edit.clearClipboard", json!({}));
+    on(&mut s, two, "edit.clearClipboard", json!({}));
+    on(&mut s, one, "history.endGroup", json!({"group": g, "rollback": true}));
+    assert_eq!((copied(&s), copied(&replay(&s))), ("", ""));
+}
+
+#[test]
+fn a_rollback_does_not_bring_back_a_copy_another_group_discarded() {
+    let (mut s, one, two) = two_workbooks();
+    let begin = |s: &mut Session, doc| on(s, doc, "history.beginGroup", json!({}))["group"].clone();
+    let (first, second) = (begin(&mut s, one), begin(&mut s, two));
+    on(&mut s, one, "edit.copy", json!({"range": "A1:B1"}));
+    on(&mut s, two, "edit.copy", json!({"range": "A1"}));
+    for (doc, g) in [(one, first), (two, second)] {
+        on(&mut s, doc, "history.endGroup", json!({"group": g, "rollback": true}));
+    }
+    assert_eq!(s.clipboard.as_ref().map(|c| c.range.a1()), Some("A1".into()), "the copy made before both groups");
+    assert_eq!((copied(&s), copied(&replay(&s))), ("one", "one"));
+}
+
+/// A host's own group ends the ones opened inside it, and a replay must end them too.
+#[test]
+fn a_replay_ends_a_group_that_a_hosts_group_ended() {
+    let mut s = workbook();
+    let host = s.group_begin("Host").unwrap();
+    let outer = begin(&mut s, "Outer");
+    begin(&mut s, "Inner");
+    s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
+    s.group_end(host).unwrap();
+    assert!(s.execute("history.endGroup", json!({"group": outer})).is_err());
+    let mut again = replay(&s);
+    assert_eq!(grouping(&mut again), grouping(&mut s));
+    assert_eq!(value(&mut again, "A1"), "kept");
+    again.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(value(&mut again, "A1"), Value::Null);
+}
