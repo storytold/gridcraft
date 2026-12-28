@@ -797,9 +797,11 @@ fn apply_refreshed(s: &mut Session, uid: u64, out: gridcraft_collab::Refreshed, 
             before.iter().any(|msg| !kept.contains(msg))
         });
     let wb = Arc::new(wb);
+    let old_wb = d.wb.clone();
     let scripts_changed = crate::cmd::extra::scripts_snapshot(&d.wb) != crate::cmd::extra::scripts_snapshot(&wb);
     let dirty = d.is_dirty();
     d.wb = wb.clone();
+    crate::rebase_open_groups(&mut s.groups, uid, &old_wb, &wb);
     if scripts_changed {
         // Consent was for the scripts the person saw; a remote replacement needs a new trust.
         d.scripts_trusted = false;

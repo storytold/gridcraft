@@ -101,6 +101,45 @@ impl GroupToken {
     }
 }
 
+/// Rebases open undo-group snapshots on remote collaboration changes so a rollback keeps the
+/// collaborators' edits while still undoing the group's local edits.
+fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, new: &Arc<Workbook>) {
+    for g in groups.iter_mut().filter(|g| g.doc == doc) {
+        let mut wb = (*g.wb).clone();
+        for os in &old.sheets {
+            let Some(ns) = new.sheets.iter().find(|n| n.uid.get() == os.uid.get()).or_else(|| new.sheets.iter().find(|n| n.name == os.name)) else {
+                continue;
+            };
+            if Arc::ptr_eq(os, ns) && os.name == ns.name {
+                continue;
+            }
+            let Some(ti) =
+                wb.sheets.iter().position(|sh| sh.uid.get() == os.uid.get()).or_else(|| wb.sheets.iter().position(|sh| sh.name == os.name))
+            else {
+                continue;
+            };
+            let target = Arc::make_mut(&mut wb.sheets[ti]);
+            target.name = ns.name.clone();
+            for c in os.cells.diff(&ns.cells) {
+                match ns.cells.get(c) {
+                    Some(cell) => target.cells.set(c, cell.clone()),
+                    None => {
+                        let _ = target.cells.remove(c);
+                    }
+                }
+            }
+        }
+        // Preserve remotely added/removed sheets in the snapshot.
+        for ns in &new.sheets {
+            if !wb.sheets.iter().any(|sh| sh.uid.get() == ns.uid.get()) {
+                wb.sheets.push(ns.clone());
+            }
+        }
+        wb.sheets.retain(|sh| new.sheets.iter().any(|n| n.uid.get() == sh.uid.get()));
+        g.wb = Arc::new(wb);
+    }
+}
+
 /// An open undo group: what runs on `doc` until it ends becomes one undo step.
 #[derive(Clone, Debug)]
 struct OpenGroup {
