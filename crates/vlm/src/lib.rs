@@ -190,6 +190,9 @@ fn map_vlm_error(endpoint: &str, folder: &Path, result: Result<String, VlmError>
         Err(VlmError::Http(message)) => {
             Err(MathRecognizeError::ModelNotReady { folder: folder.display().to_string(), problem: request_problem(endpoint, &message) })
         }
+        Err(VlmError::BadResponse(message)) => {
+            Err(MathRecognizeError::Refused(format!("the handwriting was sent to the local recognizer: {message}")))
+        }
         Err(error) => Err(MathRecognizeError::Refused(error.to_string())),
     }
 }
@@ -270,6 +273,14 @@ mod tests {
         assert_eq!(endpoint_socket(" http://127.0.0.1:8080 /v1 "), Some(("127.0.0.1", 8080)));
         assert_eq!(endpoint_socket("http://[::1]/v1"), Some(("::1", 80)));
         assert_eq!(endpoint_socket("https://[::1]/v1"), Some(("::1", 443)));
+    }
+
+    #[test]
+    fn unusable_answers_note_that_the_request_was_sent() {
+        let error = map_vlm_error("http://127.0.0.1:8080/v1", Path::new("models"), Err(VlmError::BadResponse("no choices".into())))
+            .expect_err("a bad answer is a refusal");
+        let MathRecognizeError::Refused(message) = error else { panic!("{error:?}") };
+        assert!(message.contains("was sent"), "{message}");
     }
 
     #[test]

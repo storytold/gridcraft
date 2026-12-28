@@ -96,6 +96,11 @@ impl StepError {
         let text = format!("Macro '{name}' stopped. {} {}", self.describe(), rolled_back(&self.wrote_files));
         if self.confirm { EngineError::Confirm(text) } else { EngineError::Other(text) }
     }
+
+    pub fn into_engine_with_sent(self, name: &str, sent_inference: &[String]) -> EngineError {
+        let text = format!("Macro '{name}' stopped. {} {}", self.describe(), rolled_back_with_sent(&self.wrote_files, sent_inference));
+        if self.confirm { EngineError::Confirm(text) } else { EngineError::Other(text) }
+    }
 }
 
 /// What a run that rolled back leaves: "Nothing was changed.", or the files it wrote before.
@@ -104,6 +109,19 @@ pub fn rolled_back(wrote_files: &[String]) -> String {
         [] => "Nothing was changed.".into(),
         [one] => format!("The workbook was put back; the file {one} wrote stays."),
         many => format!("The workbook was put back; the files {} wrote stay.", join_and(many)),
+    }
+}
+
+/// The rollback report with the steps that already sent handwriting to the recognizer.
+pub fn rolled_back_with_sent(wrote_files: &[String], sent_inference: &[String]) -> String {
+    let base = rolled_back(wrote_files);
+    if sent_inference.is_empty() {
+        base
+    } else {
+        format!(
+            "{base} The handwriting was already sent to the local recognizer ({}); restoring the workbook cannot recall it.",
+            join_and(sent_inference)
+        )
     }
 }
 
@@ -466,6 +484,8 @@ pub struct Machine {
     pub last_params: Option<Json>,
     /// Files the run wrote ("step 1 (file.exportCsv)"): rolling the run back doesn't take them back.
     pub wrote_files: Vec<String>,
+    /// Steps that sent ink to the host recognizer before a rollback.
+    pub sent_inference: Vec<String>,
     /// Repeat and If bodies by the path of their frame: a body is copied the first time its step
     /// runs, not on every pass.
     bodies: HashMap<String, Arc<Vec<Step>>>,
@@ -575,6 +595,7 @@ impl Machine {
             partial: None,
             last_params: None,
             wrote_files: Vec::new(),
+            sent_inference: Vec::new(),
             bodies: HashMap::new(),
             param_bytes: 0,
             guard: None,
@@ -686,7 +707,11 @@ impl Machine {
         }
         let inference_before = s.math_inference_calls;
         let mut r = self.exec(s, &path, st);
-        if r.is_ok() && s.math_inference_calls != inference_before && self.clock.elapsed_ms().is_some_and(|ms| ms > self.time_limit_ms) {
+        let sent = s.math_inference_calls != inference_before;
+        if sent {
+            self.sent_inference.push(format!("step {path}"));
+        }
+        if r.is_ok() && sent && self.clock.elapsed_ms().is_some_and(|ms| ms > self.time_limit_ms) {
             r = Err(StepError::new(
                 &path,
                 None,
@@ -1500,9 +1525,14 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
         let name = &b.mac.name;
         // `ran` counts the run's own steps; the budget also holds the dry runs'.
         let before_run = machine.executed;
-        machine.run_to_end(s).map_err(|e| e.into_engine(name))?;
+        if let Err(e) = machine.run_to_end(s) {
+            return Err(e.into_engine_with_sent(name, &machine.sent_inference));
+        }
         match machine.stopped {
-            Some((msg, true)) => Err(EngineError::Other(format!("Macro '{name}' stopped: {msg} {}", rolled_back(&machine.wrote_files)))),
+            Some((msg, true)) => Err(EngineError::Other(format!(
+                "Macro '{name}' stopped: {msg} {}",
+                rolled_back_with_sent(&machine.wrote_files, &machine.sent_inference)
+            ))),
             stopped => {
                 let mut out = json!({"macro": name, "ran": machine.executed.saturating_sub(before_run), "inputs": b.inputs});
                 if let Some((msg, _)) = stopped {

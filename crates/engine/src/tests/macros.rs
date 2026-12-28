@@ -2687,6 +2687,40 @@ fn recording_actions_skips_inference_wrappers_so_later_steps_replay() {
 }
 
 #[test]
+fn macro_recording_keeps_ordinary_steps_of_a_mixed_macro() {
+    use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
+
+    struct Ready;
+    impl MathRecognizer for Ready {
+        fn model_name(&self) -> String {
+            "Ready".into()
+        }
+        fn status(&self) -> MathModelStatus {
+            MathModelStatus::ready("Ready", None)
+        }
+        fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+            Ok("x".into())
+        }
+    }
+
+    let mut s = s();
+    s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
+    s.set_math_recognizer(Some(Arc::new(Ready)));
+    put(
+        &mut s,
+        json!({"name": "Mixed", "permissions": ["draw.inkToMath"], "steps": [
+            {"command": "cell.set", "params": {"cell": "B1", "input": "1"}},
+            {"command": "draw.inkToMath", "params": {}}
+        ]}),
+    );
+    s.start_recording();
+    s.execute("macro.run", json!({"name": "Mixed", "approve": true, "overwrite": true})).unwrap();
+    let recorded = s.stop_recording().unwrap();
+    assert!(recorded.steps.iter().any(|st| st.id == "cell.set"), "ordinary macro steps stay recorded: {:?}", recorded.steps);
+    assert!(!recorded.steps.iter().any(|st| st.id == "draw.inkToMath" || st.id == "macro.run"));
+}
+
+#[test]
 fn macro_time_limit_is_checked_after_a_slow_step() {
     use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
 

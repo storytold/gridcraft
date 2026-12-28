@@ -511,6 +511,18 @@ pub enum UiRequest {
 /// the measure takes (egui's: see `theme::cell_text_width` in the UI crate).
 pub type TextWidth = Arc<dyn Fn(&str, &model::Font, bool) -> f32 + Send + Sync>;
 
+/// The top-level context for recording one command in the macro-recording buffer.
+struct RecorderStepCtx<'a> {
+    id: &'a str,
+    result: &'a Result<Json>,
+    raw_params: &'a Json,
+    place: Option<(u64, usize, String, Selection)>,
+    opened_dialog: bool,
+    changed: bool,
+    wrapper_inference: bool,
+    ran_steps: Option<Vec<(String, Json)>>,
+}
+
 #[derive(Default)]
 pub struct Session {
     docs: Vec<DocState>,
@@ -685,6 +697,49 @@ impl Session {
             wb.sheets.push(Arc::new(gridcraft_model::Sheet::new(name)));
         }
         self.add_document(DocState::new(wb, None, format!("Book{n}"), Trust::Local))
+    }
+
+    /// Records one command in the macro-recording buffer: ordinary steps as they ran, a wrapper
+    /// that sent inference flattened to its ordinary executed steps, and a rejected wrapper
+    /// omitted entirely.
+    fn record_in_buffer(&mut self, ctx: RecorderStepCtx<'_>) {
+        let Some((doc, sheet, sheet_name, selection)) = ctx.place.filter(|_| !ctx.opened_dialog || ctx.changed) else { return };
+        if ctx.wrapper_inference {
+            // A macro/script run that sent inference cannot be replayed as a wrapper; keep
+            // its ordinary executed steps inline and leave out only the inference step.
+            if let Some(ran) = ctx.ran_steps.filter(|_| matches!(ctx.id, "automate.runScript" | "macro.run"))
+                && let Some(rec) = self.recorder.as_mut()
+            {
+                for (step_id, step_params) in ran.into_iter().filter(|(step_id, _)| !record::NOT_RECORDED.contains(&step_id.as_str())) {
+                    rec.push(record::RecordedStep {
+                        doc,
+                        sheet,
+                        sheet_name: sheet_name.clone(),
+                        selection: selection.clone(),
+                        id: step_id,
+                        params: step_params,
+                    });
+                }
+            }
+        } else if !record::NOT_RECORDED.contains(&ctx.id)
+            && let Some(rec) = self.recorder.as_mut()
+        {
+            // A toggle (Bold) is recorded with the state it set, as Excel records
+            // `Bold = True`: playing it back sets that state rather than flipping it again.
+            let params = match ctx.result {
+                Ok(r) if ctx.raw_params.is_object() => record::with_toggle_state(ctx.id, cmd::journal_params(ctx.raw_params), r),
+                _ => cmd::journal_params(ctx.raw_params),
+            };
+            let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: ctx.id.to_string(), params });
+            // A script or macro run is kept with the steps it ran, so editing or deleting the
+            // script or macro before the recording stops does not change what was recorded.
+            if let Some(ran) = ctx.ran_steps
+                && kept
+                && matches!(ctx.id, "automate.runScript" | "macro.run")
+            {
+                rec.attach_ran(ran);
+            }
+        }
     }
 
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
@@ -868,26 +923,16 @@ impl Session {
             // is a step of its own.
             let opened_dialog = self.ui_requests.get(requests_before..).is_some_and(|new| new.iter().any(|q| matches!(q, UiRequest::Dialog(..))));
             let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
-            if let Some((doc, sheet, sheet_name, selection)) =
-                place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id) && !wrapper_inference)
-                && let Some(rec) = self.recorder.as_mut()
-            {
-                // A toggle (Bold) is recorded with the state it set, as Excel records
-                // `Bold = True`: playing it back sets that state rather than flipping it again.
-                let params = match &result {
-                    Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(&params), r),
-                    _ => cmd::journal_params(&params),
-                };
-                let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
-                // A script or macro run is kept with the steps it ran, so editing or deleting the
-                // script or macro before the recording stops does not change what was recorded.
-                if let Some(ran) = ran_steps
-                    && kept
-                    && matches!(id, "automate.runScript" | "macro.run")
-                {
-                    rec.attach_ran(ran);
-                }
-            }
+            self.record_in_buffer(RecorderStepCtx {
+                id,
+                result: &result,
+                raw_params: &params,
+                place,
+                opened_dialog,
+                changed,
+                wrapper_inference,
+                ran_steps,
+            });
             if self.journal_paused == 0 && !wrapper_inference {
                 self.push_journal(id, cmd::journal_params(&params));
                 recent::note(&mut self.prefs.recent_functions, id, &params);
