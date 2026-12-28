@@ -258,9 +258,17 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
 
 // ---------------------------------------------------------------- clear
 
-/// The rows of `range` an applied filter hides (rows hidden by hand are not among them).
+/// Hidden rows to preserve when clearing cells under an active filter.
 fn filtered_rows(sh: &gridcraft_model::Sheet, range: RangeRef) -> std::collections::BTreeSet<u32> {
-    let spans = sh.filter_row_spans();
+    let mut spans = sh.filter_row_spans();
+    // Older filters could hide the total. Keep Clear from deleting it while the
+    // original criteria are active, even though new filters skip it.
+    if let Some(af) = &sh.autofilter
+        && !af.criteria.is_empty()
+        && sh.effective_filter_range(af.range) != af.range
+    {
+        spans.push((af.range.end.row, af.range.end.row));
+    }
     if spans.is_empty() {
         return Default::default();
     }

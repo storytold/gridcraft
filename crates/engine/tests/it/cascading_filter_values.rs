@@ -458,9 +458,15 @@ fn full_table_filter_keeps_totals_out_of_choices_and_rankings() {
         assert!(!sh.is_row_hidden(3));
     }
 
-    // Turning the filter off should reveal the excluded item but preserve a manual hide.
+    // A legacy filter hide and a manual hide have the same stored flag.
     let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
     sh.rows.entry(3).or_default().hidden = true;
+    s.execute("edit.clearContents", json!({"range":"B2:B4"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(2, 1)), Value::Empty);
+    assert!(sh.cell(CellRef::new(3, 1)).is_some_and(|c| c.formula.is_some()));
+
+    // Turning the filter off should reveal the excluded item but preserve a manual hide.
     s.execute("data.filter", json!({"range":"A1:B4"})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(!sh.is_row_hidden(1));
