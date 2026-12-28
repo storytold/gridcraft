@@ -505,6 +505,50 @@ fn a_dialog_stays_with_its_window_across_a_switch() {
     assert!(desk.app.dialog.is_none());
 }
 
+/// While recording, switching focus to another window on the same workbook is allowed: it is not
+/// a workbook switch and the script still belongs to that workbook.
+#[test]
+fn recording_allows_switching_between_two_windows_of_one_workbook() {
+    let mut desk = Desk::new(true);
+    let (w1, w2) = two_windows_on_one_workbook(&mut desk);
+    desk.app.enter_window(w2);
+    desk.app.run("automate.recordActions", json!({})).unwrap();
+    desk.frames(2);
+    assert!(desk.app.session.recording.is_some());
+    let (v1, v2) = (desk.viewport(w1), desk.viewport(w2));
+    INFOS.with(|i| {
+        let mut i = i.borrow_mut();
+        i.entry(v1).or_default().focused = Some(true);
+        i.entry(v2).or_default().focused = Some(false);
+    });
+    desk.frames(3);
+    assert_eq!(desk.app.session.active_window(), Some(w1), "focus moves to the other view of the recording workbook");
+    assert!(desk.app.message.is_none(), "no workbook-switch warning for the same workbook: {:?}", desk.app.message);
+}
+
+/// While recording, switching to another workbook is refused and the recording window stays active.
+#[test]
+fn recording_refuses_switching_to_another_workbook() {
+    let mut desk = Desk::new(true);
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.frames(3);
+    let (w1, w2) = (desk.window_of(0), desk.window_of(1));
+    desk.app.enter_window(w1);
+    desk.app.run("automate.recordActions", json!({})).unwrap();
+    desk.frames(2);
+    assert!(desk.app.session.recording.is_some());
+    let (v1, v2) = (desk.viewport(w1), desk.viewport(w2));
+    INFOS.with(|i| {
+        let mut i = i.borrow_mut();
+        i.entry(v1).or_default().focused = Some(false);
+        i.entry(v2).or_default().focused = Some(true);
+    });
+    desk.frames(3);
+    assert_eq!(desk.app.session.active_window(), Some(w1), "the recording window is restored");
+    assert!(desk.app.message.is_some(), "the switch to another workbook is refused");
+    assert!(desk.windows.shown_windows().contains(&w1), "the recording window keeps its native window");
+}
+
 #[test]
 fn arrange_all_lays_out_the_native_windows_active_first() {
     let mut desk = Desk::new(true);

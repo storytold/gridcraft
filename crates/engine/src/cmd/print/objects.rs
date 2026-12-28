@@ -196,6 +196,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
     draw_sparklines(pg, wb, si, sh, b, block);
     for (imi, im) in sh.images.iter().enumerate() {
+        // The sheet background is painted behind cells on screen; printing never draws it over
+        // the cell content, and a background-only sheet does not print a page of its own.
+        if Some(im.id) == sh.background {
+            continue;
+        }
         let r = anchor_rect(sh, &im.anchor);
         if !visible(r) {
             continue;

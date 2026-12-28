@@ -1,3 +1,5 @@
+use crate::cmd::PROTECTED;
+
 use super::{
     CellRef, EngineError, HAlign, Json, NumFmt, Result, Session, Value, bad, bool_param, cell_param, cell_param_on, edit, json, object_params, ok,
     str_param, target_ranges, target_sheet,
@@ -84,6 +86,11 @@ pub(super) fn theme_fonts(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn background(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "clear").unwrap_or(false) {
         let si = s.doc()?.wb.active_sheet();
+        // Drawing protection covers removing the designated background just as it covers
+        // inserting or replacing one.
+        if s.doc()?.wb.sheet(si).is_some_and(|sh| sh.is_protected()) {
+            return Err(EngineError::Other(PROTECTED.into()));
+        }
         return edit(s, |cx| {
             let sh = cx.sheet_mut(si)?;
             // Only the picture the sheet names as its background goes: an ordinary picture keeps

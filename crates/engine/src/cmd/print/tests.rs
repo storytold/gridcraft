@@ -1188,6 +1188,36 @@ fn rich_sheet_renders() {
     assert!(contains(&pdf, "(A long piece of text that overflows into neighbours) Tj"));
 }
 
+/// A sheet background is not a floating picture: printing neither grows the range to cover it
+/// nor paints it over the cells.
+#[test]
+fn sheet_backgrounds_are_excluded_from_print_bounds_and_drawing() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "Z100", "values": [["far"]]})).unwrap();
+    let png = {
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 120, 200, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        crate::io::base64_encode(&bytes)
+    };
+    s.execute("pageLayout.background", json!({"base64": png.clone()})).unwrap();
+    {
+        let d = s.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        let range = super::layout::print_range(sh).expect("the far cell prints");
+        assert_eq!(range.start, CellRef::parse("Z100").unwrap(), "the A1 background does not extend the print range");
+        assert_eq!(range.end, CellRef::parse("Z100").unwrap());
+    }
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(!contains(&pdf, "/Subtype /Image"), "the sheet background is not painted as a picture over the cells");
+    // With no cells, a background alone has nothing to print.
+    let mut empty = Session::new();
+    empty.new_workbook();
+    empty.execute("pageLayout.background", json!({"base64": png})).unwrap();
+    assert!(super::layout::print_range(empty.doc().unwrap().wb.active().unwrap()).is_none(), "a background-only sheet prints nothing");
+}
+
 #[test]
 fn charts_and_images_are_drawn() {
     let mut s = s();

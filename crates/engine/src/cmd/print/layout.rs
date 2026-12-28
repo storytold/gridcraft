@@ -168,6 +168,11 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         grow(&c.anchor);
     }
     for i in &sh.images {
+        // A sheet background is not a printed object: it neither widens the printable range nor
+        // paints over the cells. Only ordinary floating pictures grow the range.
+        if Some(i.id) == sh.background {
+            continue;
+        }
         grow(&i.anchor);
     }
     for s in &sh.shapes {

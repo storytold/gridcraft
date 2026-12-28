@@ -100,6 +100,18 @@ pub struct Dialog {
     original_link_text: Option<String>,
     /// The state of the dialog's reference boxes (RefEdit).
     refs: ref_edit::RefBoxes,
+    /// Defaults that name the worksheet the dialog was opened on, by identity: an untouched
+    /// value follows that sheet's current name, while an edited one stays as typed.
+    sheet_defaults: Vec<SheetDefault>,
+}
+
+/// A sheet-qualified value captured from the worksheet a dialog opened on.
+#[derive(Clone, Debug)]
+struct SheetDefault {
+    key: &'static str,
+    sheet: (u64, u64),
+    initial: String,
+    body: String,
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -140,6 +152,53 @@ impl Dialog {
     /// confirmed after the user switches sheets.
     pub(crate) fn targets_view(&self) -> Option<(u64, u64)> {
         self.view_target
+    }
+
+    fn sheet_name_for(app: &SheetApp, key: (u64, u64)) -> Option<String> {
+        let doc = app.session.documents().iter().find(|d| d.uid == key.0)?;
+        doc.wb.sheets.iter().find(|s| s.uid.get() == key.1).map(|s| s.name.clone())
+    }
+
+    /// Re-qualifies untouched sheet-qualified defaults with their worksheet's current name: a
+    /// rename while the dialog stays open must not redirect the command to another sheet that
+    /// took the old name. Values the user edited are kept as typed.
+    fn resolve_sheet_defaults(&mut self, app: &SheetApp) -> Result<(), String> {
+        for def in &self.sheet_defaults {
+            if self.values.get(def.key).and_then(Json::as_str) != Some(def.initial.as_str()) {
+                continue;
+            }
+            let Some(name) = Self::sheet_name_for(app, def.sheet) else {
+                return Err(SHEET_DELETED.into());
+            };
+            let value = format!("{}!{}", gridcraft_engine::formula::quote_sheet(&name), def.body);
+            self.values.insert(def.key.into(), json!(value));
+        }
+        Ok(())
+    }
+
+    /// Refuses a PivotChart selection whose report changed while the chooser stayed open: a report
+    /// deleted and replaced with the same numeric id must not be charted as the displayed one.
+    fn validate_pivot_chart(&self, app: &mut SheetApp) -> Result<(), String> {
+        if self.name != "pivotChart" {
+            return Ok(());
+        }
+        let Some(selected) = self.values.get("pivot").filter(|v| !v.is_null()) else { return Ok(()) };
+        let Some(shown) = self.result.as_ref().and_then(Json::as_array).and_then(|rows| rows.iter().find(|p| p.get("id") == Some(selected))) else {
+            return Err("The selected PivotTable is no longer in the list: open PivotChart again.".into());
+        };
+        let live = app.session.run("pivot.list", json!({})).map_err(|e| format!("PivotTables could not be read: {e}"))?;
+        let now = live.as_array().and_then(|rows| rows.iter().find(|p| p.get("id") == Some(selected)));
+        if now != Some(shown) {
+            return Err("The selected PivotTable changed or was deleted: open PivotChart again.".into());
+        }
+        Ok(())
+    }
+
+    /// Resolves sheet-qualified defaults and checks chooser choices before the dialog's command
+    /// runs: both the window's OK and `ui.dialog.confirm` call this.
+    pub(crate) fn validate_confirm(&mut self, app: &mut SheetApp) -> Result<(), String> {
+        self.resolve_sheet_defaults(app)?;
+        self.validate_pivot_chart(app)
     }
 
     pub(crate) fn validate_name_selection(&self, app: &SheetApp) -> Result<(), String> {
@@ -190,6 +249,11 @@ impl Dialog {
         // Typing a separator in From Clipboard's Other box chooses Other.
         if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
             self.values.insert("separator".into(), json!("other"));
+        }
+        // The Recommended PivotTables pin is the suggestion its selected row names: a control sets
+        // the row (`apply`), never the pin behind the shown suggestion.
+        if self.name == "recommendedPivotTables" && key == "suggestion" {
+            return;
         }
         // Recommended PivotTables applies the suggestion it shows: choosing another index re-pins
         // the suggestion from the list, so OK never applies the one that was first.
@@ -329,6 +393,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            sheet_defaults: Vec::new(),
         }
     }
 
@@ -358,6 +423,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            sheet_defaults: Vec::new(),
         }
     }
 
@@ -1261,44 +1327,7 @@ impl Dialog {
             "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title"), "quit": p("quit")})),
             "start" => Dialog::custom("start", "GridCraft", json!({})),
             "pivotChart" => pivot_chart_dialog(app),
-            "consolidate" => {
-                // The destination is written on the active sheet, so it is qualified: a bare `E5`
-                // would be taken for whichever sheet is active when OK runs, not the one shown. The
-                // source references have no home of their own, so the dialog names its sheet: a
-                // confirmation after switching sheets is refused instead of reading the other one.
-                let cell = app
-                    .session
-                    .active()
-                    .and_then(|d| d.wb.active().map(|sh| format!("{}!{}", gridcraft_engine::formula::quote_sheet(&sh.name), d.selection.active.a1())))
-                    .unwrap_or_else(|| "A1".into());
-                let mut d = Dialog::form(
-                    "consolidate",
-                    "Consolidate",
-                    "data.consolidate",
-                    vec![
-                        Choice {
-                            key: "function",
-                            label: "Function:",
-                            options: vec![
-                                ("sum", "Sum"),
-                                ("count", "Count"),
-                                ("countNums", "Count Numbers"),
-                                ("average", "Average"),
-                                ("max", "Max"),
-                                ("min", "Min"),
-                                ("product", "Product"),
-                            ],
-                        },
-                        Text { key: "sources", label: "Reference (separate ranges with ;):" },
-                        Text { key: "destination", label: "Destination:" },
-                        Check { key: "topRow", label: "Top row" },
-                        Check { key: "leftColumn", label: "Left column" },
-                    ],
-                    json!({"function": "sum", "sources": "", "destination": cell, "topRow": false, "leftColumn": false}),
-                );
-                d.view_target = app.sheet_key();
-                d
-            }
+            "consolidate" => consolidate_dialog(app),
             "comments" => {
                 app.grid.pane = None;
                 app.run_or_alert("review.showComments", json!({"on": true}));
@@ -1322,6 +1351,57 @@ impl Dialog {
     }
 }
 
+/// Insert › Consolidate: the destination defaults to the active cell, qualified by the sheet it
+/// opened on; both the destination's sheet identity and the dialog's view are pinned.
+fn consolidate_dialog(app: &SheetApp) -> Dialog {
+    // The destination is written on the active sheet, so it is qualified: a bare `E5` would be
+    // taken for whichever sheet is active when OK runs, not the one shown. The source references
+    // have no home of their own, so the dialog names its sheet: a confirmation after switching
+    // sheets is refused instead of reading the other one.
+    let sheet = app.sheet_key();
+    let active = app.session.active().and_then(|d| {
+        let sh = d.wb.active()?;
+        Some((sh.name.clone(), d.selection.active.a1()))
+    });
+    let (cell, default) = match (sheet, active) {
+        (Some(key), Some((name, a1))) => {
+            let initial = format!("{}!{}", gridcraft_engine::formula::quote_sheet(&name), a1);
+            (initial.clone(), Some(SheetDefault { key: "destination", sheet: key, initial, body: a1 }))
+        }
+        _ => ("A1".into(), None),
+    };
+    let mut d = Dialog::form(
+        "consolidate",
+        "Consolidate",
+        "data.consolidate",
+        vec![
+            Field::Choice {
+                key: "function",
+                label: "Function:",
+                options: vec![
+                    ("sum", "Sum"),
+                    ("count", "Count"),
+                    ("countNums", "Count Numbers"),
+                    ("average", "Average"),
+                    ("max", "Max"),
+                    ("min", "Min"),
+                    ("product", "Product"),
+                ],
+            },
+            Field::Text { key: "sources", label: "Reference (separate ranges with ;):" },
+            Field::Text { key: "destination", label: "Destination:" },
+            Field::Check { key: "topRow", label: "Top row" },
+            Field::Check { key: "leftColumn", label: "Left column" },
+        ],
+        json!({"function": "sum", "sources": "", "destination": cell, "topRow": false, "leftColumn": false}),
+    );
+    if let Some(def) = default {
+        d.sheet_defaults.push(def);
+    }
+    d.view_target = sheet;
+    d
+}
+
 /// Insert › PivotChart without a PivotTable at the active cell: Excel asks which report to chart
 /// ("Create PivotChart") instead of failing.
 fn pivot_chart_dialog(app: &mut SheetApp) -> Dialog {
@@ -1330,7 +1410,6 @@ fn pivot_chart_dialog(app: &mut SheetApp) -> Dialog {
         "Create PivotChart",
         json!({"pivot": crate::pivot_pane::active_pivot(app).unwrap_or_default(), "type": "column"}),
     );
-    d.command = Some("insert.pivotChart");
     let list = app.session.run("pivot.list", json!({})).unwrap_or_else(|e| json!({"error": e}));
     // A client can confirm the dialog without a rendering pass, which is what fills the
     // selection; preselect the active report here, else the first, so OK has a target.
@@ -1348,6 +1427,7 @@ fn pivot_chart_dialog(app: &mut SheetApp) -> Dialog {
         if let Some(id) = matched.or_else(|| pivots.first()).and_then(|p| p.get("id")).cloned() {
             d.values.insert("pivot".into(), id);
         }
+        d.command = Some("insert.pivotChart");
     }
     d.result = Some(list);
     d
@@ -1387,7 +1467,18 @@ fn recommended_pivot_tables_dialog(app: &mut SheetApp) -> Option<Dialog> {
     // the dialog pins that range: a selection change while it stays open then applies the same
     // suggestion the user saw instead of one from a different list.
     let source = recs.get("source").cloned().unwrap_or(Json::Null);
-    let mut d = Dialog::custom("recommendedPivotTables", "Recommended PivotTables", json!({"source": source}));
+    let mut d = Dialog::custom("recommendedPivotTables", "Recommended PivotTables", json!({"source": source.clone()}));
+    // The range's worksheet is pinned by identity too: a rename or a replacement sheet taking its
+    // name must not redirect OK to different data.
+    if let Some(def) = app.session.active().and_then(|doc| {
+        let initial = source.as_str()?;
+        let (sheet_name, body) = gridcraft_engine::core::split_sheet(initial);
+        let sheet_name = sheet_name?;
+        let sh = doc.wb.sheets.iter().find(|s| s.name.eq_ignore_ascii_case(&sheet_name))?;
+        Some(SheetDefault { key: "source", sheet: (doc.uid, sh.uid.get()), initial: initial.to_string(), body: body.to_string() })
+    }) {
+        d.sheet_defaults.push(def);
+    }
     // A list with no suggestion registers no choice: OK then asks the engine for the list instead
     // of applying index 0, which names nothing. Otherwise the dialog pins what it shows, not only
     // its index, so a type change while it stays open cannot make OK apply another suggestion.

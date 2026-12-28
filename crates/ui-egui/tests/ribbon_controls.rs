@@ -504,6 +504,158 @@ fn pivot_chart_preselects_the_id_of_a_report_named_like_a_cell() {
     assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.charts.len())), Some(1));
 }
 
+/// The Consolidate default destination follows the sheet it was opened on by identity: renaming
+/// that sheet and giving another sheet its old name must not move the consolidation there.
+#[test]
+fn consolidate_default_destination_follows_a_renamed_sheet() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [[5]]}));
+    run(&mut h, "selection.set", json!({"cell": "D1"}));
+    run(&mut h, "home.insertSheet", json!({"name": "Sheet2"}));
+    run(&mut h, "sheet.activate", json!({"sheet": "Sheet1"}));
+    tab(&mut h, "Data");
+    click(&mut h, "Consolidate");
+    assert_eq!(
+        h.state().dialog.as_ref().and_then(|d| d.values.get("destination")).and_then(Json::as_str),
+        Some("Sheet1!D1"),
+        "the default destination names the opening sheet"
+    );
+    run(&mut h, "sheet.rename", json!({"sheet": 0, "name": "Old"}));
+    run(&mut h, "sheet.rename", json!({"sheet": 1, "name": "Sheet1"}));
+    run(&mut h, "sheet.activate", json!({"sheet": "Old"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "sources", "value": "Old!A1"}));
+    control(&mut h, "ui.dialog.confirm", json!({}));
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    let doc = h.state().session.active().expect("active workbook");
+    let old = doc.wb.sheets.iter().find(|s| s.name == "Old").expect("the opening sheet");
+    assert_eq!(old.value(CellRef::parse("D1").unwrap()).display(), "5", "the untouched default writes to the opening sheet");
+    let replacement = doc.wb.sheets.iter().find(|s| s.name == "Sheet1").expect("the sheet that took the old name");
+    assert_eq!(replacement.value(CellRef::parse("D1").unwrap()).display(), "", "the replacement sheet is untouched");
+}
+
+/// Recommended PivotTables pins its source by worksheet identity: renaming the source sheet and
+/// giving another sheet its old name must not build the PivotTable from the replacement's data.
+#[test]
+fn recommended_pivot_tables_follow_the_pinned_sheet_after_a_rename() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    run(&mut h, "home.insertSheet", json!({"name": "Sheet2"}));
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["North", 90], ["South", 80]]}));
+    run(&mut h, "sheet.activate", json!({"sheet": 0}));
+    run(&mut h, "selection.set", json!({"range": "A1:B3"}));
+    tab(&mut h, "Insert");
+    click(&mut h, "PivotTable options");
+    click(&mut h, "Recommended PivotTables");
+    let d = h.state().dialog.as_ref().expect("Recommended PivotTables opens its dialog");
+    assert_eq!(d.values.get("source").and_then(Json::as_str), Some("Sheet1!$A$1:$B$3"));
+    run(&mut h, "sheet.rename", json!({"sheet": 0, "name": "Old"}));
+    run(&mut h, "sheet.rename", json!({"sheet": 1, "name": "Sheet1"}));
+    control(&mut h, "ui.dialog.confirm", json!({}));
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    let source = h.state().session.active().and_then(|d| d.wb.sheets.iter().flat_map(|s| s.pivots.iter()).next().map(|p| p.source.clone()));
+    assert_eq!(source.as_deref(), Some("Old!$A$1:$B$3"), "the PivotTable reads the sheet the dialog listed, not the one that took its name");
+}
+
+/// Clicking a suggestion row (not only setting `apply`) applies the clicked suggestion's recipe.
+#[test]
+fn recommended_pivot_tables_click_applies_the_clicked_suggestion() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    run(&mut h, "selection.set", json!({"range": "A1:B3"}));
+    tab(&mut h, "Insert");
+    click(&mut h, "PivotTable options");
+    click(&mut h, "Recommended PivotTables");
+    let suggestions = h
+        .state()
+        .dialog
+        .as_ref()
+        .and_then(|d| d.result.as_ref())
+        .and_then(|r| r.get("suggestions"))
+        .and_then(Json::as_array)
+        .cloned()
+        .expect("the dialog lists its suggestions");
+    let second = suggestions.get(1).cloned().expect("at least two suggestions");
+    let title = second.get("title").and_then(Json::as_str).expect("a title").to_string();
+    assert_ne!(Some(title.as_str()), suggestions[0].get("title").and_then(Json::as_str), "the second suggestion differs from the first");
+    h.get_by_label(&title).click();
+    h.run_steps(3);
+    control(&mut h, "ui.dialog.confirm", json!({}));
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    let pt =
+        h.state().session.active().and_then(|d| d.wb.sheets.iter().flat_map(|s| s.pivots.iter()).next().cloned()).expect("the PivotTable is created");
+    assert_eq!(pt.rows[0].source_col, "Region");
+    assert_eq!(pt.values[0].func, gridcraft_engine::model::PivotFunc::Count, "the clicked suggestion's recipe is applied: {second}");
+}
+
+/// A PivotChart chooser refuses a report that changed while it stayed open: deleting the
+/// displayed report and creating another one that reuses its numeric id must not chart the new one.
+#[test]
+fn pivot_chart_refuses_a_report_replaced_while_the_chooser_is_open() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    run(&mut h, "insert.pivotTable", json!({"source": "Sheet1!A1:B3", "rows": ["Region"], "values": ["Sales"], "destination": "Sheet1!D1"}));
+    run(&mut h, "selection.set", json!({"cell": "H2"}));
+    control(&mut h, "ui.dialog", json!({"name": "pivotChart"}));
+    let old = h.state().dialog.as_ref().and_then(|d| d.values.get("pivot")).and_then(Json::as_u64).expect("the chooser preselects the report");
+    run(&mut h, "pivot.delete", json!({"pivot": old}));
+    run(
+        &mut h,
+        "insert.pivotTable",
+        json!({"source": "Sheet1!A1:B3", "rows": ["Sales"], "values": ["Region"], "destination": "Sheet1!D1", "name": "Replacement"}),
+    );
+    let replacement = h.state().session.active().and_then(|d| d.wb.sheets.iter().flat_map(|s| s.pivots.iter()).next().map(|p| p.id));
+    assert_eq!(replacement, Some(old as u32), "the replacement reuses the id the chooser stored");
+    let r = control(&mut h, "ui.dialog.confirm", json!({}));
+    assert_eq!(r["ok"], json!(false), "the stale selection is refused: {r}");
+    assert_eq!(
+        h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.charts.len())),
+        Some(0),
+        "no chart of a report the chooser did not display"
+    );
+}
+
+/// The empty PivotChart chooser is Close-only: a confirmation cannot chart a report created after
+/// it opened, even when the stored pivot value is cleared.
+#[test]
+fn empty_pivot_chart_chooser_refuses_a_later_report() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    tab(&mut h, "Insert");
+    click(&mut h, "PivotChart");
+    assert_eq!(dialog_name(&h).as_deref(), Some("pivotChart"));
+    run(&mut h, "insert.pivotTable", json!({"source": "Sheet1!A1:B3", "rows": ["Region"], "values": ["Sales"], "destination": "Sheet1!D1"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "pivot", "value": null}));
+    let r = control(&mut h, "ui.dialog.confirm", json!({}));
+    assert_eq!(r["ok"], json!(false), "the empty chooser has no confirmation command: {r}");
+    assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.charts.len())), Some(0));
+}
+
+/// Many PivotTables stay inside the chooser's scrolled list, keeping OK on screen, and the
+/// Chart type combo box is labelled by its visible text.
+#[test]
+fn pivot_chart_chooser_scrolls_the_report_list_and_labels_its_type_selector() {
+    let mut h = harness_at(1200.0);
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    for i in 0..45 {
+        h.state_mut()
+            .run(
+                "insert.pivotTable",
+                json!({"source": "Sheet1!A1:B3", "rows": ["Region"], "values": ["Sales"], "destination": "Sheet1!D1", "name": format!("Report {i}")}),
+            )
+            .unwrap();
+    }
+    run(&mut h, "selection.set", json!({"cell": "Z100"}));
+    control(&mut h, "ui.dialog", json!({"name": "pivotChart"}));
+    h.run_steps(3);
+    assert_eq!(dialog_name(&h).as_deref(), Some("pivotChart"));
+    let ok = h.get_by_label_contains("OK").rect();
+    assert!(ok.max.y <= 800.0, "OK stays inside the window with many reports: {ok:?}");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::ComboBox, "Chart type:").is_some(), "the Chart type label names its combo box");
+}
+
 /// Page Layout › Background asks for its picture through the picture dialog, but confirms through
 /// `pageLayout.background`: the picture is stored as the sheet's background (marked, at A1), not
 /// as a floating picture that Background › Clear could not remove.

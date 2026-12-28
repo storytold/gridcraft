@@ -530,6 +530,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         app.message = Some((d.title.clone(), crate::clean_error(&e)));
         confirm = false;
     }
+    if confirm && let Err(e) = d.validate_confirm(app) {
+        app.message = Some((d.title.clone(), e));
+        confirm = false;
+    }
     if confirm && let Some(cmd) = d.command {
         let params = build_params(&d);
         match d.validate_page_setup_target(app).and_then(|()| app.run(cmd, params)) {

@@ -4,6 +4,10 @@ use super::{
     size_cap, str_param, u32_param,
 };
 
+/// Largest side of a picture the grid's texture decoder accepts (`ui-egui`'s
+/// `floating_pictures::MAX_SIDE`): a background past it would be admitted and then not painted.
+const MAX_IMAGE_SIDE: u32 = 16_384;
+
 #[cfg(test)]
 pub(super) fn compiled() -> bool {
     true
@@ -77,25 +81,28 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
         .map(str::to_string)
         .unwrap_or_else(|| if data.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png".into() } else { "image/jpeg".into() });
     let background = bool_param(p, "background").unwrap_or(false);
+    let d = s.doc()?;
+    // Sheet protection locks drawing objects, as for a text box's text. Checked before decoding a
+    // background so a protected sheet refuses the operation without paying for the decode.
+    if d.wb.active().is_some_and(|sh| sh.is_protected()) {
+        return Err(EngineError::Other(PROTECTED.into()));
+    }
     // A background with bytes the renderer cannot decode would leave the sheet with no usable
     // background at all: decode it here, before the sheet's old background is replaced, and keep
-    // that one when the picture does not decode or is larger than the renderer decodes (60 MP).
+    // that one when the picture does not decode or is larger than the renderer decodes (64 MP total
+    // and 16,384 pixels per side, as floating_pictures checks).
     if background {
         // The size is read from the header first: the grid's texture decoder accepts 64 MP
         // (floating_pictures::MAX_PIXELS), and a picture it would refuse must not cost its full
         // RGBA buffer here or replace a background it can paint.
         let size = crate::io::image_size(&data);
-        let fits = size.is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= 64_000_000);
+        let fits =
+            size.is_some_and(|(w, h)| w > 0 && h > 0 && w <= MAX_IMAGE_SIDE && h <= MAX_IMAGE_SIDE && u64::from(w) * u64::from(h) <= 64_000_000);
         if !fits || image::load_from_memory(&data).is_err() {
             return Err(bad("insert.picture", "the background picture is not a valid image"));
         }
     }
     let (w, h) = crate::io::image_size(&data).unwrap_or((320, 240));
-    let d = s.doc()?;
-    // Sheet protection locks drawing objects, as for a text box's text.
-    if d.wb.active().is_some_and(|sh| sh.is_protected()) {
-        return Err(EngineError::Other(PROTECTED.into()));
-    }
     let id = d.wb.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
     let scale = (640.0 / w.max(1) as f32).min(1.0);

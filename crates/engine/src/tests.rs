@@ -6232,7 +6232,9 @@ fn a_sheet_background_round_trips_as_the_worksheet_picture() {
     let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
     let sh = wb.sheet(0).unwrap();
     let id = sh.background.expect("the background comes back");
-    assert!(sh.images.iter().any(|i| i.id == id && !i.data.is_empty()), "the picture comes back whole");
+    assert_eq!(sh.images.len(), 1, "the background is written once, as the worksheet picture: {:?}", sh.images);
+    assert_eq!(sh.images[0].id, id, "the one picture is the background");
+    assert!(!sh.images[0].data.is_empty(), "the picture comes back whole");
     assert!(sh.charts.is_empty());
 }
 
@@ -6249,6 +6251,50 @@ fn deleting_the_background_picture_is_refused() {
     assert_eq!(sh.images.len(), 1);
     s.execute("pageLayout.background", json!({"clear": true})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty(), "Clear Background removes it");
+}
+
+/// A background wider than the grid's 16,384-pixel side limit is refused even when its bytes
+/// decode and its total pixels are under the 64 MP cap.
+#[test]
+fn a_background_past_the_renderer_side_limit_keeps_the_previous_one() {
+    let mut s = s();
+    let id = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap()["image"].as_u64();
+    let wide = image::RgbaImage::from_pixel(16_385, 1, image::Rgba([40, 120, 200, 255]));
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(wide).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let r = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&png)}));
+    assert!(r.is_err(), "{r:?}");
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.background.map(u64::from), id, "the working background stays");
+    assert_eq!(sh.images.len(), 1);
+}
+
+/// A protected sheet refuses Clear Background, and the background stays.
+#[test]
+fn clear_background_respects_sheet_protection() {
+    let mut s = s();
+    let id = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap()["image"].as_u64();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let r = s.execute("pageLayout.background", json!({"clear": true}));
+    assert!(r.is_err(), "{r:?}");
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.background.map(u64::from), id, "the background stays on a protected sheet");
+    assert_eq!(sh.images.len(), 1);
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("pageLayout.background", json!({"clear": true})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().background.is_none());
+}
+
+/// Protection is checked before the background picture is decoded: protected bytes that are not
+/// an image report the protection refusal, not a decode error.
+#[test]
+fn a_protected_sheet_refuses_a_background_before_decoding_it() {
+    let mut s = s();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let r = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(b"not a picture")}));
+    let e = r.expect_err("a protected sheet refuses a background").to_string();
+    assert!(e.contains(crate::cmd::PROTECTED), "refused by protection, not the image decode: {e}");
+    assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty());
 }
 
 /// A background picture the grid cannot decode is refused before it replaces the working one.

@@ -217,27 +217,34 @@ pub(super) fn pivot_chart(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, con
         .find(|p| selected.as_str() == p.get("name").and_then(Json::as_str) || p.get("id").is_some_and(|id| id == &selected))
         .or_else(|| pivots.first())
         .and_then(|p| p.get("id").cloned());
-    for p in &pivots {
-        let name = p.get("name").and_then(Json::as_str).unwrap_or("");
-        let sheet = p.get("sheet").and_then(Json::as_str).unwrap_or("");
-        let anchor = p.get("anchor").and_then(Json::as_str).unwrap_or("");
-        if ui.radio(picked.as_ref() == p.get("id"), format!("{name} ({sheet}!{anchor})")).clicked() {
-            picked = p.get("id").cloned();
+    egui::ScrollArea::vertical().max_height(220.0).id_salt("pivot_chart_reports").show(ui, |ui| {
+        for p in &pivots {
+            let name = p.get("name").and_then(Json::as_str).unwrap_or("");
+            let sheet = p.get("sheet").and_then(Json::as_str).unwrap_or("");
+            let anchor = p.get("anchor").and_then(Json::as_str).unwrap_or("");
+            if ui.radio(picked.as_ref() == p.get("id"), format!("{name} ({sheet}!{anchor})")).clicked() {
+                picked = p.get("id").cloned();
+            }
         }
-    }
+    });
     if let Some(id) = picked {
         d.values.insert("pivot".into(), id);
     }
     ui.horizontal(|ui| {
-        ui.label(lang.tr("Chart type:"));
+        let label = ui.label(lang.tr("Chart type:"));
         let mut kind = d.values.get("type").and_then(Json::as_str).unwrap_or("column").to_string();
-        egui::ComboBox::from_id_salt("pivot_chart_type").selected_text(kind.clone()).width(140.0).show_ui(ui, |ui| {
-            for k in ["column", "bar", "line", "pie", "area", "scatter"] {
-                if ui.selectable_label(kind == k, k).clicked() {
-                    kind = k.to_string();
+        egui::ComboBox::from_id_salt("pivot_chart_type")
+            .selected_text(kind.clone())
+            .width(140.0)
+            .show_ui(ui, |ui| {
+                for k in ["column", "bar", "line", "pie", "area", "scatter"] {
+                    if ui.selectable_label(kind == k, k).clicked() {
+                        kind = k.to_string();
+                    }
                 }
-            }
-        });
+            })
+            .response
+            .labelled_by(label.id);
         d.values.insert("type".into(), json!(kind));
     });
     ok_cancel(ui, confirm, open);

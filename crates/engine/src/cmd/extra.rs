@@ -153,7 +153,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Rotate",
             ["Page Layout", "Arrange"],
             None,
-            "{kind: shape, id} (swaps width/height for a 90° turn; `flip` is rejected: shapes have no flip state)",
+            "{kind: shape, id} (turns the shape 90° clockwise; `flip` is rejected: shapes have no flip state; equations stay upright and are refused)",
             has_doc,
             rotate
         ),

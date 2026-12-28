@@ -215,13 +215,7 @@ impl DocWindows {
         let target = requested.or_else(|| self.list.active().and_then(|id| self.list.get(id).copied()));
         // A script recorded across workbooks would mix their commands without identity: the switch
         // waits until recording stops.
-        if app.session.recording.is_some() && focused.is_some_and(|f| Some(f) != target) {
-            // Drawing the children moved the engine's active window; put it back before saying no.
-            if let Some(previous) = focused.filter(|f| app.session.window(*f).is_some()) {
-                app.enter_window(previous);
-            }
-            app.message = Some(("Record Actions".into(), "Stop recording before switching workbooks: a script belongs to one workbook.".into()));
-            self.sync(app, &ctx);
+        if self.reject_recording_switch(app, &ctx, focused, target) {
             return;
         }
         if let Some(target) = target.filter(|w| app.session.window(*w).is_some()) {
@@ -236,6 +230,35 @@ impl DocWindows {
             app.enter_window(target);
         }
         self.sync(app, &ctx);
+    }
+
+    /// Refuses a switch to another workbook while recording: a script belongs to one workbook.
+    /// Another window on the same workbook is not a workbook switch and is allowed. Returns true
+    /// after resetting the frame to the recording window's view.
+    fn reject_recording_switch(&mut self, app: &mut SheetApp, ctx: &egui::Context, focused: Option<u64>, target: Option<u64>) -> bool {
+        if app.session.recording.is_none() {
+            return false;
+        }
+        let Some(from) = focused.filter(|f| app.session.window(*f).is_some()) else { return false };
+        let from_doc = app.session.window(from).map(|w| w.doc_uid);
+        let same_workbook = matches!(
+            (from_doc, target.and_then(|t| app.session.window(t))),
+            (Some(from_doc), Some(to)) if to.doc_uid == from_doc
+        );
+        if same_workbook {
+            return false;
+        }
+        // Drawing the children moved the engine's active window; put it back before saying no.
+        // A View › Hide that ran during drawing already hid this window and activated another:
+        // restore visibility as well, else sync would close its native window and leave the
+        // engine targeting a hidden window.
+        if app.session.window(from).is_some_and(|w| w.hidden) {
+            app.session.unhide_window(from);
+        }
+        app.enter_window(from);
+        app.message = Some(("Record Actions".into(), "Stop recording before switching workbooks: a script belongs to one workbook.".into()));
+        self.sync(app, ctx);
+        true
     }
 
     /// A window's close button. Returns the window to bring forward when the close needs an
@@ -307,5 +330,32 @@ pub fn arrange_rects(arrange: &str, n: usize, bounds: Rect) -> Vec<Rect> {
                 })
                 .collect()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusing_a_switch_while_recording_keeps_the_recording_window_visible() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let w1 = session.active_window().expect("the workbook opens a window");
+        session.run("file.new", json!({})).unwrap();
+        let w2 = session.active_window().expect("the second workbook opens a window");
+        session.activate_window(w1);
+        let mut app = SheetApp::new(session, Default::default());
+        let mut windows = DocWindows::new(&mut app, egui::ViewportBuilder::default(), true);
+        let ctx = egui::Context::default();
+        app.session.start_recording();
+        // A View › Hide during the window's drawing pass hid it and moved the engine to W2.
+        app.session.hide_window(w1);
+        assert_eq!(app.session.active_window(), Some(w2));
+        assert!(app.session.window(w1).is_some_and(|w| w.hidden));
+        assert!(windows.reject_recording_switch(&mut app, &ctx, Some(w1), Some(w2)), "switching to another workbook is refused");
+        assert_eq!(app.session.active_window(), Some(w1), "the recording window is active again");
+        assert!(app.session.window(w1).is_some_and(|w| !w.hidden), "and visible, so sync keeps its native window");
+        assert!(app.message.is_some());
     }
 }

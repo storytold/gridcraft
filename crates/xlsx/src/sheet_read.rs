@@ -282,9 +282,12 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
 
     apply_craft_sheet_part(cx, &sheet_part, &rels, name, too_many_merges, &mut sheet)?;
     let root = from_craft_el(&sheet_part.root);
-    read_sheet_background(cx, &root, &rels, &mut sheet);
+    let adopted_background = read_sheet_background(cx, &root, &rels, &mut sheet);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
     read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
+    // The background is only adopted once the whole sheet is accepted: a later read that fails
+    // falls back to an empty sheet, whose passthrough must still keep the `<picture>`.
+    cx.sheet_background = adopted_background;
     if st.may_keep_google_sheets_fallbacks
         && let Some(known) = cx.known_function
     {
@@ -429,10 +432,10 @@ fn apply_craft_sheet_part(
 
 /// The worksheet's `<picture>` is Excel's sheet background: an image behind the cells, not a
 /// drawing object. Keep it in the sheet's `background` so the grid paints it there.
-fn read_sheet_background(cx: &mut Ctx<'_>, root: &crate::xml::El, rels: &[crate::package::Rel], sheet: &mut Sheet) {
-    let Some(rid) = root.child("picture").and_then(|p| p.attr("id")) else { return };
-    let Some(rel) = rels.iter().find(|r| r.id == rid && !r.external && r.kind == "image") else { return };
-    let Ok(Some(data)) = cx.pkg.read(&rel.target) else { return };
+fn read_sheet_background(cx: &mut Ctx<'_>, root: &crate::xml::El, rels: &[crate::package::Rel], sheet: &mut Sheet) -> bool {
+    let Some(rid) = root.child("picture").and_then(|p| p.attr("id")) else { return false };
+    let Some(rel) = rels.iter().find(|r| r.id == rid && !r.external && r.kind == "image") else { return false };
+    let Ok(Some(data)) = cx.pkg.read(&rel.target) else { return false };
     let id = cx.next_object_id();
     let mime = match crate::drawing::mime_for(&rel.target) {
         "application/octet-stream" => crate::drawing::mime_from_bytes(&data).to_string(),
@@ -446,7 +449,7 @@ fn read_sheet_background(cx: &mut Ctx<'_>, root: &crate::xml::El, rels: &[crate:
         alt: "Sheet background".into(),
     });
     sheet.background = Some(id);
-    cx.sheet_background = true;
+    true
 }
 
 fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<(), IoError> {
@@ -1496,6 +1499,25 @@ mod tests {
         assert_eq!(cx.cells, 3);
         cx.cells = MAX_CELLS - 2;
         assert!(matches!(read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data"), Err(IoError::TooLarge(_))));
+    }
+
+    /// A failed table read after the background was seen must not leave the adoption flag set:
+    /// the caller's passthrough would otherwise drop the `<picture>` though no sheet accepted it.
+    #[test]
+    fn a_failed_sheet_read_does_not_adopt_its_background() {
+        let sheet_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#;
+        let deep = format!("<table>{}{}</table>", "<x>".repeat(300), "</x>".repeat(300));
+        let bytes = crate::tests::minimal(
+            r#"<sheetData/><picture r:id="rId1"/><tableParts count="1"><tablePart r:id="rId2"/></tableParts>"#,
+            &[("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels), ("xl/tables/table1.xml", deep.as_str()), ("xl/media/image1.png", "png")],
+            "",
+            "",
+        );
+        let pkg = crate::package::Package::open(&bytes).unwrap();
+        let mut cx = ctx(pkg);
+        let err = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap_err();
+        assert!(matches!(err, IoError::TooLarge(_)), "{err:?}");
+        assert!(!cx.sheet_background, "a failed sheet read must not claim its background for the model");
     }
 
     #[test]

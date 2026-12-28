@@ -192,6 +192,23 @@ pub(super) fn rotate(s: &mut Session, p: &Json) -> Result<Json> {
     if p.get("flip").is_some_and(|f| !f.is_null()) {
         return Err(bad("arrange.rotate", "`flip` is not supported: shapes have no flip state"));
     }
+    // An equation's output paths are upright: XLSX writes no rotation and reads it back as 0,
+    // and the PDF renderer lays an equation out in its frame. Refuse the turn instead of changing
+    // only the screen rotation, which would not survive saving or printing.
+    let id = u32_param(p, "id");
+    let is_equation = {
+        let d = s.doc()?;
+        d.wb.active().is_some_and(|sh| {
+            let shape = match id {
+                Some(id) => sh.shapes.iter().find(|x| x.id == id),
+                None => sh.shapes.last(),
+            };
+            shape.is_some_and(|x| x.kind == ShapeKind::Equation)
+        })
+    };
+    if is_equation {
+        return Err(bad("arrange.rotate", "equations cannot be rotated: they save and print upright"));
+    }
     // Turn the shape itself, as the rotation handle does: swapping the box alone left the content
     // upright, so a 90° turn looked like a resize and a square shape did not change at all.
     with_shape(s, p, |sh| sh.rotation = (sh.rotation + 90.0) % 360.0)

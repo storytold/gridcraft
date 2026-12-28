@@ -116,6 +116,24 @@ fn the_source_excerpt_is_at_most_the_cap_and_whole_chars() {
     assert_eq!(source_excerpt(&"\u{1F600}".repeat(2000)).len(), CAP);
 }
 
+/// An equation saves and prints upright, so `arrange.rotate` refuses it instead of turning only
+/// its screen rotation.
+#[test]
+fn rotate_refuses_an_equation() {
+    let mut s = s();
+    let id = insert(&mut s, json!({"latex": "x", "cell": "A1"}));
+    let before = equation(&s, id);
+    let r = s.execute("arrange.rotate", json!({"kind": "shape", "id": id}));
+    assert!(r.is_err(), "{r:?}");
+    let after = equation(&s, id);
+    assert_eq!(after.rotation, before.rotation, "the equation stays upright");
+    // A plain shape still turns.
+    let shape = s.execute("insert.shape", json!({"kind": "rectangle"})).unwrap()["shape"].as_u64().unwrap() as u32;
+    s.execute("arrange.rotate", json!({"kind": "shape", "id": shape})).unwrap();
+    let turned = s.doc().unwrap().wb.active().unwrap().shapes.iter().find(|x| x.id == shape).cloned().unwrap();
+    assert_eq!(turned.rotation, 90.0, "a plain shape turns");
+}
+
 #[test]
 fn edit_refuses_what_is_not_an_equation() {
     let mut s = s();
