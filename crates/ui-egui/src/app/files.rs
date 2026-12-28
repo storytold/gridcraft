@@ -174,9 +174,6 @@ impl SheetApp {
             // A loss hold is over; keep what a repeat failure needs to back off and whether the
             // window's warning is blocked by another notice. Do not clear any warning before the
             // save attempt: a failed retry must keep every other window's warning and dismissal.
-            if let Some((uid, _)) = active {
-                self.held_losses.remove(&uid);
-            }
             let previous = active
                 .and_then(|(uid, revision)| self.held_save_errors.get(&uid).filter(|hold| hold.revision == revision).map(|hold| (uid, hold.clone())));
             let blocked_by_notice = self.notice.as_ref().is_some_and(|n| !crate::is_save_loss_notice(n));
@@ -203,6 +200,8 @@ impl SheetApp {
                     let error = clean_error(&e);
                     let text = self.ui.language.tr_fill("AutoSave could not save this workbook. {error}", &[("error", &error)]);
                     if let Some((uid, revision)) = active {
+                        // The loss hold, if any, is replaced by this save-error hold below.
+                        self.held_losses.remove(&uid);
                         let repeated =
                             matches!(previous.as_ref(), Some((held_uid, hold)) if *held_uid == uid && hold.revision == revision && hold.text == text);
                         let attempts = match previous.as_ref() {
