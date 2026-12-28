@@ -14,7 +14,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
-        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html, acknowledge?: bool} → {base64, warnings?: what the format could not keep}; acknowledge: the host confirms delivering the bytes as a saved copy (a browser download), so a cut insertion they hold claims its transfer like a saved destination", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
+        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html, acknowledge?: bool, prepareAcknowledge?: bool} → {base64, acknowledgment?, warnings?: what the format could not keep}; acknowledge: the host confirms it delivered the bytes as a saved copy (a browser download), so a cut insertion they hold claims its transfer like a saved destination; prepareAcknowledge: delivery may still be cancelled, so the claim is held pending the host's file.acknowledgeSaveBytes answer for the returned token", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
+        cmd!(query "file.acknowledgeSaveBytes", "Acknowledge Encoded Workbook", [], None, "{acknowledgment, delivered: bool} → {acknowledged}: the host's answer for a file.saveBytes prepareAcknowledge token — a completed delivery claims the cut insertions the encoded bytes held, a cancelled or failed one leaves no claim", always, acknowledge_save_bytes),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
         cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
@@ -137,8 +138,14 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let i = s.add_document(doc);
     // Reopening a destination file whose insertion was removed and
-    // saved elsewhere releases its retained claim.
-    s.release_saved_destination_claims();
+    // saved elsewhere releases its retained claim; one still holding
+    // the insertion rebinds the claim to this document, renumbered
+    // objects included. Only this opening is evidence: a document
+    // already open at the path keeps its stale snapshot out of it.
+    if let Some(path) = s.doc().ok().and_then(|d| d.path.clone()) {
+        let (uid, wb) = (s.doc()?.uid, s.doc()?.saved.clone());
+        s.note_destination_file_opened(uid, &path, &wb);
+    }
     // The decrypted-workbook notice is for the info bar, not a message box.
     let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::DECRYPTED_NOTICE).collect();
     if !shown.is_empty() {
@@ -187,6 +194,18 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
             s.check_transfer_save(d.uid)?;
         }
     }
+    // The file this save leaves behind, when it writes a different
+    // one: a cut insertion its saved state holds keeps its claim
+    // there (see `Session::retain_previous_file_claims`).
+    let leaving = {
+        let d = s.doc()?;
+        match (&d.path, save_kind(d, &path)) {
+            (Some(old), Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) if !same_file(old, &path) => {
+                Some((d.uid, old.clone(), d.saved.clone()))
+            }
+            _ => None,
+        }
+    };
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
@@ -216,12 +235,20 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
     }
+    if let Some((uid, old_path, old_saved)) = &leaving {
+        s.retain_previous_file_claims(*uid, old_path, old_saved);
+    }
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
     // Saving this file without a retained claim's insertion — the
-    // reopened destination with its copy deleted — releases the claim.
-    s.release_saved_destination_claims();
+    // reopened destination with its copy deleted — releases the
+    // claim. Only this save is evidence: another open document's
+    // stale snapshot of the path never releases it.
+    if matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
+        let (uid, wb) = (s.doc()?.uid, s.doc()?.saved.clone());
+        s.note_destination_file_saved(uid, &path, &wb);
+    }
     Ok(json!({"path": path, "bytes": bytes.len()}))
 }
 
@@ -268,6 +295,22 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     if full_fidelity {
         s.check_transfer_save(d.uid)?;
     }
+    let acknowledge = bool_param(p, "acknowledge").unwrap_or(false);
+    let prepare = bool_param(p, "prepareAcknowledge").unwrap_or(false);
+    if acknowledge && prepare {
+        return Err(bad("file.saveBytes", "acknowledge and prepareAcknowledge are alternatives; pass one"));
+    }
+    // Acknowledging delivery is the host's assertion that a saved
+    // copy left the session. A workbook-authored action — a macro
+    // step, whose returned bytes the runner discards, or a command
+    // button — is not that host and cannot make it: encoding stays
+    // available to it, the claim does not.
+    if full_fidelity && (acknowledge || prepare) && s.authored_doc.is_some() {
+        return Err(bad(
+            "file.saveBytes",
+            "a macro or button can't acknowledge delivering the workbook as a saved copy; encode it without acknowledge",
+        ));
+    }
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
     let bytes = crate::io::save_bytes(&d.wb, &name)?;
@@ -275,16 +318,38 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     // browser download): a cut insertion they hold is durable in that
     // copy although the live workbook's saved snapshot never moved, so
     // it claims its transfer. Encoding alone, without the
-    // acknowledgment, records nothing.
+    // acknowledgment, records nothing. A host whose delivery may
+    // still be cancelled prepares the acknowledgment instead and
+    // answers for the token once delivery is known, so cancelling
+    // the browser save picker leaves no claim.
     let distinct_notice = fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty();
     let uid = d.uid;
-    if full_fidelity && bool_param(p, "acknowledge").unwrap_or(false) {
+    let mut result = json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()});
+    if full_fidelity && acknowledge {
         s.record_exported_transfer_claims(uid);
+    } else if full_fidelity && prepare {
+        result["acknowledgment"] = json!(s.prepare_exported_transfer_claims(uid));
     }
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
-    Ok(json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()}))
+    Ok(result)
+}
+
+/// The host's answer for a prepared download acknowledgment (see
+/// `file.saveBytes`): only the host that took the bytes can say
+/// whether they were delivered, so a workbook-authored action
+/// cannot answer for it either.
+fn acknowledge_save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
+    if s.authored_doc.is_some() {
+        return Err(bad("file.acknowledgeSaveBytes", "a macro or button can't acknowledge delivering the workbook as a saved copy"));
+    }
+    let token = p.get("acknowledgment").and_then(Json::as_u64).ok_or_else(|| bad("file.acknowledgeSaveBytes", "missing `acknowledgment` token"))?;
+    let delivered = bool_param(p, "delivered").ok_or_else(|| bad("file.acknowledgeSaveBytes", "missing `delivered`"))?;
+    if !s.acknowledge_exported_transfer_claims(token, delivered) {
+        return Err(bad("file.acknowledgeSaveBytes", "unknown acknowledgment token; it was already answered or forgotten"));
+    }
+    Ok(json!({"acknowledged": delivered}))
 }
 
 /// File › Close closes the active window; the workbook closes with its last window.

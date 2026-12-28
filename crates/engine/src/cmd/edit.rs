@@ -455,6 +455,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
                                 inserted: paste.inserted.clone(),
                                 seq: paste.ord,
                                 path: None,
+                                saved_inserted: Vec::new(),
                                 exported: false,
                             });
                         }

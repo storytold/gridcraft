@@ -91,7 +91,7 @@ mod services;
 mod state;
 
 pub use clock::{monotonic_ms, now_ms};
-pub use services::{Chrome, Inbox, Services};
+pub use services::{Chrome, DeliveryDone, Inbox, Services};
 pub use state::{NoticeKind, OpenWindow, SaveAnswer, SaveLossAnswer, SheetView};
 pub mod desktop_theme;
 
@@ -274,6 +274,11 @@ pub struct SheetApp {
     /// Dismissible info bar under the ribbon (open-time notices).
     pub notice: Option<Notice>,
     pub services: Services,
+    /// Download deliveries that have ended, by acknowledgment token,
+    /// waiting for the next frame to tell the engine (see
+    /// [`DeliveryDone`]): the browser save picker answers
+    /// asynchronously, long after the bytes were encoded.
+    delivery_results: std::sync::Arc<std::sync::Mutex<Vec<(u64, bool)>>>,
     pub printing: printing::State,
     /// File › Print's page range (Pages … to …), set there or by `ui.printSettings`. Each window
     /// has its own, parked with its other interface state while another window is active.

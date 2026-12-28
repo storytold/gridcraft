@@ -142,6 +142,15 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// The `cNvPr` id a drawing object was saved with, under its
+/// non-visual properties element (`nvPicPr`, `nvGraphicFramePr` or
+/// `nvSpPr`): the writer stores the model id plus one there, so
+/// reopening keeps the object's identity (see
+/// [`Ctx::drawing_object_id`]).
+fn saved_object_id(obj: &El, nv: &str) -> Option<u64> {
+    obj.path(&[nv, "cNvPr"]).and_then(|c| c.attr("id")).and_then(|v| v.trim().parse().ok())
+}
+
 pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(), IoError> {
     let Some(bytes) = cx.pkg.read(part)? else {
         cx.warn(format!("missing part {part}"));
@@ -204,7 +213,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         continue;
                     };
                     let alt = obj.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
-                    let id = cx.next_object_id();
+                    let id = cx.drawing_object_id(saved_object_id(obj, "nvPicPr"));
                     sheet.images.push(Image { id, anchor, data: data.into(), mime: mime_for(&target).to_string(), alt });
                 }
                 "graphicFrame" => {
@@ -226,7 +235,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                             };
                             match read {
                                 Some((mut ch, caches)) => {
-                                    ch.id = cx.next_object_id();
+                                    ch.id = cx.drawing_object_id(saved_object_id(obj, "nvGraphicFramePr"));
                                     ch.anchor = anchor;
                                     if !was_exceeded && cx.chart_budget.exceeded {
                                         cx.warn("cached chart points were dropped after the workbook's chart import budget was exceeded");
@@ -252,7 +261,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 }
                 "sp" | "cxnSp" => {
                     if let Some(s) = read_shape(obj, anchor, cx.shape_outline_theme.as_ref()) {
-                        let id = cx.next_object_id();
+                        let id = cx.drawing_object_id(saved_object_id(obj, "nvSpPr"));
                         sheet.shapes.push(Shape { id, ..s });
                     }
                 }
@@ -472,7 +481,7 @@ const PLAIN_TEXT_PT: f32 = 11.0;
 
 /// An equation shape (inside the anchor): Office Math with a plain-text fallback when the source
 /// is in the subset OMML covers, else the plain-text box alone. Both carry the source.
-fn write_equation(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
+fn write_equation(s: &mut String, sh: &Shape, id: u64, name: usize, theme: &Theme) {
     // The font size the equation is drawn at (it scales with its frame), in points.
     let size_pt = sh
         .math
@@ -499,7 +508,7 @@ fn write_equation(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     let sp = |tx: &str, marker: &str| {
         format!(
             "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Equation {}\" descr=\"{}\"/><xdr:cNvSpPr txBox=\"1\"/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/></xdr:spPr>{tx}</xdr:sp>",
-            id - 1,
+            name,
             esc_attr(&format!("{LATEX_DESCR}{marker}:{}", sh.text)),
             xfrm(&sh.anchor, "a:xfrm")
         )
@@ -653,11 +662,20 @@ pub enum Obj<'a> {
 pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
     let mut items = Vec::with_capacity(objs.len());
     for (i, o) in objs.iter().enumerate() {
-        let id = i + 2;
+        // The `cNvPr` id carries the model id plus one, so reopening
+        // the file keeps each object's identity instead of
+        // renumbering it by position; the name stays positional.
+        let model_id = match o {
+            Obj::Image(img, _) => img.id,
+            Obj::Chart(ch, _) => ch.id,
+            Obj::Shape(sh) => sh.id,
+        };
+        let id = u64::from(model_id) + 1;
+        let name = i + 1;
         match o {
             Obj::Image(img, rid) => {
                 let placement = to_placement(sheet, &img.anchor);
-                let mut anchor = CraftAnchor::picture(placement, id as u32, &format!("Picture {}", id - 1), &img.alt, rid);
+                let mut anchor = CraftAnchor::picture(placement, u32::try_from(id).unwrap_or(u32::MAX), &format!("Picture {name}"), &img.alt, rid);
                 if let Some(ext) = anchor.object.child_mut("xdr:spPr").and_then(|sp| sp.child_mut("a:xfrm")).and_then(|x| x.child_mut("a:ext")) {
                     let e = |v: f32| ((v.max(0.0) as f64) * EMU_PER_PX).round() as i64;
                     ext.set_attr("cx", e(img.anchor.width));
@@ -670,7 +688,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                 let (prefix, ns) = crate::chartex::requires(ch.kind);
                 let xml = format!(
                     "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:{prefix}=\"{ns}\" Requires=\"{prefix}\"><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{id}\" name=\"Chart {}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>{}<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><cx:chart xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\" r:id=\"{rid}\"/></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"0\" name=\"\"/><xdr:cNvSpPr><a:spLocks noTextEdit=\"1\"/></xdr:cNvSpPr></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>This chart type can't be shown by this application.</a:t></a:r></a:p></xdr:txBody></xdr:sp></mc:Fallback></mc:AlternateContent>",
-                    id - 1,
+                    name,
                     xfrm(&ch.anchor, "xdr:xfrm"),
                     xfrm(&ch.anchor, "a:xfrm")
                 );
@@ -680,7 +698,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
             }
             Obj::Chart(ch, rid) => {
                 let placement = to_placement(sheet, &ch.anchor);
-                let mut anchor = CraftAnchor::chart(placement, id as u32, &format!("Chart {}", id - 1), rid);
+                let mut anchor = CraftAnchor::chart(placement, u32::try_from(id).unwrap_or(u32::MAX), &format!("Chart {name}"), rid);
                 if let Some(ext) = anchor.object.child_mut("xdr:xfrm").and_then(|x| x.child_mut("a:ext")) {
                     let e = |v: f32| ((v.max(0.0) as f64) * EMU_PER_PX).round() as i64;
                     ext.set_attr("cx", e(ch.anchor.width));
@@ -691,18 +709,18 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
             Obj::Shape(sh) if sh.kind == ShapeKind::Equation => {
                 let placement = to_placement(sheet, &sh.anchor);
                 let mut xml = String::new();
-                write_equation(&mut xml, sh, id, theme);
+                write_equation(&mut xml, sh, id, name, theme);
                 if let Some(object) = parse_craft_fragment(&xml) {
                     items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data: None }));
                 }
             }
             Obj::Shape(sh) => {
                 let placement = to_placement(sheet, &sh.anchor);
-                let xml = if let Some(xml) = ink::write(sh, theme, id) {
+                let xml = if let Some(xml) = ink::write(sh, theme, id, name) {
                     xml
                 } else {
                     let mut s = String::new();
-                    write_plain_shape(&mut s, sh, id, theme);
+                    write_plain_shape(&mut s, sh, id, name, theme);
                     s
                 };
                 if let Some(object) = parse_craft_fragment(&xml) {
@@ -715,7 +733,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
     String::from_utf8_lossy(&dr.to_xml()).into_owned()
 }
 
-fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
+fn write_plain_shape(s: &mut String, sh: &Shape, id: u64, name: usize, theme: &Theme) {
     let (prst, tx) = match sh.kind {
         ShapeKind::Rectangle => ("rect", false),
         ShapeKind::RoundedRectangle => ("roundRect", false),
@@ -729,7 +747,7 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     let _ = write!(
         s,
         "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
-        id - 1,
+        name,
         if tx { " txBox=\"1\"" } else { "" },
         xfrm_rot(&sh.anchor, "a:xfrm", sh.rotation)
     );

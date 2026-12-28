@@ -3,7 +3,14 @@ use super::printing;
 type PickSave = Box<dyn Fn(&str) -> Option<String>>;
 type OpenUrl = Box<dyn Fn(&str)>;
 type CopyHtml = Box<dyn FnMut(&str, &str) -> Result<(), String>>;
-type Download = Box<dyn Fn(&str, &[u8])>;
+/// How a download delivery ended, told to the app once it is known:
+/// `true` when the bytes were handed over as a saved copy (the file
+/// written, the download started, the host page given them), `false`
+/// when the person cancelled the browser save picker or delivery
+/// failed. The app acknowledges a prepared download claim only on
+/// `true`, so a cancelled save leaves no claim behind.
+pub type DeliveryDone = std::rc::Rc<dyn Fn(bool)>;
+type Download = Box<dyn Fn(&str, &[u8], Option<DeliveryDone>)>;
 type PrintPdf = Box<dyn Fn(&[u8])>;
 
 /// Host services the platform shell provides (file pickers, opening URLs).
@@ -37,7 +44,10 @@ pub struct Services {
     /// Read the picture on the system clipboard for the ribbon and menu Paste commands when it
     /// holds no text (Cmd/Ctrl+V gets it from egui's `Event::PasteImage`).
     pub paste_image: Option<Box<dyn FnMut() -> Option<image::RgbaImage>>>,
-    /// Web: deliver a file to the user (name, bytes).
+    /// Web: deliver a file to the user (name, bytes), reporting how
+    /// delivery ended through the callback when one is given (a
+    /// workbook save whose cut insertions claim their transfer only
+    /// once the copy is actually delivered).
     pub download: Option<Download>,
     /// Hosted web: deliver a workbook from an explicit Save As. Otherwise use `download`.
     pub host_save_as: Option<Download>,

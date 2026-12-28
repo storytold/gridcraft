@@ -195,23 +195,57 @@ impl SheetApp {
         true
     }
 
-    /// Hands the workbook, encoded as `format`, to the browser.
+    /// Hands the workbook, encoded as `format`, to the browser. The
+    /// acknowledgment is only prepared at encode time: the browser
+    /// save picker may still be cancelled, and a cancelled save must
+    /// leave no claim recording the cut insertion as durable. The
+    /// deliverer reports how delivery ended, and the engine is told
+    /// on the next frame (`poll_delivery_results`), claiming exactly
+    /// the insertion the encoded bytes held.
     pub(super) fn download_workbook(&mut self, format: &str, save_as: bool) {
-        // The acknowledgment records the bytes as a delivered saved
-        // copy, so only encode them when a deliverer will take them.
         if self.services.host_save_as.as_ref().filter(|_| save_as).or(self.services.download.as_ref()).is_none() {
             return;
         }
-        match self.run("file.saveBytes", json!({"format": format, "acknowledge": true})) {
+        match self.run("file.saveBytes", json!({"format": format, "prepareAcknowledge": true})) {
             Ok(r) => {
+                let token = r.get("acknowledgment").and_then(Json::as_u64);
+                let bytes = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode);
                 let deliver = self.services.host_save_as.as_ref().filter(|_| save_as).or(self.services.download.as_ref());
-                if let Some(deliver) = deliver
-                    && let Some(b) = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode)
-                {
-                    deliver(r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx"), &b);
+                match (deliver, bytes) {
+                    (Some(deliver), Some(b)) => {
+                        let done = token.map(|token| {
+                            let results = self.delivery_results.clone();
+                            let done: crate::DeliveryDone = std::rc::Rc::new(move |delivered| {
+                                results.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((token, delivered));
+                            });
+                            done
+                        });
+                        deliver(r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx"), &b, done);
+                    }
+                    _ => {
+                        // Nothing was delivered: answer the prepared
+                        // acknowledgment as cancelled, so no claim is
+                        // left pending behind a save that never landed.
+                        if let Some(token) = token {
+                            let _ = self.run("file.acknowledgeSaveBytes", json!({"acknowledgment": token, "delivered": false}));
+                        }
+                    }
                 }
             }
             Err(e) => self.alert(e),
+        }
+    }
+
+    /// Tells the engine how prepared download deliveries ended, as
+    /// the browser reports them: a completed delivery claims the cut
+    /// insertions its bytes held, a cancelled save picker leaves no
+    /// claim and the transfer recoverable.
+    pub(super) fn poll_delivery_results(&mut self) {
+        let results: Vec<(u64, bool)> = std::mem::take(&mut *self.delivery_results.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for (token, delivered) in results {
+            if let Err(e) = self.run("file.acknowledgeSaveBytes", json!({"acknowledgment": token, "delivered": delivered})) {
+                self.alert(e);
+            }
         }
     }
 

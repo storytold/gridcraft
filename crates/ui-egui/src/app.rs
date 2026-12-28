@@ -41,6 +41,7 @@ impl SheetApp {
             toast: None,
             notice: None,
             services,
+            delivery_results: Default::default(),
             printing: Default::default(),
             print_pages: Default::default(),
             print_feedback_seen: None,
@@ -177,6 +178,7 @@ impl SheetApp {
         updates_ui::tick(self, ctx);
         // Files read asynchronously (web file picker, dropped files).
         self.poll_async_opens();
+        self.poll_delivery_results();
         self.autosave(ctx);
         self.update_title(ctx);
         self.request_hidden_paint(ctx);

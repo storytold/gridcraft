@@ -1061,6 +1061,7 @@ struct Saved {
     recovered_object_cuts: Vec<crate::ObjectClipboard>,
     transfer_pastes: Vec<crate::TransferPaste>,
     saved_destination_claims: Vec<crate::TransferPaste>,
+    pending_exported_claims: Vec<(u64, Vec<crate::TransferPaste>)>,
     closed_source_cuts: std::collections::HashSet<u64>,
     clipboard_cleared_seq: u64,
     clipboard_seq: u64,
@@ -1107,6 +1108,7 @@ impl Saved {
             recovered_object_cuts: s.recovered_object_cuts.clone(),
             transfer_pastes: s.transfer_pastes.clone(),
             saved_destination_claims: s.saved_destination_claims.clone(),
+            pending_exported_claims: s.pending_exported_claims.clone(),
             closed_source_cuts: s.closed_source_cuts.clone(),
             clipboard_cleared_seq: s.clipboard_cleared_seq,
             clipboard_seq: s.clipboard_seq,
@@ -1155,6 +1157,7 @@ impl Saved {
         s.recovered_object_cuts = self.recovered_object_cuts;
         s.transfer_pastes = self.transfer_pastes;
         s.saved_destination_claims = self.saved_destination_claims;
+        s.pending_exported_claims = self.pending_exported_claims;
         s.closed_source_cuts = self.closed_source_cuts;
         s.clipboard_cleared_seq = self.clipboard_cleared_seq;
         s.clipboard_seq = self.clipboard_seq;

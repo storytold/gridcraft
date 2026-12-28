@@ -36,6 +36,12 @@ pub struct Ctx<'a> {
     /// Threaded-comment person id → display name.
     pub persons: std::collections::HashMap<String, String>,
     pub next_id: u32,
+    /// Object ids already handed out in this workbook: a drawing
+    /// object's saved id (its `cNvPr` id less one, as the writer
+    /// writes it) is kept when free, so reopening a file does not
+    /// renumber the objects it holds; a taken or absent one gets a
+    /// fresh id that collides with none of them.
+    pub used_object_ids: std::collections::HashSet<u32>,
     /// Custom number formats from the styles part, by id.
     pub num_fmts: std::collections::HashMap<u32, String>,
     /// Value metadata blocks, indexed by the worksheet's one-based `vm` attribute.
@@ -153,9 +159,26 @@ impl Ctx<'_> {
     }
     /// A fresh id for a chart, picture, shape or table.
     pub fn next_object_id(&mut self) -> u32 {
+        while self.used_object_ids.contains(&self.next_id) {
+            self.next_id = self.next_id.saturating_add(1);
+        }
         let id = self.next_id;
+        self.used_object_ids.insert(id);
         self.next_id = self.next_id.saturating_add(1);
         id
+    }
+    /// The id a drawing object saved as `cNvPr` id `saved` (the model
+    /// id plus one, as the writer writes it) keeps on reopening, when
+    /// that id is still free in this workbook; otherwise a fresh one.
+    /// Another application may renumber or repeat ids across sheets,
+    /// so a taken, zero or implausible one is never trusted.
+    pub fn drawing_object_id(&mut self, saved: Option<u64>) -> u32 {
+        if let Some(id) = saved.and_then(|n| n.checked_sub(1)).and_then(|n| u32::try_from(n).ok()).filter(|id| *id > 0 && *id < u32::MAX)
+            && self.used_object_ids.insert(id)
+        {
+            return id;
+        }
+        self.next_object_id()
     }
     pub fn style(&self, xf: Option<u32>) -> StyleId {
         xf.and_then(|i| self.xf_map.get(i as usize).copied()).unwrap_or_default()
@@ -447,6 +470,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         styles: StyleTable::default(),
         persons: Default::default(),
         next_id: 1,
+        used_object_ids: Default::default(),
         num_fmts: Default::default(),
         cell_pictures: vec![],
         cf_ext_ids: vec![],

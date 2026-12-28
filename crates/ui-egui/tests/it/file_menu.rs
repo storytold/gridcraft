@@ -375,7 +375,12 @@ fn save_actions_include_the_cell_draft_and_close_keeps_the_unsaved_prompt() {
     let downloads = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
     let capture = downloads.clone();
     let mut h = harness(Services {
-        download: Some(Box::new(move |name, bytes| capture.lock().unwrap().push((name.to_string(), bytes.to_vec())))),
+        download: Some(Box::new(move |name, bytes, done| {
+            capture.lock().unwrap().push((name.to_string(), bytes.to_vec()));
+            if let Some(done) = done {
+                done(true);
+            }
+        })),
         ..Default::default()
     });
     h.input_mut().events.push(egui::Event::Text("123".into()));
@@ -407,6 +412,45 @@ fn save_actions_include_the_cell_draft_and_close_keeps_the_unsaved_prompt() {
 }
 
 #[test]
+fn a_cancelled_download_leaves_the_cut_redirectable_and_a_completed_one_claims_it() {
+    use serde_json::json;
+
+    for delivered in [false, true] {
+        // The download service holds the delivery answer until the
+        // test gives it, as the browser save picker does.
+        let pending = std::rc::Rc::new(std::cell::RefCell::new(None::<gridcraft_ui_egui::DeliveryDone>));
+        let capture = pending.clone();
+        let mut h = harness(Services {
+            download: Some(Box::new(move |_, _, done| {
+                *capture.borrow_mut() = done;
+            })),
+            ..Default::default()
+        });
+        let shape = h.state_mut().run("insert.shape", json!({ "kind": "rectangle", "at": "B2" })).unwrap()["shape"].as_u64().unwrap();
+        h.state_mut().run("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+        h.state_mut().run("file.new", json!({})).unwrap();
+        h.state_mut().run("object.paste", json!({})).unwrap();
+        choose(&mut h, "Save");
+        click(&mut h, "Download (.xlsx)");
+        let done = pending.borrow_mut().take().expect("the download asks for its delivery answer");
+        // Undoing the paste while the picker is open cannot redirect
+        // the cut beside a copy that may still land.
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.state_mut().run("file.new", json!({})).unwrap();
+        assert!(h.state_mut().run("object.paste", json!({})).is_err(), "unanswered delivery still guards the cut");
+        done(delivered);
+        h.run_steps(3);
+        let paste = h.state_mut().run("object.paste", json!({}));
+        if delivered {
+            assert!(paste.is_err(), "the delivered copy claims the insertion");
+        } else {
+            paste.unwrap();
+            assert_eq!(h.state().session.doc().unwrap().wb.active().unwrap().shapes.len(), 1, "cancelling leaves the cut redirectable");
+        }
+    }
+}
+
+#[test]
 fn hosted_save_and_save_as_keep_the_same_name_and_send_distinct_edits() {
     use serde_json::json;
 
@@ -414,8 +458,18 @@ fn hosted_save_and_save_as_keep_the_same_name_and_send_distinct_edits() {
     let saves = files.clone();
     let copies = files.clone();
     let mut h = harness(Services {
-        download: Some(Box::new(move |name, bytes| saves.lock().unwrap().push((false, name.to_owned(), bytes.to_vec())))),
-        host_save_as: Some(Box::new(move |name, bytes| copies.lock().unwrap().push((true, name.to_owned(), bytes.to_vec())))),
+        download: Some(Box::new(move |name, bytes, done| {
+            saves.lock().unwrap().push((false, name.to_owned(), bytes.to_vec()));
+            if let Some(done) = done {
+                done(true);
+            }
+        })),
+        host_save_as: Some(Box::new(move |name, bytes, done| {
+            copies.lock().unwrap().push((true, name.to_owned(), bytes.to_vec()));
+            if let Some(done) = done {
+                done(true);
+            }
+        })),
         ..Default::default()
     });
     h.state_mut().run("cell.set", json!({"cell": "A1", "input": "11"})).unwrap();
@@ -463,8 +517,18 @@ fn hosted_save_as_keeps_its_intent_after_loss_confirmation() {
     let saves = files.clone();
     let copies = files.clone();
     let mut h = harness(Services {
-        download: Some(Box::new(move |_, _| saves.lock().unwrap().push(false))),
-        host_save_as: Some(Box::new(move |_, _| copies.lock().unwrap().push(true))),
+        download: Some(Box::new(move |_, _, done| {
+            saves.lock().unwrap().push(false);
+            if let Some(done) = done {
+                done(true);
+            }
+        })),
+        host_save_as: Some(Box::new(move |_, _, done| {
+            copies.lock().unwrap().push(true);
+            if let Some(done) = done {
+                done(true);
+            }
+        })),
         ..Default::default()
     });
     h.state_mut().run("pageLayout.pageSetup", json!({"excluded": true})).unwrap();
@@ -628,7 +692,12 @@ fn export_as_pdf_is_delivered_as_a_download() {
     let files = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
     let capture = files.clone();
     let mut h = harness(Services {
-        download: Some(Box::new(move |name, bytes| capture.lock().unwrap().push((name.to_string(), bytes.to_vec())))),
+        download: Some(Box::new(move |name, bytes, done| {
+            capture.lock().unwrap().push((name.to_string(), bytes.to_vec()));
+            if let Some(done) = done {
+                done(true);
+            }
+        })),
         ..Default::default()
     });
     h.state_mut().run("file.exportPdf", serde_json::json!({})).unwrap();
@@ -1393,7 +1462,15 @@ fn closing_a_new_workbook_goes_on_after_save_as_asks() {
 fn a_download_asks_before_it_drops_a_print_exclusion() {
     let got = Arc::new(Mutex::new(Vec::new()));
     let sink = got.clone();
-    let mut h = harness(Services { download: Some(Box::new(move |name, _| sink.lock().unwrap().push(name.to_string()))), ..Default::default() });
+    let mut h = harness(Services {
+        download: Some(Box::new(move |name, _, done| {
+            sink.lock().unwrap().push(name.to_string());
+            if let Some(done) = done {
+                done(true);
+            }
+        })),
+        ..Default::default()
+    });
     h.state_mut().run("pageLayout.pageSetup", serde_json::json!({"excluded": true})).unwrap();
     for (answer, kind) in [("Cancel", None), ("Save as GridCraft Workbook…", Some(".json")), ("Save Anyway", Some(".xlsx"))] {
         h.state_mut().run_or_alert("file.save", serde_json::json!({}));

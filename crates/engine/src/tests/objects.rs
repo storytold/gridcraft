@@ -2484,3 +2484,243 @@ fn an_acknowledged_download_claims_the_insertion_it_holds() {
     s.execute("file.close", json!({ "force": true })).unwrap();
     assert!(s.object_clipboard.is_none(), "the payload does not return beside the download");
 }
+
+#[test]
+fn a_cancelled_download_leaves_no_claim_and_a_completed_one_claims_the_encoded_insertion() {
+    // Cancelled: the picker was open while the paste was undone, and
+    // cancelling it leaves the cut redirectable, with no claim.
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    let token = s.execute("file.saveBytes", json!({ "format": "xlsx", "prepareAcknowledge": true })).unwrap()["acknowledgment"].as_u64().unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.new_workbook();
+    assert!(s.execute("object.paste", json!({})).is_err(), "while delivery is unanswered the cut cannot redirect beside a copy that may still land");
+    s.execute("file.acknowledgeSaveBytes", json!({ "acknowledgment": token, "delivered": false })).unwrap();
+    assert!(s.saved_destination_claims.is_empty(), "a cancelled save records no claim");
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the cut redirects after the cancellation");
+    assert!(
+        s.execute("file.acknowledgeSaveBytes", json!({ "acknowledgment": token, "delivered": true })).is_err(),
+        "an answered token cannot be answered again"
+    );
+
+    // Completed: the claim is for the bytes as encoded, so undoing
+    // the paste before the answer does not remove the insertion
+    // from the delivered copy.
+    let mut s = super::s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    let token = s.execute("file.saveBytes", json!({ "format": "xlsx", "prepareAcknowledge": true })).unwrap()["acknowledgment"].as_u64().unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("file.acknowledgeSaveBytes", json!({ "acknowledgment": token, "delivered": true })).unwrap();
+    s.new_workbook();
+    assert!(s.execute("object.paste", json!({})).is_err(), "no second copy beside the delivered one");
+    assert_eq!(shape_count(&s), 0);
+}
+
+#[test]
+fn a_macro_cannot_acknowledge_a_download() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    // The macro runner discards the bytes a step returns, so a macro
+    // asserting delivery would record a copy nobody received.
+    for (name, params) in
+        [("Ack", json!({ "format": "xlsx", "acknowledge": true })), ("Prepare", json!({ "format": "xlsx", "prepareAcknowledge": true }))]
+    {
+        s.execute("macro.save", json!({ "name": name, "steps": [{ "command": "file.saveBytes", "params": params }] })).unwrap();
+        assert!(s.execute("macro.run", json!({ "name": name })).is_err(), "{name} cannot acknowledge delivery");
+    }
+    // Ordinary encoding inside the macro stays available.
+    s.execute("macro.save", json!({ "name": "Encode", "steps": [{ "command": "file.saveBytes", "params": { "format": "xlsx" } }] })).unwrap();
+    s.execute("macro.run", json!({ "name": "Encode" })).unwrap();
+    assert!(s.saved_destination_claims.is_empty() && s.pending_exported_claims.is_empty(), "no claim was recorded");
+    // Closing the unsaved destination still returns the payload.
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_some(), "the unfinished move returns");
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "and pastes exactly once");
+}
+
+#[test]
+fn saving_an_undone_destination_to_another_file_keeps_the_first_files_claim() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-save-as-claim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = dir.join("first.xlsx").to_string_lossy().into_owned();
+    let second = dir.join("second.xlsx").to_string_lossy().into_owned();
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("file.save", json!({ "path": first })).unwrap();
+    // Undo the paste and save the removal to a different file: the
+    // first file still holds the insertion, so the cut cannot
+    // redirect beside it.
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("file.saveAs", json!({ "path": second })).unwrap();
+    s.new_workbook();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the first file's copy still claims the transfer");
+    assert_eq!(shape_count(&s), 0);
+    // Deleting the copy in the first file and saving there releases it.
+    s.execute("file.open", json!({ "path": first })).unwrap();
+    assert_eq!(shape_count(&s), 1, "the first file still holds the copy");
+    let copy = sheet(&s, 0).shapes[0].id;
+    s.execute("object.delete", json!({ "kind": "shape", "id": copy })).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    s.set_active(2);
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the cut redirects once the first file's copy is gone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reopening_a_destination_keeps_its_claim_until_the_copy_is_removed_and_saved() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-renumbered-claim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("destination.xlsx").to_string_lossy().into_owned();
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    // The destination's saved shape is deleted unsaved, so the paste
+    // takes the next id; saving and closing records that id.
+    s.new_workbook();
+    let existing = insert_shape(&mut s, "B6");
+    s.execute("file.save", json!({ "path": path })).unwrap();
+    s.execute("object.delete", json!({ "kind": "shape", "id": existing })).unwrap();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_ne!(pasted[0].id, existing, "the insertion does not reuse the saved shape's id");
+    s.execute("file.save", json!({})).unwrap();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    s.set_active(0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.execute("file.saveBytes", json!({ "format": "xlsx" })).is_err(), "the saved copy guards the restored original");
+    s.execute("edit.redo", json!({})).unwrap();
+    // Reopening keeps the insertion's identity: the claim stands
+    // until the copy is deleted there and that removal saved.
+    s.execute("file.open", json!({ "path": path })).unwrap();
+    assert_eq!(sheet(&s, 0).shapes[0].id, pasted[0].id, "reopening does not renumber the insertion");
+    s.set_active(0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.execute("file.saveBytes", json!({ "format": "xlsx" })).is_err(), "renumbering alone does not release the claim");
+    s.execute("edit.redo", json!({})).unwrap();
+    s.set_active(1);
+    s.execute("object.delete", json!({ "kind": "shape", "id": pasted[0].id })).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    s.set_active(0);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("file.saveBytes", json!({ "format": "xlsx" })).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_stale_snapshot_of_the_destination_path_does_not_release_the_claim() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-stale-claim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shared.xlsx").to_string_lossy().into_owned();
+    let source_path = dir.join("source.xlsx").to_string_lossy().into_owned();
+    let mut s = s();
+    // An empty workbook stays open at the destination path.
+    s.execute("file.save", json!({ "path": path })).unwrap();
+    s.new_workbook();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    // Saving the destination over the shared path and closing it
+    // leaves the first workbook's empty snapshot stale.
+    s.execute("file.save", json!({ "path": path })).unwrap();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    s.set_active(1);
+    // Saving the source (its deletion standing) must not take the
+    // stale snapshot as evidence the insertion was removed.
+    s.execute("file.save", json!({ "path": source_path })).unwrap();
+    s.execute("file.open", json!({ "path": path })).unwrap();
+    assert_eq!(s.active_index(), 0, "the shared path is already open");
+    s.set_active(1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    assert!(s.execute("file.saveBytes", json!({ "format": "xlsx" })).is_err(), "the copy in the shared file still guards it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn closing_the_source_without_its_originals_returns_the_destination_payload() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    // Save the deletion in the source, undo the cut there, then close
+    // it discarding that undo: its saved file lacks the originals.
+    s.set_active(0);
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back in the live source");
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    // The destination closing unsaved returns the payload as pending,
+    // not suspended behind the closed source's redo step.
+    s.set_active(0);
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_some(), "the payload returns");
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "and pastes exactly once");
+    assert!(s.execute("object.paste", json!({})).is_err(), "and only once");
+}
+
+#[test]
+fn a_download_of_a_same_workbook_cut_claims_it_before_redirection() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("file.saveBytes", json!({ "format": "xlsx", "acknowledge": true })).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.new_workbook();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the downloaded copy holds the insertion");
+    assert_eq!(shape_count(&s), 0);
+    // Restoring the originals in the source cannot save beside it either.
+    s.set_active(0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    assert!(s.execute("file.saveBytes", json!({ "format": "xlsx" })).is_err(), "saving it beside the downloaded copy is refused");
+}
+
+#[test]
+fn recoverable_cut_ids_names_each_held_cut_once() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    let copy_id = s.object_clipboard.as_ref().unwrap().copy_id();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(s.recoverable_cut_ids(), [copy_id], "the committed paste's cut is recoverable, named once");
+}
+
+#[test]
+fn deleting_an_equation_by_its_shape_alias_replies_with_the_supplied_reference() {
+    let mut s = s();
+    let equation = id_of(&s.execute("insert.equation", json!({ "latex": "x^2", "cell": "B2" })).unwrap(), "equation");
+    let out = s.execute("object.delete", json!({ "kind": "shape", "id": equation })).unwrap();
+    assert_eq!(out["deleted"], json!({ "kind": "shape", "id": equation }), "the reply keeps the reference as supplied");
+    assert!(sheet(&s, 0).shapes.is_empty(), "the equation is deleted");
+}

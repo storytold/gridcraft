@@ -1,7 +1,7 @@
 //! The browser shell: web `Services`, drag-and-drop, and the eframe web runner.
 
 use gridcraft_engine::Session;
-use gridcraft_ui_egui::{Inbox, Services, SheetApp};
+use gridcraft_ui_egui::{DeliveryDone, Inbox, Services, SheetApp};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::JsValue;
 
@@ -193,6 +193,7 @@ impl eframe::App for WebShell {
 fn services(inbox: Inbox, ctx: egui::Context) -> Services {
     let open_inbox = inbox.clone();
     let picture_ctx = ctx.clone();
+    let download_ctx = ctx.clone();
     Services {
         copy_html: Some(Box::new(copy_html)),
         open_async: Some(Box::new(move || {
@@ -222,10 +223,8 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 ctx.request_repaint();
             });
         })),
-        download: Some(Box::new(|name: &str, bytes: &[u8]| {
-            if let Err(e) = download(name, bytes) {
-                log::error!("download of {name} failed: {e}");
-            }
+        download: Some(Box::new(move |name: &str, bytes: &[u8], done: Option<DeliveryDone>| {
+            download(name, bytes, done, &download_ctx);
         })),
         print: Some(Box::new(|bytes: &[u8]| {
             if let Err(e) = print_pdf(bytes) {
@@ -366,10 +365,24 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
-/// Trigger a browser save dialog or download of `bytes` named after `name`.
-fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
+/// Trigger a browser save dialog or download of `bytes` named after `name`,
+/// reporting through `done` whether the copy was actually delivered: a
+/// cancelled save picker delivers nothing, and the app must not record
+/// the save as durable. `ctx` is repainted when the answer arrives, so
+/// the next frame acknowledges it.
+fn download(name: &str, bytes: &[u8], done: Option<DeliveryDone>, ctx: &egui::Context) {
     let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
-    let window = web_sys::window().ok_or("no window")?;
+    let report = |done: &Option<DeliveryDone>, delivered: bool, ctx: &egui::Context| {
+        if let Some(done) = done {
+            done(delivered);
+        }
+        ctx.request_repaint();
+    };
+    let Some(window) = web_sys::window() else {
+        log::error!("download of {name} failed: no window");
+        report(&done, false, ctx);
+        return;
+    };
 
     let show_picker_fn: Option<js_sys::Function> =
         js_sys::Reflect::get(&window, &JsValue::from_str("showSaveFilePicker")).ok().and_then(|v| v.dyn_into().ok());
@@ -411,46 +424,70 @@ fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
         let _ = js_sys::Reflect::set(&picker_opts, &JsValue::from_str("suggestedName"), &JsValue::from_str(name));
         let _ = js_sys::Reflect::set(&picker_opts, &JsValue::from_str("types"), &types_arr);
 
-        let prom_val = picker_fn.call1(&window, &picker_opts).map_err(js)?;
-        let prom: js_sys::Promise = prom_val.dyn_into().map_err(|_| "not a promise".to_string())?;
+        let prom = match picker_fn
+            .call1(&window, &picker_opts)
+            .map_err(js)
+            .and_then(|v| v.dyn_into::<js_sys::Promise>().map_err(|_| "not a promise".to_string()))
+        {
+            Ok(prom) => prom,
+            Err(e) => {
+                log::error!("download of {name} failed: {e}");
+                report(&done, false, ctx);
+                return;
+            }
+        };
 
         let bytes_vec = bytes.to_vec();
         let name_owned = name.to_string();
         // Anything but the user cancelling (no user gesture, a denied permission, a failed write)
         // falls back to an ordinary download, so a save never fails silently.
-        let fallback = move |bytes: &[u8]| {
-            if let Some(w) = web_sys::window()
-                && let Err(e) = trigger_anchor_download(&w, &name_owned, bytes)
-            {
-                log::error!("download fallback failed: {e}");
+        let fallback = move |bytes: &[u8]| -> bool {
+            match web_sys::window().map(|w| trigger_anchor_download(&w, &name_owned, bytes)) {
+                Some(Ok(())) => true,
+                Some(Err(e)) => {
+                    log::error!("download fallback failed: {e}");
+                    false
+                }
+                None => false,
             }
         };
+        let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
             match wasm_bindgen_futures::JsFuture::from(prom).await {
                 Ok(handle_val) => {
                     if let Err(e) = write_file_handle(&handle_val, &bytes_vec).await {
                         log::error!("failed writing to file handle: {e}");
-                        fallback(&bytes_vec);
+                        let delivered = fallback(&bytes_vec);
+                        report(&done, delivered, &ctx);
                     } else {
                         log::info!("Successfully saved file through save file picker");
+                        report(&done, true, &ctx);
                     }
                 }
                 Err(e) => {
                     let err_name = js_sys::Reflect::get(&e, &JsValue::from_str("name")).ok().and_then(|v| v.as_string()).unwrap_or_default();
                     if err_name == "AbortError" {
                         log::info!("Save file dialog cancelled by user");
+                        report(&done, false, &ctx);
                     } else {
                         log::warn!("showSaveFilePicker refused ({err_name}); downloading instead");
-                        fallback(&bytes_vec);
+                        let delivered = fallback(&bytes_vec);
+                        report(&done, delivered, &ctx);
                     }
                 }
             }
         });
-        return Ok(());
+        return;
     }
 
     // Fallback for browsers without showSaveFilePicker (e.g. Firefox, Safari):
-    trigger_anchor_download(&window, name, bytes)
+    match trigger_anchor_download(&window, name, bytes) {
+        Ok(()) => report(&done, true, ctx),
+        Err(e) => {
+            log::error!("download of {name} failed: {e}");
+            report(&done, false, ctx);
+        }
+    }
 }
 
 async fn write_file_handle(handle: &JsValue, bytes: &[u8]) -> Result<(), String> {

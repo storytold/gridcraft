@@ -31,7 +31,10 @@ impl SheetApp {
         // names. A fresh cut the command makes (a programmatic or
         // macro `object.copy` with `cut: true`) is a new copy and is
         // noted as one, whatever text the host clipboard held for it.
-        let queued_recovered = self.session.recoverable_cut_ids();
+        // Only a published cut's spending can promote a recovered one
+        // behind it, so the collection is skipped for every other
+        // command — cell edits and selection changes included.
+        let queued_recovered = if published { self.session.recoverable_cut_ids() } else { Vec::new() };
         let r = self.run_command(id, params);
         if r.is_ok() {
             let clip_after = self.session.object_clipboard.as_ref().map(|c| (c.copy_id(), c.is_cut()));

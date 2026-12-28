@@ -165,6 +165,13 @@ pub(crate) struct TransferPaste {
     /// there releases the claim. `None` for a registry entry and for an
     /// exported-bytes claim, whose copy the session cannot follow.
     pub(crate) path: Option<String>,
+    /// The inserted objects as the destination file held them when this
+    /// claim was retained, so reopening that file can recognise the
+    /// insertion even when import renumbered its objects (a form
+    /// control, or a drawing object another application renumbered).
+    /// Empty for a registry entry and an exported-bytes claim, which
+    /// no file reopening releases.
+    pub(crate) saved_inserted: Vec<CopiedObject>,
     /// The insertion was handed out as encoded workbook bytes the host
     /// acknowledged delivering (a browser download): that copy is durable
     /// outside the session, so the claim stands like a saved file's, and
@@ -937,6 +944,18 @@ pub struct Session {
     /// originals); dropped when the source closes with the deletion
     /// standing in its saved file.
     pub(crate) saved_destination_claims: Vec<TransferPaste>,
+    /// Exported-bytes claims encoded but not yet acknowledged as
+    /// delivered, by the token `file.saveBytes` handed the host: the
+    /// browser save picker may still be open, and cancelling it must
+    /// leave no claim, while completing it claims exactly the
+    /// insertion the encoded bytes held. Until the host answers, the
+    /// pending claim guards like a delivered one, so the cut cannot
+    /// be redirected beside a copy that may still land; discarding
+    /// the destination still returns the payload, as nothing is
+    /// durable yet.
+    pub(crate) pending_exported_claims: Vec<(u64, Vec<TransferPaste>)>,
+    /// Last download-acknowledgment token handed out.
+    next_acknowledgment: u64,
     /// Cut identities whose source workbook has closed with the deletion
     /// standing in its saved file: a destination claim retained after that
     /// close guards nothing (no file holds the originals, and the source
@@ -1287,10 +1306,116 @@ impl Session {
             }
         }
     }
+    /// The inserted objects as `wb` holds them, for a retained claim's
+    /// recognition after a reopen (see [`TransferPaste::saved_inserted`]).
+    /// An object `wb` no longer holds falls back to the payload's clone
+    /// of it, so the claim still has something to recognise.
+    fn capture_inserted(wb: &Workbook, clip: &ObjectClipboard, inserted: &[model::ObjRef]) -> Vec<CopiedObject> {
+        inserted
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| {
+                let found = wb.sheets.iter().find_map(|sh| match o.kind {
+                    model::ObjKind::Chart => {
+                        sh.charts.iter().find(|c| c.id == o.id).map(|c| CopiedObject::Chart { chart: c.clone(), preserved: None })
+                    }
+                    model::ObjKind::Image => sh.images.iter().find(|c| c.id == o.id).map(|c| CopiedObject::Image(c.clone())),
+                    model::ObjKind::Shape | model::ObjKind::Equation => {
+                        sh.shapes.iter().find(|c| c.id == o.id).map(|c| CopiedObject::Shape(c.clone()))
+                    }
+                    model::ObjKind::Slicer => sh.slicers.iter().find(|c| c.id == o.id).map(|c| CopiedObject::Slicer(c.clone())),
+                    model::ObjKind::Control => sh.controls.iter().find(|c| c.id == o.id).map(|c| CopiedObject::Control(c.clone())),
+                });
+                found.or_else(|| clip.objects.get(i).cloned())
+            })
+            .collect()
+    }
+    /// The objects in `wb` that could be the retained insertion `saved`,
+    /// by content rather than id: import may renumber an object (a form
+    /// control always, a drawing object another application saved), and
+    /// an identical twin is indistinguishable from the insertion, so
+    /// every match counts and the claim stands while any remains.
+    fn inserted_candidates(saved: &CopiedObject, wb: &Workbook) -> Vec<model::ObjRef> {
+        let mut refs = Vec::new();
+        for sh in &wb.sheets {
+            match saved {
+                CopiedObject::Chart { chart, .. } => refs.extend(
+                    sh.charts
+                        .iter()
+                        .filter(|c| {
+                            c.kind == chart.kind && c.title == chart.title && c.series.len() == chart.series.len() && c.source == chart.source
+                        })
+                        .map(|c| model::ObjRef::new(model::ObjKind::Chart, c.id)),
+                ),
+                CopiedObject::Image(image) => refs.extend(
+                    sh.images
+                        .iter()
+                        .filter(|c| c.data == image.data && c.mime == image.mime && c.alt == image.alt)
+                        .map(|c| model::ObjRef::new(model::ObjKind::Image, c.id)),
+                ),
+                CopiedObject::Shape(shape) => refs.extend(
+                    sh.shapes
+                        .iter()
+                        .filter(|c| {
+                            c.kind == shape.kind
+                                && c.text == shape.text
+                                && c.fill == shape.fill
+                                && c.line == shape.line
+                                && (c.rotation - shape.rotation).abs() < 0.01
+                        })
+                        .map(|c| {
+                            model::ObjRef::new(
+                                if c.kind == model::ShapeKind::Equation { model::ObjKind::Equation } else { model::ObjKind::Shape },
+                                c.id,
+                            )
+                        }),
+                ),
+                CopiedObject::Slicer(slicer) => refs.extend(
+                    sh.slicers
+                        .iter()
+                        .filter(|c| {
+                            c.table == slicer.table
+                                && c.column == slicer.column
+                                && c.caption == slicer.caption
+                                && c.selected == slicer.selected
+                                && c.columns == slicer.columns
+                        })
+                        .map(|c| model::ObjRef::new(model::ObjKind::Slicer, c.id)),
+                ),
+                CopiedObject::Control(control) => refs.extend(
+                    sh.controls
+                        .iter()
+                        .filter(|c| {
+                            c.kind == control.kind
+                                && c.text == control.text
+                                && c.link == control.link
+                                && c.action == control.action
+                                && c.min == control.min
+                                && c.max == control.max
+                                && c.step == control.step
+                                && c.page == control.page
+                                && c.horizontal == control.horizontal
+                                && c.print == control.print
+                                && c.locked == control.locked
+                        })
+                        .map(|c| model::ObjRef::new(model::ObjKind::Control, c.id)),
+                ),
+            }
+        }
+        refs
+    }
+    /// Whether two paths name one file, whatever their spelling
+    /// (`./book.xlsx`, a symlink).
+    fn same_file_path(a: &str, b: &str) -> bool {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => a == b,
+        }
+    }
     /// Retains a saved destination's claim as it closes (see
     /// [`Session::saved_destination_claims`]): a same-workbook transfer
     /// leaves nothing in two files, and a claim already retained for
-    /// this destination, cut and insertion is not duplicated.
+    /// this destination file, cut and insertion is not duplicated.
     fn retain_saved_destination_claim(&mut self, d: &DocState, clip: &ObjectClipboard, inserted: &[model::ObjRef], seq: u64) {
         let same_workbook = clip.cut_from.is_some_and(|(source, _)| source == d.uid);
         // The source already closed with its deletion saved: the move is
@@ -1303,30 +1428,78 @@ impl Session {
             self.saved_destination_claims.retain(|c| c.clip.cut_from != clip.cut_from || c.inserted != inserted);
             return;
         }
-        let retained =
-            self.saved_destination_claims.iter().any(|c| c.doc == d.uid && c.clip.cut_from == clip.cut_from && c.inserted == inserted && !c.exported);
-        if !same_workbook && !retained {
+        if same_workbook {
+            // The saved file itself holds the insertion and the
+            // originals are in no other file: an exported claim for
+            // the same transfer guards nothing once this workbook
+            // closes with the insertion saved.
+            self.saved_destination_claims.retain(|c| !(c.exported && c.clip.cut_from == clip.cut_from && c.inserted == inserted));
+            return;
+        }
+        let retained = self
+            .saved_destination_claims
+            .iter()
+            .any(|c| c.doc == d.uid && c.clip.cut_from == clip.cut_from && c.inserted == inserted && !c.exported && c.path == d.path);
+        if !retained {
             self.saved_destination_claims.push(TransferPaste {
                 doc: d.uid,
                 clip: clip.clone(),
                 inserted: inserted.to_vec(),
                 seq,
                 path: d.path.clone(),
+                saved_inserted: Self::capture_inserted(&d.saved, clip, inserted),
                 exported: false,
             });
         }
     }
-    /// Records that the host acknowledged handing out `uid`'s workbook as
-    /// encoded full-fidelity bytes (a browser download): every cut
-    /// insertion the workbook currently holds is durable in that copy,
-    /// although the live workbook's saved snapshot never moved, so it
-    /// claims the transfer like a saved destination would. Undoing the
-    /// paste and redirecting the cut, or restoring and saving the
-    /// originals, is then refused beside the downloaded copy.
-    pub(crate) fn record_exported_transfer_claims(&mut self, uid: u64) {
-        let holds = |wb: &Workbook, refs: &[model::ObjRef]| refs.iter().any(|o| wb.sheets.iter().any(|sh| sh.has_object(*o)));
+    /// Retains a claim for the file a Save As is leaving: its saved
+    /// state holds a cut insertion, and replacing the workbook's file
+    /// and saved snapshot must not release the move while that first
+    /// file still holds the copy. Saving the removal to the new file
+    /// then cannot redirect the cut beside the old one; deleting the
+    /// copy in the old file and saving there releases it, as for a
+    /// destination that closed. A same-workbook transfer counts too:
+    /// the old file is a second durable copy once the cut is
+    /// redirected out of the workbook.
+    pub(crate) fn retain_previous_file_claims(&mut self, uid: u64, old_path: &str, old_saved: &Workbook) {
+        let holds = |refs: &[model::ObjRef]| refs.iter().any(|o| old_saved.sheets.iter().any(|sh| sh.has_object(*o)));
         for (doc, clip, inserted, _) in self.transfer_records() {
-            if doc != uid || clip.cut_from.is_none_or(|(source, _)| source == doc) {
+            if doc != uid || clip.cut_from.is_none() || !holds(&inserted) {
+                continue;
+            }
+            let retained = self.saved_destination_claims.iter().any(|c| {
+                c.doc == doc && c.clip.cut_from == clip.cut_from && c.inserted == inserted && !c.exported && c.path.as_deref() == Some(old_path)
+            });
+            if !retained {
+                let seq = self.clipboard_seq;
+                let saved_inserted = Self::capture_inserted(old_saved, &clip, &inserted);
+                self.saved_destination_claims.push(TransferPaste {
+                    doc,
+                    clip,
+                    inserted,
+                    seq,
+                    path: Some(old_path.to_string()),
+                    saved_inserted,
+                    exported: false,
+                });
+            }
+        }
+    }
+    /// The exported-bytes claims encoding `uid`'s workbook would
+    /// record: every cut insertion the workbook currently holds is
+    /// durable in those bytes, although the live workbook's saved
+    /// snapshot never moved, so it claims the transfer like a saved
+    /// destination would. A same-workbook cut counts: the downloaded
+    /// copy holds the insertion, and undoing the paste and
+    /// redirecting the cut, or restoring and saving the originals,
+    /// would leave it in two durable copies. Undoing the paste and
+    /// redirecting the cut, or restoring and saving the originals, is
+    /// then refused beside the downloaded copy.
+    fn exported_claim_snapshot(&self, uid: u64) -> Vec<TransferPaste> {
+        let holds = |wb: &Workbook, refs: &[model::ObjRef]| refs.iter().any(|o| wb.sheets.iter().any(|sh| sh.has_object(*o)));
+        let mut claims = Vec::new();
+        for (doc, clip, inserted, _) in self.transfer_records() {
+            if doc != uid || clip.cut_from.is_none() {
                 continue;
             }
             if !self.docs.iter().find(|d| d.uid == doc).is_some_and(|d| holds(&d.wb, &inserted)) {
@@ -1335,35 +1508,147 @@ impl Session {
             let retained = self
                 .saved_destination_claims
                 .iter()
+                .chain(claims.iter())
                 .any(|c| c.doc == doc && c.clip.cut_from == clip.cut_from && c.inserted == inserted && c.exported);
             if !retained {
-                let seq = self.clipboard_seq;
-                self.saved_destination_claims.push(TransferPaste { doc, clip, inserted, seq, path: None, exported: true });
+                claims.push(TransferPaste { doc, clip, inserted, seq: self.clipboard_seq, path: None, saved_inserted: Vec::new(), exported: true });
+            }
+        }
+        claims
+    }
+    /// Commits exported-bytes claims whose delivery the host has
+    /// confirmed. A claim both of whose workbooks have since closed,
+    /// with no payload left to redirect, guards nothing and is not
+    /// retained for the session.
+    fn commit_exported_claims(&mut self, claims: Vec<TransferPaste>) {
+        for claim in claims {
+            let retained = self
+                .saved_destination_claims
+                .iter()
+                .any(|c| c.doc == claim.doc && c.clip.cut_from == claim.clip.cut_from && c.inserted == claim.inserted && c.exported);
+            let resolved = claim.clip.cut_from.is_some_and(|(_, cut_id)| {
+                self.closed_source_cuts.contains(&cut_id)
+                    && !self.docs.iter().any(|d| d.uid == claim.doc)
+                    && [self.object_clipboard.as_ref(), self.undone_object_cut.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .chain(self.recovered_object_cuts.iter())
+                        .all(|c| c.cut_from.is_none_or(|(_, id)| id != cut_id))
+            });
+            if !retained && !resolved {
+                self.saved_destination_claims.push(claim);
             }
         }
     }
-    /// Releases saved-destination claims whose file no longer holds the
-    /// insertion: the destination file was reopened (a new document id)
-    /// or overwritten by a save, and its saved state now lacks the
-    /// inserted objects, so the documented recovery — delete the copy
-    /// there and save that removal — frees the source again. An
-    /// exported-bytes claim never releases this way: the downloaded
-    /// copy is outside the session and may still be kept.
-    pub(crate) fn release_saved_destination_claims(&mut self) {
-        let same_file = |a: &str, b: &str| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-            (Ok(x), Ok(y)) => x == y,
-            _ => a == b,
-        };
-        let docs = &self.docs;
-        self.saved_destination_claims.retain(|c| {
-            c.exported
-                || c.path.as_ref().is_none_or(|path| {
-                    !docs.iter().any(|d| {
-                        d.path.as_deref().is_some_and(|open| same_file(open, path))
-                            && !c.inserted.iter().any(|o| d.saved.sheets.iter().any(|sh| sh.has_object(*o)))
-                    })
-                })
-        });
+    /// Records that the host acknowledged handing out `uid`'s workbook
+    /// as encoded full-fidelity bytes (a browser download).
+    pub(crate) fn record_exported_transfer_claims(&mut self, uid: u64) {
+        let claims = self.exported_claim_snapshot(uid);
+        self.commit_exported_claims(claims);
+    }
+    /// Encodes `uid`'s exported claims as pending, for a host whose
+    /// delivery may still be cancelled (the browser save picker):
+    /// returns the token the host answers with once delivery is known
+    /// (`file.acknowledgeSaveBytes`). The snapshot is of the bytes as
+    /// encoded, so edits while the picker is open neither add to nor
+    /// remove from what a completed delivery claims.
+    pub(crate) fn prepare_exported_transfer_claims(&mut self, uid: u64) -> u64 {
+        self.next_acknowledgment = self.next_acknowledgment.saturating_add(1);
+        let token = self.next_acknowledgment;
+        let claims = self.exported_claim_snapshot(uid);
+        self.pending_exported_claims.push((token, claims));
+        // A host that never answers must not retain payloads without
+        // bound; the oldest unanswered deliveries are forgotten, and
+        // answering one then reports the unknown token.
+        while self.pending_exported_claims.len() > 64 {
+            self.pending_exported_claims.remove(0);
+        }
+        token
+    }
+    /// The host's answer for a prepared download: a completed
+    /// delivery commits its claims, a cancelled or failed one leaves
+    /// no claim and transfer recovery as it was. False when the token
+    /// is unknown (already answered, or forgotten).
+    pub(crate) fn acknowledge_exported_transfer_claims(&mut self, token: u64, delivered: bool) -> bool {
+        let Some(at) = self.pending_exported_claims.iter().position(|(t, _)| *t == token) else { return false };
+        let (_, claims) = self.pending_exported_claims.remove(at);
+        if delivered {
+            self.commit_exported_claims(claims);
+        }
+        true
+    }
+    /// A destination file was just opened as document `uid`: a
+    /// retained claim for that file stands while the file still holds
+    /// the insertion — recognised by id, or by content when import
+    /// renumbered it, in which case the claim rebinds to the reopened
+    /// document and its ids — and releases when the file no longer
+    /// holds it, so the documented recovery (delete the copy there,
+    /// save that removal) frees the source again. Only the opening
+    /// itself is evidence: another open document's stale snapshot of
+    /// the same path, from before the destination overwrote it, never
+    /// releases the claim. An exported-bytes claim never releases
+    /// this way: the downloaded copy is outside the session.
+    pub(crate) fn note_destination_file_opened(&mut self, uid: u64, path: &str, wb: &Workbook) {
+        let claims = std::mem::take(&mut self.saved_destination_claims);
+        for mut claim in claims {
+            if claim.exported || !claim.path.as_deref().is_some_and(|p| Self::same_file_path(p, path)) {
+                self.saved_destination_claims.push(claim);
+                continue;
+            }
+            let mut refs: Vec<model::ObjRef> = Vec::new();
+            for (i, o) in claim.inserted.iter().enumerate() {
+                if wb.sheets.iter().any(|sh| sh.has_object(*o)) {
+                    refs.push(*o);
+                } else if let Some(saved) = claim.saved_inserted.get(i) {
+                    refs.extend(Self::inserted_candidates(saved, wb));
+                }
+            }
+            refs.dedup();
+            if !refs.is_empty() {
+                claim.doc = uid;
+                claim.inserted = refs;
+                self.saved_destination_claims.push(claim);
+            }
+        }
+    }
+    /// A document just saved to `path`, writing `wb`: a retained claim
+    /// for that file releases when what was written no longer holds
+    /// the insertion. The claim's own document is judged by id, so
+    /// deleting the copy and saving releases it even beside an
+    /// identical twin; another document overwriting the file is
+    /// judged by content, as its ids mean nothing for the insertion,
+    /// and a copy it still holds rebinds the claim to it. Only the
+    /// save itself is evidence, never a stale snapshot another open
+    /// document holds of the path. An exported-bytes claim never
+    /// releases this way.
+    pub(crate) fn note_destination_file_saved(&mut self, uid: u64, path: &str, wb: &Workbook) {
+        let claims = std::mem::take(&mut self.saved_destination_claims);
+        for mut claim in claims {
+            if claim.exported || !claim.path.as_deref().is_some_and(|p| Self::same_file_path(p, path)) {
+                self.saved_destination_claims.push(claim);
+                continue;
+            }
+            if claim.doc == uid {
+                if claim.inserted.iter().any(|o| wb.sheets.iter().any(|sh| sh.has_object(*o))) {
+                    self.saved_destination_claims.push(claim);
+                }
+                continue;
+            }
+            let mut refs: Vec<model::ObjRef> = Vec::new();
+            if claim.saved_inserted.is_empty() {
+                refs.extend(claim.inserted.iter().copied().filter(|o| wb.sheets.iter().any(|sh| sh.has_object(*o))));
+            } else {
+                for saved in &claim.saved_inserted {
+                    refs.extend(Self::inserted_candidates(saved, wb));
+                }
+            }
+            refs.dedup();
+            if !refs.is_empty() {
+                claim.doc = uid;
+                claim.inserted = refs;
+                self.saved_destination_claims.push(claim);
+            }
+        }
     }
     /// Claim bookkeeping as a workbook closes, for the transfers it was
     /// the source of: remember cuts whose deletion stands in its saved
@@ -1374,14 +1659,19 @@ impl Session {
     /// exported-bytes claim whose destination is still open stands even
     /// then: undoing the paste there could re-arm the payload beside
     /// the downloaded copy. It drops when that destination closes (see
-    /// [`Session::retain_saved_destination_claim`]).
+    /// [`Session::retain_saved_destination_claim`]). A same-workbook
+    /// exported claim stands as its workbook closes without the
+    /// insertion saved: the payload it returns must not redirect
+    /// beside the downloaded copy.
     fn resolve_claims_on_source_close(&mut self, d: &DocState) {
         let saved_holds = |refs: &[model::ObjRef]| refs.iter().any(|o| d.saved.sheets.iter().any(|sh| sh.has_object(*o)));
+        let mut closed_cuts = Vec::new();
         for clip in self
             .transfer_pastes
             .iter()
             .map(|t| &t.clip)
             .chain(self.saved_destination_claims.iter().map(|c| &c.clip))
+            .chain(self.pending_exported_claims.iter().flat_map(|(_, claims)| claims.iter().map(|c| &c.clip)))
             .chain(self.object_clipboard.iter())
             .chain(self.undone_object_cut.iter())
             .chain(self.recovered_object_cuts.iter())
@@ -1390,14 +1680,24 @@ impl Session {
                 && source == d.uid
                 && !saved_holds(&clip_originals(clip))
             {
-                self.closed_source_cuts.insert(cut_id);
+                closed_cuts.push(cut_id);
             }
+        }
+        for cut_id in closed_cuts {
+            self.closed_source_cuts.insert(cut_id);
+            // The restored mark described an undo this close discarded:
+            // the saved file lacks the originals, so a destination
+            // closing unsaved later returns the payload as pending
+            // instead of suspending it behind a redo step that went
+            // with this workbook. A saved file holding the originals
+            // keeps the mark, and the guard with it.
+            self.restored_object_cuts.remove(&cut_id);
         }
         let docs = &self.docs;
         self.saved_destination_claims.retain(|c| {
             !c.clip.cut_from.is_some_and(|(source, _)| source == d.uid)
                 || saved_holds(&clip_originals(&c.clip))
-                || (c.exported && docs.iter().any(|open| open.uid == c.doc))
+                || (c.exported && (c.doc == d.uid || docs.iter().any(|open| open.uid == c.doc)))
         });
     }
     /// This workbook's own pending or suspended cut as it closes, so a
@@ -1713,6 +2013,14 @@ impl Session {
                 Some(if claim.exported { ClaimKind::Exported } else { ClaimKind::SavedFile }),
             );
         }
+        // A download encoded but not yet acknowledged as delivered
+        // guards like a delivered one until the host answers, so the
+        // cut cannot be redirected beside a copy that may still land.
+        for (_, claims) in &self.pending_exported_claims {
+            for claim in claims {
+                collect(claim.doc, claim.clip.clone(), claim.inserted.clone(), Some(ClaimKind::Exported));
+            }
+        }
         records
     }
     /// Saving `uid` must not leave a cut transfer durably in two files:
@@ -1729,7 +2037,9 @@ impl Session {
         let holds = |wb: &Workbook, refs: &[model::ObjRef]| refs.iter().any(|o| wb.sheets.iter().any(|sh| sh.has_object(*o)));
         for (doc, clip, inserted, claim) in self.transfer_records() {
             let Some((source, cut_id)) = clip.cut_from else { continue };
-            if source == doc || !self.restored_object_cuts.contains(&cut_id) {
+            // A transfer within one workbook cannot land in two files,
+            // unless a downloaded copy of it already left the session.
+            if (source == doc && claim != Some(ClaimKind::Exported)) || !self.restored_object_cuts.contains(&cut_id) {
                 continue;
             }
             let dest = self.docs.iter().find(|d| d.uid == doc);
@@ -1780,7 +2090,7 @@ impl Session {
         let holds = |wb: &Workbook, refs: &[model::ObjRef]| refs.iter().any(|o| wb.sheets.iter().any(|sh| sh.has_object(*o)));
         for (doc, clip, inserted, claim) in self.transfer_records() {
             let Some((source, _)) = clip.cut_from else { continue };
-            if source != uid || doc == uid {
+            if source != uid || (doc == uid && claim != Some(ClaimKind::Exported)) {
                 continue;
             }
             let originals = clip_originals(&clip);
@@ -1820,6 +2130,14 @@ impl Session {
                 reserved.extend(clip_originals(&pending.clip).iter().map(|o| o.id));
             }
         }
+        for claim in self.pending_exported_claims.iter().flat_map(|(_, claims)| claims) {
+            if claim.doc == d.uid {
+                reserved.extend(claim.inserted.iter().map(|o| o.id));
+            }
+            if claim.clip.cut_from.is_some_and(|(source, _)| source == d.uid) {
+                reserved.extend(clip_originals(&claim.clip).iter().map(|o| o.id));
+            }
+        }
         d.free_object_ids(count, &reserved)
     }
     /// The next object id for a new object in the active workbook (see
@@ -1841,10 +2159,30 @@ impl Session {
     /// tells such a recovery during a command from a fresh cut the
     /// command itself made, which it must note as a new copy instead.
     pub fn recoverable_cut_ids(&self) -> Vec<u64> {
+        // Identities only, gathered without cloning the payloads a
+        // transfer record carries: a front end asks before commands
+        // that spend a published cut, and the answer is a set of ids.
         let mut ids = self.queued_recovered_cut_ids();
-        for (_, clip, _, _) in self.transfer_records() {
-            if clip.cut_from.is_some() && !ids.contains(&clip.id) {
+        let mut seen: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        let mut note = |clip: &ObjectClipboard, ids: &mut Vec<u64>| {
+            if clip.cut_from.is_some() && seen.insert(clip.id) {
                 ids.push(clip.id);
+            }
+        };
+        for transfer in self.transfer_pastes.iter().chain(&self.saved_destination_claims) {
+            note(&transfer.clip, &mut ids);
+        }
+        for claim in self.pending_exported_claims.iter().flat_map(|(_, claims)| claims) {
+            note(&claim.clip, &mut ids);
+        }
+        for pending in &self.pending_paste_cuts {
+            note(&pending.clip, &mut ids);
+        }
+        for d in &self.docs {
+            for e in d.undo.iter().chain(&d.redo) {
+                for paste in &e.object_pastes {
+                    note(&paste.clip, &mut ids);
+                }
             }
         }
         ids
@@ -2050,6 +2388,7 @@ impl Session {
         let pending_before = self.pending_paste_cuts.len();
         let transfers_before = self.transfer_pastes.clone();
         let claims_before = self.saved_destination_claims.clone();
+        let pending_claims_before = self.pending_exported_claims.clone();
         let closed_sources_before = self.closed_source_cuts.clone();
         let recovered_before = self.recovered_object_cuts.clone();
         let cleared_before = self.clipboard_cleared_seq;
@@ -2135,6 +2474,7 @@ impl Session {
                 self.pending_paste_cuts.truncate(pending_before);
                 self.transfer_pastes = transfers_before;
                 self.saved_destination_claims = claims_before;
+                self.pending_exported_claims = pending_claims_before;
                 self.closed_source_cuts = closed_sources_before;
                 self.recovered_object_cuts = recovered_before;
                 self.clipboard_cleared_seq = cleared_before;
@@ -2362,6 +2702,9 @@ impl Session {
         }
         for transfer in self.transfer_pastes.iter().chain(&self.saved_destination_claims) {
             note(&mut referenced, &Some(transfer.clip.clone()));
+        }
+        for claim in self.pending_exported_claims.iter().flat_map(|(_, claims)| claims) {
+            note(&mut referenced, &Some(claim.clip.clone()));
         }
         for change in &self.clipboard_log {
             note(&mut referenced, &change.object_clipboard);

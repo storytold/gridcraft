@@ -146,11 +146,25 @@ delivered the encoded workbook as a saved copy (a browser download): a
 cut insertion those bytes hold claims its transfer like a saved
 destination, so undoing the paste does not redirect the cut beside the
 downloaded copy, and discarding the destination does not return the
-payload; encoding without the acknowledgment records nothing. Closing an
+payload; encoding without the acknowledgment records nothing. A host
+whose delivery may still be cancelled — the browser save picker —
+passes `prepareAcknowledge: true` instead and answers for the returned
+`acknowledgment` token with `file.acknowledgeSaveBytes`
+`{acknowledgment, delivered}` once delivery is known: only a completed
+delivery claims the insertion the encoded bytes held, and cancelling
+the picker leaves no claim and the transfer recoverable. A macro step
+or command button can encode the workbook but cannot acknowledge or
+prepare an acknowledgment: acknowledging delivery is the host's
+assertion, and a macro's returned bytes are discarded. Saving a
+destination to a different file keeps the first file's claim while it
+still holds the insertion, so saving the removal to the new file does
+not redirect the cut beside the old one. Closing an
 unsaved destination returns its cut payload even when a cell copy is
-current: the payload queues behind that copy and promotes when the copy
-is pasted or cleared, so the cell copy is preserved without losing the
-unfinished move. A pasted button's macro installs without its keyboard
+current: the payload queues behind that copy, preserving it, and
+`edit.clearClipboard` — Escape, ending the cell copy — promotes the
+recovered cut; pasting an ordinary cell copy leaves it current and the
+cut still queued, and a later `edit.copy` or `edit.cut` discards the
+queue, as a new copy replaces the clipboard it waits behind. A pasted button's macro installs without its keyboard
 shortcut, which was assigned only in the source workbook; a button whose
 macro the source workbook does not define never binds to a same-named
 macro in the destination — it is pointed at a fresh name no macro

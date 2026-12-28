@@ -746,6 +746,7 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
             inserted: made.clone(),
             seq: s.clipboard_seq,
             path: None,
+            saved_inserted: Vec::new(),
             exported: false,
         });
         s.pending_paste_cuts.push(crate::PendingPaste { doc, clip, inserted: made.clone(), seq: s.clipboard_seq, groups });
@@ -756,15 +757,18 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 pub(super) fn delete_object(s: &mut Session, p: &Json) -> Result<Json> {
-    let refs = objects_param(p, "object.delete")?;
-    let (sheet, refs) = check_objects(s, &refs, "object.delete")?;
+    let supplied = objects_param(p, "object.delete")?;
+    let (sheet, refs) = check_objects(s, &supplied, "object.delete")?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         for o in &refs {
             sh.remove_object(*o);
         }
-        // The single-object reply keeps its shape; several objects reply with the list.
-        Ok(if refs.len() == 1 { json!({"deleted": refs.first()}) } else { json!({"deleted": refs}) })
+        // The single-object reply keeps its shape and the reference as
+        // supplied — an equation deleted through its `shape` alias
+        // replies `shape`, as it did before references were
+        // canonicalised for deletion; several objects reply with the list.
+        Ok(if supplied.len() == 1 { json!({"deleted": supplied.first()}) } else { json!({"deleted": refs}) })
     })
 }
 
