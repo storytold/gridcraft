@@ -1222,7 +1222,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "AutoSum (⌘⇧T)" => "Автосума (⌘⇧T)",
         "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => "Автоматизація в цій книзі. GridCraft запускає власні сценарії; проєкт VBA у файлі зберігається, але не виконується.",
         "Bad" => "Погано",
-        "Bar" => "Стовпчаста",
+        "Bar" => "Смугова",
         "Between…" => "Між…",
         "Blue" => "Синій",
         "Blue - White - Red" => "Синій — білий — червоний",
