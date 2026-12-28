@@ -4349,6 +4349,29 @@ mod inner {
     }
 
     #[test]
+    fn union_drops_lineage_when_no_column_origin_is_agreed() {
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![int("A"), int("B"), int("Rank")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::Integer(7)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"ADDCOLUMNS(UNION(ADDCOLUMNS(ALL(T[A]), "Rank", 99), ADDCOLUMNS(ALL(T[B]), "Rank", 99)), "Pick", SELECTEDVALUE([Rank], -1))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("union with derived columns");
+        for row in &table.rows {
+            assert_eq!(row.last(), Some(&Scalar::Integer(99)), "derived Rank must not resolve as T[Rank]");
+        }
+    }
+
+    #[test]
     fn union_keeps_origins_only_when_all_inputs_agree_and_preserves_row_provenance() {
         let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
         let mut model = DataModel {

@@ -1245,10 +1245,25 @@ impl ScaledResponse {
     }
 
     fn value(&self) -> f64 {
-        let Some(top) = self.terms().map(|(_, exponent)| exponent).max() else { return 0.0 };
+        // Combine close terms once more before choosing a scaling exponent: a bin and a residual
+        // extra term can be exact opposites that must cancel before a tiny surviving term is
+        // scaled relative to the larger exponent.
+        let mut normalized = self.clone();
+        for _ in 0..4 {
+            if normalized.extra.is_empty() {
+                break;
+            }
+            let terms: Vec<(f64, i32)> = normalized.terms().collect();
+            let mut next = ScaledResponse::default();
+            for (mantissa, exponent) in terms {
+                next.add_product(mantissa, exponent);
+            }
+            normalized = next;
+        }
+        let Some(top) = normalized.terms().map(|(_, exponent)| exponent).max() else { return 0.0 };
         let mut sum = 0.0_f64;
         let mut compensation = 0.0_f64;
-        for (mantissa, exponent) in self.terms() {
+        for (mantissa, exponent) in normalized.terms() {
             let term = scale_power_of_two(mantissa, exponent - top);
             let adjusted = term - compensation;
             let total = sum + adjusted;

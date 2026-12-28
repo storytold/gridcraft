@@ -3402,7 +3402,6 @@ impl<'a> Evaluator<'a> {
         let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
         let Some(first) = tables.first() else { return Ok(TableValue::new(Vec::new(), Vec::new())) };
         let columns = first.columns.clone();
-        let lineage = first.lineage.filter(|lineage| tables.iter().all(|table| table.lineage == Some(*lineage)));
         let resolved: Vec<Vec<Option<(usize, usize)>>> = tables.iter().map(|table| self.resolved_origins(table)).collect();
         let origins: Vec<Option<(usize, usize)>> = (0..columns.len())
             .map(|position| {
@@ -3410,6 +3409,8 @@ impl<'a> Evaluator<'a> {
                 (origin.is_some() && resolved.iter().all(|origins| origins.get(position).copied().flatten() == origin)).then_some(origin).flatten()
             })
             .collect();
+        let lineage =
+            first.lineage.filter(|lineage| origins.iter().any(Option::is_some) && tables.iter().all(|table| table.lineage == Some(*lineage)));
         let mut rows = Vec::new();
         let mut row_cleared = Vec::new();
         let mut union_cleared = Vec::new();
@@ -3436,6 +3437,34 @@ impl<'a> Evaluator<'a> {
         let mut result = TableValue::new(columns, rows).with_lineage_if(lineage).with_column_origins(origins).with_cleared_filters(cleared);
         if let Some(cleared) = per_row {
             result = result.with_row_cleared_filters(cleared);
+        }
+        Ok(result)
+    }
+
+    /// `INTERSECT`/`EXCEPT`: retains left rows whose key is present (or absent), preserving the
+    /// left table's schema identity and projecting per-row removal provenance.
+    fn set_operation_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+        let left = self.eval_table(args.first().ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
+        let right = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
+        let right_keys: BTreeSet<Vec<ScalarKey>> = right.rows.iter().map(|row| row.iter().map(ScalarKey::from).collect()).collect();
+        let keep = name.eq_ignore_ascii_case("INTERSECT");
+        let lineage = left.lineage;
+        let origins = left.origins.clone();
+        let cleared = left.cleared_filters.clone();
+        let row_cleared = left.row_cleared_filters.clone();
+        let mut rows = Vec::new();
+        let mut selected_positions = Vec::new();
+        for (position, row) in left.rows.iter().enumerate() {
+            let key: Vec<ScalarKey> = row.iter().map(ScalarKey::from).collect();
+            if right_keys.contains(&key) == keep {
+                rows.push(row.clone());
+                selected_positions.push(position);
+            }
+        }
+        let mut result = TableValue::new(left.columns, rows).with_lineage_if(lineage).with_column_origins(origins).with_cleared_filters(cleared);
+        if let Some(cleared) = row_cleared.as_ref() {
+            result = result
+                .with_row_cleared_filters(selected_positions.iter().map(|&position| cleared.get(position).cloned().unwrap_or_default()).collect());
         }
         Ok(result)
     }
@@ -3830,24 +3859,7 @@ impl<'a> Evaluator<'a> {
                 Ok(result)
             }
             "UNION" => self.union_tables(args, ctx),
-            "INTERSECT" | "EXCEPT" => {
-                let left = self.eval_table(args.first().ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
-                let right = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
-                let right_keys: BTreeSet<Vec<ScalarKey>> = right.rows.iter().map(|row| row.iter().map(ScalarKey::from).collect()).collect();
-                let keep = name.eq_ignore_ascii_case("INTERSECT");
-                let lineage = left.lineage;
-                let origins = left.origins.clone();
-                let cleared = left.cleared_filters.clone();
-                let rows = left
-                    .rows
-                    .into_iter()
-                    .filter(|row| {
-                        let key: Vec<ScalarKey> = row.iter().map(ScalarKey::from).collect();
-                        right_keys.contains(&key) == keep
-                    })
-                    .collect();
-                Ok(TableValue::new(left.columns, rows).with_lineage_if(lineage).with_column_origins(origins).with_cleared_filters(cleared))
-            }
+            "INTERSECT" | "EXCEPT" => self.set_operation_table(name, args, ctx),
             "CROSSJOIN" => self.crossjoin(args, ctx),
             "TOPN" => {
                 let n = self.eval(args.first().ok_or_else(|| EvalError::new("TOPN needs N"))?, ctx)?.to_number().unwrap_or(0.0).max(0.0) as usize;

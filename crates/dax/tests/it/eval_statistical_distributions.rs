@@ -197,6 +197,34 @@ mod inner {
                     ],
                 },
                 ModelTable {
+                    name: "ResidualQuotient".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: [
+                        -1.125 * 2f64.powi(277),
+                        1.125 * 2f64.powi(224),
+                        -1.5 * 2f64.powi(330),
+                        -1.125 * 2f64.powi(224),
+                        1.0,
+                        0.0,
+                        -1.5 * 2f64.powi(330),
+                        1.75 * 2f64.powi(225),
+                        1.5 * 2f64.powi(330),
+                        0.0,
+                        1.5 * 2f64.powi(330),
+                        1.125 * 2f64.powi(277),
+                        -1.125 * 2f64.powi(329),
+                        1.125 * 2f64.powi(329),
+                        -1.75 * 2f64.powi(225),
+                        0.0,
+                    ]
+                    .into_iter()
+                    .map(|y| vec![Scalar::Decimal(1.5), Scalar::Decimal(y)])
+                    .collect(),
+                },
+                ModelTable {
                     name: "ResidualCancel".into(),
                     columns: vec![
                         ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
@@ -717,6 +745,18 @@ mod inner {
         relative(number("BETA.DIST(-2, 1e15, 2, TRUE, -1e15, 0)"), 3.0 * (-2.0_f64).exp());
         close(number("BETA.DIST(0.9, 1, 1e308, TRUE)"), 1.0);
         relative(number("BETA.DIST(5e-324, 1, 1e308, TRUE, 0, 2)"), 2.470_328_229_206_233e-16);
+    }
+
+    #[test]
+    fn linest_cancels_quotient_terms_before_converting_to_f64() {
+        for source in
+            ["LINEST(ResidualQuotient[Y], ResidualQuotient[X], FALSE)", "LINESTX(ResidualQuotient, ResidualQuotient[Y], ResidualQuotient[X], FALSE)"]
+        {
+            let table = eval_table(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            let slope = cell(&table, "Slope1");
+            let expected = 1.0 / 24.0;
+            assert!(slope.is_finite() && (slope / expected - 1.0).abs() < 1e-9, "{source}: expected {expected:e}, got {slope:e}");
+        }
     }
 
     #[test]
