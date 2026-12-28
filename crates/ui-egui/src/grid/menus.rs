@@ -105,17 +105,13 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             let footer = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y;
             let max_height = (room.y - header - footer).max(0.0);
             let height = desired.y.min(max_height);
-            let list = egui::ScrollArea::vertical()
-                .min_scrolled_height(0.0)
-                .max_height(height)
-                .auto_shrink([false, size.is_none()])
-                .show(ui, |ui| {
-                    for c in checks.iter_mut().filter(|c| matches(&c.label)) {
-                        if ui.checkbox(&mut c.checked, c.label.as_str()).changed() {
-                            edited = true;
-                        }
+            let list = egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(height).auto_shrink([false, size.is_none()]).show(ui, |ui| {
+                for c in checks.iter_mut().filter(|c| matches(&c.label)) {
+                    if ui.checkbox(&mut c.checked, c.label.as_str()).changed() {
+                        edited = true;
                     }
-                });
+                }
+            });
             if edited && app.grid.filter_narrow_search {
                 if needle.is_empty() {
                     app.grid.filter_narrow_search = false;
