@@ -2514,3 +2514,30 @@ fn a_step_that_deletes_a_form_control_after_a_partial_footprint_is_caught() {
     s.execute("macro.run", json!({"name": "Drop", "inputs": "A1", "overwrite": true})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().controls.is_empty());
 }
+
+#[test]
+fn a_dry_run_restores_a_deleted_data_model_measure() {
+    let mut s = s();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[1]]}],
+            "relationships": [],
+            "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+        }"#}),
+    )
+    .unwrap();
+    s.execute("dataModel.sortTable", json!({"table": "Sales", "column": "Amount"})).unwrap();
+    put(
+        &mut s,
+        json!({
+            "name": "Delete Measure",
+            "steps": [{"command": "dataModel.deleteMeasure", "params": {"name": "Total"}}]
+        }),
+    );
+    let _ = s.execute("macro.check", json!({"name": "Delete Measure"})).expect("macro check");
+    let status = s.execute("dataModel.status", json!({})).expect("status after check");
+    assert_eq!(status["measures"][0]["name"], json!("Total"), "preview restores the deleted measure");
+    let view = s.execute("dataModel.view", json!({"table": "Sales"})).expect("view after check");
+    assert_eq!(view["sort"], Json::Null, "preview restores Data Model view state");
+}

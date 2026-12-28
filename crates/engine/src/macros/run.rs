@@ -1066,6 +1066,10 @@ struct Saved {
     draw: (String, String, f32),
     comments_pane: bool,
     show_all_notes: bool,
+    dax_model: Option<gridcraft_dax::DataModel>,
+    dax_model_binding: Option<u64>,
+    dax_view: crate::cmd::dax::ModelView,
+    dax_metadata: gridcraft_dax::model::ModelMetadata,
 }
 
 impl Saved {
@@ -1094,6 +1098,10 @@ impl Saved {
             draw: (s.draw_tool.clone(), s.draw_color.clone(), s.draw_width),
             comments_pane: s.comments_pane,
             show_all_notes: s.show_all_notes,
+            dax_model: s.dax_model.clone(),
+            dax_model_binding: s.dax_model_binding,
+            dax_view: s.dax_view.clone(),
+            dax_metadata: s.dax_metadata.clone(),
         };
         s.journal_paused = s.journal_paused.saturating_add(1);
         saved
@@ -1128,6 +1136,10 @@ impl Saved {
         (s.draw_tool, s.draw_color, s.draw_width) = self.draw;
         s.comments_pane = self.comments_pane;
         s.show_all_notes = self.show_all_notes;
+        s.dax_model = self.dax_model;
+        s.dax_model_binding = self.dax_model_binding;
+        s.dax_view = self.dax_view;
+        s.dax_metadata = self.dax_metadata;
     }
 }
 

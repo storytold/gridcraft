@@ -191,12 +191,12 @@ fn create_with(
     let mut spec = spec_from_model(model, &pivot, &values)?;
     check_axes(&spec)?;
     let formats = value_formats(&values);
-    let model_data = model_data(s, measure_count)?;
     let replace = optional_bool(p, "replace")?.unwrap_or(false);
     let requested_name = optional_str(p, "name")?;
     let (sheet, at) = destination(s, p)?;
     let pages = page_rows_for(&spec);
     let name = requested_name.map(str::trim).filter(|name| !name.is_empty());
+    let model_data = model_data(s, measure_count, if replace { name } else { None })?;
     // Only a named PivotTable can be replaced: `attach_model_pivot` updates the part with that name
     // and otherwise adds one, so an unnamed `replace` would leave the old PivotTable attached and
     // stack a second one on the same cells.
@@ -266,7 +266,6 @@ fn create_with(
         {
             let old_sheet = cx.wb.sheet(index).ok_or_else(|| bad(CMD, format!("no sheet named `{}`", previous.sheet)))?;
             refuse_legacy_array(old_sheet, &previous.sheet, previous.area)?;
-            let same_sheet = previous.sheet.eq_ignore_ascii_case(&sheet);
             // A formula or Python cell can compute the same value the report wrote, so the
             // fingerprint would accept it; ownership also means the cell is still the report's,
             // not user logic that happens to evaluate to the same display.
@@ -280,25 +279,33 @@ fn create_with(
                     crate::pivot::quote_sheet(&previous.sheet)
                 )));
             }
-            let needs_clear =
-                old_sheet.cells.iter_range(previous.area).any(|(at, _)| previous.cells.contains(at) && !(same_sheet && new_cells.contains(at)));
-            if needs_clear {
-                // Verify against the fingerprint the writer stored with the report, never against a
-                // render with today's model: an unchanged report must stay replaceable after a
-                // measure edit, and a user edit must never be approved by a coincidental re-render.
-                let Some(stored) = previous.fingerprint else {
-                    return Err(other(format!(
-                        "The previous PivotTable report in {} has no stored write evidence, so it can't be cleared safely. Clear the old report or restore the model and try again.",
-                        crate::pivot::quote_sheet(&previous.sheet)
-                    )));
-                };
-                let actual = report_fingerprint(&previous.cells, |at| old_sheet.cell(at).map(|cell| cell.value.clone()).unwrap_or(CoreValue::Empty));
-                if actual != stored {
-                    return Err(other(format!(
-                        "{} in the previous PivotTable report changed since it was written, so re-applying the PivotTable can't clear it safely. Clear those cells or restore the report, then try again.",
-                        crate::pivot::quote_sheet(&previous.sheet)
-                    )));
-                }
+            // Always verify the stored fingerprint for the previous report's own cells, including
+            // the overlap the new report is about to rewrite: an edited literal inside the new
+            // footprint must not be overwritten silently either.
+            let Some(stored) = previous.fingerprint else {
+                return Err(other(format!(
+                    "The previous PivotTable report in {} has no stored write evidence, so it can't be cleared safely. Clear the old report or restore the model and try again.",
+                    crate::pivot::quote_sheet(&previous.sheet)
+                )));
+            };
+            let actual = report_fingerprint(&previous.cells, |at| old_sheet.cell(at).map(|cell| cell.value.clone()).unwrap_or(CoreValue::Empty));
+            if actual != stored {
+                return Err(other(format!(
+                    "{} in the previous PivotTable report changed since it was written, so re-applying the PivotTable can't clear it safely. Clear those cells or restore the report, then try again.",
+                    crate::pivot::quote_sheet(&previous.sheet)
+                )));
+            }
+            let owned_by_table = old_sheet
+                .cells
+                .iter_range(previous.area)
+                .filter(|(cell, _)| previous.cells.contains(*cell))
+                .find_map(|(cell, _)| old_sheet.tables.iter().find(|table| table.range.contains(cell)).map(|table| (cell, table.name.clone())));
+            if let Some((cell, table)) = owned_by_table {
+                return Err(other(format!(
+                    "{}!{} in the previous PivotTable report now belongs to the worksheet table `{table}`, so re-applying the PivotTable can't clear it safely. Clear or restore that cells first.",
+                    crate::pivot::quote_sheet(&previous.sheet),
+                    cell.a1()
+                )));
             }
             let cleared: Vec<CellRef> = cx
                 .wb
@@ -488,6 +495,25 @@ fn collect_measure_formulas(xml: &str, out: &mut BTreeMap<String, String>) {
     }
 }
 
+/// Resolves a relationship target from `base_part` (a POSIX part path) to a package part name.
+fn resolve_part_target(base_part: &str, target: &str) -> String {
+    if let Some(absolute) = target.strip_prefix('/') {
+        return absolute.to_string();
+    }
+    let mut parts: Vec<&str> = base_part.split('/').collect();
+    parts.pop();
+    for segment in target.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            segment => parts.push(segment),
+        }
+    }
+    parts.join("/")
+}
+
 /// The kept cache definition part backing the named model PivotTable.
 fn pivot_cache_part_for(wb: &Workbook, name: &str) -> Option<String> {
     let preserved = wb.preserved.as_ref()?;
@@ -500,11 +526,11 @@ fn pivot_cache_part_for(wb: &Workbook, name: &str) -> Option<String> {
         if !defined.eq_ignore_ascii_case(name) {
             continue;
         }
-        return part
+        let rel = part
             .rels
             .iter()
-            .find(|rel| !rel.external && rel.rel_type.ends_with("/pivotCacheDefinition"))
-            .map(|rel| rel.target.trim_start_matches('/').to_string());
+            .find(|rel| !rel.external && rel.rel_type.ends_with("/pivotCacheDefinition"))?;
+        return Some(resolve_part_target(&part.name, &rel.target));
     }
     None
 }
@@ -1233,7 +1259,8 @@ fn selected_json(model: &DataModel, part: &ModelPivotPartInfo, formulas: &BTreeM
                 if filter.all {
                     return json!({"field": field});
                 }
-                let mut allowed: Vec<Json> = filter.allowed.iter().map(pivot_scalar_json).collect();
+                let lookup = numeric_lookup(model, &filter.field);
+                let mut allowed: Vec<Json> = filter.allowed.iter().map(|value| pivot_scalar_json_recovered(&lookup, value)).collect();
                 // The reader reports blank as a flag on the filter; the pane lists it as a member
                 // like any other, which is the shape `createPivot` accepts back.
                 if filter.include_blank {
@@ -1291,40 +1318,26 @@ fn column_from_formula<'a>(table: &'a gridcraft_dax::model::ModelTable, aggregat
     table.columns.iter().find(|column| aggregate.formula(&table.name, &column.name).is_some_and(|expected| normalize_formula(&expected) == target))
 }
 
-/// `text` with whitespace outside DAX quoted or bracketed identifiers removed and ASCII letters
-/// folded to lowercase — the model's own case rule: harmless formula spacing and function case do
-/// not matter, while `[Net Amount]`/`[NetAmount]` and `İ`/`i̇` stay distinct names.
+/// A canonical token-stream key for formula identity: whitespace is irrelevant, identifiers and
+/// function names fold to lowercase, string literals stay exact, and token boundaries are kept so
+/// `1 - -2` and `1--2` (a comment) remain different formulas.
 fn normalize_formula(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(character) = chars.next() {
-        match character {
-            '\'' | '[' | '"' => {
-                let close = match character {
-                    '\'' => '\'',
-                    '[' => ']',
-                    _ => '"',
-                };
-                // DAX names are case-insensitive, but a double-quoted string literal is data:
-                // `"US"` and `"us"` are different measures.
-                let fold = |text: &str| if character == '"' { text.to_string() } else { text.to_ascii_lowercase() };
-                out.push_str(&fold(&character.to_string()));
-                while let Some(next) = chars.next() {
-                    out.push_str(&fold(&next.to_string()));
-                    if next == close {
-                        if chars.peek() == Some(&close) {
-                            if let Some(escaped) = chars.next() {
-                                out.push_str(&fold(&escaped.to_string()));
-                            }
-                        } else {
-                            break;
-                        }
-                    }
-                }
-            }
-            c if c.is_ascii_whitespace() => {}
-            c => out.push(c.to_ascii_lowercase()),
-        }
+    let trimmed = text.trim().trim_start_matches('=').trim();
+    let Ok(tokens) = gridcraft_dax::tokenize(trimmed) else {
+        return trimmed.to_string();
+    };
+    let mut out = String::with_capacity(trimmed.len());
+    for token in &tokens {
+        let part = match &token.kind {
+            gridcraft_dax::TokenKind::Eof => continue,
+            gridcraft_dax::TokenKind::Ident(name)
+            | gridcraft_dax::TokenKind::QuotedIdent(name)
+            | gridcraft_dax::TokenKind::BracketIdent(name) => format!("id:{:?}", name.to_ascii_lowercase()),
+            gridcraft_dax::TokenKind::String(value) => format!("str:{value:?}"),
+            other => format!("{other:?}"),
+        };
+        out.push_str(&part);
+        out.push('\u{0}');
     }
     out
 }
@@ -1381,6 +1394,17 @@ fn pivot_scalar_json(value: &ModelPivotScalar) -> Json {
         ModelPivotScalar::Text(text) => Json::String(text.clone()),
         ModelPivotScalar::Boolean(flag) => Json::Bool(*flag),
     }
+}
+
+/// A cached number recovered to its unambiguous model Integer when the cache rounded it (Int64
+/// values above 2^53 share an f64); otherwise the plain cache JSON.
+fn pivot_scalar_json_recovered(lookup: &BTreeMap<u64, Option<Scalar>>, value: &ModelPivotScalar) -> Json {
+    if let ModelPivotScalar::Number(number) = value
+        && let Some(Scalar::Integer(integer)) = lookup.get(&number.to_bits()).and_then(|slot| slot.as_ref())
+    {
+        return json!(integer);
+    }
+    pivot_scalar_json(value)
 }
 
 // ---------------------------------------------------------------- parameters
@@ -1595,6 +1619,10 @@ fn implicit_measure(
     let base = format!("{} of {}", aggregate.label(), reference.column);
     let mut name = base.clone();
     let mut suffix = 1u32;
+    // Pigeonhole bound: at most this many names can already be occupied across the model, the
+    // earlier values of this call and the kept PivotTables, so the next candidate must be free.
+    let occupied = model.measures.len().saturating_add(taken.len()).saturating_add(kept.len());
+    let limit = u32::try_from(occupied).unwrap_or(u32::MAX).saturating_add(1);
     while model.measure_index(&name).is_some()
         || taken.iter().any(|measure| measure.name.eq_ignore_ascii_case(&name))
         || kept.iter().any(|(kept_name, kept_formula)| {
@@ -1602,10 +1630,8 @@ fn implicit_measure(
                 && !kept_formula.as_deref().is_some_and(|formula| normalize_formula(formula.trim().trim_start_matches('=')) == target)
         })
     {
-        // A bound, not a search: the model and the values area both hold a bounded number of
-        // measures, so a name collides only that many times.
         suffix = suffix.saturating_add(1);
-        if suffix > MAX_VALUE_FIELDS as u32 + 1 {
+        if suffix > limit {
             return Err(other(format!("too many values over `{field}`")));
         }
         name = format!("{base}{suffix}");
@@ -1775,7 +1801,7 @@ fn destination(s: &Session, p: &Json) -> Result<(String, CellRef)> {
 /// Measures live only in the session model, so a cache that references them needs them in the
 /// workbook's model too; `write_measures` rewrites the `MdxScript` of the kept container without
 /// touching its tables.
-fn model_data(s: &mut Session, measure_count: usize) -> Result<Option<Arc<[u8]>>> {
+fn model_data(s: &mut Session, measure_count: usize, replacing: Option<&str>) -> Result<Option<Arc<[u8]>>> {
     let (doc_uid, bytes, kept_pivots) = {
         let Ok(d) = s.doc() else { return Ok(None) };
         let Some(preserved) = d.wb.preserved.as_ref() else { return Ok(None) };
@@ -1829,8 +1855,11 @@ fn model_data(s: &mut Session, measure_count: usize) -> Result<Option<Arc<[u8]>>
     // A rewritten script replaces every measure, so keep the ones the workbook's kept model
     // PivotTables still reference (an implicit measure written by an earlier call lives only in
     // the cache). A session measure of the same name wins.
-    let referenced: std::collections::BTreeSet<String> =
-        kept_pivots.iter().flat_map(|part| part.spec.values.iter().map(|value| value.measure.clone())).collect();
+    let referenced: std::collections::BTreeSet<String> = kept_pivots
+        .iter()
+        .filter(|part| replacing.is_none_or(|name| !part.spec.name.eq_ignore_ascii_case(name)))
+        .flat_map(|part| part.spec.values.iter().map(|value| value.measure.clone()))
+        .collect();
     for name in referenced {
         if measures.iter().any(|measure| measure.name.eq_ignore_ascii_case(&name)) {
             continue;
@@ -2649,6 +2678,42 @@ mod tests {
         let mut with_blank = filter(false, vec![ModelPivotScalar::Text("Web".into())]);
         with_blank.include_blank = true;
         assert_eq!(page_item(&with_blank), "(Multiple Items)", "the blank counts as a second member");
+    }
+
+    #[test]
+    fn pivot_cache_part_targets_resolve_relative_to_the_pivot_table() {
+        assert_eq!(
+            resolve_part_target("xl/pivotTables/pivotTable1.xml", "../pivotCache/pivotCacheDefinition1.xml"),
+            "xl/pivotCache/pivotCacheDefinition1.xml"
+        );
+        assert_eq!(resolve_part_target("xl/pivotTables/pivotTable1.xml", "/xl/pivotCache/c.xml"), "xl/pivotCache/c.xml");
+    }
+
+    #[test]
+    fn formula_identity_compares_tokens_not_whitespace() {
+        assert_ne!(normalize_formula("1 - -2"), normalize_formula("1--2"), "subtraction and a comment differ");
+        assert_eq!(normalize_formula("SUM( Sales[X] )"), normalize_formula("sum(Sales[x])"), "spacing and function case do not matter");
+        assert_ne!(normalize_formula("\"US\""), normalize_formula("\"us\""), "string literals stay exact");
+    }
+
+    #[test]
+    fn implicit_measure_names_are_not_capped_by_the_values_area() {
+        let mut measures = Vec::new();
+        for suffix in 1..=65 {
+            let name = if suffix == 1 { "Sum of Amount".to_string() } else { format!("Sum of Amount{suffix}") };
+            measures.push(gridcraft_dax::Measure { name, formula: "1".into(), table: Some("Sales".into()), format: None, expr: None });
+        }
+        let model = DataModel {
+            tables: vec![gridcraft_dax::ModelTable {
+                name: "Sales".into(),
+                columns: vec![gridcraft_dax::ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) }],
+                rows: Vec::new(),
+            }],
+            relationships: Vec::new(),
+            measures,
+        };
+        let measure = implicit_measure(&model, "Sales[Amount]", None, &[], &[]).expect("implicit measure");
+        assert_eq!(measure.name, "Sum of Amount66");
     }
 
     #[test]

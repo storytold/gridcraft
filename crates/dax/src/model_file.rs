@@ -1115,6 +1115,43 @@ fn rewrite_script(xml: &str, measures: &[ModelMeasure]) -> Result<String> {
     serialize_xml(&root)
 }
 
+/// Splits script text into top-level statements, respecting comments, quoted strings and
+/// bracketed identifiers. The terminating `;` is not included in each statement.
+fn script_statements(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut statements = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < bytes.len() {
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() {
+            break;
+        }
+        let end = find_statement_end(bytes, cursor);
+        let statement = text.get(cursor..end).unwrap_or("").trim();
+        if !statement.is_empty() {
+            statements.push(statement);
+        }
+        cursor = if end < bytes.len() { end + 1 } else { bytes.len() };
+    }
+    statements
+}
+
+/// The non-measure statements of a mixed measure command, so rewriting measures does not drop
+/// unrelated calculation-script content sharing the same `<Command>` node.
+fn leftover_command_text(text: &str) -> Option<String> {
+    let kept: Vec<&str> = script_statements(text)
+        .into_iter()
+        .filter(|statement| find_ci(statement.as_bytes(), b"CREATE MEASURE", 0).is_none())
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(format!("{};", kept.join(";\n")))
+    }
+}
+
 /// Applies measure edits to a parsed `<Load>` document. Kept separate so the root wrapper is
 /// never discarded.
 fn apply_script_edits(root: &mut XmlNode, old_names: &[String], measures: &[ModelMeasure]) -> Result<()> {
@@ -1122,8 +1159,16 @@ fn apply_script_edits(root: &mut XmlNode, old_names: &[String], measures: &[Mode
     {
         let commands = ensure_child(&mut *script, "Commands");
         let mut kept = Vec::new();
-        for child in commands.children.drain(..) {
+        for mut child in commands.children.drain(..) {
             if child.local_name() == "Command" && is_measure_command(&child) {
+                if let Some(leftover) = leftover_command_text(command_text(&child)) {
+                    if let Some(text) = child.children.iter_mut().find(|node| node.local_name() == "Text") {
+                        text.text = leftover;
+                    } else {
+                        child.children.push(push_text_element("Text", &leftover));
+                    }
+                    kept.push(child);
+                }
                 continue;
             }
             kept.push(child);
@@ -1543,6 +1588,22 @@ mod tests {
         let emptied = write_measures(&updated, &[])?;
         let text = decoded_script(&emptied)?;
         assert!(!text.contains("Keep this description"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_measure_commands_preserve_non_measure_statements() -> Result<()> {
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CREATE MEASURE 'Sales'[Total] = SUM(Sales[Amount]);\nCALCULATE;</Text></Command><Command><Text>// PowerPivot Measures Command\nCALCULATE;</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let container = synthetic_container(script)?;
+        let measures = read_measures(&container)?;
+        assert_eq!(measures.len(), 1);
+        let written = write_measures(&container, &measures)?;
+        let parsed = Container::parse(&written)?;
+        let index = parsed.measure_script_index()?.ok_or(ModelFileError::NoMeasureScript)?;
+        let content = parsed.decode_entry(&parsed.entries[index])?;
+        let text = content_text(&content);
+        assert!(text.matches("CALCULATE;").count() >= 1, "mixed non-measure statement lost: {text}");
+        assert!(text.contains("CREATE MEASURE"), "{text}");
         Ok(())
     }
 

@@ -621,6 +621,28 @@ fn replace_refuses_to_clear_a_cell_edited_in_the_previous_report() {
 }
 
 #[test]
+fn replace_refuses_to_overwrite_a_cell_edited_inside_the_overlap() {
+    let mut s = load();
+    let reply = json!({
+        "measure": "Total Sales",
+        "row_fields": ["Sales[Region]"],
+        "column_fields": ["Sales[Channel]"],
+        "name": "Mine",
+    });
+    create(&mut s, reply.clone());
+    s.execute("cell.set", json!({"cell": "B4", "input": "9999"})).expect("edit inside the report");
+    let error = create(&mut s, json!({
+        "measure": "Total Sales",
+        "row_fields": ["Sales[Region]"],
+        "column_fields": ["Sales[Channel]"],
+        "name": "Mine",
+        "replace": true,
+    }));
+    assert!(error.to_string().contains("changed since it was written"), "{error}");
+    assert_eq!(cell(&s, 3, 1), "9999", "the person's literal is preserved");
+}
+
+#[test]
 fn replace_leaves_a_cell_beside_the_page_rows_alone() {
     let mut s = load();
     create(

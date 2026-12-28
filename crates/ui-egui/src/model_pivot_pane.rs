@@ -737,8 +737,12 @@ fn area_id(area: Area) -> egui::Id {
 }
 
 /// One placed chip's id: its drag handle sits under the chip's button.
-fn chip_id(area: Area, reference: &str) -> egui::Id {
-    egui::Id::unique(PANE).with(("chip", area.title(), reference))
+fn chip_id(area: Area, reference: &str, index: usize) -> egui::Id {
+    if matches!(area, Area::Values) {
+        egui::Id::unique(PANE).with(("chip", area.title(), index))
+    } else {
+        egui::Id::unique(PANE).with(("chip", area.title(), reference))
+    }
 }
 
 /// Remembers where a widget was drawn this pass, so next pass's drag handle can cover it.
@@ -890,6 +894,19 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
         state.one = None;
         state.members = None;
         error = None;
+        // Existing slicer cards hold their own copy of the members; rebuild them from fresh
+        // queries so added/removed model members show up on Refresh too.
+        let fields: Vec<String> = state.slicers.iter().map(|card| card.field.clone()).collect();
+        for field in fields {
+            match members(app, state, key, &field) {
+                Ok(values) => {
+                    if let Some(card) = state.slicers.iter_mut().find(|card| card.field == field) {
+                        card.values = values;
+                    }
+                }
+                Err(message) => error = Some(message),
+            }
+        }
     }
     if let Some(reference) = place_filter {
         // A field moved to Filters starts as Excel's `(All)`: the page field names the column and
@@ -1050,9 +1067,11 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                 ui.set_min_size(vec2(ui.available_width(), 54.0));
                 for (at, reference) in entries.iter().enumerate() {
                     // A summarized column shows the aggregation the command applies
-                    // (`Sum of Amount`); a measure shows its own name.
-                    let caption = draft.value(reference).map_or_else(|| caption_of(reference).to_string(), ValueField::caption);
-                    let id = chip_id(area, reference);
+                    // (`Sum of Amount`); a measure shows its own name. A Values chip is identified
+                    // by its position, so two aggregations of the same column stay distinct.
+                    let value_entry = if matches!(area, Area::Values) { draft.values.get(at) } else { draft.value(reference) };
+                    let caption = value_entry.map_or_else(|| caption_of(reference).to_string(), ValueField::caption);
+                    let id = chip_id(area, reference, at);
                     if let Some(rect) = last_rect(ui.ctx(), id) {
                         // The handle covers the chip drawn last pass, under its button. It senses
                         // clicks too, so a click still opens the menu and only movement drags it.
@@ -1066,7 +1085,7 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                     chips.push(placed.rect);
                     remember_rect(ui.ctx(), id, placed.rect);
                     // A summarized column offers Excel's Summarize Values By on its own menu.
-                    let aggregate = draft.value(reference).and_then(|value| value.aggregate);
+                    let aggregate = value_entry.and_then(|value| value.aggregate);
                     egui::Popup::menu(&placed).show(|ui| {
                         if let Some(current) = aggregate {
                             // The engine summarizes a column that holds no numbers by Count
@@ -1078,7 +1097,12 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                                 }
                                 let title = format!("{} {candidate}", lang.tr("Summarize by"));
                                 if ui.selectable_label(current == candidate, title).clicked() && current != candidate {
-                                    if let Some(value) = draft.value_mut(reference) {
+                                    let slot = if matches!(area, Area::Values) {
+                                        draft.values.get_mut(at)
+                                    } else {
+                                        draft.value_mut(reference)
+                                    };
+                                    if let Some(value) = slot {
                                         value.aggregate = Some(candidate);
                                     }
                                     outcome.changed = true;
@@ -1094,7 +1118,7 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                                 if matches!(target, Area::Filters) {
                                     outcome.place_filter = Some(reference.clone());
                                 } else {
-                                    draft.move_to(reference, target, fields);
+                                    move_placed(draft, area, at, reference, target, fields);
                                     outcome.changed = true;
                                 }
                             }
@@ -1104,7 +1128,13 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                         }
                         ui.separator();
                         if ui.button(lang.tr("Remove Field")).clicked() {
-                            draft.remove(reference);
+                            if matches!(area, Area::Values) {
+                                if at < draft.values.len() {
+                                    draft.values.remove(at);
+                                }
+                            } else {
+                                draft.remove(reference);
+                            }
                             outcome.changed = true;
                         }
                     });
@@ -1135,7 +1165,13 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                 // Released away from every area: a placed field leaves the report, as dragging a
                 // field back onto Excel's field list does. A tree field just returns.
                 None if carry.from.is_some() => {
-                    draft.remove(&carry.reference);
+                    if let Some((Area::Values, at)) = carry.from {
+                        if at < draft.values.len() {
+                            draft.values.remove(at);
+                        }
+                    } else {
+                        draft.remove(&carry.reference);
+                    }
                     outcome.changed = true;
                 }
                 None => {}
@@ -1146,6 +1182,35 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
         }
     }
     outcome
+}
+
+/// Moves one placed chip, removing only the targeted Values entry when two aggregations share a
+/// reference.
+fn move_placed(draft: &mut Draft, area: Area, at: usize, reference: &str, target: Area, fields: &[TableFields]) {
+    if matches!(area, Area::Values) {
+        if matches!(target, Area::Values) || at >= draft.values.len() {
+            return;
+        }
+        let removed = draft.values.remove(at);
+        match target {
+            Area::Rows => draft.rows.push(removed.reference),
+            Area::Columns => draft.columns.push(removed.reference),
+            Area::Filters | Area::Values => {}
+        }
+    } else {
+        draft.move_to(reference, target, fields);
+    }
+}
+
+/// Moves one Values entry to the gap before `index`.
+fn reorder_values_at(list: &mut Vec<ValueField>, from: usize, index: usize) -> bool {
+    if from >= list.len() || index == from || index == from + 1 {
+        return false;
+    }
+    let entry = list.remove(from);
+    let to = if index > from { index - 1 } else { index }.min(list.len());
+    list.insert(to, entry);
+    true
 }
 
 /// Whether a placed field may move to `target`: only columns sit on an axis or in a filter.
@@ -1185,7 +1250,31 @@ fn place(draft: &mut Draft, drag: &FieldDrag, area: Area, index: usize, fields: 
         }
         Area::Rows | Area::Columns | Area::Values => {
             if matches!(drag.from, Some((from, _)) if from == area) {
+                if matches!(area, Area::Values)
+                    && let Some((_, from_index)) = drag.from
+                {
+                    return if reorder_values_at(&mut draft.values, from_index, index) { DropAction::Moved } else { DropAction::Nothing };
+                }
                 return if reorder(draft, area, &drag.reference, index) { DropAction::Moved } else { DropAction::Nothing };
+            }
+            if matches!(area, Area::Values) && drag.from.is_none() {
+                draft.move_to(&drag.reference, area, fields);
+                if !draft.values.is_empty() {
+                    let last = draft.values.len() - 1;
+                    let _ = reorder_values_at(&mut draft.values, last, index);
+                }
+                return DropAction::Moved;
+            }
+            if let Some((Area::Values, from_index)) = drag.from
+                && from_index < draft.values.len()
+            {
+                let reference = draft.values.remove(from_index).reference;
+                match area {
+                    Area::Rows => draft.rows.push(reference),
+                    Area::Columns => draft.columns.push(reference),
+                    _ => {}
+                }
+                return DropAction::Moved;
             }
             draft.move_to(&drag.reference, area, fields);
             // `index` counts the target's chips as they were, without the newcomer.

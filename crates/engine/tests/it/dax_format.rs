@@ -98,6 +98,51 @@ fn increase_and_decrease_decimal_walk_the_format_code() {
 }
 
 #[test]
+fn currency_text_keeps_scaled_integers_exact() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [{"name":"T","columns":[{"name":"C","data_type":"Currency"}],
+                        "rows":[[{"$currency":9007199254740992}],[{"$currency":9007199254740993}]]}],
+            "relationships": [], "measures": []
+        }"#}),
+    )
+    .expect("load model");
+    let view = s.execute("dataModel.view", json!({"table": "T"})).expect("view");
+    assert_eq!(
+        view["text_rows"],
+        json!([["900719925474.0992"], ["900719925474.0993"]]),
+        "distinct scaled integers must paint distinct filter text"
+    );
+}
+
+#[test]
+fn decimal_adjustment_targets_only_the_mantissa_placeholders() {
+    let mut s = load();
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0.00E+00"})).expect("scientific");
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("increase");
+    assert_eq!(measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["format"], json!("0.000E+00"));
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": -2})).expect("decrease");
+    assert_eq!(measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["format"], json!("0.0E+00"));
+
+    // Quoted literal digits are not placeholders.
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0.0\"0.00\""})).expect("quoted");
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("increase quoted");
+    assert_eq!(measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["format"], json!("0.00\"0.00\""));
+}
+
+#[test]
+fn pivot_display_formats_only_measure_cells() {
+    let mut s = load();
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "$#,##0.00"})).expect("currency");
+    let pivot = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Amount]"]})).expect("pivot");
+    let display = pivot["display_rows"].as_array().expect("display rows");
+    assert_eq!(display[0][0], json!("10"), "the row field keeps its plain text");
+    assert_eq!(display[0][1], json!("$10.00"), "the measure cell is formatted");
+}
+
+#[test]
 fn pivot_rejects_non_string_field_names_instead_of_dropping_them() {
     let mut s = load();
     let error = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]", 42]})).expect_err("a non-string field");

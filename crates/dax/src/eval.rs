@@ -1216,10 +1216,20 @@ impl<'a> Evaluator<'a> {
                 for (index, row) in table.rows.iter().enumerate() {
                     ctx.rows.push(frame_for_index(self, &table, row, index));
                     let mut out = if select { Vec::new() } else { row.clone() };
+                    let mut failure = None;
                     for expr in &expressions {
-                        out.push(self.eval(expr, ctx)?);
+                        match self.eval(expr, ctx) {
+                            Ok(value) => out.push(value),
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
                     }
                     ctx.rows.pop();
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
@@ -1298,10 +1308,20 @@ impl<'a> Evaluator<'a> {
                 for row in &table.rows {
                     ctx.rows.push(frame_for(self, &table, row));
                     let mut keys = Vec::with_capacity(pairs.len());
+                    let mut failure = None;
                     for (expr, _) in &pairs {
-                        keys.push(self.eval(expr, ctx)?);
+                        match self.eval(expr, ctx) {
+                            Ok(value) => keys.push(value),
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
                     }
                     ctx.rows.pop();
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
                     scored.push((keys, row.clone()));
                 }
                 scored.sort_by(|(left, _), (right, _)| compare_order_keys(left, right, &descending));

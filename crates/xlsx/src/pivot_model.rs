@@ -910,7 +910,8 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
                     // No `item` attribute: the member is named by `name`, as Excel writes it. An
                     // `item` index would point into `<items>`, which a single-value filter has none of.
                     // Escape the scalar once, then the whole member for the attribute.
-                    let member = format!("[{}].[{}].&[{}]", filter.field.table, filter.field.column, esc_scalar(v));
+                    let payload = esc_scalar(v).replace(']', "]]");
+                    let member = format!("[{}].[{}].&[{}]", filter.field.table, filter.field.column, payload);
                     let _ = write!(s, " name=\"{}\" cap=\"{}\"", esc_attr(&member), esc_attr(&v.label()));
                 }
                 None => {
@@ -927,7 +928,12 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
         let _ = write!(s, "<dataFields count=\"{}\">", spec.values.len());
         for value in &spec.values {
             if let Some(idx) = field_index("", &value.measure) {
-                let _ = write!(s, "<dataField fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>");
+                let caption = if value.caption.trim().is_empty() { value.measure.as_str() } else { value.caption.as_str() };
+                let _ = write!(
+                    s,
+                    "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>",
+                    esc_attr(caption)
+                );
             }
         }
         s.push_str("</dataFields>");
@@ -1012,7 +1018,8 @@ fn fresh_part_name(p: &Preserved, dir: &str, stem: &str, ext: &str, start: u32) 
         if !p.parts.iter().any(|q| q.name.eq_ignore_ascii_case(&name)) {
             return name;
         }
-        n = n.saturating_add(1);
+        // Wrap instead of saturating at u32::MAX: an occupied boundary name must not spin forever.
+        n = if n == u32::MAX { 1 } else { n + 1 };
     }
 }
 
@@ -1430,6 +1437,16 @@ pub fn attach_model_pivot(
     {
         return Err(IoError::TooLarge("the data model part is larger than 512 MB".into()));
     }
+    // Build and validate the cache XML before any workbook cell or connection is touched, so a
+    // validation failure (for example an empty hierarchy list) leaves caller content unchanged.
+    let updating = reused.is_some();
+    let mut built = spec.clone();
+    if let Some((_, _, cache_id)) = &reused {
+        built.cache_id = *cache_id;
+    }
+    let built = &built;
+    let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1));
+    let _ = build_cache_xml(built, built.connection_id)?;
     write_report(wb, sheet_index, location, report)?;
 
     // A field-list pane re-applies one pivot as its fields change; `existing` was read before the
@@ -1437,15 +1454,6 @@ pub fn attach_model_pivot(
     if let Some(ExistingPivot::Stale { table_part }) = &existing {
         drop_stale_pivot(wb, table_part);
     }
-    let updating = reused.is_some();
-    // The definition carries the id the file already uses, so it keeps matching its
-    // `<pivotCaches>` entry.
-    let mut built = spec.clone();
-    if let Some((_, _, cache_id)) = &reused {
-        built.cache_id = *cache_id;
-    }
-    let built = &built;
-    let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1));
 
     let p = preserved(wb);
     let connection_id = ensure_connections(p, built.connection_id);
@@ -1545,6 +1553,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
         }
     }
     let (model_tables, relationships, model_declared) = read_model_extension(&mut pkg, &wb_xml, &wb_rels);
+    let connections = connection_models(&mut pkg, &wb_rels);
     let mut out = Vec::new();
     for sheet in wb_xml.child("sheets").map(|s| s.kids("sheet").collect::<Vec<_>>()).unwrap_or_default() {
         let name = sheet.attr("name").unwrap_or("").to_string();
@@ -1567,7 +1576,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
                 report.warn(format!("PivotTable {} has no cache; skipped", rel.target));
                 continue;
             };
-            let Some(cache) = read_cache(&mut pkg, &cache_part, &mut report)? else { continue };
+            let Some(cache) = read_cache(&mut pkg, &cache_part, &mut report, &connections)? else { continue };
             if let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &mut report) {
                 out.push(ModelPivotPartInfo { sheet: name.clone(), location: info.0, spec: info.1 });
             }
@@ -1591,6 +1600,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
 pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>, ReadReport), IoError> {
     let mut report = ReadReport::default();
     let Some(preserved) = wb.preserved.as_deref() else { return Ok((Vec::new(), report)) };
+    let connections = connection_models_from_parts(&preserved.parts);
     // The sheet that owns each PivotTable part, from the sheets' own kept relationships.
     let mut owners: HashMap<String, String> = HashMap::new();
     for sheet in &wb.sheets {
@@ -1629,7 +1639,7 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
             continue;
         };
         let cache_xml = crate::xml::parse(&cache_bytes.data)?;
-        let Some(cache) = read_cache_xml(&cache_xml, &cache_part, &mut report) else { continue };
+        let Some(cache) = read_cache_xml(&cache_xml, &cache_part, &mut report, connections) else { continue };
         let Some(info) = read_table(&table_xml, &cache, &[], &[], &mut report) else { continue };
         out.push(ModelPivotPartInfo { sheet, location: info.0, spec: info.1 });
     }
@@ -1658,16 +1668,49 @@ struct HierarchyRead {
     data_type: ModelPivotDataType,
 }
 
-fn read_cache(pkg: &mut Package<'_>, part: &str, report: &mut ReadReport) -> Result<Option<CacheRead>, IoError> {
+fn read_cache(
+    pkg: &mut Package<'_>,
+    part: &str,
+    report: &mut ReadReport,
+    connections: &HashMap<u32, bool>,
+) -> Result<Option<CacheRead>, IoError> {
     let Some(x) = pkg.read_xml(part)? else {
         report.warn(format!("missing part {part}"));
         return Ok(None);
     };
-    Ok(read_cache_xml(&x, part, report))
+    Ok(read_cache_xml(&x, part, report, connections))
+}
+
+/// Reads `xl/connections.xml` into `connectionId -> whether it is the workbook Data Model`.
+fn connection_models(pkg: &mut Package<'_>, wb_rels: &[crate::package::Rel]) -> HashMap<u32, bool> {
+    let mut models = HashMap::new();
+    let Some(rel) = wb_rels.iter().find(|rel| rel.kind == "connections" && !rel.external) else { return models };
+    let Ok(Some(x)) = pkg.read_xml(&rel.target) else { return models };
+    for c in x.kids("connection") {
+        let Some(id) = c.attr_u32("id") else { continue };
+        let x15_model = c.child("extLst").is_some_and(|list| list.kids("ext").filter_map(|ext| ext.child("connection")).any(|conn| conn.flag("model", false)));
+        let dbpr_model = c.attr("type") == Some("5") && c.child("dbPr").and_then(|db| db.attr("command")) == Some("Model");
+        models.insert(id, x15_model || dbpr_model);
+    }
+    models
+}
+
+/// Connection classification from kept parts, for callers that do not have a package reader.
+fn connection_models_from_parts(parts: &[gridcraft_model::preserved::PreservedPart]) -> HashMap<u32, bool> {
+    let mut models = HashMap::new();
+    let Some(part) = parts.iter().find(|part| part.name.eq_ignore_ascii_case("xl/connections.xml")) else { return models };
+    let Ok(x) = crate::xml::parse(&part.data) else { return models };
+    for c in x.kids("connection") {
+        let Some(id) = c.attr_u32("id") else { continue };
+        let x15_model = c.child("extLst").is_some_and(|list| list.kids("ext").filter_map(|ext| ext.child("connection")).any(|conn| conn.flag("model", false)));
+        let dbpr_model = c.attr("type") == Some("5") && c.child("dbPr").and_then(|db| db.attr("command")) == Some("Model");
+        models.insert(id, x15_model || dbpr_model);
+    }
+    models
 }
 
 /// [`read_cache`] for an already parsed `pivotCacheDefinition` part.
-fn read_cache_xml(x: &El, part: &str, report: &mut ReadReport) -> Option<CacheRead> {
+fn read_cache_xml(x: &El, part: &str, report: &mut ReadReport, connections: &HashMap<u32, bool>) -> Option<CacheRead> {
     if x.name != "pivotCacheDefinition" {
         report.warn(format!("{part} is not a pivot cache definition; its PivotTable was skipped"));
         return None;
@@ -1685,6 +1728,17 @@ fn read_cache_xml(x: &El, part: &str, report: &mut ReadReport) -> Option<CacheRe
         return None;
     }
     let connection_id = source.attr_u32("connectionId").unwrap_or(0);
+    match connections.get(&connection_id) {
+        Some(true) => {}
+        Some(false) => {
+            report.warn(format!("{} uses an external data connection, not the workbook's Data Model; skipped", part));
+            return None;
+        }
+        None => {
+            report.warn(format!("{} names a data connection that is not in the workbook; skipped", part));
+            return None;
+        }
+    }
     let mut hierarchies = Vec::new();
     if let Some(list) = x.child("cacheHierarchies") {
         for h in list.kids("cacheHierarchy") {
@@ -1750,11 +1804,35 @@ fn parse_unique_name(name: &str) -> Option<(String, String)> {
     Some((table.to_string(), column.to_string()))
 }
 
-/// The member text of a unique name such as `[Sales].[Region].&[East]`.
+/// Reads a bracketed component (without its leading `[`), decoding doubled `]]` escapes.
+fn bracketed_component(rest: &str) -> Option<(String, &str)> {
+    let mut out = String::new();
+    let mut chars = rest.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        if character == ']' {
+            if chars.peek().is_some_and(|(_, next)| *next == ']') {
+                chars.next();
+                out.push(']');
+            } else {
+                return Some((out, &rest[index + 1..]));
+            }
+        } else {
+            out.push(character);
+        }
+    }
+    None
+}
+
+/// The member text of a unique name such as `[Sales].[Region].&[East]`, preserving bracket
+/// characters escaped as `]]` inside the payload.
 fn member_from_name(name: &str) -> Option<String> {
-    let rest = name.split(".&[").nth(1)?;
-    let end = rest.rfind(']')?;
-    rest.get(..end).map(str::to_string)
+    let rest = name.strip_prefix('[')?;
+    let (_, rest) = bracketed_component(rest)?;
+    let rest = rest.strip_prefix("].[")?;
+    let (_, rest) = bracketed_component(rest)?;
+    let rest = rest.strip_prefix(".&[")?;
+    let (value, _) = bracketed_component(rest)?;
+    Some(value)
 }
 
 /// A single-value page filter's member, typed by its column when the cache holds no shared item
@@ -1950,13 +2028,12 @@ fn read_table(
             let field_def = cache.fields.get(idx);
             let field_def_items = field_def.map(|f| f.items.as_slice()).unwrap_or(&[]);
             let multi = pivot_fields.get(idx).is_some_and(|p| p.flag("multipleItemSelectionAllowed", false));
-            let mut named = page.attr("cap").unwrap_or("");
-            if named.eq_ignore_ascii_case("All") || named == "(All)" {
-                named = "";
-            }
+            let explicit_member = member_from_name(page.attr("name").unwrap_or(""));
+            let caption = page.attr("cap").unwrap_or("");
+            let caption_is_all = caption.is_empty() || caption.eq_ignore_ascii_case("All") || caption == "(All)";
             // A multi-value filter lists its members in the field's `<items>`; a single value is
-            // named by `<pageField item=..>` or, when the cache holds no shared items (Excel leaves
-            // them empty for an OLAP filter), by the member inside its `name` attribute.
+            // named by `<pageField item=..>` or by the member inside its `name` attribute. Read the
+            // explicit member before interpreting a caption such as `All` as the (All) state.
             let allowed: Vec<ModelPivotScalar> = if multi {
                 pivot_fields
                     .get(idx)
@@ -1971,39 +2048,34 @@ fn read_table(
                     .unwrap_or_default()
             } else if let Some(item) = page.attr_u32("item").map(|i| i as usize) {
                 field_def_items.get(item).cloned().into_iter().collect()
-            } else if !named.is_empty() {
-                let member = member_from_name(page.attr("name").unwrap_or(""));
-                match member {
-                    Some(text) => {
-                        // Prefer the cache's own typed shared item; an OLAP filter leaves the
-                        // shared items empty, so fall back to the hierarchy's data type instead
-                        // of reading every member back as text.
-                        let item = field_def_items.iter().find(|item| esc_scalar(item) == text).cloned().unwrap_or_else(|| {
-                            let data_type = field_def
-                                .and_then(|field| cache.hierarchies.get(field.hierarchy))
-                                .and_then(|hierarchy| hierarchy.as_ref())
-                                .map(|hierarchy| hierarchy.data_type)
-                                .unwrap_or_default();
-                            typed_member(data_type, &text)
-                        });
-                        vec![item]
-                    }
-                    None => field_def_items.to_vec(),
-                }
+            } else if let Some(text) = explicit_member.clone() {
+                // Prefer the cache's own typed shared item; an OLAP filter leaves the shared
+                // items empty, so fall back to the hierarchy's data type instead of reading
+                // every member back as text.
+                let item = field_def_items.iter().find(|item| esc_scalar(item) == text).cloned().unwrap_or_else(|| {
+                    let data_type = field_def
+                        .and_then(|field| cache.hierarchies.get(field.hierarchy))
+                        .and_then(|hierarchy| hierarchy.as_ref())
+                        .map(|hierarchy| hierarchy.data_type)
+                        .unwrap_or_default();
+                    typed_member(data_type, &text)
+                });
+                vec![item]
             } else {
                 Vec::new()
             };
-            if allowed.is_empty() && !named.is_empty() {
+            if allowed.is_empty() && explicit_member.is_none() && !caption_is_all {
                 report.warn(format!(
                     "model PivotTable \"{}\": the filter on {}[{}] could not be read from the cache's shared items",
                     spec.name, field.table, field.column
                 ));
             }
+            let explicit = page.attr_u32("item").is_some() || explicit_member.is_some() || multi;
             spec.filters.push(ModelPivotFilter {
                 field,
                 include_blank: allowed.iter().any(|v| matches!(v, ModelPivotScalar::Blank)),
-                // A page field with no item and no named member is Excel's `(All)`.
-                all: allowed.is_empty() && named.is_empty(),
+                // (All) only when no selected item or explicit member names one.
+                all: allowed.is_empty() && !explicit && caption_is_all,
                 allowed: allowed.into_iter().filter(|v| !matches!(v, ModelPivotScalar::Blank)).collect(),
             });
         }
@@ -2017,7 +2089,8 @@ fn read_table(
                 report.warn(format!("model PivotTable \"{}\": implicit measures on columns are not supported", spec.name));
                 continue;
             }
-            spec.values.push(ModelPivotValue { measure: name, caption: cf.caption.clone(), number_format: None });
+            let caption = f.attr("name").map(str::to_string).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| cf.caption.clone());
+            spec.values.push(ModelPivotValue { measure: name, caption, number_format: None });
         }
     }
     Some((loc.start, spec))

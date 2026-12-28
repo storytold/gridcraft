@@ -138,6 +138,43 @@ fn sort_by_column_orders_through_a_relationship() {
 }
 
 #[test]
+fn sorting_compares_numeric_values_across_variants() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [{"name":"Mixed","columns":[{"name":"V"}],"rows":[[10],[1.5]]}],
+            "relationships": [], "measures": []
+        }"#}),
+    )
+    .expect("load model");
+    s.execute("dataModel.sortTable", json!({"table": "Mixed", "column": "V", "descending": false})).expect("sort");
+    let view = s.execute("dataModel.view", json!({"table": "Mixed"})).expect("view");
+    assert_eq!(view["text_rows"], json!([["1.5"], ["10"]]), "1.5 sorts before 10 across Decimal/Integer");
+}
+
+#[test]
+fn sort_by_column_matches_numeric_relationship_keys() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [
+                {"name":"Facts","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1],[2]]},
+                {"name":"Dim","columns":[{"name":"K","data_type":"Double"},{"name":"Sort","data_type":"Int64"}],"rows":[[1.0,2],[2.0,1]]}
+            ],
+            "relationships": [{"from_table":"Facts","from_column":"K","to_table":"Dim","to_column":"K"}],
+            "measures": []
+        }"#}),
+    )
+    .expect("load model");
+    s.execute("dataModel.sortByColumn", json!({"table": "Facts", "by_table": "Dim", "by_column": "Sort", "column": "K"}))
+        .expect("sort by related column");
+    let view = s.execute("dataModel.view", json!({"table": "Facts"})).expect("view");
+    assert_eq!(view["text_rows"], json!([["2"], ["1"]]), "Integer 1 matches the Decimal 1.0 relationship key");
+}
+
+#[test]
 fn sort_by_column_needs_a_relationship_and_disambiguates_its_key() {
     let mut s = load();
     let error = s

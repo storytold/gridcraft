@@ -128,7 +128,7 @@ fn basename(path: &str) -> String {
 }
 
 fn ends_with_ci(value: &str, suffix: &str) -> bool {
-    value.len() >= suffix.len() && value[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    value.len() >= suffix.len() && value.as_bytes()[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -599,7 +599,17 @@ fn load_dictionary_bytes(base: &Base<'_>, name: &str) -> Result<Vec<u8>> {
     base.decode(index)
 }
 
+/// Upper bound on rows materialized into a Vec<Scalar> from one column, so an XML RowCount cannot
+/// force an oversized allocation before any payload is even read.
+const MAX_MATERIALIZED_ROWS: usize = 8 * 1024 * 1024;
+
+/// Upper bound on the dense relationship index bytes built for a foreign key column.
+const MAX_RELATIONSHIP_INDEX_BYTES: usize = 64 * 1024 * 1024;
+
 fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) -> Result<(Vec<Scalar>, Vec<u32>, usize, usize)> {
+    if row_count > MAX_MATERIALIZED_ROWS {
+        return Err(ModelFileError::TooLarge);
+    }
     let kind = column.kind();
     let Some(idf_name) = &column.idf else {
         return Ok((vec![Scalar::Blank; row_count], Vec::new(), 0, 0));
@@ -672,7 +682,6 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
                     .as_ref()
                     .and_then(|(_, values)| values.get(index).copied())
                     .ok_or_else(|| ModelFileError::Corrupt(format!("numeric id {id} is outside the dictionary")))?;
-                let raw = if *real { f64::from_bits(raw as u64) } else { raw as f64 };
                 hash_numeric_scalar(kind, *real, raw)
             }
             ColumnEncoding::None => Scalar::Blank,
@@ -690,13 +699,15 @@ fn round_currency(value: f64) -> i64 {
 /// One hash-dictionary numeric, typed by its column. A *real* dictionary stores doubles verbatim,
 /// so a real currency entry already holds dollars; a long dictionary stores a currency in cents,
 /// which is the only case that divides by 100.
-fn hash_numeric_scalar(kind: ColumnKind, real: bool, raw: f64) -> Scalar {
+fn hash_numeric_scalar(kind: ColumnKind, real: bool, raw: i64) -> Scalar {
+    let number = if real { f64::from_bits(raw as u64) } else { raw as f64 };
     match kind {
-        ColumnKind::Currency => Scalar::Currency(round_currency(if real { raw } else { raw / 100.0 })),
-        ColumnKind::Date => Scalar::DateTime(raw),
-        ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
-        ColumnKind::Real => Scalar::Decimal(raw),
-        _ => Scalar::Integer(raw as i64),
+        ColumnKind::Currency => Scalar::Currency(round_currency(if real { number } else { number / 100.0 })),
+        ColumnKind::Date => Scalar::DateTime(number),
+        ColumnKind::Boolean => Scalar::Boolean(if real { number != 0.0 } else { raw != 0 }),
+        ColumnKind::Real => Scalar::Decimal(number),
+        // A long dictionary preserves the exact integer instead of rounding through f64.
+        _ => Scalar::Integer(if real { number as i64 } else { raw }),
     }
 }
 
@@ -869,7 +880,7 @@ pub fn write_model(base: &[u8], model: &ModelData) -> Result<Vec<u8>> {
     // Preserve every stored byte of a column whose values did not change: Excel's own ids,
     // dictionaries and hierarchy arrays are known-good and need no rebuild.
     let previous = read_model(base).unwrap_or_default();
-    let plan = build_write_plan(&layout, model, &previous)?;
+    let plan = build_write_plan(&loaded, &layout, model, &previous)?;
     apply_write_plan(&loaded, &layout, model, plan)
 }
 
@@ -909,6 +920,7 @@ struct ColumnWrite {
     idf: Vec<u8>,
     hidx: Option<(String, Vec<u8>)>,
     dictionary: Option<(String, Vec<u8>)>,
+    dictionary_string: bool,
     value_base_id: Option<i64>,
     hierarchy: Option<HierarchyWrite>,
 }
@@ -957,8 +969,13 @@ fn check_type(column: &ColumnMeta, model_column: &ModelColumnData) -> Result<()>
     Ok(())
 }
 
-fn build_write_plan(layout: &ModelLayout, model: &ModelData, previous: &ModelData) -> Result<WritePlan> {
+fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, previous: &ModelData) -> Result<WritePlan> {
     let order = layout.dimensions_in_order()?;
+    for table in &model.tables {
+        if !order.iter().any(|dimension| dimension.name.eq_ignore_ascii_case(&table.name)) {
+            return Err(ModelFileError::InvalidModel(format!("table {} is not supported by the base container", table.name)));
+        }
+    }
     let mut tables: Vec<TableWrite> = Vec::new();
     for dimension in &order {
         let Some(table) = layout.table(&dimension.id) else {
@@ -1016,7 +1033,7 @@ fn build_write_plan(layout: &ModelLayout, model: &ModelData, previous: &ModelDat
                         && previous_column.values == model_column.values
                 })
             });
-            let mut write = build_column_write(layout, column, model_column, rows, unchanged)?;
+            let mut write = build_column_write(base, layout, column, model_column, rows, unchanged)?;
             write.unchanged = unchanged;
             columns.push(write);
         }
@@ -1051,6 +1068,7 @@ fn build_write_plan(layout: &ModelLayout, model: &ModelData, previous: &ModelDat
                 idf,
                 hidx: None,
                 dictionary: None,
+                dictionary_string: false,
                 value_base_id: None,
                 hierarchy: None,
             });
@@ -1059,7 +1077,13 @@ fn build_write_plan(layout: &ModelLayout, model: &ModelData, previous: &ModelDat
         tables.push(TableWrite { id: dimension.id.clone(), name: dimension.name.clone(), unchanged, rows, columns });
     }
 
-    let expected: BTreeSet<(String, String, String, String)> = model
+    let multiplicity_name = |multiplicity: RelationshipMultiplicity| match multiplicity {
+        RelationshipMultiplicity::ManyToOne => "many-to-one",
+        RelationshipMultiplicity::OneToMany => "one-to-many",
+        RelationshipMultiplicity::OneToOne => "one-to-one",
+        RelationshipMultiplicity::Unknown => "unknown",
+    };
+    let expected: BTreeSet<(String, String, String, String, bool, &'static str)> = model
         .relationships
         .iter()
         .map(|relationship| {
@@ -1068,6 +1092,8 @@ fn build_write_plan(layout: &ModelLayout, model: &ModelData, previous: &ModelDat
                 relationship.foreign_column.to_ascii_lowercase(),
                 relationship.primary_table.to_ascii_lowercase(),
                 relationship.primary_column.to_ascii_lowercase(),
+                relationship.active,
+                multiplicity_name(relationship.multiplicity),
             )
         })
         .collect();
@@ -1095,11 +1121,19 @@ fn build_write_plan(layout: &ModelLayout, model: &ModelData, previous: &ModelDat
                 .and_then(|info| info.attributes.get(&relationship.to_attribute))
                 .map(|(name, _)| name.clone())
                 .unwrap_or_else(|| relationship.to_attribute.clone());
+            let multiplicity = match (relationship.from_multiplicity.as_str(), relationship.to_multiplicity.as_str()) {
+                ("Many", "One") => RelationshipMultiplicity::ManyToOne,
+                ("One", "Many") => RelationshipMultiplicity::OneToMany,
+                ("One", "One") => RelationshipMultiplicity::OneToOne,
+                _ => RelationshipMultiplicity::Unknown,
+            };
             actual.insert((
                 from_name.to_ascii_lowercase(),
                 from_display.to_ascii_lowercase(),
                 to_name.to_ascii_lowercase(),
                 to_display.to_ascii_lowercase(),
+                relationship.active,
+                multiplicity_name(multiplicity),
             ));
             let from_write = tables
                 .iter()
@@ -1144,6 +1178,7 @@ fn build_write_plan(layout: &ModelLayout, model: &ModelData, previous: &ModelDat
 }
 
 fn build_column_write(
+    base: &Base<'_>,
     layout: &ModelLayout,
     column: &ColumnMeta,
     model_column: &ModelColumnData,
@@ -1152,7 +1187,50 @@ fn build_column_write(
 ) -> Result<ColumnWrite> {
     let kind = column.kind();
     validate_values(kind, &model_column.values, &model_column.name)?;
+    // 35: an unchanged column keeps its original payload, so its original decoded ids are what a
+    // relationship rebuild must consume rather than regenerated sorted ids.
+    if unchanged
+        && let Some(idf_name) = &column.idf
+        && let Some(index) = base.find(idf_name)
+    {
+        let bytes = base.decode(index)?;
+        let ids = decode_column_ids(&bytes, &column.segments)?;
+        if ids.len() == model_column.values.len() {
+            return Ok(ColumnWrite {
+                storage: column.storage.clone(),
+                row_number: false,
+                unchanged: true,
+                has_payload: true,
+                rows,
+                values: model_column.values.clone(),
+                ids,
+                packed_values: 0,
+                rle_runs: 0,
+                others_rle_runs: 0,
+                distinct_incl_null: 0,
+                non_null_distinct: 0,
+                min: 2,
+                min_id: 2,
+                max_id: 2,
+                has_nulls: false,
+                width: 1,
+                idf_name: column.idf.clone(),
+                idf: bytes,
+                hidx: None,
+                dictionary: None,
+                dictionary_string: false,
+                value_base_id: None,
+                hierarchy: None,
+            });
+        }
+    }
+    // 38: a column with no stored payload cannot accept edits; the metadata rewrite skips it, so
+    // writing the values would silently lose them.
+    if column.idf.is_none() && !unchanged {
+        return Err(ModelFileError::InvalidModel(format!("column {} has no writable payload for value edits", model_column.name)));
+    }
     let mut dictionary: Option<(String, Vec<u8>)> = None;
+    let mut dictionary_string = false;
     let mut value_base_id = None;
     let ids: Vec<u32>;
     match (&column.encoding, kind) {
@@ -1191,6 +1269,7 @@ fn build_column_write(
                 .collect::<Result<Vec<_>>>()?;
             let has_nulls = model_column.values.iter().any(|value| matches!(value, Scalar::Blank));
             dictionary = Some((name.clone(), encode_string_dictionary(&values, has_nulls)?));
+            dictionary_string = true;
         }
         (ColumnEncoding::HashNumeric { dictionary: name, real, element_bytes }, _) => {
             let mut distinct: BTreeMap<ScalarKey, Scalar> = BTreeMap::new();
@@ -1275,6 +1354,7 @@ fn build_column_write(
         idf: encoded.bytes,
         hidx,
         dictionary,
+        dictionary_string,
         value_base_id,
         hierarchy,
     })
@@ -1324,7 +1404,16 @@ fn numeric_raw(value: &Scalar, real: bool) -> Result<i64> {
         }
         (Scalar::Currency(scaled), true) => Ok((*scaled as f64 / 10_000.0).to_bits() as i64),
         (Scalar::DateTime(serial), true) => Ok(serial.to_bits() as i64),
-        (Scalar::DateTime(serial), false) => Ok(serial.round() as i64),
+        (Scalar::DateTime(serial), false) => {
+            if !serial.is_finite() || serial.fract() != 0.0 {
+                return Err(ModelFileError::InvalidModel("a fractional date cannot be stored in a long dictionary".into()));
+            }
+            let value = *serial as i64;
+            if value as f64 != *serial {
+                return Err(ModelFileError::InvalidModel("date is not exactly representable in a long dictionary".into()));
+            }
+            Ok(value)
+        }
         (Scalar::Boolean(flag), true) => Ok((if *flag { 1.0f64 } else { 0.0 }).to_bits() as i64),
         (Scalar::Boolean(flag), false) => Ok(i64::from(*flag)),
         (Scalar::String(_), _) | (Scalar::Blank, _) => Err(ModelFileError::InvalidModel("non-numeric value in a numeric dictionary".into())),
@@ -1400,6 +1489,10 @@ fn build_relationship_index(from: &ColumnWrite, to: &ColumnWrite, idf_name: Stri
     }
     let maximum_id = from.ids.iter().copied().max().unwrap_or(2);
     let records = usize::try_from(maximum_id).unwrap_or(0).saturating_add(1).max(3);
+    let index_bytes = records.checked_mul(std::mem::size_of::<i64>()).ok_or(ModelFileError::TooLarge)?;
+    if index_bytes > MAX_RELATIONSHIP_INDEX_BYTES {
+        return Err(ModelFileError::TooLarge);
+    }
     let mut index = vec![-1i64; records];
     let mut seen = BTreeSet::new();
     for (row, id) in from.ids.iter().enumerate() {
@@ -1512,6 +1605,12 @@ fn apply_column_metadata(object: &mut XmlNode, write: &ColumnWrite) -> Result<()
                 set_prop(object, "LastId", 2 + i64::try_from(write.non_null_distinct).unwrap_or(i64::MAX))?;
                 set_prop(object, "Nullable", write.has_nulls)?;
                 set_prop(object, "Unique", write.non_null_distinct == write.rows && !write.has_nulls)?;
+                if write.dictionary_string && write.dictionary.is_some() {
+                    // The encoder always writes the 24-byte hash-information header, so the flag
+                    // must tell the reader that the header is present.
+                    let flags = prop_i64(object, "DictionaryFlags").unwrap_or(0) | 1;
+                    set_prop(object, "DictionaryFlags", flags)?;
+                }
             } else if class.contains("XMRawColumnPartitionDataObject") {
                 set_prop(object, "SegmentCount", 1)?;
             }
@@ -1910,7 +2009,76 @@ mod tests {
     fn real_currency_dictionary_entries_round_trip_whole_dollars() {
         // A real dictionary stores the double; only a long dictionary stores cents.
         let raw = numeric_raw(&Scalar::Currency(1_234_500), true).expect("real dictionary");
-        assert_eq!(hash_numeric_scalar(ColumnKind::Currency, true, f64::from_bits(raw as u64)), Scalar::Currency(1_234_500));
-        assert_eq!(hash_numeric_scalar(ColumnKind::Currency, false, 12_345.0), Scalar::Currency(1_234_500));
+        assert_eq!(hash_numeric_scalar(ColumnKind::Currency, true, raw), Scalar::Currency(1_234_500));
+        assert_eq!(hash_numeric_scalar(ColumnKind::Currency, false, 12_345), Scalar::Currency(1_234_500));
+    }
+
+    #[test]
+    fn unicode_names_do_not_panic_the_suffix_check() {
+        assert!(!ends_with_ci("é1234567", "script"));
+        assert!(ends_with_ci("MyScript.SCR.XML", ".scr.xml"));
+        assert!(!ends_with_ci("short", "a-longer-suffix"));
+    }
+
+    #[test]
+    fn long_dictionary_preserves_large_integers_and_rejects_fractional_dates() {
+        assert_eq!(hash_numeric_scalar(ColumnKind::Integer, false, 9_007_199_254_740_993), Scalar::Integer(9_007_199_254_740_993));
+        assert!(matches!(
+            numeric_raw(&Scalar::DateTime(45_296.5), false),
+            Err(ModelFileError::InvalidModel(_))
+        ));
+        assert_eq!(numeric_raw(&Scalar::DateTime(45_296.0), false), Ok(45_296));
+    }
+
+    fn column_write(ids: Vec<u32>, values: Vec<Scalar>, dictionary_string: bool) -> ColumnWrite {
+        ColumnWrite {
+            storage: "S".into(),
+            row_number: false,
+            unchanged: false,
+            has_payload: true,
+            rows: ids.len(),
+            values,
+            ids,
+            packed_values: 0,
+            rle_runs: 0,
+            others_rle_runs: 0,
+            distinct_incl_null: 0,
+            non_null_distinct: 0,
+            min: 2,
+            min_id: 2,
+            max_id: 2,
+            has_nulls: false,
+            width: 1,
+            idf_name: None,
+            idf: Vec::new(),
+            hidx: None,
+            dictionary: dictionary_string.then(|| ("D".to_string(), Vec::new())),
+            dictionary_string,
+            value_base_id: None,
+            hierarchy: None,
+        }
+    }
+
+    #[test]
+    fn relationship_index_allocation_is_bounded() -> Result<()> {
+        let from = column_write(vec![3, 1_000_000_003], vec![Scalar::Integer(0), Scalar::Integer(1)], false);
+        let to = column_write(vec![3, 4], vec![Scalar::Integer(1), Scalar::Integer(0)], false);
+        assert!(matches!(build_relationship_index(&from, &to, "IDX".into()), Err(ModelFileError::TooLarge)));
+        Ok(())
+    }
+
+    #[test]
+    fn string_dictionary_metadata_enables_the_hash_header_flag() -> Result<()> {
+        let xml = "<XMObject class=\"XMRawColumn\"><DataObjects><DataObject><XMObject class=\"XMHashDataDictionary\"><Properties><DictionaryFlags>0</DictionaryFlags></Properties></XMObject></DataObject></DataObjects></XMObject>";
+        let mut object = parse_xml(xml)?;
+        let write = column_write(vec![3], vec![Scalar::String("a".into())], true);
+        apply_column_metadata(&mut object, &write)?;
+        let dictionary = object
+            .child("DataObjects")
+            .and_then(|data| data.child("DataObject"))
+            .and_then(|data| data.child("XMObject"))
+            .expect("dictionary object");
+        assert_eq!(prop_i64(dictionary, "DictionaryFlags"), Some(1));
+        Ok(())
     }
 }

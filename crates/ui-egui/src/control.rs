@@ -561,6 +561,9 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     if let Some(roots) = app.agent_input.clone() {
         let seen = std::mem::take(&mut app.agent_seen);
         mark_agent_changes(app, &seen, &roots);
+        if let Some(model_before) = app.agent_model_seen.take() {
+            mark_model_changes(app, Some(&model_before), &roots);
+        }
         // Only a draft the input opened or changed is the agent's; a pointer move over the person's
         // open draft leaves it theirs.
         let draft = app.editor.as_ref().map(|e| e.text.clone());
@@ -581,6 +584,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     if app.synthetic.is_empty() && !app.synthetic_pending {
         app.agent_input = None;
         app.agent_seen.clear();
+        app.agent_model_seen = None;
         app.agent_seen_draft = None;
     }
     while let Some((req, roots)) = app.agents.as_mut().and_then(crate::agents::Agents::next_request) {
@@ -590,9 +594,11 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         }
         let queued = app.synthetic.len();
         let before = workbooks(app);
+        let model_before = app.session.dax_model.clone();
         let draft_before = app.editor.as_ref().map(|e| e.text.clone());
         let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
         mark_agent_changes(app, &before, &roots);
+        mark_model_changes(app, model_before.as_ref(), &roots);
         // A cell draft this request opened or changed (`ui.edit.begin`, `ui.edit.text`) is the
         // agent's, whoever commits it later. A draft the person opened stays theirs until an agent
         // request really changes it; a refused one leaves it as it was.
@@ -609,6 +615,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
             }
             app.agent_input = Some(roots.clone());
             app.agent_seen = workbooks(app);
+            app.agent_model_seen = app.session.dax_model.clone();
         }
         match outcome {
             Outcome::Done(v) => {
@@ -650,6 +657,31 @@ fn mark_agent_changes(
     }
     if app.agent_input.is_some() {
         app.agent_seen = workbooks(app);
+    }
+}
+
+/// Marks the bound document when an agent request changed the session's data model, even though
+/// the workbook itself is unchanged until a later PivotTable Apply publishes those measures.
+#[cfg(not(target_arch = "wasm32"))]
+fn mark_model_changes(
+    app: &mut SheetApp,
+    before: Option<&gridcraft_dax::model::DataModel>,
+    roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
+) {
+    if app.session.dax_model.as_ref() == before {
+        return;
+    }
+    let mut uids = Vec::new();
+    if let Some(uid) = app.session.dax_model_binding
+        && app.session.documents().iter().any(|d| d.uid == uid)
+    {
+        uids.push(uid);
+    } else if let Some(active) = app.session.active() {
+        uids.push(active.uid);
+    }
+    for uid in uids {
+        app.agent_changed.insert(uid, roots.clone());
+        app.agent_model_changed.insert(uid);
     }
 }
 

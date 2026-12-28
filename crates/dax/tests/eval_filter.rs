@@ -232,6 +232,14 @@ fn index_defaults_the_relation_from_the_order_clause() {
 }
 
 #[test]
+fn iterator_errors_restore_the_callers_row_frame() {
+    // Without restoring the ADDCOLUMNS frame before propagating 1/0, IFERROR's fallback would
+    // see the leaked Sales row and read a column instead of reporting the missing row context.
+    assert!(eval("IFERROR(SUMX(ADDCOLUMNS(Sales, \"X\", 1 / 0), [X]), Sales[OrderKey])").is_err());
+    assert!(eval("IFERROR(SUMX(TOPN(1, Sales, 1 / 0), Sales[OrderKey]), Sales[OrderKey])").is_err());
+}
+
+#[test]
 fn index_rejects_non_integer_positions() {
     let error = eval_table("INDEX(1.5, Sales, ORDERBY(Sales[OrderKey]))").expect_err("fractional position");
     assert!(error.contains("whole number"), "{error}");

@@ -117,7 +117,11 @@ impl SheetApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let session = &self.session;
-            self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && d.is_dirty()));
+            let model_changed = &self.agent_model_changed;
+            self.agent_changed.retain(|uid, _| {
+                session.documents().iter().any(|d| d.uid == *uid && (d.is_dirty() || model_changed.contains(uid)))
+            });
+            self.agent_model_changed.retain(|uid| session.documents().iter().any(|d| d.uid == *uid));
         }
         if !(self.ui.autosave && dirty_xlsx) {
             self.end_autosave_hold();

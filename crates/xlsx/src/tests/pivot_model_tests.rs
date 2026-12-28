@@ -512,6 +512,8 @@ fn malformed_pivot_parts_warn_instead_of_panicking() {
     let sheet_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#;
     let table_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/></Relationships>"#;
     let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let connections = r#"<?xml version="1.0"?><connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" name="ThisWorkbookDataModel" type="5"><dbPr connection="Data Model" command="Model" commandType="1"/></connection></connections>"#;
+    let wb_rels = r#"<Relationship Id="rIdConn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" Target="connections.xml"/>"#;
     for (name, table) in [
         ("not a pivot table", r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#),
         (
@@ -528,8 +530,9 @@ fn malformed_pivot_parts_warn_instead_of_panicking() {
             ("xl/pivotCache/pivotCacheDefinition1.xml", cache),
             ("xl/pivotTables/_rels/pivotTable1.xml.rels", table_rels),
             ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels),
+            ("xl/connections.xml", connections),
         ];
-        let bytes = minimal("", &parts, "", "");
+        let bytes = minimal("", &parts, wb_rels, "");
         let (pivots, report) = read_model_pivots(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(pivots.is_empty(), "{name}: {:?}", pivots);
         assert!(!report.warnings.is_empty(), "{name}: no warning");
@@ -542,8 +545,9 @@ fn malformed_pivot_parts_warn_instead_of_panicking() {
         ("xl/pivotCache/pivotCacheDefinition1.xml", cache),
         ("xl/pivotTables/_rels/pivotTable1.xml.rels", table_rels),
         ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels),
+        ("xl/connections.xml", connections),
     ];
-    let bytes = minimal("", &parts, "", "");
+    let bytes = minimal("", &parts, wb_rels, "");
     let (pivots, _) = read_model_pivots(&bytes).unwrap();
     assert_eq!(pivots.len(), 1);
     assert!(pivots[0].spec.row_fields.is_empty());
@@ -557,8 +561,9 @@ fn malformed_pivot_parts_warn_instead_of_panicking() {
         ("xl/pivotCache/pivotCacheDefinition1.xml", "<not xml"),
         ("xl/pivotTables/_rels/pivotTable1.xml.rels", table_rels),
         ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels),
+        ("xl/connections.xml", connections),
     ];
-    let bytes = minimal("", &parts, "", "");
+    let bytes = minimal("", &parts, wb_rels, "");
     let err = read_model_pivots(&bytes).expect_err("invalid XML must fail");
     assert!(matches!(err, IoError::Xml(_)), "{err:?}");
 }
@@ -1124,4 +1129,94 @@ fn kept_parts_without_a_sheet_owner_or_cache_are_skipped() {
     let (parts, report) = read_kept_model_pivots(&wb).unwrap();
     assert!(parts.is_empty());
     assert!(report.warnings.iter().any(|warning| warning.contains("not related from a sheet")), "{:?}", report.warnings);
+}
+
+#[test]
+fn each_values_entry_keeps_its_own_caption_through_round_trip() {
+    let mut spec = spec();
+    spec.values = vec![
+        ModelPivotValue { measure: "Total Amount".into(), caption: "First".into(), number_format: None },
+        ModelPivotValue { measure: "Total Amount".into(), caption: "Second".into(), number_format: None },
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("dataField name=\"First\""), "{table}");
+    assert!(table.contains("dataField name=\"Second\""), "{table}");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    let values = &pivots[0].spec.values;
+    assert_eq!(values.len(), 2);
+    assert_eq!(values[0].measure, "Total Amount");
+    assert_eq!(values[0].caption, "First");
+    assert_eq!(values[1].caption, "Second");
+}
+
+#[test]
+fn page_filter_members_with_brackets_and_all_captions_round_trip() {
+    for value in ["A].&[B", "All", "(All)"] {
+        let mut spec = spec();
+        spec.filters[0].allowed = vec![ModelPivotScalar::Text(value.into())];
+        let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+        let (pivots, _) = read_model_pivots(&bytes).unwrap();
+        let filter = &pivots[0].spec.filters[0];
+        assert_eq!(filter.allowed, vec![ModelPivotScalar::Text(value.into())], "value {value:?}");
+        assert!(!filter.all, "explicit selection {value:?} must not read as (All)");
+    }
+}
+
+#[test]
+fn upper_boundary_part_names_wrap_to_unused_suffixes() {
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/pivotCache/pivotCacheDefinition4294967295.xml".into(),
+            content_type: String::new(),
+            data: Arc::from(&b"<x/>"[..]),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut spec = spec();
+    spec.cache_id = u32::MAX;
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let entries = entries(&write_xlsx(&wb).unwrap());
+    assert!(entries.keys().any(|name| name.ends_with("pivotCacheDefinition1.xml")), "{:?}", entries.keys().collect::<Vec<_>>());
+}
+
+#[test]
+fn invalid_cache_leaves_the_workbook_untouched() {
+    let mut wb = workbook();
+    let mut spec = spec();
+    spec.tables.clear();
+    spec.measures.clear();
+    spec.row_fields.clear();
+    spec.row_members.clear();
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.values.clear();
+    let err = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).expect_err("empty hierarchy list");
+    assert!(matches!(err, IoError::Format(_)), "{err:?}");
+    assert_eq!(wb.sheet(1).map(|sheet| sheet.value(at("A3"))), Some(Value::default()));
+    assert!(wb.preserved.is_none());
+}
+
+#[test]
+fn a_non_model_external_connection_is_skipped_with_a_warning() {
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="P" cacheId="1"><location ref="A3"/></pivotTableDefinition>"#;
+    let connections = r#"<?xml version="1.0"?><connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" name="Server" type="102"/></connections>"#;
+    let sheet_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#;
+    let table_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/></Relationships>"#;
+    let wb_rels = r#"<Relationship Id="rIdConn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" Target="connections.xml"/>"#;
+    let parts = [
+        ("xl/pivotTables/pivotTable1.xml", table),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", cache),
+        ("xl/pivotTables/_rels/pivotTable1.xml.rels", table_rels),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels),
+        ("xl/connections.xml", connections),
+    ];
+    let bytes = minimal("", &parts, wb_rels, "");
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert!(pivots.is_empty());
+    assert!(report.warnings.iter().any(|warning| warning.contains("not the workbook's Data Model")), "{:?}", report.warnings);
 }

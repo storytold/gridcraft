@@ -298,6 +298,14 @@ pub struct SheetApp {
     /// writes them only inside those folders (`autosave`).
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_changed: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    /// Documents whose bound session data model an agent changed. Their workbook may not be dirty
+    /// yet, so `agent_changed` keeps the provenance until a later Apply publishes the model.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_model_changed: std::collections::HashSet<u64>,
+    /// The session data model as it was when an agent's queued input last started a frame, to
+    /// attribute a model edit made by later passes of that input.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_model_seen: Option<gridcraft_dax::model::DataModel>,
     /// Each workbook as it was when the agent's queued input last started a frame, to see what
     /// that input changed.
     #[cfg(not(target_arch = "wasm32"))]

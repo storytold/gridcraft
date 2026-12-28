@@ -137,7 +137,9 @@ fn data_type_and_summarize_by_controls_edit_model_metadata() {
     assert!(click(&mut h, "Region"), "select the text column");
     assert!(click(&mut h, "String"), "the Data Type control follows the selection");
     assert!(click_any(&mut h, "Int64"), "text cannot become a whole number");
-    assert!(seen(&h, "East"), "the error names the offending value");
+    let error = values(&h)["error"].as_str().unwrap_or_default().to_string();
+    assert!(error.contains("East"), "the command error names the offending value: {error}");
+    assert!(seen(&h, &error), "the accessibility tree shows the complete error `{error}`");
     assert_eq!(values(&h)["model"]["tables"][0]["columns"][0]["type"], json!("String"), "a rejected change leaves the type");
 
     // Summarize By is model metadata for the selected column.
@@ -238,7 +240,10 @@ fn date_table_and_sort_by_column_wire_relationships_and_validation() {
     assert!(click(&mut h, "Sales"));
     assert!(click(&mut h, "Region"));
     assert!(click(&mut h, "Design"));
-    assert!(seen(&h, "Mark as Date Table") || seen(&h, "Mark as\nDate Table"), "the disabled control is still shown");
+    let disabled = ["Mark as Date Table", "Mark as\nDate Table"]
+        .iter()
+        .any(|label| h.query_all_by_label(label).next().is_some_and(|node| node.accesskit_node().is_disabled()));
+    assert!(disabled, "the Mark as Date Table control is shown disabled for a String column");
     assert!(values(&h)["model"]["tables"][0]["date_column"].is_null(), "Sales was not marked");
 
     // Sort by Column goes through the Sales↔Regions relationship: West (SortKey 1) comes first.

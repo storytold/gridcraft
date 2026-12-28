@@ -340,7 +340,7 @@ fn scalar_text(value: &Scalar) -> String {
         Scalar::Blank => String::new(),
         Scalar::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.to_string(),
         Scalar::Integer(value) => value.to_string(),
-        Scalar::Currency(value) => number_text(*value as f64 / 10_000.0),
+        Scalar::Currency(value) => currency_text(*value),
         Scalar::Decimal(value) => number_text(*value),
         Scalar::DateTime(value) => date_text(*value),
         Scalar::String(value) => value.clone(),
@@ -365,6 +365,24 @@ fn date_text(value: f64) -> String {
 
 /// A number the way the Data View prints it: integers without `.0`, everything else as Rust's
 /// shortest round-trip text (the same text `serde_json` writes).
+/// Currency is stored as an integer scaled by 10,000; format the decimal directly so amounts
+/// above 2^53 keep every digit instead of rounding through f64.
+fn currency_text(scaled: i64) -> String {
+    let negative = scaled < 0;
+    let magnitude = scaled.unsigned_abs();
+    let whole = magnitude / 10_000;
+    let fraction = magnitude % 10_000;
+    let sign = if negative { "-" } else { "" };
+    if fraction == 0 {
+        return format!("{sign}{whole}");
+    }
+    let mut digits = format!("{fraction:04}");
+    while digits.ends_with('0') {
+        digits.pop();
+    }
+    format!("{sign}{whole}.{digits}")
+}
+
 fn number_text(value: f64) -> String {
     if !value.is_finite() {
         return if value.is_nan() {
@@ -543,11 +561,45 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 
-/// Byte positions of the decimal placeholders after the decimal point (format codes are ASCII).
+/// Mantissa decimal placeholders and the decimal point of a format section. Quoted literals,
+/// escaped characters and the exponent part (`E+00`) are excluded.
+fn mantissa_scan(head: &str) -> (Vec<usize>, Option<usize>) {
+    let mut placeholders = Vec::new();
+    let mut dot = None;
+    let mut in_quote = false;
+    let mut skip = false;
+    for (index, character) in head.char_indices() {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if character == '"' {
+            in_quote = !in_quote;
+            continue;
+        }
+        if in_quote {
+            continue;
+        }
+        if matches!(character, '\\' | '_' | '*') {
+            skip = true;
+            continue;
+        }
+        if matches!(character, 'E' | 'e') {
+            break;
+        }
+        match character {
+            '.' => dot = Some(index),
+            '0' | '#' | '?' => placeholders.push(index),
+            _ => {}
+        }
+    }
+    (placeholders, dot)
+}
+
+/// Byte positions of the decimal placeholders after the decimal point.
 fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
-    head.get(dot + 1..)
-        .map(|rest| rest.char_indices().filter(|(_, c)| matches!(c, '0' | '#' | '?')).map(|(index, _)| dot + 1 + index).collect())
-        .unwrap_or_default()
+    let (placeholders, _) = mantissa_scan(head);
+    placeholders.into_iter().filter(|index| *index > dot).collect()
 }
 
 /// One more decimal place in the first format section.
@@ -558,14 +610,15 @@ fn increase_decimal(head: &mut String) {
         *head = "0.0".to_string();
         return;
     }
-    match head.find('.') {
+    let (placeholders, dot) = mantissa_scan(head);
+    match dot {
         Some(dot) => {
-            let digits = decimal_digits(head, dot);
+            let digits: Vec<usize> = placeholders.into_iter().filter(|index| *index > dot).collect();
             let at = digits.last().map(|index| index + 1).unwrap_or(dot + 1);
             head.insert(at, '0');
         }
         None => {
-            let at = head.rfind(['0', '#', '?']).map(|index| index + 1).unwrap_or(head.len());
+            let at = placeholders.last().map(|index| index + 1).unwrap_or(head.len());
             head.insert_str(at, ".0");
         }
     }
@@ -574,11 +627,11 @@ fn increase_decimal(head: &mut String) {
 /// One fewer decimal place in the first format section; at zero places the decimal point goes too,
 /// as Excel does.
 fn decrease_decimal(head: &mut String) {
-    let Some(dot) = head.find('.') else { return };
-    let digits = decimal_digits(head, dot);
+    let (placeholders, Some(dot)) = mantissa_scan(head) else { return };
+    let digits: Vec<usize> = placeholders.into_iter().filter(|index| *index > dot).collect();
     let Some(&last) = digits.last() else { return };
     head.remove(last);
-    if decimal_digits(head, dot).is_empty() {
+    if digits.len() == 1 {
         head.remove(dot);
     }
 }
@@ -850,10 +903,21 @@ fn pivot_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     // agents while the window and a reader of `display_rows` see what Excel would paint.
     if let Some(index) = model.measure_index(measure) {
         let format = model.measures[index].format.clone();
+        let field_count = fields.len();
         let display: Vec<Json> = table
             .rows
             .iter()
-            .map(|row| Json::Array(row.iter().map(|value| Json::String(display_scalar(value, format.as_deref()))).collect()))
+            .map(|row| {
+                Json::Array(
+                    row.iter()
+                        .enumerate()
+                        .map(|(index, value)| {
+                            let text = if index < field_count { scalar_text(value) } else { display_scalar(value, format.as_deref()) };
+                            Json::String(text)
+                        })
+                        .collect(),
+                )
+            })
             .collect();
         if let Some(object) = out.as_object_mut() {
             object.insert("format".into(), format.map(Json::String).unwrap_or(Json::Null));
@@ -1121,20 +1185,20 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
     if let Some(sort) = sort
         && let Some(column) = model.column_index(index, &sort.column)
     {
-        let related: Option<BTreeMap<ScalarKey, ScalarKey>> = match (&sort.by_table, &sort.by_column) {
+        let related: Option<Vec<(Scalar, Scalar)>> = match (&sort.by_table, &sort.by_column) {
             (Some(by_table), Some(by_column)) => related_sort_map(model, index, column, by_table, by_column),
             _ => None,
         };
-        let key_of = |row: usize| -> Option<ScalarKey> {
-            let key = rows.get(row)?.get(column).map(ScalarKey::from);
+        let key_of = |row: usize| -> Option<Scalar> {
+            let key = rows.get(row)?.get(column).cloned();
             match &related {
                 None => key,
-                Some(map) => key.and_then(|key| map.get(&key).cloned()),
+                Some(map) => key.and_then(|key| map.iter().find(|(candidate, _)| candidate.strict_eq(&key)).map(|(_, value)| value.clone())),
             }
         };
         order.sort_by(|left, right| {
             let ordering = match (key_of(*left), key_of(*right)) {
-                (Some(left), Some(right)) => left.cmp(&right),
+                (Some(left), Some(right)) => compare_sort_values(&left, &right),
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Less,
                 (Some(_), None) => Ordering::Greater,
@@ -1177,16 +1241,25 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
     }))
 }
 
-/// A sort key map for a sort that follows a relationship: each of the sorted table's key values
-/// maps to the related table's sort-key value. `None` when the relationship or column is gone.
-fn related_sort_map(model: &DataModel, table: usize, key_column: usize, by_table: &str, by_column: &str) -> Option<BTreeMap<ScalarKey, ScalarKey>> {
+/// Numeric values compare across Integer/Currency/Decimal/DateTime variants; other types keep
+/// the deterministic key ordering, with BLANK first and incomparable values falling back to it.
+fn compare_sort_values(left: &Scalar, right: &Scalar) -> Ordering {
+    if left.is_numeric() && right.is_numeric() {
+        return left.compare(right).unwrap_or_else(|| ScalarKey::from(left).cmp(&ScalarKey::from(right)));
+    }
+    ScalarKey::from(left).cmp(&ScalarKey::from(right))
+}
+
+/// Relationship-key/value pairs for a sort that follows a relationship. The lookup compares values
+/// with `strict_eq`, so Integer 1 matches Decimal 1.0 while large integers stay distinct.
+fn related_sort_map(model: &DataModel, table: usize, key_column: usize, by_table: &str, by_column: &str) -> Option<Vec<(Scalar, Scalar)>> {
     let by_index = model.table_index(by_table)?;
     let by_column = model.column_index(by_index, by_column)?;
     let by_key = related_key_column(model, table, key_column, by_index)?;
-    let mut map = BTreeMap::new();
+    let mut map = Vec::new();
     for row in &model.tables[by_index].rows {
         if let (Some(key), Some(value)) = (row.get(by_key), row.get(by_column)) {
-            map.insert(ScalarKey::from(key), ScalarKey::from(value));
+            map.push((key.clone(), value.clone()));
         }
     }
     Some(map)
