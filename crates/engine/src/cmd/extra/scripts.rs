@@ -150,7 +150,7 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
     let journal_parent = s.journal_nesting;
     s.journal_nesting = s.journal_nesting.saturating_add(1);
     let saved = s.doc().ok().map(|d| (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.undo.clone(), d.redo.clone()));
-    let clipboard = (s.clipboard.clone(), s.clipboard_writes);
+    let clipboard = (s.clipboard.clone(), s.clipboard_writes, s.clip_log.clone(), s.format_painter.clone());
     let run = run_steps(s, &steps);
     s.journal_nesting = journal_parent;
     if run.is_err()
@@ -169,7 +169,7 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         d.calc.rebuild(&d.wb);
         d.revision += 1;
         // Nothing journals a failed script, so neither its copies nor its cuts stay.
-        (s.clipboard, s.clipboard_writes) = clipboard;
+        (s.clipboard, s.clipboard_writes, s.clip_log, s.format_painter) = clipboard;
     }
     let (n, ran_steps, journal_steps) = run?;
     if s.recorder.is_some() {
@@ -187,6 +187,7 @@ type RanSteps = (usize, Vec<(String, Json)>, Vec<Json>);
 /// Runs a script's steps in order; the first step that fails, or asks to open a link, ends the
 /// run with its error.
 fn run_steps(s: &mut Session, steps: &[Json]) -> Result<RanSteps> {
+    let home = (s.active().map(|d| d.uid), s.active_window());
     let mut n = 0;
     let mut ran_steps: Vec<(String, Json)> = Vec::new();
     let mut journal_steps: Vec<Json> = Vec::new();
@@ -208,6 +209,14 @@ fn run_steps(s: &mut Session, steps: &[Json]) -> Result<RanSteps> {
             return Err(bad("automate.runScript", format!("scripts can't open links (`{id}`)")));
         }
         let result = ran?;
+        // A form button can switch windows. The steps after it would run on the other workbook,
+        // and the script's journal entry belongs to one.
+        if s.active().map(|d| d.uid) != home.0 {
+            if let Some(window) = home.1 {
+                s.activate_window(window);
+            }
+            return Err(bad("automate.runScript", format!("scripts can't switch to another workbook (`{id}`)")));
+        }
         n += 1;
         let journaled = crate::cmd::find_command(id).is_some_and(|spec| spec.journal);
         // A journaled step is journaled as it would be on its own, whatever dialogs it opened.

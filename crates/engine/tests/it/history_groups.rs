@@ -638,17 +638,43 @@ fn a_rollback_does_not_bring_back_a_copy_cancelled_while_debugging() {
     assert_eq!(copied(&s), "");
 }
 
+/// Runs a script of `steps` that then fails.
+fn fail_script(s: &mut Session, steps: Value) {
+    let mut steps = steps.as_array().unwrap().clone();
+    steps.push(json!({"command": "no.such", "params": {}}));
+    assert!(s.execute("automate.runScript", json!({"commands": steps})).is_err());
+}
+
 /// A script that fails takes back what it did, its copies and cuts included: nothing journals them.
 #[test]
 fn a_failed_script_leaves_the_clipboard_as_it_was() {
     let (mut s, one, two) = two_workbooks();
     let g = on(&mut s, one, "history.beginGroup", json!({}))["group"].clone();
-    for step in ["edit.copy", "edit.clearClipboard"] {
-        let steps = json!([{"command": step, "params": {}}, {"command": "no.such", "params": {}}]);
-        on(&mut s, two, "history.list", json!({}));
-        assert!(s.execute("automate.runScript", json!({"commands": steps})).is_err());
-        assert_eq!(copied(&s), "one", "{step}");
+    on(&mut s, two, "edit.formatPainter", json!({"sticky": true}));
+    let copy = json!({"command": "edit.copy", "params": {}});
+    // Inserting a slider opens an undo group of its own, which notes the clipboard.
+    let slider = json!({"command": "insert.slider", "params": {"at": "D4"}});
+    for steps in [json!([copy]), json!([copy, slider]), json!([{"command": "edit.clearClipboard", "params": {}}])] {
+        fail_script(&mut s, steps.clone());
+        assert_eq!(copied(&s), "one", "{steps}");
+        assert!(s.format_painter.is_some(), "{steps}");
     }
     on(&mut s, one, "history.endGroup", json!({"group": g, "rollback": true}));
     assert_eq!((copied(&s), copied(&replay(&s))), ("one", "one"));
+}
+
+/// A script stays in its workbook, also through a form button that switches windows: its journal
+/// entry goes with one workbook, whose rollback takes it out.
+#[test]
+fn a_script_cannot_press_a_button_that_switches_workbooks() {
+    let (mut s, one, two) = two_workbooks();
+    let b = on(&mut s, one, "insert.button", json!({"at": "E12", "text": "Other"}))["control"].clone();
+    s.execute("control.assign", json!({"id": b, "command": "view.switchWindows", "params": {"doc": two}})).unwrap();
+    let set = json!({"command": "cell.set", "params": {"cell": "B1", "input": "scripted"}});
+    let press = json!({"command": "control.press", "params": {"id": b}});
+    assert!(s.execute("automate.runScript", json!({"commands": [set, press]})).is_err());
+    assert_eq!(s.active().unwrap().uid, one, "back on the script's workbook");
+    assert_eq!(value(&mut s, "B1"), Value::Null);
+    s.execute("control.press", json!({"id": b})).unwrap();
+    assert_eq!(s.active().unwrap().uid, two, "the button itself still works");
 }

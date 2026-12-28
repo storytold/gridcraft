@@ -4,7 +4,7 @@
 use crate::Clipboard;
 
 /// The clipboard as one command left it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Step {
     /// The undo group the command ran in, if a rollback can still take it back.
     group: Option<u64>,
@@ -13,7 +13,7 @@ struct Step {
 
 /// The clipboard's steps that can still matter, oldest first: at most one per open group and one
 /// that no rollback reaches. Empty while no group is open.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ClipLog(Vec<Step>);
 
 impl ClipLog {
