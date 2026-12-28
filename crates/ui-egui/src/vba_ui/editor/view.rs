@@ -360,7 +360,7 @@ fn code(ui: &mut Ui, draft: &mut Draft, snap: &Snapshot, action: &mut Option<Act
                 }
                 if ui.add_enabled(!snap.busy, egui::Button::new("×").small()).accessible_name(format!("Close {}", buffer.name)).clicked() {
                     if buffer.dirty() {
-                        draft.pending_close = Some(i);
+                        draft.pending_close = Some(buffer.key);
                     } else {
                         close = Some(i);
                     }
@@ -368,8 +368,8 @@ fn code(ui: &mut Ui, draft: &mut Draft, snap: &Snapshot, action: &mut Option<Act
             }
         });
     });
-    if let Some(index) = draft.pending_close
-        && let Some(buffer) = draft.buffers.get(index)
+    if let Some(key) = draft.pending_close
+        && let Some((index, buffer)) = draft.buffers.iter().enumerate().find(|(_, b)| b.key == key)
     {
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("{} {}?", l.tr("Discard unsaved changes to"), buffer.name));
@@ -383,16 +383,22 @@ fn code(ui: &mut Ui, draft: &mut Draft, snap: &Snapshot, action: &mut Option<Act
         });
     }
     if let Some(i) = close {
+        if i == draft.active {
+            draft.selected_control = None;
+        }
         draft.buffers.remove(i);
         draft.active = if i < draft.active { draft.active.saturating_sub(1) } else { draft.active.min(draft.buffers.len().saturating_sub(1)) };
     }
-    if draft.pending_reload {
+    if draft.pending_reload != draft.active().map(|b| b.key) {
+        draft.pending_reload = None;
+    }
+    if draft.pending_reload.is_some() {
         ui.horizontal_wrapped(|ui| {
             if ui.button(l.tr("Discard draft and reload")).clicked() {
                 *action = Some(Action::Reload);
             }
             if ui.button(l.tr("Keep editing")).clicked() {
-                draft.pending_reload = false;
+                draft.pending_reload = None;
             }
         });
     }
@@ -476,7 +482,7 @@ fn code(ui: &mut Ui, draft: &mut Draft, snap: &Snapshot, action: &mut Option<Act
             .on_hover_text(l.tr("Reload saved source"))
             .clicked()
         {
-            draft.pending_reload = true;
+            draft.pending_reload = Some(buffer.key);
         }
     });
     if buffer.conflict {

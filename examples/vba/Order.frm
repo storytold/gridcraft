@@ -67,6 +67,7 @@ Private Sub Quantity_Change()
 End Sub
 Private Sub Apply_Click()
     Static clicks As Long
+    If Not IsNumeric(Quantity.Value) Then Exit Sub
     applied = applied + 1
     clicks = clicks + 1
     Range("A2").Value = CDbl(Quantity.Value)

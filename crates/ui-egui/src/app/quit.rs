@@ -55,7 +55,7 @@ impl SheetApp {
         }
         // Keep clean workbooks open until all workbooks have accepted quitting.
         let documents = self.session.documents().iter().map(|d| d.uid).collect::<Vec<_>>();
-        for uid in documents {
+        for uid in documents.iter().copied() {
             let Some(window) = self.session.doc_window(uid) else { continue };
             self.enter_window(window);
             match self.run("file.close", json!({"document":true,"checkOnly":true})) {
@@ -77,6 +77,12 @@ impl SheetApp {
                     return;
                 }
             }
+        }
+        // A later BeforeClose can change a previously checked book or open another.
+        if self.session.documents().iter().any(|d| d.is_dirty() || !documents.contains(&d.uid)) {
+            let _ = self.run("file.close", json!({"cancel":true,"all":true}));
+            self.message = Some(("GridCraft".into(), "A workbook changed during closing. Review the open workbooks before quitting.".into()));
+            return;
         }
         self.allow_close = true;
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
@@ -116,7 +122,9 @@ impl SheetApp {
     }
 
     fn close_if_saved(&mut self, quitting: bool, ctx: &egui::Context) {
-        if self.session.active().is_some_and(|x| !x.is_dirty()) {
+        if self.session.active().is_some_and(|x| x.is_dirty()) {
+            let _ = self.run("file.close", json!({"cancel":true,"all":true}));
+        } else if self.session.active().is_some() {
             match self.run("file.close", json!({"force": true, "document": true})) {
                 Ok(value) if quitting && value.get("closed").and_then(Json::as_bool) == Some(true) => self.continue_quit(ctx),
                 Err(error) => self.alert(error),
@@ -183,11 +191,13 @@ impl SheetApp {
     /// file picker keeps it open.
     pub(crate) fn answer_save_loss(&mut self, answer: SaveLossAnswer, pending: PendingSave, ctx: &egui::Context) -> bool {
         if answer == SaveLossAnswer::Cancel {
+            let _ = self.run("file.close", json!({"cancel":true,"all":true}));
             return true;
         }
         // The question stays in its window, so its workbook is the active one; should another be,
         // nothing is saved that the user wasn't asked about.
         if self.session.active().map(|d| d.uid) != Some(pending.doc) {
+            let _ = self.run("file.close", json!({"cancel":true,"all":true}));
             self.message = Some(("GridCraft".into(), "The workbook this question was about is no longer in front, so nothing was saved.".into()));
             return true;
         }

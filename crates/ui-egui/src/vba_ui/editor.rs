@@ -178,8 +178,8 @@ struct Draft {
     properties: bool,
     console: bool,
     selected_control: Option<usize>,
-    pending_close: Option<usize>,
-    pending_reload: bool,
+    pending_close: Option<u64>,
+    pending_reload: Option<u64>,
     #[cfg(not(target_arch = "wasm32"))]
     database: String,
     #[cfg(not(target_arch = "wasm32"))]
@@ -248,7 +248,7 @@ impl Default for Draft {
             console: true,
             selected_control: None,
             pending_close: None,
-            pending_reload: false,
+            pending_reload: None,
             #[cfg(not(target_arch = "wasm32"))]
             database: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -614,6 +614,9 @@ pub(super) fn show(app: &mut SheetApp, ctx: &egui::Context) {
             Action::Refresh => refresh(app, draft),
             Action::Save => save(app, draft),
             Action::Reload => refresh(app, draft).and_then(|_| {
+                if draft.pending_reload.take().is_none_or(|key| draft.active().is_none_or(|b| b.key != key)) {
+                    return Err("Select the module again before reloading.".into());
+                }
                 let name = draft.active().map(|b| b.name.clone()).ok_or("No module selected")?;
                 let module = draft.modules.iter().find(|m| m.name.eq_ignore_ascii_case(&name)).cloned().ok_or("The module no longer exists")?;
                 if let Some(buffer) = draft.active_mut() {
@@ -621,7 +624,6 @@ pub(super) fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     buffer.saved = Some(module.source);
                     buffer.conflict = false;
                 }
-                draft.pending_reload = false;
                 Ok(())
             }),
             Action::Switch(doc) => app.run("window.activate", json!({"doc":doc})).map(|_| ()),
@@ -645,7 +647,7 @@ pub(super) fn show(app: &mut SheetApp, ctx: &egui::Context) {
 fn import_files(app: &mut SheetApp, draft: &mut Draft) -> Result<(), String> {
     use std::io::Read;
     fn read(path: &str, limit: u64) -> Result<Vec<u8>, String> {
-        let file = std::fs::File::open(path.trim()).map_err(|e| e.to_string())?;
+        let file = gridcraft_engine::file_access::open_read(path.trim())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() || meta.len() > limit {
             return Err("Import requires a bounded regular file".into());

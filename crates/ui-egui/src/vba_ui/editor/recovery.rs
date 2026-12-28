@@ -76,9 +76,8 @@ impl Archive {
             || self.path.len() > 4096
             || self.path.contains('\0')
             || !Path::new(&self.path).is_absolute()
-            || self.tabs.is_empty()
             || self.tabs.len() > MAX_TABS
-            || self.active >= self.tabs.len()
+            || self.active >= self.tabs.len().max(1)
             || self.bases.len() > MAX_MODULES
             || self.points.len() > 256
             || self.watches.len() > 64
@@ -418,6 +417,18 @@ mod tests {
     }
     fn bytes(a: Archive) -> Vec<u8> {
         serde_json::to_vec(&File { version: 1, documents: vec![a] }).unwrap()
+    }
+    #[test]
+    fn closing_the_last_tab_preserves_watches_and_breakpoints() {
+        let mut d = draft();
+        d.buffers.clear();
+        let mut a = Archive::capture(archive().path, &d).unwrap();
+        assert!(a.tabs.is_empty());
+        assert_eq!(a.watches, d.watches);
+        assert_eq!(a.points.len(), 1);
+        assert!(State::default().load_recovery(&bytes(a.clone())).is_ok());
+        a.active = 1;
+        assert!(State::default().load_recovery(&bytes(a)).is_err());
     }
     #[test]
     fn recovery_schema_is_bounded_and_rejected_load_is_atomic() {

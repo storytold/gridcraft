@@ -62,6 +62,10 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
                 out.close = app.services.print_native.is_none();
             }
             ui.add_space(16.0);
+            // Captured VBA jobs keep the original page range, scope and scaling.
+            if bs.vba_print.is_some() {
+                return;
+            }
             egui::ComboBox::from_id_salt("backstage_print_scope")
                 .width(230.0)
                 .selected_text(lang.tr(bs.print_scope.label()))
@@ -88,7 +92,6 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             ui.add_space(8.0);
             if ui.checkbox(&mut bs.fit_to_page, lang.tr("Fit Sheet on One Page")).changed() {
                 bs.preview = None;
-                bs.vba_print = None;
                 bs.preview_page = 0;
             }
             ui.add_space(8.0);

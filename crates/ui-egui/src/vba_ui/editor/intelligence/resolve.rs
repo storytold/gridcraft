@@ -314,6 +314,12 @@ fn member(ms: &[Module], active: &str, ty: &Type, name: &str) -> Option<Type> {
             "range"
                 | "cells"
                 | "offset"
+                | "find"
+                | "findnext"
+                | "findprevious"
+                | "specialcells"
+                | "addcomment"
+                | "newseries"
                 | "resize"
                 | "item"
                 | "rows"
@@ -491,6 +497,8 @@ mod tests {
     fn v24_host_chains_keep_spaces_strings_nested_calls_and_utf8_offsets() {
         for source in [
             "x = Sheets(\"Pedidos 2026\").Range(\"A1\").Offset(1, 0).va",
+            r#"x = Range("A1").Find("x").va"#,
+            r#"x = Range("A1").SpecialCells(2).va"#,
             "Application.Worksheets.Item(1).Cells(2, 3).va",
             "' ação\nx = ThisWorkbook.Worksheets(Choose(1, \"a,b\", \"c\")).Range(\"A1\").va",
         ] {
