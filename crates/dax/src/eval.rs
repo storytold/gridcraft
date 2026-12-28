@@ -1161,15 +1161,7 @@ impl<'a> Evaluator<'a> {
                 // cannot hide the inherited keys.
                 let pre_call = args[1..].iter().any(contains_keepfilters).then(|| filters.filters.clone());
                 for arg in &args[1..] {
-                    if !is_removal_modifier(arg) && !is_time_intelligence_table_filter(arg) {
-                        self.apply_filter(arg, &mut filters, ctx, pre_call.as_ref())?;
-                    }
-                }
-                // A time-intelligence table filter overrides every filter on the date table it
-                // emits, so it runs after the other filters: the answer must not depend on the
-                // order the arguments are written in.
-                for arg in &args[1..] {
-                    if is_time_intelligence_table_filter(arg) {
+                    if !is_removal_modifier(arg) {
                         self.apply_filter(arg, &mut filters, ctx, pre_call.as_ref())?;
                     }
                 }
@@ -1308,15 +1300,7 @@ impl<'a> Evaluator<'a> {
                 // cannot hide the inherited keys.
                 let pre_call = args[1..].iter().any(contains_keepfilters).then(|| filters.filters.clone());
                 for arg in &args[1..] {
-                    if !is_removal_modifier(arg) && !is_time_intelligence_table_filter(arg) {
-                        self.apply_filter(arg, &mut filters, ctx, pre_call.as_ref())?;
-                    }
-                }
-                // A time-intelligence table filter overrides every filter on the date table it
-                // emits, so it runs after the other filters: the answer must not depend on the
-                // order the arguments are written in.
-                for arg in &args[1..] {
-                    if is_time_intelligence_table_filter(arg) {
+                    if !is_removal_modifier(arg) {
                         self.apply_filter(arg, &mut filters, ctx, pre_call.as_ref())?;
                     }
                 }
@@ -2393,7 +2377,20 @@ impl<'a> Evaluator<'a> {
                 for (table_index, emitted) in &grouped {
                     let dimension_key = time_intelligence && emitted.iter().any(|column| self.is_date_dimension_column(*table_index, *column));
                     if dimension_key {
+                        // A time-intelligence filter overrides the date table's inherited filters
+                        // (a Month slicer), but a filter installed by a sibling argument of this
+                        // call is not inherited: keep its keys so the emitted window still
+                        // intersects it, whatever the argument order.
+                        let siblings: ColumnKeyMap = filters
+                            .filters
+                            .iter()
+                            .filter(|(key, _)| key.0 == *table_index && filters.sibling_columns.contains(key))
+                            .map(|(key, keys)| (*key, keys.clone()))
+                            .collect();
                         filters.remove_table(*table_index);
+                        for (key, keys) in siblings {
+                            filters.set(key.0, key.1, keys);
+                        }
                         continue;
                     }
                     for column in emitted {
@@ -2737,33 +2734,6 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
         if spec.name.eq_ignore_ascii_case("ALL")
             || spec.name.eq_ignore_ascii_case("REMOVEFILTERS")
             || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
-}
-
-/// Whether a `CALCULATE`/`CALCULATETABLE` argument is a time-intelligence table filter: a table
-/// expression containing a time-intelligence call, which is handled by the table-expression arm
-/// (not a predicate, `IN`, `TREATAS`, `KEEPFILTERS` or a removal modifier). Such a filter
-/// overrides every filter on the date table it emits, so it is applied after the other filter
-/// arguments to make that override independent of the argument order.
-fn is_time_intelligence_table_filter(expr: &BoundExpr) -> bool {
-    let handled_elsewhere = matches!(
-        expr,
-        BoundExpr::Binary { .. }
-            | BoundExpr::Unary { .. }
-            | BoundExpr::Column { .. }
-            | BoundExpr::UnqualifiedColumn { .. }
-            | BoundExpr::Measure(_)
-            | BoundExpr::Table(_)
-            | BoundExpr::Tuple(_)
-            | BoundExpr::VarReturn { .. }
-    ) || matches!(
-        expr,
-        BoundExpr::Call { spec, .. }
-            if spec.name.eq_ignore_ascii_case("KEEPFILTERS")
-                || spec.name.eq_ignore_ascii_case("TREATAS")
-                || spec.name.eq_ignore_ascii_case("USERELATIONSHIP")
-                || spec.name.eq_ignore_ascii_case("CROSSFILTER")
-    ) || is_removal_modifier(expr);
-    !handled_elsewhere && contains_time_intelligence(expr)
 }
 
 /// The documented `DATATABLE` column types and their aliases.
