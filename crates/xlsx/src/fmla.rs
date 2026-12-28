@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use gridcraft_core::quote_sheet;
-use gridcraft_formula::{Expr, normalize_function_name, same_name};
+use gridcraft_formula::{Expr, same_name};
 use gridcraft_model::{Formula, Sheet, Workbook};
 
 use crate::FunctionInfo;
@@ -41,14 +41,19 @@ impl FunctionNames {
     }
 
     fn contains(&self, name: &str) -> bool {
-        // `_xlfn.MAX` beside a defined `MAX` is left as it is: marked, it would read back as that name.
-        (self.is_function_name)(name) && !self.is_defined(name) && !self.is_defined(&normalize_function_name(name))
+        (self.is_function_name)(name) && !has_file_prefix(name) && !self.is_defined(name)
     }
 
     fn is_defined(&self, name: &str) -> bool {
         let is_defined_in = |scope| self.defined.contains(&(name.to_ascii_uppercase(), scope));
         !self.defined.is_empty() && (is_defined_in(None) || is_defined_in(self.sheet))
     }
+}
+
+/// Whether a name was entered with a prefix, as `_xlfn.MAX`. It is kept as it is: it means the
+/// function even beside a name or variable `MAX`, which `_xleta.MAX` would read back as.
+fn has_file_prefix(name: &str) -> bool {
+    name.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("_xl"))
 }
 
 /// Formula text for a file.
@@ -160,7 +165,7 @@ fn expr_to_file(e: Expr, functions: &FunctionNames) -> String {
             None => Expr::Call(name, args),
         },
         // LET and LAMBDA variables have their own prefix by now.
-        Expr::Name(n) if functions.contains(&n) => Expr::Name(format!("{FUNCTION_PREFIX}{}", normalize_function_name(&n))),
+        Expr::Name(n) if functions.contains(&n) => Expr::Name(format!("{FUNCTION_PREFIX}{}", n.to_ascii_uppercase())),
         // Files have no `#` operator: Excel writes `A1#` as `_xlfn.ANCHORARRAY(A1)`, and a spill
         // reference that became `#REF!` (its cell was deleted) as plain `#REF!`.
         Expr::Unary(gridcraft_formula::UnOp::Spill, r) if matches!(*r, Expr::Error(_)) => *r,
@@ -459,15 +464,25 @@ mod tests {
         assert_eq!(from_file("_xlfn.BYROW(A1:B2,_xleta._xlfn.CONCAT)"), "BYROW(A1:B2,CONCAT)");
     }
 
-    /// `_xlfn.MAX` is the function even where `MAX` is defined, which `_xleta.MAX` wouldn't read back as.
+    /// A function entered with its file prefix keeps it, whatever else is called `MAX`.
     #[test]
-    fn a_prefixed_function_beside_a_name_spelled_like_it_keeps_its_prefix() {
-        let mut wb = Workbook::new();
-        let file = |wb: &Workbook| super::to_file(&Formula::new("BYROW(A1:B2,_xlfn.MAX)"), &FunctionNames::new(wb, library()));
-        assert_eq!(file(&wb), "_xlfn.BYROW(A1:B2,_xleta.MAX)");
+    fn a_function_entered_with_its_prefix_keeps_it() {
         let max = gridcraft_model::DefinedName { name: "Max".into(), scope: None, formula: "7".into(), comment: String::new(), hidden: false };
-        wb.names_mut().push(max);
-        assert_eq!(file(&wb), "_xlfn.BYROW(A1:B2,_xlfn.MAX)");
+        let mut defined = Workbook::new();
+        defined.names_mut().push(max);
+        for wb in [Workbook::new(), defined] {
+            let functions = FunctionNames::new(&wb, library());
+            for name in ["_xlfn.MAX", "_xlws.MAX", "_xlfn._xlws.MAX", "_xlws._xlfn.MAX", "_XLFN._xlfn.max"] {
+                for (text, file) in [
+                    (format!("BYROW(A1:B2,{name})"), format!("_xlfn.BYROW(A1:B2,{name})")),
+                    (format!("LET(max,1,BYROW(A1:B2,{name}))"), format!("_xlfn.LET(_xlpm.max,1,_xlfn.BYROW(A1:B2,{name}))")),
+                ] {
+                    let f = Formula::new(&text);
+                    assert_eq!(super::to_file(&f, &functions), file);
+                    assert_eq!(from_file(&file), f.text);
+                }
+            }
+        }
     }
 
     /// Every function reads back from its file spelling, and none is missed by the fast path.
