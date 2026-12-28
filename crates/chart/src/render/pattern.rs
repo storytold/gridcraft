@@ -137,15 +137,9 @@ pub(crate) fn wedge_prims(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32,
             pieces.push(vec![[cx, cy], at(r_outer, a), at(r_outer, b)]);
         }
     }
-    // A polygon background, not a `Prim::Wedge`: the sector may cross 12 o'clock, and the
-    // polygon fill handles that without splitting.
-    let mut outline: Vec<[f32; 2]> = (0..=steps).map(|k| at(r_outer, a0 + sweep * k as f32 / steps as f32)).collect();
-    if inner > 0.0 {
-        outline.extend((0..=steps).rev().map(|k| at(inner, a0 + sweep * k as f32 / steps as f32)));
-    } else {
-        outline.push([cx, cy]);
-    }
-    let mut out = vec![Prim::Polygon { pts: outline, fill: p.background, stroke: None }];
+    // The background uses the same convex radial pieces as the motifs: a single annular-sector
+    // polygon is concave and the screen painter's area mesh would bridge across the slice.
+    let mut out: Vec<Prim> = pieces.iter().map(|pts| Prim::Polygon { pts: pts.clone(), fill: p.background, stroke: None }).collect();
     motifs(&pieces, &p, &mut out);
     Some(out)
 }

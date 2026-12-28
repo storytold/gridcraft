@@ -4,7 +4,7 @@ use super::effects;
 use super::fill;
 use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, pareto_line_color, point_color};
-use super::lines::decimate;
+use super::lines::{decimate, style_series};
 use super::pattern;
 use super::points;
 use super::{
@@ -390,6 +390,11 @@ fn wedge(
         None
     } else {
         gradient.and_then(|g| {
+            // Every band of the sector's projection receives at least one convex piece, so a
+            // budget below `fill::BANDS` can never accept a band list: skip tessellation.
+            if *budget < fill::BANDS {
+                return None;
+            }
             let bands = fill::wedge_bands(cx, cy, outer, inner, start, sweep, g)?;
             // Charge the polygons actually emitted: a radial piece can cross several bands, so
             // counting pieces plus bands would understate the allocation.
@@ -971,6 +976,9 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
                 points::draw_mark(ctx, *at, &m);
             }
         }
+        // Apply the series style to the radar geometry like the legend swatch does, so a
+        // styled line and its swatch describe the same colour.
+        style_series(ctx, from, chart.format.series.get(&si), s.color);
         ctx.mark_series(from, si);
     }
 }

@@ -171,7 +171,10 @@ pub(crate) fn point_label<'a>(
         None => None,
     };
     let fmt = Fmt::new(number_format.unwrap_or(source_number_format));
-    let separator = options.and_then(|o| o.separator.as_deref()).unwrap_or(", ");
+    // A series block states only its own content override: an absent separator or position
+    // still inherits the chart-wide group's value rather than falling back to the defaults.
+    let group_block = chart.format.data_label_options.as_ref();
+    let separator = options.and_then(|o| o.separator.as_deref()).or_else(|| group_block.and_then(|o| o.separator.as_deref())).unwrap_or(", ");
     let mut parts: Vec<String> = Vec::new();
     if show_value {
         parts.push(fmt.format(value, None));
@@ -193,7 +196,10 @@ pub(crate) fn point_label<'a>(
     }
     Some(PointLabel {
         text,
-        position: point.and_then(|p| p.position.as_deref()).or_else(|| options.and_then(|o| o.position.as_deref())),
+        position: point
+            .and_then(|p| p.position.as_deref())
+            .or_else(|| options.and_then(|o| o.position.as_deref()))
+            .or_else(|| group_block.and_then(|o| o.position.as_deref())),
         fill: point
             .map(|p| &p.fill)
             .filter(|surface| !surface.is_default())
@@ -228,14 +234,20 @@ fn merge_label_text(style: &mut ChartTextFormat, text: &ChartTextFormat) {
         }
         None => {
             style.color = text.color.or(style.color);
-            if text.gradient.is_some() {
-                style.gradient = text.gradient.clone();
-            }
-            if text.pattern.is_some() {
-                style.pattern = text.pattern.clone();
-            }
-            if text.picture.is_some() {
-                style.picture = text.picture.clone();
+            // A local non-solid fill suppresses inherited fills of another kind, in the same
+            // picture > pattern > gradient precedence the reader/writer uses.
+            if let Some(picture) = &text.picture {
+                style.picture = Some(picture.clone());
+                style.pattern = None;
+                style.gradient = None;
+            } else if let Some(pattern) = &text.pattern {
+                style.pattern = Some(pattern.clone());
+                style.picture = None;
+                style.gradient = None;
+            } else if let Some(gradient) = &text.gradient {
+                style.gradient = Some(gradient.clone());
+                style.picture = None;
+                style.pattern = None;
             }
         }
     }

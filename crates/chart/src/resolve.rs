@@ -368,6 +368,16 @@ fn collect_ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize,
     let Some(s) = wb.sheet(sh) else { return false };
     let width = r.width().max(1) as usize;
     let total = r.count().min(count as u64) as usize;
+    // An oversized reference evaluates to a single scalar error rather than its cells; the
+    // format positions would then no longer line up with the values, so abandon the collection.
+    let evaluated = evaluate(wb, sheet, CellRef::default(), effective.as_deref().unwrap_or(f));
+    let produced = match evaluated {
+        Value::Array(a) => a.iter().count(),
+        _ => 1,
+    };
+    if produced < total {
+        return false;
+    }
     out.reserve(total.min(count - out.len()));
     for j in 0..total {
         if out.len() >= count {

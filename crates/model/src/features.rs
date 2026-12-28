@@ -1382,11 +1382,16 @@ impl ChartFormat {
             Some(ChartTextFill::Solid) => (base.color, None, None, None),
             None => (base.color, base.gradient, base.pattern, base.picture),
         };
+        // A role's own optional fills compete: a local picture/pattern/gradient suppresses the
+        // inherited fills of another kind; a role stating no fill keeps inheriting all of them.
         let (color, gradient, pattern, picture) = match local.fill_choice {
             // No Fill paints nothing: keep the local (transparent) colour rather than letting
             // the renderer fall back to its default text colour.
             Some(ChartTextFill::None) => (local.color.or(Some([0, 0, 0, 0])), None, None, None),
             Some(ChartTextFill::Solid) => (local.color.or(base_color), None, None, None),
+            None if local.picture.is_some() => (local.color.or(base_color), None, None, local.picture),
+            None if local.pattern.is_some() => (local.color.or(base_color), None, local.pattern, None),
+            None if local.gradient.is_some() => (local.color.or(base_color), local.gradient, None, None),
             None => (local.color.or(base_color), local.gradient.or(base_gradient), local.pattern.or(base_pattern), local.picture.or(base_picture)),
         };
         ChartTextFormat {

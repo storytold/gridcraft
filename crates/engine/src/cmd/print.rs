@@ -138,6 +138,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     // spanning 40 pages was decoded 40 times (#2389). Each page still keeps its own copy in the
     // PDF, within the document's image budget.
     let mut pics = PicCache::default();
+    let mut chart_pictures = draw::PictureCache::default();
     for lay in layouts {
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
@@ -183,7 +184,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                 y += seg_size(sh, *rs, true) * k;
             }
             if let Some(b) = &body {
-                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics);
+                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics, &mut chart_pictures);
             }
             if lay.settings.headings {
                 let fill = [0xF2, 0xF2, 0xF2];

@@ -198,6 +198,18 @@ pub(crate) fn configured_scale(lo: f64, hi: f64, zero: bool, options: &gridcraft
             scale.max = if options.logarithmic { scale.min * 10.0 } else { scale.min + scale.min.abs().max(1.0) };
         }
     }
+    if options.logarithmic && !(scale.min > 0.0 && scale.max > scale.min && scale.max.is_finite()) {
+        // A maximum-only bound at the smallest subnormal (`5e-324`) cannot be halved into a
+        // positive lower bound: widen to a valid positive logarithmic interval instead.
+        let hi = if scale.max.is_finite() && scale.max > 0.0 { scale.max } else { 1.0 };
+        let lo = hi / 10.0;
+        if lo > 0.0 && lo < hi {
+            scale.min = lo;
+        } else {
+            scale.min = f64::from_bits(1);
+            scale.max = scale.min * 10.0;
+        }
+    }
     scale.step = options.major_unit.filter(|v| v.is_finite() && *v > 0.0).unwrap_or_else(|| {
         if options.minimum.is_some() || options.maximum.is_some() { nice_scale(scale.min, scale.max, false).step } else { scale.step }
     });

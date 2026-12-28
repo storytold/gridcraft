@@ -733,7 +733,9 @@ fn stroke_paths(pts: &[[f32; 2]], width: f32, dash: bool, closed: bool) -> Vec<P
 /// Decodes a picture fill for the rasteriser, honouring its MIME type and bounding the decoder
 /// (an untrusted blob must not ask for a gigapixel allocation). `None`, with a logged reason, for
 /// formats this build does not decode, such as EMF/WMF.
-fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
+///
+/// Probes a picture's dimensions without decoding its pixels.
+fn probe_picture(data: &[u8], mime: &str) -> Option<(u32, u32, image::ImageFormat)> {
     let Some(format) = image::ImageFormat::from_mime_type(mime) else {
         log::warn!("chart picture {mime} cannot be rasterised; leaving it out");
         return None;
@@ -756,6 +758,15 @@ fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
         log::warn!("chart picture {mime} is larger than the pixel allowance; leaving it out");
         return None;
     }
+    Some((w, h, format))
+}
+
+fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
+    let (_, _, format) = probe_picture(data, mime)?;
+    decode_probed(data, mime, format)
+}
+
+fn decode_probed(data: &[u8], mime: &str, format: image::ImageFormat) -> Option<image::RgbaImage> {
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(crate::MAX_PICTURE_SIDE);
@@ -975,11 +986,14 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
                 }
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
                 let decoded = pictures.entry(key).or_insert_with(|| {
-                    let image = decode_picture(data, mime)?;
-                    let bytes = (image.width() as u64).saturating_mul(image.height() as u64).saturating_mul(4);
+                    // A payload already accepted stays cached; a new one needs its decoded RGBA to
+                    // fit the remaining allowance, probed from the header before allocating it.
+                    let (w, h, format) = probe_picture(data, mime)?;
+                    let bytes = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
                     if retained.saturating_add(bytes) > image_budget {
                         return None;
                     }
+                    let image = decode_probed(data, mime, format)?;
                     retained = retained.saturating_add(bytes);
                     Some(image)
                 });

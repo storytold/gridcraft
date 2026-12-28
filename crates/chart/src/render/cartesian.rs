@@ -76,7 +76,10 @@ fn is_line(f: Fam) -> bool {
 
 /// Whether a line-series kind or an explicit series marker override requests point markers.
 fn has_markers(chart: &Chart, series: usize, kind: ChartKind) -> bool {
-    matches!(kind, ChartKind::LineMarkers | ChartKind::LineStacked100Markers)
+    // Scatter charts draw a default marker for every point; an explicit `marker="none"` is
+    // applied by `marker_visible`, and a point fill override is meaningless unless the marker
+    // counts as visible here.
+    matches!(kind, ChartKind::LineMarkers | ChartKind::LineStacked100Markers | ChartKind::Scatter | ChartKind::ScatterLines)
         || chart.format.series.get(&series).is_some_and(|style| style.marker.is_some())
 }
 
@@ -539,6 +542,12 @@ fn draw_area_series<'a>(
     let pattern = style.and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p));
     let fx = style.map(|f| &f.effects);
     let (fill, stroke) = points::fill(chart, series_index, None, s.color, None);
+    // Colour-derived effects (reflection, automatic glow) follow the painted area fill, not the
+    // series source colour: a gradient uses its midpoint, a pattern its mid colour, else the fill.
+    let effect_fill = match gradient.filter(|g| fill::renderable(g)) {
+        Some(g) => fill::mid_color(g),
+        None => pattern.and_then(pattern::mid_color).unwrap_or(fill),
+    };
     let protect_from = ctx.out.len();
     let mut top = Vec::with_capacity(row.len() * 2);
     let mut base = Vec::with_capacity(row.len());
@@ -550,7 +559,7 @@ fn draw_area_series<'a>(
                 std::mem::take(&mut top),
                 std::mem::take(&mut base),
                 g.cw,
-                s.color,
+                effect_fill,
                 fill,
                 stroke,
                 picture,
@@ -579,10 +588,10 @@ fn draw_area_series<'a>(
                 Some("below") => (by + 5.0, VAlign::Top),
                 _ => (ty - 5.0, VAlign::Bottom),
             };
-            area_labels.push((c, y, label, valign, s.color));
+            area_labels.push((c, y, label, valign, effect_fill));
         }
     }
-    draw_area_run_pattern(ctx, top, base, g.cw, s.color, fill, stroke, picture, pattern, gradient, fx);
+    draw_area_run_pattern(ctx, top, base, g.cw, effect_fill, fill, stroke, picture, pattern, gradient, fx);
     // The series style pass must not recolour any flushed run's shadow, overlay or fill.
     ctx.pattern_ranges.push((protect_from, ctx.out.len()));
 }
@@ -1091,7 +1100,14 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                         Some("right") => (p[0] + 6.0, p[1], HAlign::Left, VAlign::Middle),
                         _ => (p[0], p[1] - 6.0, HAlign::Center, VAlign::Bottom),
                     };
-                    ctx.data_label_point(dx, dy, &label, LABEL_SIZE, TEXT, align, valign, s.color);
+                    // The label's legend key matches the marker/bubble actually painted.
+                    let key = if bubble {
+                        let base = [s.color[0], s.color[1], s.color[2], 0xC0];
+                        points::point_fill(chart, i, j, base, None).0
+                    } else {
+                        points::mark(chart, i, j, 3.5, s.color).and_then(|m| m.fill_color()).unwrap_or(s.color)
+                    };
+                    ctx.data_label_point(dx, dy, &label, LABEL_SIZE, TEXT, align, valign, key);
                 }
             }
         }

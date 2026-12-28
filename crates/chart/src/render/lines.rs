@@ -345,16 +345,23 @@ pub(super) fn draw_point_segments(
     if !points::has_overrides(chart, si) {
         return;
     }
-    let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
     let dash = chart.format.series.get(&si).is_some_and(|s| s.dashed);
     for (j, p) in pts.iter().enumerate().skip(1) {
         let point_width = points::line_width(chart, si, j);
         let Some(color) = points::line_color(chart, si, j).or_else(|| point_width.map(|_| series_color)) else { continue };
         let width = point_width.unwrap_or(width);
         let (Some(a), Some(b)) = (pts.get(j - 1).copied().flatten(), p.as_ref().copied()) else { continue };
-        if !(inside(&a) && inside(&b)) {
-            continue;
-        }
+        // Clip the segment to the plot first: a point override on an endpoint outside the plot
+        // still applies to the visible part of the segment, which is what the base run painted.
+        let (va, vb) = match plot {
+            Some(bx) => {
+                let ua = ((f64::from(a[0]) - f64::from(bx.x)) / f64::from(bx.w), (f64::from(a[1]) - f64::from(bx.y)) / f64::from(bx.h));
+                let ub = ((f64::from(b[0]) - f64::from(bx.x)) / f64::from(bx.w), (f64::from(b[1]) - f64::from(bx.y)) / f64::from(bx.h));
+                let Some(((ua0, ua1), (ub0, ub1), _, _)) = super::trend::clip_segment(ua, ub) else { continue };
+                ([bx.x + ua0 as f32 * bx.w, bx.y + ua1 as f32 * bx.h], [bx.x + ub0 as f32 * bx.w, bx.y + ub1 as f32 * bx.h])
+            }
+            None => (a, b),
+        };
         let same = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).abs() < 0.01 && (p[1] - q[1]).abs() < 0.01;
         // Repeated edges (scatter `A, B, A`) need the occurrence that belongs to this source
         // segment, not the first equal pair in the emitted primitives.
@@ -382,7 +389,7 @@ pub(super) fn draw_point_segments(
             let matches: Vec<usize> = line_pts
                 .windows(2)
                 .enumerate()
-                .filter(|(_, w)| (same(w[0], a) && same(w[1], b)) || (same(w[0], b) && same(w[1], a)))
+                .filter(|(_, w)| (same(w[0], va) && same(w[1], vb)) || (same(w[0], vb) && same(w[1], va)))
                 .map(|(k, _)| k)
                 .collect();
             let Some(&k) = matches.get(wanted) else {
@@ -399,7 +406,7 @@ pub(super) fn draw_point_segments(
             if k > 0 {
                 parts.push(Prim::Line { pts: line_pts[..=k].to_vec(), color: original, width: line_width, dash: line_dash });
             }
-            parts.push(Prim::Line { pts: vec![a, b], color, width, dash: line_dash });
+            parts.push(Prim::Line { pts: vec![va, vb], color, width, dash: line_dash });
             if k + 2 < line_pts.len() {
                 parts.push(Prim::Line { pts: line_pts[k + 1..].to_vec(), color: original, width: line_width, dash: line_dash });
             }
@@ -415,7 +422,7 @@ pub(super) fn draw_point_segments(
             if k > 0 {
                 parts.push(Prim::Line { pts: line_pts[..=k].to_vec(), color: *original, width: *line_width, dash: *line_dash });
             }
-            parts.push(Prim::Line { pts: vec![a, b], color, width, dash: *line_dash });
+            parts.push(Prim::Line { pts: vec![va, vb], color, width, dash: *line_dash });
             if k + 2 < line_pts.len() {
                 parts.push(Prim::Line { pts: line_pts[k + 1..].to_vec(), color: *original, width: *line_width, dash: *line_dash });
             }
@@ -423,7 +430,7 @@ pub(super) fn draw_point_segments(
             replaced = true;
         }
         if !replaced {
-            ctx.out.push(Prim::Line { pts: vec![a, b], color, width, dash });
+            ctx.out.push(Prim::Line { pts: vec![va, vb], color, width, dash });
         }
     }
 }

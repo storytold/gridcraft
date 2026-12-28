@@ -284,10 +284,13 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     {
         return Err(bad(cmd, "Invalid chart text format"));
     }
-    // Data-label blocks carry their own text formats (chart-wide, series-local and point
-    // overrides): an invalid size or font name there is written to `dlbls` as-is, so it is
-    // rejected here before any state mutates.
-    let labels_ok = |d: &gridcraft_model::ChartDataLabels| text_ok(&d.text) && d.points.values().all(|p| text_ok(&p.text));
+    let width_ok = |v: Option<f32>| v.is_none_or(|v| v.is_finite() && (0.0..=20.0).contains(&v));
+    // Data-label blocks carry their own text formats and fill surfaces (chart-wide, series-local
+    // and point overrides): an invalid size, font name or border width there is written to
+    // `dlbls` as-is, so it is rejected here before any state mutates.
+    let labels_ok = |d: &gridcraft_model::ChartDataLabels| {
+        text_ok(&d.text) && d.points.values().all(|p| text_ok(&p.text) && width_ok(p.fill.border_width)) && width_ok(d.fill.border_width)
+    };
     if f.data_label_options.as_ref().is_some_and(|d| !labels_ok(d))
         || f.series.values().any(|s| s.data_labels.as_ref().is_some_and(|d| !labels_ok(d)))
     {
@@ -307,7 +310,6 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
             return Err(bad(cmd, "Axis bounds must increase; logarithmic bounds and major units must be positive."));
         }
     }
-    let width_ok = |v: Option<f32>| v.is_none_or(|v| v.is_finite() && (0.0..=20.0).contains(&v));
     if [&f.x_axis.line, &f.y_axis.line, &f.x_axis.tick_line, &f.y_axis.tick_line, &f.horizontal_gridline, &f.vertical_gridline]
         .iter()
         .any(|v| !width_ok(v.width))
@@ -315,7 +317,7 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
         return Err(bad(cmd, "Invalid axis/grid line width"));
     }
     if !width_ok(f.border_width)
-        || [&f.chart_area, &f.plot_area].iter().any(|s| !width_ok(s.border_width))
+        || [&f.chart_area, &f.plot_area, &f.legend].iter().any(|s| !width_ok(s.border_width))
         || f.gap_width.is_some_and(|n| !n.is_finite() || !(0.0..=500.0).contains(&n))
         || f.overlap.is_some_and(|n| !n.is_finite() || !(-100.0..=100.0).contains(&n))
         || f.series.len() > 256

@@ -118,20 +118,25 @@ type DecodedPicture = std::sync::Arc<image::RgbaImage>;
 /// distinct 4096×4096 fills (2 GiB of RGBA); the per-image decoder limits and the PDF image budget
 /// do not bound this transient cache. A payload over the remaining budget still draws, it is just
 /// not retained for the following tiles.
-struct PictureCache {
+pub(super) struct PictureCache {
     entries: HashMap<PictureKey, Option<DecodedPicture>>,
     /// One payload too large for the aggregate budget, retained so its tiles decode once. It is
     /// replaced by the next oversized payload, keeping the extra memory bounded by one picture.
     oversized: Option<(PictureKey, DecodedPicture)>,
     bytes: usize,
     limit: usize,
+    /// Picture pixels (resampling + masking work) the document may still prepare, across pages.
+    work_left: u64,
 }
 
 const MAX_DECODED_PICTURE_BYTES: usize = 128 * 1024 * 1024;
+/// Most picture pixels one PDF export prepares across all its pages: a picture-filled chart
+/// repeated on every page stops resampling once this allowance is spent.
+const MAX_PREPARED_PICTURE_PIXELS: u64 = 128 * 1024 * 1024;
 
 impl Default for PictureCache {
     fn default() -> Self {
-        Self { entries: HashMap::new(), oversized: None, bytes: 0, limit: MAX_DECODED_PICTURE_BYTES }
+        Self { entries: HashMap::new(), oversized: None, bytes: 0, limit: MAX_DECODED_PICTURE_BYTES, work_left: MAX_PREPARED_PICTURE_PIXELS }
     }
 }
 
@@ -172,12 +177,9 @@ impl PictureCache {
 }
 
 /// Draws chart primitives onto a page.
-pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf) {
+pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf, pictures: &mut PictureCache) {
     use gridcraft_chart::{HAlign as H, Prim, VAlign as V};
     let k = xf.k;
-    // Tiles of one picture share their encoded bytes: decode each payload once per call, as the
-    // chart crate's rasteriser does, within a bound on the decoded bytes kept for the whole chart.
-    let mut pictures = PictureCache::default();
     let mut clip_note = false;
     for p in prims {
         match p {
@@ -222,7 +224,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                     );
                     clip_note = true;
                 }
-                draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, clip.as_deref(), &mut pictures);
+                draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, clip.as_deref(), pictures);
             }
             Prim::Text { x, y, text, size, color, bold, format, align, valign, rotation, .. } => {
                 let font = Font::styled(Font::family_for(format.name.as_deref().unwrap_or("Helvetica")), *bold, format.italic.unwrap_or(false));
@@ -335,13 +337,21 @@ fn sample_bilinear(image: &image::RgbaImage, sx: f32, sy: f32) -> [f32; 4] {
     let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
     let (fx, fy) = (cx - x0 as f32, cy - y0 as f32);
     let (p00, p10, p01, p11) = (image.get_pixel(x0, y0).0, image.get_pixel(x1, y0).0, image.get_pixel(x0, y1).0, image.get_pixel(x1, y1).0);
+    // Interpolate premultiplied colour so a transparent pixel beside an opaque one does not tint
+    // the mix; restore straight alpha before returning to the PDF backend's RGBA expectation.
+    let premultiplied = |p: [u8; 4]| -> [f32; 4] {
+        let a = f32::from(p[3]);
+        [f32::from(p[0]) * a / 255.0, f32::from(p[1]) * a / 255.0, f32::from(p[2]) * a / 255.0, a]
+    };
+    let (q00, q10, q01, q11) = (premultiplied(p00), premultiplied(p10), premultiplied(p01), premultiplied(p11));
     let mut out = [0.0f32; 4];
     for k in 0..4 {
-        let top = f32::from(p00[k]) + (f32::from(p10[k]) - f32::from(p00[k])) * fx;
-        let bottom = f32::from(p01[k]) + (f32::from(p11[k]) - f32::from(p01[k])) * fx;
+        let top = q00[k] + (q10[k] - q00[k]) * fx;
+        let bottom = q01[k] + (q11[k] - q01[k]) * fx;
         out[k] = top + (bottom - top) * fy;
     }
-    out
+    let alpha = out[3];
+    if alpha > 0.0 { [out[0] * 255.0 / alpha, out[1] * 255.0 / alpha, out[2] * 255.0 / alpha, alpha] } else { [0.0, 0.0, 0.0, 0.0] }
 }
 
 /// Draws one `Prim::Image` box, through the same [`Page::image_rgba`] path as inserted pictures:
@@ -371,6 +381,17 @@ fn draw_chart_picture(
     // About 150 dpi is plenty for print, as for inserted pictures.
     let tw = ((dw / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let th = ((dh / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
+    // Skip decoding and resampling when the page can neither admit the image nor reuse one of
+    // the same pixel size, and stop once the document's preparation allowance is spent.
+    let need = u64::from(tw).saturating_mul(u64::from(th)).saturating_mul(4);
+    if need > pg.image_room() && !pg.has_image_size(tw, th) {
+        return;
+    }
+    let pixels = u64::from(tw).saturating_mul(u64::from(th));
+    if pixels > cache.work_left {
+        return;
+    }
+    cache.work_left -= pixels;
     let format = image::ImageFormat::from_mime_type(mime);
     let Some(image) = cache.decoded(data, mime, format) else { return };
     let Some((mut rgba, pw, ph)) = picture_pixels(&image, source, tw, th, alpha) else { return };
@@ -876,7 +897,7 @@ mod image_tests {
 
     fn render(prims: &[gridcraft_chart::Prim]) -> Vec<u8> {
         let mut doc = gridcraft_pdf::PdfDoc::new();
-        draw_prims(doc.add_page(200.0, 200.0), prims, Xf { ox: 0.0, oy: 0.0, k: 1.0 });
+        draw_prims(doc.add_page(200.0, 200.0), prims, Xf { ox: 0.0, oy: 0.0, k: 1.0 }, &mut PictureCache::default());
         doc.finish().unwrap()
     }
 

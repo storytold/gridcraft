@@ -1,4 +1,4 @@
-use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
+use super::draw::{Block, PdfMeasure, PictureCache, Xf, draw_prims, rgb_of};
 use super::text::wrap_lines;
 use super::{Anchor, Baseline, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
 use std::borrow::Cow;
@@ -167,7 +167,7 @@ fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decode
 /// Draws charts, pictures, shapes and sparklines overlapping the body block of a page.
 /// `pics` memoizes decoded pictures for the whole render (one page at a time draws each
 /// picture again, but the decode happens once).
-pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Block, pics: &mut PicCache) {
+pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Block, pics: &mut PicCache, chart_pictures: &mut PictureCache) {
     let block = b.range();
     let (sx0, sy0) = (sh.col_left(block.start.col), sh.row_top(block.start.row));
     let (sx1, sy1) = (sh.col_left(block.end.col.saturating_add(1)), sh.row_top(block.end.row.saturating_add(1)));
@@ -179,7 +179,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     };
     pg.save();
     pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
-    draw_sparklines(pg, wb, si, sh, b, block);
+    draw_sparklines(pg, wb, si, sh, b, block, chart_pictures);
     for (imi, im) in sh.images.iter().enumerate() {
         let r = anchor_rect(sh, &im.anchor);
         if !visible(r) {
@@ -233,13 +233,13 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure)
         });
         if let Some(prims) = prims {
-            draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k });
+            draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k }, chart_pictures);
         }
     }
     pg.restore();
 }
 
-fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Block, block: RangeRef) {
+fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Block, block: RangeRef, chart_pictures: &mut PictureCache) {
     for sp in &sh.sparklines {
         if !block.contains(sp.cell) {
             continue;
@@ -262,7 +262,7 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
                 }
             }
         }
-        draw_prims(pg, &prims, Xf { ox: x, oy: y, k: b.k });
+        draw_prims(pg, &prims, Xf { ox: x, oy: y, k: b.k }, chart_pictures);
     }
 }
 

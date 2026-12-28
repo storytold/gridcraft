@@ -101,6 +101,13 @@ pub(super) struct Mark<'a> {
     stroke: Option<(Rgba, f32)>,
 }
 
+impl Mark<'_> {
+    /// The fill colour the marker is drawn with (`None` for a border-only marker).
+    pub(super) fn fill_color(&self) -> Option<Rgba> {
+        self.fill
+    }
+}
+
 /// The marker point `j` asks for, `None` when it keeps the series' marker or hides it.
 pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, series_color: Rgba) -> Option<Mark<'a>> {
     let p = point(chart, si, j)?;

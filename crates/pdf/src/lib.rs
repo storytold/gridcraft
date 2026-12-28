@@ -675,6 +675,12 @@ impl Page {
         self.image_room
     }
 
+    /// Whether this page already holds an image of `width`×`height` pixels. Such an image can be
+    /// reused by [`Page::image_rgba`] even when the document's image budget is spent.
+    pub fn has_image_size(&self, width: u32, height: u32) -> bool {
+        self.images.iter().any(|o| o.width == width && o.height == height)
+    }
+
     /// Bytes of image data kept by this page, summed from its images (tests check the running
     /// [`Page::image_kept`] count against it).
     #[cfg(test)]
