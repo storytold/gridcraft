@@ -943,12 +943,33 @@ impl Session {
             }
         }
         if n > 0 {
-            self.journal.drain(..n);
-            self.journal_sizes.drain(..n);
-            self.journal_places.drain(..n);
-            self.journal_bytes = kept;
-            self.recording = self.recording.map(|r| r.saturating_sub(n));
+            let keep = self.kept_by_trim(n);
+            self.retain_journal(&keep);
+            self.journal_bytes = self.journal_sizes.iter().sum();
         }
+    }
+
+    /// Which journal entries stay when the oldest `n` go: the newer ones, and the beginning of each
+    /// undo group whose end is among them or still to come, so a replay can end it.
+    fn kept_by_trim(&self, n: usize) -> Vec<bool> {
+        let group = |(id, params): &(String, Json), command: &str| if id == command { params.get("group").and_then(Json::as_u64) } else { None };
+        let ended = self.journal.iter().skip(n).filter_map(|e| group(e, "history.endGroup"));
+        let open = self.history_groups.iter().filter(|(_, token)| self.group_is_open(token)).map(|(id, _)| *id);
+        let needed: std::collections::HashSet<u64> = ended.chain(open).collect();
+        self.journal.iter().enumerate().map(|(i, e)| i >= n || group(e, "history.beginGroup").is_some_and(|id| needed.contains(&id))).collect()
+    }
+
+    /// Drops the journal entries not marked in `keep`. A recording in progress keeps pointing at
+    /// the same entry. The caller updates `journal_bytes`.
+    fn retain_journal(&mut self, keep: &[bool]) {
+        fn retain<T>(items: &mut Vec<T>, keep: &[bool]) {
+            let mut keep = keep.iter();
+            items.retain(|_| keep.next().copied().unwrap_or(true));
+        }
+        retain(&mut self.journal, keep);
+        retain(&mut self.journal_sizes, keep);
+        retain(&mut self.journal_places, keep);
+        self.recording = self.recording.map(|start| start.saturating_sub(keep.iter().take(start).filter(|kept| !**kept).count()));
     }
 
     /// Cuts the journal back to its first `keep` entries, with its size bookkeeping.
@@ -970,26 +991,13 @@ impl Session {
         if self.journal_places.len() != self.journal.len() || self.journal_sizes.len() != self.journal.len() {
             return;
         }
-        let start = self.recording;
-        let (mut dropped_before, mut at) = (0usize, 0usize);
         let mut keep = Vec::with_capacity(self.journal.len());
         for (entry, place) in self.journal.iter_mut().zip(&self.journal_places) {
-            let lasted = place.seq <= after || place.doc != Some(doc) || record::keep_lasting_steps(entry);
-            if !lasted && start.is_some_and(|start| at < start) {
-                dropped_before = dropped_before.saturating_add(1);
-            }
-            at = at.saturating_add(1);
-            keep.push(lasted);
+            keep.push(place.seq <= after || place.doc != Some(doc) || record::keep_lasting_steps(entry));
         }
-        fn retain<T>(items: &mut Vec<T>, keep: &[bool]) {
-            let mut keep = keep.iter();
-            items.retain(|_| keep.next().copied().unwrap_or(true));
-        }
-        retain(&mut self.journal, &keep);
-        retain(&mut self.journal_places, &keep);
+        self.retain_journal(&keep);
         self.journal_sizes = self.journal.iter().map(journal_entry_size).collect();
         self.journal_bytes = self.journal_sizes.iter().sum();
-        self.recording = start.map(|start| start.saturating_sub(dropped_before));
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {

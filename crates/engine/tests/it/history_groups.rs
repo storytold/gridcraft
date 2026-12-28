@@ -423,3 +423,32 @@ fn the_journal_replays_groups_and_the_workbooks_opened_inside_them() {
     }
     assert_eq!(value(&mut s, "A1"), "second");
 }
+
+/// The journal drops its oldest entries past a cap: a long group must still replay as one step.
+#[test]
+fn a_group_whose_beginning_the_journal_outgrew_still_replays_as_one_step() {
+    for trimmed_after_the_end in [false, true] {
+        let mut s = workbook();
+        let old = begin(&mut s, "Old");
+        end(&mut s, &old);
+        let long = begin(&mut s, "Long");
+        // Stands for the many commands of a long run.
+        let filler = |n: usize| std::iter::repeat_n(("selection.set".to_string(), json!({"range": "B1"})), n);
+        s.journal.extend(filler(if trimmed_after_the_end { 6_000 } else { 10_000 }));
+        s.execute("cell.set", json!({"cell": "A2", "input": "kept"})).unwrap();
+        end(&mut s, &long);
+        if trimmed_after_the_end {
+            s.journal.extend(filler(4_000));
+        }
+        s.execute("cell.set", json!({"cell": "A3", "input": "after"})).unwrap();
+        assert!(s.journal.len() < 10_000, "the journal was trimmed");
+
+        let mut again = replay(&s);
+        assert_eq!(value(&mut again, "A2"), "kept");
+        assert_eq!(grouping(&mut again), grouping(&mut s));
+        let labels = undo_labels(&mut again);
+        assert_eq!(labels.iter().filter(|l| **l == "Long").count(), 1, "{labels:?}");
+        // Only the beginning that still has an end is kept.
+        assert_eq!(s.journal.iter().filter(|(id, _)| id == "history.beginGroup").count(), 1);
+    }
+}
