@@ -208,9 +208,6 @@ fn try_eval(wb: &Workbook, c: &Compiled, args: &[Value], work: u64) -> (Option<V
         Expr::Call("LET".into(), call)
     };
     let (v, left) = gridcraft_calc::recalc::try_evaluate_expr_with_work(wb, 0, CellRef::default(), &expr, work);
-    // A single formula may hit its own limit before the shared report
-    // allowance runs out. Only the latter aborts an entire group scan.
-    let v = v.or_else(|| (left > 0).then_some(Value::Error(CellError::Calc)));
     let scalar = v.map(|v| match v.scalar() {
         Value::Empty => Value::Number(0.0),
         v => v,
