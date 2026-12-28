@@ -61,6 +61,25 @@ fn draw_ink(session: &mut Session) -> u32 {
 }
 
 #[test]
+fn an_explicit_color_overrides_stored_ink_for_both_stored_ink_paths() {
+    let mut session = workbook();
+    let first = draw_ink(&mut session);
+    let second = draw_ink(&mut session);
+    install_fake(&mut session, "x");
+
+    // {id, color} uses the explicit color and preserves the stroke's own line when color is omitted.
+    let result = session.execute("draw.inkToMath", json!({"id": first, "color": "#008060"})).unwrap();
+    let equation = shapes(&session).iter().find(|s| s.id == result["equation"].as_u64().unwrap() as u32).unwrap();
+    assert_eq!(equation.line, gridcraft_engine::model::Color::from_hex("#008060").unwrap());
+
+    // The last-stroke fallback also honors an explicit color, and keeps ink.line without one.
+    let result = session.execute("draw.inkToMath", json!({"color": "#123456"})).unwrap();
+    let equation = shapes(&session).iter().find(|s| s.id == result["equation"].as_u64().unwrap() as u32).unwrap();
+    assert_eq!(equation.line, gridcraft_engine::model::Color::from_hex("#123456").unwrap());
+    assert!(shapes(&session).iter().all(|s| s.id != second));
+}
+
+#[test]
 fn a_fake_recognizer_turns_selected_ink_into_an_equation_in_one_undo_step() {
     let mut session = workbook();
     let id = draw_ink(&mut session);

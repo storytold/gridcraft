@@ -6,7 +6,11 @@ use super::{
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
-        let r = self.run_command(id, params);
+        self.run_result(id, params).map_err(CommandError::into_message)
+    }
+
+    fn run_result(&mut self, id: &str, params: Json) -> Result<Json, CommandError> {
+        let r = self.run_command_typed(id, params);
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
@@ -17,6 +21,10 @@ impl SheetApp {
     }
 
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        self.run_command_typed(id, params).map_err(CommandError::into_message)
+    }
+
+    fn run_command_typed(&mut self, id: &str, params: Json) -> Result<Json, CommandError> {
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
@@ -27,7 +35,7 @@ impl SheetApp {
             self.store_view_state();
         }
         if let Some(refused) = dialogs::refuse_sheet_change(self, id) {
-            return Err(refused);
+            return Err(refused.into());
         }
         if matches!(
             id,
@@ -47,7 +55,7 @@ impl SheetApp {
             self.commit_text_box_edit()?;
         }
         if let Some(r) = self.run_ui_command(id, &params) {
-            return r;
+            return r.map_err(CommandError::from);
         }
         // The macro editor's unsaved draft is part of its workbook: closing the workbook asks
         // about it first, and goes on once the editor has closed. A close asked while it is
@@ -55,7 +63,7 @@ impl SheetApp {
         if matches!(id, "file.close" | "window.close")
             && let Some(r) = crate::macro_editor::ask_before_closing(self, id, &params)
         {
-            return r;
+            return r.map_err(CommandError::from);
         }
         let before = self.session.active_window();
         let zoom_from = matches!(id, "view.zoom" | "view.zoom100" | "view.zoomToSelection").then(|| crate::grid::Trace::key(self));
@@ -71,7 +79,16 @@ impl SheetApp {
             }
             params["fitZoomMultiplier"] = json!(f64::from(crate::grid::COMPACT_DISPLAY_SCALE) / f64::from(crate::grid::DISPLAY_SCALE));
         }
-        let r = self.session.run(id, params);
+        let r = match self.session.execute(id, params) {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                let math_model = matches!(
+                    error,
+                    gridcraft_engine::EngineError::MathModelMissing { .. } | gridcraft_engine::EngineError::MathRecognizerUnavailable { .. }
+                );
+                Err(CommandError { message: error.to_string(), math_model })
+            }
+        };
         if let Some(from) = zoom_from {
             crate::grid::Trace::keep_through_zoom(self, from);
         }
@@ -138,6 +155,21 @@ impl SheetApp {
             }
             return self.print_now(params);
         }
+        // Ink to Math from a menu, keytip or command search supplies the selected stroke, and is
+        // refused without one; programmatic callers of `run` keep the engine's last-stroke fallback.
+        let mut params = params;
+        if id == "draw.inkToMath" && ["id", "points"].iter().all(|k| params.get(*k).is_none_or(Json::is_null)) {
+            let Some(ink) = self.selected_ink() else {
+                self.alert(self.ui.language.tr("Select an ink stroke to convert to an equation.").to_string());
+                return;
+            };
+            if !params.is_object() {
+                params = json!({});
+            }
+            if let Some(map) = params.as_object_mut() {
+                map.insert("id".into(), json!(ink));
+            }
+        }
         // Menu-style Export as PDF with no file named: ask where to save, like Save As does.
         // Programmatic callers use `run` and keep getting the PDF bytes back.
         if id == "file.exportPdf" && self.services.pick_save.is_some() && params.get("path").and_then(Json::as_str).is_none_or(str::is_empty) {
@@ -170,12 +202,12 @@ impl SheetApp {
         if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
             return;
         }
-        match self.run(id, params) {
+        match self.run_result(id, params) {
             // A refused cell draft already shows its own message (with the rule's title).
-            Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
-            // Ink to Math opened the model panel, which already explains the same problem.
-            Err(e) if id == "draw.inkToMath" && ink_math_model_error(&e) && self.dialog.as_ref().is_some_and(|d| d.name() == "inkMathModel") => {}
-            Err(e) => self.alert(e),
+            Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e.message) => {}
+            // Ink to Math opened the model panel, which already explains the same model-readiness problem.
+            Err(e) if id == "draw.inkToMath" && e.math_model && self.dialog.as_ref().is_some_and(|d| d.name() == "inkMathModel") => {}
+            Err(e) => self.alert(e.message),
             Ok(_) => {}
         }
     }
@@ -579,8 +611,21 @@ impl SheetApp {
     }
 }
 
-/// The model panel already explains these two readiness errors. Other errors from the same
-/// command (a protected sheet, for example) must still reach the user.
-fn ink_math_model_error(error: &str) -> bool {
-    error.starts_with("the Ink to Math model is not ready in ") || error.contains("but this build has no local handwriting math recognizer")
+/// A command failure for the UI: the message to show, plus whether Ink to Math failed with a
+/// typed model-readiness error (its panel already shows that reason).
+struct CommandError {
+    message: String,
+    math_model: bool,
+}
+
+impl CommandError {
+    fn into_message(self) -> String {
+        self.message
+    }
+}
+
+impl From<String> for CommandError {
+    fn from(message: String) -> Self {
+        Self { message, math_model: false }
+    }
 }

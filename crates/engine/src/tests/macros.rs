@@ -2514,3 +2514,37 @@ fn a_step_that_deletes_a_form_control_after_a_partial_footprint_is_caught() {
     s.execute("macro.run", json!({"name": "Drop", "inputs": "A1", "overwrite": true})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().controls.is_empty());
 }
+
+/// A macro Check or footprint dry run must not send a stroke to Ink to Math's recognizer (which
+/// may be a network request); the dry run stops before the step and reports a partial footprint.
+#[test]
+fn checking_a_macro_does_not_call_the_ink_to_math_recognizer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
+
+    struct Counting(AtomicUsize);
+    impl MathRecognizer for Counting {
+        fn model_name(&self) -> String {
+            "Counting".into()
+        }
+        fn status(&self) -> MathModelStatus {
+            MathModelStatus::ready("Counting", None)
+        }
+        fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok("x".into())
+        }
+    }
+
+    let mut s = s();
+    s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
+    let calls = Arc::new(Counting(AtomicUsize::new(0)));
+    s.set_math_recognizer(Some(calls.clone()));
+    put(&mut s, json!({"name": "Math", "steps": [{"command": "draw.inkToMath", "params": {}}]}));
+    let before = s.doc().unwrap().wb.clone();
+    let c = s.execute("macro.check", json!({"name": "Math"})).unwrap();
+    assert_eq!(calls.0.load(Ordering::SeqCst), 0, "Check must not send the handwriting to the recognizer: {c}");
+    assert_eq!(c["footprint"]["partial"]["reason"], json!("draw.inkToMath can't be previewed"), "{c}");
+    assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "Check must leave the workbook unchanged");
+}

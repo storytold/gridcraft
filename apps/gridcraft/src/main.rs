@@ -31,7 +31,6 @@ mod opener;
 mod print;
 mod process_identity;
 mod profile_root;
-mod vlm_math;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -242,6 +241,8 @@ fn services() -> Services {
     // Keep the owner alive: X11/Wayland serve clipboard data from this handle.
     let clipboard: Rc<RefCell<Option<arboard::Clipboard>>> = Rc::default();
     let (html_clipboard, text_clipboard, image_clipboard) = (clipboard.clone(), clipboard.clone(), clipboard.clone());
+    // One resolved models root feeds both the recognizer and the model panel.
+    let math_root = gridcraft_vlm::model_root(crate::app_dirs::models_dir());
     Services {
         copy_html: Some(Box::new(move |html, text| {
             let mut clipboard = clipboard.borrow_mut();
@@ -295,8 +296,8 @@ fn services() -> Services {
         open_url: Some(Box::new(|url: &str| open_with_system(url))),
         printers: Some(print::discover()),
         print_native: Some(print::submit()),
-        math_model_dir: vlm_math::model_dir(),
-        math_recognizer: vlm_math::recognizer(),
+        math_model_dir: gridcraft_vlm::model_dir(math_root.as_deref()),
+        math_recognizer: gridcraft_vlm::recognizer(math_root),
         ..Default::default()
     }
 }

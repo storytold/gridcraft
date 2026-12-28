@@ -200,6 +200,27 @@ impl SheetApp {
 mod tests {
     use super::*;
     use egui::{pos2, vec2};
+    use gridcraft_engine::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
+
+    struct FakeMath(Result<&'static str, &'static str>);
+    impl MathRecognizer for FakeMath {
+        fn model_name(&self) -> String {
+            "Fake math model".into()
+        }
+        fn status(&self) -> MathModelStatus {
+            MathModelStatus::ready("Fake math model", None)
+        }
+        fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+            self.0.clone().map(str::to_string).map_err(|message| MathRecognizeError::Refused(message.into()))
+        }
+        fn setup_help(&self) -> Option<&'static str> {
+            Some("Install Qwen3VL in the model folder.")
+        }
+    }
+
+    fn sheet_shapes(app: &SheetApp) -> &[gridcraft_engine::model::Shape] {
+        &app.session.active().unwrap().wb.active().unwrap().shapes
+    }
 
     #[test]
     fn ink_to_math_is_offered_only_for_a_selected_ink_stroke() {
@@ -234,6 +255,61 @@ mod tests {
         let sheet = app.session.active().unwrap().wb.active().unwrap();
         assert_eq!(sheet.shapes.len(), 1);
         assert_eq!(sheet.shapes[0].kind, ShapeKind::Ink);
+    }
+
+    #[test]
+    fn menu_ink_to_math_uses_the_selected_stroke_and_requires_a_selection() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let first =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let last = session.execute("draw.stroke", json!({"points": [[200.0, 20.0], [280.0, 30.0], [320.0, 50.0]]})).unwrap()["shape"]
+            .as_u64()
+            .unwrap() as u32;
+        let rectangle = session.execute("insert.shape", json!({"kind": "rectangle"})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let mut app = SheetApp::new(session, Default::default());
+        app.session.set_math_recognizer(Some(std::sync::Arc::new(FakeMath(Ok("x + y")))));
+
+        app.select_object_id(None);
+        app.run_or_alert("draw.inkToMath", json!({}));
+        assert!(app.message.is_some(), "no selection is refused");
+        assert_eq!(sheet_shapes(&app).len(), 3);
+
+        app.select_object_id(Some(rectangle));
+        app.message = None;
+        app.run_or_alert("draw.inkToMath", json!({}));
+        assert!(app.message.is_some(), "a non-ink selection is refused");
+        assert_eq!(sheet_shapes(&app).len(), 3);
+
+        app.select_object_id(Some(first));
+        app.run_or_alert("draw.inkToMath", json!({}));
+        let shapes = sheet_shapes(&app);
+        assert_eq!(shapes.len(), 3);
+        assert!(shapes.iter().any(|s| s.id == last && s.kind == ShapeKind::Ink), "the last stroke is untouched");
+        assert!(!shapes.iter().any(|s| s.id == first), "the selected stroke was converted");
+        assert!(shapes.iter().any(|s| s.kind == ShapeKind::Equation), "an equation was inserted");
+    }
+
+    #[test]
+    fn recognizer_refusal_is_shown_while_the_model_panel_is_open() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let ink =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let missing = std::env::temp_dir().join(format!("gridcraft-ui-ink-math-refused-{}-{ink}", std::process::id()));
+        let services = crate::Services { math_model_dir: Some(missing), ..Default::default() };
+        let mut app = SheetApp::new(session, services);
+        app.select_object_id(Some(ink));
+        assert!(app.run("draw.inkToMath", json!({"id": ink})).is_err());
+        assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("inkMathModel"));
+        assert!(app.message.is_none());
+
+        // A recognizer refusal that happens to contain the old readiness phrase is still a
+        // recognition error and must be shown, not swallowed as a model-panel readiness error.
+        app.session.set_math_recognizer(Some(std::sync::Arc::new(FakeMath(Err("but this build has no local handwriting math recognizer")))));
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        let message = app.message.as_ref().expect("the recognizer refusal is shown").1.clone();
+        assert!(message.contains("couldn't read the ink"), "{message}");
     }
 
     #[test]

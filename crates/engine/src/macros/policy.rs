@@ -81,10 +81,11 @@ pub fn macro_policy(id: &str, params: &Json, trust: Trust) -> Policy {
     }
 }
 
-/// Whether the footprint dry run can preview a command. Solver can take long, so a dry run stops
-/// before it and reports the footprint as partial.
+/// Whether the footprint dry run can preview a command. Solver can take long and Ink to Math
+/// sends the handwriting to a host recognizer (possibly a network request), so a dry run stops
+/// before them and reports the footprint as partial.
 pub fn previewable(id: &str) -> bool {
-    id != "data.solver"
+    !matches!(id, "data.solver" | "draw.inkToMath")
 }
 
 #[cfg(test)]
@@ -138,12 +139,12 @@ mod tests {
             assert_eq!(macro_policy(id, &none, Trust::Local), Policy::Allow, "{id}");
             assert!(matches!(macro_policy(id, &none, Trust::FromFile), Policy::Ask(_)), "{id}");
         }
-        assert!(!previewable("data.solver") && previewable("cell.set"));
+        assert!(!previewable("data.solver") && !previewable("draw.inkToMath") && previewable("cell.set"));
     }
 
     #[test]
     fn every_listed_command_exists() {
-        for id in ALLOWED.iter().chain(READS_FILES).chain(EXPORTS).chain(DENIED.iter().map(|(id, _)| id)).chain(&["data.solver"]) {
+        for id in ALLOWED.iter().chain(READS_FILES).chain(EXPORTS).chain(DENIED.iter().map(|(id, _)| id)).chain(&["data.solver", "draw.inkToMath"]) {
             assert!(crate::find_command(id).is_some(), "{id}");
         }
     }

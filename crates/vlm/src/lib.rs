@@ -1,0 +1,367 @@
+//! Bridges craft-libs' vision adapter to the engine's Ink to Math recognizer.
+//!
+//! The engine owns the command, raster, equation insertion and undo. This host adapter owns the
+//! platform/network side: the models root, the local llama.cpp endpoint, the installed-state
+//! check and the Qwen3-VL manifest come from `craft-ai-vlm` (craft-libs#6449). Weights are never
+//! shipped or downloaded at startup; the endpoint is loopback-only and constructed lazily.
+
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use craft_ai_vlm::{HttpClient, HttpError, LocalVlm, MATH_PROMPT, ModelState, OpenAiVision, QWEN3_VL_2B_ID, Recognizer, VisionRequest, VlmError};
+use gridcraft_engine::Session;
+use gridcraft_engine::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer, model_dir_from_env};
+
+/// The default llama.cpp OpenAI-compatible endpoint. It is loopback, and nothing connects to it
+/// until the person asks for a conversion.
+const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8080/v1";
+
+/// The setup steps the model panel shows for the desktop adapter.
+const SETUP_HELP: &str = "Install Qwen3VL-2B-Instruct-Q4_K_M.gguf and mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf in this folder, then start a compatible llama-server at the configured endpoint (GRIDCRAFT_VLM_ENDPOINT, default http://127.0.0.1:8080/v1). GridCraft does not start the server. Choose Ink to Math again.";
+
+/// Resolves the models root: `GRIDCRAFT_INK_MATH_MODEL_DIR` when set and non-empty, else
+/// `default` (the host's data folder's `models` folder).
+pub fn model_root(default: Option<PathBuf>) -> Option<PathBuf> {
+    model_dir_from_env().or(default)
+}
+
+/// The exact folder the local Qwen3-VL manifest lives in, for the recognizer and the model panel.
+pub fn model_dir(root: Option<&Path>) -> Option<PathBuf> {
+    Some(root?.join(QWEN3_VL_2B_ID))
+}
+
+/// Installs the local adapter on a headless session that has no recognizer yet, and names its
+/// model folder for the model panel. `default` is the host's `models` folder.
+pub fn install_default(session: &mut Session, default: Option<PathBuf>) {
+    let root = model_root(default);
+    if session.math_model_dir().is_none() {
+        session.set_math_model_dir(model_dir(root.as_deref()));
+    }
+    if session.math_recognizer().is_none() {
+        session.set_math_recognizer(recognizer(root));
+    }
+}
+
+/// The endpoint from `GRIDCRAFT_VLM_ENDPOINT`, else the llama.cpp default.
+fn endpoint() -> String {
+    std::env::var("GRIDCRAFT_VLM_ENDPOINT").ok().filter(|endpoint| !endpoint.trim().is_empty()).unwrap_or_else(|| DEFAULT_ENDPOINT.to_string())
+}
+
+/// An actionable reason for a stopped local runtime, named in the panel and the command error.
+fn server_problem(endpoint: &str, detail: Option<&str>) -> String {
+    let detail = detail.map(|d| format!(" ({d})")).unwrap_or_default();
+    format!(
+        "the local math server at {endpoint} is not running{detail}; start a compatible llama-server with both model files at that endpoint, then try again (GridCraft does not start the server)"
+    )
+}
+
+/// A request failure keeps the endpoint and transport detail without claiming the server is
+/// down: a running server can answer with an HTTP error.
+fn request_problem(endpoint: &str, detail: &str) -> String {
+    format!(
+        "the local math server at {endpoint} could not answer ({detail}); check that a compatible llama-server is running there with both model files (GridCraft does not start the server)"
+    )
+}
+
+/// Parses the configured loopback endpoint into host and port, defaulting by scheme like a URL.
+fn endpoint_socket(endpoint: &str) -> Option<(&str, u16)> {
+    let (scheme, rest) = endpoint.trim().split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?.trim();
+    let host_port = authority.rsplit('@').next()?.trim();
+    let default_port = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
+    if let Some(inner) = host_port.strip_prefix('[') {
+        let (host, tail) = inner.split_once(']')?;
+        let port = match tail.strip_prefix(':') {
+            Some(port) => port.parse().ok()?,
+            None => default_port,
+        };
+        Some((host, port))
+    } else if let Some((host, tail)) = host_port.rsplit_once(':') {
+        Some((host, tail.parse().ok()?))
+    } else {
+        Some((host_port, default_port))
+    }
+}
+
+/// A cheap reachability probe for the loopback endpoint. The engine has already checked the model
+/// files; this says whether the runtime the files need is listening.
+fn endpoint_reachable(endpoint: &str) -> bool {
+    let Some((host, port)) = endpoint_socket(endpoint) else { return false };
+    let Ok(mut addrs) = (host, port).to_socket_addrs() else { return false };
+    addrs.any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok())
+}
+
+/// Builds the recognizer when the local VLM adapter can point at a loopback endpoint.
+///
+/// A non-loopback `GRIDCRAFT_VLM_ENDPOINT` is refused here; the command then reports that this
+/// host has no recognizer and opens the model panel, describing the model folder it expected.
+pub fn recognizer(root: Option<PathBuf>) -> Option<Arc<dyn MathRecognizer>> {
+    let root = root?;
+    let client: Arc<dyn HttpClient> = Arc::new(LoopbackClient);
+    match LocalVlm::qwen3_vl_2b(&root, endpoint(), client.clone()) {
+        Ok(local) => {
+            let vision = OpenAiVision::with_client(local.endpoint(), None, local.model(), client);
+            Some(Arc::new(VlmMath { local, vision }))
+        }
+        Err(error) => {
+            log::warn!("Ink to Math disabled: {error}");
+            None
+        }
+    }
+}
+
+struct VlmMath {
+    local: LocalVlm,
+    vision: OpenAiVision,
+}
+
+impl VlmMath {
+    /// Checks files and runtime before every recognition, so no verification state outlives the
+    /// conversion that asked for it.
+    fn verify(&self) -> MathModelStatus {
+        let status = self.local.status();
+        let mut problem = status.problem.unwrap_or_else(|| match status.state {
+            ModelState::Ready => String::new(),
+            ModelState::Absent => "the model folder is empty".into(),
+            ModelState::Incomplete => "one or more model files are missing".into(),
+            ModelState::Corrupt => "a model file or its manifest is damaged".into(),
+        });
+        let mut ready = status.state == ModelState::Ready;
+        if ready && !endpoint_reachable(self.local.endpoint()) {
+            problem = server_problem(self.local.endpoint(), None);
+            ready = false;
+        }
+        MathModelStatus {
+            name: self.local.manifest().name.clone(),
+            folder: Some(self.local.dir().to_path_buf()),
+            ready,
+            problem: (!problem.is_empty()).then_some(problem),
+        }
+    }
+}
+
+impl MathRecognizer for VlmMath {
+    fn model_name(&self) -> String {
+        self.local.manifest().name.clone()
+    }
+
+    fn status(&self) -> MathModelStatus {
+        self.verify()
+    }
+
+    fn recognize(&self, ink: &InkRaster) -> Result<String, MathRecognizeError> {
+        let status = self.verify();
+        if !status.ready {
+            return Err(MathRecognizeError::ModelNotReady { folder: status.folder_display(), problem: status.problem_text() });
+        }
+        let png = ink.to_png().map_err(|error| MathRecognizeError::Refused(error.into()))?;
+        let request = VisionRequest { image: &png, media_type: "image/png", prompt: MATH_PROMPT };
+        map_vlm_error(self.local.endpoint(), self.local.dir(), self.vision.recognize(&request))
+    }
+
+    fn setup_help(&self) -> Option<&'static str> {
+        Some(SETUP_HELP)
+    }
+}
+
+/// A request failure is not proof that the server stopped: keep the endpoint and the underlying
+/// detail so the panel can explain any HTTP error, not just a transport failure.
+fn map_vlm_error(endpoint: &str, folder: &Path, result: Result<String, VlmError>) -> Result<String, MathRecognizeError> {
+    match result {
+        Ok(latex) => Ok(latex),
+        Err(VlmError::Http(message)) => {
+            Err(MathRecognizeError::ModelNotReady { folder: folder.display().to_string(), problem: request_problem(endpoint, &message) })
+        }
+        Err(error) => Err(MathRecognizeError::Refused(error.to_string())),
+    }
+}
+
+/// The loopback transport: ureq with environment proxies explicitly disabled, so a configured
+/// `HTTP_PROXY`/`ALL_PROXY` can never receive the ink image.
+#[derive(Clone, Copy, Debug, Default)]
+struct LoopbackClient;
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_send_request(Some(Duration::from_secs(30)))
+        .timeout_send_body(Some(Duration::from_secs(60)))
+        .timeout_recv_response(Some(Duration::from_secs(300)))
+        .timeout_recv_body(Some(Duration::from_secs(300)))
+        .build()
+        .into()
+}
+
+fn request_error(error: ureq::Error) -> HttpError {
+    match error {
+        ureq::Error::StatusCode(401 | 403) => HttpError::new("authentication failed — check the API token"),
+        ureq::Error::StatusCode(404) => HttpError::new("model or endpoint not found — check both fields"),
+        ureq::Error::StatusCode(code) => HttpError::new(format!("HTTP {code}")),
+        other => HttpError::new(other.to_string()),
+    }
+}
+
+impl HttpClient for LoopbackClient {
+    fn post_json(&self, url: &str, bearer: Option<&str>, body: &[u8], max_response: usize) -> Result<Vec<u8>, HttpError> {
+        let mut request = agent().post(url).header("Content-Type", "application/json");
+        if let Some(token) = bearer.filter(|token| !token.is_empty()) {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let mut response = request.send(body).map_err(request_error)?;
+        let limit = u64::try_from(max_response).unwrap_or(u64::MAX);
+        response.body_mut().with_config().limit(limit).read_to_vec().map_err(|error| HttpError::new(format!("the reply could not be read: {error}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_probe_distinguishes_a_running_loopback_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+        let port = listener.local_addr().expect("address").port();
+        let endpoint = format!("http://127.0.0.1:{port}/v1");
+        assert!(endpoint_reachable(&format!("{endpoint} ")), "a trailing space is trimmed before probing");
+        assert!(endpoint_reachable(&endpoint), "a listening loopback server is reachable");
+        drop(listener);
+        assert!(!endpoint_reachable(&endpoint), "a stopped server is not ready");
+    }
+
+    #[test]
+    fn endpoint_parsing_defaults_ports_and_trims_whitespace() {
+        assert_eq!(endpoint_socket(" http://127.0.0.1:8080 /v1 "), Some(("127.0.0.1", 8080)));
+        assert_eq!(endpoint_socket("http://[::1]/v1"), Some(("::1", 80)));
+        assert_eq!(endpoint_socket("https://[::1]/v1"), Some(("::1", 443)));
+    }
+
+    #[test]
+    fn request_errors_keep_transport_details_without_claiming_the_server_is_down() {
+        let endpoint = "http://127.0.0.1:8080/v1";
+        for detail in ["connection refused", "HTTP 404"] {
+            let error = map_vlm_error(endpoint, Path::new("models"), Err(VlmError::Http(detail.into())))
+                .expect_err("a request failure keeps the folder in the error");
+            let MathRecognizeError::ModelNotReady { folder, problem } = error else { panic!("{error:?}") };
+            assert_eq!(folder, "models");
+            assert!(problem.contains(endpoint), "{problem} names the endpoint");
+            assert!(problem.contains(detail), "{problem} keeps the transport detail");
+            assert!(problem.contains("llama-server"), "{problem} says where to look");
+            assert!(!problem.contains("is not running"), "{problem} does not invent a stopped server");
+        }
+    }
+
+    #[derive(Default)]
+    struct JsonHttp {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl HttpClient for JsonHttp {
+        fn post_json(&self, _url: &str, _bearer: Option<&str>, _body: &[u8], _max_response: usize) -> Result<Vec<u8>, HttpError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(br#"{"choices":[{"finish_reason":"stop","message":{"content":"x"}}]}"#.to_vec())
+        }
+    }
+
+    #[test]
+    fn recognize_rechecks_model_files_after_an_earlier_ready_status() {
+        use std::sync::atomic::Ordering;
+
+        let bytes = b"model bytes";
+        let manifest = craft_ai_vlm::ModelManifest {
+            id: "tiny-model".into(),
+            name: "Tiny".into(),
+            repo: "owner/tiny".into(),
+            revision: "0123456789abcdef".into(),
+            license: "Apache-2.0".into(),
+            source_url: "https://huggingface.co/owner/tiny".into(),
+            files: vec![craft_ai_vlm::ModelFile {
+                name: "model.gguf".into(),
+                bytes: bytes.len() as u64,
+                sha256: craft_ai_vlm::sha256_hex(bytes),
+                url: "https://huggingface.co/owner/tiny/resolve/main/model.gguf".into(),
+            }],
+        };
+        let root = std::env::temp_dir().join(format!("gridcraft-vlm-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(&manifest.id);
+        std::fs::create_dir_all(&dir).expect("model folder");
+        std::fs::write(dir.join("model.gguf"), bytes).expect("model file");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("endpoint listener");
+        let endpoint = format!("http://127.0.0.1:{}/v1", listener.local_addr().expect("address").port());
+        let client = Arc::new(JsonHttp::default());
+        let local = LocalVlm::new(manifest, &root, endpoint, "Tiny", client.clone()).expect("local adapter");
+        let vision = OpenAiVision::with_client(local.endpoint(), None, local.model(), client.clone());
+        let vlm = VlmMath { local, vision };
+        assert!(vlm.status().ready, "the model starts ready");
+
+        // Removing a file between status() and a direct recognize() must not be missed.
+        std::fs::remove_file(dir.join("model.gguf")).expect("remove model file");
+        let error = vlm.recognize(&InkRaster { width: 8, height: 8, luma: vec![255; 64] }).expect_err("the model is now incomplete");
+        let MathRecognizeError::ModelNotReady { problem, .. } = error else { panic!("{error:?}") };
+        assert!(problem.contains("missing"), "{problem}");
+        assert_eq!(client.calls.load(Ordering::SeqCst), 0, "no image reaches the server once the files are gone");
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn loopback_client_ignores_environment_proxies() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        if std::env::var_os("GRIDCRAFT_VLM_PROXY_CHILD").is_some() {
+            let target = std::net::TcpListener::bind("127.0.0.1:0").expect("target listener");
+            let port = target.local_addr().expect("target address").port();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = target.accept().expect("target accepts the direct request");
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body = br#"{"ok":true}"#;
+                let headers =
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                stream.write_all(headers.as_bytes()).expect("headers");
+                stream.write_all(body).expect("body");
+            });
+            let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+            let reply = LoopbackClient.post_json(&url, None, b"{}", 1024).expect("direct loopback request succeeds despite HTTP_PROXY");
+            assert_eq!(reply, br#"{"ok":true}"#);
+            server.join().expect("target server");
+            return;
+        }
+
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").expect("proxy listener");
+        proxy.set_nonblocking(true).expect("nonblocking listener");
+        let proxy_port = proxy.local_addr().expect("proxy address").port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let proxy_thread = std::thread::spawn(move || {
+            while !stop_thread.load(Ordering::Relaxed) {
+                if let Ok((mut stream, _)) = proxy.accept() {
+                    let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
+        let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        command
+            .args(["--exact", "tests::loopback_client_ignores_environment_proxies", "--test-threads=1"])
+            .env("GRIDCRAFT_VLM_PROXY_CHILD", "1")
+            .env("HTTP_PROXY", &proxy_url)
+            .env("http_proxy", &proxy_url)
+            .env("HTTPS_PROXY", &proxy_url)
+            .env("https_proxy", &proxy_url)
+            .env("ALL_PROXY", &proxy_url)
+            .env("all_proxy", &proxy_url)
+            .env("NO_PROXY", "")
+            .env("no_proxy", "");
+        let status = command.status().expect("child test runs");
+        stop.store(true, Ordering::Relaxed);
+        let _ = proxy_thread.join();
+        assert!(status.success(), "the loopback request must reach the target directly, not the configured proxy");
+    }
+}

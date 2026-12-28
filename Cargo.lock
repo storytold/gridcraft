@@ -3001,7 +3001,6 @@ version = "0.20.0"
 dependencies = [
  "arboard",
  "chrono",
- "craft-ai-vlm",
  "craft-automation",
  "craft-control",
  "craft-nightly",
@@ -3015,6 +3014,7 @@ dependencies = [
  "gridcraft-mcp",
  "gridcraft-sandbox",
  "gridcraft-ui-egui",
+ "gridcraft-vlm",
  "image",
  "log",
  "muda",
@@ -3059,6 +3059,7 @@ dependencies = [
  "gridcraft-engine",
  "gridcraft-mcp",
  "gridcraft-sandbox",
+ "gridcraft-vlm",
  "log",
  "quick-xml 0.42.0",
  "serde_json",
@@ -3153,6 +3154,7 @@ dependencies = [
  "craft-ui",
  "egui",
  "gridcraft-engine",
+ "gridcraft-vlm",
  "log",
  "serde_json",
 ]
@@ -3233,6 +3235,16 @@ dependencies = [
  "web-sys",
  "web-time",
  "zbus",
+]
+
+[[package]]
+name = "gridcraft-vlm"
+version = "0.20.0"
+dependencies = [
+ "craft-ai-vlm",
+ "gridcraft-engine",
+ "log",
+ "ureq",
 ]
 
 [[package]]

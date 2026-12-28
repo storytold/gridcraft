@@ -203,14 +203,22 @@ fn exec(s: &mut Session, id: &str, params: Value) -> Result<Value, String> {
     r
 }
 
+/// Installs the local Ink to Math adapter on a headless session, as the desktop app does; the
+/// model root is `GRIDCRAFT_INK_MATH_MODEL_DIR` or the shared settings folder's `models`.
+fn math_ready(mut s: Session) -> Session {
+    let default_root = gridcraft_mcp::agents::settings_dir().map(|dir| dir.join("models"));
+    gridcraft_vlm::install_default(&mut s, default_root);
+    s
+}
+
 fn open(path: &str) -> Result<Session, String> {
-    let mut s = Session::new();
+    let mut s = math_ready(Session::new());
     exec(&mut s, "file.open", json!({"path": path}))?;
     Ok(s)
 }
 
 fn blank() -> Session {
-    let mut s = Session::new();
+    let mut s = math_ready(Session::new());
     s.new_workbook();
     s
 }
@@ -459,7 +467,7 @@ fn run(args: &[String]) -> Result<(), String> {
         (Some(_), Some(_)) => return Err("give --in or --sample, not both".into()),
         (Some(p), None) => open(p)?,
         (None, Some(name)) => {
-            let mut s = Session::new();
+            let mut s = math_ready(Session::new());
             exec(&mut s, "file.new", json!({"sample": name}))?;
             s
         }
@@ -635,7 +643,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
                 Ok(match (a.opt("in"), a.opt("sample")) {
                     (Some(p), _) => open(p)?,
                     (None, Some(name)) => {
-                        let mut s = Session::new();
+                        let mut s = math_ready(Session::new());
                         exec(&mut s, "file.new", json!({"sample": name}))?;
                         s
                     }

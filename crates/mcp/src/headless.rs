@@ -30,11 +30,14 @@ impl Headless {
     pub fn new() -> Self {
         let mut session = Session::new();
         session.new_workbook();
-        Self { session, roots: None }
+        Self::with_session(session)
     }
 
-    /// A session wrapping an existing one (e.g. with a file already open).
-    pub fn with_session(session: Session) -> Self {
+    /// A session wrapping an existing one (e.g. with a file already open). A headless session
+    /// installs the local Ink to Math adapter by default, so installing the model repairs it.
+    pub fn with_session(mut session: Session) -> Self {
+        let default_root = crate::agents::settings_dir().map(|dir| dir.join("models"));
+        gridcraft_vlm::install_default(&mut session, default_root);
         Self { session, roots: None }
     }
 

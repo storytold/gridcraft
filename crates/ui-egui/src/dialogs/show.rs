@@ -263,20 +263,27 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "inkMathModel" => {
                     let folder = d.values.get("folder").and_then(Json::as_str).unwrap_or_default().to_string();
                     let reason = d.values.get("reason").and_then(Json::as_str).unwrap_or_default().to_string();
-                    ui.label(app.ui.language.tr("Ink to Math uses a local handwriting math model. GridCraft never downloads model weights at startup; the recognizer only talks to a loopback server on this machine."));
-                    ui.add_space(6.0);
+                    // Only a host that supplies local repair steps (the desktop adapter) names a
+                    // model folder and install steps; other hosts show their readiness reason.
+                    let setup = app.session.math_recognizer().and_then(|recognizer| recognizer.setup_help());
+                    if setup.is_some() {
+                        ui.label(app.ui.language.tr("Ink to Math uses a local handwriting math model. GridCraft never downloads model weights at startup; the recognizer only talks to a loopback server on this machine."));
+                        ui.add_space(6.0);
+                    }
                     if !reason.is_empty() {
                         ui.label(egui::RichText::new(reason).color(crate::theme::Tokens::get(ui.ctx()).text_dim));
+                        ui.add_space(6.0);
                     }
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(app.ui.language.tr("Model folder")).strong());
-                    ui.add(egui::Label::new(egui::RichText::new(folder.as_str()).monospace()).wrap());
-                    if !folder.is_empty() && ui.button(app.ui.language.tr("Copy Folder Path")).clicked() {
-                        ui.ctx().copy_text(folder.clone());
+                    if let Some(setup) = setup {
+                        ui.label(egui::RichText::new(app.ui.language.tr("Model folder")).strong());
+                        ui.add(egui::Label::new(egui::RichText::new(folder.as_str()).monospace()).wrap());
+                        if !folder.is_empty() && ui.button(app.ui.language.tr("Copy Folder Path")).clicked() {
+                            ui.ctx().copy_text(folder.clone());
+                        }
+                        ui.add_space(6.0);
+                        ui.label(app.ui.language.tr(setup));
+                        ui.add_space(6.0);
                     }
-                    ui.add_space(6.0);
-                    ui.label(app.ui.language.tr("Install Qwen3VL-2B-Instruct-Q4_K_M.gguf and mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf in this folder, then start a compatible llama-server at the configured endpoint (GRIDCRAFT_VLM_ENDPOINT, default http://127.0.0.1:8080/v1). GridCraft does not start the server. Choose Ink to Math again."));
-                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button(app.ui.language.tr("Close")).clicked() {
                             open = false;
@@ -810,4 +817,60 @@ fn page_order_preview(ui: &mut egui::Ui, order: PageOrder) {
     let d = (to - from).normalized();
     let n = vec2(-d.y, d.x);
     p.add(egui::Shape::convex_polygon(vec![to, to - d * 6.0 + n * 3.5, to - d * 6.0 - n * 3.5], t.accent, egui::Stroke::NONE));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ink_math_panel_shows_setup_steps_only_when_the_adapter_provides_them() {
+        use egui_kittest::kittest::Queryable;
+
+        use super::{Dialog, SheetApp, json, vec2};
+        use crate::Services;
+        use gridcraft_engine::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
+
+        struct Adapter(Option<&'static str>);
+        impl MathRecognizer for Adapter {
+            fn model_name(&self) -> String {
+                "Adapter".into()
+            }
+            fn status(&self) -> MathModelStatus {
+                MathModelStatus::not_ready("Adapter", None, "the model folder is empty")
+            }
+            fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+                Err(MathRecognizeError::Unavailable("not used".into()))
+            }
+            fn setup_help(&self) -> Option<&'static str> {
+                self.0
+            }
+        }
+
+        let panel = |recognizer: Option<std::sync::Arc<dyn MathRecognizer>>| {
+            let mut session = gridcraft_engine::Session::new();
+            session.new_workbook();
+            if let Some(recognizer) = recognizer {
+                session.set_math_recognizer(Some(recognizer));
+            }
+            let mut app = SheetApp::new(session, Services::default());
+            app.dialog = Some(Dialog::custom(
+                "inkMathModel",
+                "Ink to Math Model",
+                json!({"folder": "/models/qwen3-vl", "reason": "the model folder is empty"}),
+            ));
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(900.0, 600.0))
+                .build_ui_state(|ui, app: &mut SheetApp| crate::dialogs::show(app, ui.ctx()), app);
+            h.run_steps(2);
+            h
+        };
+
+        let web = panel(None);
+        assert!(web.query_by_label("the model folder is empty").is_some(), "the host's reason is shown");
+        assert!(web.query_by_label("Model folder").is_none(), "no desktop folder instructions without an adapter");
+        assert!(web.query_by_label_contains("Install Qwen3VL").is_none(), "no desktop install steps on the web");
+
+        let desktop = panel(Some(std::sync::Arc::new(Adapter(Some("Install the GGUF pair here.")))));
+        assert!(desktop.query_by_label("Model folder").is_some(), "the adapter shows its folder");
+        assert!(desktop.query_by_label("Install the GGUF pair here.").is_some(), "the adapter's setup steps are shown");
+    }
 }

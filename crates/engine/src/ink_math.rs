@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use crate::Session;
 
-/// Environment variable a headless caller (CLI, MCP) uses to name the model folder.
+/// Environment variable a headless caller (CLI, MCP) uses to name the models root folder
+/// (the parent of the model's own folder, the desktop's `models` directory).
 pub const MODEL_DIR_ENV: &str = "GRIDCRAFT_INK_MATH_MODEL_DIR";
 /// Most points one ink stroke may carry into the raster (the stroke command's own cap).
 pub const MAX_POINTS: usize = 20_000;
@@ -151,6 +152,12 @@ pub trait MathRecognizer: Send + Sync {
     fn status(&self) -> MathModelStatus;
     /// Recognises the equation drawn in `ink`, returning LaTeX source.
     fn recognize(&self, ink: &InkRaster) -> Result<String, MathRecognizeError>;
+    /// Local repair steps for the model panel when this recognizer's model is not ready (the
+    /// desktop adapter names its model files and llama-server). `None` when the host cannot
+    /// repair it locally, so the panel shows the readiness reason alone.
+    fn setup_help(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -204,7 +211,7 @@ impl MathModelStatus {
     }
 }
 
-/// The folder the session (or `GRIDCRAFT_INK_MATH_MODEL_DIR`) names, for a host that has no
+/// The folder the session names (else the configured models root), for a host that has no
 /// recognizer and therefore no model status of its own.
 pub fn session_model_folder(session: &Session) -> String {
     session
@@ -214,14 +221,15 @@ pub fn session_model_folder(session: &Session) -> String {
         .unwrap_or_else(|| format!("models (set {MODEL_DIR_ENV})"))
 }
 
-/// The folder `GRIDCRAFT_INK_MATH_MODEL_DIR` names, if it is set and not empty.
+/// The models root `GRIDCRAFT_INK_MATH_MODEL_DIR` names, if it is set and not empty.
 pub fn model_dir_from_env() -> Option<PathBuf> {
     std::env::var_os(MODEL_DIR_ENV).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 impl Session {
-    /// Names the folder that holds the Ink to Math model. Front ends set it from their data
-    /// folder; headless callers can use [`model_dir_from_env`].
+    /// Names the exact folder that holds the Ink to Math model. Front ends set it from their
+    /// data folder (or the resolved models root); headless callers can install the local
+    /// adapter with the host crate's helper, which uses [`model_dir_from_env`].
     pub fn set_math_model_dir(&mut self, dir: Option<PathBuf>) {
         self.math_model_dir = dir;
     }

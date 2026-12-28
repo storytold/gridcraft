@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Ink to Math",
             ["Draw", "Convert"],
             None,
-            "{id?|points?: [[x,y],…], color?: hex} converts ink (default: the selected stroke, or the last) into an equation with the installed local handwriting math model",
+            "{id?|points?: [[x,y],…], color?: hex} converts ink (default: the selected stroke, or the last) into an equation with the installed local handwriting math model; replaying this command re-runs recognition",
             has_doc,
             ink_to_math
         ),
@@ -194,11 +194,7 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
     let source = ink_source(s, p, CMD)?;
     let Some(recognizer) = s.math_recognizer().cloned() else {
         let folder = ink_math::session_model_folder(s);
-        ask_for_model(
-            s,
-            &folder,
-            "This build has no local handwriting math recognizer. Install a GridCraft build with the vision adapter and put its model in the folder below.",
-        );
+        ask_for_model(s, &folder, "This host has no local handwriting math recognizer installed, so Ink to Math can't convert ink here.");
         return Err(EngineError::MathRecognizerUnavailable { folder });
     };
     let status = recognizer.status();
@@ -284,7 +280,7 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
         if points.len() < 2 {
             return Err(bad(cmd, "the ink stroke has no points to recognize"));
         }
-        return Ok(InkSource { id: Some(id), points, anchor: ink.anchor, line: ink.line });
+        return Ok(InkSource { id: Some(id), points, anchor: ink.anchor, line: ink_line(p, cmd, ink.line)? });
     }
     if let Some(points) = points_param(p, cmd)? {
         let (min_x, min_y, max_x, max_y) = bounds(&points);
@@ -295,11 +291,7 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
         let dx = (f64::from(origin_x) - sh.col_left(cell.col)) as f32;
         let dy = (f64::from(origin_y) - sh.row_top(cell.row)) as f32;
         let local = points.iter().map(|q| [q[0] - origin_x, q[1] - origin_y]).collect();
-        let line = match str_param(p, "color") {
-            Some("auto") => Color::Auto,
-            Some(c) => Color::from_hex(c).ok_or_else(|| bad(cmd, "`color` must be a hex colour such as \"#1F4E79\", or \"auto\""))?,
-            None => Color::from_hex(&s.draw_color).unwrap_or(Color::rgb(0x1F, 0x5F, 0xC9)),
-        };
+        let line = ink_line(p, cmd, Color::from_hex(&s.draw_color).unwrap_or(Color::rgb(0x1F, 0x5F, 0xC9)))?;
         return Ok(InkSource {
             id: None,
             points: local,
@@ -315,7 +307,17 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
     if points.len() < 2 {
         return Err(bad(cmd, "the ink stroke has no points to recognize"));
     }
-    Ok(InkSource { id: Some(ink.id), points, anchor: ink.anchor, line: ink.line })
+    Ok(InkSource { id: Some(ink.id), points, anchor: ink.anchor, line: ink_line(p, cmd, ink.line)? })
+}
+
+/// The equation's line colour: an explicit `color` (hex or `auto`) overrides the default, which
+/// is the stored stroke's own line for `{id}`/last-stroke input or the pen colour for `{points}`.
+fn ink_line(p: &Json, cmd: &str, default: Color) -> Result<Color> {
+    match str_param(p, "color") {
+        Some("auto") => Ok(Color::Auto),
+        Some(c) => Color::from_hex(c).ok_or_else(|| bad(cmd, "`color` must be a hex colour such as \"#1F4E79\", or \"auto\"")),
+        None => Ok(default),
+    }
 }
 
 fn points_param(p: &Json, cmd: &str) -> Result<Option<Vec<[f32; 2]>>> {

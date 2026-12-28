@@ -1,0 +1,18 @@
+[package]
+name = "gridcraft-vlm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local vision-language adapter for Ink to Math (craft-ai-vlm bridge)"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+gridcraft-engine = { workspace = true }
+# The local handwriting-math vision adapter (craft-libs#6449). This crate owns the model root
+# and the llama.cpp endpoint; the engine stays network-free.
+craft-ai-vlm = { workspace = true, features = ["local"] }
+log = { workspace = true }
+ureq = { workspace = true }
