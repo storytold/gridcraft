@@ -1092,7 +1092,8 @@ mod text_effects_tests {
             ..Default::default()
         };
         assert!(!text_effects_clearable(&format, ChartElement::DataLabels, 1), "the point inherits the label-wide shadow");
-        assert!(!text_effects_clearable(&format, ChartElement::DataLabels, 0), "the chart-wide label block inherits its role");
+        // The chart-wide label block holds the shadow itself: clearing it removes the shadow.
+        assert!(text_effects_clearable(&format, ChartElement::DataLabels, 0), "the label-wide block owns the shadow");
         // A shadow on the data_labels text role is inherited by the chart-wide label block.
         let mut role_only = ChartFormat::default();
         role_only.text.insert("data_labels".into(), ChartTextFormat { effects: shadow.clone(), ..Default::default() });

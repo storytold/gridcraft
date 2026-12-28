@@ -29,6 +29,9 @@ mod view;
 impl SheetApp {
     /// Constructs a `SheetApp` with default UI, grid, printing, control and screenshot state and the caller's session and services.
     pub fn new(session: Session, services: Services) -> SheetApp {
+        // The per-window fields start out as the first active window's state: recording that
+        // window lets the first switch park them, as every later switch does.
+        let ui_window = session.active_window();
         SheetApp {
             session,
             ui: UiState::default(),
@@ -102,7 +105,7 @@ impl SheetApp {
             viewport_commands: Vec::new(),
             bring_forward: false,
             open_switch_windows: false,
-            ui_window: None,
+            ui_window,
             parked: HashMap::new(),
             native_windows: false,
             arrange_windows: None,
