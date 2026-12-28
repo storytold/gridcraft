@@ -198,11 +198,19 @@ fn mcp_model_loads_are_confined_to_the_read_root() {
             )
             .unwrap();
         }
-        writeln!(
-            stdin,
-            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"execute_command","arguments":{{"command":"dataModel.load","params":{{"json":{model}}}}}}}}}"#
-        )
-        .unwrap();
+        let inline = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "execute_command",
+                "arguments": {
+                    "command": "dataModel.load",
+                    "params": {"json": model}
+                }
+            }
+        });
+        writeln!(stdin, "{inline}").unwrap();
     }
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
