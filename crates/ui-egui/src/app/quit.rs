@@ -197,7 +197,12 @@ impl SheetApp {
 
     /// Hands the workbook, encoded as `format`, to the browser.
     pub(super) fn download_workbook(&mut self, format: &str, save_as: bool) {
-        match self.run("file.saveBytes", json!({"format": format})) {
+        // The acknowledgment records the bytes as a delivered saved
+        // copy, so only encode them when a deliverer will take them.
+        if self.services.host_save_as.as_ref().filter(|_| save_as).or(self.services.download.as_ref()).is_none() {
+            return;
+        }
+        match self.run("file.saveBytes", json!({"format": format, "acknowledge": true})) {
             Ok(r) => {
                 let deliver = self.services.host_save_as.as_ref().filter(|_| save_as).or(self.services.download.as_ref());
                 if let Some(deliver) = deliver

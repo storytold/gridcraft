@@ -257,25 +257,43 @@ fn objects_param(p: &Json, cmd: &str) -> Result<Vec<ObjRef>> {
     Ok(out)
 }
 
+/// The object `o` names, by identity: an equation named as a `shape`
+/// (the alias the single-object commands have always accepted) is the
+/// equation, so references to it under both kinds name one object.
+fn canonical_ref(sh: &crate::model::Sheet, o: ObjRef) -> ObjRef {
+    if o.kind == ObjKind::Shape && sh.shapes.iter().any(|x| x.id == o.id && x.kind == ShapeKind::Equation) {
+        ObjRef::new(ObjKind::Equation, o.id)
+    } else {
+        o
+    }
+}
+
 /// Checks every object `refs` names on the active sheet before a command changes anything: each
 /// must exist under its kind, and a locked form control on a protected sheet stays as it is, as
-/// for the single-object commands. Returns the sheet index.
-fn check_objects(s: &Session, refs: &[ObjRef], cmd: &str) -> Result<usize> {
+/// for the single-object commands. Returns the sheet index and the references canonicalised by
+/// object identity, deduplicated: an equation named as both `shape` and `equation` is one
+/// object, copied, cut, deleted or moved once, never twice.
+fn check_objects(s: &Session, refs: &[ObjRef], cmd: &str) -> Result<(usize, Vec<ObjRef>)> {
     let d = s.doc()?;
     let sheet = d.wb.active_sheet();
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let mut canonical: Vec<ObjRef> = Vec::with_capacity(refs.len());
     for o in refs {
         if !sh.has_object(*o) {
             return Err(bad(cmd, "no such object"));
         }
+        let o = canonical_ref(sh, *o);
+        if !canonical.contains(&o) {
+            canonical.push(o);
+        }
     }
     for kind in ObjKind::ALL {
-        let ids: Vec<u32> = refs.iter().filter(|o| o.kind == kind).map(|o| o.id).collect();
+        let ids: Vec<u32> = canonical.iter().filter(|o| o.kind == kind).map(|o| o.id).collect();
         if !ids.is_empty() {
             crate::cmd::controls::check_objects_unlocked(s, sheet, kind, &ids)?;
         }
     }
-    Ok(sheet)
+    Ok((sheet, canonical))
 }
 
 /// Clones of the objects `refs` names on `sheet`, in the order named. The caller checks the
@@ -320,12 +338,13 @@ fn insert_copies(
     s: &mut Session,
     sheet: usize,
     objects: &[crate::CopiedObject],
-    macros: &[crate::model::Macro],
+    carried: (&[crate::model::Macro], &[String]),
     dx: f32,
     dy: f32,
     cmd: &str,
 ) -> Result<Vec<ObjRef>> {
     use crate::CopiedObject;
+    let (macros, missing_macros) = carried;
     // A slicer binds to a table on its own sheet (it holds no source sheet), so one copied
     // to a sheet without that table would be a dead card. Refuse the whole set before
     // anything is inserted; the clipboard keeps the copy for a paste on the right sheet.
@@ -430,6 +449,28 @@ fn insert_copies(
             crate::macros::check(&installed).map_err(|e| bad(cmd, format!("the button's macro `{}` can't come with it: {e}", mac.name)))?;
             installs.push(installed);
         }
+        // A copied button whose macro the source workbook did not define
+        // brought no definition with it: when this workbook defines that
+        // name, keeping it would silently bind the button to this
+        // workbook's unrelated macro. Point it at a fresh name no macro
+        // defines instead, so the binding stays unresolved, as it was.
+        for name in missing_macros {
+            if renames.iter().any(|(from, _)| from.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            if !taken(name, &installs) {
+                continue;
+            }
+            for n in 2.. {
+                let suffix = format!(" ({n})");
+                let base: String = name.chars().take(crate::model::MAX_MACRO_NAME.saturating_sub(suffix.chars().count())).collect();
+                let fresh = format!("{base}{suffix}");
+                if !taken(&fresh, &installs) && !renames.iter().any(|(_, to)| to.eq_ignore_ascii_case(&fresh)) {
+                    renames.push((name.clone(), fresh));
+                    break;
+                }
+            }
+        }
         // Macros kept in a newer format count towards the limit too: a save writes
         // them with the readable ones, and the next open keeps only the limit.
         if crate::macros::count(dest_wb) + installs.len() > crate::model::MAX_MACROS {
@@ -511,10 +552,10 @@ fn insert_copies(
 /// (12 each by default), as one undo step. Replies `{objects: [{kind, id}, …]}` with the copies.
 pub(super) fn duplicate_objects(s: &mut Session, p: &Json) -> Result<Json> {
     let refs = objects_param(p, "object.duplicate")?;
-    let sheet = check_objects(s, &refs, "object.duplicate")?;
+    let (sheet, refs) = check_objects(s, &refs, "object.duplicate")?;
     let copies = clone_objects(s, sheet, &refs, "object.duplicate")?;
     let (dx, dy) = offset_param(p);
-    let made = insert_copies(s, sheet, &copies, &[], dx, dy, "object.duplicate")?;
+    let made = insert_copies(s, sheet, &copies, (&[], &[]), dx, dy, "object.duplicate")?;
     Ok(json!({"objects": made}))
 }
 
@@ -524,7 +565,7 @@ pub(super) fn duplicate_objects(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
     s.check_authored_clipboard_replace("object.copy")?;
     let refs = objects_param(p, "object.copy")?;
-    let sheet = check_objects(s, &refs, "object.copy")?;
+    let (sheet, refs) = check_objects(s, &refs, "object.copy")?;
     let copies = clone_objects(s, sheet, &refs, "object.copy")?;
     let cut = bool_param(p, "cut").unwrap_or(false);
     if cut {
@@ -540,13 +581,19 @@ pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
     // The macros the copied buttons run come with them, so a paste into another
     // workbook can install the very macro each button referred to.
     let mut macros: Vec<crate::model::Macro> = Vec::new();
+    let mut missing_macros: Vec<String> = Vec::new();
     for copy in &copies {
         if let crate::CopiedObject::Control(control) = copy
             && let Some(crate::model::ControlAction::Macro { name, .. }) = &control.action
             && !macros.iter().any(|m| m.name.eq_ignore_ascii_case(name))
-            && let Some(mac) = s.doc()?.wb.macros.iter().find(|m| m.name.eq_ignore_ascii_case(name))
+            && !missing_macros.iter().any(|m| m.eq_ignore_ascii_case(name))
         {
-            macros.push(mac.clone());
+            match s.doc()?.wb.macros.iter().find(|m| m.name.eq_ignore_ascii_case(name)) {
+                Some(mac) => macros.push(mac.clone()),
+                // No definition to carry: remember the dangling name, so
+                // a destination defining it does not capture the button.
+                None => missing_macros.push(name.clone()),
+            }
         }
     }
     let cut_from = if cut { Some((source_doc, s.next_object_cut_id())) } else { None };
@@ -555,7 +602,7 @@ pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
     s.clipboard = None;
     s.undone_object_cut = None;
     s.recovered_object_cuts.clear();
-    s.object_clipboard = Some(crate::ObjectClipboard { id, source_doc, macros, objects: copies, cut, pastes: 0, trust, cut_from });
+    s.object_clipboard = Some(crate::ObjectClipboard { id, source_doc, macros, missing_macros, objects: copies, cut, pastes: 0, trust, cut_from });
     if let Some((doc, cut_id)) = cut_from {
         // Recorded now, not read back from the clipboard when the command or
         // group ends: a paste in the same group may consume it first, and the
@@ -626,8 +673,15 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
             if !record_clip.cut_from.is_some_and(|(_, id)| id == cut_id) {
                 continue;
             }
-            if claim {
-                already_accepted = true;
+            if claim.is_some() {
+                // A retained claim is the transfer standing durably —
+                // in a closed destination's file, or in a downloaded
+                // copy. Pasting back into that same destination (its
+                // insertion undone since the download) recreates its
+                // own copy; anywhere else would duplicate it.
+                if doc != here {
+                    already_accepted = true;
+                }
                 continue;
             }
             if let Some(d) = s.docs.iter().find(|d| d.uid == doc) {
@@ -659,8 +713,10 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
     };
     // Within the source workbook the buttons' macros are already there; into another
     // workbook the carried definitions are installed with the objects.
-    let macros: &[crate::model::Macro] = if clip.source_doc == s.doc()?.uid { &[] } else { &clip.macros };
-    let made = insert_copies(s, sheet, &clip.objects, macros, dx, dy, "object.paste")?;
+    let same_workbook = clip.source_doc == s.doc()?.uid;
+    let macros: &[crate::model::Macro] = if same_workbook { &[] } else { &clip.macros };
+    let missing_macros: &[String] = if same_workbook { &[] } else { &clip.missing_macros };
+    let made = insert_copies(s, sheet, &clip.objects, (macros, missing_macros), dx, dy, "object.paste")?;
     // A pasted form button carries its action: from an untrusted file it leaves the
     // destination untrusted, as a non-passive cell paste does. Passive objects (a picture,
     // a shape, a chart) carry nothing that runs and leave the trust alone.
@@ -684,7 +740,14 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
         // Kept at session level as well as with the undo step: history is
         // bounded, and closing this workbook without saving must retract
         // every unsaved acceptance, not only those still in its history.
-        s.transfer_pastes.push(crate::TransferPaste { doc, clip: clip.clone(), inserted: made.clone(), seq: s.clipboard_seq });
+        s.transfer_pastes.push(crate::TransferPaste {
+            doc,
+            clip: clip.clone(),
+            inserted: made.clone(),
+            seq: s.clipboard_seq,
+            path: None,
+            exported: false,
+        });
         s.pending_paste_cuts.push(crate::PendingPaste { doc, clip, inserted: made.clone(), seq: s.clipboard_seq, groups });
     } else if let Some(clip) = &mut s.object_clipboard {
         clip.pastes = clip.pastes.saturating_add(1);
@@ -694,7 +757,7 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
 
 pub(super) fn delete_object(s: &mut Session, p: &Json) -> Result<Json> {
     let refs = objects_param(p, "object.delete")?;
-    let sheet = check_objects(s, &refs, "object.delete")?;
+    let (sheet, refs) = check_objects(s, &refs, "object.delete")?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         for o in &refs {
@@ -736,7 +799,21 @@ pub(super) fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         let refs: Vec<ObjRef> = moves.iter().map(|m| m.0).collect();
-        let sheet = check_objects(s, &refs, "object.move")?;
+        let (sheet, _) = check_objects(s, &refs, "object.move")?;
+        // Canonicalise by identity and deduplicate again: an equation
+        // named as both `shape` and `equation` moves once, to the last
+        // place it names.
+        if let Some(sh) = s.doc()?.wb.sheet(sheet) {
+            let mut deduped: Vec<ObjectMove> = Vec::with_capacity(moves.len());
+            for (o, at, dx, dy) in moves {
+                let mv = (canonical_ref(sh, o), at, dx, dy);
+                match deduped.iter_mut().find(|m| m.0 == mv.0) {
+                    Some(slot) => *slot = mv,
+                    None => deduped.push(mv),
+                }
+            }
+            moves = deduped;
+        }
         return edit(s, |cx| {
             let sh = cx.sheet_mut(sheet)?;
             for (o, at, dx, dy) in &moves {

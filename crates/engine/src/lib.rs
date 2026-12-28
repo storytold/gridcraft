@@ -160,6 +160,25 @@ pub(crate) struct TransferPaste {
     pub(crate) clip: ObjectClipboard,
     pub(crate) inserted: Vec<model::ObjRef>,
     pub(crate) seq: u64,
+    /// For a retained saved-destination claim: the destination file that
+    /// holds the insertion, so reopening that file and saving the removal
+    /// there releases the claim. `None` for a registry entry and for an
+    /// exported-bytes claim, whose copy the session cannot follow.
+    pub(crate) path: Option<String>,
+    /// The insertion was handed out as encoded workbook bytes the host
+    /// acknowledged delivering (a browser download): that copy is durable
+    /// outside the session, so the claim stands like a saved file's, and
+    /// saving a removal in the live destination does not release it.
+    pub(crate) exported: bool,
+}
+
+/// How a retained claim's insertion became durable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaimKind {
+    /// Saved in the destination's file, which has since closed.
+    SavedFile,
+    /// Handed out as acknowledged encoded bytes (a browser download).
+    Exported,
 }
 
 /// A cut waiting to be tied to the undo step that removed its originals. Recorded
@@ -182,7 +201,7 @@ pub(crate) struct PendingCut {
 /// The identities of what the session clipboard holds: the cell copy, the object copy
 /// (with its paste count) and a suspended cut. A new copy gets a new identity, so a
 /// change of contents is told from the same contents restored.
-pub(crate) type ClipboardIds = (Option<u64>, Option<(u64, u32)>, Option<u64>);
+pub(crate) type ClipboardIds = (Option<u64>, Option<(u64, u32)>, Option<u64>, Vec<u64>);
 
 /// An undo group opened with [`Session::group_begin`]. Hand it back to [`Session::group_end`]
 /// (keep the changes as one undo step) or [`Session::group_rollback`] (undo them all).
@@ -326,6 +345,11 @@ pub struct ObjectClipboard {
     /// has a different macro of the same name), so a button never silently runs whatever
     /// macro of that name the destination happens to hold.
     pub(crate) macros: Vec<model::Macro>,
+    /// Names copied buttons run that the source workbook does not define:
+    /// pasting into another workbook that defines one must not silently
+    /// bind the button to that unrelated macro, so the pasted button is
+    /// pointed at a fresh name no macro defines instead.
+    pub(crate) missing_macros: Vec<String>,
     pub(crate) objects: Vec<CopiedObject>,
     /// A cut pastes once, as in Excel; a copy pastes as often as asked.
     pub(crate) cut: bool,
@@ -344,7 +368,17 @@ pub struct ObjectClipboard {
 
 impl Default for ObjectClipboard {
     fn default() -> Self {
-        ObjectClipboard { id: 0, source_doc: 0, macros: Vec::new(), objects: Vec::new(), cut: false, pastes: 0, trust: Trust::Local, cut_from: None }
+        ObjectClipboard {
+            id: 0,
+            source_doc: 0,
+            macros: Vec::new(),
+            missing_macros: Vec::new(),
+            objects: Vec::new(),
+            cut: false,
+            pastes: 0,
+            trust: Trust::Local,
+            cut_from: None,
+        }
     }
 }
 
@@ -903,6 +937,13 @@ pub struct Session {
     /// originals); dropped when the source closes with the deletion
     /// standing in its saved file.
     pub(crate) saved_destination_claims: Vec<TransferPaste>,
+    /// Cut identities whose source workbook has closed with the deletion
+    /// standing in its saved file: a destination claim retained after that
+    /// close guards nothing (no file holds the originals, and the source
+    /// cannot save or close again), so it is skipped or dropped instead of
+    /// retaining the payload for the session. Kept while a transfer
+    /// record, claim or clipboard still references the cut.
+    pub(crate) closed_source_cuts: std::collections::HashSet<u64>,
     /// The clipboard sequence an explicit clear or replacement left behind
     /// (`edit.clearClipboard`, the host clipboard moving on): close recovery
     /// must not resurrect a cut the person cleared after its paste, however
@@ -1250,36 +1291,125 @@ impl Session {
     /// [`Session::saved_destination_claims`]): a same-workbook transfer
     /// leaves nothing in two files, and a claim already retained for
     /// this destination, cut and insertion is not duplicated.
-    fn retain_saved_destination_claim(&mut self, doc: u64, clip: &ObjectClipboard, inserted: &[model::ObjRef], seq: u64) {
-        let same_workbook = clip.cut_from.is_some_and(|(source, _)| source == doc);
-        let retained = self.saved_destination_claims.iter().any(|c| c.doc == doc && c.clip.cut_from == clip.cut_from && c.inserted == inserted);
+    fn retain_saved_destination_claim(&mut self, d: &DocState, clip: &ObjectClipboard, inserted: &[model::ObjRef], seq: u64) {
+        let same_workbook = clip.cut_from.is_some_and(|(source, _)| source == d.uid);
+        // The source already closed with its deletion saved: the move is
+        // complete in the two files, nothing remains to guard, and
+        // retaining the payload would keep it for the session. An
+        // exported-bytes claim for the same transfer goes too, now that
+        // the destination has closed as well and its payload can no
+        // longer be re-armed by undoing the paste there.
+        if clip.cut_from.is_some_and(|(_, cut_id)| self.closed_source_cuts.contains(&cut_id)) {
+            self.saved_destination_claims.retain(|c| c.clip.cut_from != clip.cut_from || c.inserted != inserted);
+            return;
+        }
+        let retained =
+            self.saved_destination_claims.iter().any(|c| c.doc == d.uid && c.clip.cut_from == clip.cut_from && c.inserted == inserted && !c.exported);
         if !same_workbook && !retained {
-            self.saved_destination_claims.push(TransferPaste { doc, clip: clip.clone(), inserted: inserted.to_vec(), seq });
+            self.saved_destination_claims.push(TransferPaste {
+                doc: d.uid,
+                clip: clip.clone(),
+                inserted: inserted.to_vec(),
+                seq,
+                path: d.path.clone(),
+                exported: false,
+            });
         }
     }
-    /// Closing a workbook discards its unsaved edits, and object transfers
-    /// those edits carried must not outlive the discard: a paste this
-    /// workbook accepted but never saved is not a durable acceptance, so
-    /// its acknowledgment is retracted and its payload returns (pending
-    /// while the originals stand deleted, suspended while an undo restored
-    /// them), instead of the stale acknowledgment blocking every later
-    /// recovery. A pending cut from this workbook whose deletion was never
-    /// saved is cancelled, as its originals are back in the saved workbook;
-    /// a suspended cut whose restoration was never saved becomes pending
-    /// again, as the saved workbook does not hold the originals. Transfers
-    /// the saved workbook already holds stand.
-    fn retract_discarded_transfers(&mut self, d: &DocState) {
-        let ids_before = self.clipboard_ids();
-        // Where the saved workbook stands in the undo chain: edits before
-        // that point are in it, edits from there on are discarded. `None`
-        // when the saved state left the chain (an undo past it, then a new
-        // edit): the objects themselves then tell, by id.
-        let saved_pos = if Arc::ptr_eq(&d.saved, &d.wb) { Some(d.undo.len()) } else { d.undo.iter().position(|e| Arc::ptr_eq(&e.wb, &d.saved)) };
+    /// Records that the host acknowledged handing out `uid`'s workbook as
+    /// encoded full-fidelity bytes (a browser download): every cut
+    /// insertion the workbook currently holds is durable in that copy,
+    /// although the live workbook's saved snapshot never moved, so it
+    /// claims the transfer like a saved destination would. Undoing the
+    /// paste and redirecting the cut, or restoring and saving the
+    /// originals, is then refused beside the downloaded copy.
+    pub(crate) fn record_exported_transfer_claims(&mut self, uid: u64) {
+        let holds = |wb: &Workbook, refs: &[model::ObjRef]| refs.iter().any(|o| wb.sheets.iter().any(|sh| sh.has_object(*o)));
+        for (doc, clip, inserted, _) in self.transfer_records() {
+            if doc != uid || clip.cut_from.is_none_or(|(source, _)| source == doc) {
+                continue;
+            }
+            if !self.docs.iter().find(|d| d.uid == doc).is_some_and(|d| holds(&d.wb, &inserted)) {
+                continue;
+            }
+            let retained = self
+                .saved_destination_claims
+                .iter()
+                .any(|c| c.doc == doc && c.clip.cut_from == clip.cut_from && c.inserted == inserted && c.exported);
+            if !retained {
+                let seq = self.clipboard_seq;
+                self.saved_destination_claims.push(TransferPaste { doc, clip, inserted, seq, path: None, exported: true });
+            }
+        }
+    }
+    /// Releases saved-destination claims whose file no longer holds the
+    /// insertion: the destination file was reopened (a new document id)
+    /// or overwritten by a save, and its saved state now lacks the
+    /// inserted objects, so the documented recovery — delete the copy
+    /// there and save that removal — frees the source again. An
+    /// exported-bytes claim never releases this way: the downloaded
+    /// copy is outside the session and may still be kept.
+    pub(crate) fn release_saved_destination_claims(&mut self) {
+        let same_file = |a: &str, b: &str| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => a == b,
+        };
+        let docs = &self.docs;
+        self.saved_destination_claims.retain(|c| {
+            c.exported
+                || c.path.as_ref().is_none_or(|path| {
+                    !docs.iter().any(|d| {
+                        d.path.as_deref().is_some_and(|open| same_file(open, path))
+                            && !c.inserted.iter().any(|o| d.saved.sheets.iter().any(|sh| sh.has_object(*o)))
+                    })
+                })
+        });
+    }
+    /// Claim bookkeeping as a workbook closes, for the transfers it was
+    /// the source of: remember cuts whose deletion stands in its saved
+    /// file, so a destination closing later retains no claim that guards
+    /// nothing, and drop claims that deletion resolves. A saved file
+    /// that still holds the originals keeps its claim (the close guard
+    /// refuses that close; a direct close must not drop it either). An
+    /// exported-bytes claim whose destination is still open stands even
+    /// then: undoing the paste there could re-arm the payload beside
+    /// the downloaded copy. It drops when that destination closes (see
+    /// [`Session::retain_saved_destination_claim`]).
+    fn resolve_claims_on_source_close(&mut self, d: &DocState) {
         let saved_holds = |refs: &[model::ObjRef]| refs.iter().any(|o| d.saved.sheets.iter().any(|sh| sh.has_object(*o)));
-        let current_holds = |refs: &[model::ObjRef]| refs.iter().any(|o| d.wb.sheets.iter().any(|sh| sh.has_object(*o)));
+        for clip in self
+            .transfer_pastes
+            .iter()
+            .map(|t| &t.clip)
+            .chain(self.saved_destination_claims.iter().map(|c| &c.clip))
+            .chain(self.object_clipboard.iter())
+            .chain(self.undone_object_cut.iter())
+            .chain(self.recovered_object_cuts.iter())
+        {
+            if let Some((source, cut_id)) = clip.cut_from
+                && source == d.uid
+                && !saved_holds(&clip_originals(clip))
+            {
+                self.closed_source_cuts.insert(cut_id);
+            }
+        }
+        let docs = &self.docs;
+        self.saved_destination_claims.retain(|c| {
+            !c.clip.cut_from.is_some_and(|(source, _)| source == d.uid)
+                || saved_holds(&clip_originals(&c.clip))
+                || (c.exported && docs.iter().any(|open| open.uid == c.doc))
+        });
+    }
+    /// This workbook's own pending or suspended cut as it closes, so a
+    /// payload returning from a discarded paste finds the clipboard as
+    /// the discard leaves it: a pending cut whose deletion was never
+    /// saved is cancelled, as its originals are back in the saved
+    /// workbook; a suspended cut whose restoration was never saved
+    /// becomes pending again (queued behind a cell copy or another
+    /// returned cut), as the saved workbook does not hold the originals.
+    fn reconcile_own_cut_on_close(&mut self, d: &DocState, saved_pos: Option<usize>) {
         let originals = clip_originals;
-        // This workbook's own pending or suspended cut first, so a payload
-        // returning below finds the clipboard as the discard leaves it.
+        let saved_holds = |refs: &[model::ObjRef]| refs.iter().any(|o| d.saved.sheets.iter().any(|sh| sh.has_object(*o)));
         if let Some(clip) = self.object_clipboard.clone()
             && let Some((source, cut_id)) = clip.cut_from
             && source == d.uid
@@ -1309,13 +1439,40 @@ impl Session {
                 self.restored_object_cuts.remove(&cut_id);
                 self.spent_object_cuts.remove(&cut_id);
                 self.object_clipboard = Some(clip);
-            } else if self.clipboard.is_none() {
-                // Behind another returned cut: queue it rather than lose it.
+            } else {
+                // Behind another returned cut, or behind a cell copy the
+                // person is still holding: queue it rather than lose it.
+                // It promotes when that copy is pasted or cleared.
                 self.restored_object_cuts.remove(&cut_id);
                 self.spent_object_cuts.remove(&cut_id);
-                self.recovered_object_cuts.push(clip);
+                if !self.recovered_object_cuts.iter().any(|c| c.cut_from.is_some_and(|(_, id)| id == cut_id)) {
+                    self.recovered_object_cuts.push(clip);
+                }
             }
         }
+    }
+    /// Closing a workbook discards its unsaved edits, and object transfers
+    /// those edits carried must not outlive the discard: a paste this
+    /// workbook accepted but never saved is not a durable acceptance, so
+    /// its acknowledgment is retracted and its payload returns (pending
+    /// while the originals stand deleted, suspended while an undo restored
+    /// them), instead of the stale acknowledgment blocking every later
+    /// recovery. A pending cut from this workbook whose deletion was never
+    /// saved is cancelled, as its originals are back in the saved workbook;
+    /// a suspended cut whose restoration was never saved becomes pending
+    /// again, as the saved workbook does not hold the originals. Transfers
+    /// the saved workbook already holds stand.
+    fn retract_discarded_transfers(&mut self, d: &DocState) {
+        let ids_before = self.clipboard_ids();
+        // Where the saved workbook stands in the undo chain: edits before
+        // that point are in it, edits from there on are discarded. `None`
+        // when the saved state left the chain (an undo past it, then a new
+        // edit): the objects themselves then tell, by id.
+        let saved_pos = if Arc::ptr_eq(&d.saved, &d.wb) { Some(d.undo.len()) } else { d.undo.iter().position(|e| Arc::ptr_eq(&e.wb, &d.saved)) };
+        let saved_holds = |refs: &[model::ObjRef]| refs.iter().any(|o| d.saved.sheets.iter().any(|sh| sh.has_object(*o)));
+        let current_holds = |refs: &[model::ObjRef]| refs.iter().any(|o| d.wb.sheets.iter().any(|sh| sh.has_object(*o)));
+        let originals = clip_originals;
+        self.reconcile_own_cut_on_close(d, saved_pos);
         self.reconcile_discarded_source_cuts(d, saved_pos);
         // Pastes this workbook committed: from the session registry (which
         // outlives bounded undo history), both history stacks (a saved
@@ -1352,7 +1509,16 @@ impl Session {
         pastes.sort_by_key(|(_, _, seq)| std::cmp::Reverse(*seq));
         for (clip, inserted, seq) in pastes {
             let Some((source, cut_id)) = clip.cut_from else { continue };
-            let in_saved = saved_holds(&inserted);
+            // An acknowledged download of this workbook holds the
+            // insertion durably too, although its saved snapshot never
+            // moved: discarding the live insertion must not return the
+            // payload beside the downloaded copy.
+            let exported = self
+                .saved_destination_claims
+                .iter()
+                .any(|c| c.exported && c.doc == d.uid && c.clip.cut_from == clip.cut_from && c.inserted == inserted);
+            let in_file = saved_holds(&inserted);
+            let in_saved = in_file || exported;
             let in_current = current_holds(&inserted);
             if in_saved {
                 // The saved workbook holds the insertion: the acceptance
@@ -1360,7 +1526,15 @@ impl Session {
                 // the claim with its registry records: the source is
                 // still guarded against saving or closing with the
                 // originals back beside the copy in this file.
-                self.retain_saved_destination_claim(d.uid, &clip, &inserted, seq);
+                if in_file {
+                    self.retain_saved_destination_claim(d, &clip, &inserted, seq);
+                } else if clip.cut_from.is_some_and(|(_, id)| self.closed_source_cuts.contains(&id)) {
+                    // Only the downloaded copy holds it, and the source
+                    // already closed with its deletion saved: with the
+                    // destination closing too, the exported claim guards
+                    // nothing and drops with the payload it retained.
+                    self.saved_destination_claims.retain(|c| c.clip.cut_from != clip.cut_from || c.inserted != inserted);
+                }
                 // When the current workbook no longer does
                 // (the paste was undone and that removal never saved),
                 // discarding the undo restores the saved copy, so any
@@ -1409,9 +1583,17 @@ impl Session {
                 }
             } else if self.clipboard.is_some() {
                 // A newer cell copy is the person's current copy and is
-                // not replaced; then only the acknowledgment retracts.
-                if !self.redo_references_cut(cut_id) {
-                    self.spent_object_cuts.remove(&cut_id);
+                // not replaced — but it must not cost the unfinished
+                // move its only payload either, when the source deletion
+                // already stands saved. The payload queues behind the
+                // cell copy and promotes when that copy is pasted (a
+                // cell cut) or cleared, instead of vanishing with the
+                // discard for want of an explicit Clear Clipboard.
+                self.spent_object_cuts.remove(&cut_id);
+                if self.object_clipboard.as_ref().and_then(|c| c.cut_from).is_none_or(|(_, id)| id != cut_id)
+                    && !self.recovered_object_cuts.iter().any(|c| c.cut_from.is_some_and(|(_, id)| id == cut_id))
+                {
+                    self.recovered_object_cuts.push(clip);
                 }
             } else {
                 // The move never landed durably: the payload returns —
@@ -1434,13 +1616,7 @@ impl Session {
                 }
             }
         }
-        // A claim against this workbook as source resolves when it
-        // closes with the deletion standing in its saved file: no file
-        // holds the originals beside the saved insertion. A saved file
-        // that still holds them keeps the claim (the close guard
-        // refuses that close; a direct close must not drop it either).
-        self.saved_destination_claims
-            .retain(|c| !c.clip.cut_from.is_some_and(|(source, _)| source == d.uid) || saved_holds(&clip_originals(&c.clip)));
+        self.resolve_claims_on_source_close(d);
         self.promote_recovered_cut();
         if self.clipboard_ids() != ids_before {
             self.clipboard_seq = self.clipboard_seq.saturating_add(1);
@@ -1500,33 +1676,42 @@ impl Session {
     /// Every cut paste a destination committed that the session still
     /// records, from the registry, pending records and both history
     /// stacks, deduplicated by destination, cut and inserted objects,
-    /// plus the saved-destination claims whose destination has closed
-    /// (flagged `true`: its file holds the insertion, but the workbook
-    /// itself is gone).
-    pub(crate) fn transfer_records(&self) -> Vec<(u64, ObjectClipboard, Vec<model::ObjRef>, bool)> {
-        let mut records: Vec<(u64, ObjectClipboard, Vec<model::ObjRef>, bool)> = Vec::new();
-        let mut collect = |doc: u64, clip: ObjectClipboard, inserted: Vec<model::ObjRef>, claim: bool| {
+    /// plus the retained claims (a saved destination that has closed, or
+    /// an acknowledged download), flagged with how the insertion became
+    /// durable.
+    pub(crate) fn transfer_records(&self) -> Vec<(u64, ObjectClipboard, Vec<model::ObjRef>, Option<ClaimKind>)> {
+        let mut records: Vec<(u64, ObjectClipboard, Vec<model::ObjRef>, Option<ClaimKind>)> = Vec::new();
+        let mut collect = |doc: u64, clip: ObjectClipboard, inserted: Vec<model::ObjRef>, claim: Option<ClaimKind>| {
             if let Some(slot) = records.iter_mut().find(|(d, c, i, _)| *d == doc && c.cut_from == clip.cut_from && *i == inserted) {
-                slot.3 = slot.3 || claim;
+                // An exported copy is durable outside the session even
+                // when the destination file also holds the insertion.
+                if claim == Some(ClaimKind::Exported) || slot.3.is_none() {
+                    slot.3 = claim.or(slot.3);
+                }
             } else {
                 records.push((doc, clip, inserted, claim));
             }
         };
         for t in &self.transfer_pastes {
-            collect(t.doc, t.clip.clone(), t.inserted.clone(), false);
+            collect(t.doc, t.clip.clone(), t.inserted.clone(), None);
         }
         for pending in &self.pending_paste_cuts {
-            collect(pending.doc, pending.clip.clone(), pending.inserted.clone(), false);
+            collect(pending.doc, pending.clip.clone(), pending.inserted.clone(), None);
         }
         for d in &self.docs {
             for e in d.undo.iter().chain(&d.redo) {
                 for paste in &e.object_pastes {
-                    collect(d.uid, paste.clip.clone(), paste.inserted.clone(), false);
+                    collect(d.uid, paste.clip.clone(), paste.inserted.clone(), None);
                 }
             }
         }
         for claim in &self.saved_destination_claims {
-            collect(claim.doc, claim.clip.clone(), claim.inserted.clone(), true);
+            collect(
+                claim.doc,
+                claim.clip.clone(),
+                claim.inserted.clone(),
+                Some(if claim.exported { ClaimKind::Exported } else { ClaimKind::SavedFile }),
+            );
         }
         records
     }
@@ -1554,20 +1739,27 @@ impl Session {
             // deletion. Deleted again since, the transfer stands instead.
             let originals_stand = match self.docs.iter().find(|d| d.uid == source) {
                 Some(d) => holds(&d.wb, &originals),
-                None => true,
+                // A source that closed with its deletion saved left no
+                // originals in its file, whatever restoration mark an
+                // earlier undo left behind.
+                None => !self.closed_source_cuts.contains(&cut_id),
             };
             if !originals_stand {
                 continue;
             }
-            // An insertion the saved file already holds landed before
+            // An insertion the saved file already holds — or an
+            // acknowledged download already handed out — landed before
             // the originals came back: the source side is guarded
             // instead, and re-saving this workbook creates nothing new.
-            if doc == uid && dest.is_some_and(|dest| holds(&dest.wb, &inserted) && !holds(&dest.saved, &inserted)) {
+            if doc == uid
+                && claim != Some(ClaimKind::Exported)
+                && dest.is_some_and(|dest| holds(&dest.wb, &inserted) && !holds(&dest.saved, &inserted))
+            {
                 return Err(EngineError::Other(
                     "This workbook holds objects cut from another workbook whose originals are back there; saving would leave the transfer in both files. Delete the pasted objects, or cut the originals again, then save.".into(),
                 ));
             }
-            if source == uid && (claim || dest.is_some_and(|dest| holds(&dest.saved, &inserted))) {
+            if source == uid && (claim.is_some() || dest.is_some_and(|dest| holds(&dest.saved, &inserted))) {
                 return Err(EngineError::Other(
                     "The cut objects are already saved in another workbook; saving this workbook with the originals back would leave the transfer in both files. Delete the originals, then save.".into(),
                 ));
@@ -1592,7 +1784,7 @@ impl Session {
                 continue;
             }
             let originals = clip_originals(&clip);
-            let dest_saved = claim || self.docs.iter().find(|dest| dest.uid == doc).is_some_and(|dest| holds(&dest.saved, &inserted));
+            let dest_saved = claim.is_some() || self.docs.iter().find(|dest| dest.uid == doc).is_some_and(|dest| holds(&dest.saved, &inserted));
             if holds(&d.saved, &originals) && dest_saved {
                 return Err(EngineError::Other(
                     "The cut objects are already saved in another workbook; closing this workbook would leave the originals in its file and the transfer in both. Delete the originals and save this workbook before closing.".into(),
@@ -1641,6 +1833,21 @@ impl Session {
     /// made, which it must note as a new copy instead.
     pub fn queued_recovered_cut_ids(&self) -> Vec<u64> {
         self.recovered_object_cuts.iter().map(|c| c.id).collect()
+    }
+    /// The copy identities of every cut payload the session already
+    /// holds before a command runs — queued recovered cuts, and cuts a
+    /// destination committed whose payload closing or undoing that
+    /// destination would return directly, never queued. A front end
+    /// tells such a recovery during a command from a fresh cut the
+    /// command itself made, which it must note as a new copy instead.
+    pub fn recoverable_cut_ids(&self) -> Vec<u64> {
+        let mut ids = self.queued_recovered_cut_ids();
+        for (_, clip, _, _) in self.transfer_records() {
+            if clip.cut_from.is_some() && !ids.contains(&clip.id) {
+                ids.push(clip.id);
+            }
+        }
+        ids
     }
     /// Moves the oldest queued recovered cut into place when the clipboard
     /// is free: pending while its originals stand deleted, suspended while
@@ -1843,6 +2050,7 @@ impl Session {
         let pending_before = self.pending_paste_cuts.len();
         let transfers_before = self.transfer_pastes.clone();
         let claims_before = self.saved_destination_claims.clone();
+        let closed_sources_before = self.closed_source_cuts.clone();
         let recovered_before = self.recovered_object_cuts.clone();
         let cleared_before = self.clipboard_cleared_seq;
         let pending_cuts_before = self.pending_cut_records.len();
@@ -1927,6 +2135,7 @@ impl Session {
                 self.pending_paste_cuts.truncate(pending_before);
                 self.transfer_pastes = transfers_before;
                 self.saved_destination_claims = claims_before;
+                self.closed_source_cuts = closed_sources_before;
                 self.recovered_object_cuts = recovered_before;
                 self.clipboard_cleared_seq = cleared_before;
                 self.pending_cut_records.truncate(pending_cuts_before);
@@ -2083,6 +2292,12 @@ impl Session {
             self.clipboard.as_ref().map(|c| c.id),
             self.object_clipboard.as_ref().map(|c| (c.id, c.pastes)),
             self.undone_object_cut.as_ref().map(|c| c.id),
+            // The recovery queue is part of the clipboard state a group
+            // rollback restores: a queue-only change (closing a workbook
+            // queues a returned cut behind the current copy) is a
+            // clipboard change of its own, logged under its maker, even
+            // when the active slots stand unchanged.
+            self.recovered_object_cuts.iter().map(|c| c.id).collect(),
         )
     }
 
@@ -2131,7 +2346,7 @@ impl Session {
     /// [`Session::restored_object_cuts`]), so the set stays bounded by the
     /// clipboards, logs, groups and history steps that could still revive one.
     pub(crate) fn prune_restored_object_cuts(&mut self) {
-        if self.restored_object_cuts.is_empty() {
+        if self.restored_object_cuts.is_empty() && self.closed_source_cuts.is_empty() {
             return;
         }
         let mut referenced: std::collections::HashSet<u64> = Default::default();
@@ -2190,6 +2405,9 @@ impl Session {
             }
         }
         self.restored_object_cuts.retain(|id| referenced.contains(id));
+        // A closed source's mark likewise lives only while something
+        // still references the cut it would keep a claim from retaining.
+        self.closed_source_cuts.retain(|id| referenced.contains(id));
     }
 
     /// Refuses a workbook-authored action (a macro step or command button)
@@ -2220,6 +2438,7 @@ impl Session {
                         && doc != authored_doc
                         && (self.restored_object_cuts.contains(&cut_id)
                             || (self.clipboard_cleared_seq <= seq
+                                && !self.saved_destination_claims.iter().any(|c| c.exported && c.clip.cut_from.is_some_and(|(_, id)| id == cut_id))
                                 && self.docs.iter().find(|d| d.uid == doc).is_some_and(|dest| {
                                     let holds = |wb: &Workbook| inserted.iter().any(|o| wb.sheets.iter().any(|sh| sh.has_object(*o)));
                                     holds(&dest.wb) && !holds(&dest.saved)

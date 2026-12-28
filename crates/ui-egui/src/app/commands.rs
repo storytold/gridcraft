@@ -24,12 +24,14 @@ impl SheetApp {
             _ => None,
         };
         let published = published_cut.is_some();
-        // Recovered cuts queued behind the clipboard before the command:
-        // only one of these promoted behind a spent published cut keeps
-        // its names. A fresh cut the command makes (a programmatic or
+        // Cut payloads the session already holds before the command —
+        // queued recovered cuts, and committed pastes a close or undo
+        // during the command returns directly, never queued: only one
+        // of these promoted behind a spent published cut keeps its
+        // names. A fresh cut the command makes (a programmatic or
         // macro `object.copy` with `cut: true`) is a new copy and is
         // noted as one, whatever text the host clipboard held for it.
-        let queued_recovered = self.session.queued_recovered_cut_ids();
+        let queued_recovered = self.session.recoverable_cut_ids();
         let r = self.run_command(id, params);
         if r.is_ok() {
             let clip_after = self.session.object_clipboard.as_ref().map(|c| (c.copy_id(), c.is_cut()));

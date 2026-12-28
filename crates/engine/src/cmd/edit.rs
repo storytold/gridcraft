@@ -454,6 +454,8 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
                                 clip: paste.clip.clone(),
                                 inserted: paste.inserted.clone(),
                                 seq: paste.ord,
+                                path: None,
+                                exported: false,
                             });
                         }
                     }

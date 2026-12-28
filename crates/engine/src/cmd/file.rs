@@ -14,7 +14,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
-        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
+        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html, acknowledge?: bool} → {base64, warnings?: what the format could not keep}; acknowledge: the host confirms delivering the bytes as a saved copy (a browser download), so a cut insertion they hold claims its transfer like a saved destination", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
         cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
@@ -136,6 +136,9 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
     }
     let i = s.add_document(doc);
+    // Reopening a destination file whose insertion was removed and
+    // saved elsewhere releases its retained claim.
+    s.release_saved_destination_claims();
     // The decrypted-workbook notice is for the info bar, not a message box.
     let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::DECRYPTED_NOTICE).collect();
     if !shown.is_empty() {
@@ -216,6 +219,9 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
+    // Saving this file without a retained claim's insertion — the
+    // reopened destination with its copy deleted — releases the claim.
+    s.release_saved_destination_claims();
     Ok(json!({"path": path, "bytes": bytes.len()}))
 }
 
@@ -258,13 +264,24 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     // The guarded formats are the ones the writer below resolves the
     // name to: `XLSX`, `xlsm` and the other macro/template kinds write
     // the full workbook just as `xlsx` does, so they are guarded too.
-    if matches!(crate::io::FileKind::from_path(&format!("Book.{fmt}")), Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
+    let full_fidelity = matches!(crate::io::FileKind::from_path(&format!("Book.{fmt}")), Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json));
+    if full_fidelity {
         s.check_transfer_save(d.uid)?;
     }
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
     let bytes = crate::io::save_bytes(&d.wb, &name)?;
-    if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
+    // The host acknowledges delivering these bytes as a saved copy (a
+    // browser download): a cut insertion they hold is durable in that
+    // copy although the live workbook's saved snapshot never moved, so
+    // it claims its transfer. Encoding alone, without the
+    // acknowledgment, records nothing.
+    let distinct_notice = fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty();
+    let uid = d.uid;
+    if full_fidelity && bool_param(p, "acknowledge").unwrap_or(false) {
+        s.record_exported_transfer_claims(uid);
+    }
+    if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
     Ok(json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()}))

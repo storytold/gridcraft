@@ -942,3 +942,67 @@ fn a_fresh_programmatic_cut_is_noted_not_taken_for_a_recovered_cut() {
     assert!(exists(&h, o.image), "the picture is back");
     assert_eq!(kept(&h), Value::text("keep me"), "the host text was not written into the cell");
 }
+
+#[test]
+fn a_cut_recovered_during_the_close_keeps_name_protection() {
+    let (mut h, o) = fixture();
+    let ctx = egui::Context::default();
+    let names_of = |h: &mut Harness, o: ObjRef| -> String {
+        h.state_mut()
+            .session
+            .run("arrange.selectionPane", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["kind"].as_str() == Some(o.kind.name()) && it["id"].as_u64() == Some(u64::from(o.id)))
+            .and_then(|it| it["name"].as_str())
+            .unwrap_or("Object")
+            .to_string()
+    };
+    // Cut the picture and paste it into a new workbook B, saved there.
+    h.state_mut().selected_objects = vec![o.image];
+    let picture_names = names_of(&mut h, o.image);
+    h.state_mut().copy_selected_objects(true, Some(&ctx));
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.state_mut().run("cell.set", json!({ "cell": "R30", "input": "keep me" })).unwrap();
+    h.state_mut().paste_external(picture_names);
+    h.run_steps(2);
+    let picture_in_b = ObjRef::new(ObjKind::Image, h.state().session.doc().unwrap().wb.active().unwrap().images[0].id);
+    {
+        let session = &mut h.state_mut().session;
+        session.doc_mut().unwrap().saved = session.doc().unwrap().wb.clone();
+    }
+    // Cut the shape from the first workbook and paste it into B unsaved.
+    h.state_mut().session.set_active(0);
+    h.run_steps(2);
+    h.state_mut().selected_objects = vec![o.shape];
+    let shape_names = names_of(&mut h, o.shape);
+    h.state_mut().copy_selected_objects(true, Some(&ctx));
+    h.state_mut().session.set_active(1);
+    h.run_steps(2);
+    h.state_mut().paste_external(shape_names);
+    h.run_steps(2);
+    // Cut B's saved picture through the UI, then close B discarding its
+    // changes: the picture's cut is cancelled and the shape's cut
+    // returns directly to the clipboard, never queued, under the
+    // picture names still on the host clipboard.
+    h.state_mut().selected_objects = vec![picture_in_b];
+    let published = names_of(&mut h, picture_in_b);
+    h.state_mut().copy_selected_objects(true, Some(&ctx));
+    h.state_mut().run("file.close", json!({ "force": true })).unwrap();
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.state_mut().run("cell.set", json!({ "cell": "R30", "input": "keep me" })).unwrap();
+    h.state_mut().run("selection.set", json!({ "cell": "R30" })).unwrap();
+    h.run_steps(2);
+    let before = object_count(&h);
+    h.state_mut().paste_external(published.clone());
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before + 1, "the recovered shape pastes");
+    // The picture names are still on the host clipboard; a second Paste
+    // must not write them into the selected cell.
+    h.state_mut().paste_external(published);
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before + 1, "nothing pasted the second time");
+    assert_eq!(kept(&h), Value::text("keep me"), "the names were not written into the cell");
+}

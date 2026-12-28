@@ -127,21 +127,38 @@ and then undid pastes elsewhere only once that workbook saves the removal,
 so the transfer never lands durably in two files; closing it without saving
 the removal instead restores the saved insertion and consumes the cut.
 Saving a destination whose cut originals are back in their workbook is
-refused while its insertion is absent from its saved state, until the
-pasted copy is deleted or the originals are cut again; a destination that
-already saved its insertion before the originals came back can save again,
-and the source side is guarded instead. Saving the source with the
-originals back beside a saved insertion is refused until the originals are
-deleted, or the destination deletes its copy and saves that removal —
-deleting the destination copy alone does not release it. Closing the
-source while its saved file still holds the originals is likewise refused
-while a destination already saved the insertion, even after that
-destination has closed. A pasted button's macro installs
-without its keyboard shortcut, which was assigned only in the source
-workbook. A cut made inside a
+refused in the full-fidelity formats, XLSX and JSON, while its insertion
+is absent from its saved state, until the pasted copy is deleted or the
+originals are cut again; a destination that already saved its insertion
+before the originals came back can save again, and the source side is
+guarded instead. Saving the source with the originals back beside a
+saved insertion is likewise refused in XLSX and JSON until the originals
+are deleted, or the destination deletes its copy and saves that removal
+— deleting the destination copy alone does not release it, and reopening
+the destination file to delete the copy and save the removal there
+releases it just as saving the removal before closing did. CSV and
+web-page saves are not refused, as they carry no floating objects; a PDF
+is exported as a print, not saved. Closing the source while its saved
+file still holds the originals is likewise refused while a destination
+already saved the insertion, even after that destination has closed.
+`file.saveBytes` with `acknowledge: true` tells the engine the host
+delivered the encoded workbook as a saved copy (a browser download): a
+cut insertion those bytes hold claims its transfer like a saved
+destination, so undoing the paste does not redirect the cut beside the
+downloaded copy, and discarding the destination does not return the
+payload; encoding without the acknowledgment records nothing. Closing an
+unsaved destination returns its cut payload even when a cell copy is
+current: the payload queues behind that copy and promotes when the copy
+is pasted or cleared, so the cell copy is preserved without losing the
+unfinished move. A pasted button's macro installs without its keyboard
+shortcut, which was assigned only in the source workbook; a button whose
+macro the source workbook does not define never binds to a same-named
+macro in the destination — it is pointed at a fresh name no macro
+defines, so its binding stays unresolved. A cut made inside a
 macro run that is still open (paused in the debugger, say) pastes into another
 workbook only once that run commits. An
-equation is a shape too, so its id works under `shape`; a plain shape's id given as `equation`,
+equation is a shape too, so its id works under `shape`, and naming it
+under both kinds in one `objects` list names it once; a plain shape's id given as `equation`,
 a `kind` that is present but not one of these names (`null` included), or an id of no object of
 the kind, is an error. `arrange.align` and `arrange.group` check every id in `ids` the same way;
 with fewer than two ids they change nothing.

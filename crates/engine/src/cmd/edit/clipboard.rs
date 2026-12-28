@@ -318,6 +318,20 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
 
 pub(super) fn clear_clipboard(s: &mut Session, _: &Json) -> Result<Json> {
     s.check_authored_clipboard_replace("edit.clearClipboard")?;
+    // Recovered cuts queued behind a cell copy are not what this clear
+    // cancels: ending the cell copy promotes the first of them, so an
+    // unfinished move a discarded destination returned behind the copy
+    // is not abandoned by the Escape that ends the copy. The explicit-
+    // clear sequence does not move either: nothing object-shaped was
+    // cleared. (A queue behind a pending object cut is cleared with
+    // that cut below, as before.)
+    if s.clipboard.is_some() && s.object_clipboard.is_none() && s.undone_object_cut.is_none() && !s.recovered_object_cuts.is_empty() {
+        s.clipboard_seq = s.clipboard_seq.saturating_add(1);
+        s.clipboard = None;
+        s.format_painter = None;
+        s.promote_recovered_cut();
+        return ok();
+    }
     s.clipboard_seq = s.clipboard_seq.saturating_add(1);
     // An explicit clear is a replacement close recovery must respect:
     // discarding an unsaved destination afterwards does not resurrect
