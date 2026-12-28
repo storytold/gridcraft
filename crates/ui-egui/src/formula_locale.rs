@@ -68,7 +68,7 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
     let body = text.strip_prefix('=').unwrap_or(text);
     let localized_diagnostic = matches!(locale, FormulaLocale::Es | FormulaLocale::Pl);
     let reason = localized_diagnostic.then(|| safe_reason(error)).flatten();
-    if let Some(reason) = reason.filter(|reason| reason.has_no_reliable_span()) {
+    if let Some(reason) = reason.filter(|reason| reason.has_no_reliable_span(error.pos)) {
         let reason = reason.text(language);
         return language.tr_fill("Formula “{formula}” was rejected: {reason}.", &[("formula", text), ("reason", &reason)]);
     }
@@ -96,8 +96,8 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
     };
     let separator = locale.list_separator().to_string();
     let mut message = language.tr_fill(template, &[("formula", text), ("position", &position), ("separator", &separator)]);
-    if reason == Some(SafeReason::UnexpectedEnd) {
-        let reason = SafeReason::UnexpectedEnd.text(language);
+    if let Some(reason) = reason {
+        let reason = reason.text(language);
         message.push(' ');
         message.push_str(&language.tr_fill("Reason: {reason}.", &[("reason", &reason)]));
     }
@@ -116,8 +116,13 @@ enum SafeReason {
 }
 
 impl SafeReason {
-    fn has_no_reliable_span(self) -> bool {
-        !matches!(self, Self::UnexpectedEnd)
+    fn has_no_reliable_span(self, pos: usize) -> bool {
+        match self {
+            Self::UnexpectedEnd => false,
+            // The final tree-height check reports zero, but the parser can also flag a specific operator.
+            Self::FormulaTooDeep => pos == 0,
+            _ => true,
+        }
     }
 
     /// Safe English reason text. New keys use the normal English-keyed translation path and
@@ -341,7 +346,8 @@ mod tests {
         let workbook = Workbook::new();
         let cell = CellRef::parse("A1").unwrap();
         let too_long = format!("={}", "1".repeat(formula::MAX_FORMULA_LEN + 1));
-        let too_deep = format!("=1{}", "%".repeat(257));
+        // Each postfix chain fits separately, but the combined tree exceeds the wrapper limit.
+        let too_deep = format!("=(1{}){}", "%".repeat(200), "%".repeat(60));
         let too_many_arguments = format!("=SUMA({})", vec!["1"; 256].join(";"));
         let mismatched_array_rows = "={1;2\\3}";
 
@@ -351,15 +357,16 @@ mod tests {
                 let fields = [("formula", text), ("reason", reason)];
                 assert_eq!(message, language.tr_fill("Formula “{formula}” was rejected: {reason}.", &fields));
             };
-            let too_long_error = canonical(&too_long, locale, &workbook, 0, cell).unwrap_err();
+            let too_long_error = canonical(&too_long, locale, &workbook, 0, cell, None).unwrap_err();
             assert_eq!(too_long_error.pos, 0);
             let message = entry_error(&too_long, &too_long_error, locale, language);
             let limit = formula::MAX_FORMULA_LEN.to_string();
             let reason = language.tr_fill("The formula exceeds the {limit}-character limit", &[("limit", &limit)]);
             assert_rejection(&message, &too_long, &reason);
 
-            let too_deep_error = canonical(&too_deep, locale, &workbook, 0, cell).unwrap_err();
+            let too_deep_error = canonical(&too_deep, locale, &workbook, 0, cell, None).unwrap_err();
             assert_eq!(too_deep_error.msg, "formula is nested too deeply");
+            assert_eq!(too_deep_error.pos, 0);
             let message = entry_error(&too_deep, &too_deep_error, locale, language);
             assert_rejection(&message, &too_deep, language.tr("The formula is nested too deeply"));
 
@@ -382,7 +389,7 @@ mod tests {
         for (locale, language, position_word) in [(FormulaLocale::Es, Language::Es, "carácter"), (FormulaLocale::Pl, Language::Pl, "znaku")] {
             // The unknown character occurs at byte zero or after a two-byte letter.
             for (text, byte, character) in [("=~", 0, 2), ("=é~", 2, 3)] {
-                let error = canonical(text, locale, &workbook, 0, cell).unwrap_err();
+                let error = canonical(text, locale, &workbook, 0, cell, None).unwrap_err();
                 assert_eq!(error.msg, "unexpected character `~`");
                 assert_eq!(error.pos, byte, "{text}");
                 let message = entry_error(text, &error, locale, language);
@@ -390,9 +397,23 @@ mod tests {
                 assert!(!message.contains("unexpected character"), "{message}");
             }
 
+            // The 256th postfix operator exceeds the limit while parsing, before the final tree check.
+            for (operand, byte, character) in [("1", 256, 258), ("\"é\"", 259, 260)] {
+                let text = format!("={operand}{}", "%".repeat(257));
+                let error = canonical(&text, locale, &workbook, 0, cell, None).unwrap_err();
+                assert_eq!(error.msg, "formula is nested too deeply");
+                assert_eq!(error.pos, byte, "{text}");
+                let message = entry_error(&text, &error, locale, language);
+                assert!(message.contains(&format!("{position_word} {character}")), "{message}");
+                let reason = language.tr("The formula is nested too deeply");
+                assert!(message.contains(reason), "{message}");
+                let suffix = language.tr_fill("Reason: {reason}.", &[("reason", reason)]);
+                assert!(message.ends_with(&suffix), "{message}");
+            }
+
             // EOF also reports byte zero, but points after the last typed character.
             for text in ["=1+", "=é+"] {
-                let error = canonical(text, locale, &workbook, 0, cell).unwrap_err();
+                let error = canonical(text, locale, &workbook, 0, cell, None).unwrap_err();
                 assert_eq!(error.msg, "unexpected end of formula");
                 assert_eq!(error.pos, 0, "{text}");
                 let message = entry_error(text, &error, locale, language);
