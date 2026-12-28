@@ -395,10 +395,16 @@ impl Stopwatch {
         w
     }
 
+    /// Native duration for providers that need an integer deadline.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn elapsed(self) -> std::time::Duration {
+        self.start.elapsed()
+    }
+
     /// Milliseconds since the start, or `None` where there is no clock.
     fn elapsed_ms(&self) -> Option<f64> {
         #[cfg(not(target_arch = "wasm32"))]
-        let ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
+        let ms = Some(self.elapsed().as_secs_f64() * 1000.0);
         #[cfg(target_arch = "wasm32")]
         let ms = None;
         ms

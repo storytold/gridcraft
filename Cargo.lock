@@ -3320,7 +3320,6 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-segmentation",
  "url",
- "web-time",
  "winsafe",
  "zip",
 ]

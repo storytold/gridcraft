@@ -1,5 +1,6 @@
 //! SQLite provider behind an application-owned file capability, never a workbook-chosen path.
 use super::{AdoError, AdoResult, Data};
+use crate::macros::run::Stopwatch;
 use rusqlite::{
     Connection, OpenFlags,
     hooks::{AuthAction, Authorization},
@@ -15,7 +16,6 @@ use std::{
     },
     time::Duration,
 };
-use web_time::Instant;
 
 #[derive(Clone, Debug)]
 pub struct Capability {
@@ -122,7 +122,7 @@ pub struct Database {
     internal: Arc<AtomicBool>,
     ticks: Arc<AtomicUsize>,
     deadline: Arc<AtomicU64>,
-    origin: Instant,
+    origin: Stopwatch,
     pub depth: usize,
     pub timeout: u32,
 }
@@ -209,8 +209,7 @@ impl Database {
         let count = ticks.clone();
         let deadline = Arc::new(AtomicU64::new(0));
         let end = deadline.clone();
-        #[allow(clippy::disallowed_methods)] // This entire provider module is excluded from WASM.
-        let origin = Instant::now();
+        let origin = Stopwatch::start();
         db.progress_handler(1000, Some(move || count.fetch_add(1, Ordering::Relaxed) >= 2000 || millis(origin) >= end.load(Ordering::Relaxed)))?;
         Ok(Self { db, internal, ticks, deadline, origin, depth: 0, timeout: 2 })
     }
@@ -353,7 +352,7 @@ impl Database {
         })
     }
 }
-fn millis(origin: Instant) -> u64 {
+fn millis(origin: Stopwatch) -> u64 {
     u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 fn sql_value(v: &Json) -> AdoResult<Value> {
