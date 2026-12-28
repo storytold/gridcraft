@@ -266,7 +266,10 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                             style_series(ctx, start, spec, e.1);
                             if matches!(e.2, Swatch::Box)
                                 && let Some(mid) = spec.and_then(|s| {
-                                    s.pattern.as_ref().filter(|p| pattern::renderable(p)).and_then(pattern::mid_color)
+                                    s.pattern
+                                        .as_ref()
+                                        .filter(|p| pattern::renderable(p))
+                                        .and_then(pattern::mid_color)
                                         .or_else(|| s.gradient.as_ref().filter(|g| fill::renderable(g)).map(fill::mid_color))
                                 })
                                 && let Some(Prim::Rect { fill: Some(fill), .. }) =

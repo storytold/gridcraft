@@ -1169,10 +1169,7 @@ mod tests {
         assert_eq!((alphas[0], alphas[1]), (255, 255), "before start_pos the start alpha holds: {alphas:?}");
         assert!(alphas[1] > alphas[2] && alphas[2] > alphas[3], "the fade starts only inside the stop range: {alphas:?}");
         // Defaults (0%–100%) spread the fade across the whole reflection instead.
-        let fallback = ChartEffects {
-            reflection: Some(ChartReflection { distance: Some(2.0), ..Default::default() }),
-            ..Default::default()
-        };
+        let fallback = ChartEffects { reflection: Some(ChartReflection { distance: Some(2.0), ..Default::default() }), ..Default::default() };
         let full: Vec<u8> = prims(&fallback).iter().filter_map(|p| rect_prim(p).map(|(_, _, _, _, c)| c[3])).collect();
         assert!(full[0] < alphas[0], "the default fade starts at the top: {full:?}");
         assert!(full.len() >= alphas.len(), "the default fade runs further: {full:?}");

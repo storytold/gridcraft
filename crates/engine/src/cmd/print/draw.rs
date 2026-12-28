@@ -114,21 +114,50 @@ impl Xf {
 /// past this resets the cache to that (already bounded) decoder output, so the retained memory
 /// stays bounded however many distinct fills a chart has.
 const MAX_PICTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Most reduced-picture bytes kept for reuse across tiles and pages of one call. A reduction past
+/// this is returned once without being kept.
+const MAX_REDUCED_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+/// One reduced picture's cache key: payload identity, normalized crop, target size, alpha.
+type ReductionKey = (usize, usize, Option<image::ImageFormat>, [u32; 4], u32, u32, u32);
 
 /// Decoded chart pictures shared by the primitives of one call, bounded by the RGBA bytes kept.
 struct PictureCache {
     decoded: HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>>,
     bytes: usize,
     max_bytes: usize,
+    /// Reduced crops reused across the tiles and pages that share a payload, crop and size.
+    reduced: HashMap<ReductionKey, (Vec<u8>, u32, u32)>,
+    reduced_bytes: usize,
 }
 
 impl Default for PictureCache {
     fn default() -> Self {
-        Self { decoded: HashMap::new(), bytes: 0, max_bytes: MAX_PICTURE_CACHE_BYTES }
+        Self { decoded: HashMap::new(), bytes: 0, max_bytes: MAX_PICTURE_CACHE_BYTES, reduced: HashMap::new(), reduced_bytes: 0 }
     }
 }
 
 impl PictureCache {
+    /// A reduced crop already computed for this payload, crop, target size and alpha.
+    fn reduced_lookup(&self, key: &ReductionKey) -> Option<(Vec<u8>, u32, u32)> {
+        self.reduced.get(key).cloned()
+    }
+
+    /// Keeps a reduced crop while the cache's byte allowance holds; a reduction past the cap is
+    /// not kept, and an over-cap cache resets to this newest entry.
+    fn reduced_store(&mut self, key: ReductionKey, value: (Vec<u8>, u32, u32)) {
+        let size = value.0.len();
+        if size > MAX_REDUCED_CACHE_BYTES {
+            return;
+        }
+        if self.reduced_bytes.saturating_add(size) > MAX_REDUCED_CACHE_BYTES {
+            self.reduced.clear();
+            self.reduced_bytes = 0;
+        }
+        self.reduced_bytes += size;
+        self.reduced.insert(key, value);
+    }
+
     /// The decoded image for one payload: a cache hit borrows the retained image; a miss decodes
     /// it and retains it when it fits, else resets the cache to this already bounded image.
     fn image(&mut self, key: (usize, usize, Option<image::ImageFormat>), data: &[u8], mime: &str) -> Option<Cow<'_, image::RgbaImage>> {
@@ -327,12 +356,10 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
     let (sx, sy) = ((r - l) * sw as f32, (b - t) * sh as f32);
     let (ox, oy) = (l * sw as f32, t * sh as f32);
     let (reduce_x, reduce_y) = (sx > tw as f32, sy > th as f32);
-    let x_taps: Vec<Vec<(u32, f32)>> = (0..tw)
-        .map(|dx| axis_taps(ox + dx as f32 / tw as f32 * sx, ox + (dx + 1) as f32 / tw as f32 * sx, sw as usize, reduce_x))
-        .collect();
-    let y_taps: Vec<Vec<(u32, f32)>> = (0..th)
-        .map(|dy| axis_taps(oy + dy as f32 / th as f32 * sy, oy + (dy + 1) as f32 / th as f32 * sy, sh as usize, reduce_y))
-        .collect();
+    let x_taps: Vec<Vec<(u32, f32)>> =
+        (0..tw).map(|dx| axis_taps(ox + dx as f32 / tw as f32 * sx, ox + (dx + 1) as f32 / tw as f32 * sx, sw as usize, reduce_x)).collect();
+    let y_taps: Vec<Vec<(u32, f32)>> =
+        (0..th).map(|dy| axis_taps(oy + dy as f32 / th as f32 * sy, oy + (dy + 1) as f32 / th as f32 * sy, sh as usize, reduce_y)).collect();
     for dy in 0..th {
         let yt = &y_taps[dy as usize];
         for dx in 0..tw {
@@ -347,7 +374,12 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
                     }
                 }
             }
-            let px = [acc[0].round().clamp(0.0, 255.0) as u8, acc[1].round().clamp(0.0, 255.0) as u8, acc[2].round().clamp(0.0, 255.0) as u8, acc[3].round().clamp(0.0, 255.0) as u8];
+            let px = [
+                acc[0].round().clamp(0.0, 255.0) as u8,
+                acc[1].round().clamp(0.0, 255.0) as u8,
+                acc[2].round().clamp(0.0, 255.0) as u8,
+                acc[3].round().clamp(0.0, 255.0) as u8,
+            ];
             out.put_pixel(dx, dy, image::Rgba(px));
         }
     }
@@ -383,10 +415,8 @@ fn axis_taps(start: f32, end: f32, len: usize, reduce: bool) -> Vec<(u32, f32)> 
     }
     let first = lo.floor() as u32;
     let last_exclusive = (hi.ceil() as u32).min(len as u32);
-    let mut taps: Vec<(u32, f32)> = (first..last_exclusive)
-        .map(|i| (i, hi.min(i as f32 + 1.0) - lo.max(i as f32)))
-        .filter(|&(_, weight)| weight > 0.0)
-        .collect();
+    let mut taps: Vec<(u32, f32)> =
+        (first..last_exclusive).map(|i| (i, hi.min(i as f32 + 1.0) - lo.max(i as f32))).filter(|&(_, weight)| weight > 0.0).collect();
     let total: f32 = taps.iter().map(|&(_, weight)| weight).sum();
     if total <= 0.0 || taps.is_empty() {
         return vec![(first.min(last), 1.0)];
@@ -429,8 +459,18 @@ fn draw_chart_picture(
     let th = ((dh / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let format = image::ImageFormat::from_mime_type(mime);
     let key = (std::sync::Arc::as_ptr(data) as usize, data.len(), format);
-    let Some(image) = cache.image(key, data, mime) else { return };
-    let Some((mut rgba, pw, ph)) = picture_pixels(&image, source, tw, th, alpha) else { return };
+    // Reuse the reduction across tiles/pages that share the payload, crop, size and alpha.
+    let crop = source.unwrap_or([0.0, 0.0, 1.0, 1.0]).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+    let (cl, ct, cr, cb) = (crop[0].min(crop[2]), crop[1].min(crop[3]), crop[0].max(crop[2]), crop[1].max(crop[3]));
+    let rkey = (key.0, key.1, key.2, [cl.to_bits(), ct.to_bits(), cr.to_bits(), cb.to_bits()], tw, th, alpha.to_bits());
+    let (mut rgba, pw, ph) = if let Some(hit) = cache.reduced_lookup(&rkey) {
+        hit
+    } else {
+        let Some(image) = cache.image(key, data, mime) else { return };
+        let Some(computed) = picture_pixels(&image, source, tw, th, alpha) else { return };
+        cache.reduced_store(rkey, computed.clone());
+        computed
+    };
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
         mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
     }
@@ -1003,9 +1043,7 @@ mod image_tests {
     #[test]
     fn an_eightfold_reduction_averages_the_source_footprint() {
         // [white, white, white, black, black, white, white, white] repeating: 6 light of 8.
-        let image = image::RgbaImage::from_fn(8, 8, |x, _| {
-            image::Rgba(if x < 3 || x >= 5 { [255, 255, 255, 255] } else { [0, 0, 0, 255] })
-        });
+        let image = image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(if x < 3 || x >= 5 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }));
         let (pixels, w, h) = picture_pixels(&image, None, 1, 1, 1.0).expect("one output pixel");
         assert_eq!((w, h), (1, 1));
         let grey = pixels[0];
@@ -1019,10 +1057,28 @@ mod image_tests {
         let (pixels, w, h) = picture_pixels(&image, None, 3, 1, 1.0).expect("three output pixels");
         assert_eq!((w, h), (3, 1));
         assert!(pixels[0] < 64, "left edge stays dark: {}", pixels[0]);
-        assert!(pixels[4] > 160 && pixels[4] < 220, "the middle interpolates linearly: {}", pixels[4]);
+        assert!((i32::from(pixels[4]) - 128).abs() <= 2, "the middle has equal weights: {}", pixels[4]);
         assert!(pixels[8] > 240, "right edge stays light: {}", pixels[8]);
         assert_eq!(pixels[3], 255, "alpha stays at the left pixel's 255");
-        assert!(pixels[7] < 255 && pixels[7] > 200, "alpha interpolates too: {}", pixels[7]);
+        assert!((i32::from(pixels[7]) - 250).abs() <= 2, "alpha interpolates too: {}", pixels[7]);
+    }
+
+    #[test]
+    fn a_reduced_picture_is_reused_across_tiles() {
+        let image = image::RgbaImage::from_fn(4, 4, |x, y| image::Rgba([(x * 60) as u8, (y * 60) as u8, 0, 255]));
+        let mut cache = PictureCache::default();
+        let k = (1usize, 2usize, Some(image::ImageFormat::Png));
+        let crop: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        let key: ReductionKey = (k.0, k.1, k.2, [0, 0, 1.0f32.to_bits(), 1.0f32.to_bits()], 2, 2, 1.0f32.to_bits());
+        assert!(cache.reduced_lookup(&key).is_none(), "nothing reduced before the first tile");
+        let first = picture_pixels(&image, Some(crop), 2, 2, 1.0).expect("first reduction");
+        cache.reduced_store(key, first.clone());
+        assert!(cache.reduced_bytes > 0 && cache.reduced.len() == 1);
+        let second = cache.reduced_lookup(&key).expect("the second tile reuses the reduction");
+        assert_eq!(second, first, "reused pixels are identical");
+        // A reduction larger than the whole reduced allowance is not retained.
+        cache.reduced_store((9, 9, None, [0; 4], 1, 1, 0), (vec![0u8; MAX_REDUCED_CACHE_BYTES + 1], 1, 1));
+        assert!(cache.reduced_lookup(&(9, 9, None, [0; 4], 1, 1, 0)).is_none());
     }
 
     #[test]

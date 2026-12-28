@@ -1172,6 +1172,13 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         }
         if chart.data_labels && pts.len() <= MAX_LABELS {
             let x_format = Fmt::new("General");
+            let series_style = chart.format.series.get(&i);
+            // A marker-only scatter draws no connecting line, so its label key follows the marker
+            // fill (point, then series, else the series colour), not a line colour never drawn.
+            let connects = (chart.kind == ChartKind::ScatterLines
+                || s.kind == ChartKind::ScatterLines
+                || series_style.is_some_and(|style| style.line_width.is_some() && !style.no_line))
+                && !series_style.is_some_and(|style| style.no_line);
             for (j, (p, raw)) in px.iter().zip(pts).enumerate() {
                 if let (Some(p), Some((x, y))) = (p, raw)
                     && inside_plot(*p, plot)
@@ -1184,7 +1191,14 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                         Some("right") => (p[0] + 6.0, p[1], HAlign::Left, VAlign::Middle),
                         _ => (p[0], p[1] - 6.0, HAlign::Center, VAlign::Bottom),
                     };
-                    let key = points::line_color(chart, i, j).or_else(|| chart.format.series.get(&i).and_then(|style| style.line_color)).unwrap_or(s.color);
+                    let key = if connects {
+                        points::line_color(chart, i, j).or_else(|| series_style.and_then(|style| style.line_color)).unwrap_or(s.color)
+                    } else {
+                        points::point(chart, i, j)
+                            .and_then(|point| point.fill_color)
+                            .or_else(|| series_style.and_then(|style| style.marker_fill))
+                            .unwrap_or(s.color)
+                    };
                     ctx.data_label_point(dx, dy, &label, LABEL_SIZE, TEXT, align, valign, key);
                 }
             }

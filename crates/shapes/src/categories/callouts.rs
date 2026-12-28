@@ -146,7 +146,8 @@ fn line_callout(w: f32, h: f32, segments: usize, accent: bool) -> Vec<Path> {
     let right = w - margin;
     let bottom = h - margin;
 
-    let mut paths = vec![Path { points: vec![[left, top], [right, top], [right, bottom], [left, bottom]], closed: true, hole: false, shade: 1.0, stroke: true }];
+    let mut paths =
+        vec![Path { points: vec![[left, top], [right, top], [right, bottom], [left, bottom]], closed: true, hole: false, shade: 1.0, stroke: true }];
 
     if accent {
         let x = left + 0.10 * (right - left);
@@ -412,7 +413,8 @@ mod tests {
     #[test]
     fn all_twenty_three_callouts_are_implemented() {
         assert_eq!(callouts().count(), 23);
-        let fallback = vec![Path { points: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], closed: true, hole: false, shade: 1.0, stroke: true }];
+        let fallback =
+            vec![Path { points: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], closed: true, hole: false, shade: 1.0, stroke: true }];
         for preset in callouts() {
             assert_ne!(geometry(preset, 100.0, 100.0), fallback, "{} still uses the fallback", preset.xml_name());
         }

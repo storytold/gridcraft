@@ -606,7 +606,9 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     // Resolve the effective label style once, so inside and outside fit checks use
                     // the same size, weight and family the label primitive paints. Series names
                     // (`names`) are painted through the `x_axis` role, so they measure with it.
-                    let style = label.as_ref().map_or_else(|| ctx.format.text_style(if names { "x_axis" } else { "data_labels" }), |l| ctx.label_style(Some(l)));
+                    let style = label
+                        .as_ref()
+                        .map_or_else(|| ctx.format.text_style(if names { "x_axis" } else { "data_labels" }), |l| ctx.label_style(Some(l)));
                     let size = style.size.unwrap_or(LABEL_SIZE);
                     let (t, x, y) = if outside {
                         let t = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t };
@@ -956,9 +958,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         }
         // Segments ending at a point with its own line format are excluded from the base
         // geometry, so the point's resolved segment replaces them instead of blending over them.
-        let overridden = |j: usize| {
-            points::point(chart, si, j).is_some_and(|point| point.line_color.is_some() || point.line_width.is_some())
-        };
+        let overridden = |j: usize| points::point(chart, si, j).is_some_and(|point| point.line_color.is_some() || point.line_width.is_some());
         let any_overridden = (0..ncat).any(overridden);
         if !any_overridden {
             ctx.line(pts.clone(), s.color, 2.0);

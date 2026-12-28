@@ -34,6 +34,9 @@ struct Canvas {
     acc: Vec<f32>,
     /// Scan-conversion work left (see [`MAX_SCAN_WORK`]).
     work: u64,
+    /// `false` once work ran out or a path past its point cap was skipped, so the pixel buffer
+    /// is only a partial drawing.
+    complete: bool,
 }
 
 impl Canvas {
@@ -62,6 +65,7 @@ impl Canvas {
     fn fill(&mut self, path: &Path, color: Rgba) {
         // Out of work, or more geometry than the allowance could ever scan: no edge list is built.
         if self.work == 0 || path.iter().map(Vec::len).fold(0usize, usize::saturating_add) > MAX_FILL_POINTS {
+            self.complete = false;
             return;
         }
         // Each edge as [top y, bottom y, x0, y0, x1, y1].
@@ -115,6 +119,7 @@ impl Canvas {
             let cost = (active.len() * SUB) as u64 + bw as u64;
             if cost > self.work {
                 self.work = 0;
+                self.complete = false;
                 return;
             }
             self.work -= cost;
@@ -342,6 +347,7 @@ fn draw_picture(
     let alpha = alpha.clamp(0.0, 1.0);
     for py in y0..y1 {
         if cv.work == 0 {
+            cv.complete = false;
             return;
         }
         // Half-open destination bounds: a pixel centre exactly on a shared tile edge belongs to
@@ -355,6 +361,7 @@ fn draw_picture(
             let cost = poly.len() as u64;
             if cost > cv.work {
                 cv.work = 0;
+                cv.complete = false;
                 return;
             }
             cv.work -= cost;
@@ -367,6 +374,7 @@ fn draw_picture(
         let mut span = 0;
         for px in x0..x1 {
             if cv.work == 0 {
+                cv.complete = false;
                 return;
             }
             cv.work -= 1;
@@ -402,18 +410,30 @@ pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
     rasterize_with_budget(prims, w, h, background, MAX_DECODED_IMAGE_BYTES)
 }
 
+/// [`rasterize`] plus whether the drawing is complete: `false` when no buffer was produced, or
+/// when the scan-work allowance ran out or a path past its point cap was skipped part-way, in
+/// which case the pixels are only a partial drawing and a caller must not treat them as a full
+/// fallback.
+pub fn rasterize_checked(prims: &[Prim], w: u32, h: u32, background: Rgba) -> (Vec<u8>, bool) {
+    rasterize_with_budget_status(prims, w, h, background, MAX_DECODED_IMAGE_BYTES)
+}
+
 /// `rasterize` with an explicit decoded-image allowance, so tests can drive the limit.
 fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image_budget: u64) -> Vec<u8> {
+    rasterize_with_budget_status(prims, w, h, background, image_budget).0
+}
+
+fn rasterize_with_budget_status(prims: &[Prim], w: u32, h: u32, background: Rgba, image_budget: u64) -> (Vec<u8>, bool) {
     let px = (w as u64).saturating_mul(h as u64);
     if w == 0 || h == 0 || px > MAX_PIXELS {
-        return vec![];
+        return (vec![], false);
     }
     let (w, h) = (w as usize, h as usize);
     let mut buf = Vec::with_capacity(w * h * 4);
     for _ in 0..w * h {
         buf.extend_from_slice(&background);
     }
-    let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK };
+    let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK, complete: true };
     // Tiles of one picture share their encoded bytes; decode each payload once per call.
     let mut retained: u64 = 0;
     let mut pictures: std::collections::HashMap<(usize, String), Option<image::RgbaImage>> = std::collections::HashMap::new();
@@ -431,6 +451,9 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
                 }
             }
             Prim::Line { pts, color, width, dash } => {
+                if pts.len() > MAX_STROKE_POINTS {
+                    cv.complete = false;
+                }
                 for path in stroke_paths(pts, *width, *dash, false) {
                     cv.fill(&path, *color);
                 }
@@ -438,6 +461,9 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
             Prim::Polygon { pts, fill, stroke } => {
                 cv.fill(&vec![pts.clone()], *fill);
                 if let Some((c, sw)) = stroke {
+                    if pts.len() > MAX_STROKE_POINTS {
+                        cv.complete = false;
+                    }
                     for path in stroke_paths(pts, *sw, false, true) {
                         cv.fill(&path, *c);
                     }
@@ -489,7 +515,8 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
             Prim::Text { .. } => {}
         }
     }
-    cv.buf
+    let complete = cv.complete;
+    (cv.buf, complete)
 }
 
 #[cfg(test)]
@@ -549,12 +576,14 @@ mod tests {
     #[test]
     fn fills_stop_when_the_work_allowance_is_spent() {
         let square = vec![vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]];
-        let mut cv = Canvas { w: 4, h: 4, buf: vec![0; 64], acc: Vec::new(), work: 2 * SUB as u64 * 4 + 16 };
+        let mut cv = Canvas { w: 4, h: 4, buf: vec![0; 64], acc: Vec::new(), work: 2 * SUB as u64 * 4 + 16, complete: true };
         cv.fill(&square, [255; 4]);
         assert!(cv.buf.iter().all(|&b| b == 255));
+        assert!(cv.complete, "a scan inside the allowance is complete");
         cv.buf = vec![0; 64];
         cv.fill(&square, [255; 4]);
         assert!(cv.buf.iter().all(|&b| b == 0));
+        assert!(!cv.complete, "a scan past the work allowance reports an incomplete raster");
     }
 
     /// Security: a polyline over the point cap builds no segment paths at all, solid or dashed.

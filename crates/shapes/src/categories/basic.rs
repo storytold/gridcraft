@@ -242,10 +242,7 @@ fn quad_to(points: &mut Vec<[f32; 2]>, from: [f32; 2], control: [f32; 2], to: [f
     for i in 1..=steps {
         let t = i as f32 / steps as f32;
         let u = 1.0 - t;
-        points.push([
-            u * u * from[0] + 2.0 * u * t * control[0] + t * t * to[0],
-            u * u * from[1] + 2.0 * u * t * control[1] + t * t * to[1],
-        ]);
+        points.push([u * u * from[0] + 2.0 * u * t * control[0] + t * t * to[0], u * u * from[1] + 2.0 * u * t * control[1] + t * t * to[1]]);
     }
 }
 
@@ -530,9 +527,12 @@ fn brace_pair(w: f32, h: f32) -> Vec<Path> {
     let fill = Path { points: p.clone(), closed: true, hole: false, shade: 1.0, stroke: false };
     // The two open halves: from the bottom of the left brace up to its top, and from the top of
     // the right brace down to its bottom.
-    let left_end = p.iter().position(|q| *q == [x1, x1]).unwrap_or(0) + 1;
-    let right_start = p.iter().position(|q| *q == [x3, 0.0]).unwrap_or(left_end);
-    let left = open(p[..left_end].to_vec());
+    // The left outline runs from the bottom of the left brace through its upper-left arc to the
+    // top edge; the right outline starts at the top of the right brace and runs to its bottom.
+    // Split on the exact pushed top-edge vertex `[x3, 0]`; the preceding arc sample near
+    // `[x2, 0]` carries float noise and cannot be matched exactly.
+    let right_start = p.iter().position(|q| *q == [x3, 0.0]).unwrap_or(p.len());
+    let left = open(p[..right_start].to_vec());
     let right = open(p[right_start..].to_vec());
     vec![fill, left, right]
 }

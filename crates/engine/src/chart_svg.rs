@@ -219,7 +219,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
                 // mirrored `<use>` below the baseline with a fading mask.
                 let fx_id = format!("{key}chart-text-fx-{index}");
                 let text_id = format!("{key}chart-text-{index}");
-                let filter = text_filter(&mut out, &format.effects, &fx_id, *rotation, *size);
+                let filter = text_filter(&mut out, &format.effects, &fx_id, *rotation, *size, text, *align, *x, y + dy);
                 let reflection = format.effects.reflection.as_ref();
                 let _ = write!(out, "<text");
                 if reflection.is_some() {
@@ -299,7 +299,18 @@ fn text_shadow_xy(shadow: &ChartShadow, text_rotation: f32) -> (f32, f32) {
     (dx * cos - dy * sin, dx * sin + dy * cos)
 }
 
-fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation: f32, size: f32) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn text_filter(
+    out: &mut String,
+    effects: &ChartEffects,
+    id: &str,
+    text_rotation: f32,
+    size: f32,
+    text: &str,
+    align: HAlign,
+    x: f32,
+    baseline: f32,
+) -> bool {
     let inner = effects.inner_shadow.as_ref().filter(|s| {
         let (dx, dy) = shadow_xy(s, 0.0);
         let blur = s.blur.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
@@ -310,18 +321,32 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation
     if inner.is_none() && soft.is_none() && blur.is_none() {
         return false;
     }
-    // Size the filter region from the largest blur radius rather than a fixed 60% of the glyph
-    // box, so a large radius is not clipped by the region.
+    // Size the filter region in user space from the text's own bounds plus three sigma of the
+    // largest blur, so a narrow string with a large radius is not clipped by a percentage cap of
+    // its glyph box.
     let sigma = blur
         .map(|b| text_sigma(b.radius))
         .unwrap_or(0.0)
+        .max(soft.map(|s| text_sigma(s.radius)).unwrap_or(0.0))
         .max(inner.map(|s| text_sigma(s.blur.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0))).unwrap_or(0.0));
-    let pad = if size > 0.0 { (3.0 * sigma / size).clamp(0.6, 4.0) } else { 0.6 };
-    let pct = pad * 100.0;
-    let full = 100.0 + 2.0 * pct;
+    let margin = 3.0 * sigma + 2.0;
+    let est_width = text.chars().count().max(1) as f32 * size * 0.75 + size.max(1.0);
+    let (left, right) = match align {
+        HAlign::Left => (x, x + est_width),
+        HAlign::Center => (x - est_width / 2.0, x + est_width / 2.0),
+        HAlign::Right => (x - est_width, x),
+    };
+    let rx = left - margin;
+    let ry = baseline - size * 1.15 - margin;
+    let rw = (right - left) + 2.0 * margin;
+    let rh = size * 1.5 + 2.0 * margin;
     let _ = write!(
         out,
-        "<defs><filter id=\"{id}\" x=\"-{pct:.0}%\" y=\"-{pct:.0}%\" width=\"{full:.0}%\" height=\"{full:.0}%\" color-interpolation-filters=\"sRGB\">"
+        "<defs><filter id=\"{id}\" filterUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" color-interpolation-filters=\"sRGB\">",
+        num(rx),
+        num(ry),
+        num(rw),
+        num(rh)
     );
     // The UI blurs the glyph first, then applies the soft edge to the blurred coverage.
     if let Some(blur) = blur {
@@ -793,7 +818,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = String::new();
-        assert!(text_filter(&mut out, &effects, "fx", 0.0, 12.0));
+        assert!(text_filter(&mut out, &effects, "fx", 0.0, 12.0, "Effects", HAlign::Center, 50.0, 20.0));
         assert!(out.contains("flood-opacity=\"0.25\""), "50% × 50% colour alpha: {out}");
         assert!(out.contains("in=\"SourceAlpha\" in2=\"ish-off\" operator=\"out\""), "the shifted copy is subtracted from the glyph: {out}");
     }
@@ -811,7 +836,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = String::new();
-        assert!(text_filter(&mut out, &effects, "fx", std::f32::consts::FRAC_PI_2, 12.0));
+        assert!(text_filter(&mut out, &effects, "fx", std::f32::consts::FRAC_PI_2, 12.0, "Title", HAlign::Center, 50.0, 20.0));
         assert!(out.contains("dy=\"-2\""), "offset is unrotated into chart space: {out}");
     }
 
@@ -819,8 +844,19 @@ mod tests {
     fn a_large_blur_radius_gets_a_matching_filter_region() {
         let effects = ChartEffects { blur: Some(gridcraft_model::ChartBlur { radius: 40.0 }), ..Default::default() };
         let mut out = String::new();
-        assert!(text_filter(&mut out, &effects, "fx", 0.0, 12.0));
-        assert!(out.contains("x=\"-400%\""), "large blur gets the capped padding: {out}");
+        // A one-character title: the old 400% cap of its ~9pt box gave only ~12pt of padding for a
+        // sigma of 20pt (60pt of 3σ reach). The user-space region must carry the full 3σ margin.
+        assert!(text_filter(&mut out, &effects, "fx", 0.0, 12.0, "I", HAlign::Center, 100.0, 50.0));
+        assert!(out.contains("filterUnits=\"userSpaceOnUse\""), "region is sized in user space: {out}");
+        let attr = |name: &str| {
+            let pat = format!("{name}=\"");
+            let start = out.find(&pat).expect("filter attribute") + pat.len();
+            let end = out[start..].find('"').expect("closing quote");
+            out[start..start + end].parse::<f32>().expect("numeric attribute")
+        };
+        assert!(attr("width") >= 2.0 * 60.0, "narrow text with sigma 20 gets at least 3σ padding on each side: {out}");
+        assert!(attr("height") >= 2.0 * 60.0, "vertical padding covers 3σ too: {out}");
+        assert!(out.contains("stdDeviation=\"20\""), "{out}");
     }
 
     #[test]

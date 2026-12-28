@@ -133,8 +133,20 @@ fn math_equal(w: f32, h: f32) -> Vec<Path> {
     let lower_bottom = vc + offset + bar_thickness;
 
     vec![
-        Path { points: vec![[x1, upper_top], [x2, upper_top], [x2, upper_bottom], [x1, upper_bottom]], closed: true, hole: false, shade: 1.0, stroke: true },
-        Path { points: vec![[x1, lower_top], [x2, lower_top], [x2, lower_bottom], [x1, lower_bottom]], closed: true, hole: false, shade: 1.0, stroke: true },
+        Path {
+            points: vec![[x1, upper_top], [x2, upper_top], [x2, upper_bottom], [x1, upper_bottom]],
+            closed: true,
+            hole: false,
+            shade: 1.0,
+            stroke: true,
+        },
+        Path {
+            points: vec![[x1, lower_top], [x2, lower_top], [x2, lower_bottom], [x1, lower_bottom]],
+            closed: true,
+            hole: false,
+            shade: 1.0,
+            stroke: true,
+        },
     ]
 }
 

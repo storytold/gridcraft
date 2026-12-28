@@ -370,6 +370,26 @@ fn no_line_scatter_keeps_markers_past_the_line_point_limit() {
     assert!(!prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == SERIES)), "the line stays hidden");
 }
 
+/// A marker-only scatter's label legend key follows the marker fill, not a line colour that is
+/// never drawn; a connected scatter still uses the line colour.
+#[test]
+fn scatter_label_keys_follow_the_drawn_series_kind() {
+    let red = Rgba::from([255, 0, 0, 255]);
+    let renders_key_in_red = |kind: ChartKind, line_width: Option<f32>| {
+        let mut c = plain(kind);
+        c.data_labels = true;
+        c.format.data_label_options = Some(ChartDataLabels { show_legend_key: true, ..Default::default() });
+        c.format.series.insert(0, ChartSeriesFormat { line_color: Some(red), line_width, ..Default::default() });
+        let d = data(kind, &[10.0, 20.0, 30.0]);
+        let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+        assert!(prims.iter().any(|p| matches!(p, Prim::Circle { fill: Some(SERIES), .. })), "the markers stay the series colour");
+        prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(f), .. } if *f == red))
+    };
+    assert!(!renders_key_in_red(ChartKind::Scatter, None), "a marker-only scatter's label key is the marker colour, not the unused line colour");
+    assert!(renders_key_in_red(ChartKind::Scatter, Some(1.5)), "a scatter with an explicit line width draws a line and its key is red");
+    assert!(renders_key_in_red(ChartKind::ScatterLines, None), "a scatter-lines chart draws its connecting line, so the key is the line colour");
+}
+
 /// A line series with a zero endpoint still places the smallest positive value inside a
 /// logarithmic axis instead of the decade the axis would derive from the zero.
 #[test]

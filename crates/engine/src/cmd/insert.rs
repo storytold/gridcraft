@@ -271,10 +271,7 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     // Reflection alpha endpoints are percentages (0–100), as the renderer and XLSX writer both
     // assume; reject values the model cannot render instead of clamping them silently.
     fn reflection_alpha_ok(effects: &gridcraft_model::ChartEffects) -> bool {
-        effects
-            .reflection
-            .as_ref()
-            .is_none_or(|r| r.start_alpha.is_none_or(|a| a <= 100) && r.end_alpha.is_none_or(|a| a <= 100))
+        effects.reflection.as_ref().is_none_or(|r| r.start_alpha.is_none_or(|a| a <= 100) && r.end_alpha.is_none_or(|a| a <= 100))
     }
     let effects_ok = |effects: &gridcraft_model::ChartEffects| reflection_alpha_ok(effects);
     let label_effects_ok = f.data_label_options.as_ref().is_none_or(|options| {
@@ -283,8 +280,7 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
             && options.points.values().all(|point| effects_ok(&point.fill.effects) && effects_ok(&point.text.effects))
     });
     let series_effects_ok = f.series.values().all(|style| {
-        effects_ok(&style.effects)
-            && style.label_points.values().all(|label| effects_ok(&label.fill.effects) && effects_ok(&label.text.effects))
+        effects_ok(&style.effects) && style.label_points.values().all(|label| effects_ok(&label.fill.effects) && effects_ok(&label.text.effects))
     });
     if ![&f.chart_area, &f.plot_area, &f.legend].iter().all(|surface| effects_ok(&surface.effects))
         || f.text.values().any(|text| !effects_ok(&text.effects))

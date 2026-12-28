@@ -178,10 +178,7 @@ fn native_arrow_and_basic_presets_follow_their_definitions() {
 
     let drop = geometry(ShapePreset::Teardrop, 100.0, 100.0);
     for target in [[0.0, 50.0], [100.0, 0.0], [100.0, 50.0], [50.0, 100.0]] {
-        assert!(
-            drop[0].points.iter().any(|p| (p[0] - target[0]).abs() < 0.05 && (p[1] - target[1]).abs() < 0.05),
-            "teardrop misses {target:?}"
-        );
+        assert!(drop[0].points.iter().any(|p| (p[0] - target[0]).abs() < 0.05 && (p[1] - target[1]).abs() < 0.05), "teardrop misses {target:?}");
     }
 
     for preset in [ShapePreset::LeftBrace, ShapePreset::RightBrace, ShapePreset::LeftBracket, ShapePreset::RightBracket] {
@@ -194,4 +191,9 @@ fn native_arrow_and_basic_presets_follow_their_definitions() {
         assert!(paths.iter().any(|p| p.closed && !p.stroke), "{preset:?}: fill-only body");
         assert_eq!(paths.iter().filter(|p| !p.closed).count(), 2, "{preset:?}: two open outlines");
     }
+    // The left brace pair outline includes its upper-left arc up to the top edge (x2 = 2*x1).
+    let pair = geometry(ShapePreset::BracePair, 100.0, 100.0);
+    let left = pair.iter().find(|p| !p.closed).expect("left outline");
+    let end = left.points.last().copied().expect("outline endpoint");
+    assert!((end[0] - 16.6667).abs() < 0.01 && end[1].abs() < 0.01, "left outline ends at the top of the upper arc: {end:?}");
 }

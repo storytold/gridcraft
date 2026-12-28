@@ -56,17 +56,34 @@ fn chart_session(kind: &str) -> (Session, u32) {
 
 /// Picks `label` in the pane's chart-element dropdown, whose current value is `current`. Popup
 /// items need press and release in separate frames; a batched click dismisses the popup first.
+/// Dismisses the combo popup that an accessibility activation leaves open: an accesskit click
+/// selects the item without a pointer press, so the popup never sees its outside-click close. A
+/// pointer press on the pane's own (noninteractive) title closes it without activating anything.
+fn dismiss_popup(h: &mut Harness) {
+    let Some(title) =
+        h.get_all_by_role(Role::Label).filter(|node| node.rect().left() > 800.0).min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+    else {
+        return;
+    };
+    let pos = title.rect().center();
+    h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
+
 fn select_element(h: &mut Harness, current: &str, label: &str) {
     h.get_all_by_role(Role::ComboBox)
         .find(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some(current))
         .unwrap_or_else(|| panic!("the pane's element dropdown shows {current}"))
-        .click();
+        .click_accesskit();
     h.run_steps(3);
     h.get_all_by_role_and_label(Role::Button, label)
         .find(|node| node.rect().left() > 800.0)
         .unwrap_or_else(|| panic!("the element list offers {label}"))
         .click_accesskit();
     h.run_steps(3);
+    dismiss_popup(h);
 }
 
 fn top(h: &Harness, label: &str) -> f32 {

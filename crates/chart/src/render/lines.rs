@@ -329,12 +329,7 @@ pub(super) fn draw_point_segments(
             if width <= 0.0 {
                 continue;
             }
-            ctx.out.push(Prim::Line {
-                pts: vec![a, b],
-                color: point.line_color.unwrap_or(color),
-                width,
-                dash: dashed,
-            });
+            ctx.out.push(Prim::Line { pts: vec![a, b], color: point.line_color.unwrap_or(color), width, dash: dashed });
         }
     }
 }

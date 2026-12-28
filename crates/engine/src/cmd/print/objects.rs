@@ -82,7 +82,7 @@ impl PicCache {
     /// that doesn't fit is dropped at once and remembered, so its vectors are never retained.
     /// The first raster fallback for `key`, kept for later pages while the document allowance
     /// holds; `None` once the fallback count or bytes run out.
-    fn chart_fallback(&mut self, key: (usize, usize), make: impl FnOnce() -> Decoded) -> Option<&Decoded> {
+    fn chart_fallback(&mut self, key: (usize, usize), make: impl FnOnce() -> Option<Decoded>) -> Option<&Decoded> {
         if self.fallbacks.contains_key(&key) {
             return self.fallbacks.get(&key);
         }
@@ -93,7 +93,10 @@ impl PicCache {
             self.rejected_fallbacks.insert(key);
             return None;
         }
-        let decoded = make();
+        let Some(decoded) = make() else {
+            self.rejected_fallbacks.insert(key);
+            return None;
+        };
         let size = decoded.0.len() as u64;
         if self.fallback_bytes.saturating_add(size) > MAX_FALLBACK_BYTES {
             self.rejected_fallbacks.insert(key);
@@ -339,7 +342,13 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 let scale = (max_side / r.2.max(r.3).max(1.0)).min(2.0);
                 let wpx = (r.2 * scale).round().clamp(1.0, max_side) as u32;
                 let hpx = (r.3 * scale).round().clamp(1.0, max_side) as u32;
-                (gridcraft_chart::rasterize(&prims, wpx, hpx, [255, 255, 255, 255]), wpx, hpx)
+                let (rgba, complete) = gridcraft_chart::rasterize_checked(&prims, wpx, hpx, [255, 255, 255, 255]);
+                if !complete {
+                    // Past the scan allowance the buffer is only a partial drawing: decline it
+                    // rather than placing a half-drawn chart with complete labels over it.
+                    log::warn!("chart fallback raster exhausted its scan-work allowance; leaving the chart out instead of a partial image");
+                }
+                complete.then_some((rgba, wpx, hpx))
             }) {
                 Some((rgba, wpx, hpx)) => pg.image_rgba(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]),
                 None => false,
