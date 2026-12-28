@@ -2504,6 +2504,21 @@ fn simplex_equality_cleanup_keeps_a_feasible_unbounded_model_unbounded() {
 }
 
 #[test]
+fn simplex_cleanup_keeps_a_feasible_bounded_model_feasible() {
+    // The same rows as the unbounded models around it, minimising x. x = 0, z = 1500 is optimal.
+    // The cleanup closes the leftover artificial through z (x = 1, z = 500) instead of leaving it
+    // for Phase II to grow into a miss of 1.5e-7, which would read as infeasible.
+    let inf = f64::INFINITY;
+    for sense in [super::lp::Sense::Ge, super::lp::Sense::Eq] {
+        let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0), (vec![1e-7, 1e-10], sense, 1.5e-7)];
+        let mut budget = 1_000_000;
+        let out = super::lp::solve_lp(&[1.0, 0.0], &rows, &[0.0; 2], &[inf; 2], &mut budget);
+        let super::lp::Outcome::Solved(x, val, _) = out else { panic!("{sense:?}: {out:?}") };
+        assert!(val.abs() < 1e-6 && x[1] > 1.0, "{sense:?}: {x:?} {val}");
+    }
+}
+
+#[test]
 fn simplex_cleanup_keeps_a_feasible_unbounded_model_unbounded() {
     // x <= 1 and 1e-7 x + 1e-10 z >= 1.5e-7 are feasible (x = 1, z = 1000) though z never enters
     // Phase I. The cleanup must not pivot a leftover residual of 5e-8 into x = 1.5.

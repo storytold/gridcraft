@@ -284,10 +284,32 @@ fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], budge
             // point the cleanup itself made infeasible.
             if violates_rows(normalized, &basic_point(tableau)) {
                 (tableau.rows, objective, tableau.basis) = saved;
+                // A column with a positive coefficient closes the row from below: raising it
+                // by `r / c` brings the artificial to zero. Even a small one is tried, in
+                // decreasing order, and kept when its point satisfies the rows, so Phase II does
+                // not start from a leftover artificial that its first pivot could grow.
+                let open = tableau.decision_cols + tableau.slack_cols;
+                let mut closers: Vec<(usize, f64)> = tableau.rows.get(i).map_or_else(Vec::new, |row| {
+                    row.iter().take(open).enumerate().filter(|&(c, &v)| v > ROW_NOISE && c != column).map(|(c, &v)| (c, v)).collect()
+                });
+                closers.sort_by(|a, b| b.1.total_cmp(&a.1));
+                for (closer, _) in closers {
+                    let saved = (tableau.rows.clone(), objective.clone(), tableau.basis.clone());
+                    pivot(&mut tableau.rows, &mut objective, i, closer);
+                    if let Some(basic) = tableau.basis.get_mut(i) {
+                        *basic = closer;
+                    }
+                    if !violates_rows(normalized, &basic_point(tableau)) {
+                        break;
+                    }
+                    (tableau.rows, objective, tableau.basis) = saved;
+                }
+                if tableau.basis.get(i).is_none_or(|basic| *basic < open) {
+                    continue;
+                }
                 // The row still reads `a + Σ c_j v_j = r` with r > 0. Unless some column has a
                 // positive coefficient, no point with v ≥ 0 brings the artificial to zero, so
                 // the rows contradict each other.
-                let open = tableau.decision_cols + tableau.slack_cols;
                 if let Some(row) = tableau.rows.get(i)
                     && row.get(tableau.width).copied().unwrap_or(0.0) > EPS
                     && !row.iter().take(open).any(|&c| c > ROW_NOISE)
