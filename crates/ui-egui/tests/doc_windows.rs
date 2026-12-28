@@ -648,28 +648,36 @@ fn an_agents_window_close_saves_only_within_its_folders() {
     let folder = dir.join("agents");
     std::fs::create_dir_all(&folder).unwrap();
     let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
-    let agent = Some(&roots);
-    for (asking, saves) in [(vec![agent], false), (vec![agent, agent], false), (vec![agent, None], false), (vec![None], true)] {
+    let wider = AutomationRoots::new(Some(&dir), Some(&dir)).unwrap().unwrap();
+    let (agent, other) = (Some(&roots), Some(&wider));
+    // Who asks, frame by frame. The other agent may write the workbook, but not for the first one.
+    let cases = [
+        ("an agent", vec![vec![agent]], false),
+        ("an agent twice", vec![vec![agent, agent]], false),
+        ("an agent and the person", vec![vec![agent, None]], false),
+        ("two agents", vec![vec![agent], vec![other]], false),
+        ("the other agent", vec![vec![other]], true),
+        ("the person", vec![vec![None]], true),
+    ];
+    for (who, asking, saves) in cases {
         let mut d = Desk::new(false);
         let path = dir.join("person.xlsx");
         d.app.run("file.saveAs", json!({"path": path, "overwrite": true})).unwrap();
         d.app.run("cell.set", json!({"cell": "A1", "input": "the person's"})).unwrap();
         d.app.ui.autosave = true;
         let saved = std::fs::read(&path).unwrap();
-        let sent = d.frame_with(|app, _| {
-            for by in &asking {
-                confine(*by, || app.run("ui.window.close", json!({}))).unwrap();
-            }
-        });
+        let mut sent = Vec::new();
+        for frame in &asking {
+            sent = d.frame_with(|app, _| {
+                for by in frame {
+                    confine(*by, || app.run("ui.window.close", json!({}))).unwrap();
+                }
+            });
+        }
         assert!(sent.contains(&(ViewportId::ROOT, ViewportCommand::Close)));
         INFOS.with(|i| i.borrow_mut().entry(ViewportId::ROOT).or_default().events.push(ViewportEvent::Close));
         d.frames(1);
-        assert_eq!(
-            std::fs::read(&path).unwrap() != saved,
-            saves,
-            "asked by an agent: {:?}",
-            asking.iter().map(|by| by.is_some()).collect::<Vec<_>>()
-        );
+        assert_eq!(std::fs::read(&path).unwrap() != saved, saves, "asked by {who}");
         assert_eq!(d.app.session.documents().is_empty(), saves);
         assert_eq!(d.app.dialog.is_some(), !saves, "the person is asked about what wasn't saved");
     }
