@@ -8,6 +8,10 @@ use super::{ModelFileError, Result};
 /// Largest id a 32-bit packed segment can carry.
 const MAX_ID: i64 = i32::MAX as i64;
 
+/// Cap on the total string data a dictionary may materialize, independent of how many handles
+/// alias one page string.
+const MAX_DECODED_STRING_BYTES: usize = 32 * 1024 * 1024;
+
 /// Bit widths that Excel uses for `XMRENoSplitCompressionInfo<N>` metadata classes.
 pub const BIT_WIDTHS: [u32; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 21, 32];
 
@@ -350,6 +354,9 @@ pub fn encode_string_dictionary(strings: &[String], nulls: bool) -> Result<Vec<u
     let mut handles = Vec::with_capacity(strings.len());
     let mut longest = 0usize;
     for value in strings {
+        if value.contains('\0') {
+            return Err(ModelFileError::InvalidModel("string dictionary value contains an embedded NUL".into()));
+        }
         handles.push(u32::try_from(buffer.len() / 2).map_err(|_| ModelFileError::TooLarge)?);
         let units: Vec<u16> = value.encode_utf16().collect();
         longest = longest.max(units.len());
@@ -537,6 +544,7 @@ pub fn decode_string_dictionary(data: &[u8], hash_information: bool) -> Result<V
     // Record handles are in id order; the page's character buffer is not necessarily laid out
     // in id order (Excel sorts pages for RLE), so the offset must be honoured.
     let mut strings = Vec::with_capacity(handle_count);
+    let mut decoded_bytes = 0usize;
     for index in 0..handle_count {
         let slot = index.checked_mul(8).ok_or(ModelFileError::TooLarge)?;
         let offset = u32::from_le_bytes(handles[slot..slot + 4].try_into().map_err(|_| ModelFileError::Corrupt("handle".into()))?) as usize;
@@ -553,7 +561,14 @@ pub fn decode_string_dictionary(data: &[u8], hash_information: bool) -> Result<V
         if !terminated {
             return Err(ModelFileError::Corrupt("unterminated dictionary string".into()));
         }
-        strings.push(String::from_utf16(&units).map_err(|_| ModelFileError::Corrupt("invalid UTF-16 dictionary string".into()))?);
+        let text = String::from_utf16(&units).map_err(|_| ModelFileError::Corrupt("invalid UTF-16 dictionary string".into()))?;
+        // The handle count and input size do not bound the materialized strings: many handles can
+        // point at the same long page string, so cap the cumulative decoded size.
+        decoded_bytes = decoded_bytes.checked_add(text.len()).ok_or(ModelFileError::TooLarge)?;
+        if decoded_bytes > MAX_DECODED_STRING_BYTES {
+            return Err(ModelFileError::TooLarge);
+        }
+        strings.push(text);
     }
     Ok(strings)
 }
@@ -890,6 +905,53 @@ mod tests {
         let strings = vec!["Alpha".to_string(), "Beta".to_string(), "Ventes Été".to_string()];
         let bytes = encode_string_dictionary(&strings, true)?;
         assert_eq!(decode_string_dictionary(&bytes, true)?, strings);
+        Ok(())
+    }
+
+    #[test]
+    fn string_dictionary_rejects_embedded_nuls() {
+        assert!(matches!(
+            encode_string_dictionary(&["a\0b".to_string()], true),
+            Err(ModelFileError::InvalidModel(_))
+        ));
+    }
+
+    #[test]
+    fn string_dictionary_bounds_materialized_strings() -> Result<()> {
+        // 65,536 handles all point at one 65,536-character page string: the input is ~650 KiB but
+        // materializing every handle would return roughly 4 GiB.
+        let count: usize = 65_536;
+        let text: Vec<u16> = std::iter::repeat_n(b'x' as u16, 65_536).collect();
+        let mut buffer = Vec::with_capacity(text.len() * 2 + 2);
+        for unit in &text {
+            buffer.extend_from_slice(&unit.to_le_bytes());
+        }
+        buffer.extend_from_slice(&0u16.to_le_bytes());
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&2i32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 24]);
+        bytes.extend_from_slice(&(count as u64).to_le_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&(count as u64).to_le_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&0xAABB_CCDDu32.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&(buffer.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&buffer);
+        bytes.extend_from_slice(&0xABCD_ABCDu32.to_le_bytes());
+        bytes.extend_from_slice(&(count as u64).to_le_bytes());
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        for _ in 0..count {
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+        }
+        assert!(matches!(decode_string_dictionary(&bytes, true), Err(ModelFileError::TooLarge)));
         Ok(())
     }
 

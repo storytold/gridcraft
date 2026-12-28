@@ -102,17 +102,19 @@ fn changing_a_value_to_another_existing_value_round_trips() {
     let (table_name, column_name) = value_column(&original, &base);
     let mut model = original.clone();
     let target = column_mut(&mut model, &table_name, &column_name);
-    // Point one row at another row's value: the id set is unchanged, so only the column's `.idf`
-    // has to move, while the hierarchy and its hash index stay exactly as Excel wrote them.
+    // Swap two rows' values: the distinct id set is unchanged, so only the column's `.idf` has
+    // to move, while the hierarchy and its hash index stay exactly as Excel wrote them.
     let rows: Vec<usize> = target.values.iter().enumerate().filter(|(_, value)| numeric(value).is_some()).map(|(row, _)| row).collect();
     assert!(rows.len() >= 2, "value-encoded column needs two numeric rows");
     let source = target.values[rows[0]].clone();
     let destination = target.values[rows[1]].clone();
     assert_ne!(numeric(&source), numeric(&destination));
+    target.values[rows[0]] = destination.clone();
     target.values[rows[1]] = source.clone();
 
     let written = write_model(&base, &model).expect("write");
     let back = read_model(&written).expect("read back");
+    assert_eq!(column(&back, &table_name, &column_name).values[rows[0]], destination);
     assert_eq!(column(&back, &table_name, &column_name).values[rows[1]], source);
     assert_only_column_changed(&model, &back, &table_name, &column_name);
 
@@ -266,6 +268,11 @@ fn opt_in_export_single_value_for_the_excel_oracle() {
         .or_else(|| target.values.iter().position(|value| numeric(value).is_some()))
         .unwrap_or_else(|| panic!("value-encoded column needs a numeric row"));
     let old = target.values[row].clone();
+    let old_count = target
+        .values
+        .iter()
+        .filter(|value| numeric(value).is_some_and(|number| (number - numeric(&old).unwrap_or(f64::NAN)).abs() < 1.0e-9))
+        .count();
     let new = with_numeric(&old, 777.0);
     target.values[row] = new.clone();
     let written = write_model(&base, &model).expect("write");
@@ -291,6 +298,7 @@ fn opt_in_export_single_value_for_the_excel_oracle() {
             "column": column_name,
             "row": row,
             "old": numeric(&old),
+            "old_count": old_count,
             "new": numeric(&new),
             "sum": sum,
         });
@@ -318,9 +326,12 @@ fn opt_in_excel_resaved_part_reads_back() {
     let present: Vec<f64> = values.iter().filter_map(numeric).collect();
     assert!(present.iter().any(|number| (number - expected).abs() < 1.0e-9), "Excel's re-saved part lost the changed value {expected}");
     if (expected - discarded).abs() > 1.0e-9 {
-        assert!(
-            !present.iter().any(|number| (number - discarded).abs() < 1.0e-9),
-            "Excel's re-saved part still holds the replaced value {discarded}"
+        let old_count = expectation["old_count"].as_u64().unwrap_or(1) as usize;
+        let remaining = present.iter().filter(|number| (**number - discarded).abs() < 1.0e-9).count();
+        assert_eq!(
+            remaining,
+            old_count.saturating_sub(1),
+            "Excel's re-saved part must replace exactly one occurrence of {discarded} (expected {old_count}, saw {remaining} left)"
         );
     }
     let sum: f64 = present.iter().sum();

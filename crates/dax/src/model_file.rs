@@ -524,6 +524,21 @@ impl<'a> Container<'a> {
                 return Err(ModelFileError::Corrupt(format!("file {} lies outside the data section", entry.path)));
             }
         }
+        // Distinct entries must not alias the same payload: overlapping spans would let many
+        // directory entries make the CRC pass hash one shared payload over and over.
+        let mut spans: Vec<(usize, usize, &str)> = entries
+            .iter()
+            .filter(|entry| entry.size > 0)
+            .map(|entry| (entry.offset, entry.offset.saturating_add(entry.size), entry.path.as_str()))
+            .collect();
+        spans.sort_by_key(|(start, _, _)| *start);
+        for pair in spans.windows(2) {
+            if let ((_, left_end, left_path), (right_start, _, right_path)) = (&pair[0], &pair[1])
+                && right_start < left_end
+            {
+                return Err(ModelFileError::Corrupt(format!("file {right_path} overlaps {left_path}")));
+            }
+        }
         let container = Self { header, entries, data };
         if container.header.error_code {
             // Validate every CRC once, including files this reader never decodes: a corrupt
@@ -601,7 +616,7 @@ impl<'a> Container<'a> {
         for (index, entry) in self.entries.iter().enumerate() {
             if let Ok(content) = self.decode_entry(entry) {
                 let text = content_text(&content);
-                if text.contains("<MdxScript") {
+                if parse_xml(&text).is_ok_and(|root| root.find_descendant("MdxScript").is_some()) {
                     return Ok(Some(index));
                 }
             }
@@ -1033,6 +1048,37 @@ fn calculation_property(measure: &ModelMeasure) -> XmlNode {
     property
 }
 
+/// Updates the fields supplied by [`ModelMeasure`] in an existing `CalculationProperty`, keeping
+/// every other child (Description, DisplayFolder, Translations, colours, ...) untouched.
+fn update_calculation_property(property: &mut XmlNode, measure: &ModelMeasure) {
+    let format_string = format_string_expression(&measure.format);
+    if let Some(node) = property.children.iter_mut().find(|child| child.local_name() == "FormatString") {
+        node.text = format_string;
+    } else {
+        property.children.push(push_text_element("FormatString", &format_string));
+    }
+    let Some(annotations) = property.children.iter_mut().find(|child| child.local_name() == "Annotations") else {
+        return;
+    };
+    for annotation in &mut annotations.children {
+        if annotation.local_name() != "Annotation" {
+            continue;
+        }
+        let is_format = annotation.child("Name").is_some_and(|name| name.text.trim().eq_ignore_ascii_case("Format"));
+        if !is_format {
+            continue;
+        }
+        let Some(value) = annotation.children.iter_mut().find(|child| child.local_name() == "Value") else {
+            continue;
+        };
+        let Some(format_element) = value.children.iter_mut().find(|child| child.local_name() == "Format") else {
+            continue;
+        };
+        format_element.attrs = format_attributes(&measure.format).into_iter().map(|(key, value)| (key.to_string(), value)).collect();
+        format_element.attrs.push(("xmlns".to_string(), String::new()));
+    }
+}
+
 fn command_text(node: &XmlNode) -> &str {
     node.child("Text").map(|text| text.text.as_str()).unwrap_or("")
 }
@@ -1092,15 +1138,28 @@ fn apply_script_edits(root: &mut XmlNode, old_names: &[String], measures: &[Mode
             script.children.push(XmlNode { name: "CalculationProperties".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() });
         }
         let properties = ensure_child(&mut *script, "CalculationProperties");
+        // Remove properties only for measures that disappear; retained measures keep their
+        // existing property (Description, DisplayFolder, Translations, ...) and only the
+        // fields this API supplies are updated below.
         properties.children.retain(|child| {
             if child.local_name() != "CalculationProperty" {
                 return true;
             }
             let reference = child.child("CalculationReference").map(|node| normalize_reference(&node.text)).unwrap_or_default();
-            !old_names.iter().any(|name| name == &reference)
+            if !old_names.iter().any(|name| name == &reference) {
+                return true;
+            }
+            measures.iter().any(|measure| measure.name == reference)
         });
         for measure in measures {
-            properties.children.push(calculation_property(measure));
+            let existing = properties.children.iter_mut().find(|child| {
+                child.local_name() == "CalculationProperty"
+                    && child.child("CalculationReference").map(|node| normalize_reference(&node.text)).unwrap_or_default() == measure.name
+            });
+            match existing {
+                Some(property) => update_calculation_property(property, measure),
+                None => properties.children.push(calculation_property(measure)),
+            }
         }
     }
     Ok(())
@@ -1388,6 +1447,103 @@ mod tests {
         };
         let blob = encode_file(script.as_bytes(), true, true)?;
         rebuild(&header, &[entry], &[blob])
+    }
+
+    /// Builds a container whose directory entries sit at explicit offsets, so tests can craft
+    /// overlapping or multi-file layouts that `rebuild` itself would never produce.
+    fn container_with_offsets(entries: &[(&str, &[u8], usize)]) -> Result<Vec<u8>> {
+        let max_end = entries.iter().map(|(_, blob, offset)| offset.saturating_add(blob.len())).max().unwrap_or(PAGE_SIZE);
+        let vdir_offset = align_up(max_end.max(PAGE_SIZE), PAGE_SIZE)?;
+        let vdir_entries: Vec<VdirEntry> = entries
+            .iter()
+            .map(|(path, blob, offset)| VdirEntry {
+                path: (*path).to_string(),
+                size: blob.len(),
+                offset: *offset,
+                delete: "false".to_string(),
+                created: "0".to_string(),
+                access: "0".to_string(),
+                last_write: "0".to_string(),
+            })
+            .collect();
+        let blobs: Vec<Vec<u8>> = entries.iter().map(|(_, blob, _)| blob.to_vec()).collect();
+        let offsets: Vec<usize> = entries.iter().map(|(_, _, offset)| *offset).collect();
+        let vdir_xml = build_vdir(&vdir_entries, &blobs, &offsets)?;
+        let vdir_bytes = encode_utf16(&vdir_xml);
+        let header_xml = format!(
+            "<BackupLog><BackupRestoreSyncVersion>150</BackupRestoreSyncVersion><Fault>false</Fault><ErrorCode>true</ErrorCode><ApplyCompression>true</ApplyCompression><m_cbOffsetHeader>{vdir_offset}</m_cbOffsetHeader><DataSize>{}</DataSize><Files>{}</Files><m_cbOffsetData>{PAGE_SIZE}</m_cbOffsetData></BackupLog>",
+            vdir_bytes.len(),
+            entries.len()
+        );
+        let mut output = Vec::new();
+        output.extend_from_slice(&[0xFF, 0xFE]);
+        output.extend_from_slice(&encode_utf16(SIGNATURE));
+        output.extend_from_slice(&encode_utf16(&header_xml));
+        output.resize(PAGE_SIZE, 0);
+        for (_, blob, offset) in entries {
+            output.resize(*offset, 0);
+            output.extend_from_slice(blob);
+        }
+        output.resize(vdir_offset, 0);
+        output.extend_from_slice(&vdir_bytes);
+        output.resize(align_up(vdir_offset + vdir_bytes.len(), PAGE_SIZE)?, 0);
+        Ok(output)
+    }
+
+    fn decoded_script(data: &[u8]) -> Result<String> {
+        let parsed = Container::parse(data)?;
+        let index = parsed.measure_script_index()?.ok_or(ModelFileError::NoMeasureScript)?;
+        let content = parsed.decode_entry(&parsed.entries[index])?;
+        Ok(content_text(&content).into_owned())
+    }
+
+    #[test]
+    fn overlapping_file_spans_are_rejected() {
+        let blob = encode_file(b"payload", true, true).expect("encode");
+        let data = container_with_offsets(&[("A", &blob, PAGE_SIZE), ("B", &blob, PAGE_SIZE)]).expect("container");
+        assert!(matches!(Container::parse(&data), Err(ModelFileError::Corrupt(_))));
+    }
+
+    #[test]
+    fn fallback_measure_script_skips_cdata_mentions() -> Result<()> {
+        let decoy = b"<Load><Meta><![CDATA[<MdxScript>]]></Meta></Load>";
+        let real = b"<Load><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CREATE MEASURE 'Sales'[Total] = SUM(Sales[Amount]);</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let first = encode_file(decoy, true, true)?;
+        let second = encode_file(real, true, true)?;
+        let second_offset = PAGE_SIZE + first.len();
+        let data = container_with_offsets(&[("DECOY", &first, PAGE_SIZE), ("SCRIPT", &second, second_offset)])?;
+        let measures = read_measures(&data)?;
+        assert_eq!(measures.len(), 1);
+        assert_eq!(measures[0].name, "Total");
+        Ok(())
+    }
+
+    #[test]
+    fn retained_measure_properties_keep_their_metadata() -> Result<()> {
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CREATE MEASURE 'Sales'[Total Sales] = SUM(Sales[Amount]);</Text></Command></Commands><CalculationProperties><CalculationProperty><CalculationReference>Measures.[Total Sales]</CalculationReference><CalculationType>Member</CalculationType><Description>Keep this description</Description><FormatString>'0.00'</FormatString><DisplayFolder>Finance</DisplayFolder><Translations>Keep translations</Translations><Annotations><Annotation><Name>Format</Name><Value><Format Format=\"NumberDecimal\" xmlns=\"\"/></Value></Annotation></Annotations></CalculationProperty></CalculationProperties></MdxScript></ObjectDefinition></Load>";
+        let container = synthetic_container(script)?;
+        let measures = read_measures(&container)?;
+        assert_eq!(measures.len(), 1);
+        assert_eq!(measures[0].format, "0.00");
+
+        let updated = write_measures(&container, &measures)?;
+        let text = decoded_script(&updated)?;
+        assert!(text.contains("<Description>Keep this description</Description>"), "{text}");
+        assert!(text.contains("<DisplayFolder>Finance</DisplayFolder>"), "{text}");
+        assert!(text.contains("<Translations>Keep translations</Translations>"), "{text}");
+
+        let mut changed = measures.clone();
+        changed[0].format = "0.0%".to_string();
+        let updated = write_measures(&updated, &changed)?;
+        let text = decoded_script(&updated)?;
+        assert!(text.contains("<Description>Keep this description</Description>"), "{text}");
+        assert!(text.contains("0.0%"), "{text}");
+        assert_eq!(read_measures(&updated)?, changed);
+
+        let emptied = write_measures(&updated, &[])?;
+        let text = decoded_script(&emptied)?;
+        assert!(!text.contains("Keep this description"), "{text}");
+        Ok(())
     }
 
     #[test]
