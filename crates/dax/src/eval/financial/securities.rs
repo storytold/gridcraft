@@ -644,6 +644,26 @@ fn yielddisc(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
     finite(a.name, (redemption / price - 1.0) / fraction).map(Scalar::Decimal)
 }
 
+/// The issue-to-maturity, issue-to-settlement and settlement-to-maturity fractions of
+/// `PRICEMAT`/`YIELDMAT`: the documented formula divides all three day counts by one shared year
+/// length `B`, where `year_frac` would pick a denominator per interval (actual/actual mixes 365
+/// and 366 within one call). For basis 1 `B` is the length `YEARFRAC` gives the whole
+/// issue-to-maturity span, so the three fractions of one bond share their denominator.
+fn maturity_price_fractions(issue: f64, settle: f64, maturity: f64, basis: i64) -> (f64, f64, f64) {
+    let issue_to_maturity_days = year_frac_days(issue, maturity, basis);
+    let issue_to_settle_days = year_frac_days(issue, settle, basis);
+    let settle_to_maturity_days = year_frac_days(settle, maturity, basis);
+    let year_length = match basis {
+        0 | 2 | 4 => 360.0,
+        3 => 365.0,
+        _ => {
+            let fraction = year_frac(issue, maturity, basis);
+            if fraction > 0.0 { issue_to_maturity_days / fraction } else { 365.0 }
+        }
+    };
+    (issue_to_maturity_days / year_length, issue_to_settle_days / year_length, settle_to_maturity_days / year_length)
+}
+
 fn pricemat(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
     let settle = date_arg(a, 0)?;
     let maturity = date_arg(a, 1)?;
@@ -656,9 +676,7 @@ fn pricemat(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
     }
     require_non_negative(a.name, "rate", rate)?;
     require_non_negative(a.name, "yield", yld)?;
-    let issue_to_maturity = year_frac(issue, maturity, basis);
-    let issue_to_settle = year_frac(issue, settle, basis);
-    let settle_to_maturity = year_frac(settle, maturity, basis);
+    let (issue_to_maturity, issue_to_settle, settle_to_maturity) = maturity_price_fractions(issue, settle, maturity, basis);
     let denominator = 1.0 + settle_to_maturity * yld;
     if denominator <= 0.0 {
         return Err(num_error(a.name, "the yield is too negative for the period"));
@@ -679,9 +697,7 @@ fn yieldmat(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
     }
     require_non_negative(a.name, "rate", rate)?;
     require_positive(a.name, "price", price)?;
-    let issue_to_maturity = year_frac(issue, maturity, basis);
-    let issue_to_settle = year_frac(issue, settle, basis);
-    let settle_to_maturity = year_frac(settle, maturity, basis);
+    let (issue_to_maturity, issue_to_settle, settle_to_maturity) = maturity_price_fractions(issue, settle, maturity, basis);
     if settle_to_maturity == 0.0 {
         return Err(num_error(a.name, "the settlement to maturity period is empty"));
     }
@@ -848,10 +864,10 @@ fn solve_yield(name: &str, lower: f64, value_at: impl Fn(f64) -> Result<f64, Eva
     let mut high;
     if at_zero > target {
         low = 0.0;
-        let mut delta = 0.5;
+        let mut delta = 0.5_f64;
         loop {
             let candidate = delta;
-            if candidate > 1.0e7 {
+            if !candidate.is_finite() {
                 return Err(num_error(name, "no yield reproduces the price"));
             }
             if value_at(candidate)? <= target {
@@ -859,6 +875,9 @@ fn solve_yield(name: &str, lower: f64, value_at: impl Fn(f64) -> Result<f64, Eva
                 break;
             }
             delta *= 2.0;
+            if !delta.is_finite() {
+                return Err(num_error(name, "no yield reproduces the price"));
+            }
         }
     } else {
         high = 0.0;
@@ -978,6 +997,45 @@ fn duration(a: &support::Args<'_>, modified: bool) -> Result<Scalar, EvalError> 
 // Odd first period
 // ---------------------------------------------------------------------------------------------
 
+/// Discount time in coupon periods from `from` to `to` over the quasi-coupon periods anchored on
+/// `anchor`: each whole quasi-coupon interval counts as one period, and a partial interval is the
+/// fraction of its normal length (the days to the next quasi-coupon date — Excel's `DSC` rule for
+/// the 30/360 bases — over the normal length). `to` must fall on a quasi-coupon boundary, as the
+/// first coupon date does.
+fn quasi_period_discount(from: f64, to: f64, anchor: f64, months: i64, period: f64, basis: i64) -> f64 {
+    if to <= from {
+        return 0.0;
+    }
+    let mut k = index_at_or_before(from, anchor, months);
+    let mut total = 0.0;
+    let mut guard = 0;
+    while boundary(anchor, months, k) < to {
+        let start = boundary(anchor, months, k);
+        let end = boundary(anchor, months, k + 1);
+        let segment_start = if from > start { from } else { start };
+        let segment_end = if to < end { to } else { end };
+        if segment_end > segment_start {
+            let normal = if basis == 1 { end - start } else { period };
+            if segment_start == start && segment_end == end {
+                total += 1.0;
+            } else if normal > 0.0 {
+                let days = if basis == 0 || basis == 4 {
+                    normal - year_frac_days(start, segment_start, basis)
+                } else {
+                    year_frac_days(segment_start, segment_end, basis)
+                };
+                total += days / normal;
+            }
+        }
+        k += 1;
+        guard += 1;
+        if guard > MAX_COUPONS {
+            break;
+        }
+    }
+    total
+}
+
 /// Fractions of coupon periods covered by `[from, to]`, summed over the quasi-coupon periods
 /// anchored on a coupon date. This is Excel's `Σ days / normal length` used by the odd-period
 /// formulas; for every basis except actual/actual the normal length is the fixed coupon period.
@@ -1038,7 +1096,9 @@ fn oddfprice_value(
     // date and the first real coupon date; the buyer owes the part accrued since the issue date.
     let first_coupon_units = quasi_period_units(issue, first_coupon, first_coupon, months, period, basis);
     let accrued_units = quasi_period_units(issue, settle, first_coupon, months, period, basis);
-    let to_first = quasi_period_units(settle, first_coupon, first_coupon, months, period, basis);
+    // The discount exponent is coupon periods, not the accrued-interest day count: whole
+    // quasi-coupon intervals count as one period each.
+    let to_first = quasi_period_discount(settle, first_coupon, first_coupon, months, period, basis);
 
     let remaining = coupon_schedule(first_coupon, maturity, freq)?.2 as f64;
     // Zero coupons are skipped before exponentiation so a negative-yield probe cannot form

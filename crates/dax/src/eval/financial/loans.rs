@@ -192,7 +192,16 @@ fn present_value(name: &str, rate: f64, nper: f64, pmt: f64, fv: f64, advance: b
     let discount = growth(rate, -nper);
     let annuity = -growth_minus_one(rate, -nper) / rate;
     let advance_factor = if advance { 1.0 + rate } else { 1.0 };
-    let result = -(fv * discount + pmt * advance_factor * annuity);
+    // When the discount factor underflows to zero or stays subnormal, form `fv * discount` in
+    // the log domain so a representable product with a large future value
+    // (`PV(1, 1100, 0, 1e308)`) is not rounded to zero; a normal discount keeps the direct product.
+    let fv_discount = if discount < f64::MIN_POSITIVE && fv != 0.0 {
+        let (mantissa, exponent) = discounted_term_parts(fv, nper, rate, TinyTerms::Keep).unwrap_or((f64::NAN, 0));
+        scale_pow2(mantissa, exponent)
+    } else {
+        fv * discount
+    };
+    let result = -(fv_discount + pmt * advance_factor * annuity);
     if result.is_finite() {
         Ok(result)
     } else {
@@ -637,7 +646,9 @@ fn pduration(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     if rate <= 0.0 || pv <= 0.0 || fv <= 0.0 {
         return Err(invalid(name, "rate, pv and fv must be positive"));
     }
-    decimal(name, (fv / pv).ln() / rate.ln_1p())
+    // The log ratio is formed from the two magnitudes: `fv / pv` overflows or underflows at
+    // extreme inputs (`PDURATION(0.1, 1e-300, 1e300)`), while the difference of logs stays finite.
+    decimal(name, (fv.ln() - pv.ln()) / rate.ln_1p())
 }
 
 fn rri(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -648,11 +659,13 @@ fn rri(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     if nper <= 0.0 || pv == 0.0 {
         return Err(invalid(name, "nper must be positive and pv must not be zero"));
     }
-    let ratio = fv / pv;
-    if ratio < 0.0 {
+    // The ratio `fv / pv` can overflow or underflow even when its root is representable
+    // (`RRI(1000, 1e300, 1e-300)`), so the log ratio is formed from the magnitudes instead.
+    if fv != 0.0 && (fv < 0.0) != (pv < 0.0) {
         return Err(invalid(name, "has no real solution"));
     }
-    decimal(name, ratio.powf(1.0 / nper) - 1.0)
+    let log_ratio = if fv == 0.0 { f64::NEG_INFINITY } else { fv.abs().ln() - pv.abs().ln() };
+    decimal(name, (log_ratio / nper).exp_m1())
 }
 
 fn effect(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -1416,7 +1429,44 @@ impl ExponentSum {
             }
         };
         let highest = magnitude.highest_bit()?;
-        let mut exponent = base + highest;
+        let top_exponent = base + highest;
+        // A magnitude below the smallest normal is rounded once onto the subnormal grid
+        // (`2^-1074`): rounding it to 53 bits first and scaling afterwards would round a halfway
+        // subnormal twice (`2^-1075 + 2^-1130` would collapse to zero).
+        if top_exponent < -1022 {
+            let unit = -1074 - base;
+            let units: u64 = if unit <= 0 {
+                let mut value = 0u64;
+                for index in 0..=highest {
+                    if magnitude.bit(index) {
+                        let shift = index - unit;
+                        if shift < 64 {
+                            value |= 1u64 << shift;
+                        }
+                    }
+                }
+                value
+            } else {
+                let mut value = 0u64;
+                for index in unit..=highest {
+                    if magnitude.bit(index) {
+                        value |= 1u64 << (index - unit);
+                    }
+                }
+                let round = magnitude.bit(unit - 1);
+                let sticky = magnitude.any_bit_below(unit - 1);
+                if round && (sticky || value & 1 == 1) {
+                    value += 1;
+                }
+                value
+            };
+            if units == 0 {
+                return None;
+            }
+            let scaled = units as f64;
+            return Some((if is_negative { -scaled } else { scaled }, -1074));
+        }
+        let mut exponent = top_exponent;
         let mut mantissa_bits = magnitude.top_bits(highest);
         if magnitude.bit(highest - 53) && (magnitude.any_bit_below(highest - 53) || mantissa_bits & 1 == 1) {
             mantissa_bits += 1;
@@ -1497,7 +1547,10 @@ fn discounted_term_parts(value: f64, offset: f64, rate: f64, tiny: TinyTerms) ->
     }
     let log_factor = offset * rate.ln_1p();
     let factor = log_factor.exp();
-    if factor > 0.0 && factor.is_finite() {
+    // A subnormal denominator rounds the direct quotient (`XNPV` at a long negative-rate offset),
+    // so only a normal factor takes the direct path; a subnormal one falls through to the scaled
+    // exponential-factor decomposition below.
+    if factor >= f64::MIN_POSITIVE && factor.is_finite() {
         let term = value / factor;
         if term.is_finite() && term != 0.0 && (tiny == TinyTerms::Zero || term.abs() >= f64::MIN_POSITIVE) {
             return Some(split_binary(term));

@@ -416,12 +416,14 @@ fn allexcept_keeps_a_proof_whose_columns_all_survive() {
 
 #[test]
 fn removefilters_retires_an_inherited_tuple_constraint() {
-    // The outer TREATAS accepts (1,10)/(1,30); the inner REMOVEFILTERS(Sales) clears the
-    // table's filters and its tuple record, so the unfiltered count is 3, not an error.
+    // The outer TREATAS accepts the correlated pairs (1,10)/(2,20), which records a real
+    // tuple proof (a Cartesian-complete source would record none); the inner REMOVEFILTERS(Sales)
+    // clears the table's filters and its tuple record, so the unfiltered count is 3 and the
+    // (1,30) row is not rejected by a stale proof.
     let model = relationship_model();
     let count = eval_scalar_in(
         &model,
-        r#"CALCULATE(CALCULATE(COUNTROWS(Sales), REMOVEFILTERS(Sales)), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {1, 30}}), Sales[ProductId], Sales[Amount]))"#,
+        r#"CALCULATE(CALCULATE(COUNTROWS(Sales), REMOVEFILTERS(Sales)), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
     )
     .expect("REMOVEFILTERS retires the tuple record");
     assert_eq!(count.to_number(), Some(3.0));

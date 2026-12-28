@@ -715,3 +715,21 @@ fn pr3410_coderabbit_edge_cases() {
         assert!((value + 0.5).abs() > 1e-9, "XIRR incorrectly accepted -0.5: {value}");
     }
 }
+
+#[test]
+fn pr3410_boundary_amounts_survive_underflow_and_subnormals() {
+    // PV: the discount factor rounds to zero at rate 1 / nper 1100, but `1e308 * 2^-1100` is
+    // representable; the scaled product keeps it.
+    assert_relative_close(number("PV(1, 1100, 0, 1e308)"), -7.362151829022863e-24, "PV underflowing discount");
+    // RRI and PDURATION: `fv / pv` underflows/overflows, while the log ratio stays finite.
+    assert_close(number("RRI(1000, 1e300, 1e-300)"), -0.7488113568, "RRI underflowing ratio");
+    assert_close(number("PDURATION(0.1, 1e-300, 1e300)"), 14495.31476, "PDURATION overflowing ratio");
+    // XNPV: the discount denominator is subnormal; the direct quotient would round the
+    // denominator to the minimum subnormal instead of the scaled exponential factor.
+    let subnormal = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 0.0 }, { 1e-320, 392192.0 } }), [Amount], [Date], -0.5)"#;
+    assert_relative_close(number(subnormal), 2858.65167375042, "XNPV subnormal denominator");
+    // XIRR/XNPV: `2^-1075 + 2^-1130` rounds to `2^-1074`; rounding the sum to 53 bits before
+    // the subnormal scaling would round the halfway value to zero.
+    let tiny = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -4.9406564584124654e-324, 0.0 }, { 3, 392375.0 }, { 1, 412450.0 } }), [Amount], [Date], 1)"#;
+    assert_eq!(number(tiny), f64::from_bits(1), "a halfway subnormal sum must round to the smallest subnormal");
+}

@@ -348,10 +348,78 @@ fn total_accepts_a_mixed_target_treatas_filter() {
         "YTD Mixed Treatas",
         "TOTALYTD([Total Amount], 'Date'[Date], TREATAS(DATATABLE(\"y\", INTEGER, \"r\", TEXT, {{2024, \"East\"}}), 'Date'[Year], Sales[Region]))",
     ));
+    model.measures.push(measure(
+        "YTD Mixed Treatas Year 2023",
+        "TOTALYTD([Total Amount], 'Date'[Date], TREATAS(DATATABLE(\"y\", INTEGER, \"r\", TEXT, {{2023, \"East\"}}), 'Date'[Year], Sales[Region]))",
+    ));
     model.parse_formulas().expect("model formulas parse");
-    // January 2024 East rows: 2024-01-03 (40) + 2024-01-05 (100).
+    // January 12: the unfiltered YTD includes the West row (40 + 100 + 250 = 390), while the
+    // Region target leaves only the East rows (40 + 100 = 140): both targets matter.
+    let january = date_filter(&model, &[date(2024, 1, 12)]);
+    assert_number(eval_measure(&model, "YTD", january.clone()), 390.0);
+    assert_number(eval_measure(&model, "YTD Mixed Treatas", january.clone()), 140.0);
+    // A conflicting Year target leaves no row inside the 2024 window.
+    let conflict = eval_measure(&model, "YTD Mixed Treatas Year 2023", january).expect("the conflicting year is a valid filter");
+    assert!(conflict.is_blank(), "a conflicting mapped year must be empty, got {conflict:?}");
+}
+
+#[test]
+fn total_keepfilters_intersects_a_numeric_equal_mapped_key() {
+    // T[A] holds Integer(1); a KEEPFILTERS table filter built from a DOUBLE 1.0 describes the
+    // same value and must intersect through folded equality instead of becoming an empty set.
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "T".into(),
+        columns: vec![ModelColumn { name: "A".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+    });
+    model.measures.push(measure(
+        "YTD Keepfilters Double",
+        "TOTALYTD(COUNTROWS(T), 'Date'[Date], KEEPFILTERS(TREATAS(DATATABLE(\"a\", DOUBLE, {{1.0}}), T[A])))",
+    ));
+    model.parse_formulas().expect("model formulas parse");
+    let mut context = date_filter(&model, &[date(2024, 1, 5)]);
+    let table = model.table_index("T").expect("T table");
+    let column = model.column_index(table, "A").expect("A column");
+    context.set(table, column, [ScalarKey::from(&Scalar::Integer(1))]);
+    assert_number(eval_measure(&model, "YTD Keepfilters Double", context), 1.0);
+}
+
+#[test]
+fn total_and_balance_intersect_a_mapped_date_serial_with_the_window() {
+    // The mapped filter targets the window column itself with an INTEGER serial while the
+    // stored Date column holds DateTime cells: the window intersection must compare numeric
+    // values, not representations. Matched selects the stored day; unmatched selects nothing.
+    let mut model = model();
+    let january_5 = serial(2024, 1, 5) as i64;
+    let january_30 = serial(2024, 1, 30) as i64;
+    let january_31 = serial(2024, 1, 31) as i64;
+    model.measures.push(measure(
+        "YTD Matched Serial",
+        &format!("TOTALYTD(COUNTROWS('Date'), 'Date'[Date], TREATAS(DATATABLE(\"d\", INTEGER, {{{{ {january_5} }}}}), 'Date'[Date]))"),
+    ));
+    model.measures.push(measure(
+        "YTD Unmatched Serial",
+        &format!("TOTALYTD(COUNTROWS('Date'), 'Date'[Date], TREATAS(DATATABLE(\"d\", INTEGER, {{{{ {january_30} }}}}), 'Date'[Date]))"),
+    ));
+    model.measures.push(measure(
+        "CB Matched Serial",
+        &format!("CLOSINGBALANCEMONTH(COUNTROWS('Date'), 'Date'[Date], TREATAS(DATATABLE(\"d\", INTEGER, {{{{ {january_31} }}}}), 'Date'[Date]))"),
+    ));
+    model.measures.push(measure(
+        "CB Unmatched Serial",
+        &format!("CLOSINGBALANCEMONTH(COUNTROWS('Date'), 'Date'[Date], TREATAS(DATATABLE(\"d\", INTEGER, {{{{ {january_30} }}}}), 'Date'[Date]))"),
+    ));
+    model.parse_formulas().expect("model formulas parse");
     let january = date_filter(&model, &[date(2024, 1, 5)]);
-    assert_number(eval_measure(&model, "YTD Mixed Treatas", january), 140.0);
+    // The January 1-5 YTD window contains the January 5 serial; January 30 is outside it.
+    assert_number(eval_measure(&model, "YTD Matched Serial", january.clone()), 1.0);
+    let unmatched = eval_measure(&model, "YTD Unmatched Serial", january.clone()).expect("an unmatched serial is a valid filter");
+    assert!(unmatched.is_blank(), "an unmatched mapped serial must be empty, got {unmatched:?}");
+    // The closing boundary is January 31, so the January 31 serial matches it and January 30 does not.
+    assert_number(eval_measure(&model, "CB Matched Serial", january.clone()), 1.0);
+    let unmatched = eval_measure(&model, "CB Unmatched Serial", january).expect("an unmatched serial is a valid filter");
+    assert!(unmatched.is_blank(), "an unmatched mapped serial must be empty, got {unmatched:?}");
 }
 
 #[test]

@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 
 use crate::ast::BinaryOp;
-use crate::value::ScalarKey;
+use crate::value::{ScalarKey, fold_intersect};
 
 use super::super::support::{date_parts, date_serial, date_value, date_weekday, days_in_month, eomonth};
 use super::*;
@@ -93,7 +93,9 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
     // column intersects the window instead of being replaced by it.
     let window: BTreeSet<ScalarKey> = window.iter().map(|(_, value)| ScalarKey::from(value)).collect();
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
-        Some(existing) => existing.intersection(&window).cloned().collect(),
+        // Numeric-equal keys (`Integer` serial vs stored `DateTime`) describe the same dates, so
+        // the window intersection must fold instead of comparing representations.
+        Some(existing) => fold_intersect(existing, &window),
         None => window,
     };
     filters.set(dates.table, dates.column, keys);
@@ -145,7 +147,7 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
         apply_filter_arg(ev, filter, &mut filters, ctx)?;
     }
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
-        Some(existing) => existing.intersection(&boundary_keys).cloned().collect(),
+        Some(existing) => fold_intersect(existing, &boundary_keys),
         None => boundary_keys,
     };
     filters.set(dates.table, dates.column, keys);
@@ -388,7 +390,7 @@ fn apply_filter_arg_with(
                 .map(|candidate| ScalarKey::from(&candidate))
                 .collect::<BTreeSet<ScalarKey>>();
             if intersection && let Some(existing) = filters.filters.get(&(table, column)) {
-                keys = existing.intersection(&keys).cloned().collect();
+                keys = fold_intersect(existing, &keys);
             }
             filters.set(table, column, keys.clone());
             filters.restrict_tuple_proofs(table, column, &keys, intersection)?;
@@ -459,7 +461,7 @@ fn apply_filter_arg_with(
             for (position, target_table, model_column) in &targets {
                 let mut keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
                 if intersection && let Some(existing) = filters.filters.get(&(*target_table, *model_column)) {
-                    keys = existing.intersection(&keys).cloned().collect();
+                    keys = fold_intersect(existing, &keys);
                 }
                 filters.set(*target_table, *model_column, keys.clone());
                 filters.restrict_tuple_proofs(*target_table, *model_column, &keys, intersection)?;

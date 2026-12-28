@@ -390,3 +390,30 @@ fn zero_coupon_yield_and_duration_survive_underflow() {
     close(value("DURATION(DATE(2024,1,1), DATE(4024,1,1), 0, 1, 1, 0)"), 2000.0, 1e-9);
     close(value("MDURATION(DATE(2024,1,1), DATE(4024,1,1), 0, 1, 1, 0)"), 1000.0, 1e-9);
 }
+
+#[test]
+fn pr3410_yield_bracket_and_maturity_price_fractions() {
+    // PRICEMAT/YIELDMAT basis 1: one shared year length B = 366 for the issue-to-maturity span
+    // (2023-07-01 to 2024-07-01 spans a leap day), so DIM = 366/366, A = 184/366, DSM = 182/366.
+    let expected = (1.0 + 0.05) / (1.0 + 182.0 / 366.0 * 0.06) - 184.0 / 366.0 * 0.05;
+    let price = value("PRICEMAT(DATE(2024,1,1), DATE(2024,7,1), DATE(2023,7,1), 0.05, 0.06, 1)");
+    close(price, expected * 100.0, 1e-9);
+    close(value(&format!("YIELDMAT(DATE(2024,1,1), DATE(2024,7,1), DATE(2023,7,1), 0.05, {price:e}, 1)")), 0.06, 1e-9);
+
+    // YIELD must bracket a root beyond the old 1e7 ceiling: a zero-coupon 2-year bond at yield
+    // 1e8 prices at ~1e-14, and feeding that price back must recover the yield.
+    let tiny_price = value("PRICE(DATE(2024,1,1), DATE(2026,1,1), 0, 1e8, 100, 1, 0)");
+    assert!(tiny_price > 0.0 && tiny_price < 1e-13, "unexpected price {tiny_price}");
+    let recovered = value(&format!("YIELD(DATE(2024,1,1), DATE(2026,1,1), 0, {tiny_price:e}, 100, 1, 0)"));
+    close(recovered, 1e8, 1e-6);
+
+    // ODDFPRICE with a zero rate and the same single redemption flow discounts for three whole
+    // coupon periods, matching PRICE (basis 0 and 4).
+    for basis in [0, 4] {
+        let plain = value(&format!("PRICE(DATE(2024,2,29), DATE(2025,8,31), 0, 0.1, 100, 2, {basis})"));
+        let odd = value(&format!("ODDFPRICE(DATE(2024,2,29), DATE(2025,8,31), DATE(2023,1,1), DATE(2024,8,31), 0, 0.1, 100, 2, {basis})"));
+        close(odd, plain, 1e-9);
+        let yld = value(&format!("ODDFYIELD(DATE(2024,2,29), DATE(2025,8,31), DATE(2023,1,1), DATE(2024,8,31), 0, {odd:e}, 100, 2, {basis})"));
+        close(yld, 0.1, 1e-6);
+    }
+}

@@ -885,12 +885,63 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
             _ => {}
         }
     }
-    push_checked(&mut out, &blob)?;
+    let interior_literals = tokens[first..=last].iter().any(|token| matches!(token, NumericToken::Literal(_)));
+    if interior_literals && !grouping && exponent.is_none() {
+        let rendered = render_placeholder_digits(&tokens, first, last, &blob, dot_index)?;
+        push_checked(&mut out, &rendered)?;
+    } else {
+        push_checked(&mut out, &blob)?;
+    }
     for token in &tokens[last + 1..] {
         match token {
             NumericToken::Literal(text) => push_checked(&mut out, text)?,
             NumericToken::Percent => out.push('%'),
             NumericToken::Exponent { .. } => push_checked(&mut out, exponent.as_deref().unwrap_or_default())?,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Emits the assembled digits at their placeholder positions when literals sit between the
+/// placeholders (`"00-00"` keeps its dash): digits are placed left to right and any extra
+/// integer digits belong to the last placeholder. `blob` already carries round, sign and dot.
+fn render_placeholder_digits(tokens: &[NumericToken], first: usize, last: usize, blob: &str, dot_index: Option<usize>) -> Result<String, EvalError> {
+    let (integer_blob, fraction_blob) = blob.split_once('.').map_or((blob, ""), |(integer, fraction)| (integer, fraction));
+    let mut integer_chars = integer_blob.chars().peekable();
+    let mut fraction_chars = fraction_blob.chars().peekable();
+    let integer_slots = tokens[first..=last]
+        .iter()
+        .enumerate()
+        .filter(|(offset, token)| matches!(token, NumericToken::Digit(_)) && dot_index.is_none_or(|dot| first + offset < dot))
+        .count();
+    let mut placed_integer = 0usize;
+    let mut after_dot = dot_index.is_some_and(|dot| first > dot);
+    let mut out = String::new();
+    for token in &tokens[first..=last] {
+        match token {
+            NumericToken::Digit(_) => {
+                if after_dot {
+                    if let Some(ch) = fraction_chars.next() {
+                        out.push(ch);
+                    }
+                } else {
+                    placed_integer += 1;
+                    if placed_integer == integer_slots {
+                        for ch in integer_chars.by_ref() {
+                            out.push(ch);
+                        }
+                    } else if let Some(ch) = integer_chars.next() {
+                        out.push(ch);
+                    }
+                }
+            }
+            NumericToken::Literal(text) => push_checked(&mut out, text)?,
+            NumericToken::Dot => {
+                after_dot = true;
+                out.push('.');
+            }
+            NumericToken::Percent => out.push('%'),
             _ => {}
         }
     }
@@ -971,7 +1022,27 @@ fn normalize_serial(serial: f64) -> f64 {
 }
 
 fn contains_ampm(format: &str) -> bool {
-    let upper = format.to_ascii_uppercase();
+    // Only unquoted, unescaped tokens decide the clock: `hh "AM/PM"` prints literal text.
+    let mut tokens = String::with_capacity(format.len());
+    let mut chars = format.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                for literal in chars.by_ref() {
+                    if literal == '"' {
+                        break;
+                    }
+                }
+                tokens.push(' ');
+            }
+            '\\' => {
+                chars.next();
+                tokens.push(' ');
+            }
+            other => tokens.push(other),
+        }
+    }
+    let upper = tokens.to_ascii_uppercase();
     upper.contains("AM/PM") || upper.contains("A/P") || upper.contains("AMPM")
 }
 
@@ -1065,7 +1136,8 @@ fn format_date(serial: f64, format: &str) -> Result<String, EvalError> {
             run += 1;
         }
         let upper = ch.is_ascii_uppercase();
-        let minutes = last_letter == Some('h') || next_date_letter(&chars, index + run) == Some('s');
+        // Minutes are `m` or `mm` only: `mmm`/`mmmm` stay month names even after an hour token.
+        let minutes = run <= 2 && (last_letter == Some('h') || next_date_letter(&chars, index + run) == Some('s'));
         match lower {
             'd' => match run {
                 1 => out.push_str(&day.to_string()),
