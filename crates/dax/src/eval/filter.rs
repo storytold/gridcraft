@@ -101,6 +101,7 @@ struct RowEntry {
     row: Vec<Scalar>,
     partition: Vec<ScalarKey>,
     order: Vec<Scalar>,
+    original_position: usize,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -121,21 +122,29 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     let entries = sorted_entries(ev, &relation, &clause, precomputed.as_deref(), ctx)?;
     let ranges = partition_ranges(&entries);
     let mut rows = Vec::new();
+    let mut selected_positions = Vec::new();
     if position != 0 {
         for range in ranges {
             let length = (range.end - range.start) as i64;
             let index = if position > 0 { position - 1 } else { length.saturating_add(position) };
             if index >= 0 && index < length {
-                rows.push(entries[range.start + index as usize].row.clone());
+                let entry = &entries[range.start + index as usize];
+                rows.push(entry.row.clone());
+                selected_positions.push(entry.original_position);
             }
         }
     }
     // Selecting rows does not change the columns, so the relation's column origins travel with
     // the result: a later filter can still map an output column back to its model column.
-    Ok(TableValue::new(relation.columns, rows)
+    let mut result = TableValue::new(relation.columns, rows)
         .with_lineage_if(relation.lineage)
         .with_column_origins(relation.origins)
-        .with_cleared_filters(relation.cleared_filters.iter().copied()))
+        .with_cleared_filters(relation.cleared_filters.iter().copied());
+    if let Some(cleared) = relation.row_cleared_filters.as_ref() {
+        result =
+            result.with_row_cleared_filters(selected_positions.iter().map(|&position| cleared.get(position).cloned().unwrap_or_default()).collect());
+    }
+    Ok(result)
 }
 
 fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -172,6 +181,7 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     // as `Integer(0)` and as `Decimal(0.0)`); the union emits each destination row once.
     let mut emitted = BTreeSet::new();
     let mut rows = Vec::new();
+    let mut selected_positions = Vec::new();
     for found in positions {
         // The ranges are ordered and disjoint, so the anchor's range is a binary search away.
         let after = ranges.partition_point(|range| range.start <= found);
@@ -185,16 +195,23 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         if index >= 0 && index < length {
             let destination = range.start + index as usize;
             if emitted.insert(destination) {
-                rows.push(entries[destination].row.clone());
+                let entry = &entries[destination];
+                rows.push(entry.row.clone());
+                selected_positions.push(entry.original_position);
             }
         }
     }
     // Selecting rows does not change the columns, so the relation's column origins travel with
     // the result: a later filter can still map an output column back to its model column.
-    Ok(TableValue::new(relation.columns, rows)
+    let mut result = TableValue::new(relation.columns, rows)
         .with_lineage_if(relation.lineage)
         .with_column_origins(relation.origins)
-        .with_cleared_filters(relation.cleared_filters.iter().copied()))
+        .with_cleared_filters(relation.cleared_filters.iter().copied());
+    if let Some(cleared) = relation.row_cleared_filters.as_ref() {
+        result =
+            result.with_row_cleared_filters(selected_positions.iter().map(|&position| cleared.get(position).cloned().unwrap_or_default()).collect());
+    }
+    Ok(result)
 }
 
 fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -261,6 +278,7 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
 
     let mut emitted = BTreeSet::new();
     let mut rows = Vec::new();
+    let mut selected_positions = Vec::new();
     // The anchors are sorted and the ranges are contiguous, so each partition's anchors are
     // found by walking the two lists once instead of scanning every anchor for every partition.
     let mut anchor_cursor = 0usize;
@@ -308,16 +326,22 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
             for (position, entry) in entries.iter().enumerate().skip(range.start + start).take(end - start + 1) {
                 if emitted.insert(position) {
                     rows.push(entry.row.clone());
+                    selected_positions.push(entry.original_position);
                 }
             }
         }
     }
     // Selecting rows does not change the columns, so the relation's column origins travel with
     // the result: a later filter can still map an output column back to its model column.
-    Ok(TableValue::new(relation.columns, rows)
+    let mut result = TableValue::new(relation.columns, rows)
         .with_lineage_if(relation.lineage)
         .with_column_origins(relation.origins)
-        .with_cleared_filters(relation.cleared_filters.iter().copied()))
+        .with_cleared_filters(relation.cleared_filters.iter().copied());
+    if let Some(cleared) = relation.row_cleared_filters.as_ref() {
+        result =
+            result.with_row_cleared_filters(selected_positions.iter().map(|&position| cleared.get(position).cloned().unwrap_or_default()).collect());
+    }
+    Ok(result)
 }
 
 /// Ceiling for the cross-joined scan rows of `GROUPCROSSAPPLYTABLE`/`FILTERCLUSTER`, the same one
@@ -622,7 +646,7 @@ fn sorted_entries(
                 continue;
             }
         }
-        entries.push(RowEntry { row: row.clone(), partition, order });
+        entries.push(RowEntry { row: row.clone(), partition, order, original_position: position });
     }
     entries.sort_by(|left, right| left.partition.cmp(&right.partition).then_with(|| compare_orders(&left.order, &right.order, order_len, clause)));
     Ok(entries)

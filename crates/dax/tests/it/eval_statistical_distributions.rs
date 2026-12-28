@@ -197,6 +197,26 @@ mod inner {
                     ],
                 },
                 ModelTable {
+                    name: "ResidualCancel".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: [
+                        2f64.powi(452),
+                        2f64.powi(399),
+                        2f64.powi(399),
+                        -2f64.powi(452),
+                        1.5 * 2f64.powi(453),
+                        -2f64.powi(400),
+                        -1.5 * 2f64.powi(453),
+                        2f64.powi(-700),
+                    ]
+                    .into_iter()
+                    .map(|y| vec![Scalar::Decimal(1.0), Scalar::Decimal(y)])
+                    .collect(),
+                },
+                ModelTable {
                     name: "ResidualBins".into(),
                     columns: vec![
                         ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
@@ -696,6 +716,18 @@ mod inner {
         close(number("BETA.DIST(0.75, 3e20, 1e20, FALSE)"), 1.842_635_463_85e10);
         relative(number("BETA.DIST(-2, 1e15, 2, TRUE, -1e15, 0)"), 3.0 * (-2.0_f64).exp());
         close(number("BETA.DIST(0.9, 1, 1e308, TRUE)"), 1.0);
+        relative(number("BETA.DIST(5e-324, 1, 1e308, TRUE, 0, 2)"), 2.470_328_229_206_233e-16);
+    }
+
+    #[test]
+    fn linest_combines_cancelling_residual_bins_before_scaling() {
+        for source in ["LINEST(ResidualCancel[Y], ResidualCancel[X], FALSE)", "LINESTX(ResidualCancel, ResidualCancel[Y], ResidualCancel[X], FALSE)"]
+        {
+            let table = eval_table(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            let slope = cell(&table, "Slope1");
+            let expected = 2f64.powi(-703);
+            assert!(slope.is_finite() && (slope / expected - 1.0).abs() < 1e-9, "{source}: expected {expected:e}, got {slope:e}");
+        }
     }
 
     #[test]

@@ -4349,6 +4349,31 @@ mod inner {
     }
 
     #[test]
+    fn union_keeps_origins_only_when_all_inputs_agree_and_preserves_row_provenance() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(3)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = "SUMX(UNION(VALUES(A[K]), VALUES(B[K])), CALCULATE(COUNTROWS(A)))";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        assert_eq!(evaluator.evaluate(&bound).expect("mixed union has no origin"), Scalar::Decimal(6.0));
+        let table_source = "UNION(ALL(A[K]), VALUES(A[K]))";
+        let expr = parse_expression(table_source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("union table");
+        let provenance = table.row_cleared_filters.expect("per-row provenance");
+        assert_ne!(provenance[0], provenance[2], "ALL rows and VALUES rows keep different removals");
+    }
+
+    #[test]
     fn offset_accepts_set_operation_relations_with_model_origins() {
         let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
         let mut model = DataModel {

@@ -3396,6 +3396,50 @@ impl<'a> Evaluator<'a> {
             .collect()
     }
 
+    /// `UNION`: keeps only column origins every operand agrees on, and carries each input row's
+    /// effective filter-removal provenance into the result.
+    fn union_tables(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+        let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
+        let Some(first) = tables.first() else { return Ok(TableValue::new(Vec::new(), Vec::new())) };
+        let columns = first.columns.clone();
+        let lineage = first.lineage.filter(|lineage| tables.iter().all(|table| table.lineage == Some(*lineage)));
+        let resolved: Vec<Vec<Option<(usize, usize)>>> = tables.iter().map(|table| self.resolved_origins(table)).collect();
+        let origins: Vec<Option<(usize, usize)>> = (0..columns.len())
+            .map(|position| {
+                let origin = resolved.first().and_then(|origins| origins.get(position).copied().flatten());
+                (origin.is_some() && resolved.iter().all(|origins| origins.get(position).copied().flatten() == origin)).then_some(origin).flatten()
+            })
+            .collect();
+        let mut rows = Vec::new();
+        let mut row_cleared = Vec::new();
+        let mut union_cleared = Vec::new();
+        for table in &tables {
+            for (position, row) in table.rows.iter().enumerate() {
+                rows.push(row.clone());
+                let cleared = table
+                    .row_cleared_filters
+                    .as_ref()
+                    .and_then(|lists| lists.get(position))
+                    .cloned()
+                    .unwrap_or_else(|| table.cleared_filters.clone());
+                for pair in &cleared {
+                    if !union_cleared.contains(pair) {
+                        union_cleared.push(*pair);
+                    }
+                }
+                row_cleared.push(cleared);
+            }
+        }
+        let same_for_all = row_cleared.first().is_none_or(|first| row_cleared.iter().all(|cleared| cleared == first));
+        let (cleared, per_row) =
+            if same_for_all { (row_cleared.first().cloned().unwrap_or_default(), None) } else { (union_cleared, Some(row_cleared)) };
+        let mut result = TableValue::new(columns, rows).with_lineage_if(lineage).with_column_origins(origins).with_cleared_filters(cleared);
+        if let Some(cleared) = per_row {
+            result = result.with_row_cleared_filters(cleared);
+        }
+        Ok(result)
+    }
+
     /// `CROSSJOIN`: evaluates every operand once so a later empty operand yields an empty product,
     /// validates model-column identity across the combined schema, and folds the rows under the
     /// byte budget (there is no separate row ceiling).
@@ -3785,19 +3829,7 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(result)
             }
-            "UNION" => {
-                let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
-                let mut tables = tables.into_iter();
-                let Some(first) = tables.next() else { return Ok(TableValue::new(Vec::new(), Vec::new())) };
-                let mut rows = first.rows.clone();
-                for table in tables {
-                    rows.extend(table.rows);
-                }
-                Ok(TableValue::new(first.columns, rows)
-                    .with_lineage_if(first.lineage)
-                    .with_column_origins(first.origins)
-                    .with_cleared_filters(first.cleared_filters))
-            }
+            "UNION" => self.union_tables(args, ctx),
             "INTERSECT" | "EXCEPT" => {
                 let left = self.eval_table(args.first().ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
                 let right = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;

@@ -170,6 +170,9 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             0.0
         } else if at_hi {
             1.0
+        } else if z <= 0.0 {
+            // Interior with an underflowed normalized coordinate: I_z(a, b) ~ z^a / (a B(a, b)).
+            (alpha * log_z - alpha.ln() - ln_beta(alpha, beta)).exp().clamp(0.0, 1.0)
         } else if alpha == 1.0 {
             let log_tail = beta * log_one_minus_z;
             if log_tail.is_nan() || log_tail > 0.0 {
@@ -193,9 +196,6 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
                 return Err(domain("BETA.DIST", "the beta cumulative distribution did not converge (non-finite result)"));
             }
             value
-        } else if z <= 0.0 {
-            // Interior with an underflowed normalized coordinate: I_z(a, b) ~ z^a / (a B(a, b)).
-            (alpha * log_z - alpha.ln() - ln_beta(alpha, beta)).exp().clamp(0.0, 1.0)
         } else if complement_z > 0.0 && complement_z < 1.0 {
             let tail = reg_inc_beta(complement_z, beta, alpha);
             if !tail.is_finite() {
@@ -1046,35 +1046,18 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             if terms.is_empty() {
                 return 0.0;
             }
-            // Keep each binary exponent in its own compensated bin first, so a pair of huge terms
-            // that cancel exactly cannot erase smaller representable terms in a distant bin before
-            // they are added.
-            let mut bins: BTreeMap<i32, (f64, f64)> = BTreeMap::new();
+            let mut combined = ScaledResponse::default();
             for (mantissa, exponent) in terms {
-                let (sum, compensation) = bins.entry(exponent).or_insert((0.0, 0.0));
-                let adjusted = mantissa - *compensation;
-                let total = *sum + adjusted;
-                *compensation = (total - *sum) - adjusted;
-                *sum = total;
+                combined.add_product(mantissa, exponent);
             }
-            let nonzero: Vec<(i32, f64)> = bins
-                .into_iter()
-                .filter_map(|(exponent, (sum, compensation))| {
-                    let value = sum - compensation;
-                    (value != 0.0).then_some((exponent, value))
-                })
-                .collect();
-            let Some(&(top_exponent, _)) = nonzero.last() else { return 0.0 };
-            let mut sum = 0.0_f64;
-            let mut compensation = 0.0_f64;
-            for (exponent, bin_value) in nonzero.into_iter().rev() {
-                let term = scale_power_of_two(bin_value, exponent - top_exponent);
-                let adjusted = term - compensation;
-                let total = sum + adjusted;
-                compensation = (total - sum) - adjusted;
-                sum = total;
+            if !combined.is_finite() {
+                return f64::NAN;
             }
-            scale_power_of_two(sum / scale_mantissa, top_exponent - scale_exponent)
+            let mut quotient = ScaledResponse::default();
+            for (mantissa, exponent) in combined.terms() {
+                quotient.add_product(mantissa / scale_mantissa, exponent - scale_exponent);
+            }
+            if !quotient.is_finite() { f64::NAN } else { quotient.value() }
         })
         .collect();
     let scaled_slopes: Vec<f64> = slopes.iter().zip(&scales).map(|(slope, scale)| slope * scale).collect();
