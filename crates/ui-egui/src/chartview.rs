@@ -1214,7 +1214,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_removed_3d_wordart_outline_is_not_recreated_in_the_canvas() {
-        use gridcraft_core::CellRef;
+        use gridcraft_engine::core::CellRef;
         use gridcraft_engine::model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
 
         let mut wb = Workbook::new();

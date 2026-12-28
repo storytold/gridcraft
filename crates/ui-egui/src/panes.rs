@@ -64,8 +64,12 @@ fn sync_wordart_drafts(app: &SheetApp, ui: &mut Ui, pane: Option<&str>) {
         clear_wordart_drafts(ui, current);
     }
     ui.data_mut(|d| match current {
-        Some(target) => d.insert_temp(slot, target),
-        None => d.remove::<DraftTarget>(slot),
+        Some(target) => {
+            d.insert_temp(slot, target);
+        }
+        None => {
+            d.remove::<DraftTarget>(slot);
+        }
     });
 }
 
