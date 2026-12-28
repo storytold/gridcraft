@@ -259,39 +259,42 @@ fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decode
     Some((rgba.into_raw(), pw, ph))
 }
 
-/// Scales primitive geometry and stroke/font lengths by `scale` (chart points -> fallback bitmap
-/// pixels) so the bitmap stretched over the chart frame lines up with the separately drawn vector
-/// text labels. Text primitives are left untouched; the rasteriser skips them.
-fn scale_prims(prims: &[gridcraft_chart::Prim], scale: f32) -> Vec<gridcraft_chart::Prim> {
+/// Scales primitive geometry and stroke/font lengths by the per-axis factors (`sx`/`sy`, chart
+/// points -> rounded fallback bitmap pixels) so the bitmap stretched over the chart frame lines
+/// up with the separately drawn vector text labels. Text primitives are left untouched; the
+/// rasteriser skips them.
+fn scale_prims(prims: &[gridcraft_chart::Prim], sx: f32, sy: f32) -> Vec<gridcraft_chart::Prim> {
     use gridcraft_chart::Prim;
-    let pts = |pts: &[[f32; 2]]| pts.iter().map(|&[x, y]| [x * scale, y * scale]).collect::<Vec<_>>();
-    let stroke = |stroke: &Option<(gridcraft_chart::Rgba, f32)>| stroke.map(|(color, width)| (color, width * scale));
+    let stroke_scale = (sx + sy) * 0.5;
+    let radius_scale = sx.min(sy);
+    let pts = |pts: &[[f32; 2]]| pts.iter().map(|&[x, y]| [x * sx, y * sy]).collect::<Vec<_>>();
+    let stroke = |stroke: &Option<(gridcraft_chart::Rgba, f32)>| stroke.map(|(color, width)| (color, width * stroke_scale));
     prims
         .iter()
         .map(|p| match p {
             Prim::Rect { x, y, w, h, fill, stroke: s, radius } => {
-                Prim::Rect { x: x * scale, y: y * scale, w: w * scale, h: h * scale, fill: *fill, stroke: stroke(s), radius: radius * scale }
+                Prim::Rect { x: x * sx, y: y * sy, w: w * sx, h: h * sy, fill: *fill, stroke: stroke(s), radius: radius * radius_scale }
             }
-            Prim::Line { pts: line, color, width, dash } => Prim::Line { pts: pts(line), color: *color, width: width * scale, dash: *dash },
+            Prim::Line { pts: line, color, width, dash } => Prim::Line { pts: pts(line), color: *color, width: width * stroke_scale, dash: *dash },
             Prim::Polygon { pts: poly, fill, stroke: s } => Prim::Polygon { pts: pts(poly), fill: *fill, stroke: stroke(s) },
             Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, fill, stroke: s } => Prim::Wedge {
-                cx: cx * scale,
-                cy: cy * scale,
-                r_outer: r_outer * scale,
-                r_inner: r_inner * scale,
+                cx: cx * sx,
+                cy: cy * sy,
+                r_outer: r_outer * radius_scale,
+                r_inner: r_inner * radius_scale,
                 a0: *a0,
                 a1: *a1,
                 fill: *fill,
                 stroke: stroke(s),
             },
             Prim::Circle { cx, cy, r, fill, stroke: s } => {
-                Prim::Circle { cx: cx * scale, cy: cy * scale, r: r * scale, fill: *fill, stroke: stroke(s) }
+                Prim::Circle { cx: cx * sx, cy: cy * sy, r: r * radius_scale, fill: *fill, stroke: stroke(s) }
             }
             Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback, fallback_clip, decorative } => Prim::Image {
-                x: x * scale,
-                y: y * scale,
-                w: w * scale,
-                h: h * scale,
+                x: x * sx,
+                y: y * sy,
+                w: w * sx,
+                h: h * sy,
                 data: data.clone(),
                 mime: mime.clone(),
                 alpha: *alpha,
@@ -395,7 +398,8 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 // The bitmap is stretched over the chart frame, so its geometry must be rendered
                 // in bitmap pixels: scale the non-text primitives to match while the vector text
                 // labels stay in chart points under the same frame transform.
-                let raster_prims = scale_prims(&prims, scale as f32);
+                let (sx, sy) = (if r.2 > 0.0 { wpx as f32 / r.2 as f32 } else { 1.0 }, if r.3 > 0.0 { hpx as f32 / r.3 as f32 } else { 1.0 });
+                let raster_prims = scale_prims(&prims, sx, sy);
                 let (rgba, complete) = gridcraft_chart::rasterize_checked(&raster_prims, wpx, hpx, [255, 255, 255, 255]);
                 if !complete {
                     // Past the scan allowance the buffer is only a partial drawing: decline it
@@ -407,7 +411,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 Some((rgba, wpx, hpx)) => pg.image_rgba(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]),
                 None => false,
             };
-            if admitted && let Some(text) = fresh_text {
+            // Store the labels whenever the bitmap was cached, even if this page refused to place
+            // it, so a later page that admits the cached bitmap still draws its labels.
+            if let Some(text) = fresh_text
+                && pics.fallbacks.contains_key(&(si, chi))
+            {
                 pics.fallback_text.entry((si, chi)).or_insert(text);
             }
             if admitted && let Some(text) = pics.fallback_text.get(&(si, chi)) {
@@ -598,26 +606,26 @@ mod tests {
             Prim::Line { pts: vec![[1.0, 2.0], [3.0, 4.0]], color: [0, 0, 0, 255], width: 2.0, dash: false },
             Prim::Circle { cx: 5.0, cy: 6.0, r: 2.0, fill: Some([0, 0, 255, 255]), stroke: Some(([0, 0, 0, 255], 1.0)) },
         ];
-        let out = scale_prims(&prims, 2.0);
+        let out = scale_prims(&prims, 2.0, 4.0);
         match &out[0] {
             Prim::Rect { x, y, w, h, stroke, radius, .. } => {
-                assert_eq!((*x, *y, *w, *h), (2.0, 4.0, 6.0, 8.0));
+                assert_eq!((*x, *y, *w, *h), (2.0, 8.0, 6.0, 16.0));
                 assert_eq!(*radius, 1.0);
-                assert_eq!(stroke.map(|(_, width)| width), Some(2.0));
+                assert_eq!(stroke.map(|(_, width)| width), Some(3.0));
             }
             other => panic!("expected a scaled rect, got {other:?}"),
         }
         match &out[1] {
             Prim::Line { pts, width, .. } => {
-                assert_eq!(pts, &vec![[2.0, 4.0], [6.0, 8.0]]);
-                assert_eq!(*width, 4.0);
+                assert_eq!(pts, &vec![[2.0, 8.0], [6.0, 16.0]]);
+                assert_eq!(*width, 6.0);
             }
             other => panic!("expected a scaled line, got {other:?}"),
         }
         match &out[2] {
             Prim::Circle { cx, cy, r, stroke, .. } => {
-                assert_eq!((*cx, *cy, *r), (10.0, 12.0, 4.0));
-                assert_eq!(stroke.map(|(_, width)| width), Some(2.0));
+                assert_eq!((*cx, *cy, *r), (10.0, 24.0, 4.0));
+                assert_eq!(stroke.map(|(_, width)| width), Some(3.0));
             }
             other => panic!("expected a scaled circle, got {other:?}"),
         }

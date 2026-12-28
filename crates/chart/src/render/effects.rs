@@ -485,17 +485,48 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, budget: &mut rasterfx::
 /// soft edge's three bands, an inner-shadow ring and backdrop copies stay bounded.
 const MAX_VECTOR_OUTLINE_POINTS: usize = 512;
 
-/// Unsigned area swept by a closed contour around its first vertex: a baseline-crossing area with
-/// two lobes whose signed areas cancel still counts as fill, while a collapsed outline has none.
-fn outline_fill(pts: &[[f32; 2]]) -> f32 {
-    let Some(&root) = pts.first() else { return 0.0 };
-    let mut total = 0.0f32;
-    for i in 0..pts.len() {
-        let a = pts[i];
-        let b = pts[(i + 1) % pts.len()];
-        total += ((a[0] - root[0]) * (b[1] - root[1]) - (b[0] - root[0]) * (a[1] - root[1])).abs();
+/// Whether a closed contour actually fills any area under the non-zero or even-odd rules.
+/// A retraced contour (out and back along the same path) has zero winding everywhere and no
+/// rendered fill, while baseline-crossing lobes with opposite orientation still fill their own
+/// interiors.
+fn outline_has_fill(pts: &[[f32; 2]]) -> bool {
+    if pts.len() < 3 {
+        return false;
     }
-    total * 0.5
+    let mut ys: Vec<f32> = pts.iter().map(|p| p[1]).filter(|y| y.is_finite()).collect();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
+    if ys.len() < 2 {
+        return false;
+    }
+    for band in ys.windows(2) {
+        let y = (band[0] + band[1]) * 0.5;
+        let mut crossings: Vec<(f32, i32)> = Vec::new();
+        for i in 0..pts.len() {
+            let a = pts[i];
+            let b = pts[(i + 1) % pts.len()];
+            if (a[1] <= y && y < b[1]) || (b[1] <= y && y < a[1]) {
+                let t = (y - a[1]) / (b[1] - a[1]);
+                let x = a[0] + t * (b[0] - a[0]);
+                crossings.push((x, if b[1] > a[1] { 1 } else { -1 }));
+            }
+        }
+        if crossings.len() < 2 {
+            continue;
+        }
+        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut winding = 0i32;
+        for pair in 0..crossings.len() - 1 {
+            winding += crossings[pair].1;
+            let span = crossings[pair + 1].0 - crossings[pair].0;
+            // Non-zero winding fills when the winding sum is non-zero; even-odd fills between
+            // odd and even crossings. Only a positive span is a drawn interval.
+            if span > 1e-4 && (winding != 0 || (pair + 1) % 2 == 1) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Simplifies a closed outline to at most [`MAX_VECTOR_OUTLINE_POINTS`] vertices while preserving
@@ -535,7 +566,7 @@ fn bounded_outline(pts: &[[f32; 2]]) -> Option<std::borrow::Cow<'_, [[f32; 2]]>>
             }
         }
     }
-    if kept.len() < 3 || (outline_fill(&kept) <= 1e-4 && outline_fill(pts) > 1e-4) {
+    if kept.len() < 3 || (!outline_has_fill(&kept) && outline_has_fill(pts)) {
         return None;
     }
     Some(std::borrow::Cow::Owned(kept))
@@ -1164,10 +1195,11 @@ mod tests {
         let bounded = bounded_outline(&pts).expect("the peak keeps the fill nonempty");
         assert!(bounded.len() <= MAX_VECTOR_OUTLINE_POINTS, "bounded length {}", bounded.len());
         assert!(bounded.iter().any(|q| (q[1] - 10.0).abs() < 1e-3), "the isolated peak survives simplification");
+        assert!(outline_has_fill(&bounded), "the sampled outline still renders a fill");
         let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 1.0 }), ..Default::default() };
         let out = fallback_fill(&Shape::Polygon(&pts), FILL, &soft).expect("nonempty area keeps its soft-edge fallback");
         match &out[0] {
-            Prim::Polygon { pts, .. } => assert!(outline_fill(pts) > 0.001, "the fallback interior keeps area: {}", outline_fill(pts)),
+            Prim::Polygon { pts, .. } => assert!(outline_has_fill(pts), "the fallback interior keeps visible fill"),
             other => panic!("expected the interior polygon first, got {other:?}"),
         }
     }
@@ -1181,14 +1213,33 @@ mod tests {
         let mut pts: Vec<[f32; 2]> = offsets.iter().enumerate().map(|(i, &o)| [i as f32, 100.0 + o]).collect();
         pts[1][1] += 0.25;
         pts.extend((0..600).rev().map(|i| [i as f32, 100.0]));
-        assert!(outline_fill(&pts) > 10.0, "the original outline has two filled lobes");
+        assert!(outline_has_fill(&pts), "the original outline has two filled lobes");
         let bounded = bounded_outline(&pts).expect("baseline-crossing lobes are not a collapsed fill");
-        assert!(outline_fill(&bounded) > 10.0, "both lobes survive simplification");
+        assert!(outline_has_fill(&bounded), "both lobes survive simplification");
         let mut out = Vec::new();
         let mut budget = rasterfx::Budget::default();
         let shadow = ChartShadow { alpha: Some(100), distance: Some(2.0), direction: Some(0.0), ..Default::default() };
         outer_shadow(&Shape::Polygon(&pts), &shadow, &mut budget, &mut out);
         assert!(!out.is_empty(), "the sharp outer shadow survives baseline-crossing simplification");
+    }
+
+    #[test]
+    fn bounded_outline_rejects_a_retraced_replacement_without_a_rendered_fill() {
+        // Stacked-area outline with one visible lobe at top[4]; simplifying drops the bump and
+        // leaves top/rev-base retracing each other, which renders no fill.
+        let base: Vec<[f32; 2]> =
+            (0..640).map(|i| [8.0 * i as f32, if i < 320 { 8.0 * i as f32 } else { 2560.0 + 4.0 * (i - 320) as f32 }]).collect();
+        let mut top = base.clone();
+        top[4][1] -= 16.0;
+        let mut pts = top.clone();
+        pts.extend(base.iter().rev().copied());
+        assert!(outline_has_fill(&pts), "the unsimplified outline contains the lobe");
+        assert!(bounded_outline(&pts).is_none(), "a simplified retrace with no rendered fill is refused");
+        let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 1.0 }), ..Default::default() };
+        assert!(
+            fallback_fill(&Shape::Polygon(&pts), FILL, &soft).is_none(),
+            "the caller keeps the crisp fill when the replacement would lose the lobe"
+        );
     }
 
     #[test]
