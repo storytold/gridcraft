@@ -691,7 +691,19 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
                 // first keeps every term below the largest magnitude, so the residual of the small
                 // values survives the cancellation of the large ones; the magnitude-scaled mean is
                 // the last resort, for the case where even that sum overflows.
-                let divided: f64 = values.iter().map(|value| value / divisor).sum();
+                let mut sum = 0.0_f64;
+                let mut compensation = 0.0_f64;
+                for value in &values {
+                    let term = value / divisor;
+                    let total = sum + term;
+                    if sum.abs() >= term.abs() {
+                        compensation += (sum - total) + term;
+                    } else {
+                        compensation += (term - total) + sum;
+                    }
+                    sum = total;
+                }
+                let divided = sum + compensation;
                 if divided.is_finite() {
                     divided
                 } else {

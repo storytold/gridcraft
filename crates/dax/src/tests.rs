@@ -214,6 +214,18 @@ fn logical_operators_and_not_precedence() {
 }
 
 #[test]
+fn caller_built_prefix_not_over_parenthesized_comparison_round_trips() {
+    let left = expression("TRUE || FALSE");
+    let right = expression("TRUE");
+    let span = left.span;
+    let comparison = Expr::new(ExprKind::Binary { op: BinaryOp::Eq, left: Box::new(left), right: Box::new(right) }, span);
+    let ast = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(comparison) }, span);
+    let printed = print_expression(&ast);
+    let reparsed = expression(&printed);
+    assert_eq!(reparsed, ast, "printed {printed:?}");
+}
+
+#[test]
 fn in_operator_with_lists_and_table_expressions() {
     for (src, canonical) in [
         ("1 IN { 1 }", "1 IN { 1 }"),

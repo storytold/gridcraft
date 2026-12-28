@@ -246,6 +246,29 @@ fn is_lowered_not(bp: u8, expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::Binary { op, .. } if op.precedence() < bp)
 }
 
+/// Whether printing `expr` at `min_bp` starts with a parenthesized subexpression, which would
+/// make the text right after a prefix `NOT ` look like the function form `NOT (...)`.
+fn printed_starts_with_paren(expr: &Expr, min_bp: u8) -> bool {
+    match &expr.kind {
+        ExprKind::Binary { op, left, .. } => {
+            let bp = op.precedence();
+            if bp < min_bp {
+                return true;
+            }
+            let (left_min, _) = if op.is_right_associative() { (bp + 1, bp) } else { (bp, bp + 1) };
+            printed_starts_with_paren(left, left_min)
+        }
+        ExprKind::Unary { op, expr } => {
+            let bp = op.precedence();
+            if matches!(op, UnaryOp::Not) && is_lowered_not(bp, expr) {
+                return false;
+            }
+            bp < min_bp || printed_starts_with_paren(expr, bp)
+        }
+        _ => false,
+    }
+}
+
 /// One element of the printer's work stack. Expressions are expanded here rather than by
 /// recursion; text tasks cover operators and separators.
 enum Task<'a> {
@@ -258,6 +281,28 @@ enum Task<'a> {
     Name(&'a Name),
 }
 
+fn write_not_operand<'a>(out: &mut String, stack: &mut Vec<Task<'a>>, expr: &'a Expr, min_bp: u8, var_not: bool) {
+    if let ExprKind::Unary { op: UnaryOp::Not, expr: inner } = &expr.kind {
+        let bp = UnaryOp::Not.precedence();
+        let parens = !is_lowered_not(bp, inner) && (bp < min_bp || (var_not && min_bp > 0 && min_bp != bp));
+        if parens {
+            out.push('(');
+            stack.push(Task::Text(")"));
+        }
+        let operand_bp = if var_not { 0 } else { bp };
+        stack.push(Task::NotOperand(inner, operand_bp, var_not));
+        stack.push(Task::Text("NOT "));
+    } else if printed_starts_with_paren(expr, min_bp) {
+        // Keep the whole operand inside parentheses so a prefix `NOT` over a binary whose left
+        // side starts with `(` does not reparse as the function form.
+        out.push('(');
+        stack.push(Task::Text(")"));
+        stack.push(Task::Expr(expr, 0));
+    } else {
+        stack.push(Task::Expr(expr, min_bp));
+    }
+}
+
 fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
     let mut stack: Vec<Task<'_>> = vec![Task::Expr(root, root_min_bp)];
 
@@ -266,21 +311,7 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
             Task::Text(text) => out.push_str(text),
             Task::Name(name) => write_name(out, name),
             // A nested prefix `NOT`: its chain classification was decided by the outer node.
-            Task::NotOperand(expr, min_bp, var_not) => {
-                if let ExprKind::Unary { op: UnaryOp::Not, expr: inner } = &expr.kind {
-                    let bp = UnaryOp::Not.precedence();
-                    let parens = !is_lowered_not(bp, inner) && (bp < min_bp || (var_not && min_bp > 0 && min_bp != bp));
-                    if parens {
-                        out.push('(');
-                        stack.push(Task::Text(")"));
-                    }
-                    let operand_bp = if var_not { 0 } else { bp };
-                    stack.push(Task::NotOperand(inner, operand_bp, var_not));
-                    stack.push(Task::Text("NOT "));
-                } else {
-                    stack.push(Task::Expr(expr, min_bp));
-                }
-            }
+            Task::NotOperand(expr, min_bp, var_not) => write_not_operand(out, &mut stack, expr, min_bp, var_not),
             Task::Expr(expr, min_bp) => match &expr.kind {
                 ExprKind::Literal(literal) => write_literal(out, literal),
                 ExprKind::Name(name) => write_name_ref(out, name),

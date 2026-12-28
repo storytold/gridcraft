@@ -121,6 +121,19 @@ fn validate_query_depth(query: &Query) -> Result<(), ParseError> {
     Ok(())
 }
 
+/// Whether a compound expression contains a binary below `NOT` precedence, so function-form
+/// `NOT(<compound>)` is the lowered prefix unary rather than a call primary.
+fn contains_low_precedence_binary(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Binary { op, left, right } => {
+            op.precedence() < UnaryOp::Not.precedence() || contains_low_precedence_binary(left) || contains_low_precedence_binary(right)
+        }
+        ExprKind::Unary { expr, .. } => contains_low_precedence_binary(expr),
+        ExprKind::Call(call) => call.args.iter().any(contains_low_precedence_binary),
+        _ => false,
+    }
+}
+
 fn describe(kind: &TokenKind) -> String {
     match kind {
         TokenKind::Integer(n) => format!("integer literal `{n}`"),
@@ -730,10 +743,9 @@ impl Parser {
                     let expression = self.call(Name::bare("NOT".to_string()), token.span)?;
                     if let ExprKind::Call(Call { args, .. }) = &expression.kind
                         && args.len() == 1
-                        && matches!(
-                            &args[0].kind,
-                            ExprKind::Binary { op, .. } if op.precedence() < UnaryOp::Not.precedence()
-                        )
+                        && matches!(&args[0].kind, ExprKind::Binary { .. })
+                        && ((matches!(&args[0].kind, ExprKind::Binary { op, .. } if op.precedence() < UnaryOp::Not.precedence()))
+                            || contains_low_precedence_binary(&args[0]))
                     {
                         let operand = args[0].clone();
                         let span = token.span.to(operand.span);

@@ -103,11 +103,39 @@ mod inner {
         };
         model.parse_formulas().expect("model parses");
         let evaluator = Evaluator::new(&model).expect("evaluator");
-        let expr = parse_expression(r#"CALCULATETABLE(ADDCOLUMNS(VALUES(Dim[K]), "N", NEXT(Dim[K])), TREATAS({BLANK()}, Dim[K]))"#).expect("parses");
-        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
-        let table = evaluator.evaluate_table(&bound).expect("the virtual BLANK row is on the visual axis");
-        assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["K", "N"]);
-        assert_eq!(table.rows, vec![vec![Scalar::Blank, Scalar::Blank]]);
+        for source in [
+            r#"CALCULATETABLE(ADDCOLUMNS(VALUES(Dim[K]), "N", NEXT(Dim[K])), TREATAS({BLANK()}, Dim[K]))"#,
+            r#"CALCULATETABLE(ADDCOLUMNS(VALUES(Dim[K]), "N", NEXT(Dim[K])), Dim[K] = BLANK())"#,
+        ] {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["K", "N"]);
+            assert_eq!(table.rows, vec![vec![Scalar::Blank, Scalar::Blank]]);
+        }
+    }
+
+    #[test]
+    fn moving_average_fallback_keeps_small_residual_regardless_of_order() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Double".into()) };
+        let rows = |values: [f64; 5]| values.into_iter().map(|value| vec![Scalar::Decimal(value)]).collect::<Vec<_>>();
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("V")], rows: rows([1e308, 1e308, 1e-20, -1e308, -1e308]) },
+                ModelTable { name: "B".into(), columns: vec![column("V")], rows: rows([1e308, 1e308, -1e308, -1e308, 1e-20]) },
+            ],
+            relationships: vec![],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        for source in ["ADDCOLUMNS(A, \"M\", MOVINGAVERAGE(A[V], 5))", "ADDCOLUMNS(B, \"M\", MOVINGAVERAGE(B[V], 5))"] {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).expect("evaluates");
+            let index = table.column_index("M").expect("M");
+            assert_eq!(table.rows[4][index], Scalar::Decimal(2e-21), "{source}");
+        }
     }
 
     #[test]

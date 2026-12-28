@@ -1082,26 +1082,49 @@ fn current_row_index(
                     wanted.push(((source, column), value));
                 }
             }
-        } else {
-            // `MATCHBY` may name only part of the relation: a remaining column no row frame
-            // carries falls back to its singleton filter, while a frame's own value keeps
-            // precedence (an outer filter on a frame column must not join the identity).
+        }
+    } else {
+        // Without a row frame the identity comes from the MATCHBY and PARTITIONBY columns the
+        // outer filters pin; other singleton filters must not join it.
+        let mut missing_match = false;
+        for expr in match_by {
+            let (match_table, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
+            if !sources.contains(&match_table) {
+                return Err(EvalError::new("MATCHBY column must belong to the relation table"));
+            }
+            let Some(value) = single_filter_value(ctx, match_table, column) else {
+                return Ok(CurrentRow::Missing);
+            };
+            if relation_model_position(ev, table, match_table, column).is_none() {
+                missing_match = true;
+            }
+            wanted.push(((match_table, column), value));
+        }
+        for expr in partition {
+            if is_constant_expr(expr) {
+                continue;
+            }
+            let (partition_table, column) = resolve_column_reference(ev, expr, ctx, "PARTITIONBY")?;
+            if !sources.contains(&partition_table) {
+                return Err(EvalError::new("PARTITIONBY column must belong to the relation table"));
+            }
+            if wanted.iter().any(|((existing_source, existing_column), _)| (*existing_source, *existing_column) == (partition_table, column)) {
+                continue;
+            }
+            let Some(value) = single_filter_value(ctx, partition_table, column) else {
+                return Ok(CurrentRow::Missing);
+            };
+            if relation_model_position(ev, table, partition_table, column).is_none() {
+                continue;
+            }
+            wanted.push(((partition_table, column), value));
+        }
+        if missing_match {
+            wanted.clear();
             for &(source, column) in &origins {
-                if wanted.iter().any(|((existing_source, existing_column), _)| (*existing_source, *existing_column) == (source, column)) {
-                    continue;
-                }
-                if ctx.rows.iter().any(|frame| frame.get_in(source, column).is_some()) {
-                    continue;
-                }
                 if let Some(value) = single_filter_value(ctx, source, column) {
                     wanted.push(((source, column), value));
                 }
-            }
-        }
-    } else {
-        for &(source, column) in &origins {
-            if let Some(value) = single_filter_value(ctx, source, column) {
-                wanted.push(((source, column), value));
             }
         }
     }

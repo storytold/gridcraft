@@ -876,7 +876,10 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
     if !clause.match_by.is_empty() {
         return Ok(clause);
     }
-    let Some(lineage) = relation.lineage else { return Ok(clause) };
+    let origins = relation_column_origins(ev, relation);
+    if !origins.iter().any(Option::is_some) {
+        return Ok(clause);
+    }
     let mut columns: Vec<(usize, usize)> = Vec::new();
     let mut has_expression_key = false;
     for key in &clause.order {
@@ -911,13 +914,12 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
             }
         }
         let mut appended: Vec<(usize, usize)> = Vec::new();
-        for column in &relation.columns {
-            let Some(model_column) = ev.model().column_index(lineage, &column.name) else { continue };
-            if excluded.contains(&(lineage, model_column)) {
+        for origin in origins.iter().flatten() {
+            if excluded.contains(origin) || appended.contains(origin) {
                 continue;
             }
-            appended.push((lineage, model_column));
-            positions.push(relation_position(ev, relation, lineage, model_column)?);
+            appended.push(*origin);
+            positions.push(relation_position(ev, relation, origin.0, origin.1)?);
         }
         if !unique(&positions) {
             return Err(EvalError::new(
@@ -947,14 +949,11 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
     if unique(&positions) {
         return Ok(clause);
     }
-    // The candidates that can still be appended, in schema order.
+    // The candidates that can still be appended, in recorded schema order.
     let mut candidates: Vec<(usize, usize)> = Vec::new();
-    for column in &relation.columns {
-        let Some(model_column) = ev.model().column_index(lineage, &column.name) else {
-            continue;
-        };
-        if !columns.contains(&(lineage, model_column)) {
-            candidates.push((lineage, model_column));
+    for origin in origins.iter().flatten() {
+        if !columns.contains(origin) && !candidates.contains(origin) {
+            candidates.push(*origin);
         }
     }
     let candidate_positions: Vec<usize> =
@@ -1172,11 +1171,16 @@ fn current_entry(
         let origins = relation_column_origins(ev, relation);
         let has_model_columns = origins.iter().any(Option::is_some);
         let mut identity: Vec<(usize, Scalar)> = Vec::new();
+        let recorded_origins = relation.origins.iter().any(Option::is_some);
         for (position, column) in relation.columns.iter().enumerate() {
             let value = if let Some((origin_table, origin_column)) = origins.get(position).copied().flatten() {
                 // A mixed-origin relation's columns come from several active frames: resolve each
                 // model-backed column by its recorded origin across the whole stack.
                 ctx.rows.iter().rev().find_map(|candidate| candidate.get_in(origin_table, origin_column).cloned())
+            } else if recorded_origins {
+                // An explicitly computed column has no model origin even when the table keeps a
+                // lineage; do not restore one by matching its name.
+                continue;
             } else if let Some(lineage) = relation.lineage
                 && frame.lineage == Some(lineage)
                 && let Some(model_column) = ev.model().column_index(lineage, &column.name)
@@ -1900,7 +1904,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     let correlation_indexes: Vec<CorrelationIndex> = correlations.iter().map(|correlation| correlation.index(&split.groups)).collect();
     let mut work = 0usize;
     let mut constraints = group_tuple_constraints(&base, &split.groups);
-    constraints.extend(correlation_constraints(ev, &correlations, &split.groups, name, &mut work)?);
+    constraints.extend(correlation_constraints(ev, &correlations, &split.groups, &base, name, &mut work)?);
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false, &constraints, &mut work)?;
 
     let mut columns = group_columns;
@@ -2393,6 +2397,7 @@ fn correlation_constraints(
     ev: &Evaluator<'_>,
     correlations: &[FilterCorrelation],
     groups: &[(usize, usize)],
+    filters: &FilterContext,
     name: &str,
     work: &mut usize,
 ) -> Result<Vec<GroupConstraint>, EvalError> {
@@ -2445,7 +2450,8 @@ fn correlation_constraints(
             for (position, _) in &grouped {
                 positions.push(*position);
             }
-            let rows = ev.model().tables.get(table).map_or(&[][..], |model_table| model_table.rows.as_slice());
+            let visible = ev.table(table, filters);
+            let rows = visible.rows.as_slice();
             // Building the projection index is real work even before any group is produced.
             charge_apply_work(work, rows.len(), name)?;
             let mut index: BTreeMap<Vec<ScalarKey>, BTreeSet<Vec<ScalarKey>>> = BTreeMap::new();
@@ -2675,7 +2681,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     let correlations = filter_correlations(ev, &filter_tables);
     let correlation_indexes: Vec<CorrelationIndex> = correlations.iter().map(|correlation| correlation.index(&split.groups)).collect();
     let mut work = 0usize;
-    let constraints = correlation_constraints(ev, &correlations, &split.groups, "FILTERCLUSTER", &mut work)?;
+    let constraints = correlation_constraints(ev, &correlations, &split.groups, &base, "FILTERCLUSTER", &mut work)?;
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &constraints, &mut work)?;
     let mut rows = Vec::new();
     for group in &groups {

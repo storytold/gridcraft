@@ -890,10 +890,12 @@ fn group_details(
 
 /// The subtotal rows of a rollup: for each level boundary from the finest to the coarsest, the
 /// rolled-up columns are blank and excluded from the measure filter context.
-fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout) -> Result<Vec<SummaryRow>, EvalError> {
+fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout, name: &str) -> Result<Vec<SummaryRow>, EvalError> {
     let count = layout.levels.len();
     let mut rows: Vec<SummaryRow> = Vec::new();
     let mut seen: BTreeSet<(Vec<ScalarKey>, Vec<bool>)> = BTreeSet::new();
+    let mut retained_values = 0usize;
+    let mut retained_keys = 0usize;
     for depth in 1..=count {
         let rolled: BTreeSet<usize> = layout.levels[count - depth..].iter().flat_map(|(start, len)| *start..start + len).collect();
         let mut active = vec![true; layout.columns.len()];
@@ -907,24 +909,45 @@ fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout) -> Result<Vec<Su
         let mut buckets: BTreeMap<Vec<ScalarKey>, usize> = BTreeMap::new();
         let mut collected: Vec<GroupDetail> = Vec::new();
         for (values, group_rows) in details {
+            let prefix: Vec<ScalarKey> = values
+                .iter()
+                .enumerate()
+                .map(|(index, value)| if rolled.contains(&index) { folded_key(&ScalarKey::Blank) } else { folded_key(&ScalarKey::from(value)) })
+                .collect();
+            if let Some(position) = buckets.get(&prefix).copied() {
+                if let Some((_, covered)) = collected.get_mut(position) {
+                    covered.extend(group_rows.iter().cloned());
+                }
+                continue;
+            }
+            let subtotal_bytes = values.iter().enumerate().fold(0usize, |total, (index, value)| {
+                total.saturating_add(if rolled.contains(&index) { 32 } else { crate::eval::scalar_bytes(value) })
+            });
+            if retained_values.saturating_add(subtotal_bytes) > MAX_SUMMARIZE_BYTES {
+                return Err(EvalError::new(format!("{name} result is too large to materialize")));
+            }
+            retained_values = retained_values.saturating_add(subtotal_bytes);
+            let key_payload = key_bytes(&prefix);
+            if retained_keys.saturating_add(key_payload) > MAX_SUMMARIZE_BYTES.saturating_mul(2) {
+                return Err(EvalError::new(format!("{name} result is too large to materialize")));
+            }
+            retained_keys = retained_keys.saturating_add(key_payload);
             let mut subtotal = values.clone();
             for index in &rolled {
                 if let Some(value) = subtotal.get_mut(*index) {
                     *value = Scalar::Blank;
                 }
             }
-            let prefix: Vec<ScalarKey> = group_key(&subtotal);
-            if let Some(position) = buckets.get(&prefix).copied() {
-                if let Some((_, covered)) = collected.get_mut(position) {
-                    covered.extend(group_rows.iter().cloned());
-                }
-            } else {
-                buckets.insert(prefix, collected.len());
-                collected.push((subtotal, group_rows.clone()));
-            }
+            buckets.insert(prefix, collected.len());
+            collected.push((subtotal, group_rows.clone()));
         }
         for (subtotal, covered) in collected {
             let key = (group_key(&subtotal), active.clone());
+            let key_payload = key_bytes(&key.0);
+            if retained_keys.saturating_add(key_payload) > MAX_SUMMARIZE_BYTES.saturating_mul(2) {
+                return Err(EvalError::new(format!("{name} result is too large to materialize")));
+            }
+            retained_keys = retained_keys.saturating_add(key_payload);
             if seen.insert(key) {
                 if details.len().saturating_add(rows.len()) >= MAX_GROUP_ROWS {
                     return Err(EvalError::new("grouping produced too many rows"));
@@ -1212,7 +1235,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     let mut rows: Vec<SummaryRow> =
         details.iter().map(|(values, group_rows)| (values.clone(), vec![true; layout.columns.len()], group_rows.clone())).collect();
     if !layout.levels.is_empty() {
-        rows.extend(subtotal_rows(&details, &layout)?);
+        rows.extend(subtotal_rows(&details, &layout, "SUMMARIZE")?);
     }
     rows.sort_by(|left, right| compare_values(&left.0, &right.0));
     let mut seen: BTreeSet<(Vec<ScalarKey>, Vec<bool>)> = BTreeSet::new();
@@ -1924,8 +1947,8 @@ impl LineageBase {
             .filter_map(|index| self.rows.rows.get(index))
             .filter(|row| {
                 sets.iter().all(|(table, column, keys)| {
-                    *table == self.lineage
-                        && keys.contains(&row.get(*column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                    *table != self.lineage
+                        || keys.contains(&row.get(*column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
                 }) && tuple.is_none_or(|groups| {
                     groups.iter().all(|group| {
                         let Some(key) = group.columns.iter().map(|column| row.get(*column).map(distinct_key)).collect::<Option<Vec<_>>>() else {

@@ -661,12 +661,28 @@ struct WideningInputs<'a> {
 /// Every tuple a key resolves to in one filtered table, keyed by the link column.
 type RelatedTuples = BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<Vec<ScalarKey>>>>;
 
+/// Upper bound on combination checks for one consumer row; an unlisted combination stops early.
+const MAX_CORRELATION_COMBINATIONS: usize = 1_000_000;
+
 /// Whether a consumer row carries a combination the filter table does not list.
 fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInputs<'_>) -> bool {
     let (candidate, restricted, links, groups, listed, allowed) =
         (inputs.candidate, inputs.restricted, inputs.links, inputs.groups, inputs.listed, inputs.allowed);
     // The combinations the filter lists, restricted to the tables this consumer resolves.
     let projection = listed_projection(listed, restricted, groups);
+    let mut offsets: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut offset = 0usize;
+    for (filtered, entries) in groups {
+        offsets.insert(*filtered, offset);
+        offset += entries.len();
+    }
+    let allowed_tuples: BTreeMap<usize, BTreeSet<Vec<ScalarKey>>> = groups
+        .iter()
+        .map(|(filtered, entries)| {
+            let start = offsets[filtered];
+            (*filtered, listed.iter().map(|combination| combination[start..start + entries.len()].to_vec()).collect())
+        })
+        .collect();
     // The related rows of every filtered table, keyed by the key column the link joins on. A
     // reverse (one-side to many-side) key can match several rows with different projections, so
     // every tuple is kept, never only the first row. The visible scan reads only the many-side
@@ -724,14 +740,15 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
                 _ => None,
             }
         };
-        let mut combinations: Vec<Vec<ScalarKey>> = vec![Vec::new()];
+        let mut lists: Vec<Vec<Vec<ScalarKey>>> = Vec::with_capacity(restricted.len());
+        let mut survives = true;
         for filtered in restricted {
-            let tuples: Vec<Vec<ScalarKey>> = if *filtered == candidate {
+            let mut tuples: Vec<Vec<ScalarKey>> = if *filtered == candidate {
                 // The consumer is the filtered table itself: its own row holds the value.
                 vec![groups[filtered].iter().map(|(_, column)| folded_key(&ScalarKey::from(&read(*column).unwrap_or(Scalar::Blank)))).collect()]
             } else {
                 let Some(link) = resolving_link(links, candidate, *filtered) else {
-                    combinations.clear();
+                    survives = false;
                     break;
                 };
                 let key = crate::value::relationship_key(&read(link.candidate_column).unwrap_or(Scalar::Blank));
@@ -741,27 +758,55 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
                     None => vec![vec![folded_key(&ScalarKey::Blank); groups[filtered].len()]],
                 }
             };
-            let mut next = Vec::new();
-            for combination in &combinations {
-                for tuple in &tuples {
-                    if tuple.len() != groups[filtered].len()
-                        || !tuple.iter().enumerate().all(|(index, value)| allowed[filtered].get(index).is_some_and(|set| set.contains(value)))
-                    {
-                        continue;
-                    }
-                    let mut combined = combination.clone();
-                    combined.extend(tuple.iter().cloned());
-                    next.push(combined);
-                }
+            if let Some(table_tuples) = allowed_tuples.get(filtered) {
+                tuples.retain(|tuple| table_tuples.contains(tuple));
             }
-            combinations = next;
-            if combinations.is_empty() {
+            tuples.retain(|tuple| {
+                tuple.len() == groups[filtered].len()
+                    && tuple.iter().enumerate().all(|(index, value)| allowed[filtered].get(index).is_some_and(|set| set.contains(value)))
+            });
+            if tuples.is_empty() {
+                survives = false;
                 break;
             }
+            lists.push(tuples);
         }
-        for combination in &combinations {
-            if !projection.contains(combination) {
+        if !survives {
+            continue;
+        }
+        let product = lists.iter().fold(1usize, |total, tuples| total.saturating_mul(tuples.len()));
+        if product == 0 {
+            continue;
+        }
+        if product > projection.len() {
+            return true;
+        }
+        // Traverse the combination product lazily and stop at the first unlisted combination.
+        let mut indices = vec![0usize; lists.len()];
+        let mut checked = 0usize;
+        'combinations: loop {
+            if checked >= MAX_CORRELATION_COMBINATIONS {
+                return false;
+            }
+            checked += 1;
+            let mut combination = Vec::new();
+            for (index, tuples) in lists.iter().enumerate() {
+                combination.extend(tuples[indices[index]].iter().cloned());
+            }
+            if !projection.contains(&combination) {
                 return true;
+            }
+            let mut position = lists.len();
+            loop {
+                if position == 0 {
+                    break 'combinations;
+                }
+                position -= 1;
+                indices[position] += 1;
+                if indices[position] < lists[position].len() {
+                    break;
+                }
+                indices[position] = 0;
             }
         }
     }
@@ -4233,7 +4278,7 @@ impl<'a> Evaluator<'a> {
                 // rows that `Region = "East"` is meant to select.
                 // Every filter argument is independent of the others: the candidates come from
                 // the column's whole domain, never from the filters another argument set.
-                let keys: BTreeSet<ScalarKey> = self
+                let mut keys: BTreeSet<ScalarKey> = self
                     .table(table, &FilterContext::default())
                     .column(column)
                     .into_iter()
@@ -4242,6 +4287,11 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
+                if self.has_virtual_blank_member(table, &ctx.filters)
+                    && binary(comparison, Scalar::Blank, value.clone()).ok().and_then(|result| result.to_bool()).unwrap_or(false)
+                {
+                    keys.insert(ScalarKey::Blank);
+                }
                 Ok(vec![FilterOp::Scalar { table, column, keys }])
             }
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
@@ -4256,13 +4306,18 @@ impl<'a> Evaluator<'a> {
                 if members.columns.len() != 1 {
                     return Err(EvalError::new("CALCULATE filter IN needs a single-column table"));
                 }
-                let keys: BTreeSet<ScalarKey> = self
+                let mut keys: BTreeSet<ScalarKey> = self
                     .table(table, &FilterContext::default())
                     .column(column)
                     .into_iter()
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
+                if self.has_virtual_blank_member(table, &ctx.filters)
+                    && members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, &Scalar::Blank)))
+                {
+                    keys.insert(ScalarKey::Blank);
+                }
                 Ok(vec![FilterOp::Scalar { table, column, keys }])
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {

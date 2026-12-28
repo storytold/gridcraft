@@ -608,6 +608,15 @@ mod inner {
     }
 
     #[test]
+    fn match_by_ignores_unrelated_singleton_filters() {
+        // Quantity=5 identifies the row; the unrelated Amount=30 singleton filter must not join
+        // the identity and make the relation match nothing.
+        let result =
+            eval("CALCULATE(RANK(SKIP, ALL(Sales), ORDERBY(Sales[Amount]), MATCHBY(Sales[Quantity])), Sales[Quantity] = 5, Sales[Amount] = 30)");
+        assert_eq!(result, Ok(Scalar::Integer(1)));
+    }
+
+    #[test]
     fn rank_defaults_to_the_ordering_columns_not_the_whole_table() {
         // Without a `Relation` argument the default relation is ALLSELECTED of the ORDERBY (and
         // PARTITIONBY) columns, so the two Amount=20 rows share one relation row and both rank 2:

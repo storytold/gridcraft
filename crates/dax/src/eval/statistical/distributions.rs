@@ -146,7 +146,9 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     // The complementary normalized coordinate can stay representable when `z` rounds to one
     // (`(1e16 - 1) / 1e16`): evaluate the upper tail and the density logarithm from it then.
     let complement_z = complement / scale;
-    let rounded_one = z >= 1.0 && complement_z > 0.0 && complement_z < 1.0;
+    // The complementary coordinate stays more accurate than `1 - z` whenever z is in the upper
+    // half and the direct subtraction loses tail digits, not only when z rounds to one exactly.
+    let rounded_one = complement_z > 0.0 && complement_z < 1.0 && z > 0.5;
     // The normalized coordinate can underflow to zero for an interior x when the interval is
     // wide; keep its logarithm so the density and the CDF's leading term stay representable.
     let log_z = if rounded_one {
@@ -170,23 +172,25 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             0.0
         } else if at_hi {
             1.0
+        } else if rounded_one {
+            // The complementary coordinate stays representable and accurate when z is in the
+            // upper half, so evaluate the full complementary tail I_{1-z}(beta, alpha) from it.
+            let tail = reg_inc_beta(complement_z, beta, alpha);
+            if !tail.is_finite() {
+                return Err(domain("BETA.DIST", "the beta tail did not converge (non-finite result)"));
+            }
+            (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0)
         } else if z > 0.0 && z < 1.0 {
-            reg_inc_beta(z, alpha, beta)
+            let value = reg_inc_beta(z, alpha, beta);
+            if !value.is_finite() {
+                return Err(domain("BETA.DIST", "the beta cumulative distribution did not converge (non-finite result)"));
+            }
+            value
         } else if z <= 0.0 {
             // Interior with an underflowed normalized coordinate: I_z(a, b) ~ z^a / (a B(a, b)).
             (alpha * log_z - alpha.ln() - ln_beta(alpha, beta)).exp().clamp(0.0, 1.0)
         } else {
-            // Interior whose normalized coordinate rounded to one: the complementary coordinate
-            // stays representable, so evaluate the full complementary tail I_{1-z}(beta, alpha)
-            // from it. The leading term alone ignores `(1 - w)^(alpha - 1)`, which matters when
-            // the other shape is large (`beta * z` is not small for `BETA.DIST(-1, 1e16, 1,
-            // TRUE, -1e16, 0)`).
-            let tail = if rounded_one {
-                let full = reg_inc_beta(complement_z, beta, alpha);
-                if full.is_finite() { full } else { (beta * log_one_minus_z - beta.ln() - ln_beta(alpha, beta)).exp() }
-            } else {
-                (beta * log_one_minus_z - beta.ln() - ln_beta(alpha, beta)).exp()
-            };
+            let tail = (beta * log_one_minus_z - beta.ln() - ln_beta(alpha, beta)).exp();
             (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0)
         }
     } else if at_lo {
@@ -200,7 +204,7 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
         if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_scale).exp() }
     } else {
-        let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() && z > 0.0 && z < 1.0 {
+        let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() && z > 0.0 && z < 1.0 && !rounded_one {
             let (sum_hi, sum_lo) = two_sum(alpha, beta);
             let sum = sum_hi + sum_lo;
             let total_sum = sum;
@@ -227,7 +231,7 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             log_center - z.ln() - (-z).ln_1p() - 0.5 * (2.0 * PI).ln() - 0.5 * (sum.ln() - alpha.ln() - beta.ln()) - (inv_a + inv_b - inv_s) / 12.0
                 + (inv_a * inv_a * inv_a + inv_b * inv_b * inv_b - inv_s * inv_s * inv_s) / 360.0
         } else {
-            let (log_z, log_one_minus_z) = if z > 0.0 && z < 1.0 { (z.ln(), (-z).ln_1p()) } else { (log_z, log_one_minus_z) };
+            let (log_z, log_one_minus_z) = if z > 0.0 && z < 1.0 && !rounded_one { (z.ln(), (-z).ln_1p()) } else { (log_z, log_one_minus_z) };
             (alpha - 1.0) * log_z + (beta - 1.0) * log_one_minus_z - ln_beta(alpha, beta)
         };
         (log_density - log_scale).exp()
@@ -609,7 +613,11 @@ fn t_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     if freedom < 1.0 {
         return Err(domain("T.DIST", "Deg_freedom must be at least 1"));
     }
-    decimal("T.DIST", if cumulative { t_cdf(x, freedom) } else { t_pdf(x, freedom) })
+    let value = if cumulative { t_cdf(x, freedom) } else { t_pdf(x, freedom) };
+    if !value.is_finite() {
+        return Err(domain("T.DIST", "the distribution did not converge (non-finite result)"));
+    }
+    decimal("T.DIST", value)
 }
 
 fn t_dist_2t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -967,7 +975,7 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         (xtx, xty)
     };
     let finite_equations = |xtx: &[Vec<f64>], xty: &[ScaledResponse]| -> bool {
-        xty.iter().all(|value| value.is_finite()) && xtx.iter().flatten().all(|value| value.is_finite())
+        xty.iter().all(ScaledResponse::is_finite) && xtx.iter().flatten().all(|value| value.is_finite())
     };
     let (mut xtx, mut xty) = build_normal(&scales);
     if !finite_equations(&xtx, &xty) {
@@ -990,30 +998,32 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             let mut imprecise = false;
             let Some((scale_mantissa, scale_exponent)) = split_power_of_two(scale) else {
                 return (0..k)
-                    .map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or_default().value() / scale)
+                    .map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).map_or(0.0, ScaledResponse::value) / scale)
                     .sum();
             };
             for j in 0..k {
                 let factor = row.and_then(|values| values.get(j)).copied().unwrap_or(0.0);
-                let cross = xty.get(j).copied().unwrap_or_default();
-                if factor == 0.0 || cross.mantissa == 0.0 {
+                let Some(cross) = xty.get(j) else { continue };
+                if factor == 0.0 || cross.bins.is_empty() {
                     continue;
                 }
                 let Some((factor_mantissa, factor_exponent)) = split_power_of_two(factor) else {
                     imprecise = true;
                     break;
                 };
-                let mut mantissa = factor_mantissa * cross.mantissa;
-                let mut exponent = factor_exponent + cross.exponent;
-                if mantissa.abs() >= 2.0 {
-                    mantissa *= 0.5;
-                    exponent += 1;
+                for (&cross_exponent, &cross_mantissa) in &cross.bins {
+                    let mut mantissa = factor_mantissa * cross_mantissa;
+                    let mut exponent = factor_exponent + cross_exponent;
+                    if mantissa.abs() >= 2.0 {
+                        mantissa *= 0.5;
+                        exponent += 1;
+                    }
+                    terms.push((mantissa, exponent));
                 }
-                terms.push((mantissa, exponent));
             }
             if imprecise {
                 return (0..k)
-                    .map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or_default().value() / scale)
+                    .map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).map_or(0.0, ScaledResponse::value) / scale)
                     .sum();
             }
             if terms.is_empty() {
@@ -1169,13 +1179,15 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     Ok(Fit { slopes, intercept, slope_se, intercept_se, r2, standard_error: residual_error, f, degrees, ssreg, ssresid })
 }
 
-/// A response cross-product kept as `mantissa * 2^exponent` until the slope is computed: a
-/// subnormal response times a fraction-sized normalized predictor (`0.25 * 5e-324`) underflows
-/// ordinary multiplication even though the bounded sum is representable after predictor unscaling.
-#[derive(Clone, Copy, Debug, Default)]
+/// A response cross-product kept as exponent-separated normalized mantissas until the slope is
+/// computed: a subnormal response times a fraction-sized normalized predictor underflows ordinary
+/// multiplication even though the bounded sum is representable after predictor unscaling. Terms
+/// farther apart than f64 precision stay in separate bins so a small term added between two
+/// cancelling large terms survives.
+#[derive(Clone, Debug, Default)]
 struct ScaledResponse {
-    mantissa: f64,
-    exponent: i32,
+    bins: BTreeMap<i32, f64>,
+    non_finite: bool,
 }
 
 impl ScaledResponse {
@@ -1183,40 +1195,55 @@ impl ScaledResponse {
         if mantissa == 0.0 {
             return;
         }
-        if !mantissa.is_finite() || !self.mantissa.is_finite() {
-            // A non-finite product stays non-finite so the caller's finite check rejects the fit.
-            self.mantissa += mantissa;
+        if !mantissa.is_finite() {
+            self.non_finite = true;
             return;
         }
-        if self.mantissa == 0.0 {
-            self.mantissa = mantissa;
-            self.exponent = exponent;
+        let Some((mut mantissa, shift)) = split_power_of_two(mantissa) else {
+            self.non_finite = true;
             return;
-        }
-        if exponent > self.exponent {
-            self.mantissa = scale_power_of_two(self.mantissa, self.exponent - exponent);
-            self.exponent = exponent;
-        }
-        self.mantissa += scale_power_of_two(mantissa, exponent - self.exponent);
-        if self.mantissa == 0.0 {
-            // Exact cancellation leaves no magnitude to anchor the exponent: let the next term set
-            // it so a smaller term after the cancellation is not flushed to zero.
-            self.exponent = 0;
-        } else if let Some((normalized, shift)) = split_power_of_two(self.mantissa) {
-            // Repeated cancellation can underflow the mantissa even when the accumulated
-            // cross-product remains representable; keep the mantissa normalized so the residual
-            // survives until the next term is scaled against it.
-            self.mantissa = normalized;
-            self.exponent = self.exponent.saturating_add(shift);
+        };
+        let mut exponent = exponent.saturating_add(shift);
+        loop {
+            let close = self
+                .bins
+                .range(exponent.saturating_sub(53)..=exponent.saturating_add(53))
+                .map(|(&key, _)| key)
+                .min_by_key(|&key| (key - exponent).abs());
+            let Some(key) = close else {
+                self.bins.insert(exponent, mantissa);
+                return;
+            };
+            let existing = self.bins.remove(&key).unwrap_or(0.0);
+            let sum = existing + scale_power_of_two(mantissa, exponent - key);
+            if sum == 0.0 {
+                return;
+            }
+            let Some((normalized, added)) = split_power_of_two(sum) else {
+                self.non_finite = true;
+                return;
+            };
+            mantissa = normalized;
+            exponent = key.saturating_add(added);
         }
     }
 
-    fn is_finite(self) -> bool {
-        self.mantissa.is_finite()
+    fn is_finite(&self) -> bool {
+        !self.non_finite && self.bins.values().all(|value| value.is_finite())
     }
 
-    fn value(self) -> f64 {
-        if self.mantissa == 0.0 { 0.0 } else { scale_power_of_two(self.mantissa, self.exponent) }
+    fn value(&self) -> f64 {
+        let Some((&top, _)) = self.bins.iter().next_back() else { return 0.0 };
+        let mut sum = 0.0_f64;
+        let mut compensation = 0.0_f64;
+        for (&exponent, &mantissa) in self.bins.iter().rev() {
+            let term = scale_power_of_two(mantissa, exponent - top);
+            let adjusted = term - compensation;
+            let total = sum + adjusted;
+            compensation = (total - sum) - adjusted;
+            sum = total;
+        }
+        scale_power_of_two(sum - compensation, top)
     }
 }
 
@@ -1541,24 +1568,40 @@ fn reg_inc_beta(x: f64, a: f64, b: f64) -> f64 {
     let front = log_front.exp();
     // When the shape normalization underflows into the subnormal range (subnormal shapes), the
     // continued fraction and the shape division carry the exponent: combine those terms in log
-    // space before exponentiating.
-    if x < (a + 1.0) / (a + b + 2.0) {
+    // space before exponentiating. When `1 - x` rounds to one, evaluating the complementary
+    // fraction at that rounded endpoint is invalid; evaluate the lower fraction at the original
+    // small coordinate instead.
+    let threshold = (a + 1.0) / (a + b + 2.0);
+    let rounded_endpoint = 1.0 - x == 1.0;
+    if x < threshold || (rounded_endpoint && x <= threshold * 2.0) {
         let cf = beta_cf(a, b, x);
         if front >= f64::MIN_POSITIVE { front * cf / a } else { (log_front + cf.ln() - a.ln()).exp() }
     } else {
-        let cf = beta_cf(b, a, 1.0 - x);
-        if front >= f64::MIN_POSITIVE { 1.0 - front * cf / b } else { 1.0 - (log_front + cf.ln() - b.ln()).exp() }
+        let cf = beta_cf_complement(b, a, 1.0 - x, x);
+        let value = if front >= f64::MIN_POSITIVE { 1.0 - front * cf / b } else { 1.0 - (log_front + cf.ln() - b.ln()).exp() };
+        if rounded_endpoint && (!value.is_finite() || !(0.0..=1.0).contains(&value)) { 1.0 } else { value }
     }
 }
 
 fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
+    beta_cf_impl(a, b, x, None)
+}
+
+fn beta_cf_complement(a: f64, b: f64, x: f64, one_minus: f64) -> f64 {
+    beta_cf_impl(a, b, x, Some(one_minus))
+}
+
+fn beta_cf_impl(a: f64, b: f64, x: f64, one_minus: Option<f64>) -> f64 {
     let tiny = 1e-300;
     let sum = a + b;
     let a_plus = a + 1.0;
     let a_minus = a - 1.0;
     let mut c = 1.0;
-    let mut d = 1.0 - sum * x / a_plus;
-    if d.abs() < tiny {
+    let mut d = match one_minus {
+        Some(complement) => ((1.0 - b) + sum * complement) / a_plus,
+        None => 1.0 - sum * x / a_plus,
+    };
+    if d == 0.0 {
         d = tiny;
     }
     d = 1.0 / d;
@@ -1571,22 +1614,22 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
         // for a huge shape even when the product with `x` is small and representable.
         let first = (step / (a_minus + doubled)) * ((b - step) / (a + doubled)) * x;
         d = 1.0 + first * d;
-        if d.abs() < tiny {
+        if d == 0.0 {
             d = tiny;
         }
         c = 1.0 + first / c;
-        if c.abs() < tiny {
+        if c == 0.0 {
             c = tiny;
         }
         d = 1.0 / d;
         h *= d * c;
         let second = -((a + step) / (a + doubled)) * ((sum + step) / (a_plus + doubled)) * x;
         d = 1.0 + second * d;
-        if d.abs() < tiny {
+        if d == 0.0 {
             d = tiny;
         }
         c = 1.0 + second / c;
-        if c.abs() < tiny {
+        if c == 0.0 {
             c = tiny;
         }
         d = 1.0 / d;

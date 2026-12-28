@@ -185,6 +185,30 @@ mod inner {
                         .collect(),
                 },
                 ModelTable {
+                    name: "OrderResponseA".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(1e150)],
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(1e-180)],
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(-1e150)],
+                    ],
+                },
+                ModelTable {
+                    name: "OrderResponseB".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(1e150)],
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(-1e150)],
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(1e-180)],
+                    ],
+                },
+                ModelTable {
                     name: "SubnormalProduct".into(),
                     columns: vec![
                         ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
@@ -578,7 +602,8 @@ mod inner {
         let slope = cell(&table, "Slope1");
         assert!(slope.is_finite() && (slope / 1e-280 - 1.0).abs() < 1e-9, "tiny-predictor slope = {slope}");
         let linestx = eval_table("LINESTX(MixedExponent, MixedExponent[Y], MixedExponent[X])").expect("LINESTX evaluates");
-        close(cell(&linestx, "Slope1"), slope);
+        let linestx_slope = cell(&linestx, "Slope1");
+        assert!(linestx_slope.is_finite() && (linestx_slope / slope - 1.0).abs() < 1e-9, "LINESTX tiny-predictor slope = {linestx_slope:e}");
     }
 
     #[test]
@@ -591,6 +616,29 @@ mod inner {
         let linestx = eval_table("LINESTX(SubnormalProduct, SubnormalProduct[Y], SubnormalProduct[X], FALSE)").expect("LINESTX evaluates");
         let linestx_slope = cell(&linestx, "Slope1");
         assert!(linestx_slope.is_finite() && (linestx_slope / slope - 1.0).abs() < 1e-9, "LINESTX slope = {linestx_slope:e}");
+    }
+
+    #[test]
+    fn linest_keeps_small_response_between_cancelling_large_responses() {
+        let expected = 1e-180 / 3.0;
+        for source in [
+            "LINEST(OrderResponseA[Y], OrderResponseA[X], FALSE)",
+            "LINEST(OrderResponseB[Y], OrderResponseB[X], FALSE)",
+            "LINESTX(OrderResponseA, OrderResponseA[Y], OrderResponseA[X], FALSE)",
+            "LINESTX(OrderResponseB, OrderResponseB[Y], OrderResponseB[X], FALSE)",
+        ] {
+            let table = eval_table(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            let slope = cell(&table, "Slope1");
+            assert!(slope.is_finite() && (slope / expected - 1.0).abs() < 1e-9, "{source}: slope {slope:e}");
+        }
+    }
+
+    #[test]
+    fn beta_and_t_keep_accurate_complementary_coordinates() {
+        close(number("BETA.DIST(-2, 1e16, 1, TRUE, -1e16, 0)"), 0.135_335_283_236_613);
+        close(number("BETA.DIST(-2, 1e16, 1, FALSE, -1e16, 0)"), 0.135_335_283_236_613);
+        close(number("BETA.DIST(3e-20, 1, 1e20, TRUE)"), 0.950_212_931_632_136);
+        close(number("T.DIST(2, 1e20, TRUE)"), 0.977_249_868_051_820_8);
     }
 
     #[test]

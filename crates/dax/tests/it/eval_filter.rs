@@ -4476,6 +4476,64 @@ mod inner {
     }
 
     #[test]
+    fn index_disambiguates_through_recorded_column_origins() {
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![int("Seq"), int("Id")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(20)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        for source in ["INDEX(1, T, ORDERBY(T[Seq]))", "INDEX(1, CROSSJOIN(T, ROW(\"X\", 1)), ORDERBY(T[Seq]))"] {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(column(&table, "Id"), vec![Scalar::Integer(10)], "{source}");
+        }
+    }
+
+    #[test]
+    fn offset_does_not_restore_a_model_origin_for_a_computed_column() {
+        let table =
+            eval_table("ADDCOLUMNS(Sales, \"Prev\", MAXX(OFFSET(-1, ADDCOLUMNS(Sales, \"Amount\", 0), ORDERBY(Sales[OrderKey])), Sales[OrderKey]))")
+                .expect("OFFSET over a shadowing computed column");
+        assert_eq!(column(&table, "Prev"), vec![Scalar::Blank, Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(3)]);
+    }
+
+    #[test]
+    fn group_cross_apply_resolves_correlated_groups_under_outer_filters() {
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let text = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![int("K"), text("Name"), int("Flag")],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::String("p".into()), Scalar::Integer(0)],
+                        vec![Scalar::Integer(2), Scalar::String("p".into()), Scalar::Integer(1)],
+                    ],
+                },
+                ModelTable { name: "B".into(), columns: vec![int("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"CALCULATETABLE(GROUPCROSSAPPLY(A[Name], B[J], TREATAS(UNION(ROW("K", 1, "J", 1), ROW("K", 2, "J", 2)), A[K], B[J]), "Mark", 1), A[Flag] = 1)"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("effective rows form the correlation");
+        assert_eq!(table.rows, vec![vec![Scalar::String("p".into()), Scalar::Integer(2), Scalar::Integer(1)]]);
+    }
+
+    #[test]
     fn group_cross_apply_indexes_large_correlated_model_rows_once() {
         const ROWS: i64 = 100_000;
         let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
