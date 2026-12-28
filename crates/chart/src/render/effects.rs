@@ -476,6 +476,20 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, budget: &mut rasterfx::
     }
 }
 
+/// Most vertices a vector effect fallback ring emits quads for. The raster path refuses dense
+/// outlines past its drawing budget; the vector refusal path uniformly samples the same outline
+/// to this cap so a soft edge's three bands and an inner-shadow ring stay bounded.
+const MAX_VECTOR_OUTLINE_POINTS: usize = 512;
+
+/// `pts` uniformly sampled down to at most [`MAX_VECTOR_OUTLINE_POINTS`] vertices.
+fn bounded_outline(pts: &[[f32; 2]]) -> std::borrow::Cow<'_, [[f32; 2]]> {
+    if pts.len() <= MAX_VECTOR_OUTLINE_POINTS {
+        return std::borrow::Cow::Borrowed(pts);
+    }
+    let stride = pts.len().div_ceil(MAX_VECTOR_OUTLINE_POINTS);
+    std::borrow::Cow::Owned(pts.iter().step_by(stride).copied().collect())
+}
+
 /// A soft edge's cheap vector fallback: inset bands inside the boundary, painted over the fill.
 /// The band touching the edge carries the most alpha and deeper bands fade to transparent,
 /// approximating a feathered edge. Rasterisation lives in [`filtered_fill`].
@@ -535,7 +549,10 @@ fn inset_outline(shape: &Shape<'_>, inset: f32) -> Option<Vec<[f32; 2]>> {
             (w > 0.0 && h > 0.0)
                 .then(|| vec![[x + inset, y + inset], [x + inset + w, y + inset], [x + inset + w, y + inset + h], [x + inset, y + inset + h]])
         }
-        Shape::Polygon(pts) => (pts.len() >= 3).then(|| deflate(pts, inset)),
+        Shape::Polygon(pts) => (pts.len() >= 3).then(|| {
+            let pts = bounded_outline(pts);
+            deflate(pts.as_ref(), inset)
+        }),
         Shape::Wedge { .. } => None,
     }
 }
@@ -579,8 +596,9 @@ fn inner_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
             if pts.len() < 3 {
                 return;
             }
-            let inner = deflate(pts, thickness);
-            edge_quads(pts, &inner, color, out);
+            let pts = bounded_outline(pts);
+            let inner = deflate(pts.as_ref(), thickness);
+            edge_quads(pts.as_ref(), &inner, color, out);
         }
         Shape::Wedge { .. } => {}
     }
@@ -1048,6 +1066,27 @@ mod tests {
             ..Default::default()
         };
         assert!(prims(&effects).is_empty());
+    }
+
+    #[test]
+    fn dense_polygon_vector_fallbacks_bound_their_edge_quads() {
+        // A 20,000-vertex circle: three soft-edge bands would emit 60,000 quads without sampling.
+        let pts: Vec<[f32; 2]> = (0..20_000)
+            .map(|i| {
+                let a = i as f32 / 20_000.0 * std::f32::consts::TAU;
+                [40.0 + 30.0 * a.cos(), 40.0 + 30.0 * a.sin()]
+            })
+            .collect();
+        let shape = Shape::Polygon(&pts);
+        let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() };
+        let out = fallback_fill(&shape, FILL, &soft).expect("polygon fallback");
+        assert!(out.len() <= 1 + SOFT_EDGE_LAYERS * MAX_VECTOR_OUTLINE_POINTS, "bounded soft-edge fallback: {} prims", out.len());
+        assert!(out.iter().skip(1).all(|p| matches!(p, Prim::Polygon { pts, .. } if pts.len() == 4)), "each band is one quad per sampled edge");
+        let mut ring = Vec::new();
+        let mut budget = rasterfx::Budget::default();
+        inner_shadow(&shape, &ChartShadow { alpha: Some(60), distance: Some(2.0), ..Default::default() }, &mut budget, &mut ring);
+        assert!(ring.len() <= MAX_VECTOR_OUTLINE_POINTS, "bounded inner-shadow ring: {} prims", ring.len());
+        assert!(!ring.is_empty(), "the inner-shadow ring still draws");
     }
 
     #[test]
