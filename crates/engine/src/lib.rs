@@ -1099,6 +1099,10 @@ impl Session {
             {
                 params = serde_json::json!({"label": params.get("label"), "group": r["group"]});
             }
+            // Which workbook a command was sent to isn't journaled: the id finds the group.
+            if id == "history.endGroup" {
+                params["anyWorkbook"] = Json::Bool(true);
+            }
             self.push_journal(id, params, doc);
         }
     }
@@ -1581,7 +1585,7 @@ impl Session {
         let inner = self.history_groups.iter().rev().filter(|(_, t)| t.doc == token.doc && t.id > token.id && self.group_is_open(t));
         let ids: Vec<u64> = inner.map(|(id, _)| *id).collect();
         for id in ids {
-            self.push_journal("history.endGroup", serde_json::json!({"group": id}), Some(token.doc));
+            self.push_journal("history.endGroup", serde_json::json!({"group": id, "anyWorkbook": true}), Some(token.doc));
         }
     }
 

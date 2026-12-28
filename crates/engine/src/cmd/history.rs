@@ -35,7 +35,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "End Undo Group",
             [],
             None,
-            "{group: id from history.beginGroup, rollback?: bool (default false)} → {changed, open}: ends that group. It must be open on the active workbook, with no group opened inside it still open (end that one first); one already ended is an error, not the next group. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began, so does the clipboard (unless another workbook's commands changed it since), and the journal and a Record Actions recording drop the commands it ran there",
+            "{group: id from history.beginGroup, rollback?: bool (default false), anyWorkbook?: bool (default false): also end it when its workbook isn't active, as a replayed journal does} → {changed, open}: ends that group. It must be open on the active workbook (or any, with anyWorkbook), with no group opened inside it still open (end that one first); one already ended is an error, not the next group. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began, so does the clipboard (unless another workbook's commands changed it since), and the journal and a Record Actions recording drop the commands it ran there",
             has_doc,
             end_group
         ),
@@ -112,7 +112,7 @@ fn end_group(s: &mut Session, p: &Json) -> Result<Json> {
         .iter()
         .position(|(n, _)| *n == id)
         .ok_or_else(|| EngineError::Other("That undo group has already ended (history.endGroup, Stop Action or closing its workbook).".into()))?;
-    if Some(s.history_groups[at].1.doc()) != active {
+    if Some(s.history_groups[at].1.doc()) != active && bool_param(p, "anyWorkbook") != Some(true) {
         return Err(EngineError::Other("That undo group is on another workbook: activate it to end the group.".into()));
     }
     // Ending it would end the groups opened inside it too, and take their callers' decision to

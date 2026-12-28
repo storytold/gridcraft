@@ -576,3 +576,37 @@ fn a_replay_ends_a_group_that_a_hosts_group_ended() {
     again.execute("edit.undo", json!({})).unwrap();
     assert_eq!(value(&mut again, "A1"), Value::Null);
 }
+
+/// The host's token names its workbook, which needn't be the one in front.
+#[test]
+fn a_replay_ends_a_hosts_group_on_a_workbook_behind() {
+    let (mut s, one, two) = two_workbooks();
+    on(&mut s, one, "window.activate", json!({"index": 0}));
+    let host = s.group_begin("Host").unwrap();
+    begin(&mut s, "Inner");
+    s.execute("cell.set", json!({"cell": "A2", "input": "kept"})).unwrap();
+    on(&mut s, two, "cell.set", json!({"cell": "A2", "input": "in front"}));
+    s.group_end(host).unwrap();
+    let mut again = replay(&s);
+    for s in [&mut s, &mut again] {
+        assert_eq!(value(s, "A2"), "in front", "the workbook in front stays there");
+        s.execute("window.activate", json!({"index": 0})).unwrap();
+        assert_eq!(grouping(s), json!(false));
+        assert_eq!(value(s, "A2"), "kept");
+    }
+}
+
+/// The dry run before a macro is debugged copies and puts the clipboard back: that is no copy of
+/// the macro's workbook.
+#[test]
+fn a_rollback_discards_its_copy_after_another_workbooks_dry_run() {
+    let (mut s, one, two) = two_workbooks();
+    on(&mut s, one, "edit.clearClipboard", json!({}));
+    let steps = json!([{"command": "edit.copy", "params": {"range": "A1"}}]);
+    on(&mut s, two, "macro.save", json!({"macro": {"name": "Copies", "output": {"onConflict": "fail"}, "steps": steps}}));
+    let g = on(&mut s, one, "history.beginGroup", json!({}))["group"].clone();
+    on(&mut s, one, "edit.copy", json!({"range": "A1"}));
+    on(&mut s, two, "macro.debug", json!({"name": "Copies", "action": "start"}));
+    on(&mut s, one, "history.endGroup", json!({"group": g, "rollback": true}));
+    assert_eq!(copied(&s), "");
+}

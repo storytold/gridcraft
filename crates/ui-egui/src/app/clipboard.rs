@@ -16,7 +16,7 @@ impl SheetApp {
         self.cut_text = (command == "edit.cut").then(|| text.replace("\r\n", "\n"));
         if markdown {
             // Plain Markdown replaces the prior host copy, including a pending GridCraft cut.
-            self.session.clipboard = None;
+            self.end_copy_mode();
             self.toast = Some(("Copied as Markdown".into(), crate::now_ms()));
         }
         if let Some(html) = result.get("html").and_then(Json::as_str)
@@ -28,6 +28,20 @@ impl SheetApp {
             }
         }
         ctx.copy_text(text.to_string());
+    }
+
+    /// Cancels a pending copy or cut, by command, so the journal and open undo groups have it too.
+    pub(crate) fn end_copy_mode(&mut self) {
+        if self.session.clipboard.is_none() {
+            return;
+        }
+        // The command drops the Format Painter's format as well, which stays here.
+        let painter = self.session.format_painter.clone();
+        if let Err(e) = self.session.run("edit.clearClipboard", json!({})) {
+            log::debug!("cancelling the copy: {e}");
+            self.session.clipboard = None;
+        }
+        self.session.format_painter = painter;
     }
 
     /// Paste text that came from the system clipboard (Cmd/Ctrl+V, or the ribbon and menu Paste),

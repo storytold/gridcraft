@@ -63,6 +63,17 @@ pub fn writes_file(id: &str, params: &Json) -> bool {
 /// becomes a path when the step runs, and exports write to `""` and `" "` as file names. The
 /// runner checks the parameters both as written and as resolved.
 pub fn macro_policy(id: &str, params: &Json, trust: Trust) -> Policy {
+    // `window.activate` under its other name: a macro that ended on another workbook would leave
+    // its whole call in the journal when the undo group around it is rolled back.
+    if id == "view.switchWindows" {
+        return Policy::Deny("macros don't switch windows".into());
+    }
+    button_policy(id, params, trust)
+}
+
+/// The policy for a form button's command: a macro step's, but a button, which runs that one
+/// command, may switch windows.
+pub fn button_policy(id: &str, params: &Json, trust: Trust) -> Policy {
     let has_path = params.get("path").is_some_and(|p| !p.is_null());
     let base = if EXPORTS.contains(&id) {
         if has_path { Policy::NeedsPermission("writes a file".into()) } else { Policy::Allow }
@@ -112,6 +123,7 @@ mod tests {
             "macro.record",
             "edit.undo",
             "edit.redo",
+            "view.switchWindows",
             "view.newWindow",
             "view.hideWindow",
             "view.unhideWindow",

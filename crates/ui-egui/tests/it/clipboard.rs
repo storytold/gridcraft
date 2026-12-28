@@ -778,3 +778,26 @@ fn paste_data_in_the_cell_menu_splits_the_clipboard_text_into_columns_at_the_cel
     assert_eq!(value_at(&h, "C4"), Some(Value::number(1.0)));
     assert_eq!(value_at(&h, "D4"), Some(Value::from("a; b")));
 }
+
+/// Rolling back an undo group on one workbook doesn't bring back a cut the person cancelled in
+/// another one: a later paste would empty its cells.
+#[test]
+fn a_group_rollback_keeps_a_cut_cancelled_with_escape_cancelled() {
+    let mut h = harness(Services::default());
+    let app = h.state_mut();
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.activate", json!({"index": 0})).unwrap();
+    app.run("edit.cut", json!({"range": "A1"})).unwrap();
+    app.run("window.activate", json!({"index": 1})).unwrap();
+    let group = app.run("history.beginGroup", json!({})).unwrap()["group"].clone();
+    app.run("window.activate", json!({"index": 0})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session.clipboard.is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().session.clipboard.is_none());
+    let app = h.state_mut();
+    app.run("window.activate", json!({"index": 1})).unwrap();
+    app.run("history.endGroup", json!({"group": group, "rollback": true})).unwrap();
+    assert!(app.session.clipboard.is_none());
+}

@@ -6,7 +6,7 @@
 
 use egui::{Pos2, Rect, Stroke, StrokeKind, Ui, vec2};
 use gridcraft_engine::core::CellRef;
-use gridcraft_engine::macros::policy::{Policy, macro_policy};
+use gridcraft_engine::macros::policy::{Policy, button_policy};
 use gridcraft_engine::model::{CONTROL_MAX, ControlAction, ControlKind, FormControl, MacroInput, ObjKind, ObjRef, Sheet};
 use serde_json::{Value as Json, json};
 
@@ -312,7 +312,7 @@ fn command_choices(search: &str) -> Vec<(&'static str, &'static str)> {
     gridcraft_engine::command_specs()
         .iter()
         .filter(|c| c.journal && !c.id.starts_with("file."))
-        .filter(|c| !matches!(macro_policy(c.id, &json!({}), gridcraft_engine::Trust::Local), Policy::Deny(_)))
+        .filter(|c| !matches!(button_policy(c.id, &json!({}), gridcraft_engine::Trust::Local), Policy::Deny(_)))
         .filter(|c| q.is_empty() || c.id.to_lowercase().contains(&q) || c.label.to_lowercase().contains(&q))
         .map(|c| (c.id, c.label))
         .take(200)
