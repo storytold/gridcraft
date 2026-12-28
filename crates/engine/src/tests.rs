@@ -2137,6 +2137,13 @@ fn autofill_reads_dates_from_the_parsed_format() {
     }
     assert_eq!(filled("DD.MM.YYYY", &[45000.0]), filled("dd.mm.yyyy", &[45000.0]));
     assert_ne!(filled("DD.MM.YYYY", &[45000.0]), filled("0", &[45000.0]), "a date steps");
+    // The section that shows the value decides.
+    assert_eq!(filled("[<0]0;dd/mm/yyyy", &[45000.0]), filled("dd/mm/yyyy", &[45000.0]));
+    assert_eq!(filled("[>100]dd/mm/yyyy;0", &[5.0]), filled("0", &[5.0]));
+    // A time still steps by an hour, also an elapsed one.
+    for code in ["h:mm", "[h]:mm"] {
+        assert!((filled(code, &[0.5])[1] - 13.0 / 24.0).abs() < 1e-9, "{code}");
+    }
 }
 
 #[test]
