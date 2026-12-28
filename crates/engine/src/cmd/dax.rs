@@ -588,11 +588,14 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         && *serial < 61.0
         && number_format.selected_has_calendar(*serial)
     {
-        // A displayed clock is rounded to the second before the calendar correction; shifting a
-        // serial that rounds up to 61 would otherwise land before its own rounded day.
+        // Round the floor fraction to the displayed unit, the same clock space the clock-only
+        // branch uses, so the midpoint between two seconds shows the same clock in both (`-0.5s`
+        // is `00:00:00`, not `23:59:59`). The day carry stays before the calendar shift, and a
+        // serial that rounds up to 61 does not land before its own rounded day (CodeRabbit, #3412).
         let unit = number_format.selected_date_unit(*serial).unwrap_or(1_000) as f64;
         let step = unit / 86_400_000.0;
-        let rounded = (serial / step).round() * step;
+        let floor = serial.floor();
+        let rounded = floor + ((serial - floor) / step).round() * step;
         let date = if rounded < 61.0 { rounded - 1.0 } else { rounded };
         return number_format.format_serial(*serial, date, rounded, DateSystem::D1900, false).0.text;
     }
@@ -730,8 +733,10 @@ fn adjust_decimals(format: &str, delta: i32) -> String {
         let end = first_section_end(rest);
         let (section, tail) = rest.split_at(end);
         let mut section = section.to_string();
-        let numeric =
-            !section.contains('@') && !section.chars().any(|c| "ymdhsYMDHS".contains(c)) && section.chars().any(|c| matches!(c, '0' | '#' | '?'));
+        // Classify by the parsed tokens: a colour name or a quoted suffix (`[Red]`, `" USD"`) is
+        // not a date character, and a numeric section's placeholders still change (CodeRabbit, #3412).
+        let parsed = NumberFormat::parse(&section);
+        let numeric = !parsed.is_text() && !parsed.is_date() && section.chars().any(|c| matches!(c, '0' | '#' | '?'));
         if numeric {
             for _ in 0..delta.unsigned_abs().min(10) {
                 if delta > 0 {
@@ -956,7 +961,7 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     let evaluator = Evaluator::new(model).map_err(|error| EngineError::Other(error.to_string()))?;
     let implicit_id = p.get("implicit").and_then(Json::as_bool).unwrap_or(false);
     if let Some(measure) = p.get("measure").and_then(Json::as_str) {
-        if !implicit_id && let Some(index) = model.measure_index(measure) {
+        if !implicit_id && let Some(index) = find_measure(model, measure) {
             let value =
                 evaluator.evaluate_measure(&model.measures[index].name, Default::default()).map_err(|error| EngineError::Other(error.to_string()))?;
             let format = model.measures[index].format.clone();
@@ -1049,7 +1054,7 @@ fn pivot_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     // agents while the window and a reader of `display_rows` see what Excel would paint. Only the
     // measure's cells take it: a row field's group label — a date key, an id — is not a measure,
     // and painting it with the measure's format mislabels the group (eliets2, #3412).
-    if let Some(index) = model.measure_index(measure) {
+    if let Some(index) = find_measure(model, measure) {
         let format = model.measures[index].format.clone();
         let labels = fields.len();
         let display: Vec<Json> = table
@@ -1175,8 +1180,38 @@ fn format_param(p: &Json, cmd: &str) -> Result<Option<String>> {
 }
 
 /// The model's own spelling of a table name (names match case-insensitively).
+/// The model table `name` stands for: an exact (case-insensitive) match wins, and the trimmed
+/// spelling matches only when no table of that exact name exists — so a table called `" Sales "`
+/// is not confused with `Sales` (CodeRabbit, #3412).
+fn find_table(model: &DataModel, name: &str) -> Option<usize> {
+    model.table_index(name).or_else(|| {
+        let trimmed = name.trim();
+        (trimmed != name).then(|| model.table_index(trimmed)).flatten()
+    })
+}
+
+/// The column `name` stands for within `table`, with the same exact-first, trimmed-fallback rule
+/// [`find_table`] uses.
+fn find_column(model: &DataModel, table: usize, name: &str) -> Option<usize> {
+    model.column_index(table, name).or_else(|| {
+        let trimmed = name.trim();
+        (trimmed != name).then(|| model.column_index(table, trimmed)).flatten()
+    })
+}
+
+/// The measure `name` stands for: exact first, then a unique trimmed spelling.
+fn find_measure(model: &DataModel, name: &str) -> Option<usize> {
+    if let Some(index) = model.measure_index(name) {
+        return Some(index);
+    }
+    let trimmed = name.trim();
+    let mut matches = model.measures.iter().enumerate().filter(|(_, measure)| measure.name.trim().eq_ignore_ascii_case(trimmed));
+    let first = matches.next().map(|(index, _)| index)?;
+    matches.next().is_none().then_some(first)
+}
+
 fn known_table(model: &DataModel, cmd: &str, table: &str) -> Result<String> {
-    let index = model.table_index(table).ok_or_else(|| bad(cmd, format!("unknown table `{table}`")))?;
+    let index = find_table(model, table).ok_or_else(|| bad(cmd, format!("unknown table `{table}`")))?;
     Ok(model.tables[index].name.clone())
 }
 
@@ -1187,9 +1222,9 @@ pub(crate) fn model_value_fits(name: &str, value: &Scalar) -> bool {
 
 /// The model's own spelling of a column, rejecting an unknown table or column.
 fn known_column(model: &DataModel, cmd: &str, table: &str, column: &str) -> Result<String> {
-    let table_index = model.table_index(table).ok_or_else(|| bad(cmd, format!("unknown table `{table}`")))?;
+    let table_index = find_table(model, table).ok_or_else(|| bad(cmd, format!("unknown table `{table}`")))?;
     let name = &model.tables[table_index].name;
-    let column_index = model.column_index(table_index, column).ok_or_else(|| bad(cmd, format!("unknown column `{column}` in table `{name}`")))?;
+    let column_index = find_column(model, table_index, column).ok_or_else(|| bad(cmd, format!("unknown column `{column}` in table `{name}`")))?;
     Ok(model.tables[table_index].columns[column_index].name.clone())
 }
 
@@ -1470,11 +1505,11 @@ fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
     let name = required_str(p, CMD, "name")?;
     let formula = required_str(p, CMD, "formula")?;
     let mut model = edit_model(s, CMD)?;
-    if model.measure_index(name).is_some() {
+    if find_measure(&model, name).is_some() {
         return Err(bad(CMD, format!("a measure named `{name}` already exists")));
     }
     let table = match str_param(p, "table") {
-        Some(table) => Some(known_table(&model, CMD, table.trim())?),
+        Some(table) => Some(known_table(&model, CMD, table)?),
         None => None,
     };
     let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{name}`: {error}")))?;
@@ -1494,8 +1529,8 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
     let index = measure_or_error(&model, CMD, name)?;
     let old_name = model.measures[index].name.clone();
     if p.get("new_name").is_some() {
-        let new_name = required_str(p, CMD, "new_name")?;
-        if model.measure_index(new_name).is_some_and(|other| other != index) {
+        let new_name = required_identifier(p, CMD, "new_name")?;
+        if find_measure(&model, new_name).is_some_and(|other| other != index) {
             return Err(bad(CMD, format!("a measure named `{new_name}` already exists")));
         }
         if !new_name.eq_ignore_ascii_case(&old_name) {
@@ -1553,10 +1588,10 @@ fn delete_measure(s: &mut Session, p: &Json) -> Result<Json> {
 /// own spelling, refusing the same four endpoints twice.
 fn add_relationship(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.addRelationship";
-    let from_table = required_str(p, CMD, "from_table")?;
-    let from_column = required_str(p, CMD, "from_column")?;
-    let to_table = required_str(p, CMD, "to_table")?;
-    let to_column = required_str(p, CMD, "to_column")?;
+    let from_table = required_identifier(p, CMD, "from_table")?;
+    let from_column = required_identifier(p, CMD, "from_column")?;
+    let to_table = required_identifier(p, CMD, "to_table")?;
+    let to_column = required_identifier(p, CMD, "to_column")?;
     let mut model = edit_model(s, CMD)?;
     let from_table = known_table(&model, CMD, from_table)?;
     let from_column = known_column(&model, CMD, &from_table, from_column)?;
@@ -1580,10 +1615,10 @@ fn add_relationship(s: &mut Session, p: &Json) -> Result<Json> {
 /// when there is none.
 fn delete_relationship(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.deleteRelationship";
-    let from_table = required_str(p, CMD, "from_table")?;
-    let from_column = required_str(p, CMD, "from_column")?;
-    let to_table = required_str(p, CMD, "to_table")?;
-    let to_column = required_str(p, CMD, "to_column")?;
+    let from_table = required_identifier(p, CMD, "from_table")?;
+    let from_column = required_identifier(p, CMD, "from_column")?;
+    let to_table = required_identifier(p, CMD, "to_table")?;
+    let to_column = required_identifier(p, CMD, "to_column")?;
     let mut model = edit_model(s, CMD)?;
     let index = model
         .relationships
@@ -1601,7 +1636,7 @@ fn delete_relationship(s: &mut Session, p: &Json) -> Result<Json> {
 /// the view settings in force. View state only: the model is untouched.
 fn view(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.view";
-    let table = required_str(p, CMD, "table")?;
+    let table = required_identifier(p, CMD, "table")?;
     let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
     let name = known_table(model, CMD, table)?;
     let show_hidden = bool_param(p, "show_hidden").unwrap_or(s.dax_view.show_hidden);
@@ -1773,8 +1808,8 @@ fn find(s: &mut Session, p: &Json) -> Result<Json> {
     let query = required_identifier(p, CMD, "query")?;
     let case = bool_param(p, "case").unwrap_or(false);
     let needle = if case { query.to_string() } else { query.to_lowercase() };
-    let table_scope = optional_string(p, "table").map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
-    let column_scope = optional_string(p, "column").map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
+    let table_scope = optional_string(p, "table").filter(|name| !name.trim().is_empty());
+    let column_scope = optional_string(p, "column").filter(|name| !name.trim().is_empty());
     if column_scope.is_some() && table_scope.is_none() {
         return Err(bad(CMD, "`column` needs `table`"));
     }
@@ -1866,8 +1901,8 @@ fn effective_sort(model: &DataModel, view: &ModelView, table: &str) -> (Option<T
 /// `dataModel.sortTable`: sets a table's view sort to one of its columns. The model is untouched.
 fn sort_table(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.sortTable";
-    let table_name = required_str(p, CMD, "table")?;
-    let column_name = required_str(p, CMD, "column")?;
+    let table_name = required_identifier(p, CMD, "table")?;
+    let column_name = required_identifier(p, CMD, "column")?;
     let descending = bool_param(p, "descending").unwrap_or(false);
     let (table, column) = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
@@ -1887,7 +1922,7 @@ fn clear_sort(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.clearSort";
     let table = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
-        known_table(model, CMD, required_str(p, CMD, "table")?)?
+        known_table(model, CMD, required_identifier(p, CMD, "table")?)?
     };
     s.edit_dax_view_explicit(&[ExplicitView::TableSort(table.clone())], |view| {
         if let Some(state) = view.tables.get_mut(&table.to_ascii_lowercase()) {
@@ -1902,8 +1937,8 @@ fn clear_sort(s: &mut Session, p: &Json) -> Result<Json> {
 fn set_filter(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setFilter";
     let values = filter_values(p, CMD)?;
-    let table_name = required_str(p, CMD, "table")?;
-    let column_name = required_str(p, CMD, "column")?;
+    let table_name = required_identifier(p, CMD, "table")?;
+    let column_name = required_identifier(p, CMD, "column")?;
     let (table, column) = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         let table = known_table(model, CMD, table_name)?;
@@ -1926,7 +1961,7 @@ fn clear_filters(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.clearFilters";
     let table = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
-        known_table(model, CMD, required_str(p, CMD, "table")?)?
+        known_table(model, CMD, required_identifier(p, CMD, "table")?)?
     };
     let targets = s.dax_filter_targets(&table);
     s.edit_dax_view_explicit(&targets, |view| {
@@ -1954,11 +1989,11 @@ fn filter_values(p: &Json, cmd: &str) -> Result<Vec<String>> {
 /// relationship that joins them (Power Pivot's "Sort by Column", across the model).
 fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.sortByColumn";
-    let table_name = required_str(p, CMD, "table")?;
-    let by_table_name = required_str(p, CMD, "by_table")?;
-    let by_column_name = required_str(p, CMD, "by_column")?;
+    let table_name = required_identifier(p, CMD, "table")?;
+    let by_table_name = required_identifier(p, CMD, "by_table")?;
+    let by_column_name = required_identifier(p, CMD, "by_column")?;
     let descending = bool_param(p, "descending").unwrap_or(false);
-    let key_name = optional_string(p, "column").map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
+    let key_name = optional_string(p, "column").filter(|name| !name.trim().is_empty());
     let (table, by_table, by_column, key_column, by_key_column, by_from_table) = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         let table = known_table(model, CMD, table_name)?;
@@ -2095,8 +2130,8 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
 /// document). `hidden` defaults to true.
 fn set_column_hidden(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setColumnHidden";
-    let table_name = required_str(p, CMD, "table")?;
-    let column_name = required_str(p, CMD, "column")?;
+    let table_name = required_identifier(p, CMD, "table")?;
+    let column_name = required_identifier(p, CMD, "column")?;
     let hidden = bool_param(p, "hidden").unwrap_or(true);
     let (table, column) = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
@@ -2115,15 +2150,15 @@ fn set_column_hidden(s: &mut Session, p: &Json) -> Result<Json> {
 /// hold it, so a rejected change leaves the type unchanged. A marked date column must stay DateTime.
 fn set_column_type(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setColumnType";
-    let table_name = required_str(p, CMD, "table")?;
-    let column_name = required_str(p, CMD, "column")?;
+    let table_name = required_identifier(p, CMD, "table")?;
+    let column_name = required_identifier(p, CMD, "column")?;
     let type_name = required_str(p, CMD, "data_type")?;
     let target = ModelType::parse(type_name)
         .ok_or_else(|| bad(CMD, format!("unknown model type `{type_name}`; use Int64, Double, Decimal, Currency, String, Boolean or DateTime")))?;
     let mut model = edit_model(s, CMD)?;
-    let table_index = model.table_index(table_name).ok_or_else(|| bad(CMD, format!("unknown table `{table_name}`")))?;
-    let column = known_column(&model, CMD, table_name, column_name)?;
-    let column_index = model.column_index(table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}`")))?;
+    let table_index = find_table(&model, table_name).ok_or_else(|| bad(CMD, format!("unknown table `{table_name}`")))?;
+    let column = known_column(&model, CMD, &model.tables[table_index].name, column_name)?;
+    let column_index = find_column(&model, table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}`")))?;
     let table = model.tables[table_index].name.clone();
     if s.dax_metadata.table(&table).and_then(|metadata| metadata.date_column.as_deref()).is_some_and(|date| date.eq_ignore_ascii_case(&column))
         && target != ModelType::DateTime
@@ -2148,8 +2183,8 @@ fn set_column_type(s: &mut Session, p: &Json) -> Result<Json> {
 /// (metadata). `null` resets it to the type's default.
 fn set_summarize_by(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setSummarizeBy";
-    let table_name = required_str(p, CMD, "table")?;
-    let column_name = required_str(p, CMD, "column")?;
+    let table_name = required_identifier(p, CMD, "table")?;
+    let column_name = required_identifier(p, CMD, "column")?;
     let summarize = match p.get("summarize_by") {
         None => return Err(bad(CMD, "`summarize_by` is required; use null to reset the type default")),
         Some(Json::Null) => None,
@@ -2249,10 +2284,10 @@ pub(crate) fn validate_loaded_date_tables(model: &DataModel, metadata: &ModelMet
 
 fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.markDateTable";
-    let table_name = required_str(p, CMD, "table")?;
-    let column_name = required_str(p, CMD, "column")?;
+    let table_name = required_identifier(p, CMD, "table")?;
+    let column_name = required_identifier(p, CMD, "column")?;
     let mut model = edit_model(s, CMD)?;
-    let table_index = model.table_index(table_name).ok_or_else(|| bad(CMD, format!("unknown table `{table_name}`")))?;
+    let table_index = find_table(&model, table_name).ok_or_else(|| bad(CMD, format!("unknown table `{table_name}`")))?;
     let column = known_column(&model, CMD, table_name, column_name)?;
     let column_index = model.column_index(table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}`")))?;
     let table = model.tables[table_index].name.clone();
@@ -2279,7 +2314,7 @@ fn unmark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.unmarkDateTable";
     let table = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
-        known_table(model, CMD, required_str(p, CMD, "table")?)?
+        known_table(model, CMD, required_identifier(p, CMD, "table")?)?
     };
     let mut metadata = s.dax_metadata.clone();
     let entry = metadata.table_mut(&table).ok_or_else(|| bad(CMD, format!("no metadata for table `{table}`")))?;

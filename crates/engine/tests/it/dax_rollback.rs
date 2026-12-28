@@ -431,3 +431,26 @@ fn a_load_rollback_restores_rows_wider_than_the_columns() {
     let sum = s.execute("dataModel.evaluate", json!({"formula": "SUM(K[C])"})).expect("evaluate");
     assert_eq!(sum["value"].as_f64(), Some(1.0), "the loader-accepted row came back: {sum}");
 }
+
+/// A same-layout load that replaces rows and moves the date mark together rolls back as a pair
+/// even when each inverse is invalid while waiting for the other (CodeRabbit, #3412).
+#[test]
+fn a_load_rollback_restores_rows_and_date_mark_that_validate_each_other() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"DateTime"},{"name":"B","data_type":"DateTime"},{"name":"N","data_type":"Int64"}],"rows":[[{"$dateTime":45292},{"$dateTime":45292},1],[{"$dateTime":45293},{"$dateTime":45294},1]]}],"relationships":[],"measures":[]}"#,
+    );
+    s.execute("dataModel.markDateTable", json!({"table": "T", "column": "A"})).expect("mark A");
+    let g = s.group_begin("G").expect("group G");
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"DateTime"},{"name":"B","data_type":"DateTime"},{"name":"N","data_type":"Int64"}],"date_column":"B","rows":[[{"$dateTime":45292},{"$dateTime":45292},5],[{"$dateTime":45294},{"$dateTime":45293},5]]}],"relationships":[],"measures":[]}"#,
+    );
+    s.group_rollback(g).expect("roll back G");
+    let state = status(&mut s);
+    assert_eq!(state["tables"][0]["date_column"], json!("A"), "the original date mark came back: {state}");
+    let total = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[N])"})).expect("evaluate").clone();
+    assert_eq!(total["value"].as_f64(), Some(2.0), "the original rows came back: {total}");
+}

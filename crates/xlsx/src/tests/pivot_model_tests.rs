@@ -1725,9 +1725,44 @@ fn columnless_tables_and_measure_homes_round_trip_in_order() {
     assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
     let read = &pivots[0].spec;
     let names: Vec<&str> = read.tables.iter().map(|table| table.name.as_str()).collect();
-    assert_eq!(names, ["Sales", "Products", "Customers", "Empty", "Home", "Measures"]);
+    assert_eq!(names, ["Sales", "Products", "Customers", "Empty", "Home"]);
     let homes: Vec<(&str, &str)> = read.measures.iter().map(|measure| (measure.name.as_str(), measure.table.as_str())).collect();
     assert_eq!(homes, [("Total Amount", "Sales"), ("Extra", "Home")]);
     let columns = |name: &str| read.tables.iter().find(|table| table.name == name).map(|table| table.columns.len());
     assert_eq!((columns("Empty"), columns("Home"), columns("Sales")), (Some(0), Some(0), Some(5)));
+}
+
+/// An imported model table declaration keeps its own id and is replaced by name instead of being
+/// duplicated (CodeRabbit, #3412).
+#[test]
+fn an_imported_model_table_keeps_its_id_and_is_not_duplicated() {
+    let mut wb = workbook();
+    let ext = r#"<ext uri="{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x15:dataModel><x15:modelTables><x15:modelTable id="Sales" name="Sales" connection="WorksheetConnection_book.xlsx!Sales"/></x15:modelTables></x15:dataModel></ext>"#;
+    wb.preserved = Some(Arc::new(Preserved { elements: vec![PreservedXml { slot: "ext".into(), xml: ext.into() }], ..Default::default() }));
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    let workbook_xml = text(&parts, "xl/workbook.xml");
+    assert_eq!(workbook_xml.matches("<x15:modelTable ").count(), 3, "one declaration per table: {workbook_xml}");
+    assert!(workbook_xml.contains("id=\"Sales\" name=\"Sales\""), "the imported declaration keeps its id: {workbook_xml}");
+}
+
+/// The model part counts toward the preserved budget: adding it must not push the workbook past
+/// the reader's part limit (CodeRabbit, #3412).
+#[test]
+fn the_model_part_counts_toward_the_preserved_part_budget() {
+    let mut wb = workbook();
+    // The connections part, the cache and the table part fit exactly; a new model part does not.
+    let parts: Vec<PreservedPart> = (0..crate::passthrough::MAX_KEPT_PARTS - 3)
+        .map(|i| PreservedPart {
+            name: format!("xl/kept{i}.bin"),
+            content_type: "application/octet-stream".into(),
+            data: Arc::from(Vec::new()),
+            ..Default::default()
+        })
+        .collect();
+    wb.preserved = Some(Arc::new(Preserved { parts, ..Default::default() }));
+    let err = write_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), Some(b"model bytes")).expect_err("over the preserved part limit");
+    assert!(matches!(err, IoError::TooLarge(_)), "{err:?}");
+    write_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect("the same workbook fits without a new model part");
 }

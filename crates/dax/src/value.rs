@@ -358,7 +358,13 @@ pub fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
     match key {
         ScalarKey::Integer(number) => {
             let number_f = *number as f64;
-            if number.unsigned_abs() <= (1 << 53) || number_f as i64 == *number { ScalarKey::Decimal(order_bits(number_f)) } else { key.clone() }
+            // An exact round trip through `f64`, compared in `i128` so no saturating cast can make
+            // `i64::MAX` look exact (CodeRabbit, #3412).
+            if number.unsigned_abs() <= (1 << 53) || number_f as i128 == i128::from(*number) {
+                ScalarKey::Decimal(order_bits(number_f))
+            } else {
+                key.clone()
+            }
         }
         ScalarKey::Currency(number) if number.unsigned_abs() <= (1 << 53) => {
             let major = *number as f64 / 10_000.0;
@@ -419,10 +425,15 @@ pub(crate) fn distinct_key(value: &Scalar) -> ScalarKey {
 /// beyond it `9007199254740992` and `9007199254740993` share an `f64`, and a relationship must not
 /// treat two distinct keys as the same one.
 fn exact_number(value: &Scalar) -> Option<f64> {
-    const LIMIT: i64 = 1 << 53;
     match value {
-        Scalar::Integer(number) if number.unsigned_abs() <= LIMIT as u64 => Some(*number as f64),
-        Scalar::Currency(number) if number.unsigned_abs() <= LIMIT as u64 => {
+        // The same round-trip rule the relationship key uses: an integer above 2^53 joins a
+        // decimal only when its `f64` is the same number, so `strict_eq` and the join indexes
+        // cannot disagree (CodeRabbit, #3412).
+        Scalar::Integer(number) => {
+            let rounded = *number as f64;
+            (rounded as i128 == i128::from(*number)).then_some(rounded)
+        }
+        Scalar::Currency(number) if number.unsigned_abs() <= (1 << 53) => {
             let major = *number as f64 / 10_000.0;
             // The same round-trip rule the relationship key uses, so `strict_eq` and the join
             // indexes cannot disagree about an amount that does not survive the division.
@@ -673,6 +684,22 @@ mod tests {
         assert_ne!(distinct_key(&Scalar::Integer(2)), distinct_key(&Scalar::Integer(3)));
         // A non-finite serial prints as itself, not as a fabricated calendar date.
         assert_eq!(Scalar::DateTime(f64::NAN).to_dax_text(), "NaN");
+    }
+
+    #[test]
+    fn strict_eq_matches_the_relationship_rule_for_large_integers() {
+        let large = 9_007_199_254_740_994_i64;
+        let integer = Scalar::Integer(large);
+        let decimal = Scalar::Decimal(large as f64);
+        assert!(integer.strict_eq(&decimal), "an integer that round-trips exactly equals its decimal");
+        assert!(decimal.strict_eq(&integer), "and the comparison is symmetric");
+        assert_eq!(relationship_key_of_value(&integer), relationship_key_of_value(&decimal), "the join keys agree");
+        let inexact = 9_007_199_254_740_995_i64;
+        assert!(!Scalar::Integer(inexact).strict_eq(&Scalar::Decimal(inexact as f64)));
+        assert_ne!(relationship_key_of_value(&Scalar::Integer(inexact)), relationship_key_of_value(&Scalar::Decimal(inexact as f64)));
+        // `i64::MAX` is not exactly representable: it must not fold onto 2^63.
+        assert!(!Scalar::Integer(i64::MAX).strict_eq(&Scalar::Decimal(i64::MAX as f64)));
+        assert_ne!(relationship_key_of_value(&Scalar::Integer(i64::MAX)), relationship_key_of_value(&Scalar::Decimal(i64::MAX as f64)));
     }
 
     #[test]

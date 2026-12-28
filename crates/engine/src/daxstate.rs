@@ -600,7 +600,7 @@ impl Writes {
         if metadata.tables.iter().any(|table| table.date_column.is_some()) {
             let mut probe = model.clone();
             probe.tables[table].rows = rows.clone();
-            if crate::cmd::dax::validate_loaded_date_tables(&probe, metadata).is_err() {
+            if crate::cmd::dax::validate_loaded_date_tables(&probe, metadata).is_err() && !self.paired_date_restore_valid(change, &probe, metadata) {
                 return Some(self.date_mark_blocker(change, Some(name)));
             }
         }
@@ -621,6 +621,22 @@ impl Writes {
             }
         }
         None
+    }
+
+    /// Whether a date-mark restore already waiting on this write makes these rows valid: when a
+    /// load's row inverse and date-mark inverse validate each other, applying this write first
+    /// breaks the cycle (CodeRabbit, #3412).
+    fn paired_date_restore_valid(&self, change: &Change, probe: &DataModel, metadata: &ModelMetadata) -> bool {
+        let Some(waiting) = self.deferred.get(&change.write) else { return false };
+        waiting.iter().any(|pending| {
+            let (Key::TableDate(name), Entity::TableDate(mark)) = (&pending.key, &pending.before) else { return false };
+            let Some(table) = metadata.tables.iter().find(|table| table.name.eq_ignore_ascii_case(name)) else { return false };
+            let mut candidate = metadata.clone();
+            if let Some(entry) = candidate.tables.iter_mut().find(|entry| entry.name == table.name) {
+                entry.date_column = mark.clone();
+            }
+            crate::cmd::dax::validate_loaded_date_tables(probe, &candidate).is_ok()
+        })
     }
 
     /// The newest live write to one of the removed references, not merely any newer write.
@@ -833,17 +849,38 @@ impl Writes {
                     let declared = model.tables[table_index].columns[column_index].data_type.as_deref();
                     let compatible = declared.is_none_or(crate::cmd::dax::model_type_is_date);
                     if compatible && crate::cmd::dax::validate_date_column(model, "dataModel.markDateTable", table_index, column_index).is_err() {
-                        for key in [Key::TableRows(table.to_string()), Key::Model] {
-                            if let Some(&id) = self.current.get(&key)
-                                && id != change.write
-                            {
-                                // A load records its row inverse before its date-mark inverse. When
-                                // the rows are still the invalid ones, wait for that earlier row
-                                // restoration rather than retiring the mark (CodeRabbit, #3412).
-                                return Some(if self.is_live(id) { Blocker::Wait(id) } else { Blocker::Superseded });
+                        // A row inverse already waiting on this mark makes it valid once both are
+                        // back: restore the mark first to break the cycle (CodeRabbit, #3412).
+                        let paired = match &change.before {
+                            Entity::TableDate(mark) => self.deferred.get(&change.write).is_some_and(|waiting| {
+                                waiting.iter().any(|pending| match (&pending.key, &pending.before) {
+                                    (Key::TableRows(name), Entity::TableRows(Some(rows))) if name.eq_ignore_ascii_case(table) => {
+                                        let mut probe = model.clone();
+                                        probe.tables[table_index].rows = rows.clone();
+                                        let mut candidate = metadata.clone();
+                                        if let Some(entry) = candidate.tables.iter_mut().find(|entry| entry.name.eq_ignore_ascii_case(table)) {
+                                            entry.date_column = mark.clone();
+                                        }
+                                        crate::cmd::dax::validate_loaded_date_tables(&probe, &candidate).is_ok()
+                                    }
+                                    _ => false,
+                                })
+                            }),
+                            _ => false,
+                        };
+                        if !paired {
+                            for key in [Key::TableRows(table.to_string()), Key::Model] {
+                                if let Some(&id) = self.current.get(&key)
+                                    && id != change.write
+                                {
+                                    // A load records its row inverse before its date-mark inverse.
+                                    // When the rows are still the invalid ones, wait for that earlier
+                                    // row restoration rather than retiring the mark (CodeRabbit, #3412).
+                                    return Some(if self.is_live(id) { Blocker::Wait(id) } else { Blocker::Superseded });
+                                }
                             }
+                            return Some(Blocker::Superseded);
                         }
-                        return Some(Blocker::Superseded);
                     }
                     if !compatible {
                         if let Some(&id) = self.current.get(&Key::ColumnType(table.to_ascii_lowercase(), column.to_ascii_lowercase()))

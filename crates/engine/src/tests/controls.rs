@@ -866,3 +866,20 @@ fn a_script_cannot_approve_a_button_action() {
     s.execute("control.press", json!({"id": b})).unwrap();
     assert_eq!(v(&s, "A1"), Value::Number(7.0), "the person's approval stays for the session");
 }
+
+/// A stored script's `macro.run` step cannot supply the approval a macro asks for, and the
+/// refusal caches nothing for a later direct run (CodeRabbit, #3412).
+#[test]
+fn a_script_cannot_approve_a_macro_run() {
+    let mut s = s();
+    s.execute("macro.save", json!({"name": "Mark", "steps": [{"command": "cell.set", "params": {"cell": "A1", "input": "m"}}]})).unwrap();
+    s.execute("automate.newScript", json!({"name": "RunIt", "commands": [{"command": "macro.run", "params": {"name": "Mark", "approve": true}}]}))
+        .unwrap();
+    s.doc_mut().unwrap().trust = Trust::FromFile;
+    let refused = err(s.execute("automate.runScript", json!({"name": "RunIt"})));
+    assert!(refused.contains("came with a workbook you opened"), "{refused}");
+    assert_eq!(v(&s, "A1"), Value::Empty, "the macro never ran");
+    assert!(matches!(s.execute("macro.run", json!({"name": "Mark"})), Err(EngineError::Approve(_))), "no approval was cached");
+    s.execute("macro.run", json!({"name": "Mark", "approve": true})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("m"));
+}

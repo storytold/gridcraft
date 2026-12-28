@@ -182,7 +182,10 @@ pub fn approve(s: &mut Session, m: &Macro, doc: u64, asks: &[String], approve: b
     if s.macro_approvals.contains(&key) {
         return Ok(());
     }
-    if approve {
+    // Approval comes from the person, never from a stored script's step: under the script sandbox
+    // `approve` neither runs the macro nor caches an approval for a later direct run
+    // (CodeRabbit, #3412).
+    if approve && !crate::io::script_sandbox_active() {
         s.macro_approvals.insert(key);
         return Ok(());
     }

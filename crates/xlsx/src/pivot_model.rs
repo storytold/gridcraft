@@ -1664,11 +1664,29 @@ fn merge_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
     };
     let mut tables = tags(&element.xml, "modelTable");
     for tag in tags(&new_xml, "modelTable") {
+        let name = attr(&tag, "name");
         let id = attr(&tag, "id").or_else(|| attr(&tag, "name"));
-        if let Some(index) =
-            id.as_ref().and_then(|id| tables.iter().position(|existing| attr(existing, "id").or_else(|| attr(existing, "name")).as_ref() == Some(id)))
-        {
-            tables[index] = tag;
+        // Match the table by name as well as by id: an imported declaration carries its own id
+        // (`id="Sales" name="Sales"`) while the generated tag's id is hashed (`Sales_…`), and both
+        // name the same table (CodeRabbit, #3412).
+        let matched = tables
+            .iter()
+            .position(|existing| (name.is_some() && attr(existing, "name") == name) || attr(existing, "id").or_else(|| attr(existing, "name")) == id);
+        if let Some(index) = matched {
+            // The model bytes are unchanged here, so the declaration already in the workbook keeps
+            // its id; only the attributes the new spec knows (its connection) move onto it.
+            let mut replacement = tag;
+            if let (Some(existing_id), Some(new_id)) = (attr(&tables[index], "id"), attr(&replacement, "id"))
+                && existing_id != new_id
+            {
+                let updated = replacement
+                    .strip_prefix("<x15:modelTable ")
+                    .map(|rest| format!("<x15:modelTable {}", rest.replacen(&format!("id=\"{new_id}\""), &format!("id=\"{existing_id}\""), 1)));
+                if let Some(updated) = updated {
+                    replacement = updated;
+                }
+            }
+            tables[index] = replacement;
         } else if !tables.contains(&tag) {
             tables.push(tag);
         }
@@ -2113,7 +2131,15 @@ fn stage_model_pivot(
     if cache_xml.len() as u64 > MAX_PRESERVED_PART || table_xml.len() as u64 > MAX_PRESERVED_PART {
         return Err(IoError::TooLarge("a generated PivotTable part is larger than 64 MB".into()));
     }
-    let replaced = |name: &str| name.eq_ignore_ascii_case(&cache_part) || name.eq_ignore_ascii_case(&table_part);
+    // The model part is replaced or added below, so the budget counts it here too: the reader
+    // keeps at most 4096 parts and 256 MB in total (CodeRabbit, #3412).
+    let model_name = kept_model_part_name(wb);
+    let model_part_exists = model_data.is_some() && kept_part(wb, &model_name).is_some();
+    let replaced = |name: &str| {
+        name.eq_ignore_ascii_case(&cache_part)
+            || name.eq_ignore_ascii_case(&table_part)
+            || (model_data.is_some() && name.eq_ignore_ascii_case(&model_name))
+    };
     let mut kept_total: u64 = 0;
     let mut kept_parts: usize = 0;
     for preserved in wb.preserved.iter().chain(wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_ref())) {
@@ -2123,6 +2149,12 @@ fn stage_model_pivot(
         }
     }
     kept_parts = kept_parts.saturating_add(2);
+    if let Some(data) = model_data {
+        if !model_part_exists {
+            kept_parts = kept_parts.saturating_add(1);
+        }
+        kept_total = kept_total.saturating_add(data.len() as u64);
+    }
     if kept_parts > crate::passthrough::MAX_KEPT_PARTS {
         return Err(IoError::TooLarge("the workbook would keep more than 4096 preserved parts".into()));
     }
@@ -2171,7 +2203,6 @@ fn stage_model_pivot(
             ..Default::default()
         }),
     }
-    let model_name = kept_model_part_name(wb);
     if let Some(data) = model_data {
         match kept_part_mut(wb, &model_name) {
             // A kept part holds the model as read; the caller's bytes carry the session's measures,
@@ -2530,8 +2561,12 @@ fn read_cache_xml(x: &El, part: &str, connections: &WorkbookConnections, report:
             fields.push(CacheFieldRead { caption, hierarchy, items });
         }
     }
-    let dimensions =
-        x.child("dimensions").map(|list| list.kids("dimension").filter_map(|d| d.attr("name").map(str::to_string)).collect()).unwrap_or_default();
+    // Table dimensions only: the writer emits the synthetic `<dimension measure="1" name="Measures">`
+    // beside them, which is not a table of the model (CodeRabbit, #3412).
+    let dimensions = x
+        .child("dimensions")
+        .map(|list| list.kids("dimension").filter(|d| d.attr("measure") != Some("1")).filter_map(|d| d.attr("name").map(str::to_string)).collect())
+        .unwrap_or_default();
     Some(CacheRead { connection_id, dimensions, fields, hierarchies })
 }
 

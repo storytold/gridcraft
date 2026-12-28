@@ -246,4 +246,23 @@ fn a_negative_datetime_shows_the_same_clock_in_clock_and_calendar_formats() {
     load(&mut s, -0.3);
     let elapsed = show(&mut s, "0;[h]:mm");
     assert_eq!(elapsed["display"], json!("7:12"), "the duration fields all use the magnitude: {elapsed}");
+    // The midpoint between two seconds rounds in the same floor-fraction clock space in both.
+    load(&mut s, -0.5 / 86_400.0);
+    let midpoint_clock = show(&mut s, "0;hh:mm:ss");
+    assert_eq!(midpoint_clock["display"], json!("00:00:00"));
+    let midpoint_calendar = show(&mut s, "0;yyyy-mm-dd hh:mm:ss");
+    assert_eq!(midpoint_calendar["display"], json!("1899-12-30 00:00:00"), "the calendar format rounds in the same clock space: {midpoint_calendar}");
+}
+
+/// A colour directive or a quoted literal makes a numeric section look like a date to a raw scan;
+/// the decimals change still sees the numeric placeholders (CodeRabbit, #3412).
+#[test]
+fn decimals_change_reaches_directives_and_quoted_literals() {
+    let mut s = load();
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "[Red]0.00"})).expect("colour format");
+    let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("increase");
+    assert_eq!(measure(&status, "Total Sales")["format"], json!("[Red]0.000"), "the colour name is not a date character");
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0.00\" USD\""})).expect("quoted suffix");
+    let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("increase");
+    assert_eq!(measure(&status, "Total Sales")["format"], json!("0.000\" USD\""), "the quoted suffix keeps its text");
 }

@@ -319,3 +319,33 @@ fn the_metadata_commands_are_disabled_without_a_model() {
         assert!(s.commands().iter().any(|command| command.id == id && !command.enabled), "{id} is greyed out until a model loads");
     }
 }
+
+/// A table named `" Sales "` is not the table `Sales`: an exact table or column name wins and the
+/// trimmed spelling is only a fallback (CodeRabbit, #3412).
+#[test]
+fn a_padded_table_name_is_not_confused_with_its_trimmed_spelling() {
+    let mut s = Session::new();
+    let model = r#"{"tables":[{"name":"Sales","columns":[{"name":"C","data_type":"Int64"}],"rows":[[1]]},{"name":" Sales ","columns":[{"name":"C","data_type":"Int64"}],"rows":[[2]]}],"relationships":[],"measures":[]}"#;
+    s.execute("dataModel.load", json!({"json": model})).expect("load model");
+    s.execute("dataModel.setColumnHidden", json!({"table": " Sales ", "column": "C"})).expect("hide the padded table's column");
+    let hidden = |status: &Json, table: &str| -> Vec<bool> {
+        status["tables"]
+            .as_array()
+            .expect("tables")
+            .iter()
+            .find(|entry| entry["name"] == table)
+            .and_then(|entry| entry["columns"].as_array())
+            .expect("columns")
+            .iter()
+            .map(|column| column["hidden"].as_bool().unwrap_or(false))
+            .collect()
+    };
+    let state = s.execute("dataModel.status", json!({})).expect("status");
+    assert_eq!(hidden(&state, " Sales "), vec![true], "the padded table is the one hidden");
+    assert_eq!(hidden(&state, "Sales"), vec![false], "Sales keeps its column visible");
+    // The trimmed spelling still finds an ordinary table, and a padded column name falls back too.
+    s.execute("dataModel.setColumnHidden", json!({"table": "Sales", "column": " C "})).expect("padded column of Sales");
+    let state = s.execute("dataModel.status", json!({})).expect("status");
+    assert_eq!(hidden(&state, "Sales"), vec![true], "the column fallback finds Sales[C]");
+    assert_eq!(hidden(&state, " Sales "), vec![true], "and does not touch the padded table again");
+}
