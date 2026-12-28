@@ -157,6 +157,7 @@ pub struct Backstage {
     pub fit_to_page: bool,
     /// Print: the previewed page (0-based, among the pages that print).
     preview_page: usize,
+    preview_list: Option<String>,
     /// Print: the preview and what it was made for.
     preview: Option<(PreviewKey, Json)>,
     /// Print: legacy interval fields as typed.
@@ -193,6 +194,7 @@ impl Backstage {
             print_scope: PrintScope::ActiveSheets,
             fit_to_page: false,
             preview_page: 0,
+            preview_list: None,
             preview: None,
             print_drafts: Default::default(),
             pdf_pages: PageRange::default(),

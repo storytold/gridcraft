@@ -25,6 +25,23 @@ pub struct PageRange {
 }
 
 impl PageRange {
+    /// Commit panel edits through the same strict command as automation. Keep incomplete
+    /// input in the window's range so even a submission outside the panel sees the error.
+    pub(crate) fn edit(self, app: &mut crate::SheetApp) -> Result<(), String> {
+        use gridcraft_engine::cmd::print::{MAX_PAGES, parse_output_pages};
+        use serde_json::json;
+        if let Some(text) = self.list {
+            if parse_output_pages(&text, MAX_PAGES).is_err() {
+                app.print_pages = PageRange { list: Some(text), ..Default::default() };
+                return Ok(());
+            }
+            app.run("ui.printSettings", json!({"pageRanges": text}))?;
+        } else {
+            app.run("ui.printSettings", json!({"from": self.from, "to": self.to}))?;
+        }
+        Ok(())
+    }
+
     /// Adds the range to print-command params as `pageRanges` or `from` and `to`, unless they name a range of
     /// their own (either bound, `null` included).
     pub fn apply(&self, params: &mut serde_json::Value) {
@@ -101,13 +118,14 @@ pub fn settings(
         if bounds && !value.is_null() {
             return Err("use either pageRanges or from/to".into());
         }
-        range = PageRange::default();
-        if !value.is_null() {
+        if value.is_null() {
+            range.list = None;
+        } else {
             let text = value.as_str().ok_or("pageRanges must be a page list or null")?;
             // Scope is chosen at submission. Check syntax here and actual pagination on output.
             use gridcraft_engine::cmd::print::{MAX_PAGES, parse_output_pages};
             parse_output_pages(text, MAX_PAGES).map_err(|e| format!("pageRanges: {e}"))?;
-            range.list = Some(text.to_owned());
+            range = PageRange { list: Some(text.to_owned()), ..Default::default() };
         }
     } else if bounds {
         range.list = None;

@@ -36,6 +36,11 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
         let preview = app.session.run("file.printPreview", params.clone()).unwrap_or(Json::Null);
         bs.preview = Some((key, preview));
     }
+    // Automation can change the page list without changing the cached job or its page count.
+    if bs.preview_list != app.print_pages.list {
+        bs.preview_list.clone_from(&app.print_pages.list);
+        bs.preview_page = 0;
+    }
     let preview = bs.preview.as_ref().map(|(_, p)| p);
     let mut pages: Vec<Json> = preview.and_then(|p| p.get("pageList")).and_then(Json::as_array).cloned().unwrap_or_default();
     // The whole job's page count: a page range previews only its pages, under their numbers in the job.
@@ -83,8 +88,9 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             ui.add_enabled_ui(!app.printing.busy(), |ui| {
                 ui.horizontal(|ui| {
                     if let Some(range) = page_range_fields(ui, lang, field, &mut bs.print_drafts, &app.print_pages) {
-                        app.print_pages = range;
-                        bs.preview_page = 0;
+                        if let Err(message) = range.edit(app) {
+                            app.message = Some(("GridCraft".into(), crate::clean_error(&message)));
+                        }
                         ui.ctx().request_repaint();
                     }
                 });

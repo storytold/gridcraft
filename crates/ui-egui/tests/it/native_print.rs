@@ -196,6 +196,8 @@ fn print_settings_hold_the_page_range_that_print_submit_prints() {
     assert!(unknown.contains("from, to"), "the error lists the settings it takes: {unknown}");
     let set = app.run("ui.printSettings", json!({"printer": "Queue", "from": 2, "to": 3})).unwrap();
     assert_eq!((&set["from"], &set["to"]), (&json!(2), &json!(3)));
+    let cleared = app.run("ui.printSettings", json!({"pageRanges": null})).unwrap();
+    assert_eq!((&cleared["from"], &cleared["to"]), (&json!(2), &json!(3)));
     assert_eq!(app.run("ui.printSettings", json!({})).unwrap()["from"], 2, "the range stays until changed");
     let submit = |app: &mut SheetApp, params: serde_json::Value| {
         app.run("ui.printSubmit", params).unwrap();
@@ -213,6 +215,10 @@ fn print_settings_hold_the_page_range_that_print_submit_prints() {
     assert_eq!(submit(&mut app, json!({})), ["Page 2 of 5", "Page 3 of 5", "Page 4 of 5", "Page 5 of 5"]);
     app.run("ui.printSettings", json!({"from": null})).unwrap();
     assert_eq!(app.print_pages, gridcraft_ui_egui::printing::PageRange::default());
+    assert_eq!(submit(&mut app, json!({})).len(), 5);
+    app.run("ui.printSettings", json!({"pageRanges": "1,4"})).unwrap();
+    assert_eq!(submit(&mut app, json!({})), ["Page 1 of 5", "Page 4 of 5"]);
+    app.run("ui.printSettings", json!({"pageRanges": null})).unwrap();
     assert_eq!(submit(&mut app, json!({})).len(), 5);
     // A range after the last page is refused when printing, with nothing sent to the printer.
     app.run("ui.printSettings", json!({"from": 6})).unwrap();
@@ -378,13 +384,20 @@ fn the_print_views_page_fields_set_the_range_and_the_preview_follows() {
     h.key_press(egui::Key::Tab);
     h.run_steps(2);
     assert_eq!(h.get_by_role_and_label(Role::TextInput, "Pages").value().as_deref(), Some("2-"));
+    assert_eq!(h.state_mut().run("ui.printSettings", json!({})).unwrap()["pageRanges"], "2-");
     assert!(h.query_by_label("Enter positive page numbers or complete ranges.").is_some());
     assert!(h.get_all_by_role_and_label(Role::Button, "Print").any(|b| b.accesskit_node().is_disabled()));
     type_into(&mut h, "Pages", "1; 3–5");
+    assert_eq!(h.state_mut().run("ui.printSettings", json!({})).unwrap()["pageRanges"], "1; 3–5");
     assert!(h.query_by_label("Page 1 of 5").is_some());
     h.get_by_label("▶").click();
     h.run_steps(3);
     assert!(h.query_by_label("Page 3 of 5").is_some());
+    h.state_mut().run("ui.printSettings", json!({"pageRanges": "2-5"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Page 2 of 5").is_some());
+    h.state_mut().run("ui.printSettings", json!({"pageRanges": "1; 3–5"})).unwrap();
+    h.run_steps(3);
     h.get_by_label("Fit Sheet on One Page").click();
     h.run_steps(3);
     assert!(h.query_by_label("Page 3 is unavailable. Number of pages: 1.").is_some());
