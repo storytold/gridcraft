@@ -288,26 +288,75 @@ fn inflate(pts: &[[f32; 2]], grow: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
-/// Pushes the shape's points `inset` points towards its centroid (the inverse of [`inflate`]).
+/// Shrinks the polygon by `inset` points along its edges' inward normals, keeping the result
+/// inside the original outline. Moving every vertex towards the centroid can push a concave
+/// vertex outside: the centroid of a deep notch sits outside the shape, so the inset would paint
+/// over the background. Each vertex instead moves to the intersection of its two offset edges; a
+/// reflex vertex — whose offset intersection falls outside — stays at its original position, so
+/// the contour touches the boundary there instead of leaving it.
 fn deflate(pts: &[[f32; 2]], inset: f32) -> Vec<[f32; 2]> {
-    if inset <= 0.0 || pts.is_empty() {
+    if inset <= 0.0 || pts.len() < 3 {
         return pts.to_vec();
     }
-    let n = pts.len() as f32;
-    let cx = pts.iter().map(|p| p[0]).sum::<f32>() / n;
-    let cy = pts.iter().map(|p| p[1]).sum::<f32>() / n;
-    pts.iter()
-        .map(|p| {
-            let (vx, vy) = (p[0] - cx, p[1] - cy);
-            let len = (vx * vx + vy * vy).sqrt();
-            if len > 1e-3 {
-                let step = inset.min(len);
-                [p[0] - vx / len * step, p[1] - vy / len * step]
-            } else {
-                *p
+    let n = pts.len();
+    // Twice the signed area: positive for a screen-clockwise outline (y grows down).
+    let twice_area: f32 = (0..n).map(|i| {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        a[0] * b[1] - b[0] * a[1]
+    })
+    .sum();
+    if twice_area.abs() <= 1e-6 {
+        return pts.to_vec();
+    }
+    // Unit normal pointing into the polygon, for the edge `a -> b`.
+    let inward = |a: [f32; 2], b: [f32; 2]| -> [f32; 2] {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len <= 1e-6 {
+            return [0.0, 0.0];
+        }
+        if twice_area > 0.0 { [-dy / len, dx / len] } else { [dy / len, -dx / len] }
+    };
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (p0, p1, p2) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let (n1, n2) = (inward(p0, p1), inward(p1, p2));
+        let (d1, d2) = ([p1[0] - p0[0], p1[1] - p0[1]], [p2[0] - p1[0], p2[1] - p1[1]]);
+        let a1 = [p1[0] + n1[0] * inset, p1[1] + n1[1] * inset];
+        let a2 = [p2[0] + n2[0] * inset, p2[1] + n2[1] * inset];
+        let det = d1[0] * d2[1] - d1[1] * d2[0];
+        let scale = (d1[0].powi(2) + d1[1].powi(2)).sqrt() * (d2[0].powi(2) + d2[1].powi(2)).sqrt();
+        let moved = if scale <= 1e-6 {
+            p1
+        } else if det.abs() <= 1e-6 * scale {
+            // Collinear edges: slide the vertex along the shared normal.
+            [p1[0] + n2[0] * inset, p1[1] + n2[1] * inset]
+        } else {
+            let (rx, ry) = (a2[0] - a1[0], a2[1] - a1[1]);
+            let t = (rx * d2[1] - ry * d2[0]) / det;
+            [a1[0] + t * d1[0], a1[1] + t * d1[1]]
+        };
+        // A reflex vertex's offset intersection lies beyond the shape: keep the vertex there so
+        // the inset contour never leaves the original area.
+        out.push(if point_in_polygon(moved, pts) { moved } else { p1 });
+    }
+    out
+}
+
+/// Whether `p` is inside the simple polygon `pts` (even-odd rule).
+fn point_in_polygon(p: [f32; 2], pts: &[[f32; 2]]) -> bool {
+    let n = pts.len();
+    let mut inside = false;
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+            if p[0] < x {
+                inside = !inside;
             }
-        })
-        .collect()
+        }
+    }
+    inside
 }
 
 /// The offset and blur of an outer shadow, in chart points.

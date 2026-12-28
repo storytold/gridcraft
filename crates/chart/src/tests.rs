@@ -92,6 +92,57 @@ fn line_labels_exclude_points_outside_manual_axis_bounds() {
 }
 
 #[test]
+fn a_tiny_manual_span_keeps_the_visible_line_segment() {
+    // 1 over a span of 1e-100 has a raw fraction of 1e100: as f32 that is infinity, and a
+    // non-finite endpoint used to discard the whole segment instead of clipping it to the axis.
+    for kind in [ChartKind::Line, ChartKind::ScatterLines] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.x_title = None;
+        c.y_title = None;
+        c.data_labels = false;
+        let plot_color = [1, 2, 3, 255];
+        c.format.plot_area.fill = Some(plot_color);
+        c.format.y_axis.minimum = Some(0.0);
+        c.format.y_axis.maximum = Some(1e-100);
+        if kind == ChartKind::ScatterLines {
+            c.format.x_axis.minimum = Some(0.0);
+            c.format.x_axis.maximum = Some(1.0);
+        }
+        let mut s = series("S", &[0.0, 1.0], [10, 20, 30, 255], kind);
+        if kind == ChartKind::ScatterLines {
+            s.x = Some(vec![Some(0.0), Some(1.0)]);
+        }
+        let data = ChartData { categories: ["A".into(), "B".into()].to_vec(), series: vec![s], ..Default::default() };
+        let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+        let (px, py, pw, ph) = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Rect { x, y, w, h, fill: Some(fill), .. } if *fill == plot_color => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .expect("plot bounds");
+        let lines: Vec<_> = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Line { color, pts, .. } if *color == [10, 20, 30, 255] => Some(pts),
+                _ => None,
+            })
+            .collect();
+        assert!(!lines.is_empty(), "{kind:?}: the visible part of the line must be drawn");
+        for pts in &lines {
+            assert!(pts.len() >= 2, "{kind:?}: {pts:?}");
+            assert!(pts.iter().all(|q| q[0].is_finite() && q[1].is_finite()), "{kind:?}: {pts:?}");
+            assert!(
+                pts.iter().all(|q| q[0] >= px - 0.5 && q[0] <= px + pw + 0.5 && q[1] >= py - 0.5 && q[1] <= py + ph + 0.5),
+                "{kind:?}: {pts:?} must be clipped to ({px}, {py}, {pw}, {ph})"
+            );
+        }
+    }
+}
+
+#[test]
 fn fixed_order_chart_labels_stay_aligned_when_reversal_is_requested() {
     for kind in [ChartKind::Histogram, ChartKind::Waterfall, ChartKind::BoxWhisker, ChartKind::Stock] {
         let mut c = chart(kind);

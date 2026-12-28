@@ -757,18 +757,27 @@ fn draw_line_series(
     g: &SeriesGeom,
     opts: LineOpts,
 ) {
-    let pts: Vec<Option<[f32; 2]>> = row
-        .iter()
-        .enumerate()
-        .map(|(j, sp)| {
-            sp.filter(|(_, t)| !sc.logarithmic || *t > 0.0).map(|(_, t)| {
-                let f = sc.frac_raw(t);
-                if g.horizontal { [g.plot.x + f * g.plot.w, cat_center(g, j)] } else { [cat_center(g, j), g.plot.bottom() - f * g.plot.h] }
-            })
-        })
-        .collect();
+    // The plotted pixels keep their `f32` coordinates for markers and labels; the clipped line
+    // runs use the raw fractions in `f64`, so an extreme value on a tiny manual span still
+    // clips to its visible segment instead of overflowing to a non-finite pixel.
+    let mut pts: Vec<Option<[f32; 2]>> = Vec::with_capacity(row.len());
+    let mut units: Vec<Option<(f64, f64)>> = Vec::with_capacity(row.len());
+    for (j, sp) in row.iter().enumerate() {
+        let f = sp.filter(|(_, t)| !sc.logarithmic || *t > 0.0).map(|(_, t)| sc.frac_raw(t));
+        let cat = cat_center(g, j);
+        pts.push(f.map(|f| {
+            if g.horizontal { [g.plot.x + f as f32 * g.plot.w, cat] } else { [cat, g.plot.bottom() - f as f32 * g.plot.h] }
+        }));
+        units.push(f.map(|f| {
+            if g.horizontal {
+                (f, f64::from(cat - g.plot.y) / f64::from(g.plot.h))
+            } else {
+                (f64::from(cat - g.plot.x) / f64::from(g.plot.w), 1.0 - f)
+            }
+        }));
+    }
     let start = ctx.out.len();
-    draw_clipped_runs(ctx, &pts, s.color, g.plot, opts.smooth);
+    draw_clipped_runs(ctx, &units, s.color, g.plot, opts.smooth);
     // Clipped runs draw 2.25pt lines; an explicit chart style sets the stroke width.
     for prim in ctx.out.iter_mut().skip(start) {
         if let Prim::Line { color, width, .. } = prim
@@ -940,7 +949,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         let frac = |x: f64, y: f64| {
             let cat = (x - 0.5) / ncat_slots as f64;
             let reversed = if horizontal { chart.format.y_axis.reversed } else { chart.format.x_axis.reversed };
-            (if reversed { 1.0 - cat } else { cat }, sc.frac_raw(y) as f64)
+            (if reversed { 1.0 - cat } else { cat }, sc.frac_raw(y))
         };
         let px = |(fx, fy): (f64, f64)| {
             if horizontal {
@@ -1017,7 +1026,10 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     if !plot.ok() {
         return;
     }
-    let map = |(x, y): (f64, f64)| [plot.x + xs.frac_raw(x) * plot.w, plot.bottom() - ys.frac_raw(y) * plot.h];
+    let map = |(x, y): (f64, f64)| [plot.x + xs.frac_raw(x) as f32 * plot.w, plot.bottom() - ys.frac_raw(y) as f32 * plot.h];
+    // Plot fractions in `f64` for the clipped line runs: clipping happens before the `f32`
+    // conversion, so a value far outside a tiny manual span keeps its visible segment.
+    let units = |(x, y): (f64, f64)| (xs.frac_raw(x), 1.0 - ys.frac_raw(y));
     let bubble = chart.kind == ChartKind::Bubble;
     let rmax = plot.w.min(plot.h) * 0.12;
     for (i, (s, pts)) in data.series.iter().zip(&all).enumerate() {
@@ -1054,7 +1066,8 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 || spec.is_some_and(|s| s.line_width.is_some() && !s.no_line);
             let mut budget = MarkerBudget::new(chart, i, &px, Some(plot));
             if lines {
-                draw_clipped_runs(ctx, &px, s.color, plot, smooth);
+                let fracs: Vec<Option<(f64, f64)>> = pts.iter().map(|p| p.map(units).filter(|(u, v)| u.is_finite() && v.is_finite())).collect();
+                draw_clipped_runs(ctx, &fracs, s.color, plot, smooth);
             }
             if !lines || spec.is_some_and(|s| s.no_line) || px.len() <= 500 {
                 draw_base_markers(ctx, chart, i, &px, MarkerStyle { r: 3.5, color: s.color, plot: Some(plot) }, &budget);
@@ -1092,7 +1105,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             continue;
         }
         let pts: Vec<(f64, f64)> = pts.iter().flatten().copied().collect();
-        let frac = |x: f64, y: f64| (xs.frac_raw(x) as f64, ys.frac_raw(y) as f64);
+        let frac = |x: f64, y: f64| (xs.frac_raw(x), ys.frac_raw(y));
         let px = |(fx, fy): (f64, f64)| [plot.x + fx as f32 * plot.w, plot.bottom() - fy as f32 * plot.h];
         draw_trendlines(ctx, s, &pts, &frac, &px, &mut trend_labels, (xs.min, xs.max));
     }

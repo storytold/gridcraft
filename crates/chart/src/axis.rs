@@ -79,21 +79,24 @@ impl Scale {
         if self.reversed { 1.0 - f } else { f }
     }
 
-    /// Unclamped position of `v` on the axis. Use before geometric clipping so lines crossing
-    /// manually bounded axes are clipped at the actual axis boundary, not at an arbitrary band.
-    pub fn frac_raw(&self, v: f64) -> f32 {
+    /// Unclamped position of `v` on the axis, in `f64`. Use before geometric clipping so lines
+    /// crossing manually bounded axes are clipped at the actual axis boundary, not at an
+    /// arbitrary band. The fraction stays `f64` until after clipping: a value far outside a
+    /// tiny manual span (say `1` on `[0, 1e-100]`) overflows `f32` to infinity, and a non-finite
+    /// endpoint would discard the whole visible segment instead of being clipped to the axis.
+    pub fn frac_raw(&self, v: f64) -> f64 {
         if self.logarithmic {
             if !(v > 0.0 && self.min > 0.0 && self.max > self.min && v.is_finite()) {
-                return f32::NAN;
+                return f64::NAN;
             }
-            let f = ((v.log10() - self.min.log10()) / (self.max.log10() - self.min.log10())) as f32;
+            let f = (v.log10() - self.min.log10()) / (self.max.log10() - self.min.log10());
             return if self.reversed { 1.0 - f } else { f };
         }
         let span = self.max - self.min;
         if !(span.is_finite() && span > 0.0 && v.is_finite()) {
-            return f32::NAN;
+            return f64::NAN;
         }
-        let f = ((v - self.min) / span) as f32;
+        let f = (v - self.min) / span;
         if self.reversed { 1.0 - f } else { f }
     }
 }
