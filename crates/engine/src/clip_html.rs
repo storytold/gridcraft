@@ -284,13 +284,21 @@ pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
         if name.eq_ignore_ascii_case("head") {
             in_head = true;
         }
+        // Only a direct, unconditional sibling link can supply cell types.
+        let decoded = |key: &str| attr(attrs, key).map(|v| craft_html::unescape_attr(v));
+        if name.eq_ignore_ascii_case("base") && attr(attrs, "href").is_some() {
+            return false;
+        }
         if in_head && name.eq_ignore_ascii_case("meta") {
-            worksheet |= attr(attrs, "name").is_some_and(|v| v.eq_ignore_ascii_case("ProgId"))
-                && attr(attrs, "content").and_then(|v| v.split_once('.')).is_some_and(|(producer, kind)| {
+            worksheet |= decoded("name").is_some_and(|v| v.eq_ignore_ascii_case("ProgId"))
+                && decoded("content").is_some_and(|value| {
+                    let Some((producer, kind)) = value.split_once('.') else { return false };
                     !producer.is_empty() && producer.bytes().all(|b| b.is_ascii_alphanumeric()) && kind.eq_ignore_ascii_case("Sheet")
                 });
         } else if in_head && name.eq_ignore_ascii_case("link") {
-            linked |= attr(attrs, "rel").is_some_and(|v| v.eq_ignore_ascii_case("stylesheet")) && attr(attrs, "href") == Some("stylesheet.css");
+            linked |= decoded("rel").is_some_and(|v| v.eq_ignore_ascii_case("stylesheet"))
+                && decoded("href").is_some_and(|v| v == "stylesheet.css")
+                && decoded("media").is_none_or(|v| v.trim().is_empty() || v.trim().eq_ignore_ascii_case("all"));
         }
     }
     false

@@ -388,6 +388,11 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
     std::fs::write(&source, html.replace("<head>", "<head >")).unwrap();
     check(&open_file(), true);
 
+    // Decode attribute values before deciding whether the sibling applies.
+    let encoded = html.replace("Example.Sheet", "Example&#46;Sheet").replace("stylesheet.css", "stylesheet&#46;css");
+    std::fs::write(&source, encoded.replace("rel=Stylesheet", "rel=Style&#115;heet media=ALL")).unwrap();
+    check(&open_file(), true);
+
     // A real link following nested templates remains visible.
     let templates = "<TeMpLaTe><template><script>'</template>'</script></template></TeMpLaTe>";
     std::fs::write(&source, html.replace("<head>", &format!("<head>{templates}"))).unwrap();
@@ -402,6 +407,10 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
     for other in [
         html.replace("<head>", "<!--<head>").replace("</head>", "</head>-->"),
         html.replace("<head>", "<head><template><template></template>").replace("</head>", "</template></head>"),
+        html.replace("<head>", "<head><base href='../'>"),
+        html.replace("</head>", "<base href='other/'></head>"),
+        html.replace("rel=Stylesheet", "rel=Stylesheet media=print"),
+        html.replace("href=stylesheet.css", "href=..&#47;stylesheet.css"),
         html.replace("Example.Sheet", "Example.Document"),
         html.replace("Example.Sheet", ".Sheet"),
         html.replace("href=stylesheet.css", "href=../stylesheet.css"),
