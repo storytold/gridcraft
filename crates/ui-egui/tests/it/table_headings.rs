@@ -454,6 +454,33 @@ fn the_button_in_a_replaced_heading_opens_that_columns_filter_menu() {
 }
 
 #[test]
+fn table_corner_cursor_points_into_the_table() {
+    for rtl in [false, true] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:E8", &["Region", "Units", "Price"]);
+        s.execute("view.rightToLeft", json!({"on": rtl})).unwrap();
+        let mut h = crate::support::stepped_harness(s);
+        let geo = h.state().grid.geo.clone().unwrap();
+        assert_eq!(geo.rtl, rtl);
+        let r = geo.cell_rect(&sheet(&h.state().session), CellRef::parse("C3").unwrap());
+        let tip = geo.mirror_pos(r.left_top() + vec2(geo.z, geo.z));
+        h.input_mut().events.push(Event::PointerMoved(tip));
+        h.run_steps(2);
+
+        let behind = |x: f32, y: f32| tip + vec2(if rtl { x } else { -x }, -y);
+        let shaft = [behind(12.0, 12.0), behind(5.0, 5.0)];
+        let head = [tip, behind(8.0, 4.0), behind(4.0, 8.0)];
+        let shapes = &h.output().shapes;
+        assert!(
+            shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment { points, .. } if *points == shaft)),
+            "missing corner shaft for rtl={rtl}"
+        );
+        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(path) if path.points == head)), "missing corner tip for rtl={rtl}");
+    }
+}
+
+#[test]
 fn table_corner_and_shift_edges_preserve_table_scope() {
     for totals in [false, true] {
         let mut s = Session::new();

@@ -119,7 +119,7 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
     } else if in_cells && !on_handle && table_special && app.editor.is_none() && !validation_arrow(sh, geo, sel.active).is_some_and(|r| r.contains(p))
     {
         if super::tables::table_corner_edge(geo, sh, p) && !mods.shift {
-            paint_table_corner_cursor(ctx, geo.mirror_pos(p));
+            paint_table_corner_cursor(ctx, geo, p);
         } else {
             paint_table_column_cursor(ctx, geo.mirror_pos(p));
         }
@@ -130,7 +130,7 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
         && !validation_arrow(sh, geo, sel.active).is_some_and(|r| r.contains(p))
     {
         if super::tables::table_corner_edge(geo, sh, p) && !mods.shift {
-            paint_table_corner_cursor(ctx, geo.mirror_pos(p));
+            paint_table_corner_cursor(ctx, geo, p);
         } else {
             paint_table_column_cursor(ctx, geo.mirror_pos(p));
         }
@@ -163,15 +163,20 @@ fn paint_table_column_cursor(ctx: &egui::Context, at: Pos2) {
     painter.add(egui::Shape::convex_polygon(vec![at, offset(-5.0, -7.0), offset(5.0, -7.0)], tokens.cell_text, Stroke::new(1.0, tokens.grid_bg)));
 }
 
-fn paint_table_corner_cursor(ctx: &egui::Context, at: Pos2) {
+fn paint_table_corner_cursor(ctx: &egui::Context, geo: &Geo, p: Pos2) {
     ctx.set_cursor_icon(CursorIcon::None);
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("gridcraft.table_corner_cursor")));
     let tokens = crate::theme::Tokens::get(ctx);
-    let offset = |x, y| at + vec2(x, y);
+    // Mirror the whole arrow from sheet coordinates so it always points into the table.
+    let offset = |x, y| geo.mirror_pos(p + vec2(x, y));
     let line = [offset(-12.0, -12.0), offset(-5.0, -5.0)];
     painter.line_segment(line, Stroke::new(5.0, tokens.grid_bg));
     painter.line_segment(line, Stroke::new(3.0, tokens.cell_text));
-    painter.add(egui::Shape::convex_polygon(vec![at, offset(-8.0, -4.0), offset(-4.0, -8.0)], tokens.cell_text, Stroke::new(1.0, tokens.grid_bg)));
+    painter.add(egui::Shape::convex_polygon(
+        vec![offset(0.0, 0.0), offset(-8.0, -4.0), offset(-4.0, -8.0)],
+        tokens.cell_text,
+        Stroke::new(1.0, tokens.grid_bg),
+    ));
 }
 
 /// The resize cursor over a column or row header edge. Just past a hidden column or row, Excel
