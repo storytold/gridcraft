@@ -219,7 +219,8 @@ impl Writer {
             ParseNode::SpacingNode { text, .. } => {
                 let t = match text.as_str() {
                     // A literal space in text mode (`\text{if } x`) is a spacing node of " ".
-                    " " | "\\ " | "~" | "\\space" | "\\nobreakspace" => " ",
+                    " " | "\\ " | "\\space" => " ",
+                    "~" | "\\nobreakspace" => "\u{00A0}",
                     "\\quad" => "\u{2003}",
                     "\\qquad" => "\u{2003}\u{2003}",
                     "\\," | "\\thinspace" => "\u{2009}",

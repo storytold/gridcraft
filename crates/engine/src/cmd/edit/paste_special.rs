@@ -1,4 +1,4 @@
-use super::clipboard::What;
+use super::clipboard::{What, update_pasted_hyperlink};
 use super::{
     Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
     target_sheet,
@@ -36,15 +36,28 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     let whole = clip.areas.is_empty() && (clip.selected.is_full_cols() || clip.selected.is_full_rows()) && clip.selected.contains_range(&clip.range);
     let src = if whole { clip.selected } else { clip.range };
     let (h, w) = if transpose { (src.width(), src.height()) } else { (src.height(), src.width()) };
-    // Tile the copy over a larger destination that is a multiple of its size.
-    let tile = sel.height() % h == 0
-        && sel.width() % w == 0
+    // Tile the copy over a larger destination that is a multiple of its size. A selection
+    // narrower than the copy but a multiple of its height takes it down every row, at the copy's
+    // width (and a shorter one a multiple of its width across), as in Excel.
+    let multiple = sel.height() % h == 0 && sel.width() % w == 0;
+    let down = sel.width() < w && sel.height() > h && sel.height() % h == 0;
+    let across = sel.height() < h && sel.width() > w && sel.width() % w == 0;
+    // The cells the tiles cover: the selection itself, or for `down`/`across` the selection at the
+    // copy's width/height, which can be much larger than what was selected.
+    let area = if down {
+        u64::from(sel.height()) * u64::from(w)
+    } else if across {
+        u64::from(h) * u64::from(sel.width())
+    } else {
+        sel.count()
+    };
+    let tile = (multiple || down || across)
         && !sel.is_single()
         && cell_param_on(s, p, "at", dest_sheet)?.is_none()
         && !sel.is_full_cols()
         && !sel.is_full_rows()
-        && sel.count() <= 4_000_000;
-    let (tiles_r, tiles_c) = if tile { (sel.height() / h, sel.width() / w) } else { (1, 1) };
+        && area <= 4_000_000;
+    let (tiles_r, tiles_c) = if tile { ((sel.height() / h).max(1), (sel.width() / w).max(1)) } else { (1, 1) };
     // A single cell or row repeated down a filtered selection skips the rows the filter hides; a
     // taller block is pasted straight down, hidden rows included, as in Excel.
     let skip_rows = match s.doc()?.wb.sheet(dest_sheet) {
@@ -63,11 +76,62 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other("Too many cells to paste as links at once.".into()));
     }
     let same_doc = s.doc()?.uid == clip.doc_uid;
-    let cut_move = clip.cut && same_doc && what == What::All;
+    // A cut in this workbook moves its cells: the source is emptied before the destination is
+    // written. As in Excel, it moves only as a plain Paste onto one cell or an area of its own size
+    // and shape. Every other way (a Paste Special option, tiling over a larger or differently shaped
+    // area, a row the filter hides) would write the cut cells somewhere other than one place, or not
+    // at all, after their source was gone, so it is refused here, before anything changes, and the
+    // cut stays pending.
+    let cut_move = clip.cut && same_doc;
+    if cut_move {
+        let plain = what == What::All && !link && !skip_blanks && !transpose && op == "none";
+        if !plain {
+            return Err(EngineError::Other("Cut cells can only be pasted with Paste. To use Paste Special, copy them instead.".into()));
+        }
+        let anchored = cell_param_on(s, p, "at", dest_sheet)?.is_some() || sel.is_single();
+        if !anchored && (sel.height() != h || sel.width() != w) {
+            return Err(EngineError::Other(
+                "The cut cells and the paste area aren't the same size and shape: select one cell, or an area the size of the cut cells.".into(),
+            ));
+        }
+        // The rows the cut itself would land on, whatever the paste would skip: an anchored or
+        // taller block is pasted straight down, so `skip_rows` (which only a tiled single row uses)
+        // can't tell whether it would write into a hidden row.
+        if let Some(end) = at.offset(i64::from(h) - 1, i64::from(w) - 1) {
+            let dest = RangeRef::new(at, end);
+            if s.doc()?.wb.sheet(dest_sheet).is_some_and(|sh| !super::filtered_rows(sh, dest).is_empty()) {
+                return Err(EngineError::Other("The cut area can't be pasted into rows the filter hides.".into()));
+            }
+        }
+    }
     let src_wb = clip.wb.clone();
     let Some(src_sheet) = src_wb.sheet(clip.sheet) else { return Err(EngineError::Other("The copied sheet no longer exists.".into())) };
-    let src_sheet_name = src_sheet.name.clone();
+    // Tabs moved, inserted or deleted since the copy change the source's index, so a cut takes its
+    // cells from, and a link names, the sheet found by identity, never whatever sits at the old
+    // index (#3867).
+    let live_src = if same_doc { clip.live_sheet(&s.doc()?.wb) } else { None };
+    if cut_move && live_src.is_none() {
+        return Err(EngineError::Other("The cut cells' sheet no longer exists.".into()));
+    }
+    let src_index = live_src.unwrap_or(clip.sheet);
+    let src_sheet_name = live_src.and_then(|i| s.doc().ok()?.wb.sheet(i).map(|sh| sh.name.clone())).unwrap_or_else(|| src_sheet.name.clone());
+    // A cut moves its block as it is, as Excel's does: it can't be transposed, tiled over a
+    // larger selection or pasted skipping blanks (the move's references, rules and arrays follow
+    // the whole block unturned, and its rules replace the destination's under every cell).
+    if cut_move && (transpose || skip_blanks || tiles_r > 1 || tiles_c > 1) {
+        return Err(EngineError::Other("The cut area can only be pasted as it is: paste it without Transpose or Skip Blanks, into one cell.".into()));
+    }
+    // Notes on a protected sheet are locked: refuse the paste that would add or replace one.
+    let notes_locked = crate::cmd::insert::links::check_notes_unlocked(s, dest_sheet).is_err();
+    // Only a plain Paste All replaces the destination's notes and hyperlinks: Paste Link and a
+    // paste with an operation keep them, as they keep the cell's format.
+    let replace_notes = what == What::All && !link && op == "none";
+    let unlocked = s.doc()?.unlocked_ranges.clone();
     edit(s, |cx| {
+        // Notes and column widths write no cell, formats and validation none unless linked (a linked
+        // paste writes a formula into every cell): only the rest is an entry that grows a table.
+        let writes_content = !(matches!(what, What::Comments | What::ColumnWidths) || (!link && matches!(what, What::Formats | What::Validation)));
+        cx.entry = writes_content;
         // Styles from another workbook must be re-interned.
         let dest_name = cx.wb.sheet(dest_sheet).map(|sh| sh.name.clone()).unwrap_or_default();
         let mut style_map = std::collections::HashMap::new();
@@ -79,9 +143,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         };
         let mut moved_formulas = std::collections::BTreeMap::new();
         let mut moved_pictures = std::collections::BTreeMap::new();
+        // A cut moves the rules its cells hold now, not the clipboard's: rules cleared or added
+        // since the cut would otherwise come back or be lost.
+        let live_source = if cut_move { cx.wb.sheet(src_index).cloned() } else { None };
         if cut_move {
             // Remove the source first (contents and formats), and fix references to it.
-            let source = cx.sheet_mut(clip.sheet)?;
+            let source = cx.sheet_mut(src_index)?;
             moved_pictures = source.cell_pictures.iter().filter(|(c, _)| src.contains(**c)).map(|(c, p)| (*c, p.clone())).collect();
             let taken = source.take_cells(src);
             // Notes, hyperlinks and merged areas sit beside the cells, and a cut takes them
@@ -92,7 +159,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             source.hyperlinks.retain(|c, _| !src.contains(*c));
             source.merges.retain(|m| !src.contains_range(m));
             for (c, _) in &taken {
-                cx.touch(clip.sheet, *c);
+                cx.touch(src_index, *c);
             }
             moved_formulas = taken.into_iter().collect();
         }
@@ -114,10 +181,17 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         let mut dest_held: std::collections::BTreeMap<(u32, u32), Vec<(u32, u32)>> = Default::default();
         if !link && !skip_cells {
             let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
-            let held =
-                cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
-                    sh.cells.iter_range(pasted).map(|(c, _)| c).chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
-                });
+            let held = cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
+                // A cell holding only a note or hyperlink joins the visit only when the paste
+                // replaces those; otherwise a blank source would write into it (an operation
+                // turns empty plus empty into 0).
+                let notes = replace_notes.then(|| sh.comments.keys().chain(sh.hyperlinks.keys())).into_iter().flatten();
+                sh.cells
+                    .iter_range(pasted)
+                    .map(|(c, _)| c)
+                    .chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
+                    .chain(notes.copied().filter(|c| pasted.contains(*c)))
+            });
             for d in held.collect::<Vec<_>>() {
                 let (dr, dc) = (d.row - at.row, d.col - at.col);
                 let local = (dr % h, dc % w);
@@ -151,6 +225,17 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         && src_val.is_empty()
                         && src_cell.as_ref().is_none_or(|x| x.formula.is_none() && x.py.is_none())
                     {
+                        // A note on an otherwise blank cell still pastes in Comments and All modes,
+                        // while leaving the destination cell's value and formula untouched.
+                        if matches!(what, What::Comments | What::All)
+                            && let Some(cm) = src_sheet.comments.get(&sc).cloned()
+                        {
+                            if notes_locked {
+                                return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
+                            }
+                            cx.sheet_mut(dest_sheet)?.comments.insert(dest, cm);
+                            cx.touch(dest_sheet, dest);
+                        }
                         continue;
                     }
                     let old = cx.wb.sheet(dest_sheet).and_then(|sh| sh.cell(dest)).cloned().unwrap_or_default();
@@ -163,7 +248,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         if cut_move {
                             // A moved formula still reads cells on its original sheet. Qualify
                             // those references before the workbook-wide move adjustment below.
-                            let e = if dest_sheet != clip.sheet {
+                            let e = if dest_sheet != src_index {
                                 e.map(&mut |x| match x {
                                     gridcraft_formula::Expr::Ref(mut r) if r.sheet == gridcraft_formula::SheetSel::Current => {
                                         r.sheet = gridcraft_formula::SheetSel::Named(src_sheet_name.clone());
@@ -181,12 +266,17 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             moved.dynamic = f.dynamic;
                             return Some(std::sync::Arc::new(moved));
                         }
-                        let moved = gridcraft_formula::adjust::shift_relative(e, dest.row as i64 - sc.row as i64, dest.col as i64 - sc.col as i64);
+                        let moved = if transpose {
+                            // A transposed paste turns the references instead of shifting them (#2450).
+                            gridcraft_formula::adjust::transpose_relative(e, sc, dest)
+                        } else {
+                            gridcraft_formula::adjust::shift_relative(e, dest.row as i64 - sc.row as i64, dest.col as i64 - sc.col as i64)
+                        };
                         Some(std::sync::Arc::new(Formula { dynamic: f.dynamic, ..Formula::from_expr(moved) }))
                     };
                     let moved_py = |cell: &Cell| -> Result<Option<std::sync::Arc<gridcraft_model::PyCode>>> {
                         let Some(py) = cell.py.clone() else { return Ok(None) };
-                        if !cut_move || dest_sheet == clip.sheet {
+                        if !cut_move || dest_sheet == src_index {
                             return Ok(Some(py));
                         }
                         let qualified = gridcraft_model::python::rewrite_xl(&py.code, |reference| {
@@ -209,7 +299,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         }))
                     };
                     if link {
-                        let sheet_prefix = if dest_sheet == clip.sheet && same_doc {
+                        let sheet_prefix = if live_src == Some(dest_sheet) {
                             String::new()
                         } else {
                             format!("{}!", gridcraft_formula::quote_sheet(&src_sheet_name))
@@ -309,32 +399,54 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             }
                         }
                     }
-                    match what {
-                        What::Comments => {
-                            if let Some(cm) = src_sheet.comments.get(&sc).cloned() {
-                                cx.sheet_mut(dest_sheet)?.comments.insert(dest, cm);
+                    let hyperlink = if matches!(what, What::All | What::AllExceptBorders) { src_sheet.hyperlinks.get(&sc).cloned() } else { None };
+                    let src_note = src_sheet.comments.get(&sc).cloned();
+                    // The protection check after the edit compares cell contents only, so removing
+                    // a locked cell's note or link is refused here, as Clear does.
+                    if replace_notes
+                        && let Some(sh) = cx.wb.sheet(dest_sheet)
+                        && sh.is_protected()
+                        && ((src_note.is_none() && sh.comments.contains_key(&dest)) || (hyperlink.is_none() && sh.hyperlinks.contains_key(&dest)))
+                        && cx.wb.styles.get(sh.style_id(dest)).protection.locked
+                        && let Some(m) = super::locked_cell_error(sh, dest, &unlocked)
+                    {
+                        return Err(EngineError::Other(m));
+                    }
+                    if hyperlink.is_some() || writes_content {
+                        let inherits_style = !matches!(what, What::All | What::AllExceptBorders);
+                        update_pasted_hyperlink(cx, dest_sheet, dest, hyperlink.clone(), Some(&mut new), inherits_style)?;
+                    }
+                    if what == What::Comments && notes_locked && src_note.is_some() {
+                        return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
+                    }
+                    let sh = cx.sheet_mut(dest_sheet)?;
+                    if replace_notes && hyperlink.is_none() {
+                        sh.hyperlinks.remove(&dest);
+                    }
+                    if matches!(what, What::All | What::AllExceptBorders | What::Comments) {
+                        match src_note {
+                            Some(comment) => {
+                                sh.comments.insert(dest, comment);
                             }
+                            None if replace_notes => {
+                                sh.comments.remove(&dest);
+                            }
+                            None => {}
                         }
-                        What::All | What::AllExceptBorders => {
-                            if let Some(cm) = src_sheet.comments.get(&sc).cloned() {
-                                cx.sheet_mut(dest_sheet)?.comments.insert(dest, cm);
-                            }
-                            if let Some(h) = src_sheet.hyperlinks.get(&sc).cloned() {
-                                cx.sheet_mut(dest_sheet)?.hyperlinks.insert(dest, h);
-                            }
-                            cx.sheet_mut(dest_sheet)?.set_cell(dest, new);
-                        }
-                        _ => cx.sheet_mut(dest_sheet)?.set_cell(dest, new),
+                    }
+                    if what != What::Comments {
+                        sh.set_cell(dest, new);
                     }
                     if let Some(picture) = new_picture {
-                        cx.sheet_mut(dest_sheet)?.cell_pictures.insert(dest, picture);
+                        sh.cell_pictures.insert(dest, picture);
                     }
                     cx.touch(dest_sheet, dest);
                 }
             }
         }
         let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
-        if !link && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
+        // A cut takes its rules along itself (`move_cut_rules`, below).
+        if !link && !cut_move && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
             paste_validations(cx, src_sheet, src, dest_sheet, pasted, PasteMode { transpose, skip_blanks, skip_rows: &skip_rows })?;
         }
         if what == What::ColumnWidths {
@@ -353,54 +465,80 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         // Merged areas inside the copied block travel with it.
-        if matches!(what, What::All | What::AllExceptBorders | What::Formats) && !transpose {
+        if matches!(what, What::All | What::AllExceptBorders | What::Formats) {
             let merges: Vec<RangeRef> = src_sheet.merges.iter().filter(|m| src.contains_range(m)).copied().collect();
-            if !merges.is_empty() {
-                let sh = cx.sheet_mut(dest_sheet)?;
-                // A table can't hold merged cells (Excel removes the table on open): a tile whose
-                // merge would land on one is pasted there unmerged and leaves that spot's merges alone.
-                let tables: Vec<RangeRef> = sh.tables.iter().map(|t| t.range).filter(|t| t.intersects(&pasted)).collect();
-                let mode = PasteMergeTiles { src, at, h, w, tiles_r, tiles_c, skip_rows: &skip_rows, tables: &tables };
-                // Resolve intersections with existing destination merges once before appending
-                // the translated tiles so we never rescan newly inserted non-overlapping merges.
-                // `affected` covers the pasted area and every merge removed, which may reach past it.
-                let mut affected = pasted;
-                sh.merges.retain(|x| {
-                    let keep = !x.intersects(&pasted) || !merges.iter().any(|m| mode.hits(x, m));
-                    if !keep {
-                        affected = affected.union(x);
-                    }
-                    keep
-                });
-                // Every tile of a tiled paste gets its own copy; a row a filter hides keeps its merges.
-                for m in merges {
-                    for tr in 0..tiles_r {
-                        for tc in 0..tiles_c {
-                            if let Some(nm) = mode.placed(&m, tr, tc) {
-                                sh.merges.push(nm);
+            // Every tile of a tiled paste gets its own copy of the merge. The tiles do not overlap,
+            // so the destination's merges are cleared once, after every new one is known, instead
+            // of once per tile (which would cost the square of the tile count).
+            let mut placed: Vec<RangeRef> = Vec::new();
+            for m in merges {
+                let (r0, c0) = (i64::from(m.start.row - src.start.row), i64::from(m.start.col - src.start.col));
+                let (r1, c1) = (i64::from(m.end.row - src.start.row), i64::from(m.end.col - src.start.col));
+                let (dr0, dc0, dr1, dc1) = if transpose { (c0, r0, c1, r1) } else { (r0, c0, r1, c1) };
+                for tr in 0..tiles_r {
+                    for tc in 0..tiles_c {
+                        let (tro, tco) = (i64::from(tr * h), i64::from(tc * w));
+                        if let (Some(a), Some(b)) = (at.offset(tro + dr0, tco + dc0), at.offset(tro + dr1, tco + dc1)) {
+                            let nm = RangeRef::new(a, b);
+                            // A filter hides the tile's rows: they took no cells, so they take no merge.
+                            if skip_rows.range(nm.start.row..=nm.end.row).next().is_none() {
+                                placed.push(nm);
                             }
                         }
                     }
                 }
-                // A merge blocks a spill, and a removed one may unblock it: spills over the
-                // affected area, and blocked ones that could reach it, are evaluated again (as Merge Cells does).
-                let mut again: Vec<(usize, CellRef)> =
-                    sh.spill_ranges.iter().filter(|(_, r)| r.intersects(&affected)).map(|(a, _)| (dest_sheet, *a)).collect();
-                let reach = RangeRef::new(CellRef::new(0, 0), affected.end);
-                again.extend(
-                    sh.cells
-                        .iter_range(reach)
-                        .filter(|(_, x)| {
-                            (x.formula.is_some() || x.py.is_some()) && x.value == gridcraft_core::Value::Error(gridcraft_core::CellError::Spill)
-                        })
-                        .map(|(c, _)| (dest_sheet, c)),
-                );
-                cx.changed.extend(again);
+            }
+            if !placed.is_empty() {
+                let mut touched: Vec<CellRef> = Vec::new();
+                {
+                    let sh = cx.sheet_mut(dest_sheet)?;
+                    // A table can't hold merged cells (Excel removes the table on open): the
+                    // cells are pasted there unmerged.
+                    placed.retain(|nm| !sh.tables.iter().any(|t| t.range.intersects(nm)));
+                    // The placed merges, looked up by position: comparing every existing merge or
+                    // spill with every placed one would cost their product on a large tiled paste.
+                    let index = MergeIndex::new(std::mem::take(&mut placed));
+                    let mut checks = 0u64;
+                    let mut removed: Option<CellRef> = None;
+                    sh.merges.retain(|x| {
+                        let keep = !index.any_intersecting(*x, &mut checks);
+                        if !keep {
+                            removed = Some(removed.map_or(x.end, |e| CellRef::new(e.row.max(x.end.row), e.col.max(x.end.col))));
+                        }
+                        keep
+                    });
+                    sh.merges.extend(index.rects.iter().copied());
+                    // A merged cell blocks a dynamic array's spill, so an array whose spill the new
+                    // merges cover is evaluated again (formatting a merge does the same). Without
+                    // this the stale spilled values keep showing under the merge.
+                    touched.extend(sh.spill_ranges.iter().filter(|(_, r)| index.any_intersecting(**r, &mut checks)).map(|(a, _)| *a));
+                    // A replaced merge may have blocked a spill: as in Unmerge, the blocked formula
+                    // anchors that could reach it are evaluated again.
+                    if let Some(end) = removed {
+                        let blocked = sh
+                            .cells
+                            .iter_range(RangeRef::new(CellRef::new(0, 0), end))
+                            .filter(|(_, x)| (x.formula.is_some() || x.py.is_some()) && x.value == Value::Error(gridcraft_core::CellError::Spill));
+                        touched.extend(blocked.map(|(c, _)| c));
+                    }
+                }
+                // These cells are only evaluated again, not entered: they must not grow a table.
+                // A cell the paste itself wrote stays an entry.
+                if !touched.is_empty() {
+                    let written: std::collections::HashSet<_> = cx.changed.iter().copied().collect();
+                    for a in touched {
+                        if !written.contains(&(dest_sheet, a)) {
+                            cx.recalc_only.push((dest_sheet, a));
+                        }
+                        cx.touch(dest_sheet, a);
+                    }
+                }
             }
         }
-        if cut_move {
+        if let Some(live) = &live_source {
+            move_cut_rules(cx, live, (src_index, dest_sheet), src, at)?;
             // References elsewhere to the moved block now point to its new place.
-            let e = if dest_sheet == clip.sheet {
+            let e = if dest_sheet == src_index {
                 gridcraft_formula::adjust::Edit::Move { from: src, to_row: at.row, to_col: at.col }
             } else {
                 gridcraft_formula::adjust::Edit::MoveToSheet { from: src, to_sheet: dest_name.clone(), to_row: at.row, to_col: at.col }
@@ -442,6 +580,48 @@ struct PasteMode<'a> {
     transpose: bool,
     skip_blanks: bool,
     skip_rows: &'a std::collections::BTreeSet<u32>,
+}
+
+/// Merged areas a paste places, which never overlap one another, sorted by their top-left cell so
+/// the ones that can meet a range are found by binary search instead of by a scan of them all.
+struct MergeIndex {
+    rects: Vec<RangeRef>,
+    /// The tallest and widest placed merge: one starting further up or left can't reach a range.
+    max_h: u32,
+    max_w: u32,
+}
+
+impl MergeIndex {
+    fn new(mut rects: Vec<RangeRef>) -> Self {
+        rects.sort_unstable_by_key(|r| (r.start.row, r.start.col));
+        let max_h = rects.iter().map(RangeRef::height).max().unwrap_or(1);
+        let max_w = rects.iter().map(RangeRef::width).max().unwrap_or(1);
+        MergeIndex { rects, max_h, max_w }
+    }
+
+    /// Whether a placed merge meets `x`. `checks` counts the merges compared with it.
+    fn any_intersecting(&self, x: RangeRef, checks: &mut u64) -> bool {
+        let rects = self.rects.as_slice();
+        let lo_row = x.start.row.saturating_sub(self.max_h.saturating_sub(1));
+        let lo_col = x.start.col.saturating_sub(self.max_w.saturating_sub(1));
+        let mut i = rects.partition_point(|r| r.start.row < lo_row);
+        while let Some(first) = rects.get(i)
+            && first.start.row <= x.end.row
+        {
+            let row = first.start.row;
+            let group = rects.get(i..).unwrap_or_default();
+            let group = group.get(..group.partition_point(|r| r.start.row == row)).unwrap_or_default();
+            let from = group.partition_point(|r| r.start.col < lo_col);
+            for r in group.get(from..).unwrap_or_default().iter().take_while(|r| r.start.col <= x.end.col) {
+                *checks += 1;
+                if r.intersects(&x) {
+                    return true;
+                }
+            }
+            i += group.len().max(1);
+        }
+        false
+    }
 }
 
 /// `range` less the rows in `skip`: the runs of rows between them, as ranges of its columns.
@@ -583,80 +763,96 @@ fn paste_validations(
     Ok(())
 }
 
-/// Applies a reference adjustment to every cell formula and defined name in the workbook.
-pub(crate) fn rewrite_all_formulas(wb: &mut gridcraft_model::Workbook, target: &str, e: &gridcraft_formula::adjust::Edit) -> Result<()> {
-    use gridcraft_formula::adjust::Edit;
-    // Rows and columns inserted or deleted on the target sheet move its legacy array ranges too
-    // (a cut moves its arrays itself).
-    let moves_arrays = matches!(e, Edit::Insert { .. } | Edit::Delete { .. } | Edit::InsertCells { .. } | Edit::DeleteCells { .. });
-    for si in 0..wb.sheets.len() {
-        let host = wb.sheets.get(si).map(|s| s.name.clone()).unwrap_or_default();
-        let keys: Vec<(CellRef, std::sync::Arc<Formula>)> =
-            wb.sheets.get(si).map(|s| s.cells.iter().filter_map(|(c, cell)| cell.formula.clone().map(|f| (c, f))).collect()).unwrap_or_default();
-        if keys.is_empty() {
-            continue;
-        }
-        let on_target = moves_arrays && host.eq_ignore_ascii_case(target);
-        let Some(sheet) = wb.sheet_mut(si) else { continue };
-        for (c, f) in keys {
-            // Borrows the tree and copies and prints only the formulas the edit changes. A formula
-            // the edit leaves alone keeps its stored text, even if that text is not canonical.
-            let Some(new) = f.with_expr(|x| gridcraft_formula::adjust::adjust_if_changed(x, &host, target, e)) else { continue };
-            let array = match f.array {
-                Some(a) if on_target => crate::cmd::sheet::map_range(a, e),
-                a => a,
-            };
-            let nf = match new {
-                Some(new) => Formula { array, dynamic: f.dynamic, ..Formula::from_expr(new) },
-                None if array != f.array => Formula { array, ..(*f).clone() },
-                None => continue,
-            };
-            if let Some(cell) = sheet.cells.get_mut(c) {
-                cell.formula = Some(std::sync::Arc::new(nf));
-            }
-        }
-    }
-    for n in wb.names.iter_mut() {
-        if let Ok(expr) = gridcraft_formula::parse_name(&n.formula) {
-            // Names are workbook-level: unqualified refs don't occur; qualified ones adjust.
-            let new = gridcraft_formula::adjust::adjust(expr, "\u{0}", target, e);
-            n.formula = gridcraft_formula::print(&new);
-        }
-    }
-    rewrite_cell_links(wb, |host, expr| gridcraft_formula::adjust::adjust(expr, host, target, e));
-    rewrite_python_refs(wb, &|host, expr| gridcraft_formula::adjust::adjust(expr, host, target, e))
-}
-
-/// Runs `f` over every reference a floating object holds (a chart's series values, categories,
-/// name and bubble sizes, and the source block it was made from, and a form control's linked
-/// cell). Every edit that moves
-/// references calls it: inserting and deleting lines and cells and cut-moves (through
-/// [`rewrite_all_formulas`]), and renaming and deleting sheets. `f` maps a reference held by an
-/// object on the sheet named `host` to its new form; text that does not parse is kept. A source
-/// block that no longer exists is dropped.
-pub(crate) fn rewrite_cell_links(wb: &mut gridcraft_model::Workbook, f: impl Fn(&str, gridcraft_formula::Expr) -> gridcraft_formula::Expr) {
-    for si in 0..wb.sheets.len() {
-        let Some(host) = wb.sheets.get(si).filter(|s| !s.charts.is_empty() || !s.controls.is_empty()).map(|s| s.name.clone()) else { continue };
-        let Some(sh) = wb.sheet_mut(si) else { continue };
-        let fix = |text: &str| -> String {
-            match gridcraft_formula::parse(text) {
-                Ok(expr) => gridcraft_formula::print(&f(&host, expr)),
-                Err(_) => text.to_string(),
+/// A cut, or Move Columns, takes its cells' conditional formats and validation with it, from
+/// sheet `from` to the block at `at` on sheet `to`, replacing the rules there. The moved parts'
+/// formulas are handled as the moved cells' are: kept written for where their cells were (on
+/// another sheet, with their references to it named), so the reference rewrite for the move
+/// shifts those into the block once. `snapshot` is the source sheet before the block moved.
+pub(crate) fn move_cut_rules(
+    cx: &mut crate::cmd::Ctx,
+    snapshot: &gridcraft_model::Sheet,
+    (from, to): (usize, usize),
+    src: RangeRef,
+    at: CellRef,
+) -> Result<()> {
+    let mut cfs: Vec<gridcraft_model::CondFormat> = crate::cmd::data::moved_rule_parts(&snapshot.cond_formats, src, at);
+    let mut dvs: Vec<gridcraft_model::Validation> = crate::cmd::data::moved_rule_parts(&snapshot.validations, src, at);
+    if from != to {
+        let name = |t: &mut String| {
+            if let Ok(e) = gridcraft_formula::parse(t.trim_start_matches('=')) {
+                let e = e.map(&mut |x| match x {
+                    gridcraft_formula::Expr::Ref(mut r) if r.sheet == gridcraft_formula::SheetSel::Current => {
+                        r.sheet = gridcraft_formula::SheetSel::Named(snapshot.name.clone());
+                        gridcraft_formula::Expr::Ref(r)
+                    }
+                    other => other,
+                });
+                *t = format!("{}{}", if t.starts_with('=') { "=" } else { "" }, gridcraft_formula::print(&e));
             }
         };
-        for ch in sh.charts.iter_mut() {
-            ch.source = ch.source.as_deref().map(fix).filter(|s| !s.contains("#REF!"));
-            for se in ch.series.iter_mut() {
-                se.values = fix(&se.values);
-                se.categories = se.categories.as_deref().map(fix);
-                se.name = se.name.as_deref().map(fix);
-                se.bubble_sizes = se.bubble_sizes.as_deref().map(fix);
+        // Every formula, thresholds included: an unnamed reference would read the destination sheet.
+        cfs.iter_mut().flat_map(|r| r.rule.formulas_mut()).for_each(name);
+        dvs.iter_mut().flat_map(|r| r.formulas_mut()).for_each(name);
+    }
+    place_moved_rules(cx, (from, to), src, at, (cfs, dvs))
+}
+
+/// Takes the rules off the cells of `src` on sheet `from` and puts `parts` (the moved parts of
+/// them, as [`move_cut_rules`] builds them) on the block at `at` on sheet `to`, in place of the
+/// rules there.
+pub(crate) fn place_moved_rules(
+    cx: &mut crate::cmd::Ctx,
+    (from, to): (usize, usize),
+    src: RangeRef,
+    at: CellRef,
+    (cfs, dvs): (Vec<gridcraft_model::CondFormat>, Vec<gridcraft_model::Validation>),
+) -> Result<()> {
+    let source = cx.sheet_mut(from)?;
+    crate::cmd::data::remove_rule_cells(&mut source.cond_formats, &[src]);
+    crate::cmd::data::remove_rule_cells(&mut source.validations, &[src]);
+    let block = RangeRef::new(at, at.offset_clamped(i64::from(src.height()) - 1, i64::from(src.width()) - 1));
+    let dest = cx.sheet_mut(to)?;
+    crate::cmd::data::remove_rule_cells(&mut dest.cond_formats, &[block]);
+    crate::cmd::data::remove_rule_cells(&mut dest.validations, &[block]);
+    dest.cond_formats.extend(cfs);
+    dest.validations.extend(dvs);
+    Ok(())
+}
+
+/// Applies a reference adjustment to every reference the workbook holds
+/// ([`Workbook::rewrite_references`]) and its Python cells, and moves the legacy array ranges
+/// on `target`.
+///
+/// [`Workbook::rewrite_references`]: gridcraft_model::Workbook::rewrite_references
+pub(crate) fn rewrite_all_formulas(wb: &mut gridcraft_model::Workbook, target: &str, e: &gridcraft_formula::adjust::Edit) -> Result<()> {
+    rewrite_all_formulas_many(wb, target, std::slice::from_ref(e))
+}
+
+/// [`rewrite_all_formulas`] for several edits applied in order, visiting each formula once.
+pub(crate) fn rewrite_all_formulas_many(wb: &mut gridcraft_model::Workbook, target: &str, edits: &[gridcraft_formula::adjust::Edit]) -> Result<()> {
+    use gridcraft_formula::adjust::Edit;
+    let adjust_all =
+        |host: &str, expr: gridcraft_formula::Expr| edits.iter().fold(expr, |expr, e| gridcraft_formula::adjust::adjust(expr, host, target, e));
+    wb.rewrite_references(&|host, expr| adjust_all(host.name, expr));
+    // Rows and columns inserted or deleted on the target sheet move its legacy array ranges too
+    // (a cut moves its arrays itself).
+    let moves_arrays = |e: &&Edit| matches!(e, Edit::Insert { .. } | Edit::Delete { .. } | Edit::InsertCells { .. } | Edit::DeleteCells { .. });
+    if edits.iter().any(|e| moves_arrays(&e))
+        && let Some(si) = wb.sheet_index(target)
+        && let Some(sheet) = wb.sheet_mut(si)
+    {
+        let arrays: Vec<(CellRef, std::sync::Arc<Formula>)> =
+            sheet.cells.iter().filter_map(|(c, cell)| cell.formula.clone().filter(|f| f.array.is_some()).map(|f| (c, f))).collect();
+        for (c, f) in arrays {
+            let array = edits.iter().filter(moves_arrays).fold(f.array, |a, e| a.and_then(|a| crate::cmd::sheet::map_range(a, e)));
+            if array != f.array
+                && let Some(cell) = sheet.cells.get_mut(c)
+            {
+                cell.formula = Some(std::sync::Arc::new(Formula { array, ..(*f).clone() }));
             }
         }
-        for c in sh.controls.iter_mut() {
-            c.link = c.link.as_deref().map(fix);
-        }
     }
+    rewrite_python_refs(wb, &adjust_all)
 }
 
 /// Rewrites the `xl("…")` literals in every Python cell with `f`, which maps a reference held on
@@ -734,80 +930,36 @@ pub(crate) fn check_python_fits(py: &gridcraft_model::PyCode, sheet: &str, at: C
     )))
 }
 
-struct PasteMergeTiles<'a> {
-    src: RangeRef,
-    at: CellRef,
-    h: u32,
-    w: u32,
-    tiles_r: u32,
-    tiles_c: u32,
-    skip_rows: &'a std::collections::BTreeSet<u32>,
-    /// Tables over the pasted area: no merge is pasted onto them.
-    tables: &'a [RangeRef],
-}
+#[cfg(test)]
+mod merge_index_tests {
+    use super::*;
 
-impl PasteMergeTiles<'_> {
-    /// Source merge `m` as pasted into tile (`tr`, `tc`), or `None` when that tile pastes it
-    /// unmerged (off the sheet, on a row a filter hides, or on a table).
-    fn placed(&self, m: &RangeRef, tr: u32, tc: u32) -> Option<RangeRef> {
-        let dr = i64::from(self.at.row) + i64::from(tr) * i64::from(self.h) - i64::from(self.src.start.row);
-        let dc = i64::from(self.at.col) + i64::from(tc) * i64::from(self.w) - i64::from(self.src.start.col);
-        let nm = RangeRef::new(m.start.offset(dr, dc)?, m.end.offset(dr, dc)?);
-        if self.skip_rows.range(nm.start.row..=nm.end.row).next().is_some() || self.tables.iter().any(|t| t.intersects(&nm)) {
-            return None;
+    fn rows_of(col: u32, n: u32) -> Vec<RangeRef> {
+        (0..n).map(|r| RangeRef::new(CellRef::new(r, col), CellRef::new(r, col + 1))).collect()
+    }
+
+    /// A second tiled paste of 100,000 one-row merges, beside and then over the first, compares
+    /// each existing merge with a handful of placed ones, not with all 100,000.
+    #[test]
+    fn successive_tiled_pastes_check_a_bounded_number_of_candidates() {
+        let n = 100_000;
+        let existing = rows_of(3, n);
+        for (col, hits) in [(6, 0), (3, n as usize)] {
+            let index = MergeIndex::new(rows_of(col, n));
+            let mut checks = 0u64;
+            let met = existing.iter().filter(|x| index.any_intersecting(**x, &mut checks)).count();
+            assert_eq!(met, hits);
+            assert!(checks <= 2 * u64::from(n), "{checks} candidate checks for {n} merges");
         }
-        Some(nm)
     }
 
-    /// True if existing destination merge `x` intersects a tile of source merge `m` that is pasted merged.
-    fn hits(&self, x: &RangeRef, m: &RangeRef) -> bool {
-        let r0 = m.start.row - self.src.start.row;
-        let r1 = m.end.row - self.src.start.row;
-        let c0 = m.start.col - self.src.start.col;
-        let c1 = m.end.col - self.src.start.col;
-        let quick = axis_hits_tiles(x.start.col, x.end.col, self.at.col, self.w, self.tiles_c, c0, c1) && self.rows_hit(x, r0, r1);
-        if !quick || self.tables.is_empty() {
-            return quick;
-        }
-        // Some tiles land on a table and are pasted unmerged: look at the tiles `x` overlaps.
-        let lo_r = x.start.row.max(self.at.row).saturating_sub(self.at.row) / self.h.max(1);
-        let lo_c = x.start.col.max(self.at.col).saturating_sub(self.at.col) / self.w.max(1);
-        let hi_r = (x.end.row.saturating_sub(self.at.row) / self.h.max(1)).min(self.tiles_r.saturating_sub(1));
-        let hi_c = (x.end.col.saturating_sub(self.at.col) / self.w.max(1)).min(self.tiles_c.saturating_sub(1));
-        (lo_r..=hi_r).any(|tr| (lo_c..=hi_c).any(|tc| self.placed(m, tr, tc).is_some_and(|nm| nm.intersects(x))))
+    #[test]
+    fn finds_a_merge_that_starts_above_or_left_of_the_range() {
+        let index =
+            MergeIndex::new(vec![RangeRef::new(CellRef::new(0, 0), CellRef::new(4, 4)), RangeRef::new(CellRef::new(10, 10), CellRef::new(10, 10))]);
+        let mut checks = 0;
+        assert!(index.any_intersecting(RangeRef::new(CellRef::new(4, 4), CellRef::new(6, 6)), &mut checks));
+        assert!(!index.any_intersecting(RangeRef::new(CellRef::new(5, 0), CellRef::new(9, 9)), &mut checks));
+        assert!(index.any_intersecting(RangeRef::new(CellRef::new(0, 9), CellRef::new(20, 10)), &mut checks));
     }
-
-    fn rows_hit(&self, x: &RangeRef, r0: u32, r1: u32) -> bool {
-        if self.skip_rows.is_empty() {
-            return axis_hits_tiles(x.start.row, x.end.row, self.at.row, self.h, self.tiles_r, r0, r1);
-        }
-        // Rows are skipped only when a single copied row is tiled, so each tile is one row high.
-        let lo = x.start.row.max(self.at.row + r0);
-        let hi = x.end.row.min(self.at.row + self.tiles_r.saturating_sub(1) * self.h + r1);
-        lo <= hi && (lo..=hi).any(|r| !self.skip_rows.contains(&r))
-    }
-}
-
-fn axis_hits_tiles(x_start: u32, x_end: u32, at: u32, step: u32, tiles: u32, off0: u32, off1: u32) -> bool {
-    if tiles == 0 {
-        return false;
-    }
-    let min_pos = at + off0;
-    let max_pos = at + (tiles - 1) * step + off1;
-    if x_end < min_pos || x_start > max_pos {
-        return false;
-    }
-    let lo = x_start.max(min_pos) - at;
-    let hi = x_end.min(max_pos) - at;
-    if hi - lo + 1 >= step {
-        return true;
-    }
-    let t_lo = lo / step;
-    let t_hi = (hi / step).min(tiles - 1);
-    let hits = |t: u32| {
-        let a = t * step + off0;
-        let b = t * step + off1;
-        lo <= b && a <= hi
-    };
-    hits(t_lo) || (t_hi != t_lo && hits(t_hi))
 }
