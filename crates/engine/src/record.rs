@@ -24,6 +24,47 @@ pub const RECORD_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// on its own, never as a step of a script or macro.
 pub const NOT_RECORDED: [&str; 3] = ["automate.stopAction", "macro.debug", "file.save"];
 
+/// Window navigation omitted from saved Record Actions scripts; a synthetic sheet/selection step
+/// records where it landed instead.
+pub(crate) const WINDOW_NAVIGATION: [&str; 3] = ["window.activate", "view.switchWindows", "view.unhideWindow"];
+
+/// Whether a journal entry executed in `doc` belongs in a Record Actions script for `recording_doc`.
+pub(crate) fn script_step_eligible(id: &str, doc: u64, recording_doc: Option<u64>) -> bool {
+    recording_doc.is_none_or(|rec| rec == doc) && !id.starts_with("automate.") && !NOT_RECORDED.contains(&id) && !WINDOW_NAVIGATION.contains(&id)
+}
+
+/// Script steps represented by one dropped journal entry, using the same eligibility rules as
+/// serialization so eviction never counts a step the script would omit.
+pub(crate) fn script_steps_in(id: &str, params: &serde_json::Value, doc: u64, recording_doc: u64) -> u32 {
+    if doc != recording_doc || NOT_RECORDED.contains(&id) || WINDOW_NAVIGATION.contains(&id) {
+        return 0;
+    }
+    if id == "automate.runScript" {
+        params.get("commands").and_then(serde_json::Value::as_array).map_or(0, |a| a.len()) as u32
+    } else if id.starts_with("automate.") {
+        0
+    } else {
+        1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eviction_and_serialization_use_the_same_recording_eligibility() {
+        assert_eq!(script_steps_in("view.switchWindows", &serde_json::json!({}), 1, 1), 0);
+        assert_eq!(script_steps_in("window.activate", &serde_json::json!({}), 1, 1), 0);
+        assert_eq!(script_steps_in("cell.set", &serde_json::json!({}), 2, 1), 0, "another workbook's edit");
+        assert_eq!(script_steps_in("cell.set", &serde_json::json!({}), 1, 1), 1);
+        assert_eq!(script_steps_in("automate.runScript", &serde_json::json!({"commands": [{"command": "cell.set"}]}), 1, 1), 1);
+        assert!(script_step_eligible("cell.set", 1, Some(1)));
+        assert!(!script_step_eligible("view.switchWindows", 1, Some(1)));
+        assert!(!script_step_eligible("cell.set", 2, Some(1)));
+    }
+}
+
 /// One recorded command and where it ran.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

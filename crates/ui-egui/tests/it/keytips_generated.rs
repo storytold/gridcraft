@@ -2468,6 +2468,20 @@ fn keytip_rd_() {
 }
 
 #[test]
+fn keytip_re_() {
+    let mut h = harness(blank());
+    // Some of these dialogs preview the selection, so the sheet has a small table.
+    h.state_mut()
+        .session
+        .execute("range.setValues", serde_json::json!({"range": "A1", "values": [["Fruit", "Sales"], ["Apples", 5], ["Pears", 3]]}))
+        .unwrap();
+    h.state_mut().session.execute("selection.set", serde_json::json!({"range": "A1:B3"})).unwrap();
+    h.run_steps(2);
+    sequence(&mut h, "RE", false);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("thesaurus"), "RE must open the thesaurus dialog");
+}
+
+#[test]
 fn keytip_rg_() {
     let mut h = harness(blank());
     sequence(&mut h, "RG", false);
@@ -3159,7 +3173,7 @@ fn keytip_q_() {
 
 #[test]
 fn generated_test_count_matches_the_table() {
-    const EXPECTED: usize = 414;
+    const EXPECTED: usize = 415;
     assert_eq!(gridcraft_ui_egui::keytips::keytip_table::SEQUENCES.len(), EXPECTED);
 }
 

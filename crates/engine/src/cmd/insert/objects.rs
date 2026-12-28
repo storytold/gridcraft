@@ -128,8 +128,15 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
         // A sheet background is the one image the sheet names in `background`: a new one replaces
         // the previous picture here, so the old background never shows around a smaller new one,
         // and it is only dropped once the new picture is in the sheet.
-        if background && let Some(previous) = sh.background.replace(id) {
-            sh.images.retain(|i| i.id != previous);
+        if background {
+            if let Some(previous) = sh.background.replace(id) {
+                sh.images.retain(|i| i.id != previous);
+            }
+            // A replacement retires a background retained in passthrough too; otherwise clearing
+            // the modeled replacement would reveal the old imported picture again on export.
+            if let Some(preserved) = sh.preserved.as_mut() {
+                std::sync::Arc::make_mut(preserved).elements.retain(|e| e.slot != "picture");
+            }
         }
         Ok(json!({"image": id}))
     })

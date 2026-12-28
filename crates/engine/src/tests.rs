@@ -6297,6 +6297,36 @@ fn a_protected_sheet_refuses_a_background_before_decoding_it() {
     assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty());
 }
 
+/// Replacing a sheet background retires a picture retained in passthrough so clearing the
+/// modeled replacement cannot bring the old imported background back.
+#[test]
+fn replacing_a_background_retires_a_retained_picture() {
+    let mut s = s();
+    let d = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut d.wb);
+    let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+    sh.preserved = Some(std::sync::Arc::new(gridcraft_model::Preserved {
+        elements: vec![
+            gridcraft_model::PreservedXml { slot: "picture".into(), xml: r#"<picture r:id="rId1"/>"#.into() },
+            gridcraft_model::PreservedXml { slot: "oleObjects".into(), xml: "<oleObjects/>".into() },
+        ],
+        ..Default::default()
+    }));
+    let good = crate::io::base64_encode(&tiny_png());
+    let bad = crate::io::base64_encode(b"not a picture");
+    assert!(s.execute("pageLayout.background", json!({"base64": bad})).is_err(), "validation failure keeps the prior state");
+    assert!(s.doc().unwrap().wb.active().unwrap().preserved.as_ref().unwrap().elements.iter().any(|e| e.slot == "picture"));
+    s.execute("pageLayout.background", json!({"base64": good})).unwrap();
+    let els = &s.doc().unwrap().wb.active().unwrap().preserved.as_ref().unwrap().elements;
+    assert!(!els.iter().any(|e| e.slot == "picture"), "retained background picture is retired: {els:?}");
+    assert!(els.iter().any(|e| e.slot == "oleObjects"), "unrelated retained content stays");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(
+        s.doc().unwrap().wb.active().unwrap().preserved.as_ref().unwrap().elements.iter().any(|e| e.slot == "picture"),
+        "undo restores the retained picture"
+    );
+}
+
 /// A background picture the grid cannot decode is refused before it replaces the working one.
 #[test]
 fn an_unreadable_background_keeps_the_previous_one() {
@@ -9710,7 +9740,7 @@ fn recording_refuses_child_workbook_edits_but_allows_targeted_operations() {
             .map(|sh| sh.value(CellRef::parse("A1").unwrap()).display()),
         Some("targeted".into())
     );
-    assert!(!s.journal.iter().skip(start).any(|(id, _)| id == "cell.set"), "targeted edits do not enter the recording journal");
+    assert!(s.journal.iter().skip(start).any(|(id, _)| id == "cell.set"), "targeted edits stay in the session journal");
     // An unguarded edit in the other workbook (as during its child-window draw) is refused.
     s.activate_window(w_b);
     let e = s.execute("cell.set", json!({"cell": "A2", "input": "blocked"})).unwrap_err().to_string();
@@ -9720,6 +9750,7 @@ fn recording_refuses_child_workbook_edits_but_allows_targeted_operations() {
         Some(String::new()),
         "the refused edit never ran"
     );
+    assert!(s.journal.iter().skip(start).any(|(id, _)| id == "cell.set"), "the targeted edit stays in the session journal for history consumers");
     s.activate_window(w_a);
     // A targeted Stop saves the script in the recording's workbook, not the target workbook.
     let r = s.execute_in(crate::Target::Window(w_b), "automate.recordActions", json!({"stop": true, "name": "Owned"})).unwrap();
@@ -9729,6 +9760,32 @@ fn recording_refuses_child_workbook_edits_but_allows_targeted_operations() {
     };
     assert!(has_script(doc_a), "the script is saved in the recording workbook");
     assert!(!has_script(doc_b), "the target workbook does not receive the script");
+}
+
+/// Macro recording on a targeted workbook still captures its edit while Record Actions on A
+/// records, and the edit stays out of A's Automate script.
+#[test]
+fn macro_recording_ignores_automate_recording_workbook_filter() {
+    let mut s = s();
+    s.execute("file.new", json!({})).unwrap();
+    let doc_a = s.doc().unwrap().uid;
+    let w_b = s.windows().iter().find(|w| w.doc_uid != doc_a).unwrap().id;
+    let doc_b = s.window(w_b).unwrap().doc_uid;
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute_in(crate::Target::Window(w_b), "macro.record", json!({"relative": false})).unwrap();
+    s.execute_in(crate::Target::Window(w_b), "cell.set", json!({"cell": "A1", "input": "B only"})).unwrap();
+    let r = s.execute_in(crate::Target::Window(w_b), "macro.record", json!({"stop": true, "name": "On B"})).unwrap();
+    assert_eq!(r["saved"], "On B", "{r}");
+    assert_eq!(
+        s.documents().iter().find(|d| d.uid == doc_b).and_then(|d| d.wb.sheet(0)).map(|sh| sh.value(CellRef::parse("A1").unwrap()).display()),
+        Some("B only".into())
+    );
+    let macros_a = s.execute("macro.list", json!({})).unwrap();
+    assert!(!macros_a.to_string().contains("On B"), "B's macro is saved in B, not A: {macros_a}");
+    let macros_b = s.execute_in(crate::Target::Window(w_b), "macro.list", json!({})).unwrap();
+    assert!(macros_b.to_string().contains("On B"), "B's macro recording captured the edit: {macros_b}");
+    let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "A script"})).unwrap();
+    assert_eq!(saved["steps"], json!(0), "B's targeted edit is not in A's Automate script: {saved}");
 }
 
 /// Same-workbook window activation stays available during Record Actions; the saved script drops

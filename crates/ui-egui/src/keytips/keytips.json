@@ -2254,6 +2254,13 @@
    "note": ""
   },
   {
+   "seq": "RE",
+   "kind": "command",
+   "target": "review.thesaurus",
+   "excel": "Thesaurus",
+   "note": ""
+  },
+  {
    "seq": "RG",
    "kind": "command",
    "target": "review.showChanges",

@@ -125,7 +125,13 @@ impl<'a> Package<'a> {
     /// The content type declared for `part` in `[Content_Types].xml`.
     pub fn content_type(&mut self, part: &str) -> Option<String> {
         if self.content_types.is_none() {
-            let types = self.opc.read("[Content_Types].xml").ok().flatten().map(|bytes| craft_opc::ContentTypes::parse(&bytes)).unwrap_or_default();
+            let types = self
+                .opc
+                .read_limited("[Content_Types].xml", crate::passthrough::MAX_META)
+                .ok()
+                .flatten()
+                .map(|bytes| craft_opc::ContentTypes::parse(&bytes))
+                .unwrap_or_default();
             self.content_types = Some(types);
         }
         self.content_types.as_ref().and_then(|types| types.of(part)).map(str::to_string)

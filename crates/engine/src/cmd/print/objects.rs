@@ -165,9 +165,34 @@ pub(super) fn shape_bounds(shp: &gridcraft_model::Shape, frame: (f64, f64, f64, 
     if shp.kind == ShapeKind::Equation {
         return frame;
     }
-    let bounds = rotated_bounds(frame, shp.rotation);
+    let turned = rotated_bounds(frame, shp.rotation);
     let extent = outline_extent(shp);
-    if extent == 0.0 { bounds } else { (bounds.0 - extent, bounds.1 - extent, bounds.2 + 2.0 * extent, bounds.3 + 2.0 * extent) }
+    let mut bounds = if extent == 0.0 { turned } else { (turned.0 - extent, turned.1 - extent, turned.2 + 2.0 * extent, turned.3 + 2.0 * extent) };
+    // An arrow's filled head reaches past the frame even after the centred outline is accounted
+    // for, so include its rotated vertices in the bounds.
+    if shp.kind == ShapeKind::Arrow && !shp.format.no_line && frame.2.is_finite() && frame.3.is_finite() {
+        let (fx, fy, fw, fh) = frame;
+        let (cx, cy) = (fx + fw / 2.0, fy + fh / 2.0);
+        let angle = if shp.rotation.is_finite() { (shp.rotation as f64).to_radians() } else { 0.0 };
+        let (sn, cs) = angle.sin_cos();
+        let turn = |p: [f64; 2]| {
+            let (dx, dy) = (p[0] - cx, p[1] - cy);
+            [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
+        };
+        let ang = fh.atan2(fw);
+        let base = [fx + fw, fy + fh];
+        let p = |da: f64| [base[0] - 8.0 * (ang + da).cos(), base[1] - 8.0 * (ang + da).sin()];
+        let (mut x0, mut y0) = (bounds.0, bounds.1);
+        let (mut x1, mut y1) = (bounds.0 + bounds.2, bounds.1 + bounds.3);
+        for v in [turn(base), turn(p(0.4)), turn(p(-0.4))] {
+            x0 = x0.min(v[0]);
+            y0 = y0.min(v[1]);
+            x1 = x1.max(v[0]);
+            y1 = y1.max(v[1]);
+        }
+        bounds = (x0, y0, x1 - x0, y1 - y0);
+    }
+    bounds
 }
 
 /// The bounds of a box turned by `rotation` degrees: a rotated shape reaches past its unrotated

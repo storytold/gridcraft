@@ -326,6 +326,7 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("RA2", Entry::Finish(Action::Command("review.showComments"))), // Excel: Show All Comments; Show All Comments; reserved until the command lands
     ("RC", Entry::Finish(Action::Dialog("comment"))),               // Excel: New Comment
     ("RD", Entry::Finish(Action::Command("review.deleteComment"))), // Excel: Delete Comment
+    ("RE", Entry::Finish(Action::Command("review.thesaurus"))),     // Excel: Thesaurus
     ("RG", Entry::Finish(Action::Pending("review.showChanges"))),   // pending; Excel: Track Changes; reserved until the command lands
     ("RL", Entry::Finish(Action::Pending("review.translate"))),     // pending; Excel: Translate; feature gap; reserved until the command lands
     ("RN", Entry::Finish(Action::Command("review.nextComment"))),   // Excel: Next Comment

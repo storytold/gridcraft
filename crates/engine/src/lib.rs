@@ -626,6 +626,8 @@ pub struct Session {
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
     journal_sizes: Vec<usize>,
     journal_bytes: usize,
+    /// Workbook active when each journal entry was pushed (parallel to `journal`).
+    journal_docs: Vec<u64>,
     /// Steps the journal's limit dropped while a recording ran: the saved script would be missing
     /// them, so stopping reports it instead of saving an apparently complete recording.
     pub recording_lost: u32,
@@ -907,10 +909,15 @@ impl Session {
             self.journal_sizes = self.journal.iter().map(size).collect();
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
+        if self.journal_docs.len() != self.journal.len() {
+            self.journal_docs.resize(self.journal.len(), 0);
+        }
+        let doc = self.active().map(|d| d.uid).unwrap_or(0);
         let entry = (id.to_string(), params);
         let entry_size = size(&entry);
         self.journal.push(entry);
         self.journal_sizes.push(entry_size);
+        self.journal_docs.push(doc);
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
         let len = self.journal.len();
         let mut n = if len > JOURNAL_MAX_ENTRIES { len - JOURNAL_MAX_ENTRIES / 2 } else { 0 };
@@ -924,30 +931,20 @@ impl Session {
         }
         if n > 0 {
             if let Some(start) = self.recording {
-                // Count the recorded script steps of the dropped range [start, n) before draining:
-                // `start` indexes the journal as it was. The stop handler expands a script run into
-                // its steps, so one counts; other automate commands and non-recorded ones do not.
-                // A script run expands into its commands at stop, so it loses as many steps as it
-                // holds; every other recorded command is one step.
+                let recording_doc = self.recording_doc;
                 let lost: u32 = self
                     .journal
                     .iter()
                     .skip(start)
                     .take(n.saturating_sub(start))
-                    .map(|(id, params)| {
-                        if id == "automate.runScript" {
-                            params.get("commands").and_then(Json::as_array).map_or(0, |a| a.len()) as u32
-                        } else if id.starts_with("automate.") || crate::record::NOT_RECORDED.contains(&id.as_str()) {
-                            0
-                        } else {
-                            1
-                        }
-                    })
+                    .zip(self.journal_docs.iter().skip(start))
+                    .map(|((id, params), doc)| recording_doc.map_or(0, |rec| crate::record::script_steps_in(id, params, *doc, rec)))
                     .sum();
                 self.recording_lost = self.recording_lost.saturating_add(lost);
             }
             self.journal.drain(..n);
             self.journal_sizes.drain(..n);
+            self.journal_docs.drain(..n);
             self.journal_bytes = kept;
             self.recording = self.recording.map(|r| r.saturating_sub(n));
         }
@@ -960,6 +957,7 @@ impl Session {
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
         self.journal.truncate(keep);
+        self.journal_docs.resize(self.journal.len(), 0);
         self.recording = self.recording.map(|r| r.min(self.journal.len()));
     }
 
@@ -1014,13 +1012,14 @@ impl Session {
         id: &str,
         params: &Json,
         result: &Result<Json>,
-        journal_recording: (bool, bool),
+        journals: bool,
         recording_context: (Option<(u64, usize, String, Selection)>, usize),
         before: Option<&(u64, Arc<Workbook>, Selection)>,
     ) {
-        let (journals, records_script) = journal_recording;
         let (place, requests_before) = recording_context;
-        if !(journals || records_script) || result.is_err() {
+        // The macro recorder follows journaled commands (plus Run Script's composite step); the
+        // Automate journal filter is applied separately below.
+        if !(journals || (id == "automate.runScript" && self.journal_nesting == 0)) || result.is_err() {
             return;
         }
         let opened_dialog = self.ui_requests.get(requests_before..).is_some_and(|new| new.iter().any(|q| matches!(q, UiRequest::Dialog(..))));
@@ -1091,11 +1090,7 @@ impl Session {
         self.region_frames.push(before.as_ref().map(|(uid, wb, _)| (*uid, wb.clone())));
         // Only the outermost command is journaled: the commands it runs for itself are part of it,
         // so replaying the journal or a recorded script doesn't run them and then the command again.
-        let in_recording_workbook = self.recording_doc.is_none_or(|rec| self.active().map(|d| d.uid) == Some(rec));
-        let journals = spec.journal && self.journal_nesting == 0 && in_recording_workbook;
-        // Run Script writes its own composite journal entry, but remains one recorder step with
-        // the exact commands it ran attached for the macro recorder.
-        let records_script = id == "automate.runScript" && self.journal_nesting == 0 && in_recording_workbook;
+        let journals = spec.journal && self.journal_nesting == 0;
         // A panic leaves the counter as it was, also when a command raised it by hand (Run Script).
         let nesting_before = self.journal_nesting;
         self.depth = self.depth.saturating_add(1);
@@ -1177,7 +1172,7 @@ impl Session {
                 return Err(EngineError::Internal(id.to_string(), msg));
             }
         };
-        self.record_and_journal(id, &params, &result, (journals, records_script), (place, requests_before), before.as_ref());
+        self.record_and_journal(id, &params, &result, journals, (place, requests_before), before.as_ref());
         // Recently Used follows every journaled command that succeeded, at any depth: the steps a
         // script or another command runs enter formulas as well.
         if spec.journal && result.is_ok() && self.journal_paused == 0 {

@@ -42,9 +42,10 @@ fn split_source_list(text: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut start = 0;
     let mut quoted = false;
+    let mut started = false;
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
-        if c == '\'' && (quoted || text[start..i].trim().is_empty()) {
+        if c == '\'' && (quoted || !started) {
             if quoted && chars.peek().is_some_and(|&(_, n)| n == '\'') {
                 chars.next();
             } else {
@@ -53,6 +54,9 @@ fn split_source_list(text: &str) -> Vec<String> {
         } else if c == ';' && !quoted {
             parts.push(text[start..i].trim().to_string());
             start = i + 1;
+            started = false;
+        } else if !c.is_whitespace() {
+            started = true;
         }
     }
     parts.push(text[start..].trim().to_string());

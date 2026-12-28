@@ -273,6 +273,23 @@ fn pdf_export_keeps_safe_links_on_their_printed_pages() {
 }
 
 #[test]
+fn arrow_bounds_include_the_rotated_filled_head() {
+    let arrow = gridcraft_model::Shape {
+        id: 1,
+        kind: gridcraft_model::ShapeKind::Arrow,
+        anchor: Default::default(),
+        fill: Default::default(),
+        line: gridcraft_model::Color::rgb(0, 0, 255),
+        text: String::new(),
+        format: Default::default(),
+        rotation: 90.0,
+        math: Default::default(),
+    };
+    let r = super::objects::shape_bounds(&arrow, (1000.0, 0.0, 130.0, 1.0));
+    assert!(r.0 < 1064.0, "the rotated arrowhead reaches left of the frame and stroke: {r:?}");
+}
+
+#[test]
 fn rotated_shape_outline_expands_culling_and_print_range() {
     let mut s = s();
     let id = s

@@ -89,7 +89,7 @@ pub(crate) const MAX_KEPT_PARTS: usize = gridcraft_model::preserved::MAX_PRESERV
 /// Most relationships read from one rels part.
 const MAX_RELS: usize = gridcraft_model::preserved::MAX_PRESERVED_RELS;
 /// Largest relationships, content-types or VML part read here.
-const MAX_META: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_META: u64 = 16 * 1024 * 1024;
 /// Longest chain of relationships followed from an owner.
 const MAX_CHAIN: usize = gridcraft_model::preserved::MAX_PRESERVED_CHAIN;
 /// Largest kept XML fragment of a sheet.
