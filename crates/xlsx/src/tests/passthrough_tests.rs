@@ -309,6 +309,30 @@ fn assert_round_trip_kept_content(wb: &gridcraft_model::Workbook, out: &[u8]) {
 }
 
 #[test]
+fn a_background_only_sheet_declares_its_picture_relationship_namespace() {
+    let mut wb = gridcraft_model::Workbook::new();
+    let name = wb.sheets[0].name.clone();
+    let sh = Arc::make_mut(&mut wb.sheets[0]);
+    sh.images.push(gridcraft_model::Image {
+        id: 1,
+        anchor: Default::default(),
+        data: vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10].into(),
+        mime: "image/png".into(),
+        alt: "Sheet background".into(),
+    });
+    sh.background = Some(1);
+    let bytes = crate::write_xlsx(&wb).unwrap();
+    let u = Unpacked::new(&bytes);
+    let xml = u.text(&sheet_part(&u, &name));
+    let i = xml.find("<picture ").expect("background picture element");
+    let tag = &xml[i..i + xml[i..].find('>').unwrap() + 1];
+    assert!(
+        tag.contains(r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#),
+        "the raw picture fragment declares its relationship namespace: {tag}"
+    );
+}
+
+#[test]
 fn edited_workbooks_keep_consistent_relationships() {
     let (mut wb, _) = read_xlsx(&rich_package()).unwrap();
     // Insert a sheet before, rename the sheet with controls, drop its note, edit a cell.

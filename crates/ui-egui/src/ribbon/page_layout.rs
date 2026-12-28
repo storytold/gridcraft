@@ -139,6 +139,8 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     // `{"clear": true}`, so the arrow offers it instead of opening the picture chooser again.
     egui::Popup::menu(&bg_menu).show(|ui| {
         if ui.button(app.ui.language.tr("Background…")).clicked() {
+            // The Enter that activated the menu item must not confirm the picture dialog it opens.
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             act(app, "pageLayout.background", json!({}));
             ui.close();
         }

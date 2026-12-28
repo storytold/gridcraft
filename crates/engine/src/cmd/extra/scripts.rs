@@ -18,7 +18,7 @@ pub(crate) const RECORDING_WINDOW_BLOCK: &str = "Stop recording before switching
 pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "stop").unwrap_or(false) || s.recording.is_some() {
         let Some(start) = s.recording.take() else { return Ok(json!({"recording": false})) };
-        s.recording_doc = None;
+        let recording_doc = s.recording_doc.take();
         if s.recording_lost > 0 {
             // The journal limit dropped steps the recording had already seen: the script would be
             // missing earlier work, so it is not saved as if complete.
@@ -39,8 +39,19 @@ pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         let name = str_param(p, "name").map(str::to_string).unwrap_or_else(|| format!("Script {}", start));
-        s.execute("automate.newScript", json!({"name": name, "commands": cmds}))?;
-        return Ok(json!({"recording": false, "saved": name, "steps": cmds.len()}));
+        let steps = cmds.len();
+        let params = json!({"name": name, "commands": cmds});
+        // A targeted Stop saves into the workbook the recording belongs to, not into whichever
+        // workbook the target envelope temporarily made current.
+        if let Some(uid) = recording_doc
+            && s.active().map(|d| d.uid) != Some(uid)
+            && let Some(win) = s.doc_window(uid)
+        {
+            s.with_target(crate::Target::Window(win), |s| s.execute("automate.newScript", params))??;
+        } else {
+            s.execute("automate.newScript", params)?;
+        }
+        return Ok(json!({"recording": false, "saved": name, "steps": steps}));
     }
     s.recording = Some(s.journal.len());
     s.recording_doc = s.active().map(|d| d.uid);

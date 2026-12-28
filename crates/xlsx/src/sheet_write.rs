@@ -207,7 +207,9 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         out.default_type(ext, image_content_type(ext));
         let file = out.image_part(ext, &bg.data);
         let rid = rels.add("image", &format!("../media/{file}"));
-        bg_frag = format!("<picture r:id=\"{rid}\"/>");
+        // The fragment is inserted after worksheet serialization, so declare the relationship
+        // namespace locally: a background-only sheet has no other `r:` attribute at the root.
+        bg_frag = format!("<picture xmlns:r=\"{NS_REL}\" r:id=\"{rid}\"/>");
     }
     let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, si, &kept, &mut rels, out);
     part.features.legacy_drawing = legacy_rid;
@@ -334,13 +336,19 @@ fn find_picture(xml: &str) -> Option<usize> {
     let mut comment = xml.find("<!--");
     while let Some(p) = xml[at..].find("picture") {
         let i = at + p;
-        // A commented-out picture is not an element: skip to the end of the comment, tracking where
-        // the next one starts instead of rescanning the prefix.
-        // Only a comment that is still open at `i` hides the picture; one that closed earlier does
-        // not.
-        if let Some(c) = comment.filter(|c| *c < i && xml[*c..i].find("-->").is_none()) {
-            at = xml[c..].find("-->").map(|e| c + e + 3).unwrap_or(xml.len());
-            comment = xml[at..].find("<!--").map(|e| at + e);
+        // Advance past comments that closed before the candidate; when a comment is still open at
+        // the candidate, skip to its end instead of rescanning closed comments.
+        while let Some(c) = comment.filter(|c| *c < i) {
+            if let Some(end) = xml[c + 4..i].find("-->").map(|e| c + 4 + e + 3) {
+                comment = xml[end..].find("<!--").map(|e| end + e);
+            } else {
+                let end = xml[c + 4..].find("-->").map(|e| c + 4 + e + 3).unwrap_or(xml.len());
+                at = end;
+                comment = xml[at..].find("<!--").map(|e| at + e);
+                break;
+            }
+        }
+        if at > i {
             continue;
         }
         if let Some(lt) = xml[..i].rfind('<') {
@@ -1042,3 +1050,17 @@ pub(crate) const DEFAULT_NOTE_BOX: NoteBox = NoteBox {
     size_pt: Some(DEFAULT_NOTE_SIZE_PT),
 };
 const DEFAULT_NOTE_SIZE_PT: (f64, f64) = (108.0, 59.25);
+
+#[cfg(test)]
+mod tests {
+    use super::strip_picture;
+
+    #[test]
+    fn strip_picture_skips_fake_pictures_inside_closed_comments() {
+        let xml = r#"<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><!-- first --><!-- -<picture r:id="rId1"/>- --><picture r:id="rId2"/></worksheet>"#;
+        assert_eq!(
+            strip_picture(xml),
+            r#"<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><!-- first --><!-- -<picture r:id="rId1"/>- --></worksheet>"#
+        );
+    }
+}

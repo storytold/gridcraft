@@ -273,6 +273,26 @@ fn pdf_export_keeps_safe_links_on_their_printed_pages() {
 }
 
 #[test]
+fn rotated_shape_outline_expands_culling_and_print_range() {
+    let mut s = s();
+    let id = s
+        .execute("insert.shape", json!({"kind": "rectangle", "at": "C2", "width": 100, "height": 72, "fill": "#00FF00", "line": "#0000FF"}))
+        .unwrap()["shape"]
+        .as_u64()
+        .unwrap();
+    s.execute("object.move", json!({"kind": "shape", "id": id, "at": "C2", "rotation": 90})).unwrap();
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    wb.sheet_mut(0).unwrap().shapes[0].format.line_width_pt = Some(36.0);
+    let sh = s.doc().unwrap().wb.active().unwrap().clone();
+    let r = super::layout::print_range(&sh).expect("shape-only print range");
+    assert_eq!(r.start.col, 1, "the 36pt centred outline reaches column B: {r:?}");
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:B10"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "0 0 1 RG"), "the outline's visible strip is drawn on the page");
+    assert!(contains(&pdf, "0 1 0 rg"), "the shape fill is drawn on the page");
+}
+
+#[test]
 fn pdf_export_rotates_a_shape_outline_and_its_text() {
     let make_page = |rotation| {
         let mut s = s();

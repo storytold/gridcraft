@@ -50,6 +50,7 @@ pub(super) fn delete_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc_mut()?;
     edit_doc(d, |cx| {
         cx.wb.sheets.remove(i);
+        crate::cmd::extra::delete_sheet_views(&mut cx.wb, &name);
         cx.wb.names_mut().retain(|n| n.scope != Some(i));
         // Every reference into the deleted sheet becomes #REF!.
         cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::delete_sheet(e, &name, &order));

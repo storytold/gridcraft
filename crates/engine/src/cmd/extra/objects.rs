@@ -101,7 +101,7 @@ pub(super) fn selection_pane(s: &mut Session, _: &Json) -> Result<Json> {
         let kind = if c.kind == ShapeKind::Equation { "equation" } else { "shape" };
         v.push(json!({"kind": kind, "id": c.id, "name": format!("{:?} {}", c.kind, c.id), "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
     }
-    for c in &sh.images {
+    for c in sh.images.iter().filter(|c| Some(c.id) != sh.background) {
         v.push(json!({"kind": "image", "id": c.id, "name": format!("Picture {}", c.id), "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
     }
     for c in &sh.charts {

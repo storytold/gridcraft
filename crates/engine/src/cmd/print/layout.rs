@@ -183,10 +183,9 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         // A shape's text is wrapped to the frame and long words are cut to fit (wrap_lines), so the
         // frame is the printed bounds; only the rotation widens them.
         let frame = (x, y, s.anchor.width.max(0.0) as f64, s.anchor.height.max(0.0) as f64);
-        // The PDF renderer ignores a rotation on an equation: its frame is its printed bounds.
-        let turned = if s.kind == gridcraft_model::ShapeKind::Equation { frame } else { super::objects::rotated_bounds(frame, s.rotation) };
-        // `rotated_bounds` returns the frame unchanged at 0°, so this is exactly the box the shape
-        // covers when printed.
+        // The PDF renderer ignores a rotation on an equation and draws no shape outline for it;
+        // other shapes include their rotated frame and the centred half-stroke.
+        let turned = super::objects::shape_bounds(s, frame);
         let (x0, y0) = (turned.0, turned.1);
         let (x1, y1) = (turned.0 + turned.2, turned.1 + turned.3);
         let ar = RangeRef::new(CellRef::new(sh.row_at(y0), sh.col_at(x0)), CellRef::new(sh.row_at(y1), sh.col_at(x1)));

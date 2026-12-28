@@ -219,6 +219,7 @@ impl DocWindows {
             return;
         }
         if let Some(target) = target.filter(|w| app.session.window(*w).is_some()) {
+            let moved_focus = requested.is_none() && focused.is_some_and(|previous| previous != target);
             if requested.is_none()
                 && let Some(previous) = focused.filter(|p| *p != target && app.session.window(*p).is_some())
             {
@@ -228,6 +229,12 @@ impl DocWindows {
                 let _ = app.settle_drafts();
             }
             app.enter_window(target);
+            if moved_focus {
+                // A native focus move between views of the recording workbook changes the sheet
+                // and selection like a window command; journal them for replay, without
+                // duplicating the command path that already journaled its destination.
+                app.session.journal_recording_context();
+            }
         }
         self.sync(app, &ctx);
     }

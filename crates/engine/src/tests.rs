@@ -9590,6 +9590,7 @@ fn recording_refuses_window_and_workbook_actions() {
     let w_a = s.active_window().unwrap();
     let w_b = s.windows().iter().find(|w| w.doc_uid != doc_a).unwrap().id;
     s.execute("automate.recordActions", json!({})).unwrap();
+    let start = s.recording.expect("recording is active");
     for (id, params) in [
         ("window.activate", json!({"window": w_b})),
         ("window.close", json!({})),
@@ -9606,12 +9607,27 @@ fn recording_refuses_window_and_workbook_actions() {
     }
     assert_eq!(s.documents().len(), 2, "no workbook was opened or closed");
     assert!(
-        !s.journal.iter().any(|(id, _)| matches!(id.as_str(), "view.hideWindow" | "window.activate" | "window.close" | "file.new" | "file.close")),
+        !s.journal
+            .iter()
+            .skip(start)
+            .any(|(id, _)| matches!(id.as_str(), "view.hideWindow" | "window.activate" | "window.close" | "file.new" | "file.close")),
         "refused actions were not journaled: {:?}",
-        s.journal
+        &s.journal[start..]
     );
     let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Clean"})).unwrap();
     assert_eq!(r["steps"], 0, "{r}");
+}
+
+/// The Selection Pane lists ordinary pictures but not the non-selectable sheet background.
+#[test]
+fn selection_pane_hides_the_sheet_background() {
+    let mut s = s();
+    let png = crate::io::base64_encode(&tiny_png());
+    let background = s.execute("pageLayout.background", json!({"base64": png.clone()})).unwrap()["image"].as_u64().unwrap();
+    let ordinary = s.execute("insert.picture", json!({"base64": png, "at": "C3", "alt": "ordinary"})).unwrap()["image"].as_u64().unwrap();
+    let list = s.execute("arrange.selectionPane", json!({})).unwrap();
+    let images: Vec<u64> = list.as_array().unwrap().iter().filter(|o| o["kind"] == "image").filter_map(|o| o["id"].as_u64()).collect();
+    assert_eq!(images, vec![ordinary], "the background {background} is not a selectable object");
 }
 
 /// A saved view follows its worksheet by persistent name when movement or renaming changes its
@@ -9637,8 +9653,82 @@ fn custom_views_follow_the_saved_worksheet_identity() {
     assert_eq!(reopened.doc().unwrap().wb.active_sheet(), 0, "the view opens after saving and reopening");
     assert_eq!(reopened.doc().unwrap().selection.active, CellRef::parse("B2").unwrap());
     reopened.execute("home.deleteSheet", json!({"sheet": 0})).unwrap();
+    reopened.execute("home.insertSheet", json!({"name": "Renamed"})).unwrap();
     let e = reopened.execute("view.customViews", json!({"show": "at second"})).unwrap_err().to_string();
-    assert!(e.contains("no longer in the workbook"), "{e}");
+    assert!(e.contains("no such view"), "deleting the sheet removes its saved view: {e}");
+}
+
+/// A same-workbook window activation records the destination sheet and selection, so replay
+/// clears the same cells as the live recording.
+#[test]
+fn recording_window_navigation_restores_selection_context() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "keep"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "clear"})).unwrap();
+    let first = s.active_window().unwrap();
+    let second = s.execute("view.newWindow", json!({})).unwrap()["window"].as_u64().unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    s.execute("edit.clearContents", json!({})).unwrap();
+    let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "Clear second"})).unwrap();
+    assert_eq!(saved["steps"], json!(3), "{saved}");
+    // Replaying from the first window on A1 still selects B2 before clearing.
+    s.execute("cell.set", json!({"cell": "B2", "input": "again"})).unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Clear second"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("keep"), "the first window's A1 is untouched");
+    assert_eq!(v(&s, "B2"), Value::Empty, "the destination window's B2 was cleared on replay");
+}
+
+/// Child-window edits in another workbook are refused before execution and journaling, while a
+/// targeted command on that workbook runs unrecorded and a targeted Stop saves in the recording's
+/// own workbook.
+#[test]
+fn recording_refuses_child_workbook_edits_but_allows_targeted_operations() {
+    let mut s = s();
+    s.execute("file.new", json!({})).unwrap();
+    let doc_a = s.doc().unwrap().uid;
+    let w_a = s.active_window().unwrap();
+    let w_b = s.windows().iter().find(|w| w.doc_uid != doc_a).unwrap().id;
+    let doc_b = s.window(w_b).unwrap().doc_uid;
+    s.execute("automate.recordActions", json!({})).unwrap();
+    let start = s.recording.expect("recording active");
+    // A targeted command on the other workbook still runs, but is not captured into A's script.
+    s.execute_in(crate::Target::Window(w_b), "cell.set", json!({"cell": "A1", "input": "targeted"})).unwrap();
+    assert_eq!(
+        s.windows()
+            .iter()
+            .find(|w| w.id == w_b)
+            .and_then(|_| s.documents().iter().find(|d| d.uid == doc_b))
+            .and_then(|d| d.wb.sheet(0))
+            .map(|sh| sh.value(CellRef::parse("A1").unwrap()).display()),
+        Some("targeted".into())
+    );
+    assert!(!s.journal.iter().skip(start).any(|(id, _)| id == "cell.set"), "targeted edits do not enter the recording journal");
+    // An unguarded edit in the other workbook (as during its child-window draw) is refused.
+    s.activate_window(w_b);
+    let e = s.execute("cell.set", json!({"cell": "A2", "input": "blocked"})).unwrap_err().to_string();
+    assert!(e.contains("Stop recording"), "{e}");
+    assert_eq!(
+        s.documents().iter().find(|d| d.uid == doc_b).and_then(|d| d.wb.sheet(0)).map(|sh| sh.value(CellRef::parse("A2").unwrap()).display()),
+        Some(String::new()),
+        "the refused edit never ran"
+    );
+    s.activate_window(w_a);
+    // A targeted Stop saves the script in the recording's workbook, not the target workbook.
+    let r = s.execute_in(crate::Target::Window(w_b), "automate.recordActions", json!({"stop": true, "name": "Owned"})).unwrap();
+    assert_eq!(r["steps"], json!(0), "{r}");
+    let has_script = |uid: u64| {
+        s.documents().iter().find(|d| d.uid == uid).is_some_and(|d| d.wb.names.iter().any(|n| n.name == "_sc_scripts" && n.formula.contains("Owned")))
+    };
+    assert!(has_script(doc_a), "the script is saved in the recording workbook");
+    assert!(!has_script(doc_b), "the target workbook does not receive the script");
 }
 
 /// Same-workbook window activation stays available during Record Actions; the saved script drops
@@ -9658,9 +9748,10 @@ fn recording_allows_same_workbook_window_activation() {
     assert_eq!(s.active_window(), Some(first), "same-workbook window activation is allowed");
     assert_eq!(s.doc().unwrap().wb.active_sheet(), 0);
     let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "Switch"})).unwrap();
-    assert_eq!(saved["steps"], json!(1), "{saved}");
+    assert_eq!(saved["steps"], json!(2), "{saved}");
     let formula = s.doc().unwrap().wb.names.iter().find(|n| n.name == "_sc_scripts").expect("scripts stash").formula.clone();
     assert!(formula.contains("sheet.activate"), "{formula}");
+    assert!(formula.contains("selection.set"), "{formula}");
     assert!(!formula.contains("window.activate"), "{formula}");
     s.execute("window.activate", json!({"window": second})).unwrap();
     s.execute("sheet.activate", json!({"sheet": 1})).unwrap();

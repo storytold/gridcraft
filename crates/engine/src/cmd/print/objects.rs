@@ -150,6 +150,26 @@ fn anchor_rect(sh: &Sheet, a: &Anchor) -> (f64, f64, f64, f64) {
     (sh.col_left(a.cell.col) + a.dx as f64, sh.row_top(a.cell.row) + a.dy as f64, a.width.max(0.0) as f64, a.height.max(0.0) as f64)
 }
 
+/// Half the outline's rendered width in sheet pixels: the stroke is centred on the frame and
+/// reaches past it by this much.
+pub(super) fn outline_extent(shp: &gridcraft_model::Shape) -> f64 {
+    if shp.format.no_line || shp.line == gridcraft_model::Color::Auto {
+        return 0.0;
+    }
+    let width_px = shp.format.stroke_width_pt().map_or(0.75, |pt| pt / f64::from(super::PX_TO_PT));
+    width_px / 2.0
+}
+
+/// Printed bounds of a shape in sheet pixels: its rotated frame expanded by the centred outline.
+pub(super) fn shape_bounds(shp: &gridcraft_model::Shape, frame: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    if shp.kind == ShapeKind::Equation {
+        return frame;
+    }
+    let bounds = rotated_bounds(frame, shp.rotation);
+    let extent = outline_extent(shp);
+    if extent == 0.0 { bounds } else { (bounds.0 - extent, bounds.1 - extent, bounds.2 + 2.0 * extent, bounds.3 + 2.0 * extent) }
+}
+
 /// The bounds of a box turned by `rotation` degrees: a rotated shape reaches past its unrotated
 /// frame, so print layout and culling must see the wider box as well.
 pub(super) fn rotated_bounds(r: (f64, f64, f64, f64), rotation: f32) -> (f64, f64, f64, f64) {
@@ -216,9 +236,9 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     }
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
-        // A turned shape covers the box its rotation sweeps out: keep it when either meets the page,
-        // and draw it in its frame. An equation is laid out inside its frame and is not turned.
-        let bounds = if shp.kind == ShapeKind::Equation { r } else { rotated_bounds(r, shp.rotation) };
+        // A turned shape covers the box its rotation sweeps out, plus its centred outline: keep it
+        // when any of that meets the page, and draw it in its frame.
+        let bounds = shape_bounds(shp, r);
         if !visible(bounds) {
             continue;
         }

@@ -331,12 +331,15 @@ impl Session {
         }
         let id = self.target_window(t)?;
         let back = self.active_window;
+        self.target_nesting = self.target_nesting.saturating_add(1);
         self.activate_window(id);
         Ok(Some(TargetGuard { id, back }))
     }
 
     pub fn leave_target(&mut self, guard: Option<TargetGuard>) {
-        let Some(TargetGuard { id, back: Some(back) }) = guard else { return };
+        let Some(TargetGuard { id, back }) = guard else { return };
+        self.target_nesting = self.target_nesting.saturating_sub(1);
+        let Some(back) = back else { return };
         if self.active_window == Some(id) && back != id && self.window(back).is_some() {
             self.activate_window(back);
         }

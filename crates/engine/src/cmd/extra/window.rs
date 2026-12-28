@@ -243,7 +243,7 @@ pub(super) fn unhide_window(s: &mut Session, p: &Json) -> Result<Json> {
         let doc = s.window(id).map(|w| w.doc_uid).unwrap_or_default();
         s.ensure_recording_workbook(doc)?;
         s.unhide_window(id);
-        s.journal_recording_sheet();
+        s.journal_recording_context();
     }
     ok()
 }
@@ -254,9 +254,24 @@ pub(super) fn switch_windows(s: &mut Session, p: &Json) -> Result<Json> {
         let doc = s.window(id).map(|w| w.doc_uid).unwrap_or_default();
         s.ensure_recording_workbook(doc)?;
         s.unhide_window(id);
-        s.journal_recording_sheet();
+        s.journal_recording_context();
     }
     Ok(s.window_list())
+}
+
+/// Removes saved views for a deleted worksheet, so a later sheet taking its name is not mistaken
+/// for the deleted subject.
+pub(crate) fn delete_sheet_views(wb: &mut Workbook, name: &str) {
+    let mut views = stash_map(wb, VIEWS_NAME);
+    let mut changed = false;
+    if let Some(map) = views.as_object_mut() {
+        let before = map.len();
+        map.retain(|_, v| v.get("sheetName").and_then(Json::as_str).is_none_or(|n| !n.eq_ignore_ascii_case(name)));
+        changed = map.len() != before;
+    }
+    if changed {
+        stash_set(wb, VIEWS_NAME, &views);
+    }
 }
 
 /// Keeps saved custom views pointing at a renamed sheet by its persistent name.

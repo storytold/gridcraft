@@ -644,6 +644,8 @@ pub struct Session {
     /// The workbook where that Automate recording started: a recording belongs to one workbook
     /// and switching, hiding or closing it waits until recording stops.
     recording_doc: Option<u64>,
+    /// How many control-channel target envelopes currently hold another window active.
+    target_nesting: u32,
     /// The recording buffer while a recorder runs ([`Session::start_recording`]): top-level
     /// commands with the place they ran in, kept apart from the journal.
     pub recorder: Option<record::Recorder>,
@@ -993,8 +995,16 @@ impl Session {
         // modes, stopping Record Actions, which saves a script), also when another command runs
         // it. Only the run's own steps go ahead. Other workbooks stay editable.
         self.ensure_command_unlocked(id, query)?;
-        if self.recording_doc.is_some() && cmd::extra::blocked_while_recording(id) {
-            return Err(EngineError::Other(cmd::extra::RECORDING_WINDOW_BLOCK.into()));
+        if let Some(rec) = self.recording_doc {
+            if cmd::extra::blocked_while_recording(id) {
+                return Err(EngineError::Other(cmd::extra::RECORDING_WINDOW_BLOCK.into()));
+            }
+            // A targeted control operation runs under an envelope that explicitly chose its
+            // workbook; its edits are not part of the recording. An unguarded edit/undo in another
+            // workbook (a child window being drawn) is refused before it can execute.
+            if self.target_nesting == 0 && !query && self.active().is_some_and(|d| d.uid != rec) {
+                return Err(EngineError::Other(cmd::extra::RECORDING_WINDOW_BLOCK.into()));
+            }
         }
         Ok((spec, query))
     }
@@ -1081,10 +1091,11 @@ impl Session {
         self.region_frames.push(before.as_ref().map(|(uid, wb, _)| (*uid, wb.clone())));
         // Only the outermost command is journaled: the commands it runs for itself are part of it,
         // so replaying the journal or a recorded script doesn't run them and then the command again.
-        let journals = spec.journal && self.journal_nesting == 0;
+        let in_recording_workbook = self.recording_doc.is_none_or(|rec| self.active().map(|d| d.uid) == Some(rec));
+        let journals = spec.journal && self.journal_nesting == 0 && in_recording_workbook;
         // Run Script writes its own composite journal entry, but remains one recorder step with
         // the exact commands it ran attached for the macro recorder.
-        let records_script = id == "automate.runScript" && self.journal_nesting == 0;
+        let records_script = id == "automate.runScript" && self.journal_nesting == 0 && in_recording_workbook;
         // A panic leaves the counter as it was, also when a command raised it by hand (Run Script).
         let nesting_before = self.journal_nesting;
         self.depth = self.depth.saturating_add(1);
@@ -1447,14 +1458,16 @@ impl Session {
         }
         Ok(())
     }
-    /// Journals the active sheet after a same-workbook window activation; the window navigation
-    /// itself is omitted from the saved script, so the script replays on the sheet it showed.
-    pub(crate) fn journal_recording_sheet(&mut self) {
-        if self.recording.is_some()
-            && self.journal_paused == 0
-            && let Some(sheet) = self.active().map(|d| d.wb.active_sheet())
-        {
+    /// Journals the destination sheet and selection after a same-workbook window activation or a
+    /// native focus move; the window navigation itself is omitted from the saved script, so replay
+    /// restores the destination context.
+    pub fn journal_recording_context(&mut self) {
+        if self.recording.is_some() && self.journal_paused == 0 {
+            let Some((sheet, range, active)) = self.active().map(|d| (d.wb.active_sheet(), d.selection.a1(), d.selection.active.a1())) else {
+                return;
+            };
             self.push_journal("sheet.activate", serde_json::json!({"sheet": sheet}));
+            self.push_journal("selection.set", serde_json::json!({"range": range, "active": active}));
         }
     }
 

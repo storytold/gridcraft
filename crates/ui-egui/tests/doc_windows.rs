@@ -515,6 +515,7 @@ fn recording_allows_switching_between_two_windows_of_one_workbook() {
     desk.app.run("automate.recordActions", json!({})).unwrap();
     desk.frames(2);
     assert!(desk.app.session.recording.is_some());
+    let start = desk.app.session.recording.unwrap();
     let (v1, v2) = (desk.viewport(w1), desk.viewport(w2));
     INFOS.with(|i| {
         let mut i = i.borrow_mut();
@@ -524,6 +525,9 @@ fn recording_allows_switching_between_two_windows_of_one_workbook() {
     desk.frames(3);
     assert_eq!(desk.app.session.active_window(), Some(w1), "focus moves to the other view of the recording workbook");
     assert!(desk.app.message.is_none(), "no workbook-switch warning for the same workbook: {:?}", desk.app.message);
+    let steps: Vec<_> = desk.app.session.journal.iter().skip(start).collect();
+    assert!(steps.iter().any(|(id, p)| id == "sheet.activate" && p["sheet"] == json!(0)), "native focus records the destination sheet: {steps:?}");
+    assert!(steps.iter().any(|(id, p)| id == "selection.set" && p["range"] == "B2"), "native focus records the destination selection: {steps:?}");
 }
 
 /// While recording, switching to another workbook is refused and the recording window stays active.
