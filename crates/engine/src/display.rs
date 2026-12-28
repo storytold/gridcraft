@@ -67,21 +67,36 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     if let Value::Text(t) = &cell.value
         && cell.formula.is_none()
         && wb.styles.get(cell.style).num_fmt.as_str() != "@"
-        && text_needs_quote_prefix(t, wb.date_system)
+        && (text_needs_quote_prefix(t, wb.date_system)
+            || gridcraft_core::parse::canonical_typed_input(t, wb.date_system, wb.region).is_some_and(|c| !c.starts_with('\'')))
     {
         return format!("'{raw}");
     }
     let Value::Number(n) = &cell.value else { return raw };
     let code = wb.styles.get(cell.style).num_fmt.as_str();
-    if cell.formula.is_some() || !parsed(code).is_date() {
+    // Formulas, Python code and Text-formatted cells keep their canonical text.
+    if cell.formula.is_some() || cell.py.is_some() || code == "@" {
         return raw;
     }
-    let reads_back = |s: &str| matches!(gridcraft_core::parse::parse_input(s, wb.date_system).value, Value::Number(m) if (m - n).abs() < 1e-9);
+    let number = || if wb.region.decimal == '.' { raw.clone() } else { raw.replace('.', &wb.region.decimal.to_string()) };
+    if !parsed(code).is_date() {
+        return number();
+    }
+    // Read the candidate back as the editor commits it, in the region's conventions first, so a
+    // date shown as `1.000` isn't taken back as a grouped 1000.
+    let reads_back = |s: &str| {
+        let entry = match gridcraft_core::parse::canonical_typed_input(s, wb.date_system, wb.region) {
+            Some(c) if c.starts_with('\'') => return false,
+            Some(c) => c,
+            None => s.to_string(),
+        };
+        matches!(gridcraft_core::parse::parse_input(&entry, wb.date_system).value, Value::Number(m) if (m - n).abs() < 1e-9)
+    };
     let shown = format(&cell.value, code, wb).text;
     if reads_back(&shown) {
         return shown;
     }
-    let Some(dt) = gridcraft_core::date::datetime_from_serial(wb.date_system, *n) else { return raw };
+    let Some(dt) = gridcraft_core::date::datetime_from_serial(wb.date_system, *n) else { return number() };
     let time = format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
     let date = format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
     let iso = if *n < 1.0 {
@@ -91,7 +106,7 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     } else {
         format!("{date} {time}")
     };
-    if reads_back(&iso) { iso } else { raw }
+    if reads_back(&iso) { iso } else { number() }
 }
 
 /// Whether `c` has a formula or Python code that must not be shown: its cell is formatted

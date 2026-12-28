@@ -7,7 +7,8 @@
 //!   WinAnsiEncoding (CJK and other scripts) are set in a predefined, non-embedded Adobe-GB1 CID
 //!   font with the `UniGB-UTF16-H` CMap instead of being replaced by `?`. Symbol uses its own
 //!   built-in encoding ([`symbol_code`]), for Greek letters and mathematical operators.
-//! - Arabic is shaped and set in embedded Type3 subsets, with exact shaped advances.
+//! - Arabic, Devanagari and Gujarati are shaped and set in embedded Type3 subsets, with exact
+//!   shaped advances.
 //! - Vector drawing: rectangles, lines (solid or dashed), polygons, circles (Bézier), clipping.
 //! - RGBA images as RGB image XObjects with a soft mask for alpha (run-length encoded). The
 //!   decoded image bytes one document keeps across all its pages are capped
@@ -271,7 +272,7 @@ pub fn width_is_char_sum(font: Font, text: &str, direction: TextDirection) -> bo
 }
 
 /// Width of `text` in points when set in `font` at `size` points.
-/// Arabic uses shaped advances. If its font cannot render the text, measurement returns zero
+/// Arabic, Devanagari and Gujarati use shaped advances. If its font cannot render the text, measurement returns zero
 /// and drawing that text causes [`PdfDoc::finish`] to return the rendering error.
 pub fn text_width(font: Font, size: f32, text: &str) -> f32 {
     text_width_with_direction(font, size, text, TextDirection::Auto)
@@ -633,7 +634,8 @@ pub struct Page {
     links: Vec<LinkAnnotation>,
     arabic: arabic::Subset,
     error: Option<Error>,
-    missing_arabic_font: bool,
+    /// The scripts (an `arabic::Script` mask) some text on the page needed but had no face for.
+    missing_scripts: u8,
 }
 
 /// Most bytes of content per page before further drawing is dropped (keeps hostile inputs from
@@ -914,7 +916,7 @@ impl Page {
         self.op(&s);
     }
 
-    /// Arabic ink extents above and below the baseline, in points. Standard font text returns
+    /// Shaped (Arabic, Devanagari, Gujarati) ink extents above and below the baseline, in points. Standard font text returns
     /// `None`. Font errors are recorded for [`PdfDoc::finish`], just as when drawing text.
     pub fn text_vertical_extents(&mut self, font: Font, size: f32, text: &str) -> Option<(f32, f32)> {
         self.text_vertical_extents_with_direction(font, size, text, TextDirection::Auto)
@@ -962,8 +964,8 @@ impl Page {
         let matrix = format!("{} {} {} {} {} {}", n(cs), n(-sn), n(sn), n(cs), n(origin.x), n(self.y(origin.y)));
         let size = size.min(10_000.0);
         let shaping = arabic::shaping(font, text);
-        self.missing_arabic_font |= shaping == arabic::Shaping::NoFont;
-        if shaping == arabic::Shaping::Shaped {
+        self.missing_scripts |= shaping.missing;
+        if shaping.shaped {
             self.shaped_text(&matrix, size, font, color, text, direction);
         } else {
             self.standard_text(&matrix, size, font, color, text, direction);
@@ -1199,7 +1201,7 @@ impl PdfDoc {
             refused: 0,
             arabic: arabic::Subset::default(),
             error: None,
-            missing_arabic_font: false,
+            missing_scripts: 0,
         });
         let i = self.pages.len() - 1;
         &mut self.pages[i]
@@ -1245,10 +1247,17 @@ impl PdfDoc {
         Some(page)
     }
 
-    /// Whether some Arabic text was set in the standard and CID fonts, which have no Arabic glyphs,
-    /// because no Arabic face was found for its weight.
+    /// Whether some Arabic text could not be drawn: no Arabic face was found for its weight, the
+    /// face lacks one of its characters, or a glyph's outline couldn't be read.
     pub fn missing_arabic_font(&self) -> bool {
-        self.pages.iter().any(|page| page.missing_arabic_font)
+        self.pages.iter().any(|page| arabic::Script::Arabic.in_mask(page.missing_scripts | page.arabic.missing))
+    }
+
+    /// Whether some Devanagari or Gujarati text could not be drawn: no face for its script and
+    /// weight was found, the face lacks one of its characters, or a glyph's outline couldn't be read.
+    pub fn missing_indic_font(&self) -> bool {
+        let indic = [arabic::Script::Devanagari, arabic::Script::Gujarati];
+        self.pages.iter().any(|page| indic.into_iter().any(|script| script.in_mask(page.missing_scripts | page.arabic.missing)))
     }
 
     /// Serializes the document. A document without pages gets one blank Letter page.
@@ -1259,7 +1268,7 @@ impl PdfDoc {
     /// numbered during writing (fonts, then per page its new images, content stream and page
     /// dictionary), with the catalog, page tree and info dictionary last.
     ///
-    /// Returns an error if the Arabic font is unusable, text exceeds a size limit, or the
+    /// Returns an error if a shaped-script font is unusable, text exceeds a size limit, or the
     /// shared envelope writer refuses object counts, offsets or an allocation.
     pub fn finish(mut self) -> Result<Vec<u8>, Error> {
         if let Some(error) = self.pages.iter().find_map(|page| page.error.clone()) {
