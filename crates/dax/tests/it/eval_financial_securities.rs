@@ -416,4 +416,17 @@ fn pr3410_yield_bracket_and_maturity_price_fractions() {
         let yld = value(&format!("ODDFYIELD(DATE(2024,2,29), DATE(2025,8,31), DATE(2023,1,1), DATE(2024,8,31), 0, {odd:e}, 100, 2, {basis})"));
         close(yld, 0.1, 1e-6);
     }
+
+    // Actual-day bases weight a whole quasi-coupon period by its actual days over the normal
+    // length, so settling one day later does not make the price jump down.
+    let settled_first = value("ODDFPRICE(DATE(2024,1,1), DATE(2026,1,1), DATE(2023,1,1), DATE(2025,1,1), 0, 0.1, 100, 1, 2)");
+    let settled_next = value("ODDFPRICE(DATE(2024,1,2), DATE(2026,1,1), DATE(2023,1,1), DATE(2025,1,1), 0, 0.1, 100, 1, 2)");
+    close(settled_first, 100.0 / 1.1_f64.powf(366.0 / 360.0 + 1.0), 1e-9);
+    close(settled_next, 100.0 / 1.1_f64.powf(365.0 / 360.0 + 1.0), 1e-9);
+    assert!(settled_next > settled_first, "settling a day later must not lower the price: {settled_first} -> {settled_next}");
+
+    // Basis 4 around a February month end: the partial interval from settlement to the next
+    // coupon is positive (1/180), not 180 - 181.
+    let near_coupon = value("ODDFPRICE(DATE(2023,8,29), DATE(2024,2,29), DATE(2023,2,28), DATE(2023,8,31), 0, 0.1, 100, 2, 4)");
+    close(near_coupon, 100.0 / 1.05_f64.powf(1.0 + 1.0 / 180.0), 1e-9);
 }

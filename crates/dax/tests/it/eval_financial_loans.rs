@@ -721,6 +721,8 @@ fn pr3410_boundary_amounts_survive_underflow_and_subnormals() {
     // PV: the discount factor rounds to zero at rate 1 / nper 1100, but `1e308 * 2^-1100` is
     // representable; the scaled product keeps it.
     assert_relative_close(number("PV(1, 1100, 0, 1e308)"), -7.362151829022863e-24, "PV underflowing discount");
+    // A long schedule discards the negligible future value instead of failing on its exponent.
+    assert_close(number("PV(1, 1e10, 1000, 1)"), -1000.0, "PV long schedule");
     // RRI and PDURATION: `fv / pv` underflows/overflows, while the log ratio stays finite.
     assert_close(number("RRI(1000, 1e300, 1e-300)"), -0.7488113568, "RRI underflowing ratio");
     assert_close(number("PDURATION(0.1, 1e-300, 1e300)"), 14495.31476, "PDURATION overflowing ratio");

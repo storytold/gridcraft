@@ -196,7 +196,7 @@ fn present_value(name: &str, rate: f64, nper: f64, pmt: f64, fv: f64, advance: b
     // the log domain so a representable product with a large future value
     // (`PV(1, 1100, 0, 1e308)`) is not rounded to zero; a normal discount keeps the direct product.
     let fv_discount = if discount < f64::MIN_POSITIVE && fv != 0.0 {
-        let (mantissa, exponent) = discounted_term_parts(fv, nper, rate, TinyTerms::Keep).unwrap_or((f64::NAN, 0));
+        let (mantissa, exponent) = discounted_term_parts(fv, nper, rate, TinyTerms::Zero).unwrap_or((f64::NAN, 0));
         scale_pow2(mantissa, exponent)
     } else {
         fv * discount

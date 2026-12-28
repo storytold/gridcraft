@@ -1016,12 +1016,21 @@ fn quasi_period_discount(from: f64, to: f64, anchor: f64, months: i64, period: f
         let segment_end = if to < end { to } else { end };
         if segment_end > segment_start {
             let normal = if basis == 1 { end - start } else { period };
-            if segment_start == start && segment_end == end {
-                total += 1.0;
-            } else if normal > 0.0 {
-                let days = if basis == 0 || basis == 4 {
+            if normal > 0.0 {
+                let whole = segment_start == start && segment_end == end;
+                let days = if whole && basis != 2 && basis != 3 {
+                    // Bases 0, 1 and 4 count a whole quasi-coupon interval as exactly one period;
+                    // the actual-day bases (2, 3) measure it as `days / normal` so a whole period
+                    // and the partial period next to it stay continuous.
+                    normal
+                } else if basis == 0 {
+                    // Excel's `DSC`: the days to the next coupon are the period length minus the
+                    // accrued days from the boundary.
                     normal - year_frac_days(start, segment_start, basis)
                 } else {
+                    // Bases 4 and 2/3 count the days from settlement to the next boundary:
+                    // subtracting from the fixed period is not equivalent around February month
+                    // ends (it can even be negative).
                     year_frac_days(segment_start, segment_end, basis)
                 };
                 total += days / normal;

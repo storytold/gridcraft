@@ -673,6 +673,8 @@ fn pr3410_format_keeps_literal_placeholders_and_honors_quoted_meridiem() {
     // Literals between numeric placeholders are printed at their positions.
     assert_eq!(text(r##"FORMAT(1234, "00-00")"##), "12-34");
     assert_eq!(text(r##"FORMAT(12.34, "00.0-0")"##), "12.3-4");
+    // A leading-decimal pattern keeps the whole part and the dot before the placeholders.
+    assert_eq!(text(r##"FORMAT(12.34, ".0-0")"##), "12.3-4");
     let afternoon = (13.0 * 3600.0 + 5.0 * 60.0 + 9.0) / 86_400.0;
     // Quoted meridiem text is a literal: the hour stays on the 24-hour clock.
     assert_eq!(text(&format!(r#"FORMAT(DATE(2019, 3, 28) + {afternoon}, "hh ""AM/PM""")"#)), "13 AM/PM");

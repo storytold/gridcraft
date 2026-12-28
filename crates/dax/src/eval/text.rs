@@ -918,6 +918,12 @@ fn render_placeholder_digits(tokens: &[NumericToken], first: usize, last: usize,
     let mut placed_integer = 0usize;
     let mut after_dot = dot_index.is_some_and(|dot| first > dot);
     let mut out = String::new();
+    if after_dot {
+        // A leading-decimal pattern (`.0-0`) keeps the whole part and the decimal point that the
+        // placeholders follow.
+        out.push_str(integer_blob);
+        out.push('.');
+    }
     for token in &tokens[first..=last] {
         match token {
             NumericToken::Digit(_) => {
