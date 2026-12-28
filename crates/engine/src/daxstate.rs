@@ -242,6 +242,14 @@ fn is_order_key(key: &Key) -> bool {
     matches!(key, Key::TableOrder | Key::MeasureOrder | Key::RelationshipOrder)
 }
 
+/// The order a joint restore applies its changes: whole-state snapshots first, then child changes
+/// by write order, so a rebased snapshot is not overwritten by an older child inverse.
+fn joint_cycle_order(cycle: &[Change]) -> Vec<&Change> {
+    let mut ordered: Vec<&Change> = cycle.iter().collect();
+    ordered.sort_by_key(|pending| (u8::from(!matches!(pending.key, Key::Model | Key::Metadata)), pending.write));
+    ordered
+}
+
 /// Whether two keys refer to overlapping model entities, so a rollback of one may have to wait
 /// for a write to the other. View toggles and unrelated entities do not overlap; a table's sort
 /// and each per-column filter are independent keys (CodeRabbit, #3412).
@@ -1092,7 +1100,7 @@ impl Writes {
                     if let Some(cycle) = self.wait_cycle(&change, id)
                         && self.joint_restore_is_valid(&cycle, model, metadata)
                     {
-                        for pending in &cycle {
+                        for pending in joint_cycle_order(&cycle) {
                             write(model, metadata, view, &pending.key, pending.before.clone(), pending.at);
                         }
                         for pending in &cycle {
@@ -1251,10 +1259,12 @@ impl Writes {
             if write == change.write {
                 break;
             }
-            let (next, blocker) = self
-                .deferred
-                .iter()
-                .find_map(|(blocker, waiting)| waiting.iter().find(|pending| pending.write == write).map(|pending| (pending.clone(), *blocker)))?;
+            let (next, blocker) = self.deferred.iter().find_map(|(blocker, waiting)| {
+                waiting
+                    .iter()
+                    .find(|pending| pending.write == write && self.current.get(&pending.key) == Some(&pending.write))
+                    .map(|pending| (pending.clone(), *blocker))
+            })?;
             cycle.push(next);
             write = blocker;
         }
@@ -1269,7 +1279,10 @@ impl Writes {
                     // Whole-state snapshots must not join the joint restore: writing the old
                     // metadata/model snapshot would overwrite a child write owned by a surviving
                     // group (CodeRabbit, #3412).
-                    if !matches!(pending.key, Key::Model | Key::Metadata) && !cycle.iter().any(|member| member.write == pending.write) {
+                    if !matches!(pending.key, Key::Model | Key::Metadata)
+                        && self.current.get(&pending.key) == Some(&pending.write)
+                        && !cycle.iter().any(|member| member.write == pending.write)
+                    {
                         cycle.push(pending.clone());
                         added = true;
                     }
@@ -1289,13 +1302,38 @@ impl Writes {
         let mut candidate_model = model.clone();
         let mut candidate_metadata = metadata.clone();
         let mut candidate_view = ModelView::default();
-        for pending in cycle {
+        for pending in joint_cycle_order(cycle) {
             write(&mut candidate_model, &mut candidate_metadata, &mut candidate_view, &pending.key, pending.before.clone(), pending.at);
         }
-        if !cycle.iter().all(|pending| entity_is(&read(&candidate_model, &candidate_metadata, &candidate_view, &pending.key), &pending.before)) {
+        let model_in_cycle = cycle.iter().any(|pending| pending.key == Key::Model);
+        let children_in_cycle = cycle.iter().any(|pending| pending.key != Key::Model && pending.key != Key::Metadata);
+        if !cycle.iter().all(|pending| {
+            if model_in_cycle && children_in_cycle && pending.key == Key::Model {
+                return true;
+            }
+            entity_is(&read(&candidate_model, &candidate_metadata, &candidate_view, &pending.key), &pending.before)
+        }) {
             return false;
         }
         let Some(candidate_model) = candidate_model.as_ref() else { return false };
+        if model_in_cycle && children_in_cycle {
+            // A whole-model inverse's before-value predates the cycle's child inverses; rebase
+            // it against them instead of requiring the conflicting snapshot (CodeRabbit, #3412).
+            let mut children: Vec<&Change> = cycle.iter().filter(|pending| pending.key != Key::Model && pending.key != Key::Metadata).collect();
+            children.sort_by_key(|pending| pending.write);
+            for pending in cycle.iter().filter(|pending| pending.key == Key::Model) {
+                let Entity::Model(before) = &pending.before else { return false };
+                let mut expected = before.clone();
+                let mut dummy_metadata = ModelMetadata::default();
+                let mut dummy_view = ModelView::default();
+                for child in &children {
+                    write(&mut expected, &mut dummy_metadata, &mut dummy_view, &child.key, child.before.clone(), child.at);
+                }
+                if !entity_is(&Some(Entity::Model(Some(candidate_model.clone()))), &Entity::Model(expected)) {
+                    return false;
+                }
+            }
+        }
         if crate::cmd::dax::validate_loaded_date_tables(candidate_model, &candidate_metadata).is_err() {
             return false;
         }

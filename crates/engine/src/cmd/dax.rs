@@ -597,7 +597,8 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         let floor = serial.floor();
         let rounded = floor + ((serial - floor) / step).round() * step;
         let date = if rounded < 61.0 { rounded - 1.0 } else { rounded };
-        return number_format.format_serial(*serial, date, rounded, DateSystem::D1900, false).0.text;
+        let elapsed = if *serial < 0.0 { -((-serial) / step).round() * step } else { rounded };
+        return number_format.format_serial(*serial, date, elapsed, DateSystem::D1900, false).0.text;
     }
     if let Scalar::DateTime(serial) = value
         && *serial < 0.0

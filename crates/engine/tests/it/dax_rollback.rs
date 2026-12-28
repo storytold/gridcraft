@@ -654,3 +654,73 @@ fn a_joint_restore_keeps_a_later_summarization_rule() {
     let total = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[N])"})).expect("evaluate").clone();
     assert_eq!(total["value"].as_f64(), Some(2.0), "the original rows came back: {total}");
 }
+
+/// Two groups whose row and type inverses wait through each other's whole-model load marker
+/// both roll back together, in either order (CodeRabbit, #3412).
+#[test]
+fn two_group_row_and_type_rollbacks_resolve_together() {
+    let base = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[]}"#;
+    let accepted = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[["bad"]]}],"relationships":[],"measures":[]}"#;
+    for reverse in [false, true] {
+        let mut s = Session::new();
+        s.new_workbook();
+        load(&mut s, base);
+        let a = s.group_begin("A").expect("group A");
+        load(&mut s, accepted);
+        s.new_workbook();
+        let b = s.group_begin("B").expect("group B");
+        load(&mut s, accepted);
+        s.execute("dataModel.setColumnType", json!({"table": "T", "column": "K", "data_type": "String"})).expect("B sets String");
+        if reverse {
+            s.group_rollback(b).expect("roll back B first");
+            s.group_rollback(a).expect("roll back A second");
+        } else {
+            s.group_rollback(a).expect("roll back A first");
+            s.group_rollback(b).expect("roll back B second");
+        }
+        let state = status(&mut s);
+        assert_eq!(column(&state, "T", "K")["type"], json!("Int64"), "the original type came back (reverse={reverse}): {state}");
+        let sum = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[K])"})).expect("evaluate").clone();
+        assert_eq!(sum["value"].as_f64(), Some(1.0), "the original row came back (reverse={reverse}): {sum}");
+    }
+    // Without B's reload, rolling back A alone restores the original type and row.
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, base);
+    let a = s.group_begin("A").expect("group A");
+    load(&mut s, accepted);
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert_eq!(column(&state, "T", "K")["type"], json!("Int64"));
+    let sum = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[K])"})).expect("evaluate").clone();
+    assert_eq!(sum["value"].as_f64(), Some(1.0));
+}
+
+/// A stale deferred type inverse left waiting on a rows write cannot overwrite a later permanent
+/// type assignment during a joint restore (CodeRabbit, #3412).
+#[test]
+fn a_stale_deferred_type_inverse_does_not_overwrite_a_permanent_type() {
+    let baseline = r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"String"},{"name":"B","data_type":"DateTime"},{"name":"C","data_type":"Int64"}],"date_column":"B","rows":[["bad",{"$dateTime":45292},"bad"],["worse",{"$dateTime":45293},"bad"]]}],"relationships":[],"measures":[]}"#;
+    let replacement = r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"String"},{"name":"B","data_type":"DateTime"},{"name":"C","data_type":"Int64"}],"date_column":"B","rows":[["x",{"$dateTime":45292},{"$dateTime":45292}],["y",{"$dateTime":45293},{"$dateTime":45293}]]}],"relationships":[],"measures":[]}"#;
+    let run = |permanent: bool| -> Json {
+        let mut s = Session::new();
+        s.new_workbook();
+        load(&mut s, baseline);
+        let g = s.group_begin("G").expect("group G");
+        load(&mut s, replacement);
+        s.new_workbook();
+        let h = s.group_begin("H").expect("group H");
+        s.execute("dataModel.setColumnType", json!({"table": "T", "column": "C", "data_type": "DateTime"})).expect("H sets DateTime");
+        s.group_rollback(h).expect("roll back H");
+        if permanent {
+            s.new_workbook();
+            s.execute("dataModel.setColumnType", json!({"table": "T", "column": "C", "data_type": "String"})).expect("P sets String");
+        }
+        s.group_rollback(g).expect("roll back G");
+        status(&mut s)
+    };
+    let with_permanent = run(true);
+    assert_eq!(column(&with_permanent, "T", "C")["type"], json!("String"), "the permanent String stays: {with_permanent}");
+    let control = run(false);
+    assert_eq!(column(&control, "T", "C")["type"], json!("Int64"), "without the permanent write C comes back: {control}");
+}

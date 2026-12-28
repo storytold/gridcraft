@@ -256,6 +256,15 @@ fn a_negative_datetime_shows_the_same_clock_in_clock_and_calendar_formats() {
     load(&mut s, -0.3);
     let mixed = show(&mut s, "0;yyyy-mm-dd [h]:mm");
     assert!(mixed["display"].as_str().is_some_and(|text| text.ends_with(" 7:12")), "the elapsed minutes come from the elapsed total: {mixed}");
+    // A negative serial rounded to a whole second keeps its elapsed magnitude in a calendar section.
+    load(&mut s, -0.5 / 86_400.0);
+    let calendar_elapsed = show(&mut s, "0;yyyy-mm-dd [s]");
+    assert!(
+        calendar_elapsed["display"].as_str().is_some_and(|text| text.ends_with(" 1")),
+        "the elapsed second magnitude survives the calendar rounding: {calendar_elapsed}"
+    );
+    let elapsed_only = show(&mut s, "0;[s]");
+    assert_eq!(elapsed_only["display"], json!("1"), "the elapsed-only section agrees: {elapsed_only}");
 }
 
 /// A colour directive or a quoted literal makes a numeric section look like a date to a raw scan;

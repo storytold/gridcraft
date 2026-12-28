@@ -473,8 +473,9 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
             return Err(IoError::Format(format!("the model PivotTable measure \"{}\" is homed on unknown table {}", m.name, m.table)));
         }
     }
+    let declared_measures: HashSet<&str> = spec.measures.iter().map(|m| m.name.as_str()).collect();
     for v in &spec.values {
-        if !spec.measures.iter().any(|m| m.name == v.measure) {
+        if !declared_measures.contains(v.measure.as_str()) {
             return Err(IoError::Format(format!("the model PivotTable value \"{}\" is not a declared measure", v.measure)));
         }
     }
@@ -1677,18 +1678,29 @@ fn merge_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
         rest.find('"').map(|end| rest[..end].to_string())
     };
     let mut tables = tags(&element.xml, "modelTable");
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+    let mut by_id: HashMap<String, usize> = HashMap::new();
+    let mut seen_tags: HashSet<String> = tables.iter().cloned().collect();
+    for (index, tag) in tables.iter().enumerate() {
+        if let Some(name) = attr(tag, "name") {
+            by_name.entry(name).or_insert(index);
+        }
+        if let Some(id) = attr(tag, "id").or_else(|| attr(tag, "name")) {
+            by_id.entry(id).or_insert(index);
+        }
+    }
     for tag in tags(&new_xml, "modelTable") {
         let name = attr(&tag, "name");
         let id = attr(&tag, "id").or_else(|| attr(&tag, "name"));
         // Match the table by name as well as by id: an imported declaration carries its own id
         // (`id="Sales" name="Sales"`) while the generated tag's id is hashed (`Sales_…`), and both
         // name the same table (CodeRabbit, #3412).
-        let matched = tables
-            .iter()
-            .position(|existing| (name.is_some() && attr(existing, "name") == name) || attr(existing, "id").or_else(|| attr(existing, "name")) == id);
+        let matched = name.as_ref().and_then(|name| by_name.get(name).copied()).or_else(|| id.as_ref().and_then(|id| by_id.get(id).copied()));
         if let Some(index) = matched {
             // The model bytes are unchanged here, so the declaration already in the workbook keeps
             // its id; only the attributes the new spec knows (its connection) move onto it.
+            let old_name = attr(&tables[index], "name");
+            let old_id = attr(&tables[index], "id").or_else(|| old_name.clone());
             let mut replacement = tag;
             if let (Some(existing_id), Some(new_id)) = (attr(&tables[index], "id"), attr(&replacement, "id"))
                 && existing_id != new_id
@@ -1700,14 +1712,44 @@ fn merge_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
                     replacement = updated;
                 }
             }
+            let new_name = attr(&replacement, "name");
+            let new_id = attr(&replacement, "id").or_else(|| new_name.clone());
+            if old_name != new_name {
+                if let Some(old_name) = old_name
+                    && by_name.get(&old_name) == Some(&index)
+                {
+                    by_name.remove(&old_name);
+                }
+                if let Some(new_name) = new_name {
+                    by_name.entry(new_name).or_insert(index);
+                }
+            }
+            if old_id != new_id {
+                if let Some(old_id) = old_id
+                    && by_id.get(&old_id) == Some(&index)
+                {
+                    by_id.remove(&old_id);
+                }
+                if let Some(new_id) = new_id {
+                    by_id.entry(new_id).or_insert(index);
+                }
+            }
             tables[index] = replacement;
-        } else if !tables.contains(&tag) {
+        } else if seen_tags.insert(tag.clone()) {
+            let index = tables.len();
+            if let Some(name) = name {
+                by_name.entry(name).or_insert(index);
+            }
+            if let Some(id) = id {
+                by_id.entry(id).or_insert(index);
+            }
             tables.push(tag);
         }
     }
     let mut rels = tags(&element.xml, "modelRelationship");
+    let mut seen_rels: HashSet<String> = rels.iter().cloned().collect();
     for tag in tags(&new_xml, "modelRelationship") {
-        if !rels.contains(&tag) {
+        if seen_rels.insert(tag.clone()) {
             rels.push(tag);
         }
     }
@@ -2612,6 +2654,10 @@ fn member_from_name(name: &str, field: &ModelPivotFieldRef) -> Option<String> {
 
 /// Reads one `<x15:dataModel>` element into the model tables and relationships.
 fn collect_model_extension(model: &El, tables: &mut Vec<ModelPivotTable>, relationships: &mut Vec<ModelPivotRelationship>) {
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    for (index, table) in tables.iter().enumerate() {
+        positions.entry(table.name.clone()).or_insert(index);
+    }
     if let Some(list) = model.child("modelTables") {
         for t in list.kids("modelTable") {
             let name = t.attr("name").unwrap_or("").to_string();
@@ -2619,9 +2665,11 @@ fn collect_model_extension(model: &El, tables: &mut Vec<ModelPivotTable>, relati
                 continue;
             }
             let table = ModelPivotTable { name: name.clone(), connection: t.attr("connection").unwrap_or("").to_string(), columns: Vec::new() };
-            match tables.iter().position(|existing| existing.name == name) {
-                Some(index) => tables[index] = table,
-                None => tables.push(table),
+            if let Some(&index) = positions.get(&name) {
+                tables[index] = table;
+            } else {
+                positions.insert(name, tables.len());
+                tables.push(table);
             }
         }
     }
