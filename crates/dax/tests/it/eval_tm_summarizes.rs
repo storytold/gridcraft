@@ -1783,6 +1783,25 @@ mod inner {
     }
 
     #[test]
+    fn group_building_accepts_a_grouping_whose_output_fits_the_budget() {
+        // 40 distinct 1 MiB group values are 40 MiB of output, under the 64 MiB budget; the group
+        // keys mirror them, so values plus keys must not be held to the output budget alone.
+        let rows: Vec<Vec<Scalar>> =
+            (0..40i64).map(|value| vec![int(value), Scalar::String(format!("{value:04}{}", "x".repeat(1024 * 1024)))]).collect();
+        let mut model = DataModel {
+            tables: vec![table("Big", vec![column("K", "Int64"), column("Payload", "String")], rows)],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        for source in ["SUMMARIZE(Big, Big[Payload])", "GROUPBY(Big, Big[Payload])"] {
+            let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parses")).expect("binds");
+            let table = Evaluator::new(&model).expect("evaluator").evaluate_table(&bound).expect(source);
+            assert_eq!(table.rows.len(), 40, "{source}");
+        }
+    }
+
+    #[test]
     fn summarize_and_groupby_charge_group_payload_while_building_groups() {
         // A related 1 MiB payload cloned into each of 1000 groups would retain about 2 GiB before
         // the output-row loop; group construction enforces the budget as it inserts groups.

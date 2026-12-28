@@ -863,15 +863,17 @@ fn group_details(
         }
         // Charge the group before retaining it: the representative values and the folded key each
         // clone wide payloads (`Product[Payload]`), so a large group count alone would retain
-        // gigabytes before the output-row loop applies its budget.
+        // gigabytes before the output-row loop applies its budget. The key mirrors the values, so
+        // values plus key are held to twice the output budget: any grouping whose output fits the
+        // budget still builds its groups.
         if groups.len() >= MAX_GROUP_ROWS {
             return Err(EvalError::new("grouping produced too many groups"));
         }
-        charge_summarize_bytes(&mut retained, &values, name)?;
-        retained = retained.saturating_add(key_bytes(&key));
-        if retained > MAX_SUMMARIZE_BYTES {
+        let group_bytes = values.iter().fold(key_bytes(&key), |total, value| total.saturating_add(crate::eval::scalar_bytes(value)));
+        if retained.saturating_add(group_bytes) > 2 * MAX_SUMMARIZE_BYTES {
             return Err(EvalError::new(format!("{name} result is too large to materialize")));
         }
+        retained = retained.saturating_add(group_bytes);
         groups.insert(key, (values, vec![row_index]));
     }
     let mut details: Vec<GroupDetail> = groups.into_values().collect();
