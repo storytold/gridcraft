@@ -349,10 +349,14 @@ struct ValueLookup<'a> {
 
 impl ValueLookup<'_> {
     fn get(&self, row_path: &[u32], col_path: &[u32], value_index: usize) -> Option<Value> {
-        let (source, definition) = self.vals.get(value_index)?;
-        let accumulators = self.aggs.get(&(row_path.to_vec(), col_path.to_vec()))?;
+        self.try_get(row_path, col_path, value_index).unwrap_or(Some(Value::Error(CellError::Calc)))
+    }
+
+    fn try_get(&self, row_path: &[u32], col_path: &[u32], value_index: usize) -> Result<Option<Value>, CellError> {
+        let Some((source, definition)) = self.vals.get(value_index) else { return Ok(None) };
+        let Some(accumulators) = self.aggs.get(&(row_path.to_vec(), col_path.to_vec())) else { return Ok(None) };
         match source {
-            ValSrc::Col(_) => accumulators.get(value_index).map(|acc| acc.result(definition.func)),
+            ValSrc::Col(_) => Ok(accumulators.get(value_index).map(|acc| acc.result(definition.func))),
             ValSrc::Calc(index) => {
                 let sum = |name: &str| -> Value {
                     self.source
@@ -362,7 +366,7 @@ impl ValueLookup<'_> {
                         .map(|acc| acc.result(PivotFunc::Sum))
                         .unwrap_or(Value::Number(0.0))
                 };
-                Some(self.calc.value(self.wb, *index, &sum))
+                self.calc.try_value(self.wb, *index, &sum).map(Some).ok_or(CellError::Calc)
             }
         }
     }
@@ -379,11 +383,15 @@ struct ShowContext<'a> {
 
 // None aborts the whole group on exhaustion. Other missing or nonnumeric cells
 // still contribute nothing. Cache the refusal so later cells cannot use a partial group.
-fn scan_number(value: Option<Value>) -> Option<Option<f64>> {
-    match value {
-        Some(Value::Error(CellError::Calc)) => None,
-        other => Some(other.as_ref().and_then(Value::as_f64)),
-    }
+fn scan_number(value: Result<Option<Value>, CellError>) -> Option<Option<f64>> {
+    Some(value.ok()?.as_ref().and_then(Value::as_f64))
+}
+
+#[cfg(test)]
+#[test]
+fn a_source_calc_error_does_not_abort_the_scan() {
+    assert_eq!(scan_number(Ok(Some(Value::Error(CellError::Calc)))), Some(None));
+    assert_eq!(scan_number(Err(CellError::Calc)), None);
 }
 
 fn ratio(a: Value, b: Option<Value>) -> Value {
@@ -446,7 +454,7 @@ fn running_total(raw: Value, lookup: &ValueLookup<'_>, context: &ShowContext<'_>
             path.push(*item);
             path.extend_from_slice(rest);
             // An item with no number here adds nothing and is not stored (the shown cell always has one).
-            let Some(value) = scan_number(lookup.get(&path, context.col_path, context.value_index))? else { continue };
+            let Some(value) = scan_number(lookup.try_get(&path, context.col_path, context.value_index))? else { continue };
             total += value;
             by_item.entry(*item).or_insert(total);
         }
@@ -465,7 +473,7 @@ fn ranked_value(raw: Value, lookup: &ValueLookup<'_>, context: &ShowContext<'_>)
         for sibling in context.siblings.get(parent).into_iter().flatten() {
             let mut path = parent.to_vec();
             path.push(*sibling);
-            if let Some(value) = scan_number(lookup.get(&path, context.col_path, context.value_index))? {
+            if let Some(value) = scan_number(lookup.try_get(&path, context.col_path, context.value_index))? {
                 all.push(value);
             }
         }

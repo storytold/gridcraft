@@ -191,6 +191,11 @@ pub fn eval(wb: &Workbook, c: &Compiled, args: &[Value]) -> Value {
 
 /// [`eval`] with at most `work` units of work; returns the value and the work left.
 pub fn eval_with_work(wb: &Workbook, c: &Compiled, args: &[Value], work: u64) -> (Value, u64) {
+    let (value, left) = try_eval(wb, c, args, work);
+    (value.unwrap_or(Value::Error(CellError::Calc)), left)
+}
+
+fn try_eval(wb: &Workbook, c: &Compiled, args: &[Value], work: u64) -> (Option<Value>, u64) {
     let expr = if c.refs.is_empty() {
         c.body.clone()
     } else {
@@ -202,11 +207,12 @@ pub fn eval_with_work(wb: &Workbook, c: &Compiled, args: &[Value], work: u64) ->
         call.push(c.body.clone());
         Expr::Call("LET".into(), call)
     };
-    let (v, left) = gridcraft_calc::evaluate_expr_with_work(wb, 0, CellRef::default(), &expr, work);
-    match v.scalar() {
-        Value::Empty => (Value::Number(0.0), left),
-        v => (v, left),
-    }
+    let (v, left) = gridcraft_calc::recalc::try_evaluate_expr_with_work(wb, 0, CellRef::default(), &expr, work);
+    let scalar = v.map(|v| match v.scalar() {
+        Value::Empty => Value::Number(0.0),
+        v => v,
+    });
+    (scalar, left)
 }
 
 /// A PivotTable's calculated fields, compiled against its source headers.
@@ -289,10 +295,10 @@ impl CalcSet {
     }
 
     /// Evaluates one formula against the shared allowance and takes what it used from it.
-    fn spend_eval(&self, wb: &Workbook, c: &Compiled, args: &[Value]) -> Value {
+    fn spend_eval(&self, wb: &Workbook, c: &Compiled, args: &[Value]) -> Option<Value> {
         use std::sync::atomic::Ordering;
         let allowed = self.work.load(Ordering::Relaxed);
-        let (v, left) = eval_with_work(wb, c, args, allowed);
+        let (v, left) = try_eval(wb, c, args, allowed);
         let used = allowed.saturating_sub(left.min(allowed));
         let _ = self.work.try_update(Ordering::Relaxed, Ordering::Relaxed, |w| Some(w.saturating_sub(used)));
         v
@@ -301,19 +307,31 @@ impl CalcSet {
     /// The value of calculated field `i` for one report cell; `sum` gives a source field's sum
     /// over that cell's records.
     pub fn value(&self, wb: &Workbook, i: usize, sum: &dyn Fn(&str) -> Value) -> Value {
+        self.try_value(wb, i, sum).unwrap_or(Value::Error(CellError::Calc))
+    }
+
+    pub(crate) fn try_value(&self, wb: &Workbook, i: usize, sum: &dyn Fn(&str) -> Value) -> Option<Value> {
         let mut memo: Vec<Option<Value>> = vec![None; self.names.len()];
         let mut active = vec![false; self.names.len()];
         self.value_in(wb, i, sum, &mut memo, &mut active, 0)
     }
 
-    fn value_in(&self, wb: &Workbook, i: usize, sum: &dyn Fn(&str) -> Value, memo: &mut [Option<Value>], active: &mut [bool], depth: usize) -> Value {
+    fn value_in(
+        &self,
+        wb: &Workbook,
+        i: usize,
+        sum: &dyn Fn(&str) -> Value,
+        memo: &mut [Option<Value>],
+        active: &mut [bool],
+        depth: usize,
+    ) -> Option<Value> {
         if let Some(Some(v)) = memo.get(i) {
-            return v.clone();
+            return Some(v.clone());
         }
         if depth > MAX_DEPTH || active.get(i).copied().unwrap_or(true) {
-            return Value::Error(CellError::Ref);
+            return Some(Value::Error(CellError::Ref));
         }
-        let Some(Ok(c)) = self.compiled.get(i) else { return Value::Error(CellError::Name) };
+        let Some(Ok(c)) = self.compiled.get(i) else { return Some(Value::Error(CellError::Name)) };
         if let Some(a) = active.get_mut(i) {
             *a = true;
         }
@@ -322,17 +340,17 @@ impl CalcSet {
             .iter()
             .map(|r| match self.index(r) {
                 Some(j) => self.value_in(wb, j, sum, memo, active, depth + 1),
-                None => sum(r),
+                None => Some(sum(r)),
             })
-            .collect();
-        let v = self.spend_eval(wb, c, &args);
+            .collect::<Option<_>>()?;
+        let v = self.spend_eval(wb, c, &args)?;
         if let Some(a) = active.get_mut(i) {
             *a = false;
         }
         if let Some(m) = memo.get_mut(i) {
             *m = Some(v.clone());
         }
-        v
+        Some(v)
     }
 }
 
@@ -397,6 +415,14 @@ mod tests {
         assert!(set.is_cyclic(0));
         assert_eq!(set.value(&wb, 0, &sum), Value::Error(CellError::Ref));
         assert_eq!(set.source_refs(0), Vec::<String>::new());
+    }
+
+    #[test]
+    fn outer_functions_cannot_hide_exhaustion() {
+        let wb = Workbook::new();
+        let c = Compiled { body: gridcraft_formula::parse("ISREF(1)").unwrap(), refs: vec![] };
+        assert_eq!(eval_with_work(&wb, &c, &[], 1), (Value::Error(CellError::Calc), 0));
+        assert_eq!(try_eval(&wb, &c, &[], 1), (None, 0));
     }
 
     #[test]

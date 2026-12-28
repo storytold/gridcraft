@@ -1009,6 +1009,13 @@ pub fn evaluate_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> V
 /// returns the value and the work left, so a caller evaluating many formulas can share one
 /// allowance among them. A formula that runs out of work is `#CALC!`.
 pub fn evaluate_expr_with_work(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, work: u64) -> (Value, u64) {
+    let (value, left) = try_evaluate_expr_with_work(wb, sheet, at, expr, work);
+    (value.unwrap_or(Value::Error(CellError::Calc)), left)
+}
+
+/// Returns None only when evaluation ran out of work, independently of the result
+/// of the outer function (which may have caught an error from an argument).
+pub fn try_evaluate_expr_with_work(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, work: u64) -> (Option<Value>, u64) {
     let exprs = HashMap::default();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
     let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
@@ -1017,7 +1024,7 @@ pub fn evaluate_expr_with_work(wb: &Workbook, sheet: usize, at: CellRef, expr: &
     // The evaluator may grant less than the shared allowance. Only debit what it spent.
     let granted = ev.work_left();
     let v = ev.value_root(expr);
-    (v, work - (granted - ev.work_left()))
+    ((!ev.is_exhausted()).then_some(v), work - (granted - ev.work_left()))
 }
 
 /// Like [`evaluate_expr`] for a sub-expression of a larger formula (Evaluate Formula's steps): Excel's
