@@ -198,6 +198,25 @@ fn datatable_currency_text_keeps_full_precision() {
 }
 
 #[test]
+fn datatable_currency_text_normalizes_redundant_digits_and_handles_extreme_exponents() {
+    // Redundant zeros do not change the value: "1." followed by 40 zeros is still 1.
+    let table =
+        eval_table(r#"DATATABLE("A", CURRENCY, {{"1.0000000000000000000000000000000000000000"}})"#).expect("redundant fractional zeros are ignored");
+    assert_eq!(table.rows[0][0], Scalar::Currency(10_000));
+    // A large mantissa shifted down by the exponent still converts exactly.
+    let table = eval_table(r#"DATATABLE("A", CURRENCY, {{"10000000000000000000000000000000e-35"}})"#).expect("mantissa and exponent combine exactly");
+    assert_eq!(table.rows[0][0], Scalar::Currency(1));
+    // An exponent beyond the scaled range is rejected instead of overflowing or wrapping.
+    let error = eval_table(r#"DATATABLE("A", CURRENCY, {{"1e2147483647"}})"#).expect_err("out-of-range exponent is rejected");
+    assert!(error.contains("CURRENCY"), "{error}");
+    // Tiny text rounds to zero, and a half unit rounds away from zero.
+    let table = eval_table(r#"DATATABLE("A", CURRENCY, {{"1e-100"}})"#).expect("tiny value rounds to zero");
+    assert_eq!(table.rows[0][0], Scalar::Currency(0));
+    let table = eval_table(r#"DATATABLE("A", CURRENCY, {{"0.00005"}})"#).expect("half rounds away from zero");
+    assert_eq!(table.rows[0][0], Scalar::Currency(1));
+}
+
+#[test]
 fn datatable_datetime_cells_accept_date_text() {
     // Microsoft's DATATABLE reference lists `"2009-04-15 02:45:21"` as a valid value.
     let table = eval_table(r#"DATATABLE("When", DATETIME, {{"2009-04-15 02:45:21"}})"#).expect("date text");

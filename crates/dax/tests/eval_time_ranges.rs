@@ -386,6 +386,28 @@ fn previous_month_overrides_a_month_slicer_on_an_untyped_standalone_calendar() {
 }
 
 #[test]
+fn previous_month_overrides_a_month_argument_on_an_untyped_calendar_with_a_leading_blank() {
+    // An untyped standalone calendar whose first Date cell is BLANK: the untyped date-key
+    // inference must read the first non-BLANK cell, so PREVIOUSMONTH still overrides the Month
+    // filter on the same table instead of keeping March and intersecting to an empty selection.
+    let mut model = model();
+    model.relationships.clear();
+    model.tables[0].columns[DATE_COLUMN].data_type = None;
+    model.tables[0].rows.insert(0, vec![Scalar::Blank, Scalar::Blank, Scalar::Blank, Scalar::Blank]);
+    let mut slicer = FilterContext::default();
+    slicer.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    // The visible March dates start on 2022-03-01, so PREVIOUSMONTH selects February 2022 (28 days).
+    for source in [
+        "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))",
+        "CALCULATE(COUNTROWS('Date'), 'Date'[Month] = 3, PREVIOUSMONTH('Date'[Date]))",
+        "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]), 'Date'[Month] = 3)",
+    ] {
+        let count = evaluate_in(&model, source, slicer.clone()).expect("untyped calendar with a leading blank is supported");
+        assert_eq!(count.to_number(), Some(28.0), "{source}: previous month must override the Month filter");
+    }
+}
+
+#[test]
 fn nonblank_scan_uses_the_value_expression() {
     assert_eq!(eval_with("FIRSTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 1, 10)));
     assert_eq!(eval_with("LASTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 12, 31)));

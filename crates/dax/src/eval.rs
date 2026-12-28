@@ -1161,7 +1161,15 @@ impl<'a> Evaluator<'a> {
                 // cannot hide the inherited keys.
                 let pre_call = args[1..].iter().any(contains_keepfilters).then(|| filters.filters.clone());
                 for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
+                    if !is_removal_modifier(arg) && !is_time_intelligence_table_filter(arg) {
+                        self.apply_filter(arg, &mut filters, ctx, pre_call.as_ref())?;
+                    }
+                }
+                // A time-intelligence table filter overrides every filter on the date table it
+                // emits, so it runs after the other filters: the answer must not depend on the
+                // order the arguments are written in.
+                for arg in &args[1..] {
+                    if is_time_intelligence_table_filter(arg) {
                         self.apply_filter(arg, &mut filters, ctx, pre_call.as_ref())?;
                     }
                 }
@@ -1300,7 +1308,15 @@ impl<'a> Evaluator<'a> {
                 // cannot hide the inherited keys.
                 let pre_call = args[1..].iter().any(contains_keepfilters).then(|| filters.filters.clone());
                 for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
+                    if !is_removal_modifier(arg) && !is_time_intelligence_table_filter(arg) {
+                        self.apply_filter(arg, &mut filters, ctx, pre_call.as_ref())?;
+                    }
+                }
+                // A time-intelligence table filter overrides every filter on the date table it
+                // emits, so it runs after the other filters: the answer must not depend on the
+                // order the arguments are written in.
+                for arg in &args[1..] {
+                    if is_time_intelligence_table_filter(arg) {
                         self.apply_filter(arg, &mut filters, ctx, pre_call.as_ref())?;
                     }
                 }
@@ -2077,8 +2093,7 @@ impl<'a> Evaluator<'a> {
                 .model
                 .tables
                 .get(target_table)
-                .and_then(|model_table| model_table.rows.iter().find_map(|row| row.get(target_column)))
-                .filter(|value| !value.is_blank())
+                .and_then(|model_table| model_table.rows.iter().filter_map(|row| row.get(target_column)).find(|value| !value.is_blank()))
                 .is_some_and(|value| {
                     matches!(value, Scalar::DateTime(_))
                         || value.to_number().is_some_and(|number| number.is_finite() && (0.0..=2_958_465.0).contains(&number))
@@ -2724,6 +2739,33 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
             || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
 }
 
+/// Whether a `CALCULATE`/`CALCULATETABLE` argument is a time-intelligence table filter: a table
+/// expression containing a time-intelligence call, which is handled by the table-expression arm
+/// (not a predicate, `IN`, `TREATAS`, `KEEPFILTERS` or a removal modifier). Such a filter
+/// overrides every filter on the date table it emits, so it is applied after the other filter
+/// arguments to make that override independent of the argument order.
+fn is_time_intelligence_table_filter(expr: &BoundExpr) -> bool {
+    let handled_elsewhere = matches!(
+        expr,
+        BoundExpr::Binary { .. }
+            | BoundExpr::Unary { .. }
+            | BoundExpr::Column { .. }
+            | BoundExpr::UnqualifiedColumn { .. }
+            | BoundExpr::Measure(_)
+            | BoundExpr::Table(_)
+            | BoundExpr::Tuple(_)
+            | BoundExpr::VarReturn { .. }
+    ) || matches!(
+        expr,
+        BoundExpr::Call { spec, .. }
+            if spec.name.eq_ignore_ascii_case("KEEPFILTERS")
+                || spec.name.eq_ignore_ascii_case("TREATAS")
+                || spec.name.eq_ignore_ascii_case("USERELATIONSHIP")
+                || spec.name.eq_ignore_ascii_case("CROSSFILTER")
+    ) || is_removal_modifier(expr);
+    !handled_elsewhere && contains_time_intelligence(expr)
+}
+
 /// The documented `DATATABLE` column types and their aliases.
 #[derive(Clone, Copy)]
 enum DatatableType {
@@ -2789,7 +2831,7 @@ fn currency_from_text(text: &str) -> Option<Scalar> {
         None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
     };
     let (mantissa, exponent) = match magnitude_text.find(['e', 'E']) {
-        Some(position) => (magnitude_text.split_at(position).0, magnitude_text[position + 1..].parse::<i32>().ok()?),
+        Some(position) => (magnitude_text.split_at(position).0, magnitude_text[position + 1..].parse::<i64>().ok()?),
         None => (magnitude_text, 0),
     };
     let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
@@ -2799,28 +2841,47 @@ fn currency_from_text(text: &str) -> Option<Scalar> {
     if !integer.bytes().all(|byte| byte.is_ascii_digit()) || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let mut digits: i128 = 0;
-    for byte in integer.bytes().chain(fraction.bytes()) {
-        digits = digits.checked_mul(10)?.checked_add(i128::from(byte - b'0'))?;
+    // Redundant zeros do not change the value: leading integer zeros and trailing fractional
+    // zeros are dropped before the digits are read, so text like "1.000…0" stays in range.
+    let integer = integer.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    // The significand is the integer digits followed by the fraction digits; its leading zeros
+    // are not significant either, and dropping them keeps the digit count tied to the value.
+    let significand = format!("{integer}{fraction}");
+    let digits = significand.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some(Scalar::Currency(0));
     }
     // `value * 10_000` shifts the decimal point right by four places; the exponent and the
-    // fraction move it back.
-    let shift = exponent + 4 - i32::try_from(fraction.len()).ok()?;
-    let scaled = if shift >= 0 {
-        if digits == 0 {
-            0
-        } else if shift > 19 {
-            return None;
-        } else {
-            digits.checked_mul(10i128.pow(shift as u32))?
+    // fraction length move it back. The shift stays in `i128` so an extreme exponent cannot wrap.
+    let shift = i128::from(exponent) + 4 - i128::try_from(fraction.len()).ok()?;
+    let count = i128::try_from(digits.len()).ok()?;
+    // The value is `digits * 10^shift`: `quotient_digits` is how many digits the scaled integer
+    // has, and an `i64` holds at most 19.
+    let quotient_digits = count + shift;
+    if quotient_digits > 19 {
+        return None;
+    }
+    let scaled: i128 = if shift >= 0 {
+        let mut value: i128 = 0;
+        for byte in digits.bytes() {
+            value = value * 10 + i128::from(byte - b'0');
         }
-    } else if shift < -30 {
-        0
+        value * 10i128.pow(u32::try_from(shift).ok()?)
+    } else if quotient_digits <= 0 {
+        // Below one scaled unit: the first dropped digit rounds half away from zero.
+        if quotient_digits == 0 && digits.as_bytes().first().is_some_and(|digit| *digit >= b'5') { 1 } else { 0 }
     } else {
-        let divisor = 10i128.pow((-shift) as u32);
-        let quotient = digits / divisor;
-        let remainder = digits % divisor;
-        if remainder * 2 >= divisor { quotient + 1 } else { quotient }
+        let keep = usize::try_from(quotient_digits).ok()?;
+        let bytes = digits.as_bytes();
+        let mut value: i128 = 0;
+        for byte in &bytes[..keep] {
+            value = value * 10 + i128::from(byte - b'0');
+        }
+        if bytes.get(keep).is_some_and(|digit| *digit >= b'5') {
+            value += 1;
+        }
+        value
     };
     i64::try_from(if negative { -scaled } else { scaled }).ok().map(Scalar::Currency)
 }
