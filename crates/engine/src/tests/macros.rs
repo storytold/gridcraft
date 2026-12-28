@@ -2822,9 +2822,10 @@ fn debugger_model_edits_commit_status_and_replay_after_keep() {
     assert_eq!(update["replayable"], json!(false), "uncommitted debugger edit is not replayable: {update}");
     assert!(update["requires"].as_array().unwrap().contains(&json!("pending")), "{update}");
     assert!(
-        pending.iter().filter(|r| r["command"] == "macro.debug").all(|r| {
-            r["replayable"] == json!(false) && r["requires"].as_array().unwrap().contains(&json!("debugger"))
-        }),
+        pending
+            .iter()
+            .filter(|r| r["command"] == "macro.debug")
+            .all(|r| { r["replayable"] == json!(false) && r["requires"].as_array().unwrap().contains(&json!("debugger")) }),
         "debugger control entries are audit-only: {pending:?}"
     );
     s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();

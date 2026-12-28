@@ -154,6 +154,30 @@ fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
     }
 }
 
+/// Escape (or closing the window) closes the dialog, or only its Solver options / Data Model child.
+fn escape_dismisses(d: &mut Dialog, open: &mut bool) {
+    // In Solver Options, Escape (or closing the window) cancels the options only.
+    if in_solver_options(d) {
+        cancel_solver_options(d);
+        return;
+    }
+    if d.name != "powerPivot" {
+        *open = false;
+        return;
+    }
+    let child_overlay = d.values.get("overlay").and_then(Json::as_str).is_some_and(|overlay| !overlay.is_empty());
+    let function_picker = d.values.get("showFunctions").and_then(Json::as_bool).unwrap_or(false);
+    if child_overlay || function_picker {
+        // Escape dismisses the child first, keeping the Data Model window and its draft.
+        d.values.insert("overlay".into(), json!(""));
+        d.values.insert("showFunctions".into(), json!(false));
+        d.model_inbox = None;
+        d.values.remove("modelPickRevision");
+    } else {
+        *open = false;
+    }
+}
+
 /// Takes and draws the active dialog, dispatches its body by name, consumes picture-inbox results, runs OK/confirm commands, handles Esc/close and restores the back-dialog stack.
 pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(mut d) = app.dialog.take() else { return };
@@ -463,24 +487,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         }
     }
     if crate::framework::escape_pressed(ctx) || !win_open {
-        // In Solver Options, Escape (or closing the window) cancels the options only.
-        if in_solver_options(&d) {
-            cancel_solver_options(&mut d);
-        } else if d.name == "powerPivot" {
-            let child_overlay = d.values.get("overlay").and_then(Json::as_str).is_some_and(|overlay| !overlay.is_empty());
-            let function_picker = d.values.get("showFunctions").and_then(Json::as_bool).unwrap_or(false);
-            if child_overlay || function_picker {
-                // Escape dismisses the child first, keeping the Data Model window and its draft.
-                d.values.insert("overlay".into(), json!(""));
-                d.values.insert("showFunctions".into(), json!(false));
-                d.model_inbox = None;
-                d.values.remove("modelPickRevision");
-            } else {
-                open = false;
-            }
-        } else {
-            open = false;
-        }
+        escape_dismisses(&mut d, &mut open);
     }
     if confirm && d.name == "insertPicture" && d.picture_target != app.view_key() {
         app.message = Some((d.title.clone(), "Return to the original worksheet to insert this picture, or cancel and choose another cell.".into()));

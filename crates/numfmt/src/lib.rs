@@ -307,14 +307,7 @@ impl NumberFormat {
 
     /// Like [`Self::format_number_selecting`], with an explicit calendar date for the selected
     /// date section (see [`render::render_date_on`]).
-    fn format_number_selecting_date(
-        &self,
-        n: f64,
-        select: f64,
-        sys: DateSystem,
-        full: bool,
-        date: Option<(i32, u32, u32)>,
-    ) -> (Formatted, bool) {
+    fn format_number_selecting_date(&self, n: f64, select: f64, sys: DateSystem, full: bool, date: Option<(i32, u32, u32)>) -> (Formatted, bool) {
         let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { format_general_fit(n, width) };
         let general =
             |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
@@ -335,11 +328,7 @@ impl NumberFormat {
                 // the sign (the normal negative section); DAX's early-date call selects a
                 // non-negative section while rendering serial - 1 for serial 0, and that
                 // negative cannot become a positive date.
-                if minus || (n < 0.0 && !drop_sign) {
-                    None
-                } else {
-                    render::render_date_on(sec, n.abs(), sys, date)
-                }
+                if minus || (n < 0.0 && !drop_sign) { None } else { render::render_date_on(sec, n.abs(), sys, date) }
             }
             SecKind::Number => Some(render::render_number(sec, n.abs())),
         };

@@ -355,14 +355,18 @@ fn date_table_and_sort_by_column_wire_relationships_and_validation() {
         assert_eq!(data["rows"][0][0], json!("West"));
     }
 
-    // AutoSum adds a real SUM measure for the selected numeric column and selects it, clearing the
-    // column selection so formatting and Update target the new measure.
-    assert!(click(&mut h, "Amount"));
-    assert!(click(&mut h, "AutoSum"));
-    let measures = values(&h)["model"]["measures"].as_array().cloned().unwrap_or_default();
+    assert_autosum_selects_new_measure(&mut h);
+}
+
+/// AutoSum adds a real SUM measure for the selected numeric column and selects it, clearing the
+/// column selection so formatting and Update target the new measure.
+fn assert_autosum_selects_new_measure(h: &mut Harness) {
+    assert!(click(h, "Amount"));
+    assert!(click(h, "AutoSum"));
+    let measures = values(h)["model"]["measures"].as_array().cloned().unwrap_or_default();
     let added = measures.iter().find(|measure| measure["name"] == json!("Sum of Amount")).expect("AutoSum added a measure");
     assert_eq!(added["formula"], json!("SUM(Sales[Amount])"));
-    let v = values(&h);
+    let v = values(h);
     assert!(v["measureIndex"].as_i64().is_some_and(|index| index >= 0), "AutoSum selects the new measure: {v}");
     assert_eq!(v["column"], json!(""), "AutoSum clears the column selection: {v}");
     assert_eq!(v["columnIndex"], json!(-1), "AutoSum clears the selected column index: {v}");

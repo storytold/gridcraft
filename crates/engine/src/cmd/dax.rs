@@ -651,7 +651,9 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
             return number_text(*serial);
         }
         return match dax_datetime(*serial) {
-            Some(dt) => format_value_selecting_date(&CoreValue::Number(*serial), &number_format, DateSystem::D1900, *serial, (dt.year, dt.month, dt.day)).text,
+            Some(dt) => {
+                format_value_selecting_date(&CoreValue::Number(*serial), &number_format, DateSystem::D1900, *serial, (dt.year, dt.month, dt.day)).text
+            }
             None => number_text(*serial),
         };
     }

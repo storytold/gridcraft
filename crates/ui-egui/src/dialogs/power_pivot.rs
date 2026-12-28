@@ -2740,12 +2740,7 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
         d.values.remove("modelName");
         d.values.remove("modelJson");
         *close = true;
-    } else if arrival_load {
-        power_pivot_load(app, d);
-        if d.values.get("error").and_then(Json::as_str).unwrap_or("").is_empty() {
-            *close = true;
-        }
-    } else if load && !stale_pick {
+    } else if arrival_load || (load && !stale_pick) {
         power_pivot_load(app, d);
         if d.values.get("error").and_then(Json::as_str).unwrap_or("").is_empty() {
             *close = true;
