@@ -827,7 +827,7 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     } else {
         s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/>");
     }
-    if !wb.theme.indexed.is_empty() {
+    if !wb.theme.indexed.is_empty() && table_styles.is_none_or(|styles| styles.indexed_colors.is_empty()) {
         s.push_str("<colors><indexedColors>");
         for i in 0..64 {
             let rgb = wb.theme.indexed_color(i).unwrap_or(0);

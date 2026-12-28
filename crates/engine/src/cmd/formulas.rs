@@ -367,7 +367,8 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let d = s.doc()?;
     let scope = match str_param(p, "scope") {
-        None | Some("Workbook") => None,
+        None => None,
+        Some("Workbook") if p.get("sheetScope") != Some(&Json::Bool(true)) => None,
         Some(sh) => Some(d.wb.sheet_index(sh).ok_or_else(|| bad("formulas.defineName", "no such sheet"))?),
     };
     let refers = match str_param(p, "refersTo") {
@@ -680,7 +681,7 @@ fn delete_name(s: &mut Session, p: &Json) -> Result<Json> {
     refuse_stash_name(&s.doc()?.wb, p, &name)?;
     let scope = match str_param(p, "scope") {
         None => None,
-        Some("Workbook") => Some(None),
+        Some("Workbook") if p.get("sheetScope") != Some(&Json::Bool(true)) => Some(None),
         Some(sh) => Some(Some(s.doc()?.wb.sheet_index(sh).ok_or_else(|| bad("formulas.deleteName", "no such sheet"))?)),
     };
     edit(s, |cx| {
@@ -1163,8 +1164,11 @@ fn calc_sheet(s: &mut Session, p: &Json) -> Result<Json> {
 }
 fn calc_range(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = calc_sheet_index(s, p)?;
-    let range = target_range(s, p)?;
-    calc_selection(s, sheet, range)
+    let areas = super::target_ranges(s, p)?;
+    let [range] = areas.as_slice() else {
+        return Err(bad("calculation", "select a single area to calculate"));
+    };
+    calc_selection(s, sheet, *range)
 }
 
 fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {

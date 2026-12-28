@@ -963,3 +963,14 @@ fn list_search_source_matches_list_items_within_budget() {
     // The spilled SEQUENCE is read cell by cell like stored values.
     assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
 }
+
+#[test]
+fn hidden_validation_alert_still_reports_invalid_data() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("data.validation", json!({"range":"A1","type":"list","formula1":r#""a,b""#,"showError":false})).unwrap();
+    assert!(check_validation(&s.doc().unwrap().wb, 0, CellRef::new(0, 0), "z").is_none());
+    assert_eq!(s.execute("data.validate", json!({"cell":"A1","input":"z"})).unwrap()["ok"], false);
+    s.execute("cell.set", json!({"cell":"A1","input":"z"})).unwrap();
+    assert_eq!(s.execute("data.circleInvalid", json!({})).unwrap()["invalid"], json!(["A1"]));
+}

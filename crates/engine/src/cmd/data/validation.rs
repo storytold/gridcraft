@@ -534,11 +534,14 @@ pub(super) fn validation_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"items": out, "truncated": truncated}))
 }
 
-/// Checks typed input against the validation of a cell. `Ok(None)` = valid.
+/// Returns an alert for typed input if the validation rule requests one.
 pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
+    validation_failure(wb, sheet, at, input).filter(|(dv, _)| dv.show_error)
+}
+fn validation_failure(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
     let sh = wb.sheet(sheet)?;
     let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(at)))?;
-    if dv.kind == ValidationKind::Any || !dv.show_error {
+    if dv.kind == ValidationKind::Any {
         return None;
     }
     if input.is_empty() && dv.allow_blank {
@@ -639,7 +642,7 @@ pub(super) fn validate_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
     let input = str_param(p, "input").unwrap_or("");
-    match check_validation(&d.wb, d.wb.active_sheet(), at, input) {
+    match validation_failure(&d.wb, d.wb.active_sheet(), at, input) {
         None => Ok(json!({"ok": true})),
         Some((dv, msg)) => Ok(json!({"ok": false, "message": msg, "title": dv.error_title, "style": format!("{:?}", dv.error_style)})),
     }
@@ -662,7 +665,7 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
             for c in r.iter().take(budget) {
                 budget -= 1;
                 let text = sh.input_text(c);
-                if !text.is_empty() && check_validation(&d.wb, sheet, c, &text).is_some() {
+                if !text.is_empty() && validation_failure(&d.wb, sheet, c, &text).is_some() {
                     bad_cells.push(c.a1());
                 }
             }

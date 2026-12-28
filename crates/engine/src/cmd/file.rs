@@ -161,9 +161,7 @@ fn save_impl(s: &mut Session, p: &Json, save_as_ui: bool) -> Result<Json> {
             return ok();
         }
     };
-    if s.doc()?.read_only
-        && s.doc()?.path.as_ref().and_then(|v| std::path::Path::new(v).canonicalize().ok()) == std::path::Path::new(&path).canonicalize().ok()
-    {
+    if s.doc()?.read_only && s.doc()?.path.as_deref().is_some_and(|src| same_file(src, &path)) {
         return Err(bad("file.save", "This workbook is read-only; use Save As to another filename."));
     }
     if s.active().and_then(|d| d.read_only_source.as_deref()).is_some_and(|src| same_file(src, &path)) {
@@ -366,13 +364,13 @@ fn activate_window(s: &mut Session, p: &Json) -> Result<Json> {
 fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
     let id = super::extra::window_param(s, "window.close", p)?;
     let doc = s.window(id).map(|w| w.doc_uid).unwrap_or_default();
-    if s.windows().iter().filter(|w| w.doc_uid == doc).count() > 1 {
-        s.close_window(id);
-        return Ok(json!({"closed": true, "document": false}));
-    }
     if bool_param(p, "cancel") == Some(true) {
         super::vba::events::cancel_close(s, doc);
         return Ok(json!({"closed":false,"cancelled":true}));
+    }
+    if s.windows().iter().filter(|w| w.doc_uid == doc).count() > 1 {
+        s.close_window(id);
+        return Ok(json!({"closed": true, "document": false}));
     }
     let previous = s.active_window();
     s.activate_window(id);

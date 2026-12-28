@@ -11,6 +11,31 @@ use super::{
 use crate::selection::{current_region, jump};
 use crate::{Clipboard, Session};
 
+/// Preserve palette colors when moving a style to a workbook with different indexed slots.
+fn external_style(source: &gridcraft_model::Workbook, id: StyleId) -> gridcraft_model::style::Style {
+    use gridcraft_model::style::Color;
+    let mut st = source.styles.get(id).clone();
+    let b = &mut st.borders;
+    for color in [
+        &mut st.font.color,
+        &mut st.fill.fg,
+        &mut st.fill.bg,
+        &mut b.left.color,
+        &mut b.right.color,
+        &mut b.top.color,
+        &mut b.bottom.color,
+        &mut b.diag_up.color,
+        &mut b.diag_down.color,
+    ] {
+        if let Color::Indexed(i) = *color
+            && let Some(rgb) = source.theme.indexed_color(i)
+        {
+            *color = Color::Rgb(rgb);
+        }
+    }
+    st
+}
+
 mod cell;
 mod clipboard;
 mod fill;
@@ -430,7 +455,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                     } else {
                         Some(src_sheet.style_id(at(0)))
                     };
-                    let line_style = line_style.map(|st| if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) });
+                    let line_style = line_style.map(|st| if same { st } else { cx.wb.styles.intern(external_style(&wb, st)) });
                     let (dest_line, src_line) = if rows {
                         (RangeRef::rows(line, line), RangeRef::rows(sl, sl))
                     } else {
@@ -460,7 +485,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                     (if rows { &mut sh.rows } else { &mut sh.cols }).entry(line).or_default().style = line_style;
                     for c in cells {
                         let st = src_sheet.style_id(at(if rows { c.col } else { c.row }));
-                        let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                        let st = if same { st } else { cx.wb.styles.intern(external_style(&wb, st)) };
                         cx.sheet_mut(dest_sheet)?.set_style(c, st);
                         cx.touch(dest_sheet, c);
                     }
@@ -471,7 +496,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
             for c in dest.iter().take(2_000_000) {
                 let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
                 let st = src_sheet.style_id(sc);
-                let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                let st = if same { st } else { cx.wb.styles.intern(external_style(&wb, st)) };
                 cx.sheet_mut(dest_sheet)?.set_style(c, st);
                 cx.touch(dest_sheet, c);
             }

@@ -98,14 +98,19 @@ fn visibility(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return Err(bad("sheet.visibility", "a workbook must have one visible worksheet"));
     }
-    edit(s, |cx| {
+    let next = if state != gridcraft_model::Visibility::Visible && wb.active_sheet() == i {
+        wb.sheets.iter().enumerate().find(|(j, sh)| *j != i && sh.visibility == gridcraft_model::Visibility::Visible).map(|(j, _)| j)
+    } else {
+        None
+    };
+    let result = edit(s, |cx| {
         cx.sheet_mut(i)?.visibility = state;
-        if state != gridcraft_model::Visibility::Visible && cx.wb.active_sheet() == i {
-            let next = cx.wb.sheets.iter().position(|s| s.visibility == gridcraft_model::Visibility::Visible).ok_or(EngineError::NoDocument)?;
-            cx.wb.set_active_sheet(next);
-        }
         Ok(Json::Null)
-    })
+    })?;
+    if let Some(j) = next {
+        s.doc_mut()?.wb_switch_sheet(j);
+    }
+    Ok(result)
 }
 
 fn lines(s: &Session, p: &Json, axis: Axis) -> Result<(u32, u32)> {

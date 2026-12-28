@@ -819,7 +819,11 @@ impl Calc {
             // The loops this round finds replace the ones listed for the formulas it evaluated.
             if !self.circular.is_empty() {
                 let evaluated: HashSet<Key> = dirty.iter().copied().collect();
-                self.circular.retain(|k| !evaluated.contains(k));
+                // A partial calculation may receive a cached error without traversing a cross-sheet loop.
+                let found: HashSet<Key> = cycles.iter().copied().collect();
+                self.circular.retain(|k| {
+                    !evaluated.contains(k) || (selection.is_some() && !found.contains(k) && results.get(k) == Some(&Value::Error(CellError::Circ)))
+                });
             }
             self.circular.extend(cycles);
             let mut spill_changes = self.write_back(wb, &dirty, results, &spills);
@@ -1515,6 +1519,24 @@ pub(crate) mod tests {
         let r = rows - 1;
         assert_eq!(last, Some(Value::Number(f64::from(1 + (5..10).map(|c| r % 97 + c).sum::<u32>()))));
         elapsed
+    }
+
+    #[test]
+    fn selected_pass_preserves_cross_sheet_cycle() {
+        let mut wb = Workbook::new();
+        wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
+        let at = CellRef::new(0, 0);
+        for (i, f) in [(0, "=Data!A1"), (1, "=Sheet1!A1")] {
+            if let Some(sh) = wb.sheet_mut(i) {
+                sh.cells.set(at, Cell::formula(Formula::new(f)));
+            }
+        }
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut wb);
+        assert_eq!(calc.circular.len(), 1);
+        let representative = calc.circular[0];
+        calc.calculate_range(&mut wb, representative.0, RangeRef::cell(at));
+        assert_eq!(calc.circular, vec![representative]);
     }
 
     #[test]

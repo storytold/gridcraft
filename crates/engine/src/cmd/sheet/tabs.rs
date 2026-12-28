@@ -170,7 +170,10 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             }
             let mut ids = ids.into_iter();
             let mut fresh = || ids.next().unwrap_or(u32::MAX);
-            sh.charts.iter_mut().for_each(|o| o.id = fresh());
+            sh.charts.iter_mut().for_each(|o| {
+                o.id = fresh();
+                o.uid = gridcraft_model::SheetUid::fresh();
+            });
             sh.images.iter_mut().for_each(|o| o.id = fresh());
             sh.shapes.iter_mut().for_each(|o| {
                 o.id = fresh();
