@@ -299,15 +299,51 @@ pub(crate) fn reach_probe_note_flags(cleared: usize) {
     REACH_PROBE.with(|p| p.set((p.get().0, p.get().1, p.get().2 + cleared)));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Fresh Reach scratches allocated since the last reset, for the
+    /// calc tests: the freeze's self-reachability check used to build
+    /// one per query.
+    static REACH_ALLOC: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Resets the walk-scratch allocation probe (test builds only).
+#[cfg(test)]
+pub(crate) fn reach_alloc_reset() {
+    REACH_ALLOC.with(|p| p.set(0));
+}
+
+/// The walk-scratch allocation probe: fresh Reach scratches allocated
+/// since the reset (test builds only).
+#[cfg(test)]
+pub(crate) fn reach_allocs() -> usize {
+    REACH_ALLOC.with(|p| p.get())
+}
+
+#[cfg(test)]
+fn reach_alloc_note() {
+    REACH_ALLOC.with(|p| p.set(p.get() + 1));
+}
+
 /// Scratch for one reachability walk (see `Calc::walk_dependents`): the
 /// visited set, the frontier, the graph-walk state and the dependents
 /// buffer, cleared and reused between walks instead of allocated per walk.
-#[derive(Default)]
 struct Reach {
     seen: HashSet<Key>,
     queue: VecDeque<Key>,
     taken: Taken,
     deps: Vec<Key>,
+}
+
+// Hand-written rather than derived so test builds can count fresh
+// scratches (see reach_allocs); the values are the derived ones.
+#[allow(clippy::derivable_impls)]
+impl Default for Reach {
+    fn default() -> Self {
+        #[cfg(test)]
+        reach_alloc_note();
+        Reach { seen: HashSet::default(), queue: VecDeque::new(), taken: Taken::default(), deps: Vec::new() }
+    }
 }
 
 impl Reach {
@@ -800,10 +836,12 @@ impl Calc {
     /// anchor in the closure of its own dependents, and the settling freeze
     /// in `run` would mistake a downstream dynamic anchor for a self-reader.
     /// A dynamic formula the walk reaches through a real edge is still
-    /// traversed, like any other formula.
-    fn reachable_from(&self, seeds: &[Key], target: Key) -> bool {
-        let mut reach = Reach::default();
-        self.walk_dependents(seeds, Some(target), &mut reach)
+    /// traversed, like any other formula. The walk scratch is the
+    /// caller's, shared by every check of a run: the freeze asks this
+    /// once per changing anchor per round past the budget, and a fresh
+    /// scratch per query allocated as often as the sheet has anchors.
+    fn reachable_from(&self, seeds: &[Key], target: Key, reach: &mut Reach) -> bool {
+        self.walk_dependents(seeds, Some(target), reach)
     }
 
     /// Walks the dependents closure of `seeds` (the seeds included) into
@@ -864,7 +902,7 @@ impl Calc {
     /// the dependents carry the edges the graph recorded for it. A
     /// changing set with no head would be a cycle, each of whose members
     /// reaches back to itself through the dependency graph.
-    fn spill_heads(&self, anchor_dependents: &[(Key, Vec<Key>)]) -> Vec<Key> {
+    fn spill_heads(&self, anchor_dependents: &[(Key, Vec<Key>)], reach: &mut Reach) -> Vec<Key> {
         // One walk per anchor, its fed set read off the visited keys: a walk
         // per anchor pair grew with the square of the changing anchors —
         // some hundred million walks, each with fresh buffers, on a sheet
@@ -877,9 +915,8 @@ impl Calc {
         // range-reader scaling test holds both counts to the bound.
         let anchors: HashSet<Key> = anchor_dependents.iter().map(|(anchor, _)| *anchor).collect();
         let mut fed: HashSet<Key> = HashSet::default();
-        let mut reach = Reach::default();
         for (anchor, dependents) in anchor_dependents {
-            self.walk_dependents(dependents, None, &mut reach);
+            self.walk_dependents(dependents, None, reach);
             for other in &reach.seen {
                 if other != anchor && anchors.contains(other) {
                     fed.insert(*other);
@@ -899,6 +936,10 @@ impl Calc {
         }
         let mut round = 0usize;
         let mut frozen: HashSet<Key> = HashSet::default();
+        // The walk scratch the freeze's reachability checks share:
+        // cleared and reused by every walk of the run (see
+        // `walk_dependents`), instead of a fresh one per check.
+        let mut reach = Reach::default();
         loop {
             if dirty.is_empty() {
                 break;
@@ -1026,7 +1067,7 @@ impl Calc {
                 // The reachability follows dependency edges alone, without the
                 // dynamic seeding dirty_closure applies for scheduling.
                 for (anchor, dependents) in &anchor_dependents {
-                    if self.reachable_from(dependents, *anchor) {
+                    if self.reachable_from(dependents, *anchor, &mut reach) {
                         frozen.insert(*anchor);
                     }
                 }
@@ -1044,7 +1085,7 @@ impl Calc {
                 // changing set with no head would be a cycle, whose members
                 // the reachability freeze above already took.
                 if round >= FREEZE_ALL_ROUND {
-                    for anchor in self.spill_heads(&anchor_dependents) {
+                    for anchor in self.spill_heads(&anchor_dependents, &mut reach) {
                         frozen.insert(anchor);
                     }
                 }

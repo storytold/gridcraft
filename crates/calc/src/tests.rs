@@ -4691,3 +4691,36 @@ fn spill_head_search_with_range_readers_scales_with_the_changing_anchors() {
         assert_eq!(num(r + 2, 0), num(r + 1, 3) + 1000.0, "chain {i}: the scalar reads the published tail");
     }
 }
+
+#[test]
+fn the_freezes_self_reachability_checks_share_one_walk_scratch() {
+    // Toaster on #3417: past the settling budget the freeze asks, for
+    // every anchor whose spill changed, whether its change reaches back
+    // to itself — and the check built a fresh walk scratch (visited set,
+    // frontier, taken flags, dependents buffer) for every query, so a
+    // settling chain paid an allocation per anchor per round. The
+    // scratch is the run's own, cleared and reused across its checks:
+    // walk_dependents already takes it as the caller's to reuse. This
+    // test counts the walks the probe reports and the scratches
+    // allocated, over a recalculation whose freeze runs its checks for
+    // some seventy rounds.
+    let mut t = T::new();
+    for (at, f) in [("A1", "=B2+1000"), ("B1", "=SEQUENCE(2)+D2"), ("D1", "=SEQUENCE(2)+F2"), ("F1", "=SEQUENCE(2)+H2"), ("H1", "=RANDARRAY(2,1)")] {
+        t.wb.sheet_mut(0).unwrap().cells.set(c(at), Cell::formula(Formula::new(f)));
+    }
+    crate::recalc::reach_probe_reset();
+    crate::recalc::reach_alloc_reset();
+    t.calc.recalc_all(&mut t.wb);
+    let (walks, _, _) = crate::recalc::reach_probe();
+    let allocs = crate::recalc::reach_allocs();
+    assert!(walks >= 100, "the freeze's reachability checks ran: only {walks} walks");
+    assert!(allocs <= 8, "{allocs} fresh walk scratches allocated for {walks} walks");
+    // And the chain still settled against the published spills.
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + h2, 2.0 + h2), "F spills against the published H2");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+}
