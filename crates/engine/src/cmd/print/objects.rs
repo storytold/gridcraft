@@ -204,20 +204,20 @@ fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decode
 }
 
 /// Per-layout arguments drawing floating objects on one page.
-pub(super) struct ObjectPass<'a> {
+pub(super) struct ObjectPass<'a, 'b> {
     pub(super) wb: &'a Workbook,
     pub(super) si: usize,
     pub(super) sh: &'a Sheet,
-    pub(super) b: &'a Block,
-    pub(super) pics: &'a mut PicCache,
+    pub(super) b: &'b Block<'a>,
+    pub(super) pics: &'b mut PicCache,
     pub(super) hf_room: usize,
-    pub(super) shape_bounds: &'a [(f64, f64, f64, f64)],
+    pub(super) shape_bounds: &'b [(f64, f64, f64, f64)],
 }
 
 /// Draws charts, pictures, shapes and sparklines overlapping the body block of a page.
 /// `pics` memoizes decoded pictures for the whole render (one page at a time draws each
 /// picture again, but the decode happens once).
-pub(super) fn draw_objects(pg: &mut Page, pass: ObjectPass<'_>) {
+pub(super) fn draw_objects(pg: &mut Page, pass: ObjectPass<'_, '_>) {
     let ObjectPass { wb, si, sh, b, pics, hf_room, shape_bounds } = pass;
     let block = b.range();
     let (sx0, sy0) = (sh.col_left(block.start.col), sh.row_top(block.start.row));
