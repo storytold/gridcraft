@@ -3214,7 +3214,7 @@ fn shape_set3d_keeps_camera_fields_backdrop_and_stored_presets() {
         json!({
             "camera": {"preset": "legacyObliqueTopLeft", "fov": 45.0, "zoom": 1.5, "rotation": {"x": 10.0, "y": 20.0, "z": 30.0}},
             "light": {"rig": "twoPt", "direction": "tl"},
-            "backdrop": "<a:anchor x=\"1\" y=\"2\" z=\"3\"/>"
+            "backdrop": "<a:anchor x=\"1\" y=\"2\" z=\"3\"/><a:norm dx=\"0\" dy=\"0\" dz=\"1\"/><a:up dx=\"0\" dy=\"1\" dz=\"0\"/>"
         })
     };
     // `legacyObliqueTopLeft` and `twoPt` are DrawingML values the pane does not offer: an
@@ -3232,6 +3232,16 @@ fn shape_set3d_keeps_camera_fields_backdrop_and_stored_presets() {
     assert_eq!(scene.camera.zoom, Some(1.5));
     assert_eq!(scene.light.rig, "twoPt");
     assert!(scene.backdrop.as_deref().is_some_and(|b| b.contains("anchor")), "backdrop: {:?}", scene.backdrop);
+    for bad_backdrop in [
+        "<a:backdrop><a:anchor x=\"1\" y=\"2\" z=\"3\"/><a:norm dx=\"0\" dy=\"0\" dz=\"1\"/><a:up dx=\"0\" dy=\"1\" dz=\"0\"/></a:backdrop>",
+        "<a:anchor x=\"1\" y=\"2\" z=\"3\"/>",
+    ] {
+        let e = s
+            .execute("shape.set3D", json!({"id": id, "threeD": {"scene": {"backdrop": bad_backdrop}}}))
+            .expect_err("a backdrop the writer would drop must be refused")
+            .to_string();
+        assert!(e.contains("backdrop"), "{e}");
+    }
     // A value outside the DrawingML schema is still rejected.
     let e = s
         .execute("shape.set3D", json!({"id": id, "threeD": {"scene": {"light": {"rig": "chorus", "direction": "t"}}}}))

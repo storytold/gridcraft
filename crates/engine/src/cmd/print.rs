@@ -290,7 +290,11 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, bo
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
     let (lays, truncated) = layouts_limited(&d.wb, &opts);
-    let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
+    let total = lays.iter().map(|l| l.pages.len()).sum::<usize>();
+    let (first, last) = opts.page_span(total, cmd)?;
+    // The whole layout can be capped yet the selected page range can still be complete: only
+    // report truncation when the request has no upper bound or asks past the pages that exist.
+    let truncated = truncated && opts.to.is_none_or(|to| to > total);
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
     let warning = missing_font_warning(&pdf);

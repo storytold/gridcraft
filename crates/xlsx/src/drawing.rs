@@ -392,7 +392,12 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
     });
     f.rtl = ppr.is_some_and(|p| p.flag("rtl", false));
     f.no_wrap = body.child("bodyPr").is_some_and(|b| b.attr("wrap") == Some("none"));
-    let rpr = body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr")).or_else(|| body.kids("p").find_map(|p| p.child("endParaRPr")));
+    let has_runs = body.kids("p").any(|p| p.kids("r").next().is_some());
+    let rpr = body
+        .kids("p")
+        .flat_map(|p| p.kids("r"))
+        .find_map(|r| r.child("rPr"))
+        .or_else(|| if has_runs { None } else { body.kids("p").find_map(|p| p.child("endParaRPr")) });
     if let Some(r) = rpr {
         // `sz` is in hundredths of a point (100..=400000 in the schema).
         f.font_size = r.attr_f64("sz").filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(1.0, 4000.0) as f32);
@@ -508,6 +513,12 @@ fn backdrop_xml(b: &El) -> String {
         let _ = write!(s, "<a:{name}{attrs}/>");
     }
     s
+}
+
+/// Validates and normalizes the inner `a:backdrop` child XML (`a:anchor`, `a:norm`, `a:up`) that
+/// the XLSX writer persists. Returns `None` for anything the writer would drop on save.
+pub fn backdrop_fragment_xml(inner: &str) -> Option<String> {
+    sanitize_backdrop(inner)
 }
 
 /// The backdrop XML a save may emit: re-parsed first, so only structure the parser accepts is

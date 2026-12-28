@@ -185,9 +185,14 @@ fn flat_text_bounds(
     let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
     let k_min = fit_k(k, fit_to_page);
-    // The renderer wraps no-wrap text at 1,000,000 page points, which covers the most sheet
-    // pixels at the smallest fitted render scale.
-    let wrap = if fm.no_wrap { 1_000_000.0 / k_min as f32 } else { (w as f32 - 4.0).max(size) };
+    // The renderer wraps no-wrap text at 1,000,000 page points. A fitted page can end at scale
+    // 1.0, whose narrower wrap limit produces the most lines, so measure the bounds there.
+    let wrap = if fm.no_wrap {
+        let k_wrap = if fit_to_page { f64::from(PX_TO_PT) } else { k };
+        1_000_000.0 / k_wrap as f32
+    } else {
+        (w as f32 - 4.0).max(size)
+    };
     let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
     let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
     let height = wrapped.len() as f32 * size * 1.2;
@@ -378,9 +383,14 @@ fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             // Sheet pixels: the renderer's page-point size divided by k, so scale cancels.
             let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
             let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-            // The renderer wraps no-wrap text at 1,000,000 page points: at a fitted page's
-            // smallest render scale that covers the most sheet pixels.
-            let wrap = if fm.no_wrap { 1_000_000.0 / fit_k(k, fit_to_page) as f32 } else { (w as f32 - 4.0).max(size) };
+            // The renderer wraps no-wrap text at 1,000,000 page points; at a fitted page's largest
+            // scale (1.0) that limit is narrowest and produces the most lines.
+            let wrap = if fm.no_wrap {
+                let k_wrap = if fit_to_page { f64::from(PX_TO_PT) } else { k };
+                1_000_000.0 / k_wrap as f32
+            } else {
+                (w as f32 - 4.0).max(size)
+            };
             let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
             let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
             let height = wrapped.len() as f32 * size * 1.2;

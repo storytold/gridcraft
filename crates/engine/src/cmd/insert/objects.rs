@@ -416,8 +416,14 @@ fn parse_scene(v: &Json) -> Result<Scene3d> {
         }
     }
     // The pane (and any caller) passes the backdrop through as XML, so an edit to depth or
-    // rotation does not drop the imported backdrop.
-    scene.backdrop = shape_3d_text(o, "backdrop", "scene")?.map(str::to_string);
+    // rotation does not drop the imported backdrop. Validate it as the inner `a:backdrop` child
+    // fragment the writer persists, so a value XLSX would drop is refused instead of acknowledged.
+    scene.backdrop = match shape_3d_text(o, "backdrop", "scene")? {
+        None => None,
+        Some(raw) => Some(gridcraft_xlsx::backdrop_fragment_xml(raw).ok_or_else(|| {
+            bad("shape.set3D", "`threeD.scene.backdrop` must be the inner a:backdrop XML: one a:anchor (x,y,z), a:norm and a:up (dx,dy,dz)")
+        })?),
+    };
     Ok(scene)
 }
 

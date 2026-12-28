@@ -19,6 +19,7 @@ mod crypto;
 mod csv;
 mod document_properties;
 mod drawing;
+pub use drawing::backdrop_fragment_xml;
 mod extlist;
 mod feature_bags;
 mod fmla;

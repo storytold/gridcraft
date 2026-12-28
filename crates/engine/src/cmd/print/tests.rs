@@ -167,12 +167,13 @@ fn flat_text_outline_reach_scales_with_the_print_scale() {
 }
 
 #[test]
-fn fitted_no_wrap_text_measures_at_the_worst_render_scale() {
+fn fitted_no_wrap_text_measures_at_the_largest_render_scale() {
     use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
     let mut wb = Workbook::new();
     {
         let sh = wb.sheet_mut(0).unwrap();
         sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::Number(1.0));
+        sh.print.scale = 50;
         sh.shapes.push(Shape {
             id: 1,
             kind: ShapeKind::TextBox,
@@ -188,7 +189,7 @@ fn fitted_no_wrap_text_measures_at_the_worst_render_scale() {
     let fitted = super::layout::print_range_with(wb.sheet(0).unwrap(), true).unwrap();
     let plain = super::layout::print_range_with(wb.sheet(0).unwrap(), false).unwrap();
     assert_eq!(fitted.start, plain.start);
-    assert!(fitted.end.row < plain.end.row, "fitted no-wrap measures at the 10% scale: fitted={fitted:?} plain={plain:?}");
+    assert!(fitted.end.row > plain.end.row, "fitted no-wrap measures at scale 1.0's narrower wrap limit: fitted={fitted:?} plain={plain:?}");
 }
 
 #[test]
@@ -1880,6 +1881,11 @@ fn hostile_settings_never_panic_and_cap_pages() {
     assert_eq!(one["truncated"], true, "a single-page preview must say the same");
     let r = s.execute("file.exportPdf", json!({})).unwrap();
     assert_eq!(r["pages"], MAX_PAGES);
+    assert_eq!(r["truncated"], true, "an unbounded export of a capped layout is incomplete");
+    let one = s.execute("file.exportPdf", json!({"from": 1, "to": 1})).unwrap();
+    assert_eq!((one["pages"].as_u64(), one["truncated"].as_bool()), (Some(1), Some(false)), "the selected one-page output is complete");
+    let beyond = s.execute("file.exportPdf", json!({"from": 1, "to": MAX_PAGES as u64 + 1})).unwrap();
+    assert_eq!(beyond["truncated"], true, "a request past the capped layout is incomplete");
     // Over, then down stops at the cap as well, along the first row of pages.
     s.execute("pageLayout.pageSetup", json!({"pageOrder": "overThenDown"})).unwrap();
     let pv = s.execute("file.printPreview", json!({})).unwrap();

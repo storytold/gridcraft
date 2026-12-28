@@ -164,7 +164,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "3-D Format",
             ["Shape Format"],
             None,
-            "{id, threeD?: {format?: {bevelTop?: {width?, height?, preset?}, bevelBottom?, material?, extrusionHeight?, contourWidth?, z?}, scene?: {camera?: {preset?, fov? (degrees), zoom? (0.1..10, 1 = 100%), rotation?: {x?, y?, z?}}, light?: {rig?, direction?, rotation?}, backdrop? (the a:backdrop XML)} | null}",
+            "{id, threeD?: {format?: {bevelTop?: {width?, height?, preset?}, bevelBottom?, material?, extrusionHeight?, contourWidth?, z?}, scene?: {camera?: {preset?, fov? (degrees), zoom? (0.1..10, 1 = 100%), rotation?: {x?, y?, z?}}, light?: {rig?, direction?, rotation?}, backdrop? (a:backdrop child XML: a:anchor, a:norm, a:up)} | null}",
             has_doc,
             shape_set_3d
         ),
