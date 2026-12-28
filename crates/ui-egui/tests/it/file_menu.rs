@@ -169,6 +169,7 @@ fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
 #[test]
 fn a_truncated_print_preview_shows_a_persistent_warning() {
     let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "near"})).unwrap();
     h.state_mut().run("cell.set", serde_json::json!({"cell": "XFD1048576", "input": "far"})).unwrap();
     h.state_mut().run("ui.backstage", serde_json::json!({"page": "print"})).unwrap();
     h.run_steps(3);
