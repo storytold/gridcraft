@@ -2552,6 +2552,19 @@ fn checking_a_macro_does_not_call_the_ink_to_math_recognizer() {
         "Check asks for inference permission before running anything: {c}"
     );
     assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "Check must leave the workbook unchanged");
+    // Approve the macro, then check again: the approved dry run reaches the previewable gate and
+    // must still stop before sending anything, leaving a partial footprint at step 1.
+    let (doc, fingerprint) = {
+        let d = s.doc().unwrap();
+        let m = d.wb.macros.iter().find(|m| m.name == "Math").unwrap();
+        (d.uid, crate::macros::fingerprint(m))
+    };
+    s.macro_approvals.insert((doc, fingerprint));
+    let c = s.execute("macro.check", json!({"name": "Math"})).unwrap();
+    assert_eq!(calls.0.load(Ordering::SeqCst), 0, "the approved dry run must not call the recognizer: {c}");
+    assert_eq!(c["footprint"]["partial"]["step"], json!("1"), "{c}");
+    assert_eq!(c["footprint"]["partial"]["reason"], json!("draw.inkToMath sends ink to the handwriting recognizer"), "{c}");
+    assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "approved Check must leave the workbook unchanged");
 }
 
 #[test]
