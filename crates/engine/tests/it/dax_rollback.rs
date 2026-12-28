@@ -584,6 +584,50 @@ fn an_older_permanent_row_snapshot_does_not_block_a_type_restore() {
     assert_eq!(column(&state, "T", "K")["type"], json!("Int64"), "the type came back: {state}");
 }
 
+/// A rename association finds the renamed measure by its target name even after another document
+/// deleted a sibling and shifted its index (CodeRabbit, #3412).
+#[test]
+fn a_rename_claim_finds_the_renamed_measure_by_name_after_a_sibling_is_deleted() {
+    let two = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],"relationships":[],"measures":[{"name":"P","formula":"1","table":"Sales"},{"name":"M","formula":"1","table":"Sales"}]}"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, two);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.updateMeasure", json!({"name": "M", "new_name": "N"})).expect("A renames M to N");
+    s.new_workbook();
+    s.execute("dataModel.deleteMeasure", json!({"name": "P"})).expect("B deletes P");
+    s.execute("dataModel.updateMeasure", json!({"name": "N", "new_name": "N"})).expect("B claims N");
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert_eq!(measure(&state, "N")["formula"], json!("1"), "the renamed measure stayed: {state}");
+    assert_eq!(measure(&state, "M"), Json::Null, "the old name did not come back: {state}");
+    assert_eq!(measure(&state, "P"), Json::Null, "the deleted sibling stayed deleted: {state}");
+}
+
+/// A joint restore whose cycle restores an accepted type/row pair succeeds even when the loader
+/// accepted a row that the original declared type rejects (CodeRabbit, #3412).
+#[test]
+fn a_joint_restore_accepts_a_cycle_restored_type_for_an_accepted_row() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"Int64"},{"name":"B","data_type":"DateTime"},{"name":"N","data_type":"Int64"}],"date_column":"B","rows":[["bad",{"$dateTime":45292},1],["worse",{"$dateTime":45293},1]]}],"relationships":[],"measures":[]}"#,
+    );
+    let g = s.group_begin("G").expect("group G");
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"DateTime"},{"name":"B","data_type":"String"},{"name":"N","data_type":"Int64"}],"date_column":"A","rows":[[{"$dateTime":45292},"x",5],[{"$dateTime":45293},"y",5]]}],"relationships":[],"measures":[]}"#,
+    );
+    s.group_rollback(g).expect("roll back G");
+    let state = status(&mut s);
+    assert_eq!(state["tables"][0]["date_column"], json!("B"), "the original mark came back: {state}");
+    assert_eq!(state["tables"][0]["columns"][0]["type"], json!("Int64"), "column A's original type came back: {state}");
+    assert_eq!(state["tables"][0]["columns"][1]["type"], json!("DateTime"), "column B's original type came back: {state}");
+    let total = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[N])"})).expect("evaluate").clone();
+    assert_eq!(total["value"].as_f64(), Some(2.0), "the original rows came back: {total}");
+}
+
 /// A joint restore does not overwrite a summarization rule a later document assigned
 /// (CodeRabbit, #3412).
 #[test]

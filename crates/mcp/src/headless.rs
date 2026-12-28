@@ -84,7 +84,14 @@ impl Backend for Headless {
                 self.execute(target, &id, p)
             }
             "engine.commands" => Ok(self.commands(&params)),
-            "engine.journal" => Ok(Value::Array(self.session.journal.iter().map(|(id, p)| json!({"command": id, "params": p})).collect())),
+            "engine.journal" => Ok(Value::Array(
+                self.session
+                    .journal
+                    .iter()
+                    .filter(|(id, p)| gridcraft_engine::cmd::journal_replayable(id, p))
+                    .map(|(id, p)| json!({"command": id, "params": p}))
+                    .collect(),
+            )),
             m if m.starts_with("ui.") || m.starts_with("app.screenshot") => Err(format!("{m}: {NO_UI}")),
             // Read-only engine methods (`document.inspect`, `sheet.read`, `cell.get`, …) are
             // commands with the same id.

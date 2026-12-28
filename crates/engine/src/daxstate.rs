@@ -661,8 +661,9 @@ impl Writes {
     fn claimed_name_blocker(&self, change: &Change, model: &Option<DataModel>) -> Option<Blocker> {
         let target = change.rename_to.as_deref()?;
         let Entity::Measure(Some(removed)) = &change.before else { return None };
-        let occupant = model.as_ref()?.measures.get(change.at)?;
-        if !occupant.name.eq_ignore_ascii_case(target) || occupant.name.eq_ignore_ascii_case(&removed.name) {
+        let model = model.as_ref()?;
+        let occupant = &model.measures[model.measure_index(target)?];
+        if occupant.name.eq_ignore_ascii_case(&removed.name) {
             return None;
         }
         let mut wait: Option<u64> = None;
@@ -1310,8 +1311,11 @@ impl Writes {
                         continue;
                     }
                     let key = Key::ColumnType(candidate_table.name.to_ascii_lowercase(), column.name.to_ascii_lowercase());
+                    if cycle.iter().any(|member| member.key == key) {
+                        continue;
+                    }
                     let current_type = self.current.get(&key).copied().unwrap_or(0);
-                    if cycle.iter().any(|member| member.key == key) || current_type > pending.write {
+                    if current_type > pending.write {
                         return false;
                     }
                 }

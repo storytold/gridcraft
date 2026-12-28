@@ -128,6 +128,16 @@ pub fn journal_params(id: &str, params: &Json) -> Json {
     }
 }
 
+/// Whether a journal entry can be replayed. A `dataModel.load` whose source was stripped out
+/// cannot: replaying it would fail for the missing `path`/`json`/`model`, so an exported replay
+/// stream leaves it out instead of presenting it as a replayable command (CodeRabbit, #3412).
+pub fn journal_replayable(id: &str, params: &Json) -> bool {
+    if id != "dataModel.load" {
+        return true;
+    }
+    ["path", "json", "model"].iter().any(|key| params.get(*key).is_some_and(|value| !value.is_null()))
+}
+
 pub fn always(_: &Session) -> std::result::Result<(), String> {
     Ok(())
 }

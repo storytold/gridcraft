@@ -45,6 +45,8 @@ fn the_journal_does_not_retain_inline_model_rows() {
         params.get("json").is_none() && params.get("model").is_none() && params.get("path").is_none(),
         "the model sources stay out of the journal: {params}"
     );
+    assert!(!gridcraft_engine::cmd::journal_replayable(&id, &params), "an exported replay stream omits the redacted load");
+    assert!(gridcraft_engine::cmd::journal_replayable("cell.set", &json!({"cell": "A1"})));
     let replay = s.execute(&id, params).expect_err("the redacted journal entry cannot load a file");
     assert!(replay.to_string().contains("needs `path`, `json` or `model`"), "{replay}");
     let _ = std::fs::remove_file(&path);

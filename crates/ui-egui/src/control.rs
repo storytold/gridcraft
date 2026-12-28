@@ -314,7 +314,14 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             }
             ok(Json::Array(filter_commands(v, s("search"))))
         }
-        "engine.journal" => ok(json!(app.session.journal.iter().map(|(id, p)| json!({"command": id, "params": p})).collect::<Vec<_>>())),
+        "engine.journal" => ok(json!(
+            app.session
+                .journal
+                .iter()
+                .filter(|(id, p)| gridcraft_engine::cmd::journal_replayable(id, p))
+                .map(|(id, p)| json!({"command": id, "params": p}))
+                .collect::<Vec<_>>()
+        )),
         "document.inspect" | "sheet.read" | "cell.get" | "selection.stats" => wrap(direct(app, method, p, false)),
         "ui.inspect" => ok(inspect(app, ctx)),
         "ui.ribbon" => {
