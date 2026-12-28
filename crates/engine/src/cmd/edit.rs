@@ -210,13 +210,12 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
+        crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &cur_wb, &d.wb);
         // Only the step count bounds the redo history, not the byte budget: undoing moves
         // snapshots that already exist, but the bulk of a step (a whole-column border) is charged
         // to its snapshot only once it is undone, so the budget would drop the latest steps and
         // redoing everything would not give the workbook back (#3865). A new edit clears it.
         crate::push_history_with_budget(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, usize::MAX);
-        // Each step, as separate requests would: a grant whose range a middle step removes goes.
-        crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &d.wb);
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
@@ -245,9 +244,8 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         d.selection = e.selection;
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
+        crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &cur_wb, &d.wb);
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
-        // Each step, as separate requests would: a grant whose range a middle step removes goes.
-        crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &d.wb);
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);

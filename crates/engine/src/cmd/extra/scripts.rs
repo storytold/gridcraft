@@ -111,7 +111,7 @@ pub(super) fn trust_scripts(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Whether step `id` with `params` takes cells from the session clipboard: not `edit.paste` of explicit
 /// text that differs from it (that pastes the text, see `edit::clipboard::paste`).
-fn reads_clipboard(s: &Session, id: &str, params: &Json) -> bool {
+pub(crate) fn reads_clipboard(s: &Session, id: &str, params: &Json) -> bool {
     if !CLIPBOARD_READERS.contains(&id) {
         return false;
     }
@@ -164,11 +164,14 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
     let home = d_uid(s)?;
     let journal_parent = s.journal_nesting;
     s.journal_nesting = s.journal_nesting.saturating_add(1);
-    let saved = s.doc().ok().map(|d| (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.undo.clone(), d.redo.clone()));
+    let saved =
+        s.doc().ok().map(|d| (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.undo.clone(), d.redo.clone(), d.unlocked_ranges.clone()));
+    let previous_home = s.script_home.replace(home);
     let run = run_steps(s, &steps, home);
+    s.script_home = previous_home;
     s.journal_nesting = journal_parent;
     if run.is_err()
-        && let Some((uid, wb, saved_mark, selection, undo, redo)) = saved
+        && let Some((uid, wb, saved_mark, selection, undo, redo, grants)) = saved
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {
         // A step failed: the steps before it are taken back, with the history they made.
@@ -180,6 +183,7 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         d.selection = selection;
         d.undo = undo;
         d.redo = redo;
+        d.unlocked_ranges = grants;
         d.calc.rebuild(&d.wb);
         d.revision += 1;
     }
@@ -206,9 +210,6 @@ fn run_steps(s: &mut Session, steps: &[Json], home: u64) -> Result<RanSteps> {
         let id = st["command"].as_str().unwrap_or("");
         if id.starts_with("automate.") {
             continue;
-        }
-        if reads_clipboard(s, id, &st["params"]) && s.clipboard.as_ref().is_some_and(|c| c.doc_uid != home) {
-            return Err(bad("automate.runScript", format!("scripts can't run `{id}` on cells copied from another workbook")));
         }
         let before = s.ui_requests.len();
         let wb_before = s.doc().ok().map(|d| (d.uid, d.wb.clone()));

@@ -651,6 +651,8 @@ pub struct Session {
     /// on, for the recorder to keep with that step (see [`record::Recorder::ran`]); taken by the
     /// recording hook.
     pub(crate) script_ran: Option<Vec<(String, Json)>>,
+    /// The workbook whose script is running, including commands dispatched by a button.
+    pub(crate) script_home: Option<u64>,
     /// Macros the person allowed to run in this session: (document uid, the macro's content as
     /// canonical JSON, from [`macros::fingerprint`]).
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
@@ -1007,6 +1009,12 @@ impl Session {
     /// unless an undo group is open on the document (the group then makes the step).
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
+        if let Some(home) = self.script_home
+            && self.clipboard.as_ref().is_some_and(|c| c.doc_uid != home)
+            && cmd::extra::reads_clipboard(self, id, &params)
+        {
+            return Err(cmd::bad("automate.runScript", format!("scripts can't run `{id}` on cells copied from another workbook")));
+        }
         let (spec, query) = self.prepare_command(id)?;
         // Independent preference commands during a paused debug run must survive
         // a later macro rollback. Steps execute with the debugger's machine out.

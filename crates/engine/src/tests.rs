@@ -9584,6 +9584,23 @@ fn an_edit_range_grant_does_not_outlive_its_sheet_name() {
 }
 
 #[test]
+fn edit_range_grants_follow_rollback_and_definition_changes() {
+    let mut s = s();
+    s.execute("review.allowEditRanges", json!({"action": "add", "title": "Kept", "range": "C5", "password": "example"})).unwrap();
+    s.execute("review.allowEditRanges", json!({"action": "unlock", "title": "Kept", "password": "example"})).unwrap();
+    let grants = s.doc().unwrap().unlocked_ranges.clone();
+    assert!(!grants.is_empty());
+    let steps = json!({"commands": [
+        {"command": "sheet.rename", "params": {"name": "Other"}},
+        {"command": "cell.set", "params": {"cell": "?", "input": "x"}}
+    ]});
+    assert!(s.execute("automate.runScript", steps).is_err());
+    assert_eq!(s.doc().unwrap().unlocked_ranges, grants);
+    s.execute("review.allowEditRanges", json!({"action": "modify", "title": "Kept", "range": "C5", "password": "new"})).unwrap();
+    assert!(s.doc().unwrap().unlocked_ranges.is_empty());
+}
+
+#[test]
 fn undo_drops_the_grant_of_a_range_it_removes() {
     let mut s = s();
     s.execute("review.allowEditRanges", json!({"action": "add", "title": "Kept", "range": "C5", "password": "example"})).unwrap();

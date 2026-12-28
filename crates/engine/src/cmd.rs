@@ -505,15 +505,20 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     }
     // A grant to edit a protected range belongs to the sheet and range it was given for: a sheet that
     // was renamed, deleted or replaced by another of the same name no longer carries it.
-    purge_unlock_grants(&mut d.unlocked_ranges, &wb);
+    purge_unlock_grants(&mut d.unlocked_ranges, &d.wb, &wb);
     d.wb = std::sync::Arc::new(wb);
     d.selection = sel;
     Ok(r)
 }
 
-/// Drops the grants to edit protected ranges whose sheet name or range title `wb` no longer has.
-pub(crate) fn purge_unlock_grants(grants: &mut Vec<(String, String)>, wb: &Workbook) {
-    grants.retain(|(sheet, title)| wb.sheets.iter().any(|sh| sh.name == *sheet && sh.edit_ranges.iter().any(|r| r.title == *title)));
+/// Only an unchanged range definition can keep its grant across an edit or history step.
+pub(crate) fn purge_unlock_grants(grants: &mut Vec<(String, String)>, before: &Workbook, wb: &Workbook) {
+    grants.retain(|(sheet, title)| {
+        let Some(old) = before.sheets.iter().find(|sh| sh.name == *sheet).and_then(|sh| sh.edit_ranges.iter().find(|r| r.title == *title)) else {
+            return false;
+        };
+        wb.sheets.iter().any(|sh| sh.name == *sheet && sh.edit_ranges.contains(old))
+    });
 }
 
 /// "Set precision as displayed": a number typed, pasted or reformatted is stored as its format
