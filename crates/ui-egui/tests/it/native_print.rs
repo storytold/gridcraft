@@ -403,7 +403,7 @@ fn the_print_views_page_fields_set_the_range_and_the_preview_follows() {
 /// Export › Create PDF exports the page range typed under it.
 fn create_pdf_exports_the_page_range_under_it() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     let dir = std::env::temp_dir().join(format!("gridcraft-export-range-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let target = dir.join("Range.pdf");
