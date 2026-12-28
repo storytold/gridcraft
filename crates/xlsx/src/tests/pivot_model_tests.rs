@@ -1766,3 +1766,84 @@ fn the_model_part_counts_toward_the_preserved_part_budget() {
     assert!(matches!(err, IoError::TooLarge(_)), "{err:?}");
     write_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect("the same workbook fits without a new model part");
 }
+
+/// A custom format code is registered once and both values reuse its deterministic id
+/// (CodeRabbit, #3412).
+#[test]
+fn custom_value_formats_share_one_ordered_id_lookup() {
+    let mut spec = spec();
+    spec.values = vec![
+        ModelPivotValue { measure: "Total Amount".into(), caption: "A".into(), number_format: Some("0.000".into()) },
+        ModelPivotValue { measure: "Total Amount".into(), caption: "B".into(), number_format: Some("0.000".into()) },
+        ModelPivotValue { measure: "Total Amount".into(), caption: "C".into(), number_format: Some("0.0000".into()) },
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert_eq!(table.matches("numFmtId=\"164\"").count(), 2, "{table}");
+    assert_eq!(table.matches("numFmtId=\"165\"").count(), 1, "{table}");
+}
+
+/// Appending the model connection must not push a connections part past the reader's element
+/// limit: the part is refused before it is stored (CodeRabbit, #3412).
+#[test]
+fn a_connections_part_over_the_element_limit_is_refused() {
+    let mut wb = workbook();
+    let mut kept = String::from(
+        "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"4\" name=\"Query - Sales\" type=\"1\"/>",
+    );
+    kept.push_str(&"<p/>".repeat(crate::xml::MAX_XML_NODES - 2));
+    kept.push_str("</connections>");
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut spec = spec();
+    spec.connection_id = 7;
+    let err = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).expect_err("the patched part exceeds the node limit");
+    assert!(matches!(err, IoError::Format(_)), "{err:?}");
+    assert!(err.to_string().contains("element limit"), "{err}");
+    let preserved = wb.preserved.as_ref().expect("the kept part stands");
+    assert_eq!(preserved.parts[0].data.len(), kept.len(), "the over-limit part was not stored");
+}
+
+/// Replacing the model removes an old model extension when the replacement cannot be declared
+/// (CodeRabbit, #3412).
+#[test]
+fn a_replacement_model_without_connections_removes_the_old_model_extension() {
+    let mut wb = workbook();
+    write_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), Some(b"old model")).unwrap();
+    let replacement = ModelPivotSpec {
+        name: "ModelPivot".into(),
+        cache_id: 1,
+        connection_id: 1,
+        tables: vec![ModelPivotTable { name: "New".into(), connection: String::new(), columns: vec![column("C", "C", ModelPivotDataType::Text)] }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+        row_fields: vec![field("New", "C")],
+        row_members: vec![vec![ModelPivotScalar::Text("x".into())]],
+        column_fields: Vec::new(),
+        column_members: Vec::new(),
+        filters: Vec::new(),
+        values: Vec::new(),
+        layout: ModelPivotLayout::Tabular,
+        row_subtotals: true,
+        column_subtotals: false,
+        subtotal_top: false,
+        grand_totals: true,
+        style: None,
+    };
+    let report = vec![vec![Value::text("C")], vec![Value::text("x")]];
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &replacement, &report, Some(b"new model")).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    let workbook_xml = text(&parts, "xl/workbook.xml");
+    assert!(!workbook_xml.contains("<x15:dataModel>"), "the old model extension was removed: {workbook_xml}");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    let table_names: Vec<&str> = pivots[0].spec.tables.iter().map(|table| table.name.as_str()).collect();
+    assert_eq!(table_names, ["New"], "only the replacement model's table is described");
+}

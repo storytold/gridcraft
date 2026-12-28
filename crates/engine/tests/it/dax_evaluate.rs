@@ -31,12 +31,37 @@ fn an_exact_large_integer_joins_the_same_through_the_index_and_a_filtered_scan()
     assert_eq!(scanned, indexed, "the scanned lookup must agree with the indexed one");
 }
 
-/// The journal keeps the command, not the inline model rows it loaded (CodeRabbit, #3412).
+/// The journal keeps the command, not the inline model rows it loaded or the path it read
+/// (CodeRabbit, #3412): replaying the entry cannot load a different model from the file.
 #[test]
 fn the_journal_does_not_retain_inline_model_rows() {
+    let path = std::env::temp_dir().join(format!("gridcraft-3412-model-{}.json", std::process::id()));
+    std::fs::write(&path, r#"{"tables":[],"relationships":[],"measures":[]}"#).expect("write other model");
     let mut s = Session::new();
-    s.execute("dataModel.load", json!({"json": MODEL})).expect("load model");
+    s.execute("dataModel.load", json!({"json": MODEL, "path": path.to_string_lossy()})).expect("load model");
     let (id, params) = s.journal.iter().rev().find(|(id, _)| id == "dataModel.load").cloned().expect("the load is journaled");
     assert_eq!(id, "dataModel.load");
-    assert!(params.get("json").is_none() && params.get("model").is_none(), "the inline model payload stays out of the journal: {params}");
+    assert!(
+        params.get("json").is_none() && params.get("model").is_none() && params.get("path").is_none(),
+        "the model sources stay out of the journal: {params}"
+    );
+    let replay = s.execute(&id, params).expect_err("the redacted journal entry cannot load a file");
+    assert!(replay.to_string().contains("needs `path`, `json` or `model`"), "{replay}");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A recorded inline model load loses its payload in the journal filter; it must not become a
+/// macro step that fails on playback (CodeRabbit, #3412).
+#[test]
+fn a_redacted_inline_model_load_is_skipped_by_the_recorder() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("macro.record", json!({})).expect("start recording");
+    s.execute("dataModel.load", json!({"json": MODEL})).expect("load model");
+    let stopped = s.execute("macro.record", json!({"stop": true, "name": "Clean"})).expect("stop recording");
+    assert_eq!(stopped["steps"], json!(0), "the redacted load is not a playable step: {stopped}");
+    assert!(
+        stopped["skipped"].as_array().is_some_and(|items| items.iter().any(|item| item == "dataModel.load")),
+        "the redacted load is reported in skipped: {stopped}"
+    );
 }

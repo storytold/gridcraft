@@ -310,6 +310,10 @@ fn time_formats() {
     assert_eq!(f("hh:mm", 0.75), "18:00");
     assert_eq!(f("[h]:mm", 1.5), "36:00");
     assert_eq!(f("[h]:mm:ss", 2.25), "54:00:00");
+    // An elapsed token keeps the clock hour wrapped at 24h, while its own total stays unbounded.
+    assert_eq!(f("[m] hh:mm", 1.25), "1800 06:00");
+    assert_eq!(f("h AM/PM [m]", 1.25), "6 AM 1800");
+    assert_eq!(f("[h]:mm", 1.25), "30:00");
     assert_eq!(f("[mm]:ss", 1.0 / 24.0), "60:00");
     assert_eq!(f("[s]", 1.0 / 1440.0), "60");
     assert_eq!(f("mm:ss.0", 61.2 / 86400.0), "01:01.2");

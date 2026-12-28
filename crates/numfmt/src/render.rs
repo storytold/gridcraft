@@ -136,7 +136,9 @@ pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSy
     let elapsed_section =
         sec.toks.iter().any(|t| matches!(t, Tok::Date(d) if matches!(d, DatePart::ElapsedH(_) | DatePart::ElapsedM(_) | DatePart::ElapsedS(_))));
     let (hour, minute, second, milli) = if elapsed_section {
-        (elapsed_total_ms / 3_600_000, (elapsed_total_ms / 60_000) % 60, (elapsed_total_ms / 1000) % 60, elapsed_total_ms % 1000)
+        // Ordinary clock tokens (`hh`, AM/PM) wrap at 24 hours; elapsed totals stay unbounded in
+        // their own `[h]`/`[m]`/`[s]` arms (CodeRabbit, #3412).
+        ((elapsed_total_ms / 3_600_000) % 24, (elapsed_total_ms / 60_000) % 60, (elapsed_total_ms / 1000) % 60, elapsed_total_ms % 1000)
     } else {
         (ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
     };

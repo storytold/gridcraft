@@ -113,14 +113,14 @@ pub fn is_secret_param(key: &str) -> bool {
 
 /// The params as the journal records them: secret params are left out, so a password never
 /// reaches the journal dialog, `engine.journal` or a recorded script (saved in the workbook).
-/// An inline `dataModel.load` payload (the whole model, rows included) is left out too: the
-/// journal and a recording keep the command, not the session's model rows (CodeRabbit, #3412).
-/// Replaying such an entry runs the command without that param.
+/// A `dataModel.load` source (`path`, `json` or `model`) is left out too: the journal and a
+/// recording keep the command, not the session's model rows or the file it read. Replaying such
+/// an entry fails for the missing source instead of loading a different model (CodeRabbit, #3412).
 pub fn journal_params(id: &str, params: &Json) -> Json {
     match params {
         Json::Object(o) => Json::Object(
             o.iter()
-                .filter(|(k, _)| !is_secret_param(k) && !(id == "dataModel.load" && matches!(k.as_str(), "json" | "model")))
+                .filter(|(k, _)| !is_secret_param(k) && !(id == "dataModel.load" && matches!(k.as_str(), "json" | "model" | "path")))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
         ),

@@ -62,8 +62,13 @@ pub fn writes_file(id: &str, params: &Json) -> bool {
 /// runner checks the parameters both as written and as resolved.
 pub fn macro_policy(id: &str, params: &Json, trust: Trust) -> Policy {
     let has_path = params.get("path").is_some_and(|p| !p.is_null());
-    if id == "dataModel.load" && (params.get("json").is_some_and(|p| !p.is_null()) || params.get("model").is_some_and(|p| !p.is_null())) {
-        return Policy::Deny("macros cannot load an inline model".into());
+    if id == "dataModel.load" {
+        if params.get("json").is_some_and(|p| !p.is_null()) || params.get("model").is_some_and(|p| !p.is_null()) {
+            return Policy::Deny("macros cannot load an inline model".into());
+        }
+        if !has_path {
+            return Policy::Deny("dataModel.load needs `path`, `json` or `model`".into());
+        }
     }
     let base = if EXPORTS.contains(&id) {
         if has_path { Policy::NeedsPermission("writes a file".into()) } else { Policy::Allow }
@@ -135,9 +140,13 @@ mod tests {
             assert!(matches!(macro_policy(id, &path, Trust::FromFile), Policy::NeedsPermission(_)), "{id}");
         }
         // Without a path they touch no file.
-        for id in ["data.getData", "dataModel.load", "insert.picture", "file.exportPdf", "file.saveBytes", "file.printPreview"] {
+        for id in ["data.getData", "insert.picture", "file.exportPdf", "file.saveBytes", "file.printPreview"] {
             assert_eq!(macro_policy(id, &none, Trust::Local), Policy::Allow, "{id}");
             assert_eq!(macro_policy(id, &json!({"path": null}), Trust::Local), Policy::Allow, "{id}");
+        }
+        // A dataModel.load without any source cannot replay, and inline sources are refused above.
+        for params in [json!({}), json!({"path": null})] {
+            assert!(matches!(macro_policy("dataModel.load", &params, Trust::Local), Policy::Deny(_)), "{params}");
         }
         // A path that is blank or a token still touches a file once the step runs.
         for path in [json!(""), json!(" "), json!({"$ref": "Input"}), json!("{{Input}}.csv"), json!(1)] {

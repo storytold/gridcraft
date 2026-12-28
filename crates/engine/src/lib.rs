@@ -1148,6 +1148,9 @@ impl Session {
         let mut changes = daxstate::model_changes(&before, self.dax_model.as_ref());
         if let Some(after) = self.dax_model.as_ref() {
             for target in explicit {
+                if let daxstate::ExplicitModel::MeasureName(name) = target {
+                    daxstate::mark_measure_rename(&before, after, name, &mut changes);
+                }
                 if changes.iter().any(|change| change.is_explicit_model(target)) {
                     continue;
                 }

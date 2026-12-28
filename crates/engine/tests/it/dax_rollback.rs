@@ -506,3 +506,63 @@ fn an_equal_name_measure_claim_blocks_a_rename_but_not_a_formula_rollback() {
     assert_eq!(measure(&state, "Grand")["name"], json!("Grand"), "B's name claim kept the rename: {state}");
     assert_eq!(measure(&state, "Total"), Json::Null, "the old name did not come back: {state}");
 }
+
+/// A later independent measure at a deleted measure's position is not a rename: restoring the
+/// deleted measure must not be blocked by an equal-name claim on the new measure.
+#[test]
+fn an_independent_measure_at_a_deleted_measures_position_does_not_block_its_restore() {
+    let one = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],"relationships":[],"measures":[{"name":"M","formula":"1","table":"Sales"}]}"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, one);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.deleteMeasure", json!({"name": "M"})).expect("A deletes M");
+    s.new_workbook();
+    s.execute("dataModel.addMeasure", json!({"name": "N", "formula": "1", "table": "Sales"})).expect("B adds N");
+    s.execute("dataModel.updateMeasure", json!({"name": "N", "new_name": "N"})).expect("B claims N");
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert_eq!(measure(&state, "M")["formula"], json!("1"), "the deleted measure came back: {state}");
+    assert_eq!(measure(&state, "N")["formula"], json!("1"), "the independent measure stayed: {state}");
+}
+
+/// A name-claim inverse cannot overwrite a formula a later document assigned (CodeRabbit, #3412).
+#[test]
+fn a_name_claim_rollback_does_not_restore_the_claimed_measures_formula() {
+    let one = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],"relationships":[],"measures":[{"name":"M","formula":"0","table":"Sales"}]}"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, one);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.updateMeasure", json!({"name": "M", "new_name": "M", "formula": "1"})).expect("A claims M and edits its formula");
+    s.new_workbook();
+    s.execute("dataModel.updateMeasure", json!({"name": "M", "formula": "1"})).expect("B assigns the same formula");
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert_eq!(measure(&state, "M")["formula"], json!("1"), "the later formula stands: {state}");
+    assert_eq!(measure(&state, "M")["name"], json!("M"), "the name stayed claimed: {state}");
+}
+
+/// A joint restore must not put string values under a column type a later document declared
+/// (CodeRabbit, #3412).
+#[test]
+fn a_joint_restore_keeps_a_surviving_column_type_constraint() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"String"},{"name":"B","data_type":"DateTime"},{"name":"C","data_type":"String"}],"date_column":"B","rows":[["bad",{"$dateTime":45292},"bad"],["worse",{"$dateTime":45293},"bad"]]}],"relationships":[],"measures":[]}"#,
+    );
+    let g = s.group_begin("G").expect("group G");
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"T","columns":[{"name":"A","data_type":"DateTime"},{"name":"B","data_type":"String"},{"name":"C","data_type":"String"}],"date_column":"A","rows":[[{"$dateTime":45292},"x",1],[{"$dateTime":45293},"y",2]]}],"relationships":[],"measures":[]}"#,
+    );
+    s.new_workbook();
+    s.execute("dataModel.setColumnType", json!({"table": "T", "column": "C", "data_type": "Int64"})).expect("C becomes Int64");
+    s.group_rollback(g).expect("roll back G");
+    let state = status(&mut s);
+    assert_eq!(column(&state, "T", "C")["type"], json!("Int64"), "the later type stands: {state}");
+    let sum = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[C])"})).expect("evaluate").clone();
+    assert_eq!(sum["value"].as_f64(), Some(3.0), "the numeric C values stayed: {sum}");
+}

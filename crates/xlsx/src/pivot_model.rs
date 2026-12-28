@@ -896,19 +896,30 @@ fn builtin_num_fmt_code(id: u32) -> Option<&'static str> {
 
 /// Custom value formats this pivot definition refers to, with ids in the custom range. The part's
 /// `num_fmts` maps these ids to codes; the styles writer renumbers them into `styles.xml`.
-fn custom_formats(spec: &ModelPivotSpec) -> Vec<(u32, String)> {
-    let mut out: Vec<(u32, String)> = Vec::new();
+struct CustomFormats {
+    ordered: Vec<(u32, String)>,
+    ids: HashMap<String, u32>,
+}
+
+fn custom_formats(spec: &ModelPivotSpec) -> CustomFormats {
+    let mut ordered: Vec<(u32, String)> = Vec::new();
+    let mut ids: HashMap<String, u32> = HashMap::new();
     for value in &spec.values {
         let Some(code) = value.number_format.as_deref().filter(|code| !code.trim().is_empty()) else { continue };
-        if builtin_num_fmt(code).is_none() && !out.iter().any(|(_, existing)| existing == code) {
-            out.push((164 + out.len() as u32, code.to_string()));
+        if builtin_num_fmt(code).is_some() {
+            continue;
+        }
+        if let std::collections::hash_map::Entry::Vacant(slot) = ids.entry(code.to_string()) {
+            let id = 164 + ordered.len() as u32;
+            slot.insert(id);
+            ordered.push((id, code.to_string()));
         }
     }
-    out
+    CustomFormats { ordered, ids }
 }
 
 /// The `<dataFields>` element, including each value's own caption and format.
-fn data_fields_xml(spec: &ModelPivotSpec, custom: &[(u32, String)], field_index: &impl Fn(&str, &str) -> Option<usize>) -> String {
+fn data_fields_xml(spec: &ModelPivotSpec, custom: &CustomFormats, field_index: &impl Fn(&str, &str) -> Option<usize>) -> String {
     if spec.values.is_empty() {
         return String::new();
     }
@@ -919,7 +930,7 @@ fn data_fields_xml(spec: &ModelPivotSpec, custom: &[(u32, String)], field_index:
             let format = value
                 .number_format
                 .as_deref()
-                .and_then(|code| builtin_num_fmt(code).or_else(|| custom.iter().find(|(_, existing)| existing == code).map(|(id, _)| *id)))
+                .and_then(|code| builtin_num_fmt(code).or_else(|| custom.ids.get(code).copied()))
                 .map(|id| format!(" numFmtId=\"{id}\""))
                 .unwrap_or_default();
             let _ =
@@ -930,7 +941,7 @@ fn data_fields_xml(spec: &ModelPivotSpec, custom: &[(u32, String)], field_index:
     out
 }
 
-fn build_table_xml(spec: &ModelPivotSpec, custom: &[(u32, String)], anchor: CellRef, rows: usize, cols: usize) -> String {
+fn build_table_xml(spec: &ModelPivotSpec, custom: &CustomFormats, anchor: CellRef, rows: usize, cols: usize) -> String {
     let (hierarchies, fields, field_pos) = plan_fields(spec);
     let last_row = u32::try_from(rows.saturating_sub(1)).unwrap_or(u32::MAX);
     let last_col = u32::try_from(cols.saturating_sub(1)).unwrap_or(u32::MAX);
@@ -1465,6 +1476,9 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<(u32, Str
         if patched.len() as u64 > 64 * 1024 * 1024 {
             return Err("the connections part would exceed the 64 MiB preservation limit");
         }
+        if crate::xml::parse(patched.as_bytes()).is_err() {
+            return Err("the connections part would exceed the reader's element limit");
+        }
         part.data = Arc::from(patched.into_bytes());
         return Ok((id, part.name.clone()));
     }
@@ -1721,12 +1735,14 @@ fn merge_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
 }
 
 fn set_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
-    // No table names a connection: leave whatever the file already declares alone and write none
-    // of our own (an extension with empty connection attributes is refused by Excel).
-    let Some(xml) = data_model_ext(spec) else { return };
-    match p.elements.iter_mut().find(|e| e.slot == "ext" && e.xml.contains("x15:dataModel")) {
-        Some(element) => element.xml = xml,
-        None => p.elements.push(PreservedXml { slot: "ext".to_string(), xml }),
+    // No table names a connection: an extension with empty connection attributes is refused by
+    // Excel, so a replacement model leaves no old declaration behind either.
+    match data_model_ext(spec) {
+        Some(xml) => match p.elements.iter_mut().find(|e| e.slot == "ext" && e.xml.contains("x15:dataModel")) {
+            Some(element) => element.xml = xml,
+            None => p.elements.push(PreservedXml { slot: "ext".to_string(), xml }),
+        },
+        None => p.elements.retain(|e| !(e.slot == "ext" && e.xml.contains("x15:dataModel"))),
     }
 }
 
@@ -2181,7 +2197,7 @@ fn stage_model_pivot(
         Some(part) => {
             part.content_type = CT_PIVOT_TABLE.to_string();
             part.data = Arc::from(table_xml.into_bytes());
-            part.num_fmts = custom.clone();
+            part.num_fmts = custom.ordered.clone();
             // The part's own relationship ids are kept: its bytes never name them.
             match part.rels.iter_mut().find(|r| !r.external && r.rel_type == cache_rel.rel_type) {
                 Some(rel) => rel.target = cache_part.clone(),
@@ -2199,7 +2215,7 @@ fn stage_model_pivot(
             content_type: CT_PIVOT_TABLE.to_string(),
             data: Arc::from(table_xml.into_bytes()),
             rels: vec![cache_rel],
-            num_fmts: custom,
+            num_fmts: custom.ordered,
             ..Default::default()
         }),
     }

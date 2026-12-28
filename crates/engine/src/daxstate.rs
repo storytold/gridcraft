@@ -47,7 +47,7 @@ pub(crate) enum Key {
     /// A measure as a whole: added, removed or renamed.
     Measure(String),
     /// An explicit claim of a measure's name (an equal-name `updateMeasure`): it stops an earlier
-    /// rename rollback from undoing the name, but never a formula or format rollback.
+    /// rename rollback from undoing the name, but never restores a formula or format value.
     MeasureName(String),
     /// One measure's formula (and parsed expression), independently of its format.
     MeasureFormula(String),
@@ -113,6 +113,8 @@ enum Entity {
     RelationshipOrder(Vec<RelKey>),
     ColumnType(Option<String>),
     Measure(Option<Measure>),
+    /// Ownership of a measure's name only: a revert releases the claim without touching values.
+    MeasureName,
     MeasureFormula(String, Option<Expr>),
     MeasureFormat(Option<String>),
     Relationship(Option<Relationship>),
@@ -139,12 +141,14 @@ pub(crate) struct Change {
     /// (CodeRabbit, #3412).
     pub(crate) write: u64,
     previous: u64,
+    /// For a measure removal that came from a rename: the lowercased name it was renamed to.
+    rename_to: Option<String>,
 }
 
 impl Change {
     /// A change of `key` from `before` to `after`, at position `at` in its collection.
     fn new(key: Key, before: Entity, after: Entity, at: usize) -> Change {
-        Change { key, before, after, at, write: 0, previous: 0 }
+        Change { key, before, after, at, write: 0, previous: 0, rename_to: None }
     }
 }
 
@@ -627,17 +631,15 @@ impl Writes {
         None
     }
 
-    /// A measure removed by a rename must not come back when a later equal-name claim holds the
-    /// name of the measure now at that position: the claim owns the name, so the rename rollback
-    /// is superseded (CodeRabbit, #3412).
+    /// A measure removed by a recorded rename must not come back when a later equal-name claim
+    /// holds the name it was renamed to: the claim owns the name, so the rename rollback is
+    /// superseded (CodeRabbit, #3412). Only the recorded rename association identifies the
+    /// occupant: a matching position and payload alone do not establish a rename.
     fn claimed_name_blocker(&self, change: &Change, model: &Option<DataModel>) -> Option<Blocker> {
+        let target = change.rename_to.as_deref()?;
         let Entity::Measure(Some(removed)) = &change.before else { return None };
         let occupant = model.as_ref()?.measures.get(change.at)?;
-        if occupant.name.eq_ignore_ascii_case(&removed.name)
-            || occupant.table != removed.table
-            || occupant.formula != removed.formula
-            || occupant.format != removed.format
-        {
+        if !occupant.name.eq_ignore_ascii_case(target) || occupant.name.eq_ignore_ascii_case(&removed.name) {
             return None;
         }
         let mut wait: Option<u64> = None;
@@ -857,6 +859,25 @@ impl Writes {
                         return Some(if self.is_live(id) { Blocker::Wait(id) } else { Blocker::Superseded });
                     }
                     return Some(Blocker::Superseded);
+                }
+                // Restoring a type must not leave row values that cannot be held as it: wait for
+                // a live row inverse that can bring compatible rows back, or keep the current
+                // type when no row inverse can (CodeRabbit, #3412).
+                if let Entity::ColumnType(Some(declared)) = &change.before
+                    && let Some(model) = model.as_ref()
+                    && let Some(table_index) = model.table_index(table)
+                    && let Some(column_index) = model.column_index(table_index, column)
+                    && model.tables[table_index]
+                        .rows
+                        .iter()
+                        .any(|row| row.get(column_index).is_some_and(|value| !crate::cmd::dax::model_value_fits(declared, value)))
+                {
+                    let rows_key = Key::TableRows(table.to_ascii_lowercase());
+                    if let Some(&id) = self.current.get(&rows_key)
+                        && id != change.write
+                    {
+                        return Some(if self.is_live(id) { Blocker::Wait(id) } else { Blocker::Superseded });
+                    }
                 }
                 None
             }
@@ -1206,27 +1227,51 @@ impl Writes {
         }
     }
 
-    /// The chain of deferred changes that wait, one on the next, back on `change`'s write.
+    /// The chain of deferred changes that wait, one on the next, back on `change`'s write, plus
+    /// any deferred changes waiting on a member of the cycle (restoring the cycle releases them,
+    /// so they are validated and restored together).
     fn wait_cycle(&self, change: &Change, first: u64) -> Option<Vec<Change>> {
-        let mut chain = vec![change.clone()];
+        let mut cycle = vec![change.clone()];
         let mut write = first;
         let mut seen = HashSet::new();
-        while seen.insert(write) {
+        loop {
+            if !seen.insert(write) {
+                return None;
+            }
             if write == change.write {
-                return Some(chain);
+                break;
             }
             let (next, blocker) = self
                 .deferred
                 .iter()
                 .find_map(|(blocker, waiting)| waiting.iter().find(|pending| pending.write == write).map(|pending| (pending.clone(), *blocker)))?;
-            chain.push(next);
+            cycle.push(next);
             write = blocker;
         }
-        None
+        loop {
+            let ids: HashSet<u64> = cycle.iter().map(|pending| pending.write).collect();
+            let mut added = false;
+            for (blocker, waiting) in &self.deferred {
+                if !ids.contains(blocker) {
+                    continue;
+                }
+                for pending in waiting {
+                    if !cycle.iter().any(|member| member.write == pending.write) {
+                        cycle.push(pending.clone());
+                        added = true;
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        Some(cycle)
     }
 
     /// Whether restoring every change of a wait cycle together leaves valid state: each entity
-    /// reads back its before-value and the surviving date marks hold.
+    /// reads back its before-value, the surviving date marks hold, and restored rows satisfy the
+    /// column types that survive or are restored with the cycle.
     fn joint_restore_is_valid(&self, cycle: &[Change], model: &Option<DataModel>, metadata: &ModelMetadata) -> bool {
         let mut candidate_model = model.clone();
         let mut candidate_metadata = metadata.clone();
@@ -1238,7 +1283,29 @@ impl Writes {
             return false;
         }
         let Some(candidate_model) = candidate_model.as_ref() else { return false };
-        crate::cmd::dax::validate_loaded_date_tables(candidate_model, &candidate_metadata).is_ok()
+        if crate::cmd::dax::validate_loaded_date_tables(candidate_model, &candidate_metadata).is_err() {
+            return false;
+        }
+        for pending in cycle {
+            let (Key::TableRows(table), Entity::TableRows(Some(rows))) = (&pending.key, &pending.before) else { continue };
+            let Some(table_index) = candidate_model.table_index(table) else { return false };
+            let candidate_table = &candidate_model.tables[table_index];
+            for row in rows {
+                for (index, value) in row.iter().enumerate() {
+                    let Some(column) = candidate_table.columns.get(index) else { break };
+                    let Some(kind) = column.data_type.as_deref() else { continue };
+                    if crate::cmd::dax::model_value_fits(kind, value) {
+                        continue;
+                    }
+                    let key = Key::ColumnType(candidate_table.name.to_ascii_lowercase(), column.name.to_ascii_lowercase());
+                    let current_type = self.current.get(&key).copied().unwrap_or(0);
+                    if cycle.iter().any(|member| member.key == key) || current_type > pending.write {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 }
 
@@ -1343,13 +1410,31 @@ impl Change {
     }
 }
 
-/// Records an explicitly assigned measure name even when the assignment left the same name.
+/// Records an explicitly assigned measure name even when the assignment left the same name. The
+/// record is name ownership only: reverting it cannot restore a formula or format value.
 pub(crate) fn explicit_measure_name_change(before: &Option<DataModel>, after: &DataModel, name: &str) -> Option<Change> {
     let before = before.as_ref()?;
     let at = after.measure_index(name)?;
-    let was = before.measures.get(at)?;
-    let is = after.measures.get(at)?;
-    Some(Change::new(Key::MeasureName(name.to_ascii_lowercase()), Entity::Measure(Some(was.clone())), Entity::Measure(Some(is.clone())), at))
+    before.measures.get(at)?;
+    Some(Change::new(Key::MeasureName(name.to_ascii_lowercase()), Entity::MeasureName, Entity::MeasureName, at))
+}
+
+/// Marks the removed-measure change a rename produced with the name it was renamed to, so a rollback
+/// only lets a later name claim block that genuine rename.
+pub(crate) fn mark_measure_rename(before: &Option<DataModel>, after: &DataModel, name: &str, changes: &mut [Change]) {
+    let Some(before) = before.as_ref() else { return };
+    let Some(at) = after.measure_index(name) else { return };
+    let Some(was) = before.measures.get(at) else { return };
+    if was.name.eq_ignore_ascii_case(name) {
+        return;
+    }
+    let old = was.name.to_ascii_lowercase();
+    let target = name.to_ascii_lowercase();
+    for change in changes.iter_mut() {
+        if matches!(&change.key, Key::Measure(key) if *key == old) {
+            change.rename_to = Some(target.clone());
+        }
+    }
 }
 
 /// Records an explicitly assigned measure formula even when its value did not change: the write's
@@ -1835,9 +1920,14 @@ fn read(model: &Option<DataModel>, metadata: &ModelMetadata, view: &ModelView, k
             let column = model.column_index(table, column)?;
             Entity::ColumnType(model.tables[table].columns[column].data_type.clone())
         }
-        Key::Measure(name) | Key::MeasureName(name) => {
+        Key::Measure(name) => {
             let model = model.as_ref()?;
             Entity::Measure(model.measure_index(name).map(|index| model.measures[index].clone()))
+        }
+        Key::MeasureName(name) => {
+            let model = model.as_ref()?;
+            model.measure_index(name)?;
+            Entity::MeasureName
         }
         Key::MeasureFormula(name) => {
             let model = model.as_ref()?;
@@ -1952,7 +2042,7 @@ fn write(model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut
             let Some(column) = model.column_index(table, column) else { return };
             model.tables[table].columns[column].data_type = data_type;
         }
-        (Key::Measure(name) | Key::MeasureName(name), Entity::Measure(state)) => {
+        (Key::Measure(name), Entity::Measure(state)) => {
             let Some(model) = model.as_mut() else { return };
             let found = model.measure_index(name);
             match (state, found) {
@@ -1964,6 +2054,7 @@ fn write(model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut
                 (None, None) => {}
             }
         }
+        (Key::MeasureName(_), Entity::MeasureName) => {}
         (Key::MeasureFormula(name), Entity::MeasureFormula(formula, expr)) => {
             let Some(model) = model.as_mut() else { return };
             let Some(index) = model.measure_index(name) else { return };
