@@ -10,9 +10,14 @@ Two backends:
 |---|---|---|
 | Headless (default) | `gridcraft-cli mcp --automation-read-root DIR --automation-write-root DIR [--in book.xlsx \| --sample budget]` | An in-process engine session — no window, with file access confined to the two roots. |
 
-Both root flags are required: the server refuses to start without them, and refuses reads or writes
-outside the selected folders. `--connect` is not accepted because it cannot enforce those roots in
-the desktop app; use `gridcraft-cli send 7979 …` for control-channel requests to a running app.
+Both root flags are required: the server refuses to start without them, and refuses document reads
+or writes outside the selected folders. The roots restrict document I/O (open/save/import/export
+and path-based `dataModel.load`); they are not a process sandbox, so commands that read fixed
+system resources (for example `review.spelling`'s system word list) still do so. `--connect` is not
+accepted because it cannot enforce those roots in the desktop app; use `gridcraft-cli send 7979 …`
+for control-channel requests to a running app. Existing desktop-connected MCP clients that relied
+on `--connect` should migrate to the control channel for live-session operations or run the
+headless server with explicit roots for an isolated session.
 
 ## Claude Code
 

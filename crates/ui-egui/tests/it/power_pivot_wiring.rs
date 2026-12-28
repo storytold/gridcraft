@@ -367,7 +367,12 @@ fn assert_autosum_selects_new_measure(h: &mut Harness) {
     let added = measures.iter().find(|measure| measure["name"] == json!("Sum of Amount")).expect("AutoSum added a measure");
     assert_eq!(added["formula"], json!("SUM(Sales[Amount])"));
     let v = values(h);
-    assert!(v["measureIndex"].as_i64().is_some_and(|index| index >= 0), "AutoSum selects the new measure: {v}");
+    let selected = v["measureIndex"].as_i64().and_then(|index| measures.get(usize::try_from(index).ok()?));
+    assert_eq!(
+        selected.and_then(|measure| measure["name"].as_str()),
+        Some("Sum of Amount"),
+        "AutoSum selects the newly added measure, not an earlier one: {v}"
+    );
     assert_eq!(v["column"], json!(""), "AutoSum clears the column selection: {v}");
     assert_eq!(v["columnIndex"], json!(-1), "AutoSum clears the selected column index: {v}");
 }
@@ -698,6 +703,30 @@ const AMBIGUOUS_RELATIONSHIPS: &str = r#"{
     ],
     "measures": []
 }"#;
+
+#[test]
+fn refresh_reconciles_the_selected_table_by_name() {
+    let model = r#"{
+        "tables": [
+            {"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]},
+            {"name":"Calendar","columns":[{"name":"Date","data_type":"String"}],"rows":[["2024-01-01"]]}
+        ],
+        "relationships": [], "measures": []
+    }"#;
+    let mut h = open_with(model);
+    assert!(click(&mut h, "Calendar"), "select the Calendar table tab");
+    assert_eq!(values(&h)["tableIndex"], json!(1));
+    let replacement = r#"{
+        "tables": [{"name":"Calendar","columns":[{"name":"Date","data_type":"String"}],"rows":[["2024-02-01"]]}],
+        "relationships": [], "measures": []
+    }"#;
+    h.state_mut().session.run("dataModel.load", json!({"json": replacement})).expect("replace the model");
+    assert!(click_first(&mut h, "Refresh"), "Refresh adopts the replacement status");
+    let v = values(&h);
+    assert_eq!(v["tableIndex"], json!(0), "the selected table is resolved by name: {v}");
+    assert_eq!(v["tableData"]["columns"], json!(["Date"]), "{v}");
+    assert_eq!(v["tableData"]["rows"][0][0], json!("2024-02-01"), "{v}");
+}
 
 #[test]
 fn ambiguous_relationship_rows_are_not_silently_rebound_or_deleted() {

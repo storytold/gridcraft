@@ -540,7 +540,7 @@ fn power_pivot_small_action(ui: &mut egui::Ui, icon: Icon, label: &str, enabled:
     }
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(13.0, 13.0)), icon, ink);
     ui.painter().galley(pos2(rect.left() + 17.0, rect.center().y - galley.size().y / 2.0), galley, ink);
-    let response = if enabled { response.on_hover_text(tip) } else { response.on_disabled_hover_text(tip) };
+    let response = response.on_hover_text(tip);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     response
 }
@@ -578,7 +578,7 @@ fn power_pivot_icon_action(ui: &mut egui::Ui, icon: Icon, enabled: bool, label: 
     let (rect, mut response) = ui.allocate_exact_size(vec2(22.0, 19.0), if enabled { Sense::click() } else { Sense::hover() });
     let t = theme::Tokens::get(ui.ctx());
     icons::paint(ui.painter(), rect.shrink(3.0), icon, if enabled { t.text } else { t.text_disabled });
-    response = if enabled { response.on_hover_text(tip) } else { response.on_disabled_hover_text(tip) };
+    response = response.on_hover_text(tip);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     response
 }
@@ -651,6 +651,7 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                 power_pivot_reconcile_measure(&previous, &result, d);
                 power_pivot_reconcile_relationship(&previous, &result, d);
                 power_pivot_reconcile_implicit(&result, d);
+                let table_index = power_pivot_reconcile_table(&previous, &result, d);
                 d.values.insert("validateReport".into(), Json::Null);
                 d.values.insert("model".into(), result);
                 if revision_changed {
@@ -662,8 +663,7 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                         || d.values.get("implicitMeasure").and_then(Json::as_str).is_some_and(|name| !name.is_empty());
                     let column = d.values.get("column").cloned();
                     let column_index = d.values.get("columnIndex").cloned();
-                    let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
-                    power_pivot_select_table(app, d, index);
+                    power_pivot_select_table(app, d, table_index);
                     if measure_selected {
                         if let Some(column) = column {
                             d.values.insert("column".into(), column);
@@ -1476,7 +1476,16 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                         ui.horizontal(|ui| {
                             let text =
                                 egui::RichText::new(name).font(theme::ui_bold(12.0)).color(if active { t.header_sel_text } else { t.header_text });
-                            if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                            let response = ui.add(egui::Button::selectable(active, text).frame(false));
+                            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, name));
+                            if active {
+                                let line = Rect::from_min_max(
+                                    pos2(response.rect.left(), response.rect.bottom() - 1.5),
+                                    pos2(response.rect.right(), response.rect.bottom()),
+                                );
+                                ui.painter().rect_filled(line, 0.0, t.accent);
+                            }
+                            if response.clicked() {
                                 select_column = Some(index);
                             }
                             let sorted = sort_column == name;
@@ -1809,6 +1818,27 @@ fn power_pivot_footer(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t: 
     }
 }
 
+/// Applies an arrival deferred by the model dialog once the parent window is known to stay open.
+pub(super) fn apply_pending_model_load(app: &mut SheetApp, d: &mut Dialog) {
+    if d.values.remove("pendingModelLoad").and_then(|value| value.as_bool()).unwrap_or(false) {
+        power_pivot_load(app, d);
+        if d.values.get("error").and_then(Json::as_str).unwrap_or("").is_empty() {
+            d.values.insert("overlay".into(), json!(""));
+            d.model_inbox = None;
+            d.values.remove("modelPickRevision");
+        }
+    }
+}
+
+/// Discards an arrival when the parent dialog closed in the same pass.
+pub(super) fn discard_pending_model_load(d: &mut Dialog) {
+    d.values.remove("pendingModelLoad");
+    d.model_inbox = None;
+    d.values.remove("modelPickRevision");
+    d.values.remove("modelName");
+    d.values.remove("modelJson");
+}
+
 fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
     // A browser picker hands back the file's bytes as JSON text; native hosts pass a filesystem
     // path. Pasted JSON is accepted too, so a browser without a picker still works.
@@ -1858,6 +1888,22 @@ fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
             d.result = None;
         }
     }
+}
+
+/// Reconciles the selected table against a returned status by its name before fetching rows.
+/// An index alone can point at a different table after automation replaces the model.
+fn power_pivot_reconcile_table(old: &Json, new: &Json, d: &mut Dialog) -> usize {
+    let previous = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
+    let old_name =
+        old.get("tables").and_then(Json::as_array).and_then(|tables| tables.get(previous)).and_then(|table| table.get("name")).and_then(Json::as_str);
+    let tables = new.get("tables").and_then(Json::as_array).cloned().unwrap_or_default();
+    let index = old_name
+        .and_then(|name| {
+            tables.iter().position(|table| table.get("name").and_then(Json::as_str).is_some_and(|candidate| candidate.eq_ignore_ascii_case(name)))
+        })
+        .unwrap_or_else(|| previous.min(tables.len().saturating_sub(1)));
+    d.values.insert("tableIndex".into(), json!(index));
+    index
 }
 
 /// Keeps the selected measure's identity across a status refresh. An index alone can silently
@@ -1990,7 +2036,7 @@ fn power_pivot_refresh(app: &mut SheetApp, d: &mut Dialog) {
             power_pivot_reconcile_measure(&previous, &model, d);
             power_pivot_reconcile_relationship(&previous, &model, d);
             power_pivot_reconcile_implicit(&model, d);
-            let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
+            let index = power_pivot_reconcile_table(&previous, &model, d);
             power_pivot_select_table(app, d, index);
         }
         Err(e) => {
@@ -2671,6 +2717,10 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
     };
     if changed {
         // An edited box is the model source now, so the picked file name no longer describes it.
+        // A pending picker result belongs to the superseded source and must not overwrite the edit.
+        arrival_load = false;
+        d.model_inbox = None;
+        d.values.remove("modelPickRevision");
         d.values.remove("modelName");
         if web {
             // The browser has no filesystem, so the box holds the model JSON itself.
@@ -2746,11 +2796,14 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
         d.values.remove("modelName");
         d.values.remove("modelJson");
         *close = true;
-    } else if arrival_load || (load && !stale_pick) {
+    } else if load && !stale_pick {
         power_pivot_load(app, d);
         if d.values.get("error").and_then(Json::as_str).unwrap_or("").is_empty() {
             *close = true;
         }
+    } else if arrival_load {
+        // Defer arrival-driven loading until the dialog window's close result is known.
+        d.values.insert("pendingModelLoad".into(), json!(true));
     }
     let error = d.values.get("error").and_then(Json::as_str).unwrap_or("").to_string();
     if !error.is_empty() {
@@ -3315,8 +3368,12 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
     }
     let mut formula = d.values.get("newMeasureFormula").and_then(Json::as_str).unwrap_or("").to_string();
     let mut format = d.values.get("newMeasureFormat").and_then(Json::as_str).unwrap_or("").to_string();
-    ui.label(egui::RichText::new(tr(ui, "Name")).small().color(t.text_dim));
-    if ui.add_sized([ui.available_width().max(320.0), 23.0], egui::TextEdit::singleline(&mut name).hint_text("Total Sales")).changed() {
+    let name_label = ui.label(egui::RichText::new(tr(ui, "Name")).small().color(t.text_dim));
+    if ui
+        .add_sized([ui.available_width().max(320.0), 23.0], egui::TextEdit::singleline(&mut name).hint_text("Total Sales"))
+        .labelled_by(name_label.id)
+        .changed()
+    {
         d.values.insert("newMeasureName".into(), json!(name));
     }
     ui.add_space(2.0);
@@ -3338,7 +3395,7 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
             });
     }
     ui.add_space(2.0);
-    ui.label(egui::RichText::new(tr(ui, "Formula")).small().color(t.text_dim));
+    let formula_label = ui.label(egui::RichText::new(tr(ui, "Formula")).small().color(t.text_dim));
     let width = ui.available_width().max(320.0);
     egui::Frame::NONE.fill(t.input_bg).stroke(Stroke::new(1.0, t.input_border)).corner_radius(3.0).inner_margin(4).show(ui, |ui| {
         if ui
@@ -3346,14 +3403,15 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
                 [width - 10.0, 70.0],
                 egui::TextEdit::multiline(&mut formula).frame(egui::Frame::NONE).hint_text("SUM(Sales[Amount])").desired_rows(3),
             )
+            .labelled_by(formula_label.id)
             .changed()
         {
             d.values.insert("newMeasureFormula".into(), json!(formula));
         }
     });
     ui.add_space(2.0);
-    ui.label(egui::RichText::new(tr(ui, "Format")).small().color(t.text_dim));
-    if ui.add_sized([220.0, 23.0], egui::TextEdit::singleline(&mut format).hint_text("Currency")).changed() {
+    let format_label = ui.label(egui::RichText::new(tr(ui, "Format")).small().color(t.text_dim));
+    if ui.add_sized([220.0, 23.0], egui::TextEdit::singleline(&mut format).hint_text("Currency")).labelled_by(format_label.id).changed() {
         d.values.insert("newMeasureFormat".into(), json!(format));
     }
     d.values.insert("newMeasureTable".into(), json!(table));

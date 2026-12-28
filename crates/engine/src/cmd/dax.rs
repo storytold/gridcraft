@@ -305,6 +305,9 @@ pub struct TableSort {
     pub column: String,
     pub by_table: Option<String>,
     pub by_column: Option<String>,
+    /// The related table's join key column selected for this sort, so a later relationship
+    /// deletion cannot silently make the sort follow a different relationship on the same key.
+    pub by_key: Option<String>,
     pub descending: bool,
 }
 
@@ -370,6 +373,34 @@ fn date_text(serial: f64) -> String {
         date
     } else {
         format!("{date} {:02}:{:02}:{:02}", parsed.hour, parsed.minute, parsed.second)
+    }
+}
+
+/// A `DateTime` serial as a stored String conversion: ISO date and time with microseconds rounded
+/// from the serial fraction, trimmed of trailing zeroes. This is precision-preserving enough to
+/// convert back through [`iso_date_serial`] without losing subsecond data, unlike the display-only
+/// [`date_text`]. A serial outside the calendar keeps its number text.
+fn date_time_text(serial: f64) -> String {
+    if !serial.is_finite() || serial < 0.0 {
+        return number_text(serial);
+    }
+    let mut days = serial.floor() as i64;
+    let mut micros = ((serial - serial.floor()) * 86_400.0 * 1_000_000.0).round() as i64;
+    if micros >= 86_400_000_000 {
+        micros -= 86_400_000_000;
+        days += 1;
+    }
+    let Some(parsed) = dax_datetime(days as f64) else { return number_text(serial) };
+    let whole = micros / 1_000_000;
+    let fraction = micros % 1_000_000;
+    let (hour, minute, second) = (whole / 3600, (whole / 60) % 60, whole % 60);
+    let date = format!("{:04}-{:02}-{:02}", parsed.year, parsed.month, parsed.day);
+    if fraction == 0 {
+        if hour == 0 && minute == 0 && second == 0 { date } else { format!("{date} {hour:02}:{minute:02}:{second:02}") }
+    } else {
+        let fraction = format!("{fraction:06}");
+        let fraction = fraction.trim_end_matches('0');
+        format!("{date} {hour:02}:{minute:02}:{second:02}.{fraction}")
     }
 }
 
@@ -459,6 +490,7 @@ impl ModelType {
         match self {
             ModelType::String => Some(match value {
                 Scalar::Blank => Scalar::Blank,
+                Scalar::DateTime(serial) => Scalar::String(date_time_text(*serial)),
                 other => Scalar::String(scalar_text(other)),
             }),
             ModelType::Boolean => match value {
@@ -587,8 +619,9 @@ fn signed_currency(negative: bool, magnitude: u128) -> Option<i64> {
     i64::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
-/// The DAX date serial of an ISO `YYYY-MM-DD` date (an optional midnight time part is accepted),
-/// as a model file may store one: the real Gregorian calendar counted from `1899-12-30`, so
+/// The DAX date serial of an ISO `YYYY-MM-DD` date with an optional time part (`HH:MM`,
+/// `HH:MM:SS`, or seconds with up to nine fractional digits), as a model file or a DateTime->String
+/// conversion may store one: the real Gregorian calendar counted from `1899-12-30`, so
 /// `1900-02-28` is serial 60 and the fictitious `1900-02-29` is rejected. `None` for anything
 /// else, including an out-of-range day such as `2024-02-31`.
 fn iso_date_serial(text: &str) -> Option<f64> {
@@ -601,15 +634,36 @@ fn iso_date_serial(text: &str) -> Option<f64> {
     let year: i64 = date.get(0..4)?.parse().ok()?;
     let month: i64 = date.get(5..7)?.parse().ok()?;
     let day: i64 = date.get(8..10)?.parse().ok()?;
-    // `dax_serial_from_ymd` enforces the supported DAX range (1899-12-30 is serial 0), rejects
-    // impossible dates and dates before the epoch.
-    if let Some(rest) = text.get(10..) {
-        let rest = rest.trim_start_matches(['T', ' ']);
-        if !matches!(rest, "" | "00:00" | "00:00:00") {
-            return None;
-        }
+    let serial = dax_serial_from_ymd(year, month, day)?;
+    let rest = text.get(10..)?.trim_start_matches(['T', ' ']);
+    if rest.is_empty() {
+        return Some(serial);
     }
-    dax_serial_from_ymd(year, month, day)
+    let (clock, fraction) = match rest.split_once('.') {
+        Some((clock, fraction)) => {
+            if fraction.is_empty() || fraction.len() > 9 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (clock, Some(fraction))
+        }
+        None => (rest, None),
+    };
+    let mut parts = clock.split(':');
+    let hour: u32 = parts.next()?.parse().ok()?;
+    let minute: u32 = parts.next()?.parse().ok()?;
+    let second: u32 = match parts.next() {
+        Some(second) => second.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let fraction = match fraction {
+        Some(text) => text.parse::<f64>().ok()? / 10f64.powi(text.len() as i32),
+        None => 0.0,
+    };
+    let seconds = f64::from(hour * 3600 + minute * 60 + second) + fraction;
+    (seconds < 86_400.0).then_some(serial + seconds / 86_400.0)
 }
 
 // ---------------------------------------------------------------- formats
@@ -638,13 +692,13 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     if number_format.is_general() {
         return scalar_text(value);
     }
-    // DAX's calendar has real days at serials 0 (1899-12-30) and 1 (1899-12-31); the worksheet
-    // D1900 calendar has no such serials (0 renders as day 0, 1 as 1900-01-01). Render the
-    // selected section with the DAX calendar date for calendar formats on these early serials;
+    // DAX's calendar is the real Gregorian calendar (serial 0 is 1899-12-30, 60 is 1900-02-28),
+    // while the worksheet D1900 calendar has day 0 and the fictitious 1900-02-29 at serial 60.
+    // Render calendar sections of early serials with the DAX date and its Gregorian weekday;
     // numeric, clock-only and elapsed-time formats keep the normal path, and negative serials are
     // not dates (they format as numbers).
     if let Scalar::DateTime(serial) = value
-        && *serial < 2.0
+        && *serial < 61.0
         && number_format.date_shape(*serial).is_some_and(|(calendar, _)| calendar)
     {
         if *serial < 0.0 {
@@ -665,17 +719,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         Scalar::Decimal(value) => CoreValue::Number(*value),
         Scalar::DateTime(value) => CoreValue::Number(*value),
     };
-    let text = format_value(&core_value, &number_format, DateSystem::D1900).text;
-    // DAX serial 60 is 1900-02-28; the worksheet D1900 calendar has a fictitious 1900-02-29 at 60.
-    // Shift the early serials only when the selected section actually renders a calendar date, so
-    // numeric/conditional/elapsed sections keep the original serial.
-    if let Scalar::DateTime(serial) = value
-        && *serial < 61.0
-        && number_format.date_shape(*serial).is_some_and(|(calendar, _)| calendar)
-    {
-        return gridcraft_numfmt::format_value_selecting(&CoreValue::Number(*serial - 1.0), &number_format, DateSystem::D1900, *serial).text;
-    }
-    text
+    format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 
 /// True when a format-code byte sits outside a quoted literal (`"..."`).
@@ -1166,9 +1210,10 @@ fn validate_evaluable(before: &BTreeSet<String>, after: &DataModel, cmd: &str, n
     }
 }
 
-/// A required, non-blank string parameter, trimmed.
+/// A required, non-blank text parameter. Surrounding whitespace is preserved so model names
+/// such as `" Total "` remain distinct and Find queries can include trailing spaces.
 fn required_str<'a>(p: &'a Json, cmd: &str, key: &str) -> Result<&'a str> {
-    str_param(p, key).map(str::trim).filter(|value| !value.is_empty()).ok_or_else(|| bad(cmd, format!("`{key}` is required")))
+    str_param(p, key).filter(|value| !value.trim().is_empty()).ok_or_else(|| bad(cmd, format!("`{key}` is required")))
 }
 
 /// An optional string parameter; absent and JSON `null` both mean "none".
@@ -1313,14 +1358,14 @@ fn same_ends(r: &Relationship, from_table: &str, from_column: &str, to_table: &s
 fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.addMeasure";
     let name = required_str(p, CMD, "name")?;
-    let formula = required_str(p, CMD, "formula")?;
+    let formula = required_str(p, CMD, "formula")?.trim();
     let mut model = edit_model(s, CMD)?;
     require_current_revision(s, p, CMD, "the data model changed while this dialog was open; reopen Add Measure")?;
     if model.measure_index(name).is_some() {
         return Err(bad(CMD, format!("a measure named `{name}` already exists")));
     }
     let table = match str_param(p, "table") {
-        Some(table) => Some(known_table(&model, CMD, table.trim())?),
+        Some(table) => Some(known_table(&model, CMD, table)?),
         None => None,
     };
     let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{name}`: {error}")))?;
@@ -1352,7 +1397,7 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
         model.measures[index].name = new_name.to_string();
     }
     if p.get("formula").is_some() {
-        let formula = required_str(p, CMD, "formula")?;
+        let formula = required_str(p, CMD, "formula")?.trim();
         let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{}`: {error}", model.measures[index].name)))?;
         model.measures[index].formula = formula.to_string();
         model.measures[index].expr = Some(expr);
@@ -1441,7 +1486,7 @@ fn drop_stale_related_sorts(view: &mut ModelView, model: &DataModel) {
             let key_index = model.column_index(table, &sort.column)?;
             let by_index = model.table_index(by_table)?;
             model.column_index(by_index, by_column)?;
-            related_key_column(model, table, key_index, by_index)
+            related_key_column(model, table, key_index, by_index, sort.by_key.as_deref())
         })()
         .is_some();
         if !valid {
@@ -1508,7 +1553,7 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
         && let Some(column) = model.column_index(index, &sort.column)
     {
         let related: Option<BTreeMap<ScalarKey, ScalarKey>> = match (&sort.by_table, &sort.by_column) {
-            (Some(by_table), Some(by_column)) => related_sort_map(model, index, column, by_table, by_column),
+            (Some(by_table), Some(by_column)) => related_sort_map(model, index, column, by_table, by_column, sort.by_key.as_deref()),
             _ => None,
         };
         let key_of = |row: usize| -> Option<ScalarKey> {
@@ -1574,10 +1619,17 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
 
 /// A sort key map for a sort that follows a relationship: each of the sorted table's key values
 /// maps to the related table's sort-key value. `None` when the relationship or column is gone.
-fn related_sort_map(model: &DataModel, table: usize, key_column: usize, by_table: &str, by_column: &str) -> Option<BTreeMap<ScalarKey, ScalarKey>> {
+fn related_sort_map(
+    model: &DataModel,
+    table: usize,
+    key_column: usize,
+    by_table: &str,
+    by_column: &str,
+    by_key_column: Option<&str>,
+) -> Option<BTreeMap<ScalarKey, ScalarKey>> {
     let by_index = model.table_index(by_table)?;
     let by_column = model.column_index(by_index, by_column)?;
-    let by_key = related_key_column(model, table, key_column, by_index)?;
+    let by_key = related_key_column(model, table, key_column, by_index, by_key_column)?;
     let mut map = BTreeMap::new();
     for row in &model.tables[by_index].rows {
         if let (Some(key), Some(value)) = (row.get(by_key), row.get(by_column)) {
@@ -1589,16 +1641,20 @@ fn related_sort_map(model: &DataModel, table: usize, key_column: usize, by_table
 
 /// The column of `by_table` that joins it to `table`'s `key_column`, from the first relationship
 /// that connects the two on that column.
-fn related_key_column(model: &DataModel, table: usize, key_column: usize, by_index: usize) -> Option<usize> {
+fn related_key_column(model: &DataModel, table: usize, key_column: usize, by_index: usize, by_key: Option<&str>) -> Option<usize> {
+    let wanted = match by_key {
+        Some(name) => Some(model.column_index(by_index, name)?),
+        None => None,
+    };
     for relationship in &model.relationships {
         let Some(from) = model.table_index(&relationship.from_table) else { continue };
         let Some(to) = model.table_index(&relationship.to_table) else { continue };
         let Some(from_column) = model.column_index(from, &relationship.from_column) else { continue };
         let Some(to_column) = model.column_index(to, &relationship.to_column) else { continue };
-        if from == table && to == by_index && from_column == key_column {
+        if from == table && to == by_index && from_column == key_column && wanted.is_none_or(|wanted| to_column == wanted) {
             return Some(to_column);
         }
-        if to == table && from == by_index && to_column == key_column {
+        if to == table && from == by_index && to_column == key_column && wanted.is_none_or(|wanted| from_column == wanted) {
             return Some(from_column);
         }
     }
@@ -1612,8 +1668,8 @@ fn find(s: &mut Session, p: &Json) -> Result<Json> {
     let query = required_str(p, CMD, "query")?;
     let case = bool_param(p, "case").unwrap_or(false);
     let needle = if case { query.to_string() } else { query.to_lowercase() };
-    let table_scope = optional_string(p, "table").map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
-    let column_scope = optional_string(p, "column").map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
+    let table_scope = optional_string(p, "table").filter(|name| !name.trim().is_empty());
+    let column_scope = optional_string(p, "column").filter(|name| !name.trim().is_empty());
     if column_scope.is_some() && table_scope.is_none() {
         return Err(bad(CMD, "`column` needs `table`"));
     }
@@ -1676,7 +1732,8 @@ fn sort_table(s: &mut Session, p: &Json) -> Result<Json> {
         let column = known_column(model, CMD, &table, column_name)?;
         (table, column)
     };
-    s.dax_view.tables.entry(table.to_ascii_lowercase()).or_default().sort = Some(TableSort { column, by_table: None, by_column: None, descending });
+    s.dax_view.tables.entry(table.to_ascii_lowercase()).or_default().sort =
+        Some(TableSort { column, by_table: None, by_column: None, by_key: None, descending });
     Ok(view_state_json(&s.dax_view, &table))
 }
 
@@ -1744,8 +1801,8 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
     let by_table_name = required_str(p, CMD, "by_table")?;
     let by_column_name = required_str(p, CMD, "by_column")?;
     let descending = bool_param(p, "descending").unwrap_or(false);
-    let key_name = optional_string(p, "column").map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
-    let (table, by_table, by_column, key_column) = {
+    let key_name = optional_string(p, "column").filter(|name| !name.trim().is_empty());
+    let (table, by_table, by_column, key_column, key_by_column) = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         let table = known_table(model, CMD, table_name)?;
         let by_table = known_table(model, CMD, by_table_name)?;
@@ -1777,10 +1834,12 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
         }
         let key_column =
             model.tables[table_index].columns.get(chosen.0).map(|column| column.name.clone()).ok_or_else(|| bad(CMD, "no key column"))?;
-        (table, by_table, by_column, key_column)
+        let key_by_column =
+            model.tables[by_index].columns.get(chosen.1).map(|column| column.name.clone()).ok_or_else(|| bad(CMD, "no related key column"))?;
+        (table, by_table, by_column, key_column, key_by_column)
     };
     s.dax_view.tables.entry(table.to_ascii_lowercase()).or_default().sort =
-        Some(TableSort { column: key_column, by_table: Some(by_table), by_column: Some(by_column), descending });
+        Some(TableSort { column: key_column, by_table: Some(by_table), by_column: Some(by_column), by_key: Some(key_by_column), descending });
     Ok(view_state_json(&s.dax_view, &table))
 }
 
@@ -1896,7 +1955,7 @@ fn set_column_type(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setColumnType";
     let table_name = required_str(p, CMD, "table")?;
     let column_name = required_str(p, CMD, "column")?;
-    let type_name = required_str(p, CMD, "data_type")?;
+    let type_name = required_str(p, CMD, "data_type")?.trim();
     let target = ModelType::parse(type_name)
         .ok_or_else(|| bad(CMD, format!("unknown model type `{type_name}`; use Int64, Double, Decimal, Currency, String, Boolean or DateTime")))?;
     let mut model = edit_model(s, CMD)?;
@@ -3111,6 +3170,10 @@ mod tests {
         assert_eq!(display_scalar(&Scalar::DateTime(almost_one), Some("yyyy-mm-dd hh:mm:ss")), "1899-12-31 00:00:00");
         // Numeric formats keep the serial and never reflect a negative date into a positive one.
         assert_eq!(display_scalar(&Scalar::DateTime(-1.0), Some("0.0")), "-1.0");
+        // The early-date correction keeps the real Gregorian weekday, not the worksheet's
+        // fictitious pre-March-1900 weekday.
+        assert_eq!(display_scalar(&Scalar::DateTime(2.0), Some("dddd yyyy-mm-dd")), "Monday 1900-01-01");
+        assert_eq!(display_scalar(&Scalar::DateTime(60.0), Some("dddd yyyy-mm-dd")), "Wednesday 1900-02-28");
     }
 
     /// The DAX early serials round-trip through text: converting DateTime(0)/DateTime(1) to String
@@ -3124,6 +3187,79 @@ mod tests {
         }
         assert_eq!(ModelType::DateTime.convert(&Scalar::String("1899-12-29".into())), None);
         assert_eq!(ModelType::DateTime.convert(&Scalar::String("1900-02-29".into())), None);
+    }
+
+    /// DateTime -> String conversion keeps subsecond precision and parses back to the serial.
+    #[test]
+    fn datetime_string_conversion_preserves_subseconds() {
+        let serial = 45292.000005787035;
+        let Some(Scalar::String(text)) = ModelType::String.convert(&Scalar::DateTime(serial)) else { panic!("DateTime to String") };
+        assert_eq!(text, "2024-01-01 00:00:00.5");
+        let Some(Scalar::DateTime(back)) = ModelType::DateTime.convert(&Scalar::String(text)) else { panic!("String to DateTime") };
+        assert!((back - serial).abs() < 1e-9, "serial {serial} came back as {back}");
+    }
+
+    /// Loaded names with surrounding spaces stay distinct in measure, table and column lookups.
+    #[test]
+    fn identifiers_preserve_loaded_whitespace() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"Total","formula":"1","table":"Sales"},
+                {"name":" Total ","formula":"2","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.deleteMeasure", json!({"name": " Total "})).expect("delete the spaced measure");
+        let status = s.execute("dataModel.status", json!({})).unwrap();
+        let names: Vec<_> = status["measures"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+        assert_eq!(names, ["Total"], "the unsuffixed measure survives: {status}");
+        assert!(s.execute("dataModel.deleteMeasure", json!({"name": "Missing "})).is_err());
+    }
+
+    /// Find keeps trailing spaces in its query instead of trimming them.
+    #[test]
+    fn find_preserves_query_whitespace() {
+        let json = r#"{
+            "tables": [{"name":"T","columns":[{"name":"Value"}],"rows":[["East"],["East "]]}],
+            "relationships": [], "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let found = s.execute("dataModel.find", json!({"query": "East "})).expect("find with trailing space");
+        assert_eq!(found["matches"].as_array().map(Vec::len), Some(1), "{found}");
+        assert_eq!(found["matches"][0]["row"], json!(1), "{found}");
+        assert!(s.execute("dataModel.find", json!({"query": "   "})).is_err());
+    }
+
+    /// A related sort remembers the selected relationship's other endpoint, so deleting an
+    /// unrelated relationship keeps it and deleting that relationship clears it.
+    #[test]
+    fn related_sort_keeps_its_relationship_identity() {
+        let json = r#"{
+            "tables": [
+                {"name":"Sales","columns":[{"name":"Key1"},{"name":"Key2"}],"rows":[["a","x"]]},
+                {"name":"Regions","columns":[{"name":"Region"},{"name":"Alt"},{"name":"SortKey"}],"rows":[["a","x",1]]}
+            ],
+            "relationships": [
+                {"from_table":"Sales","from_column":"Key1","to_table":"Regions","to_column":"Region"},
+                {"from_table":"Sales","from_column":"Key2","to_table":"Regions","to_column":"Alt"}
+            ],
+            "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.sortByColumn", json!({"table":"Sales","by_table":"Regions","by_column":"SortKey","column":"Key1"})).expect("sort");
+        s.execute("dataModel.deleteRelationship", json!({"from_table":"Sales","from_column":"Key2","to_table":"Regions","to_column":"Alt"}))
+            .expect("delete unrelated");
+        let view = s.execute("dataModel.view", json!({"table":"Sales"})).expect("view");
+        assert!(view["sort"].is_object(), "an unrelated relationship deletion keeps the sort: {view}");
+        s.execute("dataModel.deleteRelationship", json!({"from_table":"Sales","from_column":"Key1","to_table":"Regions","to_column":"Region"}))
+            .expect("delete chosen");
+        let view = s.execute("dataModel.view", json!({"table":"Sales"})).expect("view");
+        assert!(view["sort"].is_null(), "deleting the chosen relationship clears the sort: {view}");
     }
 
     /// A cycle among bindable measures is rejected even while another measure already fails to
@@ -3198,6 +3334,28 @@ mod tests {
         let revision = s.execute("dataModel.status", json!({})).unwrap()["revision"].as_u64().expect("revision");
         s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "2", "revision": revision})).unwrap();
         let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "dataModel.updateMeasure").unwrap();
+        assert!(record["requires"].as_array().unwrap().contains(&json!("revision")), "{record}");
+    }
+
+    /// A rollback also marks existing revision-guarded records from another workbook whose
+    /// revision prerequisite disappeared.
+    #[test]
+    fn rollback_marks_existing_guarded_records_from_another_workbook() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+        }"#;
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let token = s.group_begin("A").unwrap();
+        s.execute("dataModel.updateMeasure", json!({"name": "Total"})).expect("advance revision");
+        let revision = s.execute("dataModel.status", json!({})).unwrap()["revision"].as_u64().expect("revision");
+        s.new_workbook();
+        s.execute("dataModel.deleteMeasure", json!({"name": "Total", "revision": revision})).expect("guarded delete from B");
+        s.group_rollback(token).unwrap();
+        let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "dataModel.deleteMeasure").expect("delete record");
         assert!(record["requires"].as_array().unwrap().contains(&json!("revision")), "{record}");
     }
 

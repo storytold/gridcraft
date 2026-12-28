@@ -23,6 +23,20 @@ fn err(r: crate::Result<Json>) -> String {
     r.unwrap_err().to_string()
 }
 
+/// A command button's wrapper is audit-only alongside the nested command it ran.
+#[test]
+fn a_command_button_wrapper_is_audit_only() {
+    let mut s = s();
+    let b = id(&s.execute("insert.button", json!({"text": "Go"})).unwrap());
+    s.execute("control.assign", json!({"id": b, "command": "cell.set", "params": {"cell": "A1", "input": "x"}})).unwrap();
+    s.execute("control.press", json!({"id": b})).unwrap();
+    let records = s.journal_records();
+    let wrapper = records.iter().find(|record| record["command"] == "control.press").expect("wrapper record");
+    assert!(wrapper["requires"].as_array().is_some_and(|items| items.contains(&json!("control"))), "{wrapper}");
+    let nested = records.iter().find(|record| record["command"] == "cell.set").expect("nested record");
+    assert_eq!(nested["replayable"], json!(true), "{nested}");
+}
+
 #[test]
 fn numbers_are_whole_and_each_rule_has_its_own_error() {
     let mut s = s();

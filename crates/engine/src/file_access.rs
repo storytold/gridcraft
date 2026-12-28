@@ -3,9 +3,10 @@
 //! Adapted from Isaac Levine's PR #480 (20bc9432a773689698190e0b32067a7863e0cf22).
 //!
 //! `gridcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>`
-//! confines the files an agent's commands reach (in the open window, the agent folders of its
-//! Agents page apply instead). [`AutomationRoots`] holds the two folders. While they are in
-//! force, every document open and save applies their read or write policy. The checks sit behind
+//! confines the files an agent's commands reach. Only the headless CLI MCP server installs this
+//! policy; desktop control requests run without these roots unless a host wraps them with
+//! [`confine`]. [`AutomationRoots`] holds the two folders. While they are in force, every
+//! document open and save applies their read or write policy. The checks sit behind
 //! [`crate::io::read_file`] and [`crate::io::write_file`], the
 //! only functions the engine opens user-named files with (`file.open`, `file.saveAs`,
 //! `file.export`, `file.exportPdf`, `insert.picture`, CSV and text import), so a new command that
@@ -264,17 +265,18 @@ pub(crate) fn write_parent(path: &str, roots: Option<&AutomationRoots>) -> Resul
     }
     let result = match roots {
         Some(roots) => {
-            let (root, _) = roots.checked(path, Access::Write)?;
-            // Atomic rename replaces the requested leaf, not its symlink target. Resolve only
-            // the parent here, after also checking the leaf above, to preserve that behavior.
+            // `checked` resolves the whole path, including a symlink leaf, to a root-relative
+            // name. The requested path's own parent must also be inside the root, so an alias
+            // outside the root cannot authorize replacing a target inside it. Open the pinned
+            // parent of the resolved name: metadata and rename then use the root handle, never
+            // an ambient path that can be swapped meanwhile.
+            let (root, relative) = roots.checked(path, Access::Write)?;
             let absolute = std::path::absolute(path).map_err(|e| format!("{path}: {e}"))?;
-            let name = absolute.file_name().ok_or_else(|| format!("{path}: not a file path"))?;
             let parent = absolute.parent().ok_or_else(|| format!("{path}: no parent directory"))?;
             let parent = std::fs::canonicalize(parent).map_err(|e| format!("{path}: {e}"))?;
-            let relative = parent
-                .strip_prefix(&root.resolved)
-                .map_err(|_| format!("automation path rejected: outside the write root {}: {path}", root.shown.display()))?
-                .join(name);
+            if !inside(&parent, &root.resolved) {
+                return Err(format!("automation path rejected: outside the write root {}: {path}", root.shown.display()));
+            }
             parent_in(&root.dir, &relative)
         }
         None => {
@@ -653,10 +655,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(target).unwrap(), "inside sentinel");
     }
 
-    /// An inside-root symlink to a sibling folder still saves while roots are active.
+    /// An inside-root symlink to a sibling folder saves its resolved target through the pinned
+    /// root handle, without consulting ambient metadata for the replaced parent path.
     #[cfg(unix)]
     #[test]
-    fn confined_save_through_an_inside_sibling_symlink_succeeds() {
+    fn confined_save_through_an_inside_sibling_symlink_updates_the_target() {
         let (base, roots) = folders("inside-sibling-alias");
         std::fs::create_dir_all(base.join("out/sub")).unwrap();
         let target = base.join("out/target.xlsx");
@@ -665,7 +668,8 @@ mod tests {
         std::os::unix::fs::symlink("../target.xlsx", &alias).unwrap();
         confine(Some(&roots), || crate::io::write_file(alias.to_str().unwrap(), b"new saved copy")).unwrap();
         assert_eq!(std::fs::read(&alias).unwrap(), b"new saved copy");
-        assert_eq!(std::fs::read(&target).unwrap(), b"original target");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new saved copy");
+        assert!(std::fs::symlink_metadata(&alias).unwrap().file_type().is_symlink());
     }
 
     /// Ordinary inside-pointing links remain usable after resolving them to root-relative names.

@@ -281,7 +281,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "agents" => {
                     ui.label("GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:");
                     ui.add_space(4.0);
-                    ui.monospace("gridcraft --control 7979        # JSON-lines control channel\ngridcraft-cli mcp --connect 7979   # MCP bridged to this window\ngridcraft-cli mcp                   # headless MCP server");
+                    ui.monospace("gridcraft --control 7979        # JSON-lines control channel\ngridcraft-cli send 7979 ...        # one control request\ngridcraft-cli mcp --automation-read-root DIR --automation-write-root DIR   # confined headless MCP server");
                     ui.add_space(4.0);
                     ui.label(format!("{} engine commands are available. See docs/mcp.md and docs/control-protocol.md.", gridcraft_engine::command_specs().len()));
                 }
@@ -470,6 +470,13 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
             }
         });
     window_shown(ctx, &mut d, collapsed.is_some(), shown.map(|r| r.response.rect));
+    if d.name == "powerPivot" {
+        if win_open {
+            super::power_pivot::apply_pending_model_load(app, &mut d);
+        } else {
+            super::power_pivot::discard_pending_model_load(&mut d);
+        }
+    }
     // Hyperlinks inside dialogs (About ▸ Contributors) open through the host's `open_url`, since
     // the native shell has no browser integration of its own.
     if let Some(open_url) = &app.services.open_url {

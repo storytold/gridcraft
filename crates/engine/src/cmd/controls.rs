@@ -533,6 +533,7 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
             // The macro runner gates every step with the document's trust.
+            s.note_journal_wrapper();
             crate::macros::run::run(s, &mac, &params)
         }
         Some(ControlAction::Command { id, params }) => {
@@ -557,6 +558,7 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
             // As a macro step: only an approved file command reaches the file system, so a
             // command that reads or writes a file under another parameter name can't.
             let _sandbox = (!file_command).then(crate::io::ScriptSandbox::enter);
+            s.note_journal_wrapper();
             s.grouped(&name, |s| {
                 let queued = s.ui_requests.len();
                 let r = s.execute(&id, params.clone());

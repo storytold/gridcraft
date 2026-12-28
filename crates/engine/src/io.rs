@@ -1068,17 +1068,39 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     script_sandbox_check(path)?;
     let roots = crate::file_access::current();
     let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
+    #[cfg(test)]
+    run_after_write_parent();
     let metadata = dir.metadata(&name).or_else(|err| {
-        // A save may replace a symlink; `write_parent` already resolved and checked the leaf
-        // against the active roots, so reading the target's metadata cannot escape them. This
-        // also lets an in-root symlink point to a sibling folder of the save's parent.
-        if dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
+        // A desktop save may replace a symlink to a file outside its immediate parent. Only
+        // follow that link with ambient authority when no automation roots are active; under
+        // roots `write_parent` already resolved and checked the leaf inside the write root, so
+        // its metadata must come through the pinned directory handle.
+        if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
             std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
         } else {
             Err(err)
         }
     });
     atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+}
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_WRITE_PARENT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_after_write_parent() {
+    let hook = AFTER_WRITE_PARENT.with(|cell| cell.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// Test seam between `write_parent` and the metadata lookup for a confined save.
+#[cfg(test)]
+pub(crate) fn after_write_parent(hook: impl FnOnce() + 'static) {
+    AFTER_WRITE_PARENT.with(|cell| *cell.borrow_mut() = Some(Box::new(hook)));
 }
 
 /// Each save owns an exclusively created, unpredictable temporary name. A stale temporary

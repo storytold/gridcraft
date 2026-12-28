@@ -645,6 +645,9 @@ pub struct Session {
     /// Whether an observable model rollback moved `dax_revision` past the sequence a straight
     /// journal replay would produce; revision-guarded edits recorded after it are audit-only.
     journal_revisions_diverged: bool,
+    /// During a `control.press` whose nested commands are journaled, the depth of that wrapper,
+    /// so its own record is marked audit-only rather than replaying the nested effects twice.
+    wrapper_journal_depth: Option<u32>,
     /// While a dry run runs (the footprint, `macro.check`), its commands are not journaled: the
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
@@ -784,6 +787,7 @@ impl Session {
             let model_revision_start = self.groups.iter().filter(|g| g.doc == d.uid).filter_map(|g| g.dax_revision_start).min();
             let live_revision = self.dax_revision;
             let restoring = self.groups.iter().filter(|g| g.doc == d.uid && g.dax.is_some()).min_by_key(|g| g.id).and_then(|g| g.dax.clone());
+            let mut diverged = false;
             if let Some(snapshot) = restoring {
                 self.dax_model = snapshot.model;
                 self.dax_view = snapshot.view;
@@ -794,11 +798,17 @@ impl Session {
                 // revision separately in `macros::run::Saved`.
                 if live_revision != snapshot.revision {
                     self.dax_revision = self.dax_revision.wrapping_add(1);
-                    self.journal_revisions_diverged = true;
+                    diverged = true;
                 }
             }
             if model_revision_start.is_some_and(|start| live_revision != start) {
+                diverged = true;
+            }
+            if diverged {
                 self.journal_revisions_diverged = true;
+                if let Some(start) = journal_start {
+                    self.mark_revision_guarded_since(start);
+                }
             }
             if let Some(start) = journal_start {
                 self.mark_rolled_back_journal(start, d.uid);
@@ -850,12 +860,14 @@ impl Session {
             requires.push("revision".to_string());
         }
         // A debugger action controls an interactive run; replaying it would pause the debugger
-        // and lock the workbook for the step records that follow. Macro wrappers duplicate their
-        // nested step records, which are the single executable representation.
+        // and lock the workbook for the step records that follow. Macro and control wrappers
+        // duplicate their nested records, which are the single executable representation.
         if id == "macro.debug" {
             requires.push("debugger".to_string());
         } else if matches!(id, "macro.run" | "automate.runScript") {
             requires.push("macro".to_string());
+        } else if id == "control.press" && self.wrapper_journal_depth == Some(self.depth + 1) {
+            requires.push("control".to_string());
         }
         (journal_params, requires)
     }
@@ -946,6 +958,9 @@ impl Session {
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        if self.depth == 0 {
+            self.wrapper_journal_depth = None;
+        }
         self.check_script_model_scope(id)?;
         self.check_enabled(id, spec)?;
         // A debugger whose undo group something else ended locks nothing any more (`macro.debug`
@@ -1084,6 +1099,9 @@ impl Session {
                 self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0));
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
+        }
+        if id == "control.press" && self.wrapper_journal_depth == Some(self.depth + 1) {
+            self.wrapper_journal_depth = None;
         }
         // Inside an undo group the group owns the step. A command that ended a group open before
         // it leaves the group its step and makes one of its own for what it changed after the end.
@@ -1385,18 +1403,45 @@ impl Session {
         Ok(())
     }
 
+    /// Notes that the running wrapper command has nested executable records of its own.
+    pub(crate) fn note_journal_wrapper(&mut self) {
+        self.wrapper_journal_depth = Some(self.depth);
+    }
+
     /// Marks the journal entries recorded since `start` as discarded by the rollback that just
-    /// happened, so replay skips commands whose effect is no longer live.
+    /// happened, so replay skips commands whose effect is no longer live. A published file output
+    /// recorded after discarded edits is not itself undone, but replaying it against the restored
+    /// workbook would replace the artifact with different contents, so it is audit-only too.
     fn mark_rolled_back_journal(&mut self, start: u64, doc: u64) {
+        let mut discarded_before = false;
         for index in 0..self.journal.len() {
             let in_group = self.journal.sequence(index).is_some_and(|sequence| sequence >= start) && self.journal.doc(index) == Some(doc);
-            let discarded = self.journal.get(index).is_some_and(|(id, _)| {
-                macros::debug::touches_model(id)
-                    || matches!(id.as_str(), "macro.debug" | "macro.run" | "automate.runScript" | "control.press")
-                    || crate::find_command(id).is_some_and(|spec| spec.undoable)
-            });
-            if in_group && discarded {
+            if !in_group {
+                continue;
+            }
+            let id = self.journal.get(index).map(|(id, _)| id.clone()).unwrap_or_default();
+            let discarded = macros::debug::touches_model(&id)
+                || matches!(id.as_str(), "macro.debug" | "macro.run" | "automate.runScript" | "control.press")
+                || crate::find_command(&id).is_some_and(|spec| spec.undoable);
+            if discarded {
                 self.journal.add_requirement(index, "rollback");
+                discarded_before = true;
+            } else if discarded_before
+                && matches!(id.as_str(), "file.save" | "file.saveAs" | "file.exportCsv" | "file.exportHtml" | "file.exportPdf" | "file.print")
+            {
+                self.journal.add_requirement(index, "discarded");
+            }
+        }
+    }
+
+    /// Existing revision-guarded records after `start` depend on the revision sequence the
+    /// rollback just invalidated, including records from other workbooks.
+    fn mark_revision_guarded_since(&mut self, start: u64) {
+        for index in 0..self.journal.len() {
+            let in_scope = self.journal.sequence(index).is_some_and(|sequence| sequence >= start);
+            let guarded = self.journal.get(index).is_some_and(|(_, params)| params.get("revision").is_some_and(|value| !value.is_null()));
+            if in_scope && guarded {
+                self.journal.add_requirement(index, "revision");
             }
         }
     }
@@ -1427,6 +1472,7 @@ impl Session {
         }
         let live_revision = self.dax_revision;
         let model_revision_start = g.dax_revision_start;
+        let mut diverged = false;
         if let Some(snapshot) = g.dax {
             self.dax_model = snapshot.model;
             self.dax_view = snapshot.view;
@@ -1435,15 +1481,19 @@ impl Session {
             // make a revision number that was already handed out reusable for a later model state.
             if live_revision != snapshot.revision {
                 self.dax_revision = self.dax_revision.wrapping_add(1);
-                // The rollback is not a journal entry, so a straight replay cannot follow the
-                // revision sequence any more: later revision-guarded edits become audit entries.
-                self.journal_revisions_diverged = true;
+                diverged = true;
             }
         }
         if model_revision_start.is_some_and(|start| live_revision != start) {
             // Even a content-no-op model edit advanced the revision; the discarded journal entries
             // are skipped on replay, so later revision-guarded edits cannot be replayed straight.
+            diverged = true;
+        }
+        if diverged {
+            // The rollback is not a journal entry, so a straight replay cannot follow the
+            // revision sequence any more: existing and later guarded edits become audit entries.
             self.journal_revisions_diverged = true;
+            self.mark_revision_guarded_since(g.journal_start);
         }
         self.mark_rolled_back_journal(g.journal_start, g.doc);
         self.release_redundant_dax_snapshots();

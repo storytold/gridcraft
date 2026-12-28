@@ -2852,6 +2852,27 @@ fn a_rolled_back_group_does_not_discard_a_file_export() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A published export recorded after discarded edits in the same rolled-back group is audit-only
+/// with a distinct requirement, so replay does not overwrite it against the restored workbook.
+#[test]
+fn a_rolled_back_group_marks_a_later_export_discarded() {
+    let dir = std::env::temp_dir().join(format!("gc-export-discarded-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    let token = s.group_begin("Edit and export").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    s.group_rollback(token).unwrap();
+    let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    let requires = record["requires"].as_array().expect("requires");
+    assert!(requires.contains(&json!("discarded")), "{record}");
+    assert!(!requires.contains(&json!("rollback")), "{record}");
+    assert!(path.exists(), "the file itself stays on disk");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A debugger model edit is pending while the run is paused, rolled back when the user stops
 /// without Keep, and replayable once Keep commits it; the debugger control entries themselves are
 /// audit-only so replay skips them and applies the committed nested edit.

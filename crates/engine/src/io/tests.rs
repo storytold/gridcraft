@@ -39,6 +39,39 @@ fn planted_temporary_symlink_does_not_block_save_or_modify_its_target() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(unix)]
+#[allow(clippy::disallowed_methods)]
+#[test]
+fn a_replaced_parent_cannot_supply_confined_save_permissions() {
+    use crate::file_access::{AutomationRoots, confine};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let base = std::env::temp_dir().join(format!("gc-confined-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("out/sub")).unwrap();
+    std::fs::create_dir_all(base.join("outside")).unwrap();
+    let target = base.join("out/target.xlsx");
+    std::fs::write(&target, "old").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let outside = base.join("outside/book.xlsx");
+    std::fs::write(&outside, "outside").unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let alias = base.join("out/sub/book.xlsx");
+    symlink("../target.xlsx", &alias).unwrap();
+    let roots = AutomationRoots::new(Some(&base.join("out")), Some(&base.join("out"))).unwrap().unwrap();
+    let (from, kept, link, alias_parent) = (base.join("out/sub"), base.join("out/kept"), base.join("outside"), base.join("out/sub"));
+    super::after_write_parent(move || {
+        std::fs::rename(from, kept).unwrap();
+        symlink(link, alias_parent).unwrap();
+    });
+    confine(Some(&roots), || write_file(alias.to_str().unwrap(), b"new")).expect("the save uses the pinned root");
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+    assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o644);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(unix)]
 #[test]
 fn save_keeps_the_destination_access_restrictions() {
     use std::os::unix::fs::PermissionsExt;

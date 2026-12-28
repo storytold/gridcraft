@@ -2456,6 +2456,48 @@ fn a_stale_picker_result_ignores_a_load_click_in_the_same_frame() {
 }
 
 #[test]
+fn power_pivot_editing_the_model_source_discards_a_pending_picker() {
+    let (dir, path) = power_pivot_fixture("browse-edit");
+    let bytes = std::fs::read(&path).unwrap();
+    type Requests = std::sync::Arc<std::sync::Mutex<Vec<gridcraft_ui_egui::Inbox>>>;
+    let requests: Requests = std::sync::Arc::default();
+    let send = requests.clone();
+    let mut h = crate::support::services_harness(
+        gridcraft_ui_egui::Services {
+            open_async: Some(Box::new(|| {})),
+            pick_model_async: Some(Box::new(move |inbox| send.lock().unwrap().push(inbox))),
+            ..Default::default()
+        },
+        4,
+    );
+    h.state_mut().open_dialog("powerPivot", json!({}));
+    h.run_steps(3);
+    click_button(&mut h, "File");
+    click_button(&mut h, "Open Model…");
+    h.run_steps(2);
+    click_button(&mut h, "Browse…");
+    h.run_steps(2);
+    h.state_mut().dialog.as_mut().unwrap().values.insert("modelJson".into(), json!("{}"));
+    h.run_steps(1);
+    h.get_all_by_role(Role::MultilineTextInput).next().expect("the model JSON box").focus();
+    h.run_steps(1);
+    h.input_mut().events.push(egui::Event::Text("edited".into()));
+    h.run_steps(2);
+    requests.lock().unwrap().pop().unwrap().lock().unwrap().push(("model.json".into(), bytes));
+    h.run_steps(3);
+    assert_eq!(h.state_mut().session.run("dataModel.status", json!({})).unwrap()["loaded"], json!(false), "the late picker is discarded");
+    let d = h.state().dialog.as_ref().expect("the model dialog stays open");
+    assert_eq!(d.values["overlay"], json!("openModel"));
+    assert!(
+        d.values.get("modelJson").and_then(serde_json::Value::as_str).is_some_and(|text| text.contains("edited")),
+        "{:?}",
+        d.values.get("modelJson")
+    );
+    h.state_mut().dialog = None;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn power_pivot_open_model_escape_discards_an_arriving_picker_result() {
     let (dir, path) = power_pivot_fixture("browse-escape");
     let bytes = std::fs::read(&path).unwrap();
