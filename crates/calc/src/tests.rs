@@ -1558,6 +1558,33 @@ fn a_runtime_records_dedup_set_stays_within_the_records_bound() {
 }
 
 #[test]
+fn a_spill_owner_look_past_the_bound_examines_only_the_spills_it_meets() {
+    // Toaster on #3417, sixth round (the perf side): when a read past the
+    // runtime record's bound landed on a published spill, finding which
+    // anchor owned it tested every spill range on the sheet — so a
+    // formula making such reads paid reads x spills in range tests
+    // (measured before the fix: 197 such reads over a sheet with 100
+    // published spills examined 19,700 ranges). The published spills are
+    // indexed per sheet now, built on the first such look, and a look
+    // examines only the spills that meet the read. The sheet below has
+    // 100 published spills (an anchor every third row of column AA, each
+    // spilling two rows); the formula's record fills on row-50 reads,
+    // then it reads 200 spill children, cycling through all 100 spills.
+    let mut t = T::new();
+    for i in 0..100u32 {
+        t.set(&format!("AA{}", 3 * i + 1), "=SEQUENCE(2)");
+    }
+    crate::recalc::spill_owner_scan_reset();
+    t.set("C1", "=SUM(MAP(SEQUENCE(5000),LAMBDA(i,INDIRECT(ADDRESS(50,i)))))+SUM(MAP(SEQUENCE(200),LAMBDA(i,INDIRECT(ADDRESS(3*MOD(i,100)+2,27)))))");
+    let (looks, examined) = crate::recalc::spill_owner_scan();
+    assert!(looks >= 100, "the scenario made only {looks} owner looks past the bound");
+    assert!(examined <= 2 * looks, "{examined} ranges examined for {looks} looks: a look still scans the sheet's spills");
+    // The reads still land: SEQUENCE(2) spills 1 and 2, and the children
+    // the second sum reads are the 2s — 200 x 2, plus the one row-50
+    // spill child (AA50, also a 2) the filler itself read.
+    assert_eq!(t.num("C1"), 402.0);
+}
+#[test]
 fn volatile_spill_anchor_read_through_indirect_after_the_record_fills_freezes_in_sync() {
     // Toaster on #3417, fifth round: in the wide-record case above, the
     // INDIRECT read of H2 lands in the record before the filler overflows

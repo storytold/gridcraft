@@ -50,7 +50,7 @@ pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, RuntimeRecord, Taken};
 use pass_host::{PassHost, spills_as_before};
 #[cfg(test)]
-pub(crate) use pass_host::{read_seen_peak, read_seen_peak_reset};
+pub(crate) use pass_host::{read_seen_peak, read_seen_peak_reset, spill_owner_scan, spill_owner_scan_reset};
 use saved_formulas::SavedFormula;
 pub use saved_formulas::SavedFormulaReason;
 

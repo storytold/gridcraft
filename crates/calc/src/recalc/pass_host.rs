@@ -55,6 +55,36 @@ pub(crate) fn read_seen_peak() -> usize {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// How many times a read past the record's bound went looking for the
+    /// spills it landed on, and how many published spill ranges those
+    /// looks examined between them, since the last reset (test builds
+    /// only): the owner-discovery bound test in the calc tests reads it.
+    static SPILL_OWNER_SCAN: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Resets the spill owner-discovery probe (test builds only).
+#[cfg(test)]
+pub(crate) fn spill_owner_scan_reset() {
+    SPILL_OWNER_SCAN.with(|p| p.set((0, 0)));
+}
+
+/// The spill owner-discovery probe: (looks, ranges examined) since the
+/// reset (test builds only).
+#[cfg(test)]
+pub(crate) fn spill_owner_scan() -> (usize, usize) {
+    SPILL_OWNER_SCAN.with(|p| p.get())
+}
+
+#[cfg(test)]
+fn note_spill_owner_scan(examined: usize) {
+    SPILL_OWNER_SCAN.with(|p| {
+        let (looks, total) = p.get();
+        p.set((looks + 1, total + examined));
+    });
+}
+
+#[cfg(test)]
 fn note_read_seen_peak(len: usize) {
     READ_SEEN_PEAK.with(|p| p.set(p.get().max(len)));
 }
@@ -71,6 +101,13 @@ pub(super) struct PassHost<'a> {
     pub(super) spills: HashMap<Key, std::sync::Arc<Array>>,
     /// Where the areas in `spills` are, so a read finds the ones it meets without scanning them all.
     spill_index: SpillIndex,
+    /// Where the spills the workbook already shows are, indexed the same way and built
+    /// lazily, sheet by sheet, the first time a read past the runtime record's bound
+    /// lands on one (see `note_read`): finding which published spill a read met must
+    /// not scan every spill on the sheet for every such read.
+    stored_spill_index: SpillIndex,
+    /// The sheets `stored_spill_index` already covers.
+    stored_indexed: HashSet<usize>,
     /// Used range per sheet: the workbook doesn't change during a pass, and working it out walks
     /// every row, so once per sheet rather than once per range read.
     used: HashMap<usize, Option<RangeRef>>,
@@ -184,6 +221,8 @@ impl<'a> PassHost<'a> {
             in_progress: HashSet::default(),
             spills: HashMap::default(),
             spill_index: SpillIndex::default(),
+            stored_spill_index: SpillIndex::default(),
+            stored_indexed: HashSet::default(),
             used: HashMap::default(),
             rng,
             standing: None,
@@ -448,12 +487,18 @@ impl PassHost<'_> {
             // same pass is not the sheet's yet; the record is replaced
             // every evaluation, so the next round records it.
             let kept = self.read_buf.len();
-            if let Some(sh) = self.wb.sheet(sheet)
-                && sh.spill.range(range.start..=range.end).next().is_some()
-            {
-                for (anchor, spill_range) in &sh.spill_ranges {
-                    if spill_range.intersects(&range) && self.read_spill_seen.insert((sheet, *anchor)) {
-                        self.read_buf.push(Area { sheet, range: *spill_range });
+            if self.wb.sheet(sheet).is_some_and(|sh| sh.spill.range(range.start..=range.end).next().is_some()) {
+                let mut owners = Vec::new();
+                self.stored_spill_owners(sheet, range, &mut owners);
+                #[cfg(test)]
+                note_spill_owner_scan(owners.len());
+                if !owners.is_empty()
+                    && let Some(sh) = self.wb.sheet(sheet)
+                {
+                    for anchor in owners {
+                        if self.read_spill_seen.insert((sheet, anchor)) {
+                            self.read_buf.push(Area { sheet, range: sh.spill_ranges[&anchor] });
+                        }
                     }
                 }
             }
@@ -473,6 +518,24 @@ impl PassHost<'_> {
                 self.read_buf.push(Area { sheet: spill_sheet, range: spill_range });
             }
         }
+    }
+
+    /// The anchors of the spills the workbook already shows on `sheet` that
+    /// meet `range`, from an index built once per sheet on first use (the
+    /// workbook does not change during a pass, so the index stays true):
+    /// the alternative — testing every published spill's range against
+    /// every read past the record's bound — costs reads x spills.
+    fn stored_spill_owners(&mut self, sheet: usize, range: RangeRef, out: &mut Vec<CellRef>) {
+        if self.stored_indexed.insert(sheet) {
+            let wb = self.wb;
+            if let Some(sh) = wb.sheet(sheet) {
+                let areas: Vec<(CellRef, RangeRef)> = sh.spill_ranges.iter().map(|(a, r)| (*a, *r)).collect();
+                for (anchor, r) in areas {
+                    self.stored_spill_index.insert_rect((sheet, anchor), r, false);
+                }
+            }
+        }
+        self.stored_spill_index.meeting(sheet, range, out);
     }
 
     /// Follows a chain of plain scalar copies from the single cell a read
