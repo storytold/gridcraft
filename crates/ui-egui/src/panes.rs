@@ -1850,13 +1850,8 @@ fn text_effects_clearable(format: &gridcraft_engine::model::ChartFormat, element
     if point == 0 {
         return can_clear_effects(&labels, false);
     }
-    let base = format
-        .data_label_options
-        .as_ref()
-        .map(|options| &options.text.effects)
-        .filter(|effects| !effects.is_default())
-        .cloned()
-        .unwrap_or(labels);
+    let base =
+        format.data_label_options.as_ref().map(|options| &options.text.effects).filter(|effects| !effects.is_default()).cloned().unwrap_or(labels);
     can_clear_effects(&base, false)
 }
 

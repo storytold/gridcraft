@@ -109,15 +109,20 @@ impl Xf {
     }
 }
 
+/// Decoded picture identity: the fill's `(chart, point, format)` key.
+type PictureKey = (usize, usize, Option<image::ImageFormat>);
+/// One decoded picture and its RGBA pixels.
+type DecodedPicture = std::sync::Arc<image::RgbaImage>;
+
 /// Decoded chart pictures kept while drawing one page. A supported chart can have 32 series with
 /// distinct 4096×4096 fills (2 GiB of RGBA); the per-image decoder limits and the PDF image budget
 /// do not bound this transient cache. A payload over the remaining budget still draws, it is just
 /// not retained for the following tiles.
 struct PictureCache {
-    entries: HashMap<(usize, usize, Option<image::ImageFormat>), Option<std::sync::Arc<image::RgbaImage>>>,
+    entries: HashMap<PictureKey, Option<DecodedPicture>>,
     /// One payload too large for the aggregate budget, retained so its tiles decode once. It is
     /// replaced by the next oversized payload, keeping the extra memory bounded by one picture.
-    oversized: Option<((usize, usize, Option<image::ImageFormat>), std::sync::Arc<image::RgbaImage>)>,
+    oversized: Option<(PictureKey, DecodedPicture)>,
     bytes: usize,
     limit: usize,
 }

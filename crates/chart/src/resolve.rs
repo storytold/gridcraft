@@ -340,14 +340,7 @@ fn ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize) -> Vec<
     formats
 }
 
-fn collect_ref_formats(
-    wb: &Workbook,
-    sheet: usize,
-    formula: &str,
-    count: usize,
-    depth: u32,
-    out: &mut Vec<gridcraft_model::NumFmt>,
-) {
+fn collect_ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize, depth: u32, out: &mut Vec<gridcraft_model::NumFmt>) {
     let f = formula.trim();
     if f.is_empty() || out.len() >= count {
         return;

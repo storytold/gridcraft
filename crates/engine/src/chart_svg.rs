@@ -357,7 +357,7 @@ fn prepare_picture<'a>(group: &PictureGroup<'a>, prep_used: &mut usize, budget: 
     let Some(image) = image::RgbaImage::from_raw(sw as u32, sh as u32, pixels) else { return PreparedPicture::Omit };
     // Reserve a conservative PNG bound before encoding, then settle to the actual size, so the
     // encoder cannot temporarily exceed the chart's preparation allowance.
-    let reserve = (sw as usize).saturating_mul(sh as usize).saturating_mul(4).saturating_add(sh as usize * 6).saturating_add(1024);
+    let reserve = sw.saturating_mul(sh).saturating_mul(4).saturating_add(sh * 6).saturating_add(1024);
     if prep_used.saturating_add(reserve) > budget {
         return PreparedPicture::Exceeded;
     }

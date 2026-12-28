@@ -300,11 +300,12 @@ fn deflate(pts: &[[f32; 2]], inset: f32) -> Vec<[f32; 2]> {
     }
     let n = pts.len();
     // Twice the signed area: positive for a screen-clockwise outline (y grows down).
-    let twice_area: f32 = (0..n).map(|i| {
-        let (a, b) = (pts[i], pts[(i + 1) % n]);
-        a[0] * b[1] - b[0] * a[1]
-    })
-    .sum();
+    let twice_area: f32 = (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum();
     if twice_area.abs() <= 1e-6 {
         return pts.to_vec();
     }
@@ -1037,14 +1038,13 @@ mod tests {
         let Prim::Polygon { pts: interior, fill, .. } = &out[0] else { panic!("interior first: {:?}", out[0]) };
         assert_eq!(*fill, FILL);
         assert_eq!(interior.len(), pts.len());
-        assert!(
-            interior.iter().all(|&q| point_in_polygon(q, &pts)),
-            "the inset interior must stay inside the area: {interior:?}"
-        );
+        assert!(interior.iter().all(|&q| point_in_polygon(q, &pts)), "the inset interior must stay inside the area: {interior:?}");
         for p in &out {
             let Prim::Polygon { pts, .. } = p else { continue };
             assert!(
-                pts.iter().all(|&q| (0.0..=100.0).contains(&q[0]) && (0.0..=100.0).contains(&q[1]) && point_in_polygon(q, &[[0.0, 0.0], [50.0, 90.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]])),
+                pts.iter().all(|&q| (0.0..=100.0).contains(&q[0])
+                    && (0.0..=100.0).contains(&q[1])
+                    && point_in_polygon(q, &[[0.0, 0.0], [50.0, 90.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]])),
                 "band geometry leaves the area: {pts:?}"
             );
         }

@@ -407,19 +407,20 @@ pub(super) fn draw_point_segments(
             replaced = true;
             break;
         }
-        if !replaced && let Some((idx, k)) = fallback {
-            if let Prim::Line { pts: line_pts, color: original, width: line_width, dash: line_dash } = &ctx.out[idx] {
-                let mut parts = Vec::with_capacity(3);
-                if k > 0 {
-                    parts.push(Prim::Line { pts: line_pts[..=k].to_vec(), color: *original, width: *line_width, dash: *line_dash });
-                }
-                parts.push(Prim::Line { pts: vec![a, b], color, width, dash: *line_dash });
-                if k + 2 < line_pts.len() {
-                    parts.push(Prim::Line { pts: line_pts[k + 1..].to_vec(), color: *original, width: *line_width, dash: *line_dash });
-                }
-                ctx.out.splice(idx..idx + 1, parts);
-                replaced = true;
+        if !replaced
+            && let Some((idx, k)) = fallback
+            && let Prim::Line { pts: line_pts, color: original, width: line_width, dash: line_dash } = &ctx.out[idx]
+        {
+            let mut parts = Vec::with_capacity(3);
+            if k > 0 {
+                parts.push(Prim::Line { pts: line_pts[..=k].to_vec(), color: *original, width: *line_width, dash: *line_dash });
             }
+            parts.push(Prim::Line { pts: vec![a, b], color, width, dash: *line_dash });
+            if k + 2 < line_pts.len() {
+                parts.push(Prim::Line { pts: line_pts[k + 1..].to_vec(), color: *original, width: *line_width, dash: *line_dash });
+            }
+            ctx.out.splice(idx..idx + 1, parts);
+            replaced = true;
         }
         if !replaced {
             ctx.out.push(Prim::Line { pts: vec![a, b], color, width, dash });

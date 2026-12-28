@@ -88,14 +88,7 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
 
 /// Whether the element's fill is represented in `ChartFormat`.
 pub(crate) fn fill_is_modelled(element: ChartElement) -> bool {
-    matches!(
-        element,
-        ChartElement::ChartArea
-            | ChartElement::PlotArea
-            | ChartElement::Series(_)
-            | ChartElement::Legend
-            | ChartElement::DataLabels
-    )
+    matches!(element, ChartElement::ChartArea | ChartElement::PlotArea | ChartElement::Series(_) | ChartElement::Legend | ChartElement::DataLabels)
 }
 
 /// Whether the element's outline is represented in `ChartFormat`.
@@ -530,8 +523,7 @@ mod tests {
     #[test]
     fn a_data_label_text_colour_reaches_the_label_block() {
         use gridcraft_engine::model::ChartDataLabels;
-        let mut format = ChartFormat::default();
-        format.data_label_options = Some(ChartDataLabels::default());
+        let mut format = ChartFormat { data_label_options: Some(ChartDataLabels::default()), ..Default::default() };
         assert!(set_text_color(&mut format, ChartElement::DataLabels, [20, 30, 40, 255]));
         assert_eq!(format.text["data_labels"].color, Some([20, 30, 40, 255]));
         let labels = format.data_label_options.as_ref().expect("label options");

@@ -765,9 +765,7 @@ fn draw_line_series(
     for (j, sp) in row.iter().enumerate() {
         let f = sp.filter(|(_, t)| !sc.logarithmic || *t > 0.0).map(|(_, t)| sc.frac_raw(t));
         let cat = cat_center(g, j);
-        pts.push(f.map(|f| {
-            if g.horizontal { [g.plot.x + f as f32 * g.plot.w, cat] } else { [cat, g.plot.bottom() - f as f32 * g.plot.h] }
-        }));
+        pts.push(f.map(|f| if g.horizontal { [g.plot.x + f as f32 * g.plot.w, cat] } else { [cat, g.plot.bottom() - f as f32 * g.plot.h] }));
         units.push(f.map(|f| {
             if g.horizontal {
                 (f, f64::from(cat - g.plot.y) / f64::from(g.plot.h))

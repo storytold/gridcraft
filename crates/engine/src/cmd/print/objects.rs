@@ -287,8 +287,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 // has no resolved `line`; the pre-preset `ShapeKind::Line` branch drew it in
                 // black, so keep that default. An explicit `no_line` still suppresses it.
                 let stroke = line.or_else(|| {
-                    (!shp.format.no_line && matches!(shp.line, gridcraft_model::Color::Auto))
-                        .then_some(([0, 0, 0], (0.75 * b.k).max(0.25)))
+                    (!shp.format.no_line && matches!(shp.line, gridcraft_model::Color::Auto)).then_some(([0, 0, 0], (0.75 * b.k).max(0.25)))
                 });
                 if let Some((c, width)) = stroke {
                     pg.polyline(&turned[i], width, c, &[]);

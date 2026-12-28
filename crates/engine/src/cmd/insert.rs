@@ -287,9 +287,7 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     // Data-label blocks carry their own text formats (chart-wide, series-local and point
     // overrides): an invalid size or font name there is written to `dlbls` as-is, so it is
     // rejected here before any state mutates.
-    let labels_ok = |d: &gridcraft_model::ChartDataLabels| {
-        text_ok(&d.text) && d.points.values().all(|p| text_ok(&p.text))
-    };
+    let labels_ok = |d: &gridcraft_model::ChartDataLabels| text_ok(&d.text) && d.points.values().all(|p| text_ok(&p.text));
     if f.data_label_options.as_ref().is_some_and(|d| !labels_ok(d))
         || f.series.values().any(|s| s.data_labels.as_ref().is_some_and(|d| !labels_ok(d)))
     {

@@ -1015,16 +1015,13 @@ fn read_series_formats(
             let marker_border_color = marker_border_fill.and_then(read_rgba).filter(|color| *color != [255, 255, 255, 255]);
             // `noFill` hides the marker border even when `w` is positive, as for points and
             // surfaces: reading only `w` would turn a hidden border into a 2pt solid one.
-            let marker_border_width = marker
-                .and_then(|m| m.path(&["spPr", "ln"]))
-                .and_then(|l| {
-                    if l.child("noFill").is_some() {
-                        Some(0.0)
-                    } else {
-                        l.attr("w").and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0)
-                    }
-                })
-                .filter(|width| *width != 0.75 || marker_no_fill || marker_border_color.is_some());
+            let marker_border_width =
+                marker
+                    .and_then(|m| m.path(&["spPr", "ln"]))
+                    .and_then(|l| {
+                        if l.child("noFill").is_some() { Some(0.0) } else { l.attr("w").and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0) }
+                    })
+                    .filter(|width| *width != 0.75 || marker_no_fill || marker_border_color.is_some());
             // A scatter group can mix marker-only and line series. The marker-only series keeps
             // the group's circle default; a line series must not inherit it, or its explicit
             // circle would be mistaken for the default and dropped on the next save.

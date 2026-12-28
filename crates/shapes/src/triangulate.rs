@@ -147,9 +147,7 @@ fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2
         let len = (dist2(o, a) * dist2(o, b)).sqrt();
         if len <= 0.0 { 0.0 } else { cross(o, a, b) / len }
     };
-    let proper = |a: [f32; 2], b: [f32; 2]| {
-        side(from, q, a) * side(from, q, b) < -1e-9 && side(a, b, from) * side(a, b, q) < -1e-9
-    };
+    let proper = |a: [f32; 2], b: [f32; 2]| side(from, q, a) * side(from, q, b) < -1e-9 && side(a, b, from) * side(a, b, q) < -1e-9;
     let clear = |contour: &[usize]| {
         contour.iter().enumerate().all(|(i, &a)| {
             let b = contour[(i + 1) % contour.len()];
@@ -284,9 +282,7 @@ fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, us
         if strict {
             // A region outline walks a hole's hinge vertex twice, at one and the same point. Only
             // a vertex strictly inside the ear can block it, so the coincident pair still clips.
-            cross(pa, pb, p) > corner_tol(pa, pb, p)
-                && cross(pb, pc, p) > corner_tol(pb, pc, p)
-                && cross(pc, pa, p) > corner_tol(pc, pa, p)
+            cross(pa, pb, p) > corner_tol(pa, pb, p) && cross(pb, pc, p) > corner_tol(pb, pc, p) && cross(pc, pa, p) > corner_tol(pc, pa, p)
         } else {
             point_in_triangle(p, pa, pb, pc, ear_tol)
         }
