@@ -1558,6 +1558,36 @@ fn a_runtime_records_dedup_set_stays_within_the_records_bound() {
 }
 
 #[test]
+fn volatile_spill_anchor_read_through_indirect_after_the_record_fills_freezes_in_sync() {
+    // Toaster on #3417, fifth round: in the wide-record case above, the
+    // INDIRECT read of H2 lands in the record before the filler overflows
+    // it, so the freeze follows the exact edge and F settles. Here the
+    // filler comes first in the formula: the record is already full when
+    // the evaluation reaches INDIRECT("H2"), so that read folds into the
+    // sheet's wide bound. The freeze takes only the areas a formula
+    // actually read as evidence of an edge, so it cannot see that F is
+    // fed by H: F counts as a head at FREEZE_ALL_ROUND and freezes in the
+    // same pass as H, keeping the spill it computed from the previous
+    // round's H2 — one roll behind the value H was frozen on, while D, B
+    // and A1 settle against F's published spill, so only the F link
+    // disagrees.
+    let mut t = T::new();
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+SUM(MAP(SEQUENCE(5000),LAMBDA(i,INDIRECT(ADDRESS(50,i)))))+INDIRECT(\"H2\")");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // The row-50 cells are empty, so the filler sums to nothing.
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + h2, 2.0 + h2), "F spills against the published H2");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+}
+
+#[test]
 fn an_array_reading_its_own_area_still_settles_when_its_spill_resizes() {
     // eliets2 on #3417: the #3401 test keeps one spill size, so the changed_range branch
     // is untested for a self-reading anchor. Grow the spill, then shrink it; after each

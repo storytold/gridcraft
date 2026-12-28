@@ -17,7 +17,10 @@ const MAX_NESTED: usize = 64;
 /// overstates its reads rather than dropping some — the settling freeze must never lose an
 /// edge, only gain one. The bounds are kept apart from the record's own areas (see
 /// `RuntimeRecord::wide`): they schedule dependents like the areas do, but they are not
-/// evidence that the formula read any one cell inside them.
+/// evidence that the formula read any one cell inside them. A read past the bound that
+/// lands on a spill the sheet already shows is the one exception: the spill's own range
+/// is kept exact too (see `PassHost::note_read`), one area per anchor, so the settling
+/// freeze can follow a feed through it.
 const MAX_RUNTIME_READS: usize = 4096;
 
 /// Formula evaluations iterative calculation may spend on one recalculation (passes × formulas
@@ -123,11 +126,14 @@ pub(super) struct PassHost<'a> {
     /// The dynamic formula being evaluated whose reads are being recorded, and what it has
     /// read so far in this evaluation: the distinct areas in `read_buf` (`read_seen` holds
     /// the areas the record holds, so a repeat costs a lookup, not a place in the record),
-    /// and in `read_wide` one bound per sheet for the reads past the record's bound.
+    /// in `read_wide` one bound per sheet for the reads past the record's bound, and in
+    /// `read_spill_seen` the anchors whose spill range a read past the bound landed on,
+    /// kept exact in `read_buf` for the settling freeze (see `note_read`).
     tracking: Option<Key>,
     read_buf: Vec<Area>,
     read_seen: HashSet<Area>,
     read_wide: Vec<Area>,
+    read_spill_seen: HashSet<(usize, CellRef)>,
     /// "Set precision as displayed" is on: results are rounded to their cells' formats before
     /// they are stored or read by other formulas.
     precision: Option<crate::DisplayedPrecision>,
@@ -161,6 +167,7 @@ struct OuterRecord {
     buf: Vec<Area>,
     seen: HashSet<Area>,
     wide: Vec<Area>,
+    spill_seen: HashSet<(usize, CellRef)>,
 }
 
 impl<'a> PassHost<'a> {
@@ -205,6 +212,7 @@ impl<'a> PassHost<'a> {
             read_buf: Vec::new(),
             read_seen: HashSet::default(),
             read_wide: Vec::new(),
+            read_spill_seen: HashSet::default(),
             precision: wb.calc.precision_as_displayed.then(crate::DisplayedPrecision::new),
             stack_top: 0,
             out_of_stack: false,
@@ -359,6 +367,7 @@ impl PassHost<'_> {
             buf: std::mem::take(&mut self.read_buf),
             seen: std::mem::take(&mut self.read_seen),
             wide: std::mem::take(&mut self.read_wide),
+            spill_seen: std::mem::take(&mut self.read_spill_seen),
         }
     }
 
@@ -370,6 +379,7 @@ impl PassHost<'_> {
         self.read_buf = outer.buf;
         self.read_seen = outer.seen;
         self.read_wide = outer.wide;
+        self.read_spill_seen = outer.spill_seen;
     }
 
     /// Ends a completed evaluation's record: the areas it read replace the formula's previous
@@ -424,6 +434,25 @@ impl PassHost<'_> {
             match self.read_wide.iter_mut().find(|w| w.sheet == sheet) {
                 Some(w) => w.range = w.range.union(&range),
                 None => self.read_wide.push(area),
+            }
+            // A read that lands on a spill the sheet already shows is the
+            // settling freeze's evidence, though: the bound cannot say
+            // which anchor's spill was read, and the freeze takes only
+            // exact areas as evidence, so a feed through a spill read past
+            // the bound would count as a head and freeze one roll behind
+            // its anchor. Keep the spill's own range exact — one area
+            // per anchor per evaluation, so the record grows by the
+            // anchors read, not by the reads. A spill laid out in this
+            // same pass is not the sheet's yet; the record is replaced
+            // every evaluation, so the next round records it.
+            if let Some(sh) = self.wb.sheet(sheet)
+                && sh.spill.range(range.start..=range.end).next().is_some()
+            {
+                for (anchor, spill_range) in &sh.spill_ranges {
+                    if spill_range.intersects(&range) && self.read_spill_seen.insert((sheet, *anchor)) {
+                        self.read_buf.push(Area { sheet, range: *spill_range });
+                    }
+                }
             }
         }
     }
