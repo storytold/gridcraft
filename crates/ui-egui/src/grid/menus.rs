@@ -105,13 +105,17 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             let footer = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y;
             let max_height = (room.y - header - footer).max(0.0);
             let height = desired.y.min(max_height);
-            let list = egui::ScrollArea::vertical().max_height(height).auto_shrink([false, size.is_none()]).show(ui, |ui| {
-                for c in checks.iter_mut().filter(|c| matches(&c.label)) {
-                    if ui.checkbox(&mut c.checked, c.label.as_str()).changed() {
-                        edited = true;
+            let list = egui::ScrollArea::vertical()
+                .min_scrolled_height(0.0)
+                .max_height(height)
+                .auto_shrink([false, size.is_none()])
+                .show(ui, |ui| {
+                    for c in checks.iter_mut().filter(|c| matches(&c.label)) {
+                        if ui.checkbox(&mut c.checked, c.label.as_str()).changed() {
+                            edited = true;
+                        }
                     }
-                }
-            });
+                });
             if edited && app.grid.filter_narrow_search {
                 if needle.is_empty() {
                     app.grid.filter_narrow_search = false;
@@ -169,7 +173,8 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             let drag = ui.interact(grip, size_id, Sense::click_and_drag());
             app.grid.filter_buttons.push(drag.id);
             let name = if size.is_some() { "Reset filter menu size" } else { "Enlarge filter menu" };
-            drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::i18n::current(ui.ctx()).tr(name)));
+            let language = crate::i18n::current(ui.ctx());
+            drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, language.tr(name)));
             if drag.hovered() || drag.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
             }
@@ -188,8 +193,10 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 });
                 ui.ctx().request_repaint();
             } else if drag.dragged() {
-                let next = vec2(ui.min_rect().width(), list.inner_rect.height()) + drag.drag_delta();
-                let bounded = vec2(next.x.max(default_size.x).min(room.x), next.y.max(80.0).min(max_height));
+                let current = vec2(ui.min_rect().width(), list.inner_rect.height());
+                let next = current + drag.drag_delta();
+                // An auto-sized list can already be shorter than the usual drag minimum.
+                let bounded = vec2(next.x.max(default_size.x).min(room.x), next.y.max(current.y.min(80.0)).min(max_height));
                 ui.ctx().data_mut(|d| d.insert_temp(size_id, bounded));
                 ui.ctx().request_repaint();
             }
