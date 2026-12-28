@@ -68,6 +68,20 @@ fn sumproduct_scalar_arguments() {
 }
 
 #[test]
+fn int_ignores_binary_noise_below_an_integer_but_keeps_whole_digits() {
+    for boundary in [3.0_f64, -3.0] {
+        assert_eq!(ev1("INT", boundary.next_down()), nv(boundary));
+        assert_eq!(ev1("INT", boundary - 2.0_f64.powi(-39)), nv(boundary - 1.0));
+    }
+    // Just below 1e15 the 15 digits still reach the units place, and INT agrees with FLOOR.MATH.
+    let below = 1e15_f64.next_down();
+    assert_eq!(ev1("INT", below), ev1("FLOOR.MATH", below));
+    // From 1e15 on they would lose the units digit, which INT keeps.
+    assert_eq!(ev1("INT", 1e15 + 1.5), nv(1e15 + 1.0));
+    assert_eq!(ev1("INT", -1e15 - 1.5), nv(-1e15 - 2.0));
+}
+
+#[test]
 fn rounding() {
     close(ev2("ROUND", 2.675, 2.0), 2.68);
     close(ev2("ROUND", -1.5, 0.0), -2.0);
