@@ -497,7 +497,8 @@ struct PreparedFilter<'a> {
 impl<'a> PreparedFilter<'a> {
     /// Precomputes blank flags, value keys, Top10 thresholds, and column averages before evaluating rows.
     fn new(wb: &Workbook, sh: &Sheet, af_range: RangeRef, criteria: &'a [(u32, FilterCriterion)]) -> Self {
-        let range = RangeRef::new(af_range.start, CellRef::new(af_range.end.row.min(gridcraft_core::MAX_ROWS - 1), af_range.end.col));
+        let mut range = sh.effective_filter_range(af_range);
+        range.end.row = range.end.row.min(gridcraft_core::MAX_ROWS - 1);
         let criterion_blanks = criteria
             .iter()
             .map(|(_, c)| match c {
@@ -805,7 +806,7 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
 /// must consider each. Every table is kept whatever rows the sort covers: a criteria formula can
 /// read the sorted cells from outside its table.
 fn filter_targets(sh: &Sheet) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
-    let sheet_filter = sh.autofilter.iter().map(|af| (af.range, af.criteria.clone()));
+    let sheet_filter = sh.autofilter.iter().map(|af| (sh.effective_filter_range(af.range), af.criteria.clone()));
     let tables = sh.tables.iter().filter_map(|t| {
         let data = t.data_range()?;
         if !t.header_row || t.filter.is_empty() {
@@ -1054,9 +1055,8 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
     type ChoiceBucket = ((u8, i64, String), FilterChoice, (String, &'static str));
     let mut seen: std::collections::BTreeMap<Option<String>, ChoiceBucket> = std::collections::BTreeMap::new();
     // Imported end rows cannot add choices beyond the grid either.
-    for row in
-        af.range.start.row.saturating_add(1)..=af.range.end.row.min(af.range.start.row.saturating_add(1_000_000)).min(gridcraft_core::MAX_ROWS - 1)
-    {
+    let range = prepared.range;
+    for row in range.start.row.saturating_add(1)..=range.end.row.min(range.start.row.saturating_add(1_000_000)) {
         if eligible_only && !prepared.row_matches_other_columns(wb, sh, row, off) {
             continue;
         }

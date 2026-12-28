@@ -427,3 +427,39 @@ fn large_values_criteria_preserve_unicode_case_and_blank_matching() {
     expected.extend([("blank row".into(), true), ("unicode case folded".into(), true), ("unicode exact".into(), true)]);
     assert_eq!(choices, expected);
 }
+
+#[test]
+fn full_table_filter_keeps_totals_out_of_choices_and_rankings() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","values":[["Item","Amount"],["a",10],["b",20]]})).unwrap();
+    s.execute("insert.table", json!({"range":"A1:B3","header":true,"name":"Orders"})).unwrap();
+    s.execute("table.totalRow", json!({"table":"Orders","on":true})).unwrap();
+    s.execute("table.totalFunction", json!({"table":"Orders","column":"Amount","function":"sum"})).unwrap();
+    // A stored filter can span the totals row even though a new filter stops above it.
+    let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.autofilter = Some(gridcraft_engine::model::AutoFilter { range: sh.tables[0].range, criteria: vec![] });
+    s.execute("data.filterBy", json!({"column":"A","values":["b"]})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1));
+    assert!(!sh.is_row_hidden(2));
+    assert!(!sh.is_row_hidden(3));
+
+    s.execute("data.filterBy", json!({"column":"A"})).unwrap();
+    assert_eq!(filter_values(&s.doc().unwrap().wb, 0, 1), vec![("10".into(), true), ("20".into(), true)]);
+    for criterion in [json!({"column":"B","top":{"count":1}}), json!({"column":"B","aboveAverage":true})] {
+        s.execute("data.filterBy", criterion).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.is_row_hidden(1));
+        assert!(!sh.is_row_hidden(2));
+        assert!(!sh.is_row_hidden(3));
+    }
+
+    // Turning the filter off should reveal the excluded item but preserve a manual hide.
+    let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.rows.entry(3).or_default().hidden = true;
+    s.execute("data.filter", json!({"range":"A1:B4"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1));
+    assert!(sh.is_row_hidden(3));
+}
