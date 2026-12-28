@@ -388,6 +388,11 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
     std::fs::write(&source, html.replace("<head>", "<head >")).unwrap();
     check(&open_file(), true);
 
+    // A title can quote markup without linking a companion file.
+    let quoted = html.replace("<head>", "<head><title>").replace("</head>", "</title></head>");
+    std::fs::write(&source, quoted).unwrap();
+    check(&open_file(), false);
+
     // Other document types and links outside the document directory cannot opt in.
     for other in [
         html.replace("<head>", "<!--<head>").replace("</head>", "</head>-->"),
@@ -401,11 +406,21 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
     std::fs::write(&source, html).unwrap();
 
     // The last applicable format wins, regardless of the order of classes on a cell.
+    let literal = r".literal {mso-number-format:'\@' !important;}";
+    std::fs::write(&stylesheet, literal.replace(" !important", "")).unwrap();
+    check(&open_file(), true);
+    std::fs::write(&stylesheet, format!("{literal}.literal {{mso-number-format:General;}}")).unwrap();
+    check(&open_file(), true);
+
     let general = ".general {mso-number-format:General;}";
     let font = ".literal {font-weight:bold;}";
     for names in ["literal general", "general literal"] {
         std::fs::write(&source, html.replace("class=literal", &format!("class='{names}'"))).unwrap();
         std::fs::write(&stylesheet, format!("{css}{general}")).unwrap();
+        check(&open_file(), false);
+        std::fs::write(&stylesheet, format!("{literal}{general}")).unwrap();
+        check(&open_file(), true);
+        std::fs::write(&stylesheet, format!("{literal}.general {{mso-number-format:General !IMPORTANT;}}")).unwrap();
         check(&open_file(), false);
         std::fs::write(&stylesheet, format!("{general}{css}{font}")).unwrap();
         check(&open_file(), true);

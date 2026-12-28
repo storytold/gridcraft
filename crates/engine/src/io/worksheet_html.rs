@@ -22,9 +22,8 @@ pub(super) fn stylesheet(_: &str, _: &str) -> Option<String> {
     None
 }
 
-/// Keep the last explicit number format and rule order for each simple class.
-/// A later non-text format can override a text format on the same cell.
-pub(super) fn class_formats(css: &str) -> HashMap<&str, (usize, bool)> {
+/// Track the winning format per simple class, including non-text overrides.
+pub(super) fn class_formats(css: &str) -> HashMap<&str, (bool, usize, bool)> {
     let mut classes = HashMap::new();
     for (order, rule) in split_css(css, b'}').enumerate() {
         let mut parts = split_css(rule, b'{');
@@ -37,9 +36,21 @@ pub(super) fn class_formats(css: &str) -> HashMap<&str, (usize, bool)> {
             if let Some((name, value)) = trim_comments(decl).split_once(':')
                 && name.trim().eq_ignore_ascii_case("mso-number-format")
             {
-                let value = value.trim();
-                let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
-                classes.insert(class, (order, matches!(value, "@" | r"\@")));
+                let mut parts = split_css(value, b'!');
+                let format = parts.next().unwrap_or_default().trim();
+                let important = match parts.next() {
+                    None => false,
+                    Some(flag) if flag.trim().eq_ignore_ascii_case("important") && parts.next().is_none() => true,
+                    _ => continue,
+                };
+                if !important && classes.get(class).is_some_and(|(priority, _, _)| *priority) {
+                    continue;
+                }
+                let format = match format.as_bytes() {
+                    [b'"', .., b'"'] | [b'\'', .., b'\''] => &format[1..format.len() - 1],
+                    _ => format,
+                };
+                classes.insert(class, (important, order, matches!(format, "@" | r"\@")));
             }
         }
     }

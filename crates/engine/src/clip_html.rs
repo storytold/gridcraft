@@ -43,11 +43,11 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
     table_cells_with_class_formats(html, max_rows, max_cols, &HashMap::new())
 }
 
-pub(
-    crate) fn table_cells_with_class_formats(html: &str,
+pub(crate) fn table_cells_with_class_formats(
+    html: &str,
     max_rows: usize,
     max_cols: usize,
-    class_formats: &HashMap<&str, (usize, bool)>,
+    class_formats: &HashMap<&str, (bool, usize, bool)>,
 ) -> Vec<Vec<HtmlCell>> {
     if html.len() > MAX_HTML {
         return Vec::new();
@@ -147,14 +147,14 @@ pub(
                     frame.finish_cell();
                     let num =
                         attr(attrs, "x:num").or_else(|| attr(attrs, "sdval")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
-                    // Simple class selectors have equal specificity. Stylesheet order breaks ties.
+                    // For simple classes, compare declaration priority first and stylesheet order second.
                     let literal_text = !class_formats.is_empty()
                         && attr(attrs, "class").is_some_and(|classes| {
                             classes
                                 .split_ascii_whitespace()
                                 .filter_map(|class| class_formats.get(class))
-                                .max_by_key(|(order, _)| *order)
-                                .is_some_and(|(_, text)| *text)
+                                .max_by_key(|(important, order, _)| (*important, *order))
+                                .is_some_and(|(_, _, text)| *text)
                         });
                     let colspan = span(attrs, "colspan", MAX_SPAN);
                     let rowspan = span(attrs, "rowspan", MAX_ROW_SPAN);
@@ -273,7 +273,7 @@ pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
         if name.eq_ignore_ascii_case("head") {
             in_head = true;
         }
-        if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") {
+        if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") || name.eq_ignore_ascii_case("title") {
             rest = find_end_tag(rest, name).and_then(|i| rest.get(i..)).unwrap_or_default();
         } else if in_head && name.eq_ignore_ascii_case("meta") {
             worksheet |= attr(attrs, "name").is_some_and(|v| v.eq_ignore_ascii_case("ProgId"))
