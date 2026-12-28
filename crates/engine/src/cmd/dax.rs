@@ -595,9 +595,11 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         let unit = number_format.selected_date_unit(*serial).unwrap_or(1_000) as f64;
         let step = unit / 86_400_000.0;
         let floor = serial.floor();
-        let rounded = floor + ((serial - floor) / step).round() * step;
+        let rounded = floor + (((*serial - floor) * 86_400_000.0) / unit).round() * step;
         let date = if rounded < 61.0 { rounded - 1.0 } else { rounded };
-        let elapsed = if *serial < 0.0 { -((-serial) / step).round() * step } else { rounded };
+        // For a negative serial the elapsed-only path measures the magnitude with the renderer's
+        // own rounding; pass the original serial so both paths agree exactly (CodeRabbit, #3412).
+        let elapsed = if *serial < 0.0 { *serial } else { rounded };
         return number_format.format_serial(*serial, date, elapsed, DateSystem::D1900, false).0.text;
     }
     if let Scalar::DateTime(serial) = value

@@ -724,3 +724,36 @@ fn a_stale_deferred_type_inverse_does_not_overwrite_a_permanent_type() {
     let control = run(false);
     assert_eq!(column(&control, "T", "C")["type"], json!("Int64"), "without the permanent write C comes back: {control}");
 }
+
+/// A whole-model joint rollback keeps a measure another document added permanently
+/// (CodeRabbit, #3412).
+#[test]
+fn a_joint_model_restore_keeps_a_later_permanent_measure() {
+    let base = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[]}"#;
+    let accepted = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[["bad"]]}],"relationships":[],"measures":[]}"#;
+    for reverse in [false, true] {
+        let mut s = Session::new();
+        s.new_workbook();
+        load(&mut s, base);
+        let a = s.group_begin("A").expect("group A");
+        load(&mut s, accepted);
+        s.new_workbook();
+        let b = s.group_begin("B").expect("group B");
+        load(&mut s, accepted);
+        s.execute("dataModel.setColumnType", json!({"table": "T", "column": "K", "data_type": "String"})).expect("B sets String");
+        s.new_workbook();
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "T"})).expect("permanent Extra measure");
+        if reverse {
+            s.group_rollback(b).expect("roll back B first");
+            s.group_rollback(a).expect("roll back A second");
+        } else {
+            s.group_rollback(a).expect("roll back A first");
+            s.group_rollback(b).expect("roll back B second");
+        }
+        let state = status(&mut s);
+        assert_eq!(column(&state, "T", "K")["type"], json!("Int64"), "the original type came back (reverse={reverse}): {state}");
+        let sum = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[K])"})).expect("evaluate").clone();
+        assert_eq!(sum["value"].as_f64(), Some(1.0), "the original row came back (reverse={reverse}): {sum}");
+        assert_eq!(measure(&state, "Extra")["formula"], json!("1"), "the permanent measure stayed (reverse={reverse}): {state}");
+    }
+}

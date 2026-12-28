@@ -1100,8 +1100,12 @@ impl Writes {
                     if let Some(cycle) = self.wait_cycle(&change, id)
                         && self.joint_restore_is_valid(&cycle, model, metadata)
                     {
+                        let before_restore = model.clone();
                         for pending in joint_cycle_order(&cycle) {
                             write(model, metadata, view, &pending.key, pending.before.clone(), pending.at);
+                        }
+                        for pending in cycle.iter().filter(|pending| pending.key == Key::Model) {
+                            self.overlay_surviving_entities(model, pending.write, &cycle, &before_restore, metadata, view);
                         }
                         for pending in &cycle {
                             self.finish_reverted(pending, &mut done, &mut queue);
@@ -1295,6 +1299,51 @@ impl Writes {
         Some(cycle)
     }
 
+    /// Re-applies surviving child writes newer than a whole-model snapshot, so a joint restore
+    /// cannot drop an entity a later permanent write owns (CodeRabbit, #3412).
+    fn overlay_surviving_entities(
+        &self,
+        target: &mut Option<DataModel>,
+        model_write: u64,
+        cycle: &[Change],
+        current_model: &Option<DataModel>,
+        metadata: &ModelMetadata,
+        view: &ModelView,
+    ) {
+        let cycle_keys: HashSet<&Key> = cycle.iter().map(|pending| &pending.key).collect();
+        let mut later: Vec<(u64, &Key)> = self
+            .current
+            .iter()
+            .filter(|(key, id)| {
+                **id > model_write
+                    && !cycle_keys.contains(key)
+                    && matches!(
+                        key,
+                        Key::Table(_)
+                            | Key::TableRows(_)
+                            | Key::TableOrder
+                            | Key::MeasureOrder
+                            | Key::RelationshipOrder
+                            | Key::ColumnType(..)
+                            | Key::Measure(_)
+                            | Key::MeasureName(_)
+                            | Key::MeasureFormula(_)
+                            | Key::MeasureFormat(_)
+                            | Key::Relationship(_)
+                    )
+            })
+            .map(|(key, id)| (*id, key))
+            .collect();
+        later.sort_unstable_by_key(|(id, _)| *id);
+        let mut dummy_metadata = metadata.clone();
+        let mut dummy_view = view.clone();
+        for (_, key) in later {
+            if let Some(entity) = read(current_model, metadata, view, key) {
+                write(target, &mut dummy_metadata, &mut dummy_view, key, entity, 0);
+            }
+        }
+    }
+
     /// Whether restoring every change of a wait cycle together leaves valid state: each entity
     /// reads back its before-value, the surviving date marks hold, and restored rows satisfy the
     /// column types that survive or are restored with the cycle.
@@ -1315,6 +1364,11 @@ impl Writes {
         }) {
             return false;
         }
+        if model_in_cycle {
+            for pending in cycle.iter().filter(|pending| pending.key == Key::Model) {
+                self.overlay_surviving_entities(&mut candidate_model, pending.write, cycle, model, metadata, &ModelView::default());
+            }
+        }
         let Some(candidate_model) = candidate_model.as_ref() else { return false };
         if model_in_cycle && children_in_cycle {
             // A whole-model inverse's before-value predates the cycle's child inverses; rebase
@@ -1329,6 +1383,7 @@ impl Writes {
                 for child in &children {
                     write(&mut expected, &mut dummy_metadata, &mut dummy_view, &child.key, child.before.clone(), child.at);
                 }
+                self.overlay_surviving_entities(&mut expected, pending.write, cycle, model, metadata, &ModelView::default());
                 if !entity_is(&Some(Entity::Model(Some(candidate_model.clone()))), &Entity::Model(expected)) {
                     return false;
                 }

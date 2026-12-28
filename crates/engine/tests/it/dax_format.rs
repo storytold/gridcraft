@@ -265,6 +265,15 @@ fn a_negative_datetime_shows_the_same_clock_in_clock_and_calendar_formats() {
     );
     let elapsed_only = show(&mut s, "0;[s]");
     assert_eq!(elapsed_only["display"], json!("1"), "the elapsed-only section agrees: {elapsed_only}");
+    // Half a second past five seconds rounds with the renderer's own operation order in both.
+    load(&mut s, -5.5 / 86_400.0);
+    let calendar_elapsed = show(&mut s, "0;yyyy-mm-dd [s]");
+    let elapsed_only = show(&mut s, "0;[s]");
+    assert_eq!(elapsed_only["display"], json!("5"), "the elapsed-only path rounds to 5: {elapsed_only}");
+    assert!(
+        calendar_elapsed["display"].as_str().is_some_and(|text| text.ends_with(" 5")),
+        "the calendar section agrees with the elapsed-only path: {calendar_elapsed}"
+    );
 }
 
 /// A colour directive or a quoted literal makes a numeric section look like a date to a raw scan;
