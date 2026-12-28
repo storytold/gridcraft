@@ -1628,6 +1628,57 @@ mod agent_autosave {
         }
     }
 
+    /// A close or quit an agent asks for can wait on the macro editor's question about its draft.
+    /// Once the person answers, it goes on within the folders of the agent that asked, and of one
+    /// whose input gives the answer.
+    #[test]
+    fn a_close_that_waited_on_the_macro_editor_keeps_the_agents_folders() {
+        use gridcraft_engine::file_access::{AutomationRoots, confine};
+        let dir = temp("close-macro-draft");
+        let (one, other) = (dir.join("one"), dir.join("other"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let roots = |folder: &std::path::Path| AutomationRoots::new(Some(folder), Some(folder)).unwrap().unwrap();
+        let (holds_file, elsewhere) = (roots(&one), roots(&other));
+        for quit in [false, true] {
+            for (asking, answering, saves) in
+                [(Some(&elsewhere), None, false), (Some(&holds_file), None, true), (Some(&holds_file), Some(&elsewhere), false), (None, None, true)]
+            {
+                let mut app = test_app();
+                // Quitting goes on in the same pass when each workbook has its own native window.
+                app.native_windows = quit;
+                let path = one.join("book.xlsx");
+                app.run("file.saveAs", json!({"path": path, "overwrite": true})).unwrap();
+                let saved = std::fs::read(&path).unwrap();
+                app.ui.autosave = true;
+                app.run("cell.set", json!({"cell": "A1", "input": "the person's"})).unwrap();
+                app.open_dialog("macroEditor", json!({"new": "Draft"}));
+                let ed = app.macros.editor.as_mut().unwrap();
+                ed.draft.steps.push(gridcraft_engine::model::Step::command("cell.set", json!({"cell": "A1", "input": "7"})));
+                ed.dirty = true;
+                let ctx = egui::Context::default();
+                crate::framework::install_headless(&ctx);
+                confine(asking, || if quit { app.request_quit(&ctx) } else { app.run("file.close", json!({})).map(|_| ()).unwrap() });
+                assert!(app.macros.editor.is_some(), "the close waits for the editor");
+                // Don't Save: the editor closes and leaves its draft.
+                let ed = app.macros.editor.as_mut().unwrap();
+                ed.dirty = false;
+                ed.close_requested = true;
+                let mut dialog = app.dialog.take().unwrap();
+                let mut open = true;
+                let mut out = confine(answering, || {
+                    ctx.run_pass(egui::RawInput::default(), |ctx| crate::macro_editor::window(&mut app, ctx, &mut dialog, &mut open))
+                });
+                out.textures_delta.clear(); // not painted
+                assert!(!open, "the editor closed");
+                let case = format!("quit: {quit}, asking: {asking:?}, answering: {answering:?}");
+                assert_eq!(std::fs::read(&path).unwrap() != saved, saves, "{case}");
+                let asks = app.dialog.as_ref().is_some_and(|d| d.name() == "saveChanges");
+                assert_eq!(asks, !saves, "the person is asked about what wasn't saved: {case}");
+            }
+        }
+    }
+
     /// Input of two agents waits together: what the first one's changes is not saved within the
     /// second one's folders, which hold the file.
     #[test]

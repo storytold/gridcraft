@@ -250,7 +250,6 @@ pub struct Perf {
 }
 
 /// The folders an agent's requests may use (`gridcraft_engine::file_access`).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>;
 /// An agent's unsaved changes to a workbook.
 #[cfg(not(target_arch = "wasm32"))]

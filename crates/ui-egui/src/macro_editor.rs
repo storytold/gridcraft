@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 use egui::{Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use gridcraft_engine::core::RangeRef;
+use gridcraft_engine::file_access;
 use gridcraft_engine::macros::policy::{Policy, macro_policy};
 use gridcraft_engine::macros::resolve::{self, Env, Place};
 use gridcraft_engine::model::{ColType, CompareOp, InputKind, Macro, NamedInput, OnConflict, RepeatOf, Step, StepKind, Workbook};
@@ -85,6 +86,9 @@ pub struct Editor {
     /// The workbook (or the editor's window) is closing: once the editor has closed, this close
     /// runs again, in the window it was asked in.
     pub then_close: Option<PendingClose>,
+    /// The folders of the agent that asked for that close or quit (`None`: the person): it goes on
+    /// within them, whoever answers, so AutoSave doesn't save outside them.
+    pub(crate) asked_within: Option<crate::AgentRoots>,
     /// Asking whether to save before closing.
     pub ask_close: bool,
     /// Start debugging on the first frame (Macros › Step Into).
@@ -557,6 +561,7 @@ pub fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
         close_requested: false,
         quit: false,
         then_close: None,
+        asked_within: None,
         ask_close: false,
         start_debug,
         start_check: params["check"].as_bool() == Some(true),
@@ -696,6 +701,7 @@ pub fn ask_before_closing(app: &mut SheetApp, id: &str, params: &Json) -> Option
         }
         None => {
             ed.then_close = Some(PendingClose { window: home, whole, id: id.to_string(), params: params.clone() });
+            ed.asked_within = file_access::current();
             ed.close_requested = true;
         }
     }
@@ -971,26 +977,36 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
         if home {
             restore_home(app, &ed.refs);
         }
-        if ed.quit {
-            // A quit takes over a workbook close waiting on the editor: it asks about every
-            // unsaved workbook itself, and the close replayed after it would act on whichever
-            // workbook the quit is asking about.
-            if app.native_windows {
-                // Each workbook window is a native window whose close button closes only it:
-                // the quit goes on directly.
-                app.continue_quit(ctx);
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        } else if let Some(close) = ed.then_close.take() {
-            // The close runs in the window it was asked in, not in whichever window the person
-            // activated meanwhile: `file.close` acts on the active window and workbook.
-            if app.session.window(close.window).is_some() {
-                app.enter_window(close.window);
-                app.run_or_alert(&close.id, close.params);
-            } else {
-                app.message = Some(("Close".into(), "The window that was closing has closed already; nothing else was closed.".into()));
-            }
+        let within = match (ed.asked_within.take(), file_access::current()) {
+            // An agent's input gave the answer: its own folders hold too.
+            (Some(asked), Some(answered)) => Some(crate::control::common_roots(&asked, &answered)),
+            (asked, _) => asked,
+        };
+        file_access::confine(within.as_ref(), || go_on_closing(app, ctx, &mut ed));
+    }
+}
+
+/// Goes on with the quit or close that waited for the editor to close, if one did.
+fn go_on_closing(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor) {
+    if ed.quit {
+        // A quit takes over a workbook close waiting on the editor: it asks about every
+        // unsaved workbook itself, and the close replayed after it would act on whichever
+        // workbook the quit is asking about.
+        if app.native_windows {
+            // Each workbook window is a native window whose close button closes only it:
+            // the quit goes on directly.
+            app.continue_quit(ctx);
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    } else if let Some(close) = ed.then_close.take() {
+        // The close runs in the window it was asked in, not in whichever window the person
+        // activated meanwhile: `file.close` acts on the active window and workbook.
+        if app.session.window(close.window).is_some() {
+            app.enter_window(close.window);
+            app.run_or_alert(&close.id, close.params);
+        } else {
+            app.message = Some(("Close".into(), "The window that was closing has closed already; nothing else was closed.".into()));
         }
     }
 }
@@ -1002,6 +1018,7 @@ pub fn request_close(app: &mut SheetApp, quit: bool) {
     if let Some(ed) = app.macros.editor.as_mut() {
         ed.close_requested = true;
         ed.quit = quit;
+        ed.asked_within = file_access::current();
     }
 }
 
