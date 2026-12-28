@@ -122,8 +122,14 @@ from that workbook, never whatever another workbook last copied, and a copy or
 clear made inside one cannot discard another workbook's pending or suspended
 cut, or invalidate the recovery of a completed paste between two other
 workbooks, either. A cut whose paste another workbook saved and then undid
-pastes elsewhere only once that workbook saves the removal or closes, so the
-transfer never lands durably in two files. A pasted button's macro installs
+pastes elsewhere only once that workbook saves the removal, so the
+transfer never lands durably in two files; closing it without saving the
+removal instead restores the saved insertion and consumes the cut. Saving
+a destination whose cut originals are back in their workbook, or the
+source with the originals back beside a saved insertion, is likewise
+refused until one side's copy is deleted or the originals are cut again,
+and closing the source discarding its deletion is refused while a
+destination already saved the insertion. A pasted button's macro installs
 without its keyboard shortcut, which was assigned only in the source
 workbook. A cut made inside a
 macro run that is still open (paused in the debugger, say) pastes into another

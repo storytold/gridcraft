@@ -175,6 +175,15 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
+    // A full-fidelity save must not leave a cut transfer in two files
+    // (see `Session::check_transfer_save`); a CSV or web page carries no
+    // floating objects and is not guarded.
+    {
+        let d = s.doc()?;
+        if matches!(save_kind(d, &path), Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
+            s.check_transfer_save(d.uid)?;
+        }
+    }
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
@@ -246,6 +255,9 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
     let d = s.doc()?;
+    if matches!(fmt, "xlsx" | "json") {
+        s.check_transfer_save(d.uid)?;
+    }
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
     let bytes = crate::io::save_bytes(&d.wb, &name)?;
@@ -271,6 +283,7 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("saveChanges".into(), json!({"title": d.display_title()})));
         return Ok(json!({"closed": false, "dirty": true}));
     }
+    s.check_transfer_close(d.uid)?;
     let i = s.active_index();
     s.close_document(i);
     Ok(json!({"closed": true}))
@@ -373,6 +386,7 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("saveChanges".into(), json!({"title": title})));
         return Ok(json!({"closed": false, "dirty": true}));
     }
+    s.check_transfer_close(doc)?;
     s.close_window(id);
     Ok(json!({"closed": true, "document": true}))
 }

@@ -301,7 +301,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let (tfmt, vfmt) = (fmt_of(tcells.get(skip)), fmt_of(vcells.get(skip)));
     let sheet_name = d.wb.next_sheet_name();
     let table_name = (1..).map(|n| format!("Table{n}")).find(|n| d.wb.table(n).is_none()).unwrap_or_else(|| "Table".into());
-    let chart_id = d.wb.next_object_id();
+    let chart_id = d.next_object_id();
     let table_id = chart_id.saturating_add(1);
 
     // Columns: A timeline, B values, C forecast, D/E bounds.

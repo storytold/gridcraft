@@ -1978,3 +1978,167 @@ fn a_pasted_buttons_macro_brings_no_keyboard_shortcut() {
         "the pasted button still runs the macro it brought"
     );
 }
+
+#[test]
+fn discarding_the_source_deletion_does_not_leave_the_transfer_in_two_files() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    // Closing the source without saving puts the original back in its
+    // file. The destination still holds the insertion, but saving it now
+    // would leave the transfer durably in both files.
+    s.set_active(0);
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    s.set_active(0);
+    assert_eq!(shape_count(&s), 1, "the destination still holds the insertion");
+    assert!(s.execute("file.saveBytes", json!({ "format": "xlsx" })).is_err(), "saving it beside the restored original is refused");
+    // Deleting the pasted copy releases the save.
+    s.execute("object.delete", json!({ "kind": "shape", "id": pasted[0].id })).unwrap();
+    s.execute("file.saveBytes", json!({ "format": "xlsx" })).unwrap();
+
+    // A destination that already saved the insertion blocks the source
+    // close instead: discarding the deletion would restore the original
+    // in its file beside the saved copy.
+    let mut s = super::s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.set_active(0);
+    assert!(s.execute("file.close", json!({ "force": true })).is_err(), "closing discarding the deletion is refused");
+    assert_eq!(s.documents().len(), 2, "the source stays open");
+    // Undoing the cut instead brings the original back in memory; saving
+    // the source then is refused until the original is deleted again.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    assert!(s.execute("file.saveBytes", json!({ "format": "xlsx" })).is_err(), "saving the restored original is refused");
+    s.execute("object.delete", json!({ "kind": "shape", "id": shape })).unwrap();
+    s.execute("file.saveBytes", json!({ "format": "xlsx" })).unwrap();
+}
+
+#[test]
+fn a_refused_range_move_keeps_recovered_cuts() {
+    let mut s = s();
+    let first = insert_shape(&mut s, "B2");
+    let second = insert_shape(&mut s, "B6");
+    s.new_workbook();
+    s.set_active(0);
+    s.execute("object.copy", json!({ "kind": "shape", "id": first, "cut": true })).unwrap();
+    s.set_active(1);
+    s.execute("object.paste", json!({})).unwrap();
+    s.set_active(0);
+    s.execute("object.copy", json!({ "kind": "shape", "id": second, "cut": true })).unwrap();
+    s.set_active(1);
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    // One recovered cut is pending, the other queued behind it. A refused
+    // cell drag must not discard the queue.
+    s.set_active(0);
+    s.execute("range.setValues", json!({ "range": "A1", "values": [["a", "b"]] })).unwrap();
+    assert!(s.execute("range.move", json!({ "range": "A1", "to": "B1" })).is_err());
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 2, "both recovered cuts survived the refused move");
+    assert!(s.execute("object.paste", json!({})).is_err(), "and no third copy");
+}
+
+#[test]
+fn rolling_back_a_group_restores_queued_cuts_and_the_clear_sequence() {
+    let mut s = s();
+    let first = insert_shape(&mut s, "B2");
+    let second = insert_shape(&mut s, "B6");
+    s.new_workbook();
+    s.set_active(0);
+    s.execute("object.copy", json!({ "kind": "shape", "id": first, "cut": true })).unwrap();
+    s.set_active(1);
+    s.execute("object.paste", json!({})).unwrap();
+    s.set_active(0);
+    s.execute("object.copy", json!({ "kind": "shape", "id": second, "cut": true })).unwrap();
+    s.set_active(1);
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    // Copying cells inside a group clears the queue; rolling the group
+    // back restores it with the active cut.
+    s.set_active(0);
+    let token = s.group_begin("CopyCells").unwrap();
+    s.execute("edit.copy", json!({ "range": "A1" })).unwrap();
+    s.group_rollback(token).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 2, "both recovered cuts survived the rollback");
+
+    // A clear inside a rolled-back group does not block close recovery.
+    let mut s = super::s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    let token = s.group_begin("ClearIt").unwrap();
+    s.execute("edit.clearClipboard", json!({})).unwrap();
+    s.group_rollback(token).unwrap();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_some(), "the rolled-back clear does not block recovery");
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the recovered cut pastes");
+}
+
+#[test]
+fn a_reused_object_id_does_not_mark_an_unsaved_paste_saved() {
+    let mut s = s();
+    // Destination B: a saved shape, deleted without saving.
+    s.new_workbook();
+    let old = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.delete", json!({ "kind": "shape", "id": old })).unwrap();
+    // Cut a different shape from A, save the deletion, close A.
+    s.set_active(0);
+    let shape = insert_shape(&mut s, "B6");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    // Pasting into B must not reuse the saved shape's id, or closing B
+    // unsaved would take the paste for a saved acceptance.
+    s.set_active(0);
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    assert_ne!(pasted[0].id, old, "the paste does not reuse the saved shape's id");
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_some(), "the discarded transfer returns");
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the transferred shape pastes exactly once");
+    assert!(s.execute("object.paste", json!({})).is_err(), "and only once");
+}
+
+#[test]
+fn redoing_a_paste_keeps_the_saved_destination_claim() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    // Undo before saving, redo, save, undo again: the saved destination
+    // still claims the cut, so redirecting it elsewhere is refused.
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 0, "the paste is undone, unsaved");
+    s.new_workbook();
+    let err = s.execute("object.paste", json!({})).unwrap_err().to_string();
+    assert!(err.contains("save that workbook"), "the refusal names saving, not closing: {err}");
+    assert_eq!(shape_count(&s), 0, "nothing landed beside the saved copy");
+    // Saving the removal releases the claim.
+    s.set_active(1);
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.set_active(2);
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the cut pastes once the removal is saved");
+}

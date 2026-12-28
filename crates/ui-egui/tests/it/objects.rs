@@ -671,6 +671,64 @@ fn a_spent_object_cut_does_not_paste_its_names_into_cells() {
 }
 
 #[test]
+fn promoting_a_recovered_cut_keeps_the_spent_names_marker() {
+    let (mut h, o) = fixture();
+    let published = |h: &Harness| -> String {
+        h.output()
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .next_back()
+            .expect("the object name was published")
+    };
+    // Cut the shape and paste it into a new workbook, then cut the picture
+    // and paste it there too.
+    let p = rect(&h, o.shape).center();
+    click(&mut h, p);
+    h.input_mut().events.push(Event::Cut);
+    h.step();
+    let shape_names = published(&h);
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.state_mut().paste_external(shape_names);
+    h.run_steps(2);
+    h.state_mut().session.set_active(0);
+    h.run_steps(2);
+    let p = rect(&h, o.image).center();
+    click(&mut h, p);
+    h.input_mut().events.push(Event::Cut);
+    h.step();
+    let image_names = published(&h);
+    h.state_mut().session.set_active(1);
+    h.run_steps(2);
+    h.state_mut().paste_external(image_names.clone());
+    h.run_steps(2);
+    // Closing the destination unsaved returns both cuts, one pending and
+    // one queued, under the names text still on the host clipboard.
+    h.state_mut().run("file.close", json!({ "force": true })).unwrap();
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.run_steps(2);
+    let before = object_count(&h);
+    h.state_mut().paste_external(image_names.clone());
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before + 1, "the first recovered cut pastes");
+    // The second recovered cut was promoted behind it: pasting again
+    // pastes it, not the names into cells.
+    h.state_mut().paste_external(image_names.clone());
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before + 2, "the promoted recovered cut pastes");
+    // Both spent: a further Paste must not write the names into a cell.
+    h.state_mut().run("selection.set", json!({ "cell": "R30" })).unwrap();
+    h.state_mut().paste_external(image_names);
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before + 2, "nothing pasted the third time");
+    assert_eq!(kept(&h), Value::Empty, "the names were not written into the cell");
+}
+
+#[test]
 fn ribbon_paste_uses_the_object_clipboard_when_the_host_cannot_be_read() {
     // The harness services cannot read the clipboard, as on the web.
     let (mut h, o) = fixture();

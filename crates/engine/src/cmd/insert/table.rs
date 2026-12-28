@@ -47,7 +47,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other("This operation isn't allowed: it would shift cells in a table on your worksheet.".into()));
     }
     let style = str_param(p, "style").unwrap_or("TableStyleMedium2").to_string();
-    let id = d.wb.next_object_id();
+    let id = d.next_object_id();
     edit(s, |cx| {
         // Without a header row, insert one with generic names.
         let r = if header {

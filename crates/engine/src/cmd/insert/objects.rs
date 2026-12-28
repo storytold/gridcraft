@@ -73,7 +73,7 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     if d.wb.active().is_some_and(|sh| sh.is_protected()) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
-    let id = d.wb.next_object_id();
+    let id = d.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
     let scale = (640.0 / w.max(1) as f32).min(1.0);
     let img = Image {
@@ -136,7 +136,7 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
         _ => ShapeKind::Rectangle,
     };
     let d = s.doc()?;
-    let id = d.wb.next_object_id();
+    let id = d.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
     let fill = crate::cmd::format::color_param(p.get("fill")).unwrap_or(if kind == ShapeKind::TextBox {
         Color::rgb(255, 255, 255)
@@ -436,7 +436,7 @@ fn insert_copies(
             return Err(bad(cmd, "this workbook already holds the most macros it can; the buttons' macros can't come with them"));
         }
     }
-    let ids = s.doc()?.wb.free_object_ids(objects.len());
+    let ids = s.doc()?.free_object_ids(objects.len());
     if ids.len() < objects.len() {
         return Err(bad(cmd, "no free object ids left in this workbook"));
     }
@@ -608,7 +608,9 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
     // holds the objects in its saved file until that removal is saved:
     // redirecting the re-armed cut into another workbook before then
     // would leave the transfer durably in both. The claim releases when
-    // that workbook saves the removal or closes.
+    // that workbook saves the removal. Closing it without saving the
+    // removal instead restores the saved insertion and consumes the cut,
+    // so closing is not a way to redirect it.
     if let Some((_, cut_id)) = clip.cut_from {
         let here = s.doc()?.uid;
         let claimed = s.transfer_pastes.iter().any(|t| {
@@ -622,7 +624,7 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
         if claimed {
             return Err(bad(
                 "object.paste",
-                "the cut objects are still in another workbook's saved file; save or close that workbook before pasting them elsewhere",
+                "the cut objects are still in another workbook's saved file; save that workbook before pasting them elsewhere",
             ));
         }
     }

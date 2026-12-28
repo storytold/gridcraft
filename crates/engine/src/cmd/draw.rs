@@ -78,7 +78,7 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     let dx = (minx - sh.col_left(cell.col)) as f32;
     let dy = (miny - sh.row_top(cell.row)) as f32;
     let text = pts.iter().map(|q| format!("{:.1},{:.1}", q[0] - minx, q[1] - miny)).collect::<Vec<_>>().join(";");
-    let id = d.wb.next_object_id();
+    let id = d.next_object_id();
     let shape = Shape {
         math: Default::default(),
         id,

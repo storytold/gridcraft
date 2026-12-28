@@ -50,7 +50,7 @@ pub(super) fn insert_pivot_chart(s: &mut Session, p: &Json) -> Result<Json> {
         Some(Json::Null) => None,
         _ => Some(if series.len() == 1 { "Total".to_string() } else { "Chart Title".to_string() }),
     };
-    let id = d.wb.next_object_id();
+    let id = d.next_object_id();
     let link = pv::chart_link(&sh.name, &pt.name);
     let pivot_name = pt.name.clone();
     let n = series.len();

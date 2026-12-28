@@ -442,6 +442,21 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
                 if let Some((_, cut_id)) = paste.clip.cut_from {
                     s.committed_object_cuts.insert(cut_id);
                     s.mark_cut_spent(cut_id);
+                    // The registry entry may have resolved while the paste
+                    // stood undone: redoing recreates the insertion, so
+                    // register it again, or a later save and undo would
+                    // leave no claim for the saved-destination guard.
+                    if let Ok(d) = s.doc() {
+                        let doc = d.uid;
+                        if !s.transfer_pastes.iter().any(|t| t.doc == doc && t.clip.cut_from == paste.clip.cut_from && t.inserted == paste.inserted) {
+                            s.transfer_pastes.push(crate::TransferPaste {
+                                doc,
+                                clip: paste.clip.clone(),
+                                inserted: paste.inserted.clone(),
+                                seq: paste.ord,
+                            });
+                        }
+                    }
                 }
             }
         }

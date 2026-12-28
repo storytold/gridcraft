@@ -23,6 +23,7 @@ impl SheetApp {
             }
             _ => None,
         };
+        let published = published_cut.is_some();
         let r = self.run_command(id, params);
         if r.is_ok() {
             let clip_after = self.session.object_clipboard.as_ref().map(|c| (c.copy_id(), c.is_cut()));
@@ -60,6 +61,18 @@ impl SheetApp {
                 self.spent_object_cut_text = None;
                 self.spent_object_cut_id = None;
                 self.forget_object_copy();
+            } else if let Some((copy_id, true)) = clip_after
+                && published
+                && clip_before.map(|(id, _)| id) != Some(copy_id)
+            {
+                // Another recovered cut was promoted behind the published
+                // cut this command spent: it is the current copy now,
+                // under the same published names text, and the spent
+                // marker set above stands. Noting it as a new copy would
+                // clear both, and the names would paste into cells once
+                // this cut is spent too.
+                self.object_clipboard_id = Some(copy_id);
+                self.object_clipboard_published = true;
             } else if let Some((copy_id, _)) = clip_after
                 && clip_before.map(|(id, _)| id) != Some(copy_id)
                 && self.object_clipboard_id != Some(copy_id)

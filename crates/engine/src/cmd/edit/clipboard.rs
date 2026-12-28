@@ -370,6 +370,7 @@ pub(super) fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
     let kept = s.clipboard.take();
     let kept_objects = s.object_clipboard.clone();
     let kept_undone = s.undone_object_cut.clone();
+    let kept_recovered = s.recovered_object_cuts.clone();
     let kept_seq = s.clipboard_seq;
     let moved = cut(s, p).and_then(|_| {
         let src = s.clipboard.as_ref().map(|c| c.range).unwrap_or_default();
@@ -395,7 +396,17 @@ pub(super) fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
         s.clipboard = kept;
         s.object_clipboard = kept_objects;
         s.undone_object_cut = kept_undone;
+        // The temporary cut cleared the recovered queue too: a refused
+        // drag must not discard a returned cut waiting behind the
+        // clipboard, which can be its only remaining payload.
+        s.recovered_object_cuts = kept_recovered;
         s.clipboard_seq = kept_seq;
+    } else if !kept_recovered.is_empty() && s.recovered_object_cuts.is_empty() {
+        // The move spent its temporary cut and left the clipboard empty:
+        // the recovered cuts it displaced are still waiting, and the
+        // first of them takes the clipboard.
+        s.recovered_object_cuts = kept_recovered;
+        s.promote_recovered_cut();
     }
     moved
 }
