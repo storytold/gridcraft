@@ -347,16 +347,21 @@ fn mask_dims(points: &[[f32; 2]], pad: f32) -> Option<(usize, usize)> {
     Some((w as usize, h as usize))
 }
 
-/// Estimated work (pixel-kernel operations) to rasterise `points` padded by `pad` and blur the
-/// mask by `radius`: the coverage scan, both Gaussian passes and the tint/encode pass. `None`
-/// when the geometry is outside the raster limits.
+/// Estimated work (pixel-kernel operations plus geometry-dependent scan work) to rasterise
+/// `points` padded by `pad` and blur the mask by `radius`: the coverage scan (including the
+/// scanner's sub-scanline active-edge tests per row and row width), both Gaussian passes and the
+/// tint/encode pass. `None` when the geometry is outside the raster limits.
 pub(super) fn blur_cost(points: &[[f32; 2]], pad: f32, radius: f32) -> Option<u64> {
     let (w, h) = mask_dims(points, pad)?;
     let pixels = (w as u64).saturating_mul(h as u64);
     let sigma = if radius.is_finite() { (radius * SIGMA_PER_RADIUS).max(0.0) } else { 0.0 };
     let reach = if sigma <= 0.05 { 0 } else { (sigma * 3.0).ceil().clamp(1.0, 512.0) as u64 };
     let kernel = reach.saturating_mul(2).saturating_add(1);
-    Some(pixels.saturating_mul(2).saturating_add(pixels.saturating_mul(kernel).saturating_mul(2)))
+    // The scanner charges SUB edge tests per active edge per row plus the row width, so a dense
+    // tall outline costs far more than its pixel count; charge that bound to the drawing-wide
+    // allowance so repeated masks cannot each start a fresh scan allowance.
+    let scan = (h as u64).saturating_mul(points.len() as u64).saturating_mul(crate::raster::SUB as u64).saturating_add(pixels);
+    Some(pixels.saturating_mul(2).saturating_add(pixels.saturating_mul(kernel).saturating_mul(2)).saturating_add(scan))
 }
 
 /// Charges `budget` for the convolution work of `points` padded by `pad` and blurred by `radius`;
@@ -474,6 +479,17 @@ mod tests {
         let full = mask.reflected(1.0, 1.0, 0.0, 0.0, 1.0, 0.0);
         let full_mid = |row: usize| full.alpha[row * full.w + full.w / 2];
         assert!(full_mid(1) > 0.8 && full_mid(full.h - 2) < 0.2, "defaults fade from top to bottom: {} {}", full_mid(1), full_mid(full.h - 2));
+    }
+
+    #[test]
+    fn a_drawing_budget_charges_geometry_dependent_scan_work() {
+        // 40,000 zigzag vertices over 500 rows: only ~2,000 mask pixels (the old pixel-and-kernel
+        // estimate was ~24k), but the scanner's sub-scanline edge tests alone cost ~80M, over the
+        // 64M drawing-wide allowance.
+        let points: Vec<[f32; 2]> = (0..40_000).map(|i| [if i % 2 == 0 { 0.0 } else { 3.0 }, if i % 2 == 0 { 0.0 } else { 499.0 }]).collect();
+        let mut budget = Budget::default();
+        assert!(!try_spend(&points, 0.0, 1.0, &mut budget), "scan work alone exhausts the drawing-wide allowance");
+        assert_eq!(budget.remaining(), MAX_DRAWING_WORK, "a refused charge spends nothing");
     }
 
     #[test]

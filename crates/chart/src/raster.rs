@@ -9,7 +9,7 @@ const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 /// Aggregate decoded-image memory one rasterise call may retain. Work units only bound drawing,
 /// not distinct payloads, so many large pictures could otherwise allocate gigabytes.
 const MAX_DECODED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
-const SUB: usize = 4;
+pub(crate) const SUB: usize = 4;
 /// Scan-conversion work one [`rasterize`] call may do: edge tests (an active edge at one
 /// sub-sample) plus covered pixels blended. Edges are only tested on the rows they cross, but a
 /// caller can still pass enough geometry to keep the rasteriser busy for minutes on a small
