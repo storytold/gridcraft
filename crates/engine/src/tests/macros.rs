@@ -2643,6 +2643,50 @@ fn recording_actions_skips_ink_to_math_so_the_rest_replays() {
 }
 
 #[test]
+fn recording_actions_skips_inference_wrappers_so_later_steps_replay() {
+    use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
+
+    struct Ready;
+    impl MathRecognizer for Ready {
+        fn model_name(&self) -> String {
+            "Ready".into()
+        }
+        fn status(&self) -> MathModelStatus {
+            MathModelStatus::ready("Ready", None)
+        }
+        fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+            Ok("x".into())
+        }
+    }
+
+    // control.press button wrapper
+    let mut s = s();
+    s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
+    s.set_math_recognizer(Some(Arc::new(Ready)));
+    let button = s.execute("insert.button", json!({"command": "draw.inkToMath", "params": {}})).unwrap()["control"].as_u64().unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("control.press", json!({"id": button, "approve": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "1"})).unwrap();
+    let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "WithButton"})).unwrap();
+    assert_eq!(saved["steps"], json!(1), "{saved}");
+    let played = s.execute("automate.runScript", json!({"name": "WithButton", "trusted": true})).unwrap();
+    assert_eq!(played["ran"], json!(1));
+
+    // macro.run wrapper
+    let mut s = super::s();
+    s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
+    s.set_math_recognizer(Some(Arc::new(Ready)));
+    put(&mut s, json!({"name": "Math", "permissions": ["draw.inkToMath"], "steps": [{"command": "draw.inkToMath", "params": {}}]}));
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("macro.run", json!({"name": "Math", "approve": true, "overwrite": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "1"})).unwrap();
+    let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "WithMacro"})).unwrap();
+    assert_eq!(saved["steps"], json!(1), "{saved}");
+    let played = s.execute("automate.runScript", json!({"name": "WithMacro", "trusted": true})).unwrap();
+    assert_eq!(played["ran"], json!(1));
+}
+
+#[test]
 fn macro_time_limit_is_checked_after_a_slow_step() {
     use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
 

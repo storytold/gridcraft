@@ -573,6 +573,8 @@ pub struct Session {
     /// How many stored scripts (`automate.runScript`) are currently executing; nested commands
     /// may not reach outside the workbook even through wrappers such as `macro.run` or buttons.
     pub(crate) script_depth: u32,
+    /// How many times Ink to Math has sent a raster to the host recognizer in this session.
+    pub(crate) math_inference_calls: u64,
     /// The host-installed Ink to Math recognizer. The engine never supplies one itself: without
     /// it the command reports that this build has no local VLM adapter.
     pub(crate) math_recognizer: Option<Arc<dyn ink_math::MathRecognizer>>,
@@ -790,6 +792,7 @@ impl Session {
         });
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
         let requests_before = self.ui_requests.len();
+        let math_calls_before = self.math_inference_calls;
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
         self.depth = self.depth.saturating_add(1);
@@ -853,6 +856,7 @@ impl Session {
         if result.is_err() {
             self.rollback_groups_from(first_group);
         }
+        let wrapper_inference = self.math_inference_calls != math_calls_before && id != "draw.inkToMath";
         if spec.journal && result.is_ok() {
             // A command that started recording is not part of the recording; one that stopped it
             // finds no recorder. A menu-style call that only opened a dialog (`file.open` with no
@@ -863,7 +867,8 @@ impl Session {
             // is a step of its own.
             let opened_dialog = self.ui_requests.get(requests_before..).is_some_and(|new| new.iter().any(|q| matches!(q, UiRequest::Dialog(..))));
             let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
-            if let Some((doc, sheet, sheet_name, selection)) = place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id))
+            if let Some((doc, sheet, sheet_name, selection)) =
+                place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id) && !wrapper_inference)
                 && let Some(rec) = self.recorder.as_mut()
             {
                 // A toggle (Bold) is recorded with the state it set, as Excel records
@@ -882,7 +887,7 @@ impl Session {
                     rec.attach_ran(ran);
                 }
             }
-            if self.journal_paused == 0 {
+            if self.journal_paused == 0 && !wrapper_inference {
                 self.push_journal(id, cmd::journal_params(&params));
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }

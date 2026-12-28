@@ -212,28 +212,33 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::MathModelMissing { folder, problem });
     }
     let raster = ink_math::rasterise(&source.points).map_err(|e| bad(CMD, e))?;
+    const SENT: &str = " (the handwriting was sent to the local recognizer)";
+    s.math_inference_calls = s.math_inference_calls.saturating_add(1);
     let latex = match recognizer.recognize(&raster) {
         Ok(latex) => latex,
         Err(MathRecognizeError::Unavailable(m)) => {
-            return Err(bad(CMD, format!("the handwriting math recognizer is unavailable: {m}")));
+            return Err(bad(CMD, format!("the handwriting math recognizer is unavailable: {m}{SENT}")));
         }
         Err(MathRecognizeError::Refused(m)) => {
-            return Err(bad(CMD, format!("the handwriting math model couldn't read the ink: {m}")));
+            return Err(bad(CMD, format!("the handwriting math model couldn't read the ink: {m}{SENT}")));
         }
         Err(MathRecognizeError::ModelNotReady { folder, problem }) => {
-            return Err(EngineError::MathModelMissing { folder, problem });
+            return Err(EngineError::MathModelMissing { folder, problem: format!("{problem}{SENT}") });
         }
     };
     let latex = normalise_latex(&latex);
     if latex.is_empty() {
-        return Err(bad(CMD, "the handwriting math model didn't recognize an equation in the selected ink"));
+        return Err(bad(CMD, format!("the handwriting math model didn't recognize an equation in the selected ink{SENT}")));
     }
     if latex.len() > gridcraft_math::MAX_SOURCE_BYTES {
-        return Err(bad(CMD, format!("the recognized equation is longer than {} bytes", gridcraft_math::MAX_SOURCE_BYTES)));
+        return Err(bad(CMD, format!("the recognized equation is longer than {} bytes{SENT}", gridcraft_math::MAX_SOURCE_BYTES)));
     }
     // Lay it out before editing: a model (or the person's custom fake) can return anything, and
     // the workbook must stay exactly as it was when the source is not an equation.
-    let list = super::equation::lay_out(CMD, &latex)?;
+    let list = super::equation::lay_out(CMD, &latex).map_err(|e| match e {
+        EngineError::BadParams { cmd, msg } => EngineError::BadParams { cmd, msg: format!("{msg}{SENT}") },
+        other => other,
+    })?;
     let (width, height) = super::equation::frame_for(&list, (super::equation::DEFAULT_SIZE_PT * super::equation::PX_PER_PT) as f32);
     let sheet = s.doc()?.wb.active_sheet();
     let id = s.doc()?.wb.next_object_id();
@@ -270,7 +275,7 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let id = match p.get("id") {
         None | Some(Json::Null) => None,
-        Some(_) => Some(u32_param(p, "id").ok_or_else(|| bad(cmd, "`id` must be an ink shape id"))?),
+        Some(value) => Some(value.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad(cmd, "`id` must be an ink shape id"))?),
     };
     if let Some(id) = id {
         let ink = sh.shapes.iter().find(|x| x.id == id && x.kind == ShapeKind::Ink).ok_or_else(|| bad(cmd, format!("no ink stroke with id {id}")))?;

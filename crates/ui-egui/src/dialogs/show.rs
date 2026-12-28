@@ -767,13 +767,13 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
 /// one, and local install steps only when the active recognizer supplies them.
 fn ink_math_model_panel(app: &SheetApp, ui: &mut egui::Ui, d: &Dialog, open: &mut bool) {
     let dialog_folder = d.values.get("folder").and_then(Json::as_str).unwrap_or_default().to_string();
-    let folder =
-        if dialog_folder.is_empty() { app.session.math_model_dir().map(|p| p.display().to_string()).unwrap_or_default() } else { dialog_folder };
+    let payload_folder = !dialog_folder.is_empty() && !dialog_folder.starts_with("models (set ");
+    let folder = if payload_folder { dialog_folder } else { app.session.math_model_dir().map(|p| p.display().to_string()).unwrap_or_default() };
     let reason = d.values.get("reason").and_then(Json::as_str).unwrap_or_default().to_string();
-    // A host that supplies local repair steps (the desktop adapter) or names a model folder
-    // shows it; install steps stay conditional on the adapter.
+    // A host that supplies local repair steps (the desktop adapter), names a model folder, or
+    // receives a folder from the recognizer shows it; install steps stay conditional on the adapter.
     let setup = app.session.math_recognizer().and_then(|recognizer| recognizer.setup_help());
-    let has_folder = app.session.math_model_dir().is_some() || setup.is_some();
+    let has_folder = app.session.math_model_dir().is_some() || setup.is_some() || payload_folder;
     if setup.is_some() {
         ui.label(app.ui.language.tr("Ink to Math uses a local handwriting math model. GridCraft never downloads model weights at startup; the recognizer only talks to a loopback server on this machine."));
         ui.add_space(6.0);
@@ -882,6 +882,11 @@ mod tests {
         let folder_only = panel(Some("/models/qwen3-vl"), "/models/qwen3-vl", None);
         assert!(folder_only.query_by_label("Model folder").is_some(), "a host that names a model folder shows it");
         assert!(folder_only.query_by_label_contains("Install Qwen3VL").is_none(), "install steps need the adapter");
+
+        let payload_only = panel(None, "/recognizer/models", None);
+        assert!(payload_only.query_by_label("Model folder").is_some(), "a recognizer-supplied folder is shown");
+        assert!(payload_only.query_by_label("/recognizer/models").is_some(), "the recognizer's folder is visible");
+        assert!(payload_only.query_by_label_contains("Install Qwen3VL").is_none(), "install steps need the adapter");
 
         let desktop = panel(Some("/session/models"), "/recognizer/models", Some(std::sync::Arc::new(Adapter(Some("Install the GGUF pair here.")))));
         assert!(desktop.query_by_label("Model folder").is_some(), "the adapter shows its folder");

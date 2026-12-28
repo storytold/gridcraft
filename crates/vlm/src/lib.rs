@@ -77,7 +77,7 @@ fn server_problem(endpoint: &str, detail: Option<&str>) -> String {
 /// down: a running server can answer with an HTTP error.
 fn request_problem(endpoint: &str, detail: &str) -> String {
     format!(
-        "the local math server at {endpoint} could not answer ({detail}); check that a compatible llama-server is running there with both model files (GridCraft does not start the server)"
+        "the local math server at {endpoint} could not answer ({detail}); the handwriting was sent to it; check that a compatible llama-server is running there with both model files (GridCraft does not start the server)"
     )
 }
 
@@ -361,6 +361,8 @@ mod tests {
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 stream.write_all(headers.as_bytes()).expect("headers");
                 stream.write_all(body).expect("body");
+                let _ = stream.flush();
+                std::thread::sleep(Duration::from_millis(50));
             });
             let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
             let reply = LoopbackClient.post_json(&url, None, b"{}", 1024).expect("direct loopback request succeeds despite HTTP_PROXY");

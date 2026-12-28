@@ -684,8 +684,9 @@ impl Machine {
         if let Some(f) = self.frames.last_mut() {
             f.next += 1;
         }
+        let inference_before = s.math_inference_calls;
         let mut r = self.exec(s, &path, st);
-        if r.is_ok() && self.clock.elapsed_ms().is_some_and(|ms| ms > self.time_limit_ms) {
+        if r.is_ok() && s.math_inference_calls != inference_before && self.clock.elapsed_ms().is_some_and(|ms| ms > self.time_limit_ms) {
             r = Err(StepError::new(
                 &path,
                 None,

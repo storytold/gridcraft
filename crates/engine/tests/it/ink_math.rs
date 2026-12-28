@@ -62,10 +62,8 @@ fn draw_ink(session: &mut Session) -> u32 {
 
 #[test]
 fn confined_automation_needs_an_explicit_inference_grant() {
-    let dir = std::env::temp_dir().join(format!("gridcraft-ink-math-automation-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let roots = gridcraft_engine::file_access::AutomationRoots::new(Some(&dir), None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let roots = gridcraft_engine::file_access::AutomationRoots::new(Some(dir.path()), None).unwrap();
     let mut session = workbook();
     let id = draw_ink(&mut session);
     install_fake(&mut session, "x + y");
@@ -79,7 +77,6 @@ fn confined_automation_needs_an_explicit_inference_grant() {
     session.set_math_automation_allowed(true);
     let r = gridcraft_engine::file_access::confine(roots.as_ref(), || session.execute("draw.inkToMath", json!({"id": id}))).unwrap();
     assert_eq!(r["latex"], "x + y");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -203,7 +200,8 @@ fn no_model_and_hostile_results_leave_the_workbook_unchanged() {
         install_fake(&mut session, &latex);
         let before = workbook_json(&session);
         let undo_len = session.doc().unwrap().undo.len();
-        assert!(session.execute("draw.inkToMath", json!({"id": id})).is_err(), "{tag} was accepted");
+        let err = session.execute("draw.inkToMath", json!({"id": id})).unwrap_err().to_string();
+        assert!(err.contains("sent to the local recognizer"), "{tag}: {err}");
         assert_eq!(workbook_json(&session), before, "{tag} changed the workbook");
         assert_eq!(session.doc().unwrap().undo.len(), undo_len, "{tag} left an undo step");
     }
@@ -214,6 +212,14 @@ fn no_model_and_hostile_results_leave_the_workbook_unchanged() {
     let before = workbook_json(&session);
     assert!(session.execute("draw.inkToMath", json!({"points": [[5.0, 5.0], [5.0, 5.0]]})).is_err());
     assert_eq!(workbook_json(&session), before);
+}
+
+#[test]
+fn an_id_beyond_u32_is_refused_instead_of_clamped() {
+    let mut session = workbook();
+    install_fake(&mut session, "x");
+    let err = session.execute("draw.inkToMath", json!({"id": 4_294_967_296u64})).unwrap_err().to_string();
+    assert!(err.contains("`id` must be an ink shape id"), "{err}");
 }
 
 #[test]
