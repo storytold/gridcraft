@@ -76,7 +76,7 @@ pub enum IoError {
     #[error("the file is too large: {0}")]
     TooLarge(String),
     /// Saving would lose a part the reader could not keep (the Data Model and its PivotTables).
-    #[error("saving is refused: would lose {part}: {reason}")]
+    #[error("saving is refused: would lose the Data Model and its PivotTables ({part}): {reason}")]
     DroppedPart { part: String, reason: String },
 }
 

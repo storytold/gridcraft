@@ -438,7 +438,7 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     // the renderers use the same effective outline instead of showing solid text until a save.
     let outline = f
         .text_outline
-        .or_else(|| (sp.kind == ShapeKind::WordArt && f.three_d.is_some()).then_some((Color::Rgb(0x1F3864), 1.5)))
+        .or_else(|| (sp.kind == ShapeKind::WordArt && f.three_d.is_some() && !f.outline_removed).then_some((Color::Rgb(0x1F3864), 1.5)))
         .and_then(|(c, w)| c.resolve(&wb.theme).map(theme::color32).map(|c| (c, w)));
     // A 3-D WordArt's letters are hollow only while the outline draws them. With a card the
     // outline is eight filled copies under a card-coloured front; with no card the interior must
@@ -463,11 +463,12 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                 })
                 .collect();
             let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
-            // `outlines` caps glyphs per call; stroke every letter through chunks so none vanish.
-            let mut paths = Vec::new();
-            for chunk in glyphs.chunks(64) {
-                paths.extend(crate::wordart_glyphs::outlines(&definitions, &text.font.family, chunk));
-            }
+            let Some(mut paths) = crate::wordart_glyphs::outlines_bounded(&definitions, &text.font.family, &glyphs) else {
+                // The label exceeds the outline work budget: fall back to painting the text
+                // normally instead of extracting every glyph's contours.
+                draw(text.pos, g.clone(), color);
+                return;
+            };
             if let Some(rot) = rot {
                 crate::wordart_glyphs::rotate(&mut paths, r.center(), rot);
             }

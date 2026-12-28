@@ -113,12 +113,10 @@ fn arabic_face_available() -> bool {
     !doc.missing_arabic_font()
 }
 
-/// An object-only sheet seeded from A1 can span enough empty rows to exhaust the shared page
-/// budget (the layout caps its own page list at `MAX_PAGES`); the print must report the cut
-/// instead of handing back a silently incomplete document (#5184 review, "An object far below
-/// the data can exhaust the workbook print page budget").
+/// An object-only sheet still starts at A1 so anchors keep their cell, but blank leading pages
+/// before a far object must not spend the shared page budget and omit the object.
 #[test]
-fn an_object_only_sheet_that_exhausts_the_page_budget_reports_truncation() {
+fn an_object_only_sheet_starts_at_the_first_objects_page_band() {
     use gridcraft_core::CellRef;
     use gridcraft_model::{Anchor, Color, Shape, ShapeKind};
     let mut wb = Workbook::new();
@@ -134,12 +132,167 @@ fn an_object_only_sheet_that_exhausts_the_page_budget_reports_truncation() {
         math: Default::default(),
     });
     let (lays, truncated) = super::layout::layouts_limited(&wb, &PrintOptions::default());
-    assert!(truncated, "the page budget cut the sheet short and the caller is told");
-    assert!(!lays.is_empty(), "what did fit is still laid out");
+    assert!(!truncated, "a single far object no longer exhausts the shared page budget");
+    assert_eq!(lays.iter().map(|l| l.pages.len()).sum::<usize>(), 1, "one page holds the object");
+    let area = lays[0].area;
+    assert!(area.start.row > 99_000 && area.end.row >= 99_999, "blank leading pages are skipped: {area:?}");
     // A sheet that fits is not reported as cut.
     let plain = Workbook::new();
     let (_, truncated) = super::layout::layouts_limited(&plain, &PrintOptions::default());
     assert!(!truncated, "an ordinary sheet fits the budget");
+}
+
+#[test]
+fn flat_text_outline_reach_scales_with_the_print_scale() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind, ShapeTextAlign};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(1, 2), gridcraft_core::Value::Number(1.0));
+        sh.print.scale = 400;
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(1, 2), dx: 3, width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "A".into(),
+            format: ShapeFormat { text_outline: Some((Color::Rgb(0), 20.0)), align: Some(ShapeTextAlign::Left), ..ShapeFormat::default() },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.start.col < 2, "the 20 pt outline at 400% reaches into the previous column: {r:?}");
+}
+
+#[test]
+fn fitted_no_wrap_text_measures_at_the_worst_render_scale() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::Number(1.0));
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(0, 0), width: 200.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "i".repeat(5_000),
+            format: ShapeFormat { no_wrap: true, font_size: Some(4000.0), ..ShapeFormat::default() },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let fitted = super::layout::print_range_with(wb.sheet(0).unwrap(), true).unwrap();
+    let plain = super::layout::print_range_with(wb.sheet(0).unwrap(), false).unwrap();
+    assert_eq!(fitted.start, plain.start);
+    assert!(fitted.end.row < plain.end.row, "fitted no-wrap measures at the 10% scale: fitted={fitted:?} plain={plain:?}");
+}
+
+#[test]
+fn a_non_text_shape_camera_does_not_expand_the_print_range() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let range = |camera: bool| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_value(CellRef::new(1, 2), gridcraft_core::Value::Number(1.0));
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::Rectangle,
+                anchor: Anchor { cell: CellRef::new(1, 2), width: 100.0, height: 20.0, ..Anchor::default() },
+                fill: Color::Rgb(0x336699),
+                line: Color::Auto,
+                text: "A".into(),
+                format: ShapeFormat {
+                    three_d: Some(Shape3d {
+                        format: Sp3d::default(),
+                        scene: camera.then(|| Scene3d {
+                            camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 90.0 }), ..Camera3d::default() },
+                            ..Scene3d::default()
+                        }),
+                    }),
+                    ..ShapeFormat::default()
+                },
+                rotation: 0.0,
+                math: Default::default(),
+            });
+        }
+        super::layout::print_range(wb.sheet(0).unwrap()).unwrap()
+    };
+    assert_eq!(range(true), range(false), "a plain rectangle ignores its 3-D camera when paginating");
+}
+
+#[test]
+fn removed_3d_wordart_outline_does_not_expand_the_print_range() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, ShapeTextAlign, Sp3d};
+    let range = |removed: bool| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_value(CellRef::new(1, 2), gridcraft_core::Value::Number(1.0));
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::WordArt,
+                anchor: Anchor { cell: CellRef::new(1, 2), width: 40.0, height: 20.0, ..Anchor::default() },
+                fill: Color::Rgb(0x336699),
+                line: Color::Auto,
+                text: "A".into(),
+                format: ShapeFormat {
+                    align: Some(ShapeTextAlign::Left),
+                    outline_removed: removed,
+                    three_d: Some(Shape3d { format: Sp3d::default(), scene: None }),
+                    ..ShapeFormat::default()
+                },
+                rotation: 0.0,
+                math: Default::default(),
+            });
+        }
+        super::layout::print_range_with(wb.sheet(0).unwrap(), true).unwrap()
+    };
+    let drawn = range(false);
+    let removed = range(true);
+    assert!(drawn.start.col < removed.start.col, "the generated outline widened the fitted page: drawn={drawn:?} removed={removed:?}");
+}
+
+#[test]
+fn a_projected_card_clip_is_installed_outside_the_body_clip() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    s.execute("pageLayout.pageSetup", json!({"printArea": "D2:E3"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(1, 3), width: 100.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Rgb(0x336699),
+            line: Color::Auto,
+            text: "A".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d {
+                    format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                    scene: Some(Scene3d {
+                        camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 60.0 }), ..Camera3d::default() },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let page = pdf_pages(&mut s).remove(0);
+    let line_start = |at: usize| page[..at].rfind('\n').map_or(0, |i| i + 1);
+    let clip_lines: Vec<(usize, &str)> =
+        page.match_indices(" re W n").map(|(at, _)| (line_start(at), page[line_start(at)..at + " re W n".len()].trim_end())).collect();
+    let (band_at, _) = clip_lines.iter().find(|(_, l)| l.starts_with("0 ")).copied().expect("the card clip spans the page width");
+    let (body_at, _) =
+        clip_lines.iter().rev().find(|&&(at, l)| at < band_at && !l.starts_with("0 ")).copied().expect("a body clip precedes the page-wide clip");
+    assert!(page[body_at..band_at].lines().any(|l| l == "Q"), "the body clip is restored before the card's page-wide clip:\n{page}");
 }
 
 #[test]

@@ -184,15 +184,18 @@ fn flat_text_bounds(
     let fm = &s.format;
     let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-    let wrap = if fm.no_wrap { 1_000_000.0 / k as f32 } else { (w as f32 - 4.0).max(size) };
+    let k_min = fit_k(k, fit_to_page);
+    // The renderer wraps no-wrap text at 1,000,000 page points, which covers the most sheet
+    // pixels at the smallest fitted render scale.
+    let wrap = if fm.no_wrap { 1_000_000.0 / k_min as f32 } else { (w as f32 - 4.0).max(size) };
     let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
     let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
     let height = wrapped.len() as f32 * size * 1.2;
-    let k_min = fit_k(k, fit_to_page);
     let size_page = size * k as f32;
     let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k_min } else { 0.0 };
     let outline = fm.text_outline;
-    let half = outline.map_or(0.0, |(_, sw)| f64::from((sw / 2.0).clamp(0.25, 20.0)) / k_min);
+    let scale = (k / f64::from(PX_TO_PT)) as f32;
+    let half = outline.map_or(0.0, |(_, sw)| f64::from((sw * scale / 2.0).clamp(0.25, 20.0)) / k_min);
     let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
     let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
     let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
@@ -288,6 +291,12 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
     for s in &sh.shapes {
         let (x, y) = (sh.col_left(s.anchor.cell.col) + s.anchor.dx as f64, sh.row_top(s.anchor.cell.row) + s.anchor.dy as f64);
         let (w, h) = (f64::from(s.anchor.width.max(0.0)), f64::from(s.anchor.height.max(0.0)));
+        // An equation's `text` is LaTeX source; it paints its cached layout (or clipped source
+        // fallback) inside the anchor, so only the anchor bounds hold a page.
+        if s.kind == gridcraft_model::ShapeKind::Equation {
+            grow_anchor(sh, &mut r, &s.anchor);
+            continue;
+        }
         let Some(td) = &s.format.three_d else {
             grow_anchor(sh, &mut r, &s.anchor);
             if let Some((x0, y0, x1, y1)) = flat_text_bounds(s, (x, y, w, h), k, fit_to_page, sh.right_to_left) {
@@ -304,7 +313,11 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             grow_anchor(sh, &mut r, &s.anchor);
         }
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-        let rot = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref());
+        // Only WordArt and text boxes paint a projected card; every other kind prints flat, so
+        // its camera rotation must not move or widen the page bounds.
+        let rot = card_kind
+            .then(|| td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref()).filter(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0))
+            .flatten();
         let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
         let (sn, cs) = angle.sin_cos();
         let rtl = sh.right_to_left;
@@ -355,8 +368,9 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             // Sheet pixels: the renderer's page-point size divided by k, so scale cancels.
             let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
             let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-            // Text scales with the page, so its sheet extent is the same at any render scale.
-            let wrap = if fm.no_wrap { 1_000_000.0 / k as f32 } else { (w as f32 - 4.0).max(size) };
+            // The renderer wraps no-wrap text at 1,000,000 page points: at a fitted page's
+            // smallest render scale that covers the most sheet pixels.
+            let wrap = if fm.no_wrap { 1_000_000.0 / fit_k(k, fit_to_page) as f32 } else { (w as f32 - 4.0).max(size) };
             let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
             let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
             let height = wrapped.len() as f32 * size * 1.2;
@@ -368,7 +382,8 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let k_min = fit_k(k, fit_to_page);
             let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k_min } else { 0.0 };
             let outline = fm.text_outline.or_else(|| {
-                (s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5))
+                (s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some() && !s.format.outline_removed)
+                    .then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5))
             });
             let hollow = s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some() && outline.is_some();
             // Offset copies of a non-hollow outline reach by the half-width (clamped in points);
@@ -555,6 +570,28 @@ pub(super) fn bands(start: u32, end: u32, size: impl Fn(u32) -> f32, avail: impl
     out
 }
 
+/// The start of the band containing `target`, computed like [`bands`] without materialising the
+/// bands before it.
+fn band_of(start: u32, target: u32, size: impl Fn(u32) -> f32, avail: impl Fn(u32) -> f32, breaks: &[u32]) -> u32 {
+    let mut cur = start;
+    let mut used = 0.0f32;
+    let mut room = avail(start);
+    for line in start..=target {
+        let sz = size(line);
+        let manual = line > cur && breaks.binary_search(&line).is_ok();
+        if line > cur && (manual || used + sz > room + 0.01) {
+            cur = line;
+            used = 0.0;
+            room = avail(line);
+        }
+        if line == target {
+            break;
+        }
+        used += sz;
+    }
+    cur
+}
+
 fn title_span(t: Option<(u32, u32)>, max: u32) -> Option<(u32, u32)> {
     let (a, b) = t?;
     let (a, b) = (a.min(b), a.max(b));
@@ -631,6 +668,52 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
         (lay.row_bands, lay.col_bands) = split_bands(sh, lay, MAX_PAGES);
         lay.pages = page_sequence(lay.row_bands.len(), lay.col_bands.len(), lay.settings.page_order, MAX_PAGES);
     };
+    if fit.is_none() && range_override.is_none() && sh.print.print_area.is_none() && sh.used_range().is_none() {
+        // An object-only sheet seeds its automatic range at A1 so anchors keep their cell, but
+        // counting every blank leading page can exhaust the shared page budget before the first
+        // object. Start at the page band that holds the first anchor instead: the band's own
+        // origin is unchanged, so the object keeps its offset within its page.
+        let mut first = None::<(u32, u32)>;
+        for (row, col) in sh
+            .charts
+            .iter()
+            .map(|c| (c.anchor.cell.row, c.anchor.cell.col))
+            .chain(sh.images.iter().map(|i| (i.anchor.cell.row, i.anchor.cell.col)))
+            .chain(sh.shapes.iter().map(|s| (s.anchor.cell.row, s.anchor.cell.col)))
+        {
+            first = Some(match first {
+                Some((r, c)) => (r.min(row), c.min(col)),
+                None => (row, col),
+            });
+        }
+        if let Some((row, col)) = first {
+            let (aw, ah) = lay.avail();
+            let (heading_w, heading_h) = (lay.heading_w, lay.heading_h);
+            let title_rows = lay.title_rows;
+            let title_cols = lay.title_cols;
+            let title_h = |start: u32| -> f32 {
+                match title_rows {
+                    Some((a, b)) if a < start => (a..=b.min(start - 1)).map(|r| sh.row_height(r)).sum(),
+                    _ => 0.0,
+                }
+            };
+            let title_w = |start: u32| -> f32 {
+                match title_cols {
+                    Some((a, b)) if a < start => (a..=b.min(start - 1)).map(|c| sh.col_width(c)).sum(),
+                    _ => 0.0,
+                }
+            };
+            let mut rb = st.row_breaks.clone();
+            rb.sort_unstable();
+            let mut cb = st.col_breaks.clone();
+            cb.sort_unstable();
+            let row = row.clamp(lay.area.start.row, lay.area.end.row);
+            let col = col.clamp(lay.area.start.col, lay.area.end.col);
+            let row_start = band_of(lay.area.start.row, row, |r| sh.row_height(r), |start| (ah - heading_h - title_h(start)).max(1.0), &rb);
+            let col_start = band_of(lay.area.start.col, col, |c| sh.col_width(c), |start| (aw - heading_w - title_w(start)).max(1.0), &cb);
+            lay.area = RangeRef::new(CellRef::new(row_start, col_start), lay.area.end);
+        }
+    }
     match fit {
         Some((fw, fh)) => {
             let total_w: f32 = (area.start.col..=area.end.col).map(|c| sh.col_width(c)).sum::<f32>() + heading_w;

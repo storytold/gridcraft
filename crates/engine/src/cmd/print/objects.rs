@@ -284,11 +284,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             continue;
         }
         let (x, y, w, h) = place(r);
-        pg.save();
-        // The card's horizontal overhang is clipped to the page width inside draw_shape; text
-        // stays under the selected body rectangle.
-        pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
         if shp.kind == ShapeKind::Equation {
+            // The body clip covers the equation; draw_shape installs its own body clip for the
+            // flat face and text, and a page-width clip for a projected card's overhang.
+            pg.save();
+            pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
             let ink = rgb_of(shp.line, wb).unwrap_or([0, 0, 0]);
             match shp.math.get(&shp.text) {
                 Some(Ok(list)) => crate::cmd::equation::draw_pdf(pg, list, (x, y, w, h), crate::cmd::equation::PADDING * b.k, ink),
@@ -312,7 +312,6 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             continue;
         }
         draw_shape(pg, wb, shp, b, (x, y, w, h), &mut reserve);
-        pg.restore();
     }
     pg.save();
     pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
@@ -361,6 +360,15 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
     }
 }
 
+/// The camera rotation a shape paints its label and card with: only WordArt and text boxes paint
+/// a projected card; every other kind keeps a flat label and ignores its camera.
+fn camera_rotation(shp: &gridcraft_model::Shape) -> Option<&gridcraft_model::Rotation3d> {
+    if !matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
+        return None;
+    }
+    shp.format.three_d.as_ref()?.scene.as_ref()?.camera.rotation.as_ref().filter(|r| r.x != 0.0 || r.y != 0.0 || r.z != 0.0)
+}
+
 fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32), reserve: &mut usize) {
     let fill = rgb_of(shp.fill, wb);
     let line_width = shp.format.stroke_width_pt().map(|width| width as f32 * b.scale);
@@ -385,6 +393,13 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // A camera-turned card replaces the flat face at every depth and bevel: the projected card
     // (with its configured border) is the shape's only solid.
     let replaces_flat = pre_card && pre_camera;
+    let (bx, by) = (b.xs.first().copied().unwrap_or(0.0), b.ys.first().copied().unwrap_or(0.0));
+    let (bw, bh) = (b.xs.last().copied().unwrap_or(bx) - bx, b.ys.last().copied().unwrap_or(by) - by);
+    let body = (b.text_x(bx, bw), by, bw, bh);
+    // The flat face and label stay inside the body block; the projected card below uses a wider
+    // horizontal clip so its overhang can cross the selected body's edge.
+    pg.save();
+    pg.clip_rect(body.0, body.1, body.2, body.3);
     match shp.kind {
         ShapeKind::Ellipse => {
             let pts: Vec<[f32; 2]> = (0..72)
@@ -419,6 +434,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             }
         }
     }
+    pg.restore();
     // A shape's 3-D form is the card itself: side faces, bevel rim and front from the shared
     // chart3d renderer, under the (hollow, for a 3-D WordArt) text. The camera rotation is
     // applied to the card outline here; the shared extruder has no projection of its own.
@@ -444,10 +460,13 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         // applies to every emitted point, not only the outline.
         let band_by = b.ys.first().copied().unwrap_or(0.0);
         let band_bh = b.ys.last().copied().unwrap_or(band_by) - band_by;
-        let card_projected = rotated;
-        if card_projected {
-            pg.save();
+        pg.save();
+        if rotated {
+            // The page-width horizontal clip is installed outside the body clip, so the card's
+            // overhang is not cut back by the narrower selection rectangle.
             pg.clip_rect(0.0, band_by, pg.width(), band_bh);
+        } else {
+            pg.clip_rect(body.0, body.1, body.2, body.3);
         }
         draw_card_3d(
             pg,
@@ -468,13 +487,13 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].iter().map(|p| turn(rotate_card(*p, [cx, cy], (rx, ry, rz)))).collect();
             pg.polygon(&pts, None, Some((c, cw)));
         }
-        if card_projected {
-            pg.restore();
-        }
+        pg.restore();
     }
     if shp.text.is_empty() {
         return;
     }
+    pg.save();
+    pg.clip_rect(body.0, body.1, body.2, body.3);
     use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
     let fm = &shp.format;
     let text_box = shp.kind == ShapeKind::TextBox;
@@ -504,7 +523,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // One projection for the card and its front text: the camera's rotation, foreshortening and
     // shear about the shape centre, composed with the shape's own rotation. With no camera the
     // map is the shape rotation alone — the placement the baseline angle drew before.
-    let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
+    let camera = camera_rotation(shp);
     let camera_pos = |p: [f32; 2]| camera.map_or(p, |r| rotate_card(p, [cx, cy], (r.x, r.y, r.z)));
     let linear = {
         let m = camera.map_or([1.0, 0.0, 0.0, 1.0], rotate_card_linear);
@@ -595,6 +614,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         }
         yy += size * 1.2;
     }
+    pg.restore();
 }
 /// A shape's card solid: sides, bevel rim and front at positive depth, the camera-projected face
 /// alone at zero depth (the front text is projected too), and nothing when the card is flat.
@@ -678,7 +698,7 @@ pub(super) fn text_room(text: &str) -> usize {
 fn reserved_copies(shp: &gridcraft_model::Shape) -> usize {
     let fm = &shp.format;
     let three_d_wordart = shp.kind == ShapeKind::WordArt && fm.three_d.is_some();
-    let outline = fm.text_outline.is_some() || three_d_wordart;
+    let outline = fm.text_outline.is_some() || (three_d_wordart && !fm.outline_removed);
     let outline_runs = if three_d_wordart { 1 } else { 8 };
     // A top bevel adds the decorative fringe copy, present even at zero depth.
     let fringe = usize::from(
@@ -744,7 +764,7 @@ fn equation_room(shp: &gridcraft_model::Shape) -> Option<usize> {
 /// extrusion reach. Used to cull and to decide which shapes hold text room.
 fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64), scale: f32, k: f32, rtl: bool) -> (f64, f64, f64, f64) {
     let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
-    let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
+    let camera = camera_rotation(shp);
     let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
     let (sn, cs) = angle.sin_cos();
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
@@ -810,9 +830,10 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         let height = wrapped.len() as f32 * size * 1.2 / k;
         // `size` is already in page points here.
         let shadow = if fm.text_shadow.is_some() { (size * 0.06).max(0.5) / k } else { 0.0 };
-        let outline = fm
-            .text_outline
-            .or_else(|| (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)));
+        let outline = fm.text_outline.or_else(|| {
+            (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && !fm.outline_removed)
+                .then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5))
+        });
         let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
         // Offset copies of a non-hollow outline reach by the half-width (clamped in points); a
         // hollow 3-D WordArt strokes the letters, reaching half its clamped width.

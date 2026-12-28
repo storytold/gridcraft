@@ -3,10 +3,71 @@
 use egui::{Color32, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use gridcraft_engine::model::{Bevel3d, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D, MATERIALS_3D, ObjKind, ObjRef, Rotation3d, Shape3d};
+use gridcraft_engine::model::{
+    Bevel3d, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D, MATERIALS_3D, ObjKind, ObjRef, Rotation3d, Shape3d, ShapeKind,
+};
 
 use crate::SheetApp;
 use crate::theme::{self, Tokens};
+
+/// The workbook, sheet, shape and UI window a 3-D draft belongs to.
+type DraftTarget = (u64, u64, u64, u32);
+
+/// The 3-D draft key for one field of one shape, scoped so a same-id shape in another workbook or
+/// sheet, or a closed-and-reopened pane, can never restore another object's uncommitted value.
+fn wordart_draft(tag: &str, target: DraftTarget, side: Option<&str>) -> egui::Id {
+    match side {
+        Some(side) => egui::Id::unique((tag, target, side)),
+        None => egui::Id::unique((tag, target)),
+    }
+}
+
+/// Drops every 3-D draft field for `target`.
+fn clear_wordart_drafts(ui: &mut Ui, target: DraftTarget) {
+    ui.data_mut(|d| {
+        d.remove::<f32>(wordart_draft("wordart_3d_depth", target, None));
+        for side in ["top", "bottom"] {
+            d.remove::<f32>(wordart_draft("wordart_3d_bevel_w", target, Some(side)));
+            d.remove::<f32>(wordart_draft("wordart_3d_bevel_h", target, Some(side)));
+        }
+        for key in ["wordart_3d_rx", "wordart_3d_ry", "wordart_3d_rz"] {
+            d.remove::<i32>(wordart_draft(key, target, None));
+        }
+    });
+}
+
+/// The selected shape's draft target while the Format Shape pane shows 3-D controls for it.
+fn selected_wordart_target(app: &SheetApp, pane: Option<&str>) -> Option<DraftTarget> {
+    if pane != Some("formatChart") {
+        return None;
+    }
+    let object = app.selected_object.filter(|o| o.kind == ObjKind::Shape)?;
+    let doc = app.session.active()?;
+    let sheet = doc.wb.active()?;
+    let shape = sheet.shapes.iter().find(|s| s.id == object.id)?;
+    matches!(shape.kind, ShapeKind::WordArt | ShapeKind::TextBox).then_some((app.ui_window().unwrap_or(0), doc.uid, sheet.uid.get(), object.id))
+}
+
+/// Clears in-progress 3-D drafts whenever the pane, workbook, sheet or selected shape changes, so
+/// an uncommitted value only survives while its own field stays on screen.
+fn sync_wordart_drafts(app: &SheetApp, ui: &mut Ui, pane: Option<&str>) {
+    let current = selected_wordart_target(app, pane);
+    let slot = egui::Id::unique(("wordart_3d_target", app.ui_window().unwrap_or(0)));
+    let previous = ui.data_mut(|d| d.get_temp::<DraftTarget>(slot));
+    if previous == current {
+        return;
+    }
+    if let Some(previous) = previous {
+        clear_wordart_drafts(ui, previous);
+    }
+    if let Some(current) = current {
+        clear_wordart_drafts(ui, current);
+    }
+    ui.data_mut(|d| match current {
+        Some(target) => d.insert_temp(slot, target),
+        None => d.remove::<DraftTarget>(slot),
+    });
+}
 
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     // The Comments pane is engine state (`review.showComments`, so agents can drive it); the other
@@ -17,7 +78,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     } else if app.grid.pane.is_some() && app.session.comments_pane {
         app.run_or_alert("review.showComments", json!({"on": false}));
     }
-    let Some(pane) = app.grid.pane.clone().or_else(|| app.session.comments_pane.then(|| "comments".to_string())) else { return };
+    let pane = app.grid.pane.clone().or_else(|| app.session.comments_pane.then(|| "comments".to_string()));
+    sync_wordart_drafts(app, ui, pane.as_deref());
+    let Some(pane) = pane else { return };
     let t = Tokens::get(ui.ctx());
     let lang = crate::i18n::current(ui.ctx());
     // Capped at half the window so a pane can never cover the sheet, whatever its content asks for.
@@ -201,13 +264,16 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
 /// legend, elements/axis titles, series colors, palettes/layouts and size.
 fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
     let lang = crate::i18n::current(ui.ctx());
-    if let Some(shape) = app
-        .selected_object
-        .filter(|o| o.kind == ObjKind::Shape)
-        .and_then(|o| app.session.active().and_then(|d| d.wb.active().and_then(|sh| sh.shapes.iter().find(|s| s.id == o.id).cloned())))
-    {
-        if matches!(shape.kind, gridcraft_engine::model::ShapeKind::WordArt | gridcraft_engine::model::ShapeKind::TextBox) {
-            wordart_format_controls(app, ui, &shape);
+    let selected = app.selected_object.filter(|o| o.kind == ObjKind::Shape).and_then(|o| {
+        let doc = app.session.active()?;
+        let sheet = doc.wb.active()?;
+        let shape = sheet.shapes.iter().find(|s| s.id == o.id)?.clone();
+        Some((doc.uid, sheet.uid.get(), shape))
+    });
+    if let Some((doc_uid, sheet_uid, shape)) = selected {
+        if matches!(shape.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
+            let target = (app.ui_window().unwrap_or(0), doc_uid, sheet_uid, shape.id);
+            wordart_format_controls(app, ui, &shape, target);
             return;
         }
         // Another shape kind: say so instead of falling through to the chart's prompt.
@@ -422,7 +488,7 @@ fn chart_slider(ui: &mut Ui, draft: egui::Id, value: u32, range: std::ops::Range
 }
 
 /// Format Shape ▸ 3-D Format for a selected WordArt/text shape. One edit is one `shape.set3D`.
-fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_engine::model::Shape) {
+fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_engine::model::Shape, target: DraftTarget) {
     let lang = crate::i18n::current(ui.ctx());
     let id = shape.id;
     let mut state = shape.format.three_d.clone();
@@ -435,18 +501,7 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
             changed = true;
             if !enabled {
                 // Drop abandoned drag drafts so re-enabling starts from the stored values.
-                let top = lang.tr("Top");
-                let bottom = lang.tr("Bottom");
-                ui.data_mut(|d| {
-                    d.remove::<f32>(egui::Id::unique(("wordart_3d_depth", id)));
-                    for label in [top, bottom] {
-                        d.remove::<f32>(egui::Id::unique(("wordart_3d_bevel_w", id, label)));
-                        d.remove::<f32>(egui::Id::unique(("wordart_3d_bevel_h", id, label)));
-                    }
-                    for key in ["wordart_3d_rx", "wordart_3d_ry", "wordart_3d_rz"] {
-                        d.remove::<i32>(egui::Id::unique((key, id)));
-                    }
-                });
+                clear_wordart_drafts(ui, target);
             }
         }
         let Some(td) = state.as_mut() else {
@@ -457,15 +512,20 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
         // existing value outside the slider's range (an imported 600 pt) is shown as it is, not
         // clamped back and sent as a change the moment the pane opens.
         let extrusion = td.format.extrusion_height.unwrap_or(6.0);
-        if let Some(v) =
-            drag_commit_f32(ui, egui::Id::unique(("wordart_3d_depth", id)), extrusion, 0.0..=400.0, format!("{} ", lang.tr("Depth")), " pt")
-        {
+        if let Some(v) = drag_commit_f32(
+            ui,
+            wordart_draft("wordart_3d_depth", target, None),
+            extrusion,
+            0.0..=400.0,
+            format!("{} ", lang.tr("Depth")),
+            " pt",
+        ) {
             td.format.extrusion_height = Some(v);
             changed = true;
         }
         let mut format = td.format.clone();
-        let mut f_changed = bevel_controls(ui, lang, lang.tr("Top"), id, &mut format.bevel_top);
-        f_changed |= bevel_controls(ui, lang, lang.tr("Bottom"), id, &mut format.bevel_bottom);
+        let mut f_changed = bevel_controls(ui, lang, "top", lang.tr("Top"), target, &mut format.bevel_top);
+        f_changed |= bevel_controls(ui, lang, "bottom", lang.tr("Bottom"), target, &mut format.bevel_bottom);
         ui.horizontal(|ui| {
             let material_label = ui.label(lang.tr("Material"));
             egui::ComboBox::from_id_salt(("wordart_3d_material", id))
@@ -538,15 +598,21 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
             let mut r_changed = false;
             // A stored rotation outside ±90° (an import) shows as it is instead of being clamped
             // back; each drag commits one `shape.set3D` when it stops.
-            if let Some(x) = drag_commit_i32(ui, egui::Id::unique(("wordart_3d_rx", id)), rotation.x.round() as i32, -90..=90, "° X") {
+            if let Some(x) =
+                drag_commit_i32(ui, wordart_draft("wordart_3d_rx", target, None), rotation.x.round() as i32, -90..=90, "° X")
+            {
                 rotation.x = x as f32;
                 r_changed = true;
             }
-            if let Some(y) = drag_commit_i32(ui, egui::Id::unique(("wordart_3d_ry", id)), rotation.y.round() as i32, -90..=90, "° Y") {
+            if let Some(y) =
+                drag_commit_i32(ui, wordart_draft("wordart_3d_ry", target, None), rotation.y.round() as i32, -90..=90, "° Y")
+            {
                 rotation.y = y as f32;
                 r_changed = true;
             }
-            if let Some(z) = drag_commit_i32(ui, egui::Id::unique(("wordart_3d_rz", id)), rotation.z.round() as i32, -90..=90, "° Z") {
+            if let Some(z) =
+                drag_commit_i32(ui, wordart_draft("wordart_3d_rz", target, None), rotation.z.round() as i32, -90..=90, "° Z")
+            {
                 rotation.z = z as f32;
                 r_changed = true;
             }
@@ -640,7 +706,14 @@ fn drag_commit_i32(ui: &mut Ui, draft: egui::Id, stored: i32, range: std::ops::R
 }
 
 /// A bevel's on/off checkbox and width/height fields; returns whether anything changed.
-fn bevel_controls(ui: &mut Ui, lang: crate::i18n::Language, label: &str, id: u32, slot: &mut Option<Bevel3d>) -> bool {
+fn bevel_controls(
+    ui: &mut Ui,
+    lang: crate::i18n::Language,
+    side: &'static str,
+    label: &str,
+    target: DraftTarget,
+    slot: &mut Option<Bevel3d>,
+) -> bool {
     use gridcraft_engine::model::BevelPreset;
     let mut changed = false;
     let mut on = slot.is_some();
@@ -650,12 +723,12 @@ fn bevel_controls(ui: &mut Ui, lang: crate::i18n::Language, label: &str, id: u32
             changed = true;
         }
         if let Some(b) = slot {
-            let w_draft = egui::Id::unique(("wordart_3d_bevel_w", id, label));
+            let w_draft = wordart_draft("wordart_3d_bevel_w", target, Some(side));
             if let Some(w) = drag_commit_f32(ui, w_draft, b.width, 0.0..=1584.0, format!("{} ", lang.tr("W")), "") {
                 b.width = w;
                 changed = true;
             }
-            let h_draft = egui::Id::unique(("wordart_3d_bevel_h", id, label));
+            let h_draft = wordart_draft("wordart_3d_bevel_h", target, Some(side));
             if let Some(h) = drag_commit_f32(ui, h_draft, b.height, 0.0..=1584.0, format!("{} ", lang.tr("H")), "") {
                 b.height = h;
                 changed = true;
@@ -697,4 +770,37 @@ fn bevel_json(b: &Bevel3d) -> Json {
 
 fn rotation_json(r: &Rotation3d) -> Json {
     json!({"x": r.x, "y": r.y, "z": r.z})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wordart_drafts_are_scoped_to_their_workbook_sheet_and_shape() {
+        let (here, other_shape, other_sheet, other_doc) =
+            ((0, 10, 20, 1), (0, 10, 20, 2), (0, 10, 21, 1), (0, 11, 20, 1));
+        let keys: Vec<_> = [here, other_shape, other_sheet, other_doc]
+            .into_iter()
+            .map(|target| wordart_draft("wordart_3d_depth", target, None))
+            .collect();
+        for (i, a) in keys.iter().enumerate() {
+            for b in &keys[i + 1..] {
+                assert_ne!(a, b, "a draft never collides across workbooks, sheets or shapes");
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.data_mut(|d| {
+                d.insert_temp(wordart_draft("wordart_3d_depth", here, None), 12.0f32);
+                d.insert_temp(wordart_draft("wordart_3d_bevel_w", here, Some("top")), 4.0f32);
+                d.insert_temp(wordart_draft("wordart_3d_depth", other_shape, None), 34.0f32);
+            });
+            clear_wordart_drafts(ui, here);
+            assert!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_depth", here, None))).is_none());
+            assert!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_bevel_w", here, Some("top")))).is_none());
+            assert_eq!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_depth", other_shape, None))), Some(34.0));
+        });
+        out.textures_delta.clear();
+    }
 }

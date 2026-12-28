@@ -167,6 +167,18 @@ fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
 }
 
 #[test]
+fn a_truncated_print_preview_shows_a_persistent_warning() {
+    let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "XFD1048576", "input": "far"})).unwrap();
+    h.state_mut().run("ui.backstage", serde_json::json!({"page": "print"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(page(&h), Some("print"));
+    let warning = Language::En.tr("This preview was cut short by the page limit; later pages are not shown.");
+    let painted = h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == warning));
+    assert!(painted, "the print preview warns that the page limit cut it short");
+}
+
+#[test]
 fn print_preview_uses_error_modes_and_preserves_visible_formulas() {
     use egui::Shape;
     use gridcraft_engine::model::ErrorPrintMode;

@@ -48,18 +48,47 @@ pub(crate) struct GlyphShape {
     pub hole: Vec<bool>,
 }
 
+/// The work one paint operation may spend on glyph outlines, shared by every extraction call so
+/// chunking cannot multiply the per-call bound.
+#[derive(Default)]
+pub(crate) struct OutlineBudget {
+    glyphs: usize,
+    points: usize,
+    truncated: bool,
+}
+
+impl OutlineBudget {
+    /// Whether a limit stopped extraction while glyphs remained.
+    pub(crate) fn truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
 /// Extracts the outline of `glyphs` in `family`, or nothing when the family is unknown or has no
 /// face with a usable outline. Points are in painter space (origin top-left, y down), already
 /// placed at their baseline.
 pub(crate) fn outlines(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> Vec<GlyphShape> {
+    outlines_with_budget(defs, family, glyphs, &mut OutlineBudget::default())
+}
+
+/// [`outlines`] drawing from a shared [`OutlineBudget`].
+pub(crate) fn outlines_with_budget(
+    defs: &FontDefinitions,
+    family: &FontFamily,
+    glyphs: &[Glyph],
+    budget: &mut OutlineBudget,
+) -> Vec<GlyphShape> {
     let Some(chain) = defs.families.get(family) else { return Vec::new() };
     let faces: Vec<(&[u8], u32)> = chain.iter().filter_map(|key| defs.font_data.get(key).map(|data| (data.bytes(), data.index))).collect();
     if faces.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut total = 0usize;
-    'glyphs: for glyph in glyphs.iter() {
+    for (gi, glyph) in glyphs.iter().enumerate() {
+        if budget.glyphs >= MAX_GLYPHS || budget.points >= MAX_TOTAL_POINTS {
+            budget.truncated |= gi < glyphs.len();
+            break;
+        }
         if !glyph.size.is_finite() || glyph.size <= 0.0 || !glyph.origin.x.is_finite() || !glyph.origin.y.is_finite() {
             continue;
         }
@@ -80,22 +109,39 @@ pub(crate) fn outlines(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Gl
             // Bound the text as a whole; a glyph that does not fit is dropped rather than
             // half-extruded under a neighbour.
             let points: usize = contours.iter().map(Vec::len).sum();
-            if total.saturating_add(points) > MAX_TOTAL_POINTS {
-                break 'glyphs;
+            if budget.points.saturating_add(points) > MAX_TOTAL_POINTS {
+                budget.truncated = true;
+                break;
             }
-            total += points;
+            budget.points += points;
             if let Some(shape) = GlyphShape::classify(contours) {
                 out.push(shape);
+                budget.glyphs += 1;
                 // Only outlines extruded count against the limit: spaces never reach the
                 // painter, so they cannot crowd out the letters after them.
-                if out.len() >= MAX_GLYPHS {
-                    break 'glyphs;
+                if budget.glyphs >= MAX_GLYPHS {
+                    budget.truncated |= gi + 1 < glyphs.len();
+                    break;
                 }
             }
             break;
         }
     }
     out
+}
+
+/// Extracts outlines for a whole label through one shared budget. Returns `None` when the budget
+/// was spent before every glyph was processed, so the caller can fall back to cheaper rendering.
+pub(crate) fn outlines_bounded(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> Option<Vec<GlyphShape>> {
+    let mut budget = OutlineBudget::default();
+    let mut out = Vec::new();
+    for chunk in glyphs.chunks(64) {
+        out.extend(outlines_with_budget(defs, family, chunk, &mut budget));
+        if budget.truncated() {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 impl GlyphShape {
@@ -341,5 +387,18 @@ mod tests {
         glyphs.push(Glyph { ch: 'o', origin: Pos2::new(10.0, 60.0), size: 44.0 });
         let shapes = outlines(&defs, &family, &glyphs);
         assert_eq!(shapes.len(), 1, "the visible letter after the spaces still gets extruded");
+    }
+
+    #[test]
+    fn a_whole_label_shares_one_outline_budget() {
+        // Chunking must not reset the glyph and point bounds for every chunk: a hostile imported
+        // label with thousands of letters cannot drive unbounded extraction and retained geometry.
+        let defs = defs();
+        let family = FontFamily::Name(theme::CELL.into());
+        let glyphs: Vec<Glyph> = (0..2_000).map(|i| Glyph { ch: 'o', origin: Pos2::new((i % 100) as f32 * 12.0, (i / 100) as f32 * 20.0), size: 30.0 }).collect();
+        assert!(outlines_bounded(&defs, &family, &glyphs).is_none(), "the whole label exceeds the shared budget");
+        let few: Vec<Glyph> = "Word".chars().enumerate().map(|(i, ch)| Glyph { ch, origin: Pos2::new(i as f32 * 20.0, 40.0), size: 44.0 }).collect();
+        let shapes = outlines_bounded(&defs, &family, &few).expect("a short label fits the budget");
+        assert!(!shapes.is_empty());
     }
 }
