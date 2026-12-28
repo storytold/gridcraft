@@ -688,7 +688,8 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         ssresid += (y_value - predicted).powi(2);
         sstot += if constant { (y_value - y_bar).powi(2) } else { y_value * y_value };
     }
-    let used = dropped.iter().filter(|dropped| !**dropped).count() + usize::from(constant);
+    let retained = dropped.iter().filter(|dropped| !**dropped).count();
+    let used = retained + usize::from(constant);
     let degrees = nf - used as f64;
     if degrees < 1.0 {
         return Err(domain("LINEST", "not enough observations for the number of X columns"));
@@ -701,8 +702,8 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     } else {
         None
     };
-    let f = if variance > 0.0 {
-        let value = (ssreg / k as f64) / variance;
+    let f = if retained > 0 && variance > 0.0 {
+        let value = (ssreg / retained as f64) / variance;
         value.is_finite().then_some(value)
     } else {
         None
@@ -866,6 +867,13 @@ fn reg_gamma_p(a: f64, x: f64) -> f64 {
     if x.is_infinite() {
         return 1.0;
     }
+    if a >= LARGE_GAMMA_SHAPE {
+        let z = (x - a) / a.sqrt();
+        if z.abs() <= 12.0 {
+            let (p, _) = gamma_large_shape(a, z);
+            return p;
+        }
+    }
     if x < a + 1.0 { gamma_series(a, x) } else { 1.0 - gamma_cf(a, x) }
 }
 
@@ -880,20 +888,80 @@ fn reg_gamma_q(a: f64, x: f64) -> f64 {
     if x.is_infinite() {
         return 0.0;
     }
+    if a >= LARGE_GAMMA_SHAPE {
+        let z = (x - a) / a.sqrt();
+        if z.abs() <= 12.0 {
+            let (_, q) = gamma_large_shape(a, z);
+            return q;
+        }
+    }
     if x < a + 1.0 { 1.0 - gamma_series(a, x) } else { gamma_cf(a, x) }
+}
+
+/// Above this shape the series and continued fraction need more than 10,000 terms near the mean,
+/// so the uniform Edgeworth expansion of the standardized gamma CDF is used instead.
+const LARGE_GAMMA_SHAPE: f64 = 100_000.0;
+
+/// Edgeworth expansion of P(a, x) and Q(a, x) for a large shape and `z = (x - a) / sqrt(a)`.
+/// Cumulants of the standardized Gamma(a, 1) are κ_r = (r - 1)! / a^{(r-2)/2}; carrying the
+/// expansion through order a^-2 keeps the error far below 1e-12 for `a >= 1e5`.
+fn gamma_large_shape(a: f64, z: f64) -> (f64, f64) {
+    let sigma = a.sqrt();
+    let k3 = 2.0 / sigma;
+    let k4 = 6.0 / a;
+    let k5 = 24.0 / (a * sigma);
+    let k6 = 120.0 / (a * a);
+    let z2 = z * z;
+    let z3 = z2 * z;
+    let z4 = z2 * z2;
+    let z5 = z4 * z;
+    let z6 = z3 * z3;
+    let z7 = z6 * z;
+    let z8 = z4 * z4;
+    let z9 = z8 * z;
+    let z11 = z9 * z2;
+    let h2 = z2 - 1.0;
+    let h3 = z3 - 3.0 * z;
+    let h4 = z4 - 6.0 * z2 + 3.0;
+    let h5 = z5 - 10.0 * z3 + 15.0 * z;
+    let h6 = z6 - 15.0 * z4 + 45.0 * z2 - 15.0;
+    let h7 = z7 - 21.0 * z5 + 105.0 * z3 - 105.0 * z;
+    let h8 = z8 - 28.0 * z6 + 210.0 * z4 - 420.0 * z2 + 105.0;
+    let h9 = z9 - 36.0 * z7 + 378.0 * z5 - 1260.0 * z3 + 945.0 * z;
+    let h11 = z11 - 55.0 * z9 + 990.0 * z7 - 6930.0 * z5 + 17_325.0 * z3 - 10_395.0 * z;
+    let series = (k3 / 6.0) * h2
+        + (k4 / 24.0) * h3
+        + (k3 * k3 / 72.0) * h5
+        + (k5 / 120.0) * h4
+        + (k3 * k4 / 144.0) * h6
+        + (k3 * k3 * k3 / 1_296.0) * h8
+        + (k6 / 720.0) * h5
+        + (k3 * k5 / 720.0) * h7
+        + (k4 * k4 / 1_152.0) * h7
+        + (k3 * k3 * k4 / 1_728.0) * h9
+        + (k3.powi(4) / 31_104.0) * h11;
+    let phi = norm_pdf(z);
+    let lower = 0.5 * erfc(-z / SQRT_2);
+    let upper = 0.5 * erfc(z / SQRT_2);
+    ((lower - phi * series).clamp(0.0, 1.0), (upper + phi * series).clamp(0.0, 1.0))
 }
 
 fn gamma_series(a: f64, x: f64) -> f64 {
     let mut ap = a;
     let mut sum = 1.0 / a;
     let mut delta = sum;
+    let mut converged = false;
     for _ in 0..10_000 {
         ap += 1.0;
         delta *= x / ap;
         sum += delta;
         if delta.abs() < sum.abs() * 1e-17 {
+            converged = true;
             break;
         }
+    }
+    if !converged {
+        return f64::NAN;
     }
     sum * (-x + a * x.ln() - ln_gamma(a)).exp()
 }
@@ -904,6 +972,7 @@ fn gamma_cf(a: f64, x: f64) -> f64 {
     let mut c = 1.0 / tiny;
     let mut d = 1.0 / b;
     let mut h = d;
+    let mut converged = false;
     for i in 1..10_000 {
         let index = i as f64;
         let an = -index * (index - a);
@@ -920,8 +989,12 @@ fn gamma_cf(a: f64, x: f64) -> f64 {
         let delta = d * c;
         h *= delta;
         if (delta - 1.0).abs() < 1e-17 {
+            converged = true;
             break;
         }
+    }
+    if !converged {
+        return f64::NAN;
     }
     (-x + a * x.ln() - ln_gamma(a)).exp() * h
 }
@@ -1106,9 +1179,11 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
         return f64::NAN;
     }
     let lo_negative = f_lo < 0.0;
-    for _ in 0..300 {
+    let mut converged = false;
+    for _ in 0..2_000 {
         let mid = 0.5 * (lo + hi);
         if mid <= lo || mid >= hi {
+            converged = true;
             break;
         }
         let f_mid = f(mid) - target;
@@ -1121,10 +1196,11 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
             hi = mid;
         }
         if (hi - lo).abs() <= 1e-15 * mid.abs().max(1e-300) {
+            converged = true;
             break;
         }
     }
-    0.5 * (lo + hi)
+    if converged { 0.5 * (lo + hi) } else { f64::NAN }
 }
 
 /// P(T > t) for t ≥ 0.

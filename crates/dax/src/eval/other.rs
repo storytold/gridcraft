@@ -63,9 +63,21 @@ pub(crate) fn call_table(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ct
 fn bit_shift(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context, left: bool) -> Result<Scalar, EvalError> {
     let values = eval_all(ev, exprs, ctx)?;
     let a = args(name, &values);
-    let number = truncated_integer(a.number(0)?, name, 1)?;
-    let shift = truncated_integer(a.number(1)?, name, 2)?;
+    let number = integer_argument(a.arg(0)?, name, 1)?;
+    let shift = integer_argument(a.arg(1)?, name, 2)?;
     Ok(Scalar::Integer(shift_bits(number, shift, left)))
+}
+
+/// Reads an integer argument without a round trip through `f64`: `Scalar::Integer` keeps values
+/// above 2^53 exact, while other numeric variants still truncate through the floating path.
+fn integer_argument(value: &Scalar, name: &str, position: usize) -> Result<i64, EvalError> {
+    match value {
+        Scalar::Integer(number) => Ok(*number),
+        _ => {
+            let number = value.to_number().ok_or_else(|| EvalError::new(format!("{name} argument {position} must be numeric")))?;
+            truncated_integer(number, name, position)
+        }
+    }
 }
 
 fn shift_bits(number: i64, shift: i64, left: bool) -> i64 {
@@ -452,14 +464,27 @@ fn keyword_text(expr: &BoundExpr) -> Option<String> {
 
 fn parse_order_by<'a>(inner: &'a [BoundExpr], order: &mut Vec<OrderKey<'a>>) -> Result<(), EvalError> {
     for expr in inner {
+        if let Some(descending) = direction_flag(expr) {
+            if let Some(key) = order.last_mut() {
+                key.descending = descending;
+                continue;
+            }
+            // A bare numeric literal can be the first key (`ORDERBY(0)`), while bare ASC/DESC words
+            // and Booleans cannot start an ORDERBY list.
+            if !matches!(expr, BoundExpr::Literal(_)) {
+                return Err(EvalError::new("ORDERBY needs an expression before a sort direction"));
+            }
+            if matches!(expr, BoundExpr::Literal(Literal::Integer(_)) | BoundExpr::Literal(Literal::Decimal(_))) {
+                order.push(OrderKey { source: KeySource::Expr(expr), descending: false, blanks: None });
+                continue;
+            }
+        }
         if let Some(text) = keyword_text(expr) {
             let keyword = text.trim().to_ascii_uppercase();
+            if keyword == "ASC" || keyword == "DESC" {
+                return Err(EvalError::new("ORDERBY needs an expression before a sort direction"));
+            }
             match keyword.as_str() {
-                "ASC" | "DESC" => {
-                    let key = order.last_mut().ok_or_else(|| EvalError::new("ORDERBY needs an expression before a sort direction"))?;
-                    key.descending = keyword == "DESC";
-                    continue;
-                }
                 "DEFAULT" | "FIRST" | "LAST" => {
                     let key = order.last_mut().ok_or_else(|| EvalError::new("ORDERBY needs an expression before a blanks option"))?;
                     key.blanks = Some(match keyword.as_str() {
@@ -475,6 +500,27 @@ fn parse_order_by<'a>(inner: &'a [BoundExpr], order: &mut Vec<OrderKey<'a>>) -> 
         order.push(OrderKey { source: KeySource::Expr(expr), descending: false, blanks: None });
     }
     Ok(())
+}
+
+/// Direction flags: ASC/DESC keywords or strings, plus the documented 1/TRUE ascending and
+/// 0/FALSE descending alternatives.
+fn direction_flag(expr: &BoundExpr) -> Option<bool> {
+    match expr {
+        BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => {
+            if word.eq_ignore_ascii_case("ASC") {
+                Some(false)
+            } else if word.eq_ignore_ascii_case("DESC") {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        BoundExpr::Literal(Literal::Integer(1)) | BoundExpr::Literal(Literal::Boolean(true)) => Some(false),
+        BoundExpr::Literal(Literal::Integer(0)) | BoundExpr::Literal(Literal::Boolean(false)) => Some(true),
+        BoundExpr::Literal(Literal::Decimal(value)) if *value == 1.0 => Some(false),
+        BoundExpr::Literal(Literal::Decimal(value)) if *value == 0.0 => Some(true),
+        _ => None,
+    }
 }
 
 fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context, rank: bool) -> Result<Scalar, EvalError> {
@@ -503,7 +549,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
             return Err(EvalError::new(format!("{name} could not resolve the relation table")));
         }
         relation_table = candidate;
-        table = ev.table(relation_table, &ctx.filters);
+        table = default_window_relation(ev, relation_table, &spec.order, &spec.partition, ctx)?;
     }
 
     let mut order = spec.order;
@@ -539,7 +585,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
     let mut previous_keys: Option<&[Scalar]> = None;
     let mut previous_partition: Option<&[Scalar]> = None;
     for (position, row) in rows.iter().enumerate() {
-        let new_partition = previous_partition.is_none_or(|partition| compare_partition(partition, &row.partition) != Ordering::Equal);
+        let new_partition = previous_partition.is_none_or(|partition| !partitions_equal(partition, &row.partition));
         if new_partition {
             partition_start = position;
             dense_rank = 0;
@@ -547,7 +593,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
             previous_keys = None;
             previous_partition = Some(&row.partition);
         }
-        let same_group = !new_partition && previous_keys.is_some_and(|keys| compare_keys(&order, spec.blanks, keys, &row.keys) == Ordering::Equal);
+        let same_group = !new_partition && previous_keys.is_some_and(|keys| keys_equal(keys, &row.keys));
         if !same_group {
             dense_rank += 1;
             skip_rank = (position - partition_start) as i64 + 1;
@@ -559,6 +605,58 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         previous_keys = Some(&row.keys);
     }
     Err(EvalError::new(format!("{name} could not locate the current row in the relation")))
+}
+
+/// The declared default relation when `RANK`/`ROWNUMBER` omits it: `ALLSELECTED` of the ordering
+/// and partitioning columns, projected and deduplicated rather than the full physical table.
+fn default_window_relation(
+    ev: &Evaluator<'_>,
+    relation_table: usize,
+    order: &[OrderKey<'_>],
+    partition: &[&BoundExpr],
+    ctx: &Context,
+) -> Result<TableValue, EvalError> {
+    let mut columns: Vec<usize> = Vec::new();
+    for key in order {
+        if let KeySource::Expr(expr) = key.source
+            && let Some((table, column)) = column_reference(expr)
+            && table == relation_table
+            && !columns.contains(&column)
+        {
+            columns.push(column);
+        }
+    }
+    for expr in partition {
+        if let Some((table, column)) = column_reference(expr)
+            && table == relation_table
+            && !columns.contains(&column)
+        {
+            columns.push(column);
+        }
+    }
+    let model = ev.model();
+    let model_table = model.tables.get(relation_table).ok_or_else(|| EvalError::new("window relation is out of range"))?;
+    let mut names = Vec::with_capacity(columns.len());
+    for column in &columns {
+        let Some(model_column) = model_table.columns.get(*column) else {
+            return Err(EvalError::new("window column is out of range"));
+        };
+        names.push(TableColumn { name: model_column.name.clone() });
+    }
+    let source = ev.table(relation_table, &ctx.filters);
+    let mut seen = BTreeSet::new();
+    let mut rows = Vec::new();
+    for row in &source.rows {
+        let projected: Vec<Scalar> = columns.iter().filter_map(|column| row.get(*column).cloned()).collect();
+        if projected.len() != columns.len() {
+            continue;
+        }
+        let key: Vec<ScalarKey> = projected.iter().map(crate::value::distinct_key).collect();
+        if seen.insert(key) {
+            rows.push(projected);
+        }
+    }
+    Ok(TableValue::new(names, rows).with_lineage(relation_table))
 }
 
 /// When `ORDERBY` is omitted, the relation is ordered by every model column that is not part of
@@ -656,34 +754,59 @@ fn current_row_index(
     table
         .rows
         .iter()
-        .position(|row| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| values_match(candidate, value))))
+        .position(|row| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| scalars_equal(candidate, value))))
         .ok_or_else(|| EvalError::new("RANK/ROWNUMBER could not match the current row in the relation"))
 }
 
 fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {
-    match (left.is_blank(), right.is_blank()) {
-        (true, true) => Ordering::Equal,
-        (true, false) => match blanks {
-            BlanksOrder::First => Ordering::Less,
-            BlanksOrder::Last => Ordering::Greater,
+    let left_blank = left.is_blank();
+    let right_blank = right.is_blank();
+    if left_blank || right_blank {
+        if left_blank && right_blank {
+            return Ordering::Equal;
+        }
+        match blanks {
+            BlanksOrder::First => return if left_blank { Ordering::Less } else { Ordering::Greater },
+            BlanksOrder::Last => return if left_blank { Ordering::Greater } else { Ordering::Less },
             BlanksOrder::Default => {
-                let ordering = total_order(left, right);
-                if descending { ordering.reverse() } else { ordering }
+                // Numeric blanks sort between negative values and zero; text blanks come before
+                // every string. FIRST/LAST pin blanks regardless of the sort direction.
+                let other = if left_blank { right } else { left };
+                let blank_first = match other {
+                    Scalar::String(_) => true,
+                    _ => other.to_number().is_none_or(|number| number >= 0.0),
+                };
+                let ordering = if left_blank {
+                    if blank_first { Ordering::Less } else { Ordering::Greater }
+                } else if blank_first {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                };
+                return if descending { ordering.reverse() } else { ordering };
             }
-        },
-        (false, true) => match blanks {
-            BlanksOrder::First => Ordering::Greater,
-            BlanksOrder::Last => Ordering::Less,
-            BlanksOrder::Default => {
-                let ordering = total_order(left, right);
-                if descending { ordering.reverse() } else { ordering }
-            }
-        },
-        (false, false) => {
-            let ordering = total_order(left, right);
-            if descending { ordering.reverse() } else { ordering }
         }
     }
+    let ordering = total_order(left, right);
+    if descending { ordering.reverse() } else { ordering }
+}
+
+/// Logical equality for ranking ties and partition membership: text folds by case and numeric
+/// variants compare by value, while the raw spelling tie-break stays an ordering concern only.
+fn scalars_equal(left: &Scalar, right: &Scalar) -> bool {
+    match (left.is_blank(), right.is_blank()) {
+        (true, true) => true,
+        (true, false) | (false, true) => false,
+        (false, false) => values_match(left, right),
+    }
+}
+
+fn keys_equal(left: &[Scalar], right: &[Scalar]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| scalars_equal(a, b))
+}
+
+fn partitions_equal(left: &[Scalar], right: &[Scalar]) -> bool {
+    keys_equal(left, right)
 }
 
 fn compare_keys(keys: &[OrderKey<'_>], default_blanks: BlanksOrder, left: &[Scalar], right: &[Scalar]) -> Ordering {

@@ -113,6 +113,9 @@ fn bit_shifts_follow_two_complement_semantics() {
 
     assert!(eval("BITLSHIFT(\"many\", 1)").is_err());
     assert!(eval("BITRSHIFT(1e300, 1)").is_err());
+    // Integers above 2^53 must not be rounded through f64 before the shift.
+    assert_eq!(scalar("BITLSHIFT(9007199254740993, 0)"), Scalar::Integer(9007199254740993));
+    assert_eq!(scalar("BITRSHIFT(9007199254740993, 0)"), Scalar::Integer(9007199254740993));
 }
 
 #[test]
@@ -223,6 +226,103 @@ fn rank_handles_ties_and_dense_mode() {
     assert_eq!(scalar("SUMX(Sales, RANK(DENSE, Sales, ORDERBY(Sales[Amount])))"), Scalar::Decimal(12.0));
     // The default is SKIP.
     assert_eq!(scalar("SUMX(Sales, RANK(Sales, ORDERBY(Sales[Amount])))"), Scalar::Decimal(14.0));
+}
+
+#[test]
+fn rank_orderby_accepts_numeric_and_boolean_directions() {
+    let descending = scalar("SUMX(Sales, RANK(SKIP, Sales, ORDERBY(Sales[Amount], DESC)))");
+    assert_eq!(scalar("SUMX(Sales, RANK(SKIP, Sales, ORDERBY(Sales[Amount], 0)))"), descending);
+    assert_eq!(scalar("SUMX(Sales, RANK(SKIP, Sales, ORDERBY(Sales[Amount], FALSE)))"), descending);
+    assert_eq!(descending, Scalar::Decimal(14.0));
+
+    let ascending = scalar("SUMX(Sales, RANK(SKIP, Sales, ORDERBY(Sales[Amount], ASC)))");
+    assert_eq!(scalar("SUMX(Sales, RANK(SKIP, Sales, ORDERBY(Sales[Amount], 1)))"), ascending);
+    assert_eq!(scalar("SUMX(Sales, RANK(SKIP, Sales, ORDERBY(Sales[Amount], TRUE)))"), ascending);
+    assert_eq!(ascending, Scalar::Decimal(14.0));
+}
+
+#[test]
+fn rank_omitted_relation_projects_and_deduplicates() {
+    // Distinct Amounts [10, 20, 30, 40] ranked ascending: 10->1, 20->2, 30->3, 40->4.
+    // For the five Sales rows [10, 30, 20, 40, 20] the ranks sum to 12, not 14.
+    assert_eq!(scalar("SUMX(Sales, RANK(SKIP, ORDERBY(Sales[Amount])))"), Scalar::Decimal(12.0));
+}
+
+fn eval_other_with_model(model: &DataModel, src: &str) -> Result<Scalar, String> {
+    let evaluator = Evaluator::new(model).map_err(|error| error.to_string())?;
+    let expr = parse_expression(src).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate(&bound).map_err(|error| error.to_string())
+}
+
+fn number_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Numbers".into(),
+            columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Double".into()) }],
+            rows: vec![vec![Scalar::Blank], vec![Scalar::Integer(0)], vec![Scalar::Integer(-1)]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+#[test]
+fn rank_default_blanks_sort_between_negative_and_zero() {
+    // DEFAULT ordering: -1 < BLANK < 0. The three descending ranks are 3, 2 and 1 (sum 6); when
+    // BLANK was folded into zero, BLANK and 0 tied at rank 1 and the sum was 5.
+    let model = number_model();
+    assert_eq!(
+        eval_other_with_model(&model, "SUMX(Numbers, RANK(SKIP, Numbers, ORDERBY(Numbers[Value])))").expect("rank"),
+        Scalar::Decimal(6.0)
+    );
+}
+
+fn text_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Names".into(),
+                columns: vec![
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("A".into()), Scalar::Integer(10)], vec![Scalar::String("a".into()), Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "Parts".into(),
+                columns: vec![
+                    ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::String("East".into()), Scalar::Integer(10)],
+                    vec![Scalar::String("east".into()), Scalar::Integer(20)],
+                ],
+            },
+        ],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+#[test]
+fn rank_ties_and_partitions_fold_case_insensitively() {
+    let model = text_model();
+    // "A" and "a" are one logical value, so both rank 1.
+    assert_eq!(
+        eval_other_with_model(&model, "SUMX(Names, RANK(SKIP, Names, ORDERBY(Names[Name])))").expect("rank"),
+        Scalar::Decimal(2.0)
+    );
+    // East and east are one partition, so their row numbers are 1 and 2.
+    assert_eq!(
+        eval_other_with_model(&model, "SUMX(Parts, ROWNUMBER(Parts, ORDERBY(Parts[Amount]), PARTITIONBY(Parts[Region])))").expect("rownumber"),
+        Scalar::Decimal(3.0)
+    );
 }
 
 #[test]

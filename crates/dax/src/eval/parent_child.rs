@@ -46,6 +46,15 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         return Err(EvalError::new(format!("{name} ID `{}` contains the hierarchy separator", id.to_text())));
     }
     let table = ev.model().tables.get(id_table).ok_or_else(|| EvalError::new(format!("{name} table is out of range")))?;
+    let id_metadata = table.columns.get(id_column).ok_or_else(|| EvalError::new(format!("{name} ID column is out of range")))?;
+    let parent_metadata = table.columns.get(parent_column).ok_or_else(|| EvalError::new(format!("{name} parent column is out of range")))?;
+    let id_kind = path_column_kind(id_metadata, table, id_column)?;
+    let parent_kind = path_column_kind(parent_metadata, table, parent_column)?;
+    if let (Some(id_kind), Some(parent_kind)) = (id_kind, parent_kind)
+        && id_kind != parent_kind
+    {
+        return Err(EvalError::new(format!("{name} columns must share an integer or text data type")));
+    }
 
     // One parent per ID. The same ID with the same parent twice is Excel's common-parent case; a
     // second, different parent makes the hierarchy ambiguous.
@@ -94,6 +103,52 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     }
     chain.reverse();
     Ok(Scalar::String(chain.iter().map(|key| key.to_scalar().to_dax_text()).collect::<Vec<_>>().join(&SEPARATOR.to_string())))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathKind {
+    Integer,
+    Text,
+}
+
+/// The hierarchy data type of one `PATH` column: the declared model type when present, otherwise
+/// inferred from the column's stored values so caller-built models are validated too. `None`
+/// means the column has no non-blank values to infer from.
+fn path_column_kind(
+    column: &crate::model::ModelColumn,
+    table: &crate::model::ModelTable,
+    index: usize,
+) -> Result<Option<PathKind>, EvalError> {
+    if let Some(declared) = column.data_type.as_deref() {
+        let kind = match declared.to_ascii_lowercase().as_str() {
+            "int64" | "int32" | "int16" | "int8" | "integer" | "int" | "whole number" | "long" => PathKind::Integer,
+            "string" | "text" | "varchar" => PathKind::Text,
+            _ => {
+                return Err(EvalError::new(format!(
+                    "PATH columns must have an integer or text data type, found `{declared}` for `{}`",
+                    column.name
+                )));
+            }
+        };
+        return Ok(Some(kind));
+    }
+    let mut kind: Option<PathKind> = None;
+    for row in &table.rows {
+        let Some(value) = row.get(index) else { continue };
+        let value_kind = match value {
+            Scalar::Blank => continue,
+            Scalar::Integer(_) => PathKind::Integer,
+            Scalar::String(_) => PathKind::Text,
+            _ => return Err(EvalError::new(format!("PATH column `{}` must hold integer or text values", column.name))),
+        };
+        if let Some(existing) = kind
+            && existing != value_kind
+        {
+            return Err(EvalError::new(format!("PATH column `{}` mixes integer and text values", column.name)));
+        }
+        kind = Some(value_kind);
+    }
+    Ok(kind)
 }
 
 /// The table and column a `PATH` argument names; anything else is an error, as the catalog says.

@@ -111,6 +111,9 @@ fn beta_distribution_and_inverse() {
     // Probability 1 is documented as valid for BETA.INV and returns the upper bound.
     close(number("BETA.INV(1, 2, 5)"), 1.0);
     close(number("BETA.INV(1, 2, 5, 10, 20)"), 20.0);
+    // A representable result far below the starting bracket needs enough bisections to converge.
+    let tiny = number("BETA.INV(1e-100, 1, 1)");
+    assert!((tiny - 1e-100).abs() <= 1e-109, "BETA.INV(1e-100) = {tiny}");
 }
 
 #[test]
@@ -130,6 +133,19 @@ fn chi_squared_distribution_and_inverse() {
     // The distribution truncates degrees of freedom; the inverse rounds them.
     close(number("CHISQ.DIST(2.5, 10.9, TRUE)"), 0.009_124_279_218_395_273);
     close(number("CHISQ.INV(0.95, 10.4)"), 18.307_038_053_275_146);
+}
+
+#[test]
+fn chi_squared_large_shape_has_no_series_jump() {
+    // At the mean of a large chi-squared distribution the CDF is just above 0.5 (by ~1/(3 sqrt(a))
+    // with a = df / 2), and the density is small, so moving two units cannot jump by 0.16.
+    let at_mean = number("CHISQ.DIST(200000000, 200000000, TRUE)");
+    let slightly_above = number("CHISQ.DIST(200000002, 200000000, TRUE)");
+    assert!((at_mean - 0.500_013_298).abs() <= 1e-6, "at mean: {at_mean}");
+    assert!(slightly_above > at_mean);
+    assert!((slightly_above - at_mean) < 1e-3, "jump: {}", slightly_above - at_mean);
+    let upper = number("CHISQ.DIST.RT(200000000, 200000000)");
+    assert!((at_mean + upper - 1.0).abs() <= 1e-9, "P + Q = {}", at_mean + upper);
 }
 
 #[test]
@@ -251,6 +267,16 @@ fn linestx_matches_linest() {
         let index = from_columns.column_index(name).expect("column");
         assert_eq!(from_columns.rows[0][index], from_expressions.rows[0][index], "{name}");
     }
+
+    // A duplicate predictor is dropped by the solver, so the F statistic must use the retained
+    // predictor count and match the single-predictor fit instead of halving.
+    let single = eval_table("LINEST(Fit[Y], Fit[X1])").expect("single predictor");
+    let duplicate = eval_table("LINEST(Fit[Y], Fit[X1], Fit[X1])").expect("duplicate predictor");
+    close(cell(&duplicate, "FStatistic"), cell(&single, "FStatistic"));
+
+    // When no predictor survives, the F statistic is undefined (BLANK).
+    let no_predictor = eval_table("LINESTX(Fit, Fit[Y], Fit[X1] * 0)").expect("dropped predictor");
+    assert_eq!(no_predictor.rows[0][no_predictor.column_index("FStatistic").expect("column")], Scalar::Blank);
 
     // A scaled X expression halves the slope but leaves the fit statistics unchanged.
     let scaled = eval_table("LINESTX(Sales, Sales[Amount], Sales[Quantity] * 2)").expect("LINESTX");

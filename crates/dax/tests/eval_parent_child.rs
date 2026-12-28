@@ -136,6 +136,52 @@ fn path_walks_the_parent_column_from_the_root_down() {
 }
 
 #[test]
+fn path_rejects_unsupported_column_types() {
+    let mut double = DataModel {
+        tables: vec![ModelTable {
+            name: "Account".into(),
+            columns: vec![
+                ModelColumn { name: "AccountKey".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "ParentAccountKey".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![vec![Scalar::Decimal(1.5), Scalar::Blank]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    double.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&double).expect("evaluator");
+    let expr = parse_expression("PATH(Account[AccountKey], Account[ParentAccountKey])").expect("parse");
+    let bound = Binder::new(&double).bind_expression(&expr).expect("bind");
+    let mut filters = gridcraft_dax::FilterContext::default();
+    filters.set(0, 0, [gridcraft_dax::ScalarKey::from(&Scalar::Decimal(1.5))]);
+    let error = evaluator.evaluate_with(&bound, filters).expect_err("Double columns are rejected").to_string();
+    assert!(error.contains("integer or text"), "{error}");
+
+    // Caller-built models without declared type metadata are validated from stored values.
+    let mut untyped = DataModel {
+        tables: vec![ModelTable {
+            name: "Account".into(),
+            columns: vec![
+                ModelColumn { name: "AccountKey".into(), data_type: None },
+                ModelColumn { name: "ParentAccountKey".into(), data_type: None },
+            ],
+            rows: vec![vec![Scalar::Decimal(1.5), Scalar::Blank]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    untyped.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&untyped).expect("evaluator");
+    let expr = parse_expression("PATH(Account[AccountKey], Account[ParentAccountKey])").expect("parse");
+    let bound = Binder::new(&untyped).bind_expression(&expr).expect("bind");
+    let mut filters = gridcraft_dax::FilterContext::default();
+    filters.set(0, 0, [gridcraft_dax::ScalarKey::from(&Scalar::Decimal(1.5))]);
+    let error = evaluator.evaluate_with(&bound, filters).expect_err("untyped Double values are rejected").to_string();
+    assert!(error.contains("integer or text"), "{error}");
+}
+
+#[test]
 fn path_rejects_broken_hierarchies() {
     // A cycle: 5 -> 6 -> 5.
     let cycle = vec![vec![Scalar::Integer(5), Scalar::Integer(6)], vec![Scalar::Integer(6), Scalar::Integer(5)]];

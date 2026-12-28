@@ -513,18 +513,20 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     }
     let table = ev.eval_table(&args[0], ctx)?;
     let expression = &args[1];
-    let mut values = Vec::with_capacity(table.rows.len());
+    let mut results = Vec::with_capacity(table.rows.len());
     for row in &table.rows {
         ctx.rows.push(frame_for(ev, &table, row));
         let value = ev.eval(expression, ctx);
         ctx.rows.pop();
-        values.push(value?);
+        results.push(value?);
     }
-    // A BLANK value or expression result counts as 0 for numeric ranks.
+    // A BLANK value or expression result counts as 0 for numeric ranks; text and other
+    // non-numeric results are rejected instead of silently ranking as zero.
+    let numbers: Vec<f64> = results.iter().map(|value| rank_number(value, "RANKX expression")).collect::<Result<_, _>>()?;
     let value = match args.get(2) {
-        Some(expr) => ev.eval(expr, ctx)?.to_number().unwrap_or(0.0),
+        Some(expr) => rank_number(&ev.eval(expr, ctx)?, "RANKX value")?,
         // Without an explicit value, RANKX ranks the expression at the current row.
-        None => ev.eval(expression, ctx)?.to_number().unwrap_or(0.0),
+        None => rank_number(&ev.eval(expression, ctx)?, "RANKX value")?,
     };
     let order = match args.get(3) {
         Some(expr) => SortOrder::from_scalar(Some(&ev.eval(expr, ctx)?), name)?,
@@ -537,11 +539,14 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
         }
         None => false,
     };
-    let numbers: Vec<f64> = values.iter().filter_map(|value| StatValue::from_scalar(value).map(StatValue::number)).collect();
-    if !value.is_finite() {
-        return Err(EvalError::new("RANKX value must be numeric"));
-    }
     Ok(Scalar::Integer(rank_of(value, &numbers, order, dense)))
+}
+
+fn rank_number(value: &Scalar, context: &str) -> Result<f64, EvalError> {
+    if value.is_blank() {
+        return Ok(0.0);
+    }
+    value.to_number().filter(|number| number.is_finite()).ok_or_else(|| EvalError::new(format!("{context} must be numeric")))
 }
 
 fn dense_ties(value: &Scalar) -> Result<bool, EvalError> {
@@ -577,33 +582,38 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     let size_number = size_value.to_number().filter(|number| number.is_finite()).ok_or_else(|| EvalError::new("SAMPLE size must be numeric"))?;
     let table = ev.eval_table(&args[1], ctx)?;
 
-    // The optional trailing Order argument is a constant (0/1/FALSE/TRUE/ASC/DESC); everything
-    // between the table and it is an order-by expression.
-    let mut end = args.len();
-    let mut order = SortOrder::Descending;
-    if args.len() >= 4
-        && let Some(direction) = constant_order(&args[args.len() - 1])
-    {
-        order = direction;
-        end -= 1;
+    // The arguments after the table are `(expression, optional Order)` pairs; each Order is a
+    // constant (0/1/FALSE/TRUE/ASC/DESC) belonging to the preceding expression.
+    let mut pairs: Vec<(&BoundExpr, SortOrder)> = Vec::new();
+    let mut index = 2;
+    while index < args.len() {
+        let expression = &args[index];
+        if let Some(direction) = args.get(index + 1).and_then(constant_order) {
+            pairs.push((expression, direction));
+            index += 2;
+        } else {
+            pairs.push((expression, SortOrder::Descending));
+            index += 1;
+        }
     }
-    if end <= 2 {
+    if pairs.is_empty() {
         return Err(EvalError::new("SAMPLE needs at least one order-by expression"));
     }
 
     let mut keys: Vec<Vec<Scalar>> = Vec::with_capacity(table.rows.len());
     for row in &table.rows {
         ctx.rows.push(frame_for(ev, &table, row));
-        let row_keys = args[2..end].iter().map(|expr| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
+        let row_keys = pairs.iter().map(|(expression, _)| ev.eval(expression, ctx)).collect::<Result<Vec<_>, _>>();
         ctx.rows.pop();
         keys.push(row_keys?);
     }
+    let directions: Vec<SortOrder> = pairs.iter().map(|(_, direction)| *direction).collect();
 
     let mut indices: Vec<usize> = (0..table.rows.len()).collect();
     indices.sort_by(|left, right| {
-        for (a, b) in keys[*left].iter().zip(keys[*right].iter()) {
+        for (key_index, (a, b)) in keys[*left].iter().zip(keys[*right].iter()).enumerate() {
             let ordering = total_order(a, b);
-            let ordering = if order == SortOrder::Descending { ordering.reverse() } else { ordering };
+            let ordering = if directions.get(key_index) == Some(&SortOrder::Descending) { ordering.reverse() } else { ordering };
             if ordering != Ordering::Equal {
                 return ordering;
             }

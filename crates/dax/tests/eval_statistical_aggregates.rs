@@ -301,6 +301,9 @@ fn rank_x() {
     assert_integer(eval("RANKX(Sparse, Sparse[Value], 0)").expect("RANKX blank as zero"), 3);
     assert!(eval("RANKX(Ties, Ties[Value], 10, 0, \"Middle\")").is_err());
     assert!(eval("RANKX(Ties, Ties[Value], 10, 2)").is_err());
+    // Text results and targets are rejected instead of silently ranking as zero.
+    assert!(eval("RANKX(Sales, Sales[Region], \"East\")").is_err());
+    assert!(eval("RANKX(Sales, Sales[Amount], \"East\")").is_err());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -331,6 +334,35 @@ fn sample() {
     // The result keeps the source columns.
     let table = eval_table("SAMPLE(2, Sales, Sales[Amount])").expect("SAMPLE columns");
     assert_eq!(table.columns.len(), 4);
+}
+
+#[test]
+fn sample_applies_each_order_pair_separately() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Pairs".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Integer(10)],
+                vec![Scalar::Integer(2), Scalar::Integer(20)],
+                vec![Scalar::Integer(1), Scalar::Integer(30)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("SAMPLE(3, Pairs, Pairs[A], ASC, Pairs[B], DESC)").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("SAMPLE");
+    let a: Vec<Scalar> = table.rows.iter().filter_map(|row| row.first().cloned()).collect();
+    let b: Vec<Scalar> = table.rows.iter().filter_map(|row| row.get(1).cloned()).collect();
+    assert_eq!(a, vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(2)]);
+    assert_eq!(b, vec![Scalar::Integer(30), Scalar::Integer(10), Scalar::Integer(20)]);
 }
 
 // ---------------------------------------------------------------------------------------------
