@@ -210,15 +210,21 @@ impl SheetApp {
                             }
                             _ => 1,
                         };
+                        let permanent = save_error_is_permanent(&error);
                         let backoff_ms = (2000.0 * 2f64.powi(attempts.saturating_sub(1).min(5) as i32)).min(60_000.0);
                         // Start the backoff when the save *finished*, not when it started: a slow
-                        // encode must not let the next input-driven tick retry at once.
+                        // encode must not let the next input-driven tick retry at once. A budget
+                        // refusal of the unchanged workbook is deterministic: keep the hold until
+                        // an edit changes the revision, without re-encoding on a timer.
                         let failed_at = crate::monotonic_ms();
+                        let retry_at = if permanent { f64::INFINITY } else { failed_at + backoff_ms };
                         self.held_save_errors
-                            .insert(uid, crate::SaveErrorHold { revision, text: text.clone(), attempts, retry_at: failed_at + backoff_ms });
-                        // Wake at `retry_at` even when the window is idle: no input or event
-                        // would otherwise run the logic pass that retries the save.
-                        ctx.request_repaint_after(std::time::Duration::from_millis(backoff_ms as u64));
+                            .insert(uid, crate::SaveErrorHold { revision, text: text.clone(), attempts, retry_at });
+                        if !permanent {
+                            // Wake at `retry_at` even when the window is idle: no input or event
+                            // would otherwise run the logic pass that retries the save.
+                            ctx.request_repaint_after(std::time::Duration::from_millis(backoff_ms as u64));
+                        }
                         if !repeated {
                             // A changed failure announces itself again, even in a window that
                             // dismissed the previous warning.
@@ -238,6 +244,12 @@ impl SheetApp {
             // Keep checking even when no input arrives while the window is hidden.
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }
+    }
+
+    /// A save error that depends on the workbook representation (XLSX node budget or a dropped
+    /// part) cannot succeed on the same revision; retrying needs a workbook or format change.
+    fn save_error_is_permanent(message: &str) -> bool {
+        message.contains("the file is too large:") || message.contains("so saving is refused")
     }
 
     /// AutoSave's hold on the active workbook lasts while AutoSave is on and the workbook has
@@ -264,6 +276,14 @@ impl SheetApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xlsx_budget_refusals_are_not_retried_without_an_edit() {
+        assert!(save_error_is_permanent("the file is too large: sheet \"Sheet1\" would hold more than 1000000 XML nodes"));
+        assert!(save_error_is_permanent("the workbook's data model part could not be kept (x), so saving is refused"));
+        assert!(!save_error_is_permanent("Permission denied (os error 13)"));
+        assert!(!save_error_is_permanent("Is a directory (os error 21)"));
+    }
 
     #[test]
     fn google_sheets_warning_uses_the_regular_file_open_notice() {
