@@ -9,12 +9,13 @@ pub struct SaveMessage<'a> {
     pub name: &'a str,
     pub bytes: &'a [u8],
     pub export: bool,
+    pub save_as: bool,
 }
 
 impl<'a> SaveMessage<'a> {
-    pub fn new(name: &'a str, bytes: &'a [u8]) -> Self {
-        // All other outputs are exports, not necessarily PDFs.
-        Self { name, bytes, export: !is_workbook(name) }
+    pub fn new(name: &'a str, bytes: &'a [u8], save_as: bool) -> Self {
+        let export = !is_workbook(name);
+        Self { name, bytes, export, save_as: save_as && !export }
     }
 }
 
@@ -45,20 +46,23 @@ mod tests {
     fn save_payload_marks_exports_and_preserves_name_and_bytes() {
         let bytes = [0, 1, 127, 128, 255];
         for (name, export) in [("finance.xlsx", false), ("finance.XLSX", false), ("finance.pdf", true), ("finance.PDF", true)] {
-            let message = SaveMessage::new(name, &bytes);
-            assert_eq!(message.export, export, "{name}");
-            assert_eq!(message.name, name);
-            assert_eq!(message.bytes, bytes.as_slice());
-            assert_eq!(message.bytes.as_ptr(), bytes.as_ptr(), "the payload borrows the original bytes");
+            for save_as in [false, true] {
+                let message = SaveMessage::new(name, &bytes, save_as);
+                assert_eq!(message.save_as, save_as && !export, "{name}");
+                assert_eq!(message.export, export, "{name}");
+                assert_eq!(message.name, name);
+                assert_eq!(message.bytes, bytes.as_slice());
+                assert_eq!(message.bytes.as_ptr(), bytes.as_ptr(), "the payload borrows the original bytes");
+            }
         }
     }
 
     #[test]
     fn other_outputs_are_exports_not_workbook_saves() {
         for name in ["finance.csv", "finance.bin", "finance", "finance.xlsx.pdf", "finance.xlsx.bak"] {
-            assert!(SaveMessage::new(name, &[]).export, "{name}");
+            assert!(SaveMessage::new(name, &[], false).export, "{name}");
         }
-        assert!(!SaveMessage::new("finance.pdf.xlsx", &[]).export);
+        assert!(!SaveMessage::new("finance.pdf.xlsx", &[], false).export);
     }
 
     fn edited_app() -> Result<SheetApp, String> {
