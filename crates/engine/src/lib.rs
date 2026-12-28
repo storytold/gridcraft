@@ -699,26 +699,30 @@ impl Session {
         self.add_document(DocState::new(wb, None, format!("Book{n}"), Trust::Local))
     }
 
-    /// Records one command in the macro-recording buffer: ordinary steps as they ran, a wrapper
-    /// that sent inference flattened to its ordinary executed steps, and a rejected wrapper
-    /// omitted entirely.
+    /// Records one command in the macro-recording buffer: ordinary steps as they ran, and a
+    /// wrapper that sent inference with its ordinary executed steps attached so the converter
+    /// expands them with the wrapper's own parameter origin semantics while leaving inference out.
     fn record_in_buffer(&mut self, ctx: RecorderStepCtx<'_>) {
         let Some((doc, sheet, sheet_name, selection)) = ctx.place.filter(|_| !ctx.opened_dialog || ctx.changed) else { return };
         if ctx.wrapper_inference {
-            // A macro/script run that sent inference cannot be replayed as a wrapper; keep
-            // its ordinary executed steps inline and leave out only the inference step.
+            // The wrapper cannot run as itself on replay (it sent inference), so keep it only
+            // as the carrier of its ordinary executed steps for the recording converter.
             if let Some(ran) = ctx.ran_steps.filter(|_| matches!(ctx.id, "automate.runScript" | "macro.run"))
                 && let Some(rec) = self.recorder.as_mut()
             {
-                for (step_id, step_params) in ran.into_iter().filter(|(step_id, _)| !record::NOT_RECORDED.contains(&step_id.as_str())) {
-                    rec.push(record::RecordedStep {
+                let kept: Vec<(String, Json)> = ran.into_iter().filter(|(step_id, _)| !record::NOT_RECORDED.contains(&step_id.as_str())).collect();
+                if !kept.is_empty() {
+                    let wrapper = record::RecordedStep {
                         doc,
                         sheet,
-                        sheet_name: sheet_name.clone(),
-                        selection: selection.clone(),
-                        id: step_id,
-                        params: step_params,
-                    });
+                        sheet_name,
+                        selection,
+                        id: ctx.id.to_string(),
+                        params: cmd::journal_params(ctx.raw_params),
+                    };
+                    if rec.push(wrapper) {
+                        rec.attach_ran(kept);
+                    }
                 }
             }
         } else if !record::NOT_RECORDED.contains(&ctx.id)

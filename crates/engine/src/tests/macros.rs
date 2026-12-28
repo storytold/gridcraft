@@ -2716,8 +2716,11 @@ fn macro_recording_keeps_ordinary_steps_of_a_mixed_macro() {
     s.start_recording();
     s.execute("macro.run", json!({"name": "Mixed", "approve": true, "overwrite": true})).unwrap();
     let recorded = s.stop_recording().unwrap();
-    assert!(recorded.steps.iter().any(|st| st.id == "cell.set"), "ordinary macro steps stay recorded: {:?}", recorded.steps);
-    assert!(!recorded.steps.iter().any(|st| st.id == "draw.inkToMath" || st.id == "macro.run"));
+    let wrapper = recorded.steps.iter().find(|st| st.id == "macro.run").expect("the wrapper carries its ran steps");
+    assert!(wrapper.params.is_object());
+    let ran = recorded.ran.values().flatten().collect::<Vec<_>>();
+    assert!(ran.iter().any(|(id, _)| id == "cell.set"), "ordinary macro steps stay recorded: {ran:?}");
+    assert!(!ran.iter().any(|(id, _)| id == "draw.inkToMath"), "inference stays excluded: {ran:?}");
 }
 
 #[test]
@@ -2745,5 +2748,6 @@ fn macro_time_limit_is_checked_after_a_slow_step() {
     let before = s.doc().unwrap().wb.clone();
     let err = s.execute("macro.run", json!({"name": "Slow", "timeLimit": 1, "approve": true, "overwrite": true})).unwrap_err().to_string();
     assert!(err.contains("ran longer than"), "{err}");
+    assert!(err.contains("recognizer was invoked"), "{err}");
     assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "the slow step is rolled back");
 }

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use gridcraft_model::Workbook;
 use serde_json::{Value as Json, json};
 
-use super::run::{Machine, StepError, rolled_back};
+use super::run::{Machine, StepError, rolled_back_with_sent};
 use crate::{EngineError, GroupToken, Result, Selection, Session};
 
 /// The most breakpoints one call sets.
@@ -395,7 +395,7 @@ fn advance(s: &mut Session, mode: Mode) -> Result<Json> {
         // The macro.debug call panicked and `recover` has already rolled the run back.
         None => {
             return match outcome {
-                Err(e) => Ok(failed(&name, machine.executed.saturating_sub(base), &e)),
+                Err(e) => Ok(failed(&name, machine.executed.saturating_sub(base), &e, &machine.sent_inference)),
                 Ok(()) => Err(not_debugging()),
             };
         }
@@ -415,12 +415,15 @@ fn advance(s: &mut Session, mode: Mode) -> Result<Json> {
 
 /// What every answer about the run's end or its state adds: the data shift at the start and the
 /// files the run wrote (they stay, whatever happens to the workbook).
-fn add_notes(out: &mut Json, d: &Debugger, wrote_files: &[String]) {
+fn add_notes(out: &mut Json, d: &Debugger, wrote_files: &[String], sent_inference: &[String]) {
     if let Some(rule) = d.shifted {
         out["shifted"] = json!(rule);
     }
     if !wrote_files.is_empty() {
         out["wroteFiles"] = json!(wrote_files);
+    }
+    if !sent_inference.is_empty() {
+        out["recognizerInvocations"] = json!(sent_inference);
     }
 }
 
@@ -432,7 +435,7 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
     let executed = d.executed();
     let machine = d.machine.take();
     let stopped = machine.as_ref().and_then(|m| m.stopped.clone());
-    let wrote = machine.map(|m| m.wrote_files).unwrap_or_default();
+    let (wrote, sent) = machine.as_ref().map(|m| (m.wrote_files.clone(), m.sent_inference.clone())).unwrap_or_default();
     let rollback = error.is_some() || matches!(stopped, Some((_, true)));
     let ended = match d.token.take() {
         Some(token) if rollback => s.group_rollback(token).is_ok(),
@@ -444,7 +447,7 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
         return Err(EngineError::Other(format!("{step}{}", already_ended(&d.name))));
     }
     if let Some(e) = &error {
-        return Ok(failed(&d.name, executed, e));
+        return Ok(failed(&d.name, executed, e, &sent));
     }
     let mut out = json!({"macro": d.name, "executed": executed});
     match &stopped {
@@ -453,7 +456,7 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
             out["stopped"] = json!(msg);
             out["kept"] = json!(!rolled);
             if *rolled {
-                out["message"] = json!(rolled_back(&wrote));
+                out["message"] = json!(rolled_back_with_sent(&wrote, &sent));
             }
         }
         None => out["state"] = json!("finished"),
@@ -462,21 +465,24 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
         out["changed"] = json!(changed);
         out["changedCells"] = json!(cells);
     }
-    add_notes(&mut out, &d, &wrote);
+    add_notes(&mut out, &d, &wrote, &sent);
     Ok(out)
 }
 
 /// The result of a run that a failed step rolled back.
-fn failed(name: &str, executed: u64, e: &StepError) -> Json {
+fn failed(name: &str, executed: u64, e: &StepError, sent_inference: &[String]) -> Json {
     let mut out = json!({
         "macro": name,
         "executed": executed,
         "state": "failed",
         "error": serde_json::to_value(e).unwrap_or(Json::Null),
-        "message": format!("{} {}", e.describe(), rolled_back(&e.wrote_files)),
+        "message": format!("{} {}", e.describe(), rolled_back_with_sent(&e.wrote_files, sent_inference)),
     });
     if !e.wrote_files.is_empty() {
         out["wroteFiles"] = json!(e.wrote_files);
+    }
+    if !sent_inference.is_empty() {
+        out["recognizerInvocations"] = json!(sent_inference);
     }
     out
 }
@@ -493,15 +499,15 @@ fn stop(s: &mut Session, keep: bool) -> Result<Json> {
     if !ended {
         return Err(EngineError::Other(already_ended(&d.name)));
     }
-    let wrote = d.machine.as_ref().map(|m| m.wrote_files.clone()).unwrap_or_default();
+    let (wrote, sent) = d.machine.as_ref().map(|m| (m.wrote_files.clone(), m.sent_inference.clone())).unwrap_or_default();
     let mut out = json!({"state": "stopped", "macro": d.name, "kept": keep, "executed": d.executed()});
     if keep {
         out["changed"] = json!(changed);
         out["changedCells"] = json!(cells);
     } else {
-        out["message"] = json!(rolled_back(&wrote));
+        out["message"] = json!(rolled_back_with_sent(&wrote, &sent));
     }
-    add_notes(&mut out, &d, &wrote);
+    add_notes(&mut out, &d, &wrote, &sent);
     Ok(out)
 }
 
@@ -522,7 +528,7 @@ fn state(s: &mut Session) -> Result<Json> {
         "changed": changed,
         "changedCells": cells,
     });
-    add_notes(&mut out, d, &machine.wrote_files);
+    add_notes(&mut out, d, &machine.wrote_files, &machine.sent_inference);
     Ok(out)
 }
 

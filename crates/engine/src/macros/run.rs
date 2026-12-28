@@ -118,10 +118,7 @@ pub fn rolled_back_with_sent(wrote_files: &[String], sent_inference: &[String]) 
     if sent_inference.is_empty() {
         base
     } else {
-        format!(
-            "{base} The handwriting was already sent to the local recognizer ({}); restoring the workbook cannot recall it.",
-            join_and(sent_inference)
-        )
+        format!("{base} The local recognizer was invoked for {}; restoring the workbook cannot recall that request.", join_and(sent_inference))
     }
 }
 
