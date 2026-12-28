@@ -534,7 +534,8 @@ mod tests {
     #[test]
     fn left_right_up_arrow_still_reaches_all_three_apexes() {
         let points = &geometry(ShapePreset::LeftRightUpArrow, 100.0, 100.0)[0].points;
-        for apex in [[0.0, 50.0], [100.0, 50.0], [50.0, 0.0]] {
+        // The horizontal heads sit on the lower crossbar (y4 = h - ss/4), not at h/2.
+        for apex in [[0.0, 75.0], [100.0, 75.0], [50.0, 0.0]] {
             assert!(points.contains(&apex), "{apex:?} missing from {points:?}");
         }
     }

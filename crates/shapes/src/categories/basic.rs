@@ -888,7 +888,7 @@ mod tests {
 
         let bolt = path(ShapePreset::LightningBolt, 100.0, 100.0);
         assert_eq!(bolt.len(), 1);
-        assert_eq!(bolt[0].points.len(), 8);
+        assert_eq!(bolt[0].points.len(), 11, "the native lightningBolt outline has eleven vertices");
         assert!(bolt[0].closed);
 
         let sun = path(ShapePreset::Sun, 100.0, 100.0);

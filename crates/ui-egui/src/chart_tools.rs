@@ -309,7 +309,7 @@ mod tests {
         local.label_points.insert(
             1,
             ChartPointLabels {
-                text: ChartTextFormat { effects: ChartEffects { glow: Some(glow) }, ..Default::default() },
+                text: ChartTextFormat { effects: ChartEffects { glow: Some(glow), ..Default::default() }, ..Default::default() },
                 ..Default::default()
             },
         );
