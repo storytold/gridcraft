@@ -143,10 +143,26 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     let distance = if wide { x * 0.5 - lo * 0.5 } else { x - lo };
     let complement = if wide { hi * 0.5 - x * 0.5 } else { hi - x };
     let z = distance / scale;
+    // The complementary normalized coordinate can stay representable when `z` rounds to one
+    // (`(1e16 - 1) / 1e16`): evaluate the upper tail and the density logarithm from it then.
+    let complement_z = complement / scale;
+    let rounded_one = z >= 1.0 && complement_z > 0.0 && complement_z < 1.0;
     // The normalized coordinate can underflow to zero for an interior x when the interval is
     // wide; keep its logarithm so the density and the CDF's leading term stay representable.
-    let log_z = if distance > 0.0 { distance.ln() - ratio_log_scale } else { f64::NEG_INFINITY };
-    let log_one_minus_z = if complement > 0.0 { complement.ln() - ratio_log_scale } else { f64::NEG_INFINITY };
+    let log_z = if rounded_one {
+        (-complement_z).ln_1p()
+    } else if distance > 0.0 {
+        distance.ln() - ratio_log_scale
+    } else {
+        f64::NEG_INFINITY
+    };
+    let log_one_minus_z = if rounded_one {
+        complement_z.ln()
+    } else if complement > 0.0 {
+        complement.ln() - ratio_log_scale
+    } else {
+        f64::NEG_INFINITY
+    };
     let at_lo = x == lo;
     let at_hi = x == hi;
     let value = if cumulative {
@@ -160,9 +176,18 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             // Interior with an underflowed normalized coordinate: I_z(a, b) ~ z^a / (a B(a, b)).
             (alpha * log_z - alpha.ln() - ln_beta(alpha, beta)).exp().clamp(0.0, 1.0)
         } else {
-            // Interior whose normalized coordinate rounded to one: use the upper-tail symmetry.
-            let tail = (beta * log_one_minus_z - beta.ln() - ln_beta(alpha, beta)).exp().clamp(0.0, 1.0);
-            (1.0 - tail).clamp(0.0, 1.0)
+            // Interior whose normalized coordinate rounded to one: the complementary coordinate
+            // stays representable, so evaluate the full complementary tail I_{1-z}(beta, alpha)
+            // from it. The leading term alone ignores `(1 - w)^(alpha - 1)`, which matters when
+            // the other shape is large (`beta * z` is not small for `BETA.DIST(-1, 1e16, 1,
+            // TRUE, -1e16, 0)`).
+            let tail = if rounded_one {
+                let full = reg_inc_beta(complement_z, beta, alpha);
+                if full.is_finite() { full } else { (beta * log_one_minus_z - beta.ln() - ln_beta(alpha, beta)).exp() }
+            } else {
+                (beta * log_one_minus_z - beta.ln() - ln_beta(alpha, beta)).exp()
+            };
+            (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0)
         }
     } else if at_lo {
         if alpha < 1.0 {
@@ -243,8 +268,11 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     };
     // A normalized quantile can underflow to zero while the scaled result is still representable
     // (e.g. BETA.INV(1e-200, 0.5, 1, 0, 1e308)). In the small-z regime
-    // I_z(a, b) ~ z^a / (a B(a, b)), so recover log(z) analytically and scale in log space.
-    if probability < 1.0 && z <= f64::MIN_POSITIVE {
+    // I_z(a, b) ~ z^a / (a B(a, b)), which holds to a relative error of about `(beta - 1) * z`;
+    // recover log(z) analytically and scale in log space only while that approximation is valid,
+    // keeping a positive representable solved root otherwise (`BETA.INV(0.5, 1, 1e308, 0, 1e308)`
+    // has `beta * z` near 0.69 and returns 0.6931, not the invalid asymptotic 0.5).
+    if probability < 1.0 && z <= f64::MIN_POSITIVE && (beta - 1.0) * z < 1.0e-8 {
         let log_z = (probability.ln() + alpha.ln() + ln_beta(alpha, beta)) / alpha;
         let difference = hi - lo;
         if difference.is_finite() && difference > 0.0 {
@@ -905,9 +933,9 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             scales[column] = magnitude;
         }
     }
-    let build_normal = |scales: &[f64]| -> (Vec<Vec<f64>>, Vec<f64>) {
+    let build_normal = |scales: &[f64]| -> (Vec<Vec<f64>>, Vec<ScaledResponse>) {
         let mut xtx = vec![vec![0.0; k]; k];
-        let mut xty = vec![0.0; k];
+        let mut xty = vec![ScaledResponse::default(); k];
         for (index, y_value) in y.iter().enumerate() {
             let raw: Vec<f64> = xs
                 .iter()
@@ -918,16 +946,14 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             let y_centered = y_value - y_bar;
             for (i, di) in centered.iter().enumerate() {
                 if let Some(total) = xty.get_mut(i) {
-                    // A normalized predictor that underflows to zero (or a subnormal) would erase
-                    // its contribution to the response cross-product even though that product is
-                    // representable: `(1e-230 / 1e100) * 1e150` is `1e-180`, not zero.
-                    *total += if di.abs() >= f64::MIN_POSITIVE {
-                        di * y_centered
-                    } else {
-                        let centered = raw.get(i).copied().unwrap_or(0.0);
-                        let scale = scales.get(i).copied().unwrap_or(1.0);
-                        normalized_response_product(centered, y_centered, scale).unwrap_or(di * y_centered)
-                    };
+                    // Keep the response cross-product exponent-aware: a subnormal response times a
+                    // fraction-sized normalized predictor (`0.25 * 5e-324`) underflows ordinary
+                    // multiplication even though the slope, once the predictor's scale is undone,
+                    // is representable. `(1e-230 / 1e100) * 1e150` is `1e-180`, not zero.
+                    let centered = raw.get(i).copied().unwrap_or(0.0);
+                    let scale = scales.get(i).copied().unwrap_or(1.0);
+                    let (mantissa, exponent) = normalized_response_product(centered, y_centered, scale);
+                    total.add_product(mantissa, exponent);
                 }
                 for (j, dj) in centered.iter().enumerate() {
                     if let Some(row) = xtx.get_mut(i)
@@ -940,8 +966,9 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         }
         (xtx, xty)
     };
-    let finite_equations =
-        |xtx: &[Vec<f64>], xty: &[f64]| -> bool { xty.iter().all(|value| value.is_finite()) && xtx.iter().flatten().all(|value| value.is_finite()) };
+    let finite_equations = |xtx: &[Vec<f64>], xty: &[ScaledResponse]| -> bool {
+        xty.iter().all(|value| value.is_finite()) && xtx.iter().flatten().all(|value| value.is_finite())
+    };
     let (mut xtx, mut xty) = build_normal(&scales);
     if !finite_equations(&xtx, &xty) {
         // The raw cross-products overflowed: solve in scaled predictor units so overflow is never
@@ -963,23 +990,21 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             let mut imprecise = false;
             let Some((scale_mantissa, scale_exponent)) = split_power_of_two(scale) else {
                 return (0..k)
-                    .map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or(0.0) / scale)
+                    .map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or_default().value() / scale)
                     .sum();
             };
             for j in 0..k {
                 let factor = row.and_then(|values| values.get(j)).copied().unwrap_or(0.0);
-                let cross = xty.get(j).copied().unwrap_or(0.0);
-                if factor == 0.0 || cross == 0.0 {
+                let cross = xty.get(j).copied().unwrap_or_default();
+                if factor == 0.0 || cross.mantissa == 0.0 {
                     continue;
                 }
-                let (Some((factor_mantissa, factor_exponent)), Some((cross_mantissa, cross_exponent))) =
-                    (split_power_of_two(factor), split_power_of_two(cross))
-                else {
+                let Some((factor_mantissa, factor_exponent)) = split_power_of_two(factor) else {
                     imprecise = true;
                     break;
                 };
-                let mut mantissa = factor_mantissa * cross_mantissa;
-                let mut exponent = factor_exponent + cross_exponent;
+                let mut mantissa = factor_mantissa * cross.mantissa;
+                let mut exponent = factor_exponent + cross.exponent;
                 if mantissa.abs() >= 2.0 {
                     mantissa *= 0.5;
                     exponent += 1;
@@ -988,7 +1013,7 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             }
             if imprecise {
                 return (0..k)
-                    .map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or(0.0) / scale)
+                    .map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or_default().value() / scale)
                     .sum();
             }
             if terms.is_empty() {
@@ -1144,13 +1169,62 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     Ok(Fit { slopes, intercept, slope_se, intercept_se, r2, standard_error: residual_error, f, degrees, ssreg, ssresid })
 }
 
-/// The product `(centered / scale) * response` of a predictor whose normalized value is zero or
-/// subnormal, evaluated from the factors' binary exponents so the representable product survives.
-fn normalized_response_product(centered: f64, response: f64, scale: f64) -> Option<f64> {
-    let (centered_mantissa, centered_exponent) = split_power_of_two(centered)?;
-    let (response_mantissa, response_exponent) = split_power_of_two(response)?;
-    let (scale_mantissa, scale_exponent) = split_power_of_two(scale)?;
-    Some(scale_power_of_two(centered_mantissa * response_mantissa / scale_mantissa, centered_exponent + response_exponent - scale_exponent))
+/// A response cross-product kept as `mantissa * 2^exponent` until the slope is computed: a
+/// subnormal response times a fraction-sized normalized predictor (`0.25 * 5e-324`) underflows
+/// ordinary multiplication even though the bounded sum is representable after predictor unscaling.
+#[derive(Clone, Copy, Debug, Default)]
+struct ScaledResponse {
+    mantissa: f64,
+    exponent: i32,
+}
+
+impl ScaledResponse {
+    fn add_product(&mut self, mantissa: f64, exponent: i32) {
+        if mantissa == 0.0 {
+            return;
+        }
+        if !mantissa.is_finite() || !self.mantissa.is_finite() {
+            // A non-finite product stays non-finite so the caller's finite check rejects the fit.
+            self.mantissa += mantissa;
+            return;
+        }
+        if self.mantissa == 0.0 {
+            self.mantissa = mantissa;
+            self.exponent = exponent;
+            return;
+        }
+        if exponent > self.exponent {
+            self.mantissa = scale_power_of_two(self.mantissa, self.exponent - exponent);
+            self.exponent = exponent;
+        }
+        self.mantissa += scale_power_of_two(mantissa, exponent - self.exponent);
+        if self.mantissa == 0.0 {
+            // Exact cancellation leaves no magnitude to anchor the exponent: let the next term set
+            // it so a smaller term after the cancellation is not flushed to zero.
+            self.exponent = 0;
+        }
+    }
+
+    fn is_finite(self) -> bool {
+        self.mantissa.is_finite()
+    }
+
+    fn value(self) -> f64 {
+        if self.mantissa == 0.0 { 0.0 } else { scale_power_of_two(self.mantissa, self.exponent) }
+    }
+}
+
+/// The product `(centered / scale) * response` as a `(mantissa, exponent)` pair, evaluated from
+/// the factors' binary exponents so the product survives an underflowing multiply.
+fn normalized_response_product(centered: f64, response: f64, scale: f64) -> (f64, i32) {
+    match (split_power_of_two(centered), split_power_of_two(response), split_power_of_two(scale)) {
+        (Some((centered_mantissa, centered_exponent)), Some((response_mantissa, response_exponent)), Some((scale_mantissa, scale_exponent))) => {
+            (centered_mantissa * response_mantissa / scale_mantissa, centered_exponent + response_exponent - scale_exponent)
+        }
+        // A zero factor contributes nothing; a non-finite one keeps its non-finiteness so the
+        // caller's finite check rejects the fit.
+        _ => (centered * response / scale, 0),
+    }
 }
 
 /// Gauss-Jordan inverse of a symmetric positive semi-definite matrix, zeroing collinear columns.

@@ -162,6 +162,16 @@ mod inner {
                         vec![Scalar::Decimal(-1e-230), Scalar::Decimal(-1e150)],
                     ],
                 },
+                ModelTable {
+                    name: "SubnormalProduct".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    // `const=FALSE` normalizes the predictor by 4e-100, leaving 0.25, and
+                    // 0.25 * 5e-324 underflows ordinary multiplication.
+                    rows: vec![vec![Scalar::Decimal(1e-100), Scalar::Decimal(5e-324)], vec![Scalar::Decimal(4e-100), Scalar::Decimal(0.0)]],
+                },
             ],
             relationships: Vec::new(),
             measures: Vec::new(),
@@ -234,6 +244,21 @@ mod inner {
         // Probability 1 is documented as valid for BETA.INV and returns the upper bound.
         close(number("BETA.INV(1, 2, 5)"), 1.0);
         close(number("BETA.INV(1, 2, 5, 10, 20)"), 20.0);
+    }
+
+    #[test]
+    fn beta_dist_uses_the_complementary_coordinate_when_normalization_rounds_to_one() {
+        // `distance` rounds to `scale` although x is interior; the complementary coordinate
+        // `(B - x) / (B - A) = 1e-16` stays representable and carries the tail and density.
+        close(number("BETA.DIST(-1, 1e16, 1, TRUE, -1e16, 0)"), 0.367_879_441_171_442_3);
+        close(number("BETA.DIST(-1, 1e16, 1, FALSE, -1e16, 0)"), 0.367_879_441_171_442_3);
+    }
+
+    #[test]
+    fn beta_inv_keeps_a_subnormal_root_with_an_invalid_asymptotic() {
+        // The solved normalized root is about 6.93e-309 and `beta * z` is near 0.69, so the small-z
+        // leading term would return 0.5 instead of `ln 2` after scaling by the width.
+        close(number("BETA.INV(0.5, 1, 1e308, 0, 1e308)"), std::f64::consts::LN_2);
     }
 
     #[test]
@@ -531,6 +556,17 @@ mod inner {
         let slope = cell(&table, "Slope1");
         assert!(slope.is_finite() && (slope / 1e-280 - 1.0).abs() < 1e-9, "tiny-predictor slope = {slope}");
         let linestx = eval_table("LINESTX(MixedExponent, MixedExponent[Y], MixedExponent[X])").expect("LINESTX evaluates");
+        close(cell(&linestx, "Slope1"), slope);
+    }
+
+    #[test]
+    fn linest_keeps_a_subnormal_response_product_through_unscaling() {
+        // `0.25 * 5e-324` underflows ordinary multiplication; the exponent-aware sum still yields
+        // the least-squares slope `sum(x * y) / sum(x^2)`.
+        let table = eval_table("LINEST(SubnormalProduct[Y], SubnormalProduct[X], FALSE)").expect("LINEST evaluates");
+        let slope = cell(&table, "Slope1");
+        assert!(slope > 0.0 && (slope / 2.906_268_504_948_509e-225 - 1.0).abs() < 1e-9, "slope = {slope:e}");
+        let linestx = eval_table("LINESTX(SubnormalProduct, SubnormalProduct[Y], SubnormalProduct[X], FALSE)").expect("LINESTX evaluates");
         close(cell(&linestx, "Slope1"), slope);
     }
 
