@@ -116,9 +116,13 @@ pub fn push(recent: &mut Vec<String>, names: &[String]) {
 /// Moves the functions that the formulas a command entered call to the front of `recent`. The
 /// last formulas are read first (they are the most recent), within [`SCAN_BUDGET`].
 pub(crate) fn note(recent: &mut Vec<String>, id: &str, params: &Json) {
+    let formulas = formulas_newest_first(id, params, SCAN_BUDGET);
+    if formulas.is_empty() {
+        return;
+    }
     let addins = addin_names();
     let mut names: Vec<String> = Vec::new();
-    for f in formulas_newest_first(id, params, SCAN_BUDGET) {
+    for f in formulas {
         for n in functions_in_formula_with(f, &addins) {
             if !names.contains(&n) {
                 names.push(n);

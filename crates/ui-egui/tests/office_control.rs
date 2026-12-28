@@ -15,6 +15,14 @@ use serde_json::{Value as Json, json};
 /// Plugins are global: one test at a time loads them.
 static PLUGINS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Unloads the plugin however the test ends, even when an assertion fails mid-test.
+struct UnloadOne(String);
+impl Drop for UnloadOne {
+    fn drop(&mut self) {
+        gridcraft_engine::plugin::unload(&self.0);
+    }
+}
+
 /// What the fake host answered: each `office.eval` call's number and its value or error.
 type Answers = std::sync::Arc<std::sync::Mutex<Vec<(u32, Result<String, String>)>>>;
 
@@ -116,6 +124,7 @@ fn request(app: &mut SheetApp, ctx: &egui::Context, method: &str, params: Json) 
 fn panes_open_list_eval_and_close() {
     let _one = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
     let id = load();
+    let _unload = UnloadOne(id.clone());
     let web = Rc::new(RefCell::new(Web::default()));
     let mut app = app_with(Some(Box::new(FakeHost(web.clone()))));
     let ctx = egui::Context::default();
@@ -192,6 +201,7 @@ fn panes_open_list_eval_and_close() {
 fn the_per_frame_logic_drains_evals_and_control_requests() {
     let _one = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
     let id = load();
+    let _unload = UnloadOne(id.clone());
     let web = Rc::new(RefCell::new(Web::default()));
     let mut app = app_with(Some(Box::new(FakeHost(web.clone()))));
     let ctx = egui::Context::default();
@@ -224,6 +234,7 @@ fn the_per_frame_logic_drains_evals_and_control_requests() {
 fn an_eval_the_page_never_answers_times_out() {
     let _one = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
     let id = load();
+    let _unload = UnloadOne(id.clone());
     let web = Rc::new(RefCell::new(Web::default()));
     let mut app = app_with(Some(Box::new(FakeHost(web.clone()))));
     let ctx = egui::Context::default();
@@ -266,6 +277,7 @@ fn an_eval_the_page_never_answers_times_out() {
 fn hosts_without_scripts_or_web_views_answer_errors() {
     let _one = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
     let id = load();
+    let _unload = UnloadOne(id.clone());
     for host in [Some(Box::new(NoScripts) as Box<dyn OfficeHost>), None] {
         let none = host.is_none();
         let mut app = app_with(host);
@@ -337,6 +349,7 @@ fn the_router_matches_answers_to_their_page_and_call() {
 fn closing_a_pane_discards_its_queued_messages() {
     let _one = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
     let id = load();
+    let _unload = UnloadOne(id.clone());
     let web = Rc::new(RefCell::new(Web::default()));
     let mut app = app_with(Some(Box::new(FakeHost(web.clone()))));
     let ctx = egui::Context::default();

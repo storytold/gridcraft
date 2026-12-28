@@ -1160,9 +1160,13 @@ fn insert_cut_cells_moves_whole_rows() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3], [4], [5]]})).unwrap();
     s.execute("cell.set", json!({"cell": "C1", "input": "=A5"})).unwrap();
-    // Up: row 5 goes above row 2.
-    s.execute("edit.cut", json!({"range": "5:5"})).unwrap();
-    s.execute("home.insertCopiedCells", json!({"at": "A2"})).unwrap();
+    // Up: row 5 goes above row 2. Nested execution keeps the live-session op log visible.
+    s.execute_nested("edit.cut", json!({"range": "5:5"})).unwrap();
+    let logged = s.doc().unwrap().struct_log.len();
+    s.execute_nested("home.insertCopiedCells", json!({"at": "A2"})).unwrap();
+    let ops = s.doc().unwrap().struct_log[logged..].to_vec();
+    assert_eq!(ops.len(), 1, "a same-sheet cut logs one move entry, not insert+delete");
+    assert_eq!((ops[0].at, ops[0].count, ops[0].move_to), (4, 1, Some(1)));
     let col: Vec<Value> = (1..=6).map(|r| v(&s, &format!("A{r}"))).collect();
     assert_eq!(col, [1.0, 5.0, 2.0, 3.0, 4.0].map(Value::Number).into_iter().chain([Value::Empty]).collect::<Vec<_>>());
     assert_eq!(v(&s, "C1"), Value::Number(5.0), "references follow the moved cells");
@@ -8763,4 +8767,123 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("selection.set", json!({"range": "C3:D3"})).unwrap();
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
+}
+
+#[test]
+fn rebase_keeps_remote_cell_changes_without_restoring_the_groups_formula() {
+    use crate::OpenGroup;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let snap = s.doc().unwrap().wb.clone();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=B1*2"})).unwrap();
+    let old = s.doc().unwrap().wb.clone();
+    s.execute("cell.set", json!({"cell": "B1", "input": "5"})).unwrap();
+    let new = s.doc().unwrap().wb.clone();
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &old, &new);
+    let rolled = &groups[0].wb;
+    let sh = rolled.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Empty, "the group's formula is undone");
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Number(5.0), "the remote precedent edit is kept");
+}
+
+#[test]
+fn rebase_interns_remote_styles_into_the_snapshot_and_keeps_local_membership() {
+    use crate::OpenGroup;
+    use gridcraft_model::{Sheet, StyleId};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let mut snap = (*s.doc().unwrap().wb).clone();
+    // Local group insertion: in `old` and `new`, not in the group snapshot.
+    let local = Arc::new(Sheet::new("Local"));
+    let mut old = snap.clone();
+    old.sheets.push(local.clone());
+    let mut new = old.clone();
+    // Remote formatting: A1 gets a style interned only in `new`.
+    let bold = new.styles.derive(StyleId::DEFAULT, |st| st.font.bold = true);
+    let mut cell = new.sheets[0].cells.get(CellRef::new(0, 0)).cloned().unwrap_or_default();
+    cell.style = bold;
+    Arc::make_mut(&mut new.sheets[0]).cells.set(CellRef::new(0, 0), cell);
+    // Local group deletion: a sheet in the snapshot removed from both `old` and `new`.
+    let gone = Arc::new(Sheet::new("Gone"));
+    snap.sheets.push(gone);
+    let (old, new) = (Arc::new(old), Arc::new(new));
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: Arc::new(snap),
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &old, &new);
+    let rolled = &groups[0].wb;
+    let sh = rolled.active().unwrap();
+    assert!(rolled.styles.get(sh.cells.get(CellRef::new(0, 0)).unwrap().style).font.bold, "the remote style is interned");
+    assert!(!rolled.sheets.iter().any(|s| s.name == "Local"), "the local insertion stays out of the snapshot");
+    assert!(rolled.sheets.iter().any(|s| s.name == "Gone"), "the local deletion stays restorable");
+}
+
+#[test]
+fn rebase_applies_remote_chat_edits_and_drops_local_chat_changes() {
+    use crate::OpenGroup;
+    use gridcraft_model::chat::{Chat, ChatAuthor, ChatMessage};
+    use std::sync::Arc;
+    let author = ChatAuthor { id: "u1".into(), name: "Ada".into(), color: "#112233".into() };
+    let msg = |id: &str, text: &str| ChatMessage {
+        id: id.into(),
+        author: author.clone(),
+        at: 1,
+        text: Some(text.into()),
+        reply_to: None,
+        edited: None,
+        deleted: false,
+    };
+    let snapshot = Chat { cleared_at: None, messages: vec![msg("aaaaaaaa", "before")] };
+    let mut old = snapshot.clone();
+    old.messages.push(msg("bbbbbbbb", "local"));
+    let mut new = old.clone();
+    new.messages[0].text = Some("edited remotely".into());
+    new.messages[0].edited = Some(2);
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let mut old_wb = (*s.doc().unwrap().wb).clone();
+    old_wb.chat = Arc::new(old);
+    let mut new_wb = (*s.doc().unwrap().wb).clone();
+    new_wb.chat = Arc::new(new);
+    let (old_wb, new_wb) = (Arc::new(old_wb), Arc::new(new_wb));
+    let mut snap_wb = (*s.doc().unwrap().wb).clone();
+    snap_wb.chat = Arc::new(snapshot);
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: Arc::new(snap_wb),
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &old_wb, &new_wb);
+    let chat = &groups[0].wb.chat;
+    assert_eq!(chat.get("aaaaaaaa").and_then(|m| m.text.as_deref()), Some("edited remotely"));
+    assert!(chat.get("bbbbbbbb").is_none(), "the group's own chat change is not kept");
 }

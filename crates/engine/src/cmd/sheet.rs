@@ -660,6 +660,27 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     }
     match result {
         Ok((final_range, out)) => {
+            if cut && clip.sheet == sheet {
+                // A same-sheet cut moves the lines' identities with them: one move entry instead
+                // of the nested insert and delete entries, so concurrent edits follow the lines.
+                d.struct_log.truncate(struct_log_len);
+                if let Some((name, uid)) = d.wb.sheet(sheet).map(|sh| (sh.name.clone(), sh.uid.get())) {
+                    let (rows_axis, at_line, count, to_line) = if rows {
+                        (true, sel.start.row, sel.height(), final_range.start.row)
+                    } else {
+                        (false, sel.start.col, sel.width(), final_range.start.col)
+                    };
+                    d.struct_log.push(gridcraft_collab::StructOp {
+                        sheet: name,
+                        sheet_uid: uid,
+                        axis: if rows_axis { gridcraft_collab::Axis::Rows } else { gridcraft_collab::Axis::Cols },
+                        at: at_line,
+                        count,
+                        insert: false,
+                        move_to: Some(to_line),
+                    });
+                }
+            }
             d.selection = crate::Selection { active: final_range.start, anchor: final_range.start, ranges: vec![final_range] };
             // Like inserting cells, this ends copy mode (the copied block may have moved).
             cancel_copy_mode(s);

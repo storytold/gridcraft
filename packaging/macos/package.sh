@@ -73,11 +73,14 @@ ensure_office_js() {
   if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then
     rustup target add wasm32-unknown-unknown
   fi
-  if ! command -v wasm-bindgen >/dev/null; then
-    local ver
-    ver="$(awk '/^name = "wasm-bindgen"$/{f=1;next} f&&/^version =/{gsub(/[" ]/,"",$3);print $3;exit}' "$ROOT/Cargo.lock")"
-    [[ -n "$ver" ]] || { echo "package: no wasm-bindgen entry in Cargo.lock" >&2; return 1; }
-    cargo install wasm-bindgen-cli --version "$ver" --locked
+  local ver have=""
+  ver="$(awk '/^name = "wasm-bindgen"$/{f=1;next} f&&/^version =/{gsub(/[" ]/,"",$3);print $3;exit}' "$ROOT/Cargo.lock")"
+  [[ -n "$ver" ]] || { echo "package: no wasm-bindgen entry in Cargo.lock" >&2; return 1; }
+  if command -v wasm-bindgen >/dev/null; then
+    have="$(wasm-bindgen --version 2>/dev/null | awk '{print $2}')"
+  fi
+  if [[ "$have" != "$ver" ]]; then
+    cargo install wasm-bindgen-cli --version "$ver" --locked --force
   fi
   (cd "$ROOT" && cargo xtask office-js)
 }

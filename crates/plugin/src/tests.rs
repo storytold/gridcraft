@@ -841,16 +841,32 @@ fn write_manifest(dir: &std::path::Path, id: &str, function: &str) {
     std::fs::write(dir.join("plugin.json"), m.to_string()).unwrap();
 }
 
+/// A fixture directory removed when the test exits (even by panicking).
+struct TempDir(std::path::PathBuf);
+impl TempDir {
+    fn new(name: &str) -> TempDir {
+        let d = std::env::temp_dir().join(format!("gc-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        TempDir(d)
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn autoload_honours_saved_disabled_state_before_conflicts() {
-    let root = std::env::temp_dir().join(format!("gc-autoload-{}", std::process::id()));
-    let a = root.join("a");
-    let b = root.join("b");
+    let root = TempDir::new("autoload");
+    let a = root.0.join("a");
+    let b = root.0.join("b");
     write_manifest(&a, "t.auto.aaa", "AUTO.F");
     write_manifest(&b, "t.auto.zzz", "AUTO.F");
     crate::unload("t.auto.aaa");
     crate::unload("t.auto.zzz");
-    let result = crate::autoload_disabled(&[a, b], &["t.auto.aaa".to_string()]);
+    let result = crate::autoload_disabled_in(&[a, b], &["t.auto.aaa".to_string()]);
     assert!(result.iter().all(|(_, r)| r.is_ok()), "{result:?}");
     assert_eq!(crate::get("t.auto.aaa").unwrap().status(), "off");
     assert!(gridcraft_calc::is_known_function("AUTO.F"), "the enabled add-in still registers its function");
@@ -951,4 +967,27 @@ fn recovery_does_not_move_a_live_installers_backup() {
     crate::recover_replaced(&root, std::slice::from_ref(&backup));
     assert!(root.join("org.test").exists(), "a released lock makes the backup recoverable");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_exit_notice_does_not_double_count_a_failed_connection() {
+    crate::unload("t.gen.count");
+    let dir = TempDir::new("gen-count");
+    let m =
+        Manifest::parse(&json!({"id": "t.gen.count", "name": "Gen", "run": {"command": "true"}, "functions": [{"name": "GEN.COUNT"}]}).to_string())
+            .unwrap();
+    crate::install(m, dir.0.clone()).unwrap();
+    let p = crate::get("t.gen.count").unwrap();
+    p.latest_generation.store(5, std::sync::atomic::Ordering::SeqCst);
+    p.count_failure_generation("the connection failed", 5);
+    p.count_failure_generation("the plugin exited", 5);
+    assert!(!p.failed(), "the same generation's exit notice is not a second failure");
+    p.count_failure_generation("an old exit", 4);
+    assert!(!p.failed(), "a superseded generation does not count");
+    p.latest_generation.store(6, std::sync::atomic::Ordering::SeqCst);
+    p.count_failure_generation("connection 6 failed", 6);
+    p.latest_generation.store(7, std::sync::atomic::Ordering::SeqCst);
+    p.count_failure_generation("connection 7 failed", 7);
+    assert!(p.failed(), "distinct failed connections still count");
+    crate::unload("t.gen.count");
 }

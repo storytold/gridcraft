@@ -67,6 +67,8 @@ pub struct Live {
     gave_up: bool,
     close_asked: Rc<Cell<bool>>,
     save_asked: Rc<Cell<bool>>,
+    /// The client's current phase, so the xlsx download route only saves to Nextcloud while live.
+    phase: Rc<Cell<gridcraft_engine::live::Phase>>,
 }
 
 /// The page's fragment, when it is craft-live's.
@@ -101,6 +103,7 @@ impl Live {
             gave_up: false,
             close_asked: Rc::default(),
             save_asked: Rc::default(),
+            phase: Rc::new(Cell::new(gridcraft_engine::live::Phase::Starting)),
         };
         live.listen();
         live.post(&LiveClient::hello());
@@ -114,10 +117,11 @@ impl Live {
         let close = self.close_asked.clone();
         services.close = Some(Box::new(move || close.set(true)));
         let save = self.save_asked.clone();
+        let phase = self.phase.clone();
         let download = services.download.take();
         services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {
             let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-            if matches!(ext.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") {
+            if matches!(ext.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") && phase.get() == gridcraft_engine::live::Phase::Live {
                 save.set(true);
             } else if let Some(d) = &download {
                 d(name, bytes);
@@ -231,6 +235,7 @@ impl Live {
         if client.phase() == Phase::Starting {
             client.start(&mut app.session, ms);
         }
+        self.phase.set(client.phase());
         if self.close_asked.take() {
             if client.is_joined_active(&app.session) {
                 client.close(&mut app.session, true);
@@ -287,6 +292,11 @@ impl Live {
             Action::Shell(m) => self.post(&m),
             Action::Notice { text, .. } => app.status_message = Some((text, gridcraft_ui_egui::now_ms())),
             Action::Alert(text) => app.message = Some(("GridCraft".into(), text)),
+            Action::Download { name, bytes } => {
+                if let Some(d) = &app.services.download {
+                    d(&name, &bytes);
+                }
+            }
         }
     }
 

@@ -157,6 +157,8 @@ async fn the_bootstrap_keeps_microsofts_office_js_out_and_hands_the_page_to_the_
     assert!(made("https://officeapis.public.onecdn.static.microsoft/1/office.js", "attribute").starts_with(EMPTY_PREFIX));
     assert!(made("https://appsforoffice.microsoft.com/lib/1/hosted/excel-win32-16.01.js", "attribute").starts_with(EMPTY_PREFIX));
     assert!(made("/node_modules/@microsoft/office-js/dist/office.js", "property").starts_with(EMPTY_PREFIX));
+    assert!(made("https://cdn.jsdelivr.net/npm/@microsoft/office-js@1.1.95/dist/office.js", "property").starts_with(EMPTY_PREFIX));
+    assert!(made("https://cdn.jsdelivr.net/npm/@microsoft/office-js/dist/office.js", "attribute").starts_with(EMPTY_PREFIX));
     assert_eq!(made("https://addin.example/taskpane.js", "property"), "https://addin.example/taskpane.js");
     assert_eq!(made("office.js", "attribute"), "office.js", "the add-in's own file of that name is its business");
     // A <script> in the page's HTML: the parser inserts it, the observer runs before it would.

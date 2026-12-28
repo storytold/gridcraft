@@ -221,7 +221,7 @@ A call carries at most 1,000,000 cells, and a result may hold as many. Anything 
 
 While a formula is typed, plugin functions are suggested with the built-in ones, with their
 `signature` as the argument hint and their `description` beside the list; Insert Function and
-`formulas.functions` list them under the category **Add-ins**. A function without
+`formulas.functions` list them under the category `AddIn` (shown as **Add-ins** in the interface). A function without
 a `signature` shows as `NAME(…)`. Turning a plugin off takes its functions out of all of these.
 
 ### `commands/run`
@@ -290,8 +290,8 @@ for line in sys.stdin:
 **The plugin asks the host while it works.** While GridCraft waits for its answer to a request
 (`commands/run`, `macros/run`…), a plugin may send requests of its own on standard output — JSON-RPC
 requests with its own ids — and read GridCraft's answers on standard input before it goes on. One
-deadline covers the whole request: an answer does not restart the timeout. Everything these requests change is part of the same
-undoable step, and is rolled back if the plugin returns an error.
+deadline covers the whole request: an answer does not restart the timeout. Workbook changes these requests make are part of the same
+undoable step, and both the workbook and any settings saved through `host/sync` are rolled back if the plugin returns an error (settings saves are not part of undo).
 
 | Request | Params | Answer |
 |---|---|---|

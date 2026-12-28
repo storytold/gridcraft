@@ -1818,9 +1818,29 @@ fn header_footer_dialog_opens_on_the_saved_header_and_footer() {
 /// Plugins are process-wide: the tests that load them run one at a time.
 static PLUGINS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Unloads the listed plugins however the test ends, so an early assertion failure cannot leak a
+/// loaded add-in into later tests.
+struct UnloadIds(Vec<String>);
+impl UnloadIds {
+    fn one(id: &str) -> UnloadIds {
+        UnloadIds(vec![id.to_string()])
+    }
+    fn many(ids: &[&str]) -> UnloadIds {
+        UnloadIds(ids.iter().map(|s| s.to_string()).collect())
+    }
+}
+impl Drop for UnloadIds {
+    fn drop(&mut self) {
+        for id in &self.0 {
+            gridcraft_engine::plugin::unload(id);
+        }
+    }
+}
+
 #[test]
 fn plugins_add_ribbon_tabs_groups_and_menu_items() {
     let _one_at_a_time = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
+    let _unload = UnloadIds::one("t.ui-ribbon");
     let m = gridcraft_engine::plugin::Manifest::parse(
         r#"{"id": "t.ui-ribbon", "name": "Ribbon Test Plugin", "run": {"command": "./not-started"},
             "commands": [{"id": "go", "label": "Go Go"}, {"id": "other", "label": "Other Thing"}],
@@ -1852,6 +1872,7 @@ fn plugins_add_ribbon_tabs_groups_and_menu_items() {
 #[test]
 fn options_lists_add_ins_and_turns_them_off_and_on() {
     let _one_at_a_time = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
+    let _unload = UnloadIds::one("t.ui-options");
     let m = gridcraft_engine::plugin::Manifest::parse(
         r#"{"id": "t.ui-options", "name": "Options Test Plugin", "version": "2.0", "author": "Someone",
             "homepage": "https://example.org/plugin", "run": {"command": "./not-started"},
@@ -1897,6 +1918,7 @@ fn options_lists_add_ins_and_turns_them_off_and_on() {
 #[test]
 fn blocked_add_ins_say_why_and_offer_to_install_what_they_need() {
     let _one_at_a_time = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
+    let _unload = UnloadIds::many(&["t.ui-reports", "t.ui-vba"]);
     let m = gridcraft_engine::plugin::Manifest::parse(
         r#"{"id": "t.ui-reports", "name": "Reports", "version": "1.4.0", "run": {"command": "./not-started"},
             "commands": [{"id": "go", "label": "Go"}],
@@ -1950,6 +1972,7 @@ fn blocked_add_ins_say_why_and_offer_to_install_what_they_need() {
 #[test]
 fn add_ins_dialog_lists_and_unloads_plugins() {
     let _one_at_a_time = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
+    let _unload = UnloadIds::one("t.ui-addins");
     let m = gridcraft_engine::plugin::Manifest::parse(
         r#"{"id": "t.ui-addins", "name": "Dialog Test Plugin", "version": "1.0", "run": {"command": "./not-started"},
             "functions": [{"name": "UITEST.F", "signature": "UITEST.F(x)"}],
@@ -2020,6 +2043,7 @@ fn office_add_ins_open_a_task_pane_and_sync_through_the_web_view() {
       <Permissions>ReadWriteDocument</Permissions></OfficeApp>"#;
     let m = gridcraft_engine::plugin::office::parse_manifest(xml, "gridcraft").unwrap();
     let id = m.id.clone();
+    let _unload = UnloadIds::one(&id);
     gridcraft_engine::plugin::install(m, std::env::temp_dir()).unwrap();
     let web = std::rc::Rc::new(std::cell::RefCell::new(FakeWeb::default()));
     let services = gridcraft_ui_egui::Services { office: Some(Box::new(FakeHost(web.clone()))), ..Default::default() };
@@ -2087,6 +2111,7 @@ fn office_function_commands_wait_for_the_page_and_its_completed_call() {
       </VersionOverrides></OfficeApp>"#;
     let m = gridcraft_engine::plugin::office::parse_manifest(xml, "gridcraft").unwrap();
     let id = m.id.clone();
+    let _unload = UnloadIds::one(&id);
     let command = m
         .office
         .as_ref()

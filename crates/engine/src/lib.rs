@@ -106,6 +106,7 @@ impl GroupToken {
 fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, new: &Arc<Workbook>) {
     for g in groups.iter_mut().filter(|g| g.doc == doc) {
         let mut wb = (*g.wb).clone();
+        let interned = |wb: &mut Workbook, new: &Workbook, cell: &gridcraft_model::Cell| wb.styles.intern(new.styles.get(cell.style).clone());
         for os in &old.sheets {
             let Some(ns) = new.sheets.iter().find(|n| n.uid.get() == os.uid.get()).or_else(|| new.sheets.iter().find(|n| n.name == os.name)) else {
                 continue;
@@ -118,24 +119,89 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
             else {
                 continue;
             };
+            // A formula's cached result is not content the group owns: comparing cells without it
+            // avoids copying the group's own formula back into the rollback snapshot.
+            let changes: Vec<(CellRef, Option<gridcraft_model::Cell>)> = os
+                .cells
+                .diff(&ns.cells)
+                .into_iter()
+                .filter_map(|c| {
+                    let (before, after) = (os.cells.get(c), ns.cells.get(c));
+                    let same = match (before, after) {
+                        (None, None) => true,
+                        (Some(b), Some(a)) => {
+                            b.style == a.style
+                                && b.formula == a.formula
+                                && b.py == a.py
+                                && (b.formula.is_some() || b.py.is_some() || b.value == a.value)
+                        }
+                        _ => false,
+                    };
+                    (!same).then(|| (c, after.cloned()))
+                })
+                .collect();
+            let changes: Vec<(CellRef, Option<gridcraft_model::Cell>)> = changes
+                .into_iter()
+                .map(|(c, cell)| {
+                    let cell = cell.map(|mut cell| {
+                        cell.style = interned(&mut wb, new, &cell);
+                        cell
+                    });
+                    (c, cell)
+                })
+                .collect();
             let target = Arc::make_mut(&mut wb.sheets[ti]);
             target.name = ns.name.clone();
-            for c in os.cells.diff(&ns.cells) {
-                match ns.cells.get(c) {
-                    Some(cell) => target.cells.set(c, cell.clone()),
+            for (c, cell) in changes {
+                match cell {
+                    Some(cell) => target.cells.set(c, cell),
                     None => {
                         let _ = target.cells.remove(c);
                     }
                 }
             }
         }
-        // Preserve remotely added/removed sheets in the snapshot.
-        for ns in &new.sheets {
-            if !wb.sheets.iter().any(|sh| sh.uid.get() == ns.uid.get()) {
-                wb.sheets.push(ns.clone());
-            }
+        // Apply only the sheets whose room membership changed between `old` and `new`; local
+        // group insertions and deletions in the snapshot must stay reversible by the rollback.
+        let removed: Vec<u64> = old.sheets.iter().filter(|os| !new.sheets.iter().any(|n| n.uid.get() == os.uid.get())).map(|s| s.uid.get()).collect();
+        if !removed.is_empty() {
+            wb.sheets.retain(|sh| !removed.contains(&sh.uid.get()));
         }
-        wb.sheets.retain(|sh| new.sheets.iter().any(|n| n.uid.get() == sh.uid.get()));
+        for ns in &new.sheets {
+            if old.sheets.iter().any(|os| os.uid.get() == ns.uid.get()) {
+                continue;
+            }
+            let mut sh = (**ns).clone();
+            let cells: Vec<(CellRef, gridcraft_model::Cell)> = sh.cells.iter().map(|(p, c)| (p, c.clone())).collect();
+            for (pos, mut cell) in cells {
+                cell.style = interned(&mut wb, new, &cell);
+                sh.cells.set(pos, cell);
+            }
+            wb.sheets.push(Arc::new(sh));
+        }
+        if old.chat != new.chat {
+            let mut chat = (*g.wb.chat).clone();
+            if old.chat.cleared_at != new.chat.cleared_at {
+                chat.cleared_at = new.chat.cleared_at;
+            }
+            chat.messages.retain(|m| !(old.chat.get(&m.id).is_some() && new.chat.get(&m.id).is_none()));
+            for m in &new.chat.messages {
+                match old.chat.get(&m.id) {
+                    None => {
+                        if chat.get(&m.id).is_none() {
+                            chat.messages.push(m.clone());
+                        }
+                    }
+                    Some(prev) if prev != m => {
+                        if let Some(slot) = chat.messages.iter_mut().find(|x| x.id == m.id) {
+                            *slot = m.clone();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            wb.chat = Arc::new(chat);
+        }
         g.wb = Arc::new(wb);
     }
 }

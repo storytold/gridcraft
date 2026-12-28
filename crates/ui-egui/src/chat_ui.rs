@@ -183,9 +183,12 @@ pub fn title_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
         ui.painter().rect_stroke(badge, 7.0, Stroke::new(1.5, t.window), StrokeKind::Outside);
         ui.painter().galley(badge.center() - galley.size() / 2.0, galley, crate::collab_ui::text_on(t.danger));
     }
-    let label = if count > 0 { format!("Chat, {count} unread") } else { "Chat".to_string() };
+    let lang = app.ui.language;
+    let count_text = count.to_string();
+    let label = if count > 0 { lang.tr_fill("Chat, {count} unread", &[("count", &count_text)]) } else { lang.tr("Chat").to_string() };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    if resp.on_hover_text(if count > 0 { label.clone() } else { "Chat with the people working on this workbook".into() }).clicked() {
+    let tip = if count > 0 { label.clone() } else { lang.tr("Chat with the people working on this workbook").to_string() };
+    if resp.on_hover_text(tip).clicked() {
         toggle(app, None);
     }
 }
@@ -365,14 +368,14 @@ fn message(
                 ui.label(egui::RichText::new(&m.author.name).font(theme::ui_bold(12.5)).color(t.text));
                 ui.label(egui::RichText::new(when(m.at, now, offset)).font(theme::ui_font(11.0)).color(t.text_dim));
                 if m.edited.is_some() && !m.deleted {
-                    ui.label(egui::RichText::new("edited").font(theme::ui_font(11.0)).italics().color(t.text_dim));
+                    ui.label(egui::RichText::new(lang.tr("edited")).font(theme::ui_font(11.0)).italics().color(t.text_dim));
                 }
             });
             if let Some(r) = &m.reply_to {
                 let (who, what) = match c.get(r) {
-                    Some(q) if q.deleted => (q.author.name.clone(), "Message deleted".to_string()),
+                    Some(q) if q.deleted => (q.author.name.clone(), lang.tr("Message deleted").to_string()),
                     Some(q) => (q.author.name.clone(), q.text.clone().unwrap_or_default()),
-                    None => (String::new(), "A message no longer in the chat".to_string()),
+                    None => (String::new(), lang.tr("A message no longer in the chat").to_string()),
                 };
                 let first: String = what.lines().next().unwrap_or("").chars().take(80).collect();
                 let bar = c.get(r).map(|q| color(&q.author.color)).unwrap_or(t.separator);
@@ -417,7 +420,7 @@ fn message(
                     }
                 }
                 _ => {
-                    ui.label(egui::RichText::new("Message deleted").font(theme::ui_font(12.5)).italics().color(t.text_dim));
+                    ui.label(egui::RichText::new(lang.tr("Message deleted")).font(theme::ui_font(12.5)).italics().color(t.text_dim));
                 }
             }
         });

@@ -152,8 +152,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 ### 16. Collaboration and review (F)
 - Co-authoring landed: live sessions through transport plugins on the desktop, and in the
   browser inside Nextcloud Office through craft-live ([collab.md](collab.md#in-nextcloud-craft-live));
-  not yet checked in a real browser against a real Nextcloud. Missing: Show Changes, comment
-  navigation, notes ↔ comments conversion; cloud storage beyond Nextcloud (#86).
+  not yet checked in a real browser against a real Nextcloud. Missing: Show Changes; cloud storage beyond Nextcloud (#86).
   **Estimate:** 25–40 h.
 
 ### 17. Insert objects (F)

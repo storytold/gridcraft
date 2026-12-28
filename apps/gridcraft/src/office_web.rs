@@ -108,18 +108,49 @@ struct View {
     closed: bool,
 }
 
-/// The origin of an `https://` URL (`https://host[:port]`), if it has one.
+/// The origin of an `https://` URL (`https://host[:port]`), if it has one. Ports are parsed
+/// numerically (`:00443` is the default port) and IPv6 literals are canonicalized, so every
+/// supported spelling of the same origin compares equal.
 fn https_origin(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end];
-    if authority.is_empty() || authority.contains(char::is_whitespace) {
+    if authority.is_empty() || authority.contains(char::is_whitespace) || authority.contains('@') {
         return None;
     }
-    // `https://host:443` and `https://host` are the same origin, and hosts are case-insensitive
-    // while the manifest may write `Addin.Example` where web-view navigations give `addin.example`.
-    let authority = authority.strip_suffix(":0443").or_else(|| authority.strip_suffix(":443")).unwrap_or(authority).to_ascii_lowercase();
-    Some(format!("https://{authority}"))
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let (inside, after) = after_open.split_once(']')?;
+        let ip = inside.parse::<std::net::Ipv6Addr>().ok()?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => Some(p),
+            None if after.is_empty() => None,
+            _ => return None,
+        };
+        (format!("[{ip}]"), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (authority.to_string(), None),
+        }
+    };
+    if host.is_empty() || (!host.starts_with('[') && host.contains(':')) {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    let port = match port {
+        None => None,
+        Some(p) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let n: u16 = p.parse().ok()?;
+            (n != 443).then_some(n)
+        }
+    };
+    Some(match port {
+        Some(p) => format!("https://{host}:{p}"),
+        None => format!("https://{host}"),
+    })
 }
 
 /// Whether the pane may navigate to `url` in place: its own origin (the manifest's page) or
@@ -387,6 +418,13 @@ impl OfficeHost for Host {
     fn cancel_eval(&mut self, _key: &str, id: u64) {
         self.0.borrow_mut().evals.cancel(id);
     }
+    fn unavailable(&self) -> Option<String> {
+        self.0
+            .borrow()
+            .library
+            .is_none()
+            .then(|| "Office add-ins can't start: the Office.js build is missing next to the app (run `cargo xtask office-js`).".to_string())
+    }
     fn reply(&mut self, key: &str, json: &str) {
         self.call(key, "__craftOfficeReply", json);
     }
@@ -438,6 +476,17 @@ mod tests {
         assert!(!super::allowed_navigation(&origin, "https://addin.example.evil.test/"));
         assert!(!super::allowed_navigation(&origin, "http://addin.example/"));
         assert!(!super::allowed_navigation(&origin, "file:///etc/passwd"));
+    }
+
+    #[test]
+    fn origins_compare_after_canonicalizing_ports_and_ipv6() {
+        let padded = super::https_origin("https://addin.example:00443/pane.html").unwrap();
+        assert_eq!(padded, "https://addin.example");
+        assert!(super::allowed_navigation(&padded, "https://addin.example/next"));
+        assert_eq!(super::https_origin("https://[0:0:0:0:0:0:0:1]:443/x"), Some("https://[::1]".into()));
+        assert!(super::allowed_navigation("https://[::1]", "https://[0:0:0:0:0:0:0:1]/next"));
+        assert_eq!(super::https_origin("https://addin.example:08443/x"), Some("https://addin.example:8443".into()));
+        assert_ne!(super::https_origin("https://addin.example:8443/x"), super::https_origin("https://addin.example/x"));
     }
 
     #[test]

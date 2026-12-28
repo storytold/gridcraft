@@ -566,6 +566,9 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             if app.services.office.is_none() {
                 return err("Office add-ins need the GridCraft desktop app on macOS or Windows");
             }
+            if let Some(msg) = app.services.office.as_ref().and_then(|h| h.unavailable()) {
+                return err(msg);
+            }
             match app.run("plugins.run", json!({"plugin": plugin, "command": command})) {
                 Ok(mut r) => {
                     if let Some(o) = r.as_object_mut() {
@@ -615,6 +618,7 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
     // evaluation is not timed out because no paint came to run `office_pane::pump`.
     crate::office_pane::pump(app);
     crate::office_pane::finish_evals(app, crate::monotonic_ms());
+    crate::office_pane::schedule_calls(app, ctx);
     if app.office.evals.waiting() {
         ctx.request_repaint_after(std::time::Duration::from_millis(20));
     }

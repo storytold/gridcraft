@@ -66,7 +66,7 @@ pub(crate) fn scripts_snapshot(wb: &Workbook) -> Json {
 /// an [`crate::io::ScriptSandbox`] (file access refused whatever the parameter is called) and
 /// [`run_script`] drops any `OpenUrl` request a step raises.
 fn denied_script_step(id: &str, params: &Json) -> Option<String> {
-    if id.starts_with("file.") || id.starts_with("link.") || id.starts_with("plugins.") {
+    if id.starts_with("file.") || id.starts_with("link.") || id.starts_with("plugins.") || id.starts_with("collab.") {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }
     // Scripts are scoped to their workbook: a step that switches the active window would
@@ -186,4 +186,18 @@ pub(super) fn delete_script(s: &mut Session, p: &Json) -> Result<Json> {
         stash_set(&mut cx.wb, SCRIPTS_NAME, &all);
         Ok(Json::Null)
     })
+}
+
+#[cfg(test)]
+mod denied_step_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn collab_and_macro_consent_steps_are_refused_in_scripts() {
+        for id in ["collab.share", "collab.join", "collab.leave", "developer.enableMacros", "developer.macroSecurity"] {
+            assert!(denied_script_step(id, &json!({})).is_some(), "{id} must be refused in a stored script");
+        }
+        assert!(denied_script_step("cell.set", &json!({"cell": "A1"})).is_none());
+    }
 }

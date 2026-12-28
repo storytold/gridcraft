@@ -370,6 +370,7 @@ impl World {
                 Action::Shell(m) => c.shell.push(m),
                 Action::Notice { text, .. } => c.notices.push(text),
                 Action::Alert(t) => c.alerts.push(t),
+                Action::Download { .. } => {}
             }
         }
         moved
@@ -1238,4 +1239,27 @@ fn helpers() {
     assert_eq!(origin("https://Live.Test:8443/api/v1?x"), Some("https://live.test:8443".into()));
     assert_eq!(origin("nope"), None);
     assert_eq!(LiveClient::hello()["type"], "craft-live:hello");
+}
+
+#[test]
+fn an_expired_edit_is_downloaded_instead_of_closed_away() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A1", "unsaved before expiry");
+    w.drop_conn(ada, 4401);
+    w.settle();
+    let c = w.c(ada);
+    assert_eq!(c.live.phase(), Phase::Ended);
+    c.live.take_actions();
+    c.live.close(&mut c.s, true);
+    assert_eq!(c.live.phase(), Phase::Ended, "the document stays open while unsaved edits remain");
+    assert!(!shell_types(c).contains(&"craft-live:close".to_string()));
+    c.live.save_now(&mut c.s);
+    assert!(
+        c.live.take_actions().iter().any(|a| matches!(a, Action::Download { .. })),
+        "saving after expiry offers the edits as a local workbook download"
+    );
+    c.live.close(&mut c.s, true);
+    assert_eq!(c.live.phase(), Phase::Closed, "after the local download the close proceeds");
 }

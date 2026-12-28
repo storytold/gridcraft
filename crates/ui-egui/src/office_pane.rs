@@ -43,6 +43,10 @@ pub trait OfficeHost {
     fn discard_messages(&mut self, key: &str) {
         let _ = key;
     }
+    /// Why add-in pages can't start on this host (for example a missing Office.js build), if so.
+    fn unavailable(&self) -> Option<String> {
+        None
+    }
     /// Answers the page for `key` (`__craftOfficeReply(json)`).
     fn reply(&mut self, key: &str, json: &str);
     /// Calls the library's `globalThis.<entry>(json)` in the page for `key`
@@ -584,11 +588,26 @@ fn answer(app: &mut SheetApp, plugin: Option<&str>, text: &str) -> Json {
     reply
 }
 
+/// Schedules a repaint at the earliest pending function-command deadline so an idle window still
+/// expires and reports a call the page never completed.
+pub fn schedule_calls(app: &SheetApp, ctx: &egui::Context) {
+    if let Some(c) = app.office.calls.iter().min_by(|a, b| a.asked_ms.partial_cmp(&b.asked_ms).unwrap_or(std::cmp::Ordering::Equal)) {
+        let left = (c.asked_ms + FUNCTION_TIMEOUT_MS - crate::monotonic_ms()).max(0.0);
+        ctx.request_repaint_after(std::time::Duration::from_millis(left as u64).min(std::time::Duration::from_millis(250)));
+    }
+}
+
 /// The task pane: the add-in's title (a tab per open pane) and its page.
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     // Native web views are parented to the root window only; panes drawn in another viewport
     // must not hide or move the root pane's native view.
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+        return;
+    }
+    if let Some(msg) = app.services.office.as_ref().and_then(|h| h.unavailable()) {
+        if app.message.as_ref().is_none_or(|(_, m)| m != &msg) {
+            app.alert(msg);
+        }
         return;
     }
     // Plugins that were unloaded or turned off take their panes with them.

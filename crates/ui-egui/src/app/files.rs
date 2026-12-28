@@ -52,13 +52,26 @@ impl SheetApp {
         if let Some((plugin, r)) = crate::plugin_ui::take_pending_follow(&mut self.pending_plugin_follow, path) {
             crate::plugin_ui::follow_after_open(self, &plugin, &r);
         }
-        self.show_open_warnings(r);
+        self.show_open_warnings_named(r, path);
+    }
+
+    /// Prefixes an open warning with the file it describes, so a deferred continuation that
+    /// activates another workbook cannot make the notice look like it belongs to that one.
+    fn with_opened(opened: Option<&str>, text: String) -> String {
+        match opened {
+            Some(path) if !path.is_empty() => format!("{}: {text}", path.rsplit(['/', '\\']).next().unwrap_or(path)),
+            _ => text,
+        }
     }
 
     /// Turns the `warnings` a `file.open` result carries into an info-bar notice, choosing the
     /// most important one (a preserved VBA project outranks, say, a skipped optional part).
     /// Kept deliberately generic: any open-time warning can reach the user this way.
     pub fn show_open_warnings(&mut self, r: &Json) {
+        self.show_open_warnings_named(r, None);
+    }
+
+    fn show_open_warnings_named(&mut self, r: &Json, opened: Option<&str>) {
         // The opened workbook's window shows them, however it was opened (a script may have run
         // `file.open` on the session directly).
         self.follow_active_window();
@@ -78,16 +91,19 @@ impl SheetApp {
             let dropped = vba.iter().any(|m| m.contains("dropped"));
             let text = if dropped {
                 "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file."
+                    .to_string()
             } else {
-                "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them."
+                "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them.".to_string()
             };
-            self.notice = Some(Notice { text: text.into(), kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
+            let text = Self::with_opened(opened, text);
+            self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
         } else {
             let text = if msgs.len() == 1 {
                 msgs[0].to_string()
             } else {
                 format!("{} items in this file were handled differently. First: {}", msgs.len(), msgs[0])
             };
+            let text = Self::with_opened(opened, text);
             self.notice = Some(Notice { text, kind: NoticeKind::Info, action: None });
         }
     }
@@ -120,7 +136,7 @@ impl SheetApp {
                 // A file picked from File › Open (web) arrives here: show it, not the Backstage.
                 Ok(r) => {
                     self.backstage = None;
-                    self.show_open_warnings(&r);
+                    self.show_open_warnings_named(&r, Some(&name));
                 }
                 Err(e) if e.contains(gridcraft_engine::io::PASSWORD_REQUIRED) => {
                     self.backstage = None;

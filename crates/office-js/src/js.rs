@@ -249,7 +249,13 @@ static RANGE_FONT_FIELDS: &[Field] = &[
     Field::Scalar("name"),
 ];
 static RANGE_FILL_FIELDS: &[Field] = &[Field::Scalar("color")];
-static RANGE_FORMAT_FIELDS: &[Field] = &[Field::Nested("font", RANGE_FONT_FIELDS), Field::Nested("fill", RANGE_FILL_FIELDS)];
+static RANGE_FORMAT_FIELDS: &[Field] = &[
+    Field::Nested("font", RANGE_FONT_FIELDS),
+    Field::Nested("fill", RANGE_FILL_FIELDS),
+    Field::Scalar("horizontalAlignment"),
+    Field::Scalar("verticalAlignment"),
+    Field::Scalar("wrapText"),
+];
 static RANGE_FIELDS: &[Field] =
     &[Field::Scalar("values"), Field::Scalar("formulas"), Field::Scalar("numberFormat"), Field::Nested("format", RANGE_FORMAT_FIELDS)];
 static WORKSHEET_FIELDS: &[Field] = &[Field::Scalar("name")];

@@ -393,6 +393,11 @@ pub enum Action {
     },
     /// A message box: something the person must know (the session ended).
     Alert(String),
+    /// A local workbook download (the editing session expired before unsaved edits were saved).
+    Download {
+        name: String,
+        bytes: Vec<u8>,
+    },
 }
 
 /// Where the client is.
@@ -1192,6 +1197,30 @@ impl LiveClient {
             self.notice("warning", "You can view this workbook, not save it");
             return;
         }
+        if self.phase == Phase::Ended {
+            // The session expired: Nextcloud will not accept saves, so offer the edits as a local
+            // download instead of silently doing nothing.
+            let uid = self.doc;
+            let dirty = self.modified == Some(true) || self.has_unsaved_changes(s);
+            if !dirty {
+                self.notice("info", "The editing session ended; there is nothing to save");
+                return;
+            }
+            let Some(d) = uid.and_then(|uid| s.docs.iter_mut().find(|d| d.uid == uid)) else {
+                self.notice("warning", "The editing session ended; close to discard your changes");
+                return;
+            };
+            let name = self.cfg.name.clone();
+            match crate::io::save_bytes_as(&d.wb, &name, crate::io::FileKind::Xlsx) {
+                Ok(bytes) => {
+                    d.saved = d.wb.clone();
+                    self.actions.push(Action::Download { name, bytes });
+                    self.notice("warning", "The editing session ended: your changes were downloaded locally instead of saved to Nextcloud");
+                }
+                Err(e) => self.notice("error", format!("The editing session ended and your changes couldn't be written locally: {e}")),
+            }
+            return;
+        }
         if self.phase != Phase::Live {
             return;
         }
@@ -1234,6 +1263,12 @@ impl LiveClient {
                 // The connection is down, so there is no room save to wait for. Keep the
                 // document (and its offline edits) open until it can be saved.
                 self.notice("warning", "Offline: reconnect before closing with unsaved changes");
+                self.close_tells_shell = false;
+            }
+            Phase::Ended if (self.modified == Some(true) || self.has_unsaved_changes(s)) && !self.cfg.view_only => {
+                // The session expired: the server can't save these edits, so don't let the shell
+                // close the document away; the person can download a local copy first.
+                self.notice("warning", "The editing session ended: save a local copy of your changes before closing");
                 self.close_tells_shell = false;
             }
             _ => self.finish_close(s),

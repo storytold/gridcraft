@@ -417,7 +417,7 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
             });
             if !editable {
                 ui.label(RichText::new("This workbook's ribbon came from another program with more than buttons: its buttons run, but GridCraft doesn't change it.").weak());
-                if ui.button("Close").clicked() {
+                if ui.button(&close_label).clicked() {
                     close = true;
                 }
                 return;
@@ -826,6 +826,7 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                             e.current = 0;
                             e.text = e.modules.first().map(|m| m.source.clone()).unwrap_or_default();
                             e.dirty = e.modules.first().is_some_and(|m| m.dirty);
+                            e.error = None;
                         }
                         Err(err) => e.error = Some(err),
                     }

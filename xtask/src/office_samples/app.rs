@@ -203,8 +203,8 @@ impl Process {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let _ = self.child.kill();
-        let msg = format!("{what} (still running: killed); see {}", self.log.display());
+        let cleanup = self.terminate().err().map(|e| format!("; cleanup: {e}")).unwrap_or_default();
+        let msg = format!("{what} (still running: killed{cleanup}); see {}", self.log.display());
         self.dead = Some(msg.clone());
         self.conn = None;
         CallError::Crashed(msg)

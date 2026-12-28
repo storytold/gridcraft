@@ -388,7 +388,7 @@ pub fn share_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
     ui.painter().text(pos2(rect.left() + 27.0, rect.center().y), Align2::LEFT_CENTER, &label, font, t.text);
     let accessible = state.label(app.ui.language);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible));
-    let resp = resp.on_hover_text(state.says());
+    let resp = resp.on_hover_text(app.ui.language.tr(state.says()));
     if state == ShareState::Off {
         if resp.clicked() {
             app.open_dialog("collabShare", json!({"mode": "share"}));
@@ -417,26 +417,31 @@ fn session_popover(app: &mut SheetApp, ui: &mut Ui, state: ShareState) {
     let joining = room.joining;
     let view_only = room.view_only;
     ui.set_min_width(240.0);
-    let title = if title.is_empty() { "Live session".to_string() } else { title };
+    let lang = app.ui.language;
+    let title = if title.is_empty() { lang.tr("Live session").to_string() } else { title };
     ui.add(egui::Label::new(egui::RichText::new(&title).font(theme::ui_bold(13.0)).color(t.text)).truncate()).on_hover_text(&title);
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(10.0, 14.0), egui::Sense::hover());
         ui.painter().circle_filled(r.center(), 4.0, state.color(&t));
         let what = match state {
-            _ if joining => "Joining…",
-            ShareState::Online => "Live",
-            ShareState::Connecting => "Connecting…",
-            _ => "Offline: editing goes on here",
+            _ if joining => lang.tr("Joining…"),
+            ShareState::Online => lang.tr("Live"),
+            ShareState::Connecting => lang.tr("Connecting…"),
+            _ => lang.tr("Offline: editing goes on here"),
         };
         ui.label(egui::RichText::new(what).font(theme::ui_font(12.5)).color(t.text_dim));
     });
-    ui.label(egui::RichText::new(format!("Room {room_id} · {transport}")).font(theme::ui_font(11.5)).color(t.text_dim));
-    let mut notes = vec![];
+    ui.label(
+        egui::RichText::new(lang.tr_fill("Room {room} · {transport}", &[("room", &room_id), ("transport", &transport)]))
+            .font(theme::ui_font(11.5))
+            .color(t.text_dim),
+    );
+    let mut notes: Vec<&str> = vec![];
     if encrypted {
-        notes.push("Encrypted end to end");
+        notes.push(lang.tr("Encrypted end to end"));
     }
     if view_only {
-        notes.push("You can view, not edit");
+        notes.push(lang.tr("You can view, not edit"));
     }
     if !notes.is_empty() {
         ui.label(egui::RichText::new(notes.join(" · ")).font(theme::ui_font(11.5)).color(t.text_dim));
@@ -449,7 +454,11 @@ fn session_popover(app: &mut SheetApp, ui: &mut Ui, state: ShareState) {
     }
     ui.separator();
     let everyone = people(app);
-    ui.label(egui::RichText::new(format!("In this session ({})", everyone.len())).font(theme::ui_font(11.5)).color(t.text_dim));
+    ui.label(
+        egui::RichText::new(lang.tr_fill("In this session ({count})", &[("count", &everyone.len().to_string())]))
+            .font(theme::ui_font(11.5))
+            .color(t.text_dim),
+    );
     let mut clicked = None;
     egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
         for p in &everyone {
@@ -471,19 +480,29 @@ fn session_popover(app: &mut SheetApp, ui: &mut Ui, state: ShareState) {
     });
     ui.separator();
     if let Some(link) = app.collab_invites.get(&key).cloned()
-        && ui.button(app.ui.language.tr("Copy invitation")).on_hover_text("Copy the invitation link the add-in made, to send to others").clicked()
+        && ui
+            .button(app.ui.language.tr("Copy invitation"))
+            .on_hover_text(app.ui.language.tr("Copy the invitation link the add-in made, to send to others"))
+            .clicked()
     {
         ui.ctx().copy_text(link);
-        app.status_message = Some(("Invitation copied".into(), crate::monotonic_ms()));
+        app.status_message = Some((app.ui.language.tr("Invitation copied").to_string(), crate::monotonic_ms()));
     }
     if host.is_some() {
         // The hosting page owns the session: closing the document is how one leaves it.
         if app.services.close.is_some()
-            && ui.button(app.ui.language.tr("Close")).on_hover_text("Close the document (changes are saved in Nextcloud)").clicked()
+            && ui
+                .button(app.ui.language.tr("Close"))
+                .on_hover_text(app.ui.language.tr("Close the document (changes are saved in Nextcloud)"))
+                .clicked()
         {
             app.run_or_alert("file.close", json!({}));
         }
-    } else if ui.button(app.ui.language.tr("Leave")).on_hover_text("Leave the live session (the workbook stays open with every edit)").clicked() {
+    } else if ui
+        .button(app.ui.language.tr("Leave"))
+        .on_hover_text(app.ui.language.tr("Leave the live session (the workbook stays open with every edit)"))
+        .clicked()
+    {
         app.run_or_alert("collab.leave", json!({}));
     }
     if let Some(p) = clicked {
@@ -667,10 +686,8 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
     if transports.is_empty() {
         ui.label(egui::RichText::new(lang.tr("A live session needs an add-in")).font(theme::ui_bold(14.0)).color(t.text));
         ui.add_space(4.0);
-        ui.label(
-            "Several people can edit this workbook at the same time, each in their own GridCraft. A live-session add-in \
-             carries the edits between you (through an MQTT broker, a relay or a server); GridCraft merges them. No such add-in is installed.",
-        );
+        ui.label(lang.tr("Several people can edit this workbook at the same time, each in their own GridCraft. A live-session add-in \
+             carries the edits between you (through an MQTT broker, a relay or a server); GridCraft merges them. No such add-in is installed."));
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -684,7 +701,7 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let add_ins = ui
                 .add(egui::Button::new(egui::RichText::new(format!("  {}  ", lang.tr("Add-ins…"))).color(t.on_accent)).fill(t.accent))
-                .on_hover_text("Automate › Add-ins: install an add-in from GitHub or a folder");
+                .on_hover_text(lang.tr("Automate › Add-ins: install an add-in from GitHub or a folder"));
             if add_ins.clicked() {
                 *open = false;
                 app.open_dialog("addIns", json!({}));
@@ -696,9 +713,9 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
         return;
     }
     ui.label(if join {
-        "Join a live session someone shared with you. GridCraft opens it in a new workbook."
+        lang.tr("Join a live session someone shared with you. GridCraft opens it in a new workbook.")
     } else {
-        "Edit this workbook with other people, live. The add-in carries the edits; with a room key they're encrypted end to end."
+        lang.tr("Edit this workbook with other people, live. The add-in carries the edits; with a room key they're encrypted end to end.")
     });
     ui.add_space(6.0);
     // The transport.

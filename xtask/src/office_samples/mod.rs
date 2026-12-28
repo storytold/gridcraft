@@ -129,6 +129,8 @@ pub struct Run<'a> {
     samples: Option<&'a Path>,
     out: &'a Path,
     poll_ms: u64,
+    /// The deadline of the current `wait`, so evaluations fit inside it.
+    deadline: Option<std::time::Instant>,
     checks: Vec<CheckResult>,
     screenshots: Vec<String>,
     skipped: Option<String>,
@@ -193,25 +195,40 @@ impl Run<'_> {
 
     /// `office.eval` in `pane`.
     pub fn eval(&mut self, pane: &str, script: &str) -> Result<Result<Json, String>, Abort> {
-        self.call("office.eval", json!({"pane": pane, "script": script, "timeoutMs": 10_000}))
+        let ms = self.deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()).as_millis().clamp(1, 10_000) as u64).unwrap_or(10_000);
+        self.call("office.eval", json!({"pane": pane, "script": script, "timeoutMs": ms}))
     }
 
     /// Calls `f` until it answers `Some` or `ms` milliseconds have elapsed, including the time
     /// each call takes. A result that arrives after the deadline counts as a timeout.
     pub fn wait<T>(&mut self, ms: u64, mut f: impl FnMut(&mut Self) -> Result<Option<T>, Abort>) -> Result<Option<T>, Abort> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        loop {
+        let mut dry_iterations = 0u32;
+        self.deadline = Some(deadline);
+        let result = loop {
+            if std::time::Instant::now() >= deadline {
+                break Ok(None);
+            }
+            // A zero poll interval is the in-process fake app: repeated polling changes nothing
+            // once it has stopped progressing, so bound the dry-run loop instead of spinning out
+            // the whole wall-clock deadline.
+            if self.poll_ms == 0 && dry_iterations >= 64 {
+                break Ok(None);
+            }
+            dry_iterations = dry_iterations.saturating_add(1);
             if let Some(v) = f(self)? {
-                return Ok((std::time::Instant::now() <= deadline).then_some(v));
+                break Ok((std::time::Instant::now() <= deadline).then_some(v));
             }
             if std::time::Instant::now() >= deadline {
-                return Ok(None);
+                break Ok(None);
             }
             if self.poll_ms > 0 {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 std::thread::sleep(std::time::Duration::from_millis(self.poll_ms).min(left));
             }
-        }
+        };
+        self.deadline = None;
+        result
     }
 
     /// The sample's manifest, in the samples checkout (as written when there is none: dry runs).
@@ -245,7 +262,11 @@ impl Run<'_> {
     /// What the page `pane` says when something didn't happen: the whole answer goes to
     /// `diagnostics/<scenario>-<n>.json`, a short version is returned for the report.
     pub fn diagnose(&mut self, pane: &str) -> Result<String, Abort> {
-        let v = match self.eval(pane, scenarios::DIAGNOSE)? {
+        // Diagnostics get their own bounded budget instead of silently extending a check.
+        let previous = self.deadline.replace(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        let eval = self.eval(pane, scenarios::DIAGNOSE);
+        self.deadline = previous;
+        let v = match eval? {
             Ok(v) => v,
             Err(e) => return Ok(format!("no diagnostics ({e})")),
         };
@@ -274,7 +295,8 @@ impl Run<'_> {
 /// Runs one scenario on `app`: its result, and whether the app is still usable.
 pub fn run_scenario(app: &mut dyn App, scenario: &'static Scenario, samples: Option<&Path>, out: &Path, poll_ms: u64) -> ScenarioResult {
     let started = std::time::Instant::now();
-    let mut run = Run { app, scenario, samples, out, poll_ms, checks: Vec::new(), screenshots: Vec::new(), skipped: None, diagnostics: 0 };
+    let mut run =
+        Run { app, scenario, samples, out, poll_ms, deadline: None, checks: Vec::new(), screenshots: Vec::new(), skipped: None, diagnostics: 0 };
     let mut crashed = None;
     if scenario.manifest.is_none() {
         run.skip_rest(scenario.about);

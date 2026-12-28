@@ -568,6 +568,9 @@ pub struct Replica {
     unresolved: HashSet<String>,
     /// Stable runtime sheet uid remembered by room sheet id (survives delete+undo).
     sheet_uids: HashMap<String, u64>,
+    /// Bytes of recent updates whose cross-client dependencies are still missing in Yrs's pending
+    /// store; bounded so repeated updates cannot grow memory without limit.
+    pending_bytes: usize,
     /// The sheet being read (for `unresolved`).
     reading: String,
     /// Updates waiting for earlier ones ([`Replica::apply_update`]).
@@ -678,6 +681,7 @@ impl Replica {
             keys_by_id: HashMap::new(),
             unresolved: HashSet::new(),
             sheet_uids: HashMap::new(),
+            pending_bytes: 0,
             reading: String::new(),
             held: Vec::new(),
             held_bytes: 0,
@@ -1561,6 +1565,12 @@ impl Replica {
             return Ok(());
         }
         self.validate_metadata(update)?;
+        // An update from a client whose own clocks are in sync can still depend on another
+        // client's missing blocks; Yrs keeps those in its own pending store, outside `held`.
+        if self.doc.transact().has_missing_updates() && self.pending_bytes.saturating_add(update.len()) > MAX_HELD_BYTES {
+            self.repair.merge(end_clocks(update));
+            return Err(CollabError::TooLarge { size: update.len(), limit: MAX_HELD_BYTES });
+        }
         if let Err(e) = self.integrate(u) {
             self.rebuild_shadow();
             return Err(e);
@@ -1583,6 +1593,11 @@ impl Replica {
                 self.rebuild_shadow();
                 log::warn!("collab: a held update failed: {e}");
             }
+        }
+        if self.doc.transact().has_missing_updates() {
+            self.pending_bytes = self.pending_bytes.saturating_add(update.len());
+        } else {
+            self.pending_bytes = 0;
         }
         Ok(())
     }
@@ -2235,8 +2250,10 @@ fn read_book<R: ReadTxn>(txn: &R, book: &MapRef, wb: &mut Workbook, sheet_ids: &
     book_fields!(r);
 }
 
-/// Pairs `cur`'s sheets with `base`'s: the same name, else, when as many sheets went as came,
-/// in order (renames).
+/// Pairs `cur`'s sheets with `base`'s by runtime identity only: the same `Arc`, else the same
+/// runtime `SheetUid` (which renames, moves and copies keep). A sheet with no matching identity
+/// is new and gets a fresh shared id; names and positions are never identities (a new sheet with
+/// a deleted sheet's name is not that sheet).
 fn match_sheets(base: &Workbook, cur: &Workbook) -> Vec<Option<usize>> {
     let mut out: Vec<Option<usize>> = vec![None; cur.sheets.len()];
     let mut used = vec![false; base.sheets.len()];
@@ -2253,25 +2270,11 @@ fn match_sheets(base: &Workbook, cur: &Workbook) -> Vec<Option<usize>> {
         if out.get(i).copied().flatten().is_some() {
             continue;
         }
-        if let Some(j) = base.sheets.iter().enumerate().position(|(j, b)| !used[j] && b.uid.get() == s.uid.get()) {
+        if s.uid.get() != 0
+            && let Some(j) = base.sheets.iter().enumerate().position(|(j, b)| !used[j] && b.uid.get() == s.uid.get())
+        {
             out[i] = Some(j);
             used[j] = true;
-        }
-    }
-    for (i, s) in cur.sheets.iter().enumerate() {
-        if out.get(i).copied().flatten().is_some() {
-            continue;
-        }
-        if let Some(j) = base.sheets.iter().enumerate().position(|(j, b)| !used[j] && b.name.eq_ignore_ascii_case(&s.name)) {
-            out[i] = Some(j);
-            used[j] = true;
-        }
-    }
-    let left_cur: Vec<usize> = (0..cur.sheets.len()).filter(|i| out[*i].is_none()).collect();
-    let left_base: Vec<usize> = (0..base.sheets.len()).filter(|j| !used[*j]).collect();
-    if left_cur.len() == left_base.len() {
-        for (i, j) in left_cur.into_iter().zip(left_base) {
-            out[i] = Some(j);
         }
     }
     out
@@ -2481,5 +2484,21 @@ mod meta_validation_tests {
         assert!(!update.windows(4).any(|w| w == b"meta"), "the regression update must not contain the raw parent name");
         assert!(matches!(r.apply_update(&update), Err(CollabError::Mismatch { .. })));
         assert_eq!(r.check_meta(), Ok(true), "the shared document must be unchanged");
+    }
+}
+
+#[cfg(test)]
+mod sheet_matching_tests {
+    use super::*;
+    use gridcraft_model::{Sheet, Workbook};
+
+    #[test]
+    fn sheets_match_by_runtime_identity_only() {
+        let base = Workbook { sheets: vec![Arc::new(Sheet::new("Sheet1")), Arc::new(Sheet::new("Sheet2"))], ..Default::default() };
+        let kept = base.sheets[1].clone();
+        let cur = Workbook { sheets: vec![Arc::new(Sheet::new("Sheet1")), kept.clone()], ..Default::default() };
+        assert_eq!(match_sheets(&base, &cur), vec![None, Some(1)]);
+        let renamed = Workbook { sheets: vec![kept], ..Default::default() };
+        assert_eq!(match_sheets(&base, &renamed), vec![Some(1)]);
     }
 }

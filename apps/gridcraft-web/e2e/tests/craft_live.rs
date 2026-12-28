@@ -24,11 +24,28 @@ fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-fn temp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("gridcraft-e2e-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+/// A unique test directory removed when the test exits.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> TempDir {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "gridcraft-e2e-{name}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        TempDir(d)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// A workbook as Nextcloud holds it: A1 "Item", B1 "Cost", B2 12.
@@ -205,20 +222,18 @@ struct Env {
     http: reqwest::Client,
     file: u64,
     _server: craft_live::Running,
+    _data: TempDir,
 }
 
 impl Env {
     async fn new(name: &str, bytes: &[u8]) -> Env {
         let fake = FakeNextcloud::start().await;
-        let data = temp(name);
-        let port = free_port();
-        let apps = data.join("apps-gridcraft");
+        let data = TempDir::new(name);
+        let apps = data.0.join("apps-gridcraft");
         std::fs::create_dir_all(&apps).unwrap();
         std::fs::write(apps.join("index.html"), "<!doctype html><title>GridCraft</title>").unwrap();
         let mut cfg = Config {
-            listen: format!("127.0.0.1:{port}"),
-            public_url: format!("http://127.0.0.1:{port}"),
-            data_dir: data.join("data"),
+            data_dir: data.0.join("data"),
             wopi_hosts: vec![fake.base()],
             proof_keys: true,
             ..Config::default()
@@ -229,14 +244,30 @@ impl Env {
         cfg.autosave.idle_secs = 3600;
         cfg.autosave.max_secs = 3600;
         cfg.autosave.last_editor_idle_secs = 3600.0;
-        cfg.validate().unwrap();
-        let public_url = cfg.public_url.clone();
-        let server = craft_live::start(cfg).await.unwrap();
+        // A port picked and dropped just before start can be taken by another process: retry.
+        let mut started = None;
+        let mut public_url = String::new();
+        let mut last_err = None;
+        for _ in 0..5 {
+            let port = free_port();
+            cfg.listen = format!("127.0.0.1:{port}");
+            cfg.public_url = format!("http://127.0.0.1:{port}");
+            cfg.validate().unwrap();
+            match craft_live::start(cfg.clone()).await {
+                Ok(server) => {
+                    public_url = cfg.public_url.clone();
+                    started = Some(server);
+                    break;
+                }
+                Err(e) => last_err = Some(e.to_string()),
+            }
+        }
+        let server = started.unwrap_or_else(|| panic!("craft-live couldn't start on a free port: {last_err:?}"));
         let http = reqwest::Client::new();
         let xml = http.get(format!("{public_url}/hosting/discovery")).send().await.unwrap().text().await.unwrap();
         fake.trust_discovery(&xml);
         let file = fake.add_file("ada", "/Budget.xlsx", bytes);
-        Env { fake, public_url, http, file, _server: server }
+        Env { fake, public_url, http, file, _server: server, _data: data }
     }
 
     /// Opens the editor page as Nextcloud does and reads the app frame's fragment from it.

@@ -41,6 +41,8 @@ const DENIED: &[(&str, &str)] = &[
     ("view.unhideWindow", "macros don't open, hide or show windows"),
     ("control.press", "macros don't press form controls"),
     ("office.sync", "macros don't drive Office add-in pages"),
+    ("developer.enableMacros", "macros don't change macro consent"),
+    ("developer.macroSecurity", "macros don't change macro security"),
 ];
 
 /// Commands under a denied prefix that only change the workbook.
@@ -116,6 +118,8 @@ mod tests {
             "view.hideWindow",
             "view.unhideWindow",
             "control.press",
+            "developer.enableMacros",
+            "developer.macroSecurity",
         ] {
             assert!(matches!(macro_policy(id, &none, Trust::Local), Policy::Deny(_)), "{id}");
             assert!(matches!(macro_policy(id, &path, Trust::FromFile), Policy::Deny(_)), "{id}");

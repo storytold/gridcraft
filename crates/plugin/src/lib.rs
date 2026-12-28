@@ -464,6 +464,9 @@ pub struct Plugin {
     /// The newest connection generation this plugin ever started (0 before the first). Kept
     /// while idle too, so pushes from a superseded or replaced process are told apart.
     latest_generation: std::sync::atomic::AtomicU64,
+    /// The connection generation whose failure was already counted, so its queued exit notice
+    /// does not count it again.
+    counted_failure_generation: std::sync::atomic::AtomicU64,
     /// Off: listed, but its functions, commands and ribbon and menu items are gone.
     enabled: std::sync::atomic::AtomicBool,
     /// Where it was installed from (`.craft-source.json`), for plugins installed from GitHub.
@@ -565,6 +568,7 @@ impl Plugin {
             cache: Mutex::new(HashMap::new()),
             invalidated: std::sync::atomic::AtomicU64::new(0),
             latest_generation: std::sync::atomic::AtomicU64::new(0),
+            counted_failure_generation: std::sync::atomic::AtomicU64::new(0),
             enabled: std::sync::atomic::AtomicBool::new(true),
             source: install::read_source(&dir),
             dir,
@@ -731,6 +735,8 @@ impl Plugin {
             // Only this process's outcome counts: a stop, unload or replacement moved the state on.
             if matches!(state, State::Running(cur) if Arc::ptr_eq(cur, running)) {
                 *failures += 1;
+                self.counted_failure_generation
+                    .store(self.latest_generation.load(std::sync::atomic::Ordering::SeqCst), std::sync::atomic::Ordering::SeqCst);
                 log::warn!("plugin {}: {} (failure {failures} of {MAX_FAILURES})", self.manifest.id, e.message);
                 *state = if *failures >= MAX_FAILURES {
                     self.mark_failed();
@@ -904,18 +910,32 @@ impl Plugin {
     /// Records a failure that happened outside a request (the process exited, a message was too
     /// long). The next use starts it again, until it failed too often.
     pub fn count_failure(&self, why: &str) {
+        self.count_failure_generation(why, 0);
+    }
+
+    /// Records an out-of-request failure for a connection generation. A stale generation (a
+    /// process a replacement already replaced) says nothing about the current one, and an exit
+    /// notice for a generation whose failed request was already counted does not count twice.
+    pub fn count_failure_generation(&self, why: &str, generation: u64) {
         let was_failed = self.failed();
-        self.count_failure_inner(why);
+        self.count_failure_inner(why, generation);
         if self.failed() != was_failed {
             refresh();
         }
     }
 
-    fn count_failure_inner(&self, why: &str) {
+    fn count_failure_inner(&self, why: &str, generation: u64) {
         let mut stopped = None;
         {
             let mut guard = lock(&self.state);
             let (state, failures) = &mut *guard;
+            if generation > 0 {
+                let latest = self.latest_generation.load(std::sync::atomic::Ordering::SeqCst);
+                if latest != generation || self.counted_failure_generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
+                    return;
+                }
+                self.counted_failure_generation.store(generation, std::sync::atomic::Ordering::SeqCst);
+            }
             *failures += 1;
             log::warn!("plugin {}: {why} (failure {failures} of {MAX_FAILURES})", self.manifest.id);
             if *failures >= MAX_FAILURES {
@@ -937,10 +957,14 @@ impl Plugin {
         self.latest_generation.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// The process exited on its own: it's started again on next use.
-    pub fn exited(&self) {
+    /// The process exited on its own: it's started again on next use. An exit notice from a
+    /// superseded generation is ignored under the state lock so a replacement stays running.
+    pub fn exited(&self, generation: u64) {
         let old = {
             let mut guard = lock(&self.state);
+            if generation > 0 && self.latest_generation.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                return;
+            }
             *lock(&self.notifier) = None;
             if matches!(guard.0, State::Running(_)) { std::mem::replace(&mut guard.0, State::Idle) } else { State::Idle }
         };
@@ -1698,7 +1722,12 @@ fn manifest_id(dir: &Path) -> Option<String> {
 }
 
 pub fn autoload_disabled(extra: &[PathBuf], disabled: &[String]) -> Vec<(PathBuf, Result<String, String>)> {
-    let mut dirs = discover(extra);
+    autoload_disabled_in(&discover(extra), disabled)
+}
+
+/// Loads only the plugins under `roots` (no `GRIDCRAFT_PLUGIN_PATH` discovery).
+fn autoload_disabled_in(roots: &[PathBuf], disabled: &[String]) -> Vec<(PathBuf, Result<String, String>)> {
+    let mut dirs = roots.to_vec();
     // A plugin the user turned off must be loaded (and turned off) before an enabled plugin
     // claiming the same function names, or install would reject it as a duplicate.
     dirs.sort_by_key(|dir| {

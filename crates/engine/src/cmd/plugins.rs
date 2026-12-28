@@ -621,6 +621,8 @@ fn forbidden_batch_command(id: &str) -> bool {
                 | "collab.share"
                 | "collab.leave"
                 | "automate.runScript"
+                | "developer.enableMacros"
+                | "developer.macroSecurity"
         )
 }
 
@@ -732,4 +734,17 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     }
     s.journal_paused = paused_before;
     Ok(out)
+}
+
+#[cfg(test)]
+mod forbidden_batch_tests {
+    use super::*;
+
+    #[test]
+    fn macro_consent_commands_are_refused_in_plugin_batches() {
+        for id in ["developer.enableMacros", "developer.macroSecurity", "collab.share", "file.open"] {
+            assert!(forbidden_batch_command(id), "{id} must not run from a plugin batch");
+        }
+        assert!(!forbidden_batch_command("cell.set"));
+    }
 }

@@ -249,8 +249,8 @@ fn insert_function(s: &mut Session, p: &Json) -> Result<Json> {
     }
 }
 
-/// Every function a formula can call: the built-in ones, then the enabled add-ins' (category
-/// `Add-ins`), which come and go as add-ins are loaded, unloaded and turned off.
+/// Every function a formula can call: the built-in ones, then the enabled add-ins' (API category
+/// `AddIn`, shown as **Add-ins** in the interface), which come and go as add-ins are loaded, unloaded and turned off.
 pub fn function_list() -> Vec<Json> {
     let mut v = builtin_function_list();
     v.extend(plugin_functions());

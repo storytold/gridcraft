@@ -155,7 +155,12 @@ fn main() -> ExitCode {
     while gridcraft_engine::plugin::events::pending() > 0 && std::time::Instant::now() < deadline {
         let _ = gridcraft_engine::plugin::events::wait_idle(std::time::Duration::from_secs(35));
     }
+    let pending = gridcraft_engine::plugin::events::pending();
     match r {
+        Ok(()) if pending > 0 => {
+            eprintln!("gridcraft-cli: {pending} plugin event(s) were not delivered before the deadline");
+            ExitCode::FAILURE
+        }
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("gridcraft-cli: {e}");

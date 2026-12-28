@@ -142,8 +142,13 @@ pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
                     obj.remove("open");
                 }
                 app.pending_plugin_follow = Some((plugin.to_string(), o.path.clone(), rest));
-            } else if app.pending_plugin_follow.as_ref().is_some_and(|(_, want, _)| *want == o.path) {
-                app.pending_plugin_follow = None;
+            } else {
+                if app.pending_plugin_follow.as_ref().is_some_and(|(_, want, _)| *want == o.path) {
+                    app.pending_plugin_follow = None;
+                }
+                if app.pending_doc_label.as_ref().is_some_and(|(want, _)| *want == o.path) {
+                    app.pending_doc_label = None;
+                }
             }
             return;
         }

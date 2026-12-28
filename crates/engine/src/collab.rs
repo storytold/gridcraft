@@ -1154,7 +1154,7 @@ fn send_awareness(s: &mut Session, force: bool) {
 }
 
 /// A plugin's process exited: its rooms go offline, and the plugin is idle again on next use.
-fn process_exited(s: &mut Session, plugin: &str, why: &str) -> bool {
+fn process_exited(s: &mut Session, plugin: &str, why: &str, generation: u64) -> bool {
     let mut any = false;
     let now = s.collab.now;
     for r in s.collab.rooms.iter_mut().filter(|r| r.plugin == plugin) {
@@ -1164,9 +1164,9 @@ fn process_exited(s: &mut Session, plugin: &str, why: &str) -> bool {
         any = true;
     }
     if let Some(p) = gridcraft_plugin::get(plugin) {
-        p.exited();
+        p.exited(generation);
         if any {
-            p.count_failure(why);
+            p.count_failure_generation(why, generation);
         }
     }
     any
@@ -1203,7 +1203,7 @@ fn handle(s: &mut Session, p: Pushed) -> bool {
             if generation > 0 && gridcraft_plugin::get(&p.plugin).map(|plugin| plugin.latest_generation()) != Some(generation) {
                 return false;
             }
-            return process_exited(s, &p.plugin, &why);
+            return process_exited(s, &p.plugin, &why, generation);
         }
         Incoming::Overlong => {
             if let Some(plugin) = gridcraft_plugin::get(&p.plugin) {

@@ -58,12 +58,28 @@ pub struct KeptReader {
     pivot_caches: Vec<(String, KeptSource)>,
     /// Package-root relationships (by id) whose content the model took over (the ribbon).
     pub modelled_roots: Vec<String>,
+    /// Package-root relationships, captured before optional parts could spend the read budget.
+    root_rels: Option<Result<Vec<PreservedRel>, String>>,
+    /// Workbook relationships, captured before optional parts could spend the read budget.
+    wb_rels: Option<Result<Vec<PreservedRel>, String>>,
 }
 
 impl KeptReader {
     /// Whether unmodelled content is kept for this package (not for Strict Open XML files).
     pub fn keeps(&self) -> bool {
         self.on
+    }
+
+    /// Reads the workbook's relationships now, before optional parts (ribbon, chat) can spend the
+    /// package read budget; [`KeptReader::workbook`] uses the captured copy and warns on failure.
+    pub fn capture_workbook_rels(&mut self, cx: &mut Ctx<'_>, wb_part: &str) {
+        if self.wb_rels.is_none() {
+            self.wb_rels = Some(raw_rels(cx, wb_part));
+        }
+    }
+
+    fn take_wb_rels(&mut self, cx: &mut Ctx<'_>, wb_part: &str) -> Result<Vec<PreservedRel>, String> {
+        self.wb_rels.take().unwrap_or_else(|| raw_rels(cx, wb_part))
     }
 
     pub fn new(cx: &mut Ctx<'_>) -> KeptReader {
@@ -76,13 +92,17 @@ impl KeptReader {
             parts_left: MAX_KEPT_PARTS,
             pivot_caches: vec![],
             modelled_roots: vec![],
+            root_rels: None,
+            wb_rels: None,
         };
-        if let Ok(root) = raw_rels(cx, "")
+        let root = raw_rels(cx, "");
+        if let Ok(root) = &root
             && root.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
         {
             k.on = false;
             k.strict = true;
         }
+        k.root_rels = Some(root);
         match cx.pkg.read_limited("[Content_Types].xml", MAX_META).ok().flatten().and_then(|b| xml::parse(&b).ok()) {
             Some(types) => {
                 for d in types.kids("Default") {
@@ -199,7 +219,13 @@ impl KeptReader {
     /// Package-root and workbook-level content.
     pub fn workbook(&mut self, cx: &mut Ctx<'_>, wb_part: &str, wb_xml: &xml::El, file_to_model: &[Option<usize>]) -> Option<Arc<Preserved>> {
         if !self.on {
-            let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
+            let wb_rels = match self.take_wb_rels(cx, wb_part) {
+                Ok(r) => r,
+                Err(e) => {
+                    cx.warn(format!("the workbook relationships couldn't be read: {e}"));
+                    Vec::new()
+                }
+            };
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
                 cx.warn(format!("chart sheet \"{}\" was skipped and is not kept on save", se.attr("name").unwrap_or("")));
             }
@@ -211,20 +237,29 @@ impl KeptReader {
         let mut p = Preserved::default();
         let mut seen = HashSet::new();
         // Package root: custom document properties, ribbon customisation, task panes.
-        if let Ok(root) = raw_rels(cx, "") {
-            let modelled = std::mem::take(&mut self.modelled_roots);
-            for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS) && !modelled.contains(&r.id)) {
-                let mut q = Preserved::default();
-                match self.keep(cx, &mut q, std::slice::from_ref(r), &mut seen) {
-                    Ok(()) => {
-                        p.parts.extend(q.parts);
-                        p.package_rels.extend(q.rels);
+        match self.root_rels.take().unwrap_or_else(|| raw_rels(cx, "")) {
+            Ok(root) => {
+                let modelled = std::mem::take(&mut self.modelled_roots);
+                for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS) && !modelled.contains(&r.id)) {
+                    let mut q = Preserved::default();
+                    match self.keep(cx, &mut q, std::slice::from_ref(r), &mut seen) {
+                        Ok(()) => {
+                            p.parts.extend(q.parts);
+                            p.package_rels.extend(q.rels);
+                        }
+                        Err(why) => cx.warn(format!("{} was dropped: {why}", kind(&r.rel_type))),
                     }
-                    Err(why) => cx.warn(format!("{} was dropped: {why}", kind(&r.rel_type))),
                 }
             }
+            Err(e) => cx.warn(format!("the package relationships couldn't be read and unmodelled root content was dropped: {e}")),
         }
-        let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
+        let wb_rels = match self.take_wb_rels(cx, wb_part) {
+            Ok(r) => r,
+            Err(e) => {
+                cx.warn(format!("the workbook relationships couldn't be read and its unmodelled content was dropped: {e}"));
+                Vec::new()
+            }
+        };
         for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.warn(format!("{} part {} was dropped: {why}", kind(&r.rel_type), r.target));
