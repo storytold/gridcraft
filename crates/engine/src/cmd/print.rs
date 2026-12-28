@@ -261,7 +261,7 @@ fn render_pdf_with_image_budget(
             if !lay.settings.draft
                 && let Some(b) = &body
             {
-                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics, hf_room, &shape_bounds);
+                draw_objects(pg, objects::ObjectPass { wb, si: lay.sheet, sh, b, pics: &mut pics, hf_room, shape_bounds: &shape_bounds });
             }
             if lay.settings.headings {
                 let fill = [0xF2, 0xF2, 0xF2];

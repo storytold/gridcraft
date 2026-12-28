@@ -254,6 +254,34 @@ fn fitted_text_effects_measure_their_size_and_conversion_at_one_scale() {
 }
 
 #[test]
+fn painted_bounds_cover_the_maximum_bevel_fringe_reach() {
+    use gridcraft_model::{Anchor, Bevel3d, BevelPreset, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let shape = Shape {
+        id: 1,
+        kind: ShapeKind::WordArt,
+        anchor: Anchor::default(),
+        fill: Color::Rgb(0x336699),
+        line: Color::Auto,
+        text: "A".into(),
+        format: ShapeFormat {
+            three_d: Some(Shape3d {
+                format: Sp3d {
+                    bevel_top: Some(Bevel3d { width: 4.0, height: 4.0, preset: BevelPreset::Circle }),
+                    extrusion_height: Some(0.0),
+                    ..Default::default()
+                },
+                scene: None,
+            }),
+            ..ShapeFormat::default()
+        },
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    let (_, y0, _, _) = super::objects::painted_bounds(&shape, (100.0, 100.0, 400.0, 200.0), 1.0, 1.0, false);
+    assert!(y0 <= 93.75 && y0 >= 93.0, "the 4 pt bevel fringe can reach 4*sqrt(1+1.2^2) ~ 6.25 sheet pixels: y0={y0}");
+}
+
+#[test]
 fn painted_bounds_are_cached_across_pages() {
     use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
     let mut s = s();

@@ -203,19 +203,22 @@ fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decode
     Some((rgba.into_raw(), pw, ph))
 }
 
+/// Per-layout arguments drawing floating objects on one page.
+pub(super) struct ObjectPass<'a> {
+    pub(super) wb: &'a Workbook,
+    pub(super) si: usize,
+    pub(super) sh: &'a Sheet,
+    pub(super) b: &'a Block,
+    pub(super) pics: &'a mut PicCache,
+    pub(super) hf_room: usize,
+    pub(super) shape_bounds: &'a [(f64, f64, f64, f64)],
+}
+
 /// Draws charts, pictures, shapes and sparklines overlapping the body block of a page.
 /// `pics` memoizes decoded pictures for the whole render (one page at a time draws each
 /// picture again, but the decode happens once).
-pub(super) fn draw_objects(
-    pg: &mut Page,
-    wb: &Workbook,
-    si: usize,
-    sh: &Sheet,
-    b: &Block,
-    pics: &mut PicCache,
-    hf_room: usize,
-    shape_bounds: &[(f64, f64, f64, f64)],
-) {
+pub(super) fn draw_objects(pg: &mut Page, pass: ObjectPass<'_>) {
+    let ObjectPass { wb, si, sh, b, pics, hf_room, shape_bounds } = pass;
     let block = b.range();
     let (sx0, sy0) = (sh.col_left(block.start.col), sh.row_top(block.start.row));
     let (sx1, sy1) = (sh.col_left(block.end.col.saturating_add(1)), sh.row_top(block.end.row.saturating_add(1)));
@@ -913,7 +916,7 @@ pub(super) fn painted_bounds(
         let mut reach = f64::from(depth.abs() * 1.1);
         let bevel = shp.format.three_d.as_ref().is_some_and(|td| td.format.bevel_top.is_some());
         if bevel && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) && !shp.text.is_empty() {
-            reach += 4.0 / f64::from(k).max(1e-6);
+            reach += 6.25 / f64::from(k).max(1e-6);
         }
         x0 -= reach;
         y0 -= reach;

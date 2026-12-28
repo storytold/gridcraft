@@ -825,6 +825,29 @@ fn default_zoom_from_command_search_opens_the_options_page_and_a_percent_sets_it
 }
 
 #[test]
+fn a_save_as_picker_refusal_keeps_the_draft_rule_title() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-saveas-draft-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Book.xlsx").to_string_lossy().into_owned();
+    let target = path.clone();
+    let mut h = harness(Services { pick_save: Some(Box::new(move |_| Some(target.clone()))), ..Default::default() });
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "Red"})).unwrap();
+    h.state_mut()
+        .run("data.validation", serde_json::json!({"range": "A1", "type": "list", "formula1": "\"Red,Green\"", "errorTitle": "Pick a colour"}))
+        .unwrap();
+    h.state_mut().run("selection.set", serde_json::json!({"range": "A1"})).unwrap();
+    h.key_press(egui::Key::F2);
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Text("Purple".into()));
+    h.run_steps(2);
+    h.state_mut().open_dialog("saveAs", serde_json::json!({}));
+    let (title, _) = h.state().message.clone().expect("the refused draft is reported");
+    assert_eq!(title, "Pick a colour", "the Save As picker path keeps the rule title instead of replacing it");
+    assert!(!std::path::Path::new(&path).exists(), "nothing was written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_draft_its_workbook_refuses_stops_the_switch_and_stays_open() {
     let mut h = harness(Services::default());
     let book1 = typing_in_book1_then_new(&mut h);

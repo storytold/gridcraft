@@ -248,7 +248,15 @@ fn shape_text_layout(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::S
 /// its glyph outlines extruded instead, so no gray card appears where Excel shows only letters.
 /// Returns the glyph-path bevel rim strokes to paint after the text pass — the rim sits on the
 /// letter faces, which that pass draws.
-fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32, fill: Color32) -> Vec<egui::Shape> {
+fn paint_wordart_extrusion(
+    p: &Painter,
+    wb: &Workbook,
+    sp: &gridcraft_engine::model::Shape,
+    r: Rect,
+    z: f32,
+    fill: Color32,
+    paint_glyphs: bool,
+) -> Vec<egui::Shape> {
     use craft_drawingml::chart3d::render;
     let Some(td) = &sp.format.three_d else { return Vec::new() };
     // The extruder works in the outline's units (screen pixels here), so model-point bevel
@@ -334,6 +342,9 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
         return Vec::new();
     }
     // Fill-less WordArt: extrude the letters' contours, then the text pass paints their fronts.
+    if !paint_glyphs {
+        return Vec::new();
+    }
     let text = shape_text_layout(p, wb, sp, r, z);
     let mut glyphs = Vec::new();
     for row in &text.galley.rows {
@@ -518,16 +529,18 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
 }
 
 /// A rectangle or text box's flat paint.
+#[derive(Clone, Copy)]
 struct BoxPaint {
     fill: Color32,
     line: Color32,
     stroke_w: f32,
+    editing: bool,
 }
 
 /// A rectangle or text box: its flat fill/border, replaced by the projected card when a camera
 /// rotation draws one, plus a text box's 3-D letters (their rim returns for the text pass).
 fn paint_box_shape(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32, paint: BoxPaint) -> Vec<egui::Shape> {
-    let BoxPaint { fill, line, stroke_w } = paint;
+    let BoxPaint { fill, line, stroke_w, .. } = paint;
     // A rotated 3-D TextBox's front is painted by the projected card; painting the original
     // rectangle too leaves its flat fill and border beside the solid.
     let projected_card = sp.kind == ShapeKind::TextBox
@@ -542,30 +555,18 @@ fn paint_box_shape(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sha
         p.rect_filled(r, 0.0, fill);
         p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
     }
-    if sp.kind == ShapeKind::TextBox && sp.format.three_d.is_some() {
-        paint_textbox_3d(p, wb, sp, r, z, fill, Stroke::new(stroke_w, line))
-    } else {
-        Vec::new()
-    }
+    if sp.kind == ShapeKind::TextBox && sp.format.three_d.is_some() { paint_textbox_3d(p, wb, sp, r, z, paint) } else { Vec::new() }
 }
 
 /// A text box's 3-D form: the extruded card/letters plus, for a camera rotation, the projected
 /// frame (the card faces themselves have no stroke).
-fn paint_textbox_3d(
-    p: &Painter,
-    wb: &Workbook,
-    sp: &gridcraft_engine::model::Shape,
-    r: Rect,
-    z: f32,
-    fill: Color32,
-    stroke: Stroke,
-) -> Vec<egui::Shape> {
-    let mut rim = paint_wordart_extrusion(p, wb, sp, r, z, fill);
+fn paint_textbox_3d(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32, paint: BoxPaint) -> Vec<egui::Shape> {
+    let mut rim = paint_wordart_extrusion(p, wb, sp, r, z, paint.fill, !paint.editing);
     // The card covers the flat border: queue the frame after it, projected when the camera turns
     // (an unrotated frame keeps the border on the card's edge).
     let rot = sp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref());
     let rot = rot.map_or((0.0, 0.0, 0.0), |rot| (rot.x, rot.y, rot.z));
-    rim.push(projected_frame(r, rot, stroke));
+    rim.push(projected_frame(r, rot, Stroke::new(paint.stroke_w, paint.line)));
     rim
 }
 
@@ -739,6 +740,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
             continue;
         }
         let start = p.add(egui::Shape::Noop);
+        let editing = app.editing_text_box(sp.id);
         let mut label = true;
         // The glyph-path bevel rim draws over the letter faces, so it waits for the text pass.
         let mut rim: Vec<egui::Shape> = Vec::new();
@@ -757,11 +759,11 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
             // extrudes the letters behind it through the shared craft-libs helper.
             ShapeKind::WordArt => {
                 if sp.format.three_d.is_some() {
-                    rim = paint_wordart_extrusion(p, wb, sp, r, geo.z, fill);
+                    rim = paint_wordart_extrusion(p, wb, sp, r, geo.z, fill, !editing);
                 }
             }
             ShapeKind::Rectangle | ShapeKind::TextBox => {
-                rim = paint_box_shape(p, wb, sp, r, geo.z, BoxPaint { fill, line, stroke_w });
+                rim = paint_box_shape(p, wb, sp, r, geo.z, BoxPaint { fill, line, stroke_w, editing });
             }
             ShapeKind::RoundedRectangle => {
                 p.rect_filled(r, 10.0 * geo.z, fill);
@@ -820,7 +822,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 }
             }
         }
-        if label && !sp.text.is_empty() && !app.editing_text_box(sp.id) {
+        if label && !sp.text.is_empty() && !editing {
             paint_shape_text(p, wb, sp, r, geo.z);
         }
         for shape in rim {
@@ -1276,6 +1278,42 @@ pub(crate) mod tests {
             out.textures_delta.clear();
         }
         assert!(checked, "every vertex moved exactly with the card's projection");
+    }
+
+    #[test]
+    fn editing_text_suppresses_glyph_extrusion() {
+        use gridcraft_engine::model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind};
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::pinned_font_definitions());
+        let wb = Workbook::new();
+        let shape = Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor::default(),
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "A".into(),
+            format: ShapeFormat { three_d: Some(Shape3d::default()), ..ShapeFormat::default() },
+            rotation: 0.0,
+            math: Default::default(),
+        };
+        let mut shapes = 0;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                shapes = paint_wordart_extrusion(
+                    ui.painter(),
+                    &wb,
+                    &shape,
+                    Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 60.0)),
+                    1.0,
+                    Color32::TRANSPARENT,
+                    false,
+                )
+                .len();
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(shapes, 0, "editing a fill-less text box does not extrude stored glyphs");
     }
 
     #[test]

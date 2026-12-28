@@ -55,6 +55,7 @@ pub(crate) struct OutlineBudget {
     glyphs: usize,
     points: usize,
     truncated: bool,
+    incomplete: bool,
 }
 
 impl OutlineBudget {
@@ -87,9 +88,11 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
         if !glyph.size.is_finite() || glyph.size <= 0.0 || !glyph.origin.x.is_finite() || !glyph.origin.y.is_finite() {
             continue;
         }
+        let mut mapped = false;
         for &(bytes, index) in &faces {
             let Ok(font) = skrifa::FontRef::from_index(bytes, index) else { continue };
             let Some(glyph_id) = font.charmap().map(glyph.ch) else { continue };
+            mapped = true;
             let Some(outline) = font.outline_glyphs().get(glyph_id) else { continue };
             let settings = DrawSettings::unhinted(Size::new(glyph.size), LocationRef::new(&[]));
             let mut pen = ContourPen::new(glyph.origin);
@@ -121,6 +124,9 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
             }
             break;
         }
+        if !mapped {
+            budget.incomplete = true;
+        }
     }
     out
 }
@@ -132,7 +138,7 @@ pub(crate) fn outlines_bounded(defs: &FontDefinitions, family: &FontFamily, glyp
     let mut out = Vec::new();
     for chunk in glyphs.chunks(64) {
         out.extend(outlines_with_budget(defs, family, chunk, &mut budget));
-        if budget.truncated() {
+        if budget.truncated() || budget.incomplete {
             return None;
         }
     }
@@ -336,6 +342,16 @@ mod tests {
             assert!(outlines(&defs, &family, &[glyph]).is_empty(), "{glyph:?}");
         }
         assert!(outlines(&defs, &FontFamily::Name("not-a-family".into()), &[Glyph { ch: 'A', origin: Pos2::ZERO, size: 20.0 }]).is_empty());
+    }
+
+    #[test]
+    fn an_unmapped_glyph_makes_bounded_outlines_fall_back() {
+        let defs = defs();
+        let family = FontFamily::Name(theme::CELL.into());
+        let unmapped = [Glyph { ch: '\u{10FFFF}', origin: Pos2::new(10.0, 40.0), size: 44.0 }];
+        assert!(outlines_bounded(&defs, &family, &unmapped).is_none(), "an unmapped character needs the ordinary text fallback");
+        let space = [Glyph { ch: ' ', origin: Pos2::new(10.0, 40.0), size: 44.0 }];
+        assert!(outlines_bounded(&defs, &family, &space).is_some(), "a mapped space keeps its empty outline");
     }
 
     #[test]

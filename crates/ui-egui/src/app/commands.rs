@@ -559,6 +559,9 @@ impl SheetApp {
                         }
                         match self.run("file.save", params) {
                             Ok(result) => self.truncated_notice(&result, "export"),
+                            // A refused cell draft already put its message in `self.message`; keep
+                            // its rule title rather than replacing it with a generic alert.
+                            Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
                             Err(e) => self.alert(e),
                         }
                     }
