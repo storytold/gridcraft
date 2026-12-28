@@ -1,6 +1,6 @@
 # gridcraft-pdf
 
-A small PDF 1.7 writer for shaped Arabic text, vector drawing and RGBA images.
+A small PDF 1.7 writer for shaped Arabic, Devanagari and Gujarati text, vector drawing and RGBA images.
 
 Native exports embed an available TrueType font for characters missing from WinAnsi,
 including Romanian letters beyond Latin Extended-A. The embedded outlines and ToUnicode map preserve both

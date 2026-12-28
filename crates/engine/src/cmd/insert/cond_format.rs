@@ -295,6 +295,7 @@ pub(super) fn add_cf(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let rule = cf_rule(rule, "home.conditionalFormat")?;
     check_cf_rule("home.conditionalFormat", &rule)?;
+    crate::cmd::refuse_unless_allowed(s, sheet, "Changing conditional formatting", |p| p.format_cells)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         let priority = sh.cond_formats.iter().map(|c| c.priority).max().unwrap_or(0) + 1;
@@ -312,6 +313,7 @@ pub(super) fn clear_cf(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let whole = bool_param(p, "sheet").unwrap_or(false);
     let ranges = target_ranges(s, p)?;
+    crate::cmd::refuse_unless_allowed(s, sheet, "Changing conditional formatting", |p| p.format_cells)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         if whole {
@@ -352,6 +354,7 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
             Some((i, rule))
         }
     };
+    crate::cmd::refuse_unless_allowed(s, sheet, "Changing conditional formatting", |p| p.format_cells)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         // The count is taken again after each step: a delete shortens the list.
