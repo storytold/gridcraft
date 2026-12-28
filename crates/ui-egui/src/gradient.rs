@@ -218,15 +218,15 @@ fn cached_plan(ctx: &egui::Context, gradient: &SharedGradient, theme: &Theme) ->
         entry.used = frame;
         return entry.plan.clone();
     }
-    let stops: Arc<[(f64, [u8; 3])]> = gradient.resolved_stops(theme).into();
-    let plan = Arc::new(Plan::new(gradient, stops));
-    let bytes = plan.bytes();
+    // Estimate the new plan from its stop count and evict before resolving and building it, so
+    // cache pressure cannot rebuild a plan only to evict it again in the same paint pass.
+    let estimate = gradient.stops.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>()) + 4096;
     if let Some(previous) = guard.entries.remove(gradient) {
         guard.bytes = guard.bytes.saturating_sub(previous.bytes);
     }
     guard.entries.retain(|_, entry| entry.used.saturating_add(120) >= frame);
     guard.bytes = guard.entries.values().map(|entry| entry.bytes).sum();
-    while !guard.entries.is_empty() && (guard.entries.len() >= MAX_PLANS || guard.bytes.saturating_add(bytes) > MAX_PLAN_BYTES) {
+    while !guard.entries.is_empty() && (guard.entries.len() >= MAX_PLANS || guard.bytes.saturating_add(estimate) > MAX_PLAN_BYTES) {
         let Some(oldest) = guard.entries.iter().min_by_key(|(_, entry)| entry.used).map(|(key, _)| key.clone()) else {
             break;
         };
@@ -234,6 +234,9 @@ fn cached_plan(ctx: &egui::Context, gradient: &SharedGradient, theme: &Theme) ->
             guard.bytes = guard.bytes.saturating_sub(removed.bytes);
         }
     }
+    let stops: Arc<[(f64, [u8; 3])]> = gradient.resolved_stops(theme).into();
+    let plan = Arc::new(Plan::new(gradient, stops));
+    let bytes = plan.bytes();
     guard.entries.insert(gradient.clone(), PlanEntry { theme: theme.clone(), plan: plan.clone(), bytes, used: frame });
     guard.bytes = guard.bytes.saturating_add(bytes);
     plan

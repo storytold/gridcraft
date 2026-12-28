@@ -218,7 +218,14 @@ impl SheetApp {
             return;
         }
         let Some((uid, revision)) = self.session.active().map(|d| (d.uid, d.revision)) else { return };
-        let Some(text) = self.held_save_errors.get(&uid).filter(|hold| hold.revision == revision).map(|hold| hold.text.clone()) else { return };
+        let text = if let Some(hold) = self.held_save_errors.get(&uid).filter(|hold| hold.revision == revision) {
+            hold.text.clone()
+        } else if let Some(losses) = self.held_losses.get(&uid) {
+            let details = losses.messages().join(" ");
+            self.ui.language.tr_fill("AutoSave is on hold for this workbook. {details}", &[("details", &details)])
+        } else {
+            return;
+        };
         if self.notice.as_ref().is_some_and(|n| !crate::is_save_loss_notice(n)) {
             return;
         }

@@ -167,21 +167,18 @@ fn cf_style(rule: &Json, cmd: &str, inherited: Option<&Style>) -> Result<Style> 
             // A gradient's stops may be submitted in any order; rendering samples them in
             // position order, so normalise the differential style when the rule is parsed.
             style.fill.normalize();
+            // A round trip that submits the inherited style unchanged keeps its shared gradient
+            // handle instead of replacing it with the freshly parsed copy, within or over the cap.
+            if let Some(old) = inherited {
+                let mut compared = old.clone();
+                compared.fill.normalize();
+                if compared == style {
+                    return Ok(compared);
+                }
+            }
             if let Some(gradient) = style.fill.gradient.as_ref()
                 && gradient.stops.len() > MAX_CF_GRADIENT_STOPS
             {
-                // An imported rule keeps every stop, and an automation round trip that submits
-                // that rule's style unchanged is not a new stop list. Only a style that differs
-                // from the rule being edited (or a new rule) is held to the cap. The inherited
-                // style is returned (normalized only in the comparison clone) so it keeps its
-                // shared gradient handle instead of storing the freshly parsed copy.
-                if let Some(old) = inherited {
-                    let mut compared = old.clone();
-                    compared.fill.normalize();
-                    if compared == style {
-                        return Ok(compared);
-                    }
-                }
                 return Err(bad(
                     cmd,
                     format!("a conditional-format gradient may have at most {MAX_CF_GRADIENT_STOPS} stops (got {})", gradient.stops.len()),
