@@ -1214,22 +1214,13 @@ impl<'a> Evaluator<'a> {
                 }
                 let mut rows = Vec::new();
                 for (index, row) in table.rows.iter().enumerate() {
-                    ctx.rows.push(frame_for_index(self, &table, row, index));
-                    let mut out = if select { Vec::new() } else { row.clone() };
-                    let mut failure = None;
-                    for expr in &expressions {
-                        match self.eval(expr, ctx) {
-                            Ok(value) => out.push(value),
-                            Err(error) => {
-                                failure = Some(error);
-                                break;
-                            }
+                    let out = eval_in_frame(ctx, frame_for_index(self, &table, row, index), |ctx| {
+                        let mut out = if select { Vec::new() } else { row.clone() };
+                        for expr in &expressions {
+                            out.push(self.eval(expr, ctx)?);
                         }
-                    }
-                    ctx.rows.pop();
-                    if let Some(error) = failure {
-                        return Err(error);
-                    }
+                        Ok(out)
+                    })?;
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
@@ -1306,22 +1297,13 @@ impl<'a> Evaluator<'a> {
                 let descending: Vec<bool> = pairs.iter().map(|(_, desc)| *desc).collect();
                 let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
                 for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
-                    let mut keys = Vec::with_capacity(pairs.len());
-                    let mut failure = None;
-                    for (expr, _) in &pairs {
-                        match self.eval(expr, ctx) {
-                            Ok(value) => keys.push(value),
-                            Err(error) => {
-                                failure = Some(error);
-                                break;
-                            }
+                    let keys = eval_in_frame(ctx, frame_for(self, &table, row), |ctx| {
+                        let mut keys = Vec::with_capacity(pairs.len());
+                        for (expr, _) in &pairs {
+                            keys.push(self.eval(expr, ctx)?);
                         }
-                    }
-                    ctx.rows.pop();
-                    if let Some(error) = failure {
-                        return Err(error);
-                    }
+                        Ok(keys)
+                    })?;
                     scored.push((keys, row.clone()));
                 }
                 scored.sort_by(|(left, _), (right, _)| compare_order_keys(left, right, &descending));
@@ -1578,7 +1560,8 @@ impl<'a> Evaluator<'a> {
                     .get(&index)
                     .copied()
                     .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-                let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) else {
+                let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table))
+                else {
                     continue;
                 };
                 let other = if from == current && flow.one_to_many {
@@ -2004,6 +1987,15 @@ fn compare_order_keys(left: &[Scalar], right: &[Scalar], descending: &[bool]) ->
         }
     }
     Ordering::Equal
+}
+
+/// Evaluates `run` with `frame` pushed on the row context and always pops the frame before
+/// propagating its result, including an error from an expression inside the iterator.
+fn eval_in_frame<T>(ctx: &mut Context, frame: RowFrame, run: impl FnOnce(&mut Context) -> Result<T, EvalError>) -> Result<T, EvalError> {
+    ctx.rows.push(frame);
+    let result = run(ctx);
+    ctx.rows.pop();
+    result
 }
 
 /// Whether a `CALCULATE`/`CALCULATETABLE` argument is a removal modifier.

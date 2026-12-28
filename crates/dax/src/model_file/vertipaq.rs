@@ -910,10 +910,7 @@ mod tests {
 
     #[test]
     fn string_dictionary_rejects_embedded_nuls() {
-        assert!(matches!(
-            encode_string_dictionary(&["a\0b".to_string()], true),
-            Err(ModelFileError::InvalidModel(_))
-        ));
+        assert!(matches!(encode_string_dictionary(&["a\0b".to_string()], true), Err(ModelFileError::InvalidModel(_))));
     }
 
     #[test]

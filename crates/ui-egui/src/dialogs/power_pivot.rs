@@ -564,11 +564,7 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
             if let Some(measures) = result.get("measures").and_then(Json::as_array) {
                 let selected = d.values.get("measureIndex").and_then(Json::as_i64).unwrap_or(-1);
                 if selected >= 0 {
-                    let format = measures
-                        .get(selected as usize)
-                        .and_then(|measure| measure.get("format"))
-                        .and_then(Json::as_str)
-                        .unwrap_or("");
+                    let format = measures.get(selected as usize).and_then(|measure| measure.get("format")).and_then(Json::as_str).unwrap_or("");
                     d.values.insert("formatInput".into(), json!(format));
                 }
             }
@@ -1486,21 +1482,9 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
 
 /// Every distinct value of a column from the unfiltered model, so a selected filter never hides
 /// the other choices; falls back to the visible cells if the model query fails.
-fn power_pivot_filter_choices(
-    app: &mut SheetApp,
-    d: &mut Dialog,
-    table: &str,
-    name: &str,
-    texts: &[Json],
-    column: usize,
-) -> Vec<String> {
+fn power_pivot_filter_choices(app: &mut SheetApp, d: &mut Dialog, table: &str, name: &str, texts: &[Json], column: usize) -> Vec<String> {
     let cache_key = format!("{table}\u{0}{name}");
-    if let Some(cached) = d
-        .values
-        .get("filterChoices")
-        .and_then(|cache| cache.get(cache_key.as_str()))
-        .and_then(Json::as_array)
-    {
+    if let Some(cached) = d.values.get("filterChoices").and_then(|cache| cache.get(cache_key.as_str())).and_then(Json::as_array) {
         return cached.iter().filter_map(Json::as_str).map(str::to_string).collect();
     }
     let formula = format!("VALUES({}{})", power_pivot_dax_table(table), gridcraft_dax::column_ref(name));
@@ -1628,7 +1612,7 @@ fn power_pivot_calculations(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
         d.values.insert("measureIndex".into(), json!(-1));
         d.values.insert("implicitMeasure".into(), json!(name));
         d.values.insert("formatInput".into(), json!(""));
-        d.values.insert("formula".into(), json!(gridcraft_dax::column_ref(name)));
+        d.values.insert("formula".into(), json!(gridcraft_dax::column_ref(&name)));
         d.values.insert("column".into(), json!(""));
         d.values.insert("columnIndex".into(), json!(-1));
         d.values.insert("resultKind".into(), json!(""));
@@ -2806,17 +2790,18 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
             d.values.insert("column".into(), json!(column));
             power_pivot_select_table(app, d, index);
             let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
-            let row_visible = data
-                .get("row_numbers")
-                .and_then(Json::as_array)
-                .is_some_and(|numbers| numbers.iter().any(|number| number.as_u64() == Some(row)));
+            let row_visible =
+                data.get("row_numbers").and_then(Json::as_array).is_some_and(|numbers| numbers.iter().any(|number| number.as_u64() == Some(row)));
             let column_visible = data
                 .get("columns")
                 .and_then(Json::as_array)
                 .is_some_and(|columns| columns.iter().filter_map(Json::as_str).any(|name| name.eq_ignore_ascii_case(&column)));
             if !row_visible || !column_visible {
                 let reason = if !row_visible {
-                    format!("The match in `{table}[{column}]` row {} is hidden by the current view filter. Clear the filter and select it again.", row + 1)
+                    format!(
+                        "The match in `{table}[{column}]` row {} is hidden by the current view filter. Clear the filter and select it again.",
+                        row + 1
+                    )
                 } else {
                     format!("The match's column `{column}` is hidden in this view. Turn on Show Hidden and select it again.")
                 };

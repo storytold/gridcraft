@@ -2023,10 +2023,7 @@ mod tests {
     #[test]
     fn long_dictionary_preserves_large_integers_and_rejects_fractional_dates() {
         assert_eq!(hash_numeric_scalar(ColumnKind::Integer, false, 9_007_199_254_740_993), Scalar::Integer(9_007_199_254_740_993));
-        assert!(matches!(
-            numeric_raw(&Scalar::DateTime(45_296.5), false),
-            Err(ModelFileError::InvalidModel(_))
-        ));
+        assert!(matches!(numeric_raw(&Scalar::DateTime(45_296.5), false), Err(ModelFileError::InvalidModel(_))));
         assert_eq!(numeric_raw(&Scalar::DateTime(45_296.0), false), Ok(45_296));
     }
 
@@ -2073,11 +2070,8 @@ mod tests {
         let mut object = parse_xml(xml)?;
         let write = column_write(vec![3], vec![Scalar::String("a".into())], true);
         apply_column_metadata(&mut object, &write)?;
-        let dictionary = object
-            .child("DataObjects")
-            .and_then(|data| data.child("DataObject"))
-            .and_then(|data| data.child("XMObject"))
-            .expect("dictionary object");
+        let dictionary =
+            object.child("DataObjects").and_then(|data| data.child("DataObject")).and_then(|data| data.child("XMObject")).expect("dictionary object");
         assert_eq!(prop_i64(dictionary, "DictionaryFlags"), Some(1));
         Ok(())
     }

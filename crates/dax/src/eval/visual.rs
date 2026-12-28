@@ -50,11 +50,7 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context) -> Result<Axis, EvalError> {
     let matches = |row: &[Scalar]| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
     let current = match frame.row_index {
         Some(index) if value.rows.get(index).is_some_and(|row| matches(row)) => index,
-        _ => value
-            .rows
-            .iter()
-            .position(|row| matches(row))
-            .ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?,
+        _ => value.rows.iter().position(|row| matches(row)).ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?,
     };
     Ok(Axis { table, columns: value.columns, rows: value.rows, current })
 }

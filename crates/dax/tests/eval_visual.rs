@@ -100,10 +100,7 @@ fn duplicate_axis_rows_keep_their_own_positions() {
         run("ADDCOLUMNS(Sales, \"Result\", RUNNINGSUM(Sales[Amount]))"),
         vec![Scalar::Decimal(10.0), Scalar::Decimal(20.0), Scalar::Decimal(40.0)]
     );
-    assert_eq!(
-        run("ADDCOLUMNS(Sales, \"Result\", PREVIOUS(Sales[Amount]))"),
-        vec![Scalar::Blank, Scalar::Integer(10), Scalar::Integer(10)]
-    );
+    assert_eq!(run("ADDCOLUMNS(Sales, \"Result\", PREVIOUS(Sales[Amount]))"), vec![Scalar::Blank, Scalar::Integer(10), Scalar::Integer(10)]);
 }
 
 #[test]

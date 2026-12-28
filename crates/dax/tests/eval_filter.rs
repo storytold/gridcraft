@@ -235,8 +235,8 @@ fn index_defaults_the_relation_from_the_order_clause() {
 fn iterator_errors_restore_the_callers_row_frame() {
     // Without restoring the ADDCOLUMNS frame before propagating 1/0, IFERROR's fallback would
     // see the leaked Sales row and read a column instead of reporting the missing row context.
-    assert!(eval("IFERROR(SUMX(ADDCOLUMNS(Sales, \"X\", 1 / 0), [X]), Sales[OrderKey])").is_err());
-    assert!(eval("IFERROR(SUMX(TOPN(1, Sales, 1 / 0), Sales[OrderKey]), Sales[OrderKey])").is_err());
+    assert!(eval("IFERROR(SUMX(ADDCOLUMNS(Sales, \"X\", \"x\" + 1), [X]), Sales[OrderKey])").is_err());
+    assert!(eval("IFERROR(SUMX(TOPN(1, Sales, \"x\" + 1), Sales[OrderKey]), Sales[OrderKey])").is_err());
 }
 
 #[test]
@@ -635,10 +635,8 @@ fn groupcrossapplytable_adds_table_expressions() {
 
 #[test]
 fn nonfilter_keeps_the_filter_table_out_of_the_filter_context() {
-    let table = eval_table(
-        "GROUPCROSSAPPLY(Sales[Region], NONFILTER(FILTER(Sales, Sales[Amount] > 100)), \"Total\", SUM(Sales[Amount]))",
-    )
-    .expect("GROUPCROSSAPPLY with NONFILTER");
+    let table = eval_table("GROUPCROSSAPPLY(Sales[Region], NONFILTER(FILTER(Sales, Sales[Amount] > 100)), \"Total\", SUM(Sales[Amount]))")
+        .expect("GROUPCROSSAPPLY with NONFILTER");
     assert_eq!(column(&table, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
     assert_eq!(column(&table, "Total"), vec![Scalar::Decimal(400.0), Scalar::Decimal(600.0)]);
 }

@@ -118,9 +118,7 @@ impl SheetApp {
         {
             let session = &self.session;
             let model_changed = &self.agent_model_changed;
-            self.agent_changed.retain(|uid, _| {
-                session.documents().iter().any(|d| d.uid == *uid && (d.is_dirty() || model_changed.contains(uid)))
-            });
+            self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && (d.is_dirty() || model_changed.contains(uid))));
             self.agent_model_changed.retain(|uid| session.documents().iter().any(|d| d.uid == *uid));
         }
         if !(self.ui.autosave && dirty_xlsx) {

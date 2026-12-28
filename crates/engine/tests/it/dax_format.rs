@@ -110,11 +110,7 @@ fn currency_text_keeps_scaled_integers_exact() {
     )
     .expect("load model");
     let view = s.execute("dataModel.view", json!({"table": "T"})).expect("view");
-    assert_eq!(
-        view["text_rows"],
-        json!([["900719925474.0992"], ["900719925474.0993"]]),
-        "distinct scaled integers must paint distinct filter text"
-    );
+    assert_eq!(view["text_rows"], json!([["900719925474.0992"], ["900719925474.0993"]]), "distinct scaled integers must paint distinct filter text");
 }
 
 #[test]

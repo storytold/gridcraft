@@ -2532,12 +2532,16 @@ fn a_dry_run_restores_a_deleted_data_model_measure() {
         &mut s,
         json!({
             "name": "Delete Measure",
-            "steps": [{"command": "dataModel.deleteMeasure", "params": {"name": "Total"}}]
+            "steps": [
+                {"command": "dataModel.deleteMeasure", "params": {"name": "Total"}},
+                {"command": "dataModel.sortTable", "params": {"table": "Sales", "column": "Amount", "descending": true}}
+            ]
         }),
     );
     let _ = s.execute("macro.check", json!({"name": "Delete Measure"})).expect("macro check");
     let status = s.execute("dataModel.status", json!({})).expect("status after check");
     assert_eq!(status["measures"][0]["name"], json!("Total"), "preview restores the deleted measure");
     let view = s.execute("dataModel.view", json!({"table": "Sales"})).expect("view after check");
-    assert_eq!(view["sort"], Json::Null, "preview restores Data Model view state");
+    assert_eq!(view["sort"]["column"], json!("Amount"), "preview restores Data Model view state");
+    assert_eq!(view["sort"]["descending"], json!(false), "preview restores the previous sort direction");
 }

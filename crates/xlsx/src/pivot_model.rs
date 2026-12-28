@@ -744,6 +744,23 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
     Ok(s)
 }
 
+/// The `<dataFields>` block: one field per values entry, carrying its own caption as the
+/// `dataField/@name` so duplicate references keep distinct captions across a round trip.
+fn data_fields_xml(spec: &ModelPivotSpec, field_index: &impl Fn(&str, &str) -> Option<usize>) -> String {
+    if spec.values.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("<dataFields count=\"{}\">", spec.values.len());
+    for value in &spec.values {
+        if let Some(idx) = field_index("", &value.measure) {
+            let caption = if value.caption.trim().is_empty() { value.measure.as_str() } else { value.caption.as_str() };
+            let _ = write!(out, "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>", esc_attr(caption));
+        }
+    }
+    out.push_str("</dataFields>");
+    out
+}
+
 fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: usize) -> String {
     let (hierarchies, fields, _) = plan_fields(spec);
     let last_row = u32::try_from(rows.saturating_sub(1)).unwrap_or(u32::MAX);
@@ -924,20 +941,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
         s.push_str("</pageFields>");
     }
 
-    if !spec.values.is_empty() {
-        let _ = write!(s, "<dataFields count=\"{}\">", spec.values.len());
-        for value in &spec.values {
-            if let Some(idx) = field_index("", &value.measure) {
-                let caption = if value.caption.trim().is_empty() { value.measure.as_str() } else { value.caption.as_str() };
-                let _ = write!(
-                    s,
-                    "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>",
-                    esc_attr(caption)
-                );
-            }
-        }
-        s.push_str("</dataFields>");
-    }
+    s.push_str(&data_fields_xml(spec, &field_index));
 
     let _ = write!(s, "<pivotHierarchies count=\"{}\">", hierarchies.len());
     for h in &hierarchies {
@@ -1668,12 +1672,7 @@ struct HierarchyRead {
     data_type: ModelPivotDataType,
 }
 
-fn read_cache(
-    pkg: &mut Package<'_>,
-    part: &str,
-    report: &mut ReadReport,
-    connections: &HashMap<u32, bool>,
-) -> Result<Option<CacheRead>, IoError> {
+fn read_cache(pkg: &mut Package<'_>, part: &str, report: &mut ReadReport, connections: &HashMap<u32, bool>) -> Result<Option<CacheRead>, IoError> {
     let Some(x) = pkg.read_xml(part)? else {
         report.warn(format!("missing part {part}"));
         return Ok(None);
@@ -1688,7 +1687,8 @@ fn connection_models(pkg: &mut Package<'_>, wb_rels: &[crate::package::Rel]) -> 
     let Ok(Some(x)) = pkg.read_xml(&rel.target) else { return models };
     for c in x.kids("connection") {
         let Some(id) = c.attr_u32("id") else { continue };
-        let x15_model = c.child("extLst").is_some_and(|list| list.kids("ext").filter_map(|ext| ext.child("connection")).any(|conn| conn.flag("model", false)));
+        let x15_model =
+            c.child("extLst").is_some_and(|list| list.kids("ext").filter_map(|ext| ext.child("connection")).any(|conn| conn.flag("model", false)));
         let dbpr_model = c.attr("type") == Some("5") && c.child("dbPr").and_then(|db| db.attr("command")) == Some("Model");
         models.insert(id, x15_model || dbpr_model);
     }
@@ -1702,7 +1702,8 @@ fn connection_models_from_parts(parts: &[gridcraft_model::preserved::PreservedPa
     let Ok(x) = crate::xml::parse(&part.data) else { return models };
     for c in x.kids("connection") {
         let Some(id) = c.attr_u32("id") else { continue };
-        let x15_model = c.child("extLst").is_some_and(|list| list.kids("ext").filter_map(|ext| ext.child("connection")).any(|conn| conn.flag("model", false)));
+        let x15_model =
+            c.child("extLst").is_some_and(|list| list.kids("ext").filter_map(|ext| ext.child("connection")).any(|conn| conn.flag("model", false)));
         let dbpr_model = c.attr("type") == Some("5") && c.child("dbPr").and_then(|db| db.attr("command")) == Some("Model");
         models.insert(id, x15_model || dbpr_model);
     }
@@ -1828,7 +1829,7 @@ fn bracketed_component(rest: &str) -> Option<(String, &str)> {
 fn member_from_name(name: &str) -> Option<String> {
     let rest = name.strip_prefix('[')?;
     let (_, rest) = bracketed_component(rest)?;
-    let rest = rest.strip_prefix("].[")?;
+    let rest = rest.strip_prefix(".[")?;
     let (_, rest) = bracketed_component(rest)?;
     let rest = rest.strip_prefix(".&[")?;
     let (value, _) = bracketed_component(rest)?;

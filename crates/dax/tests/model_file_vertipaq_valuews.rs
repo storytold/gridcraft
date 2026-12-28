@@ -268,11 +268,8 @@ fn opt_in_export_single_value_for_the_excel_oracle() {
         .or_else(|| target.values.iter().position(|value| numeric(value).is_some()))
         .unwrap_or_else(|| panic!("value-encoded column needs a numeric row"));
     let old = target.values[row].clone();
-    let old_count = target
-        .values
-        .iter()
-        .filter(|value| numeric(value).is_some_and(|number| (number - numeric(&old).unwrap_or(f64::NAN)).abs() < 1.0e-9))
-        .count();
+    let old_count =
+        target.values.iter().filter(|value| numeric(value).is_some_and(|number| (number - numeric(&old).unwrap_or(f64::NAN)).abs() < 1.0e-9)).count();
     let new = with_numeric(&old, 777.0);
     target.values[row] = new.clone();
     let written = write_model(&base, &model).expect("write");

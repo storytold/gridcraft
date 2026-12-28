@@ -274,10 +274,7 @@ fn rank_default_blanks_sort_between_negative_and_zero() {
     // DEFAULT ordering: -1 < BLANK < 0. The three descending ranks are 3, 2 and 1 (sum 6); when
     // BLANK was folded into zero, BLANK and 0 tied at rank 1 and the sum was 5.
     let model = number_model();
-    assert_eq!(
-        eval_other_with_model(&model, "SUMX(Numbers, RANK(SKIP, Numbers, ORDERBY(Numbers[Value])))").expect("rank"),
-        Scalar::Decimal(6.0)
-    );
+    assert_eq!(eval_other_with_model(&model, "SUMX(Numbers, RANK(SKIP, Numbers, ORDERBY(Numbers[Value])))").expect("rank"), Scalar::Decimal(6.0));
 }
 
 fn text_model() -> DataModel {
@@ -297,10 +294,7 @@ fn text_model() -> DataModel {
                     ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
                     ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
                 ],
-                rows: vec![
-                    vec![Scalar::String("East".into()), Scalar::Integer(10)],
-                    vec![Scalar::String("east".into()), Scalar::Integer(20)],
-                ],
+                rows: vec![vec![Scalar::String("East".into()), Scalar::Integer(10)], vec![Scalar::String("east".into()), Scalar::Integer(20)]],
             },
         ],
         relationships: Vec::new(),
@@ -314,10 +308,7 @@ fn text_model() -> DataModel {
 fn rank_ties_and_partitions_fold_case_insensitively() {
     let model = text_model();
     // "A" and "a" are one logical value, so both rank 1.
-    assert_eq!(
-        eval_other_with_model(&model, "SUMX(Names, RANK(SKIP, Names, ORDERBY(Names[Name])))").expect("rank"),
-        Scalar::Decimal(2.0)
-    );
+    assert_eq!(eval_other_with_model(&model, "SUMX(Names, RANK(SKIP, Names, ORDERBY(Names[Name])))").expect("rank"), Scalar::Decimal(2.0));
     // East and east are one partition, so their row numbers are 1 and 2.
     assert_eq!(
         eval_other_with_model(&model, "SUMX(Parts, ROWNUMBER(Parts, ORDERBY(Parts[Amount]), PARTITIONBY(Parts[Region])))").expect("rownumber"),

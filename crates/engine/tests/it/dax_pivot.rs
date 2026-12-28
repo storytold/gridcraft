@@ -631,13 +631,18 @@ fn replace_refuses_to_overwrite_a_cell_edited_inside_the_overlap() {
     });
     create(&mut s, reply.clone());
     s.execute("cell.set", json!({"cell": "B4", "input": "9999"})).expect("edit inside the report");
-    let error = create(&mut s, json!({
-        "measure": "Total Sales",
-        "row_fields": ["Sales[Region]"],
-        "column_fields": ["Sales[Channel]"],
-        "name": "Mine",
-        "replace": true,
-    }));
+    let error = s
+        .execute(
+            "dataModel.createPivot",
+            json!({
+                "measure": "Total Sales",
+                "row_fields": ["Sales[Region]"],
+                "column_fields": ["Sales[Channel]"],
+                "name": "Mine",
+                "replace": true,
+            }),
+        )
+        .expect_err("an edited cell inside the new footprint is not the report's to overwrite");
     assert!(error.to_string().contains("changed since it was written"), "{error}");
     assert_eq!(cell(&s, 3, 1), "9999", "the person's literal is preserved");
 }

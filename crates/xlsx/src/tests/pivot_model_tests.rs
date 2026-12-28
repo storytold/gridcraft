@@ -28,6 +28,10 @@ fn field(table: &str, column: &str) -> ModelPivotFieldRef {
     ModelPivotFieldRef { table: table.into(), column: column.into() }
 }
 
+const MODEL_CONNECTIONS: &str = r#"<?xml version="1.0"?><connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" name="ThisWorkbookDataModel" type="5"><dbPr connection="Data Model" command="Model" commandType="1"/></connection></connections>"#;
+const CONNECTIONS_REL: &str =
+    r#"<Relationship Id="rIdConn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" Target="connections.xml"/>"#;
+
 /// The model of the fixture: sales rows joined to products and customers.
 fn tables() -> Vec<ModelPivotTable> {
     use ModelPivotDataType::*;
@@ -639,8 +643,9 @@ fn excel_shaped_cache_and_table_are_understood() {
             "xl/worksheets/_rels/sheet1.xml.rels",
             r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#,
         ),
+        ("xl/connections.xml", MODEL_CONNECTIONS),
     ];
-    let bytes = minimal("", &parts, "", model);
+    let bytes = minimal("", &parts, CONNECTIONS_REL, model);
     let (pivots, report) = read_model_pivots(&bytes).unwrap();
     assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
     let spec = &pivots[0].spec;
@@ -680,8 +685,9 @@ fn multi_select_filters_are_read_from_the_field_items() {
             "xl/worksheets/_rels/sheet1.xml.rels",
             r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#,
         ),
+        ("xl/connections.xml", MODEL_CONNECTIONS),
     ];
-    let bytes = minimal("", &parts, "", "");
+    let bytes = minimal("", &parts, CONNECTIONS_REL, "");
     let (pivots, _) = read_model_pivots(&bytes).unwrap();
     assert_eq!(pivots.len(), 1);
     assert_eq!(pivots[0].spec.filters.len(), 1);
@@ -704,8 +710,9 @@ fn a_single_value_filter_without_shared_items_keeps_its_type() {
             "xl/worksheets/_rels/sheet1.xml.rels",
             r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#,
         ),
+        ("xl/connections.xml", MODEL_CONNECTIONS),
     ];
-    let bytes = minimal("", &parts, "", "");
+    let bytes = minimal("", &parts, CONNECTIONS_REL, "");
     let (pivots, _) = read_model_pivots(&bytes).unwrap();
     assert_eq!(pivots.len(), 1);
     let filters = &pivots[0].spec.filters;
@@ -1152,7 +1159,7 @@ fn each_values_entry_keeps_its_own_caption_through_round_trip() {
 
 #[test]
 fn page_filter_members_with_brackets_and_all_captions_round_trip() {
-    for value in ["A].&[B", "All", "(All)"] {
+    for value in ["A].&[B", "All", "(All)", ""] {
         let mut spec = spec();
         spec.filters[0].allowed = vec![ModelPivotScalar::Text(value.into())];
         let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();

@@ -1097,11 +1097,7 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                                 }
                                 let title = format!("{} {candidate}", lang.tr("Summarize by"));
                                 if ui.selectable_label(current == candidate, title).clicked() && current != candidate {
-                                    let slot = if matches!(area, Area::Values) {
-                                        draft.values.get_mut(at)
-                                    } else {
-                                        draft.value_mut(reference)
-                                    };
+                                    let slot = if matches!(area, Area::Values) { draft.values.get_mut(at) } else { draft.value_mut(reference) };
                                     if let Some(value) = slot {
                                         value.aggregate = Some(candidate);
                                     }

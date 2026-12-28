@@ -500,6 +500,11 @@ fn resolve_part_target(base_part: &str, target: &str) -> String {
     if let Some(absolute) = target.strip_prefix('/') {
         return absolute.to_string();
     }
+    // Attached parts keep resolved package names such as `xl/pivotCache/...`; only relative
+    // package targets (containing `..`) need resolving against the pivot table's directory.
+    if target.starts_with("xl/") {
+        return target.to_string();
+    }
     let mut parts: Vec<&str> = base_part.split('/').collect();
     parts.pop();
     for segment in target.split('/') {
@@ -526,10 +531,7 @@ fn pivot_cache_part_for(wb: &Workbook, name: &str) -> Option<String> {
         if !defined.eq_ignore_ascii_case(name) {
             continue;
         }
-        let rel = part
-            .rels
-            .iter()
-            .find(|rel| !rel.external && rel.rel_type.ends_with("/pivotCacheDefinition"))?;
+        let rel = part.rels.iter().find(|rel| !rel.external && rel.rel_type.ends_with("/pivotCacheDefinition"))?;
         return Some(resolve_part_target(&part.name, &rel.target));
     }
     None
@@ -1330,9 +1332,9 @@ fn normalize_formula(text: &str) -> String {
     for token in &tokens {
         let part = match &token.kind {
             gridcraft_dax::TokenKind::Eof => continue,
-            gridcraft_dax::TokenKind::Ident(name)
-            | gridcraft_dax::TokenKind::QuotedIdent(name)
-            | gridcraft_dax::TokenKind::BracketIdent(name) => format!("id:{:?}", name.to_ascii_lowercase()),
+            gridcraft_dax::TokenKind::Ident(name) | gridcraft_dax::TokenKind::QuotedIdent(name) | gridcraft_dax::TokenKind::BracketIdent(name) => {
+                format!("id:{:?}", name.to_ascii_lowercase())
+            }
             gridcraft_dax::TokenKind::String(value) => format!("str:{value:?}"),
             other => format!("{other:?}"),
         };

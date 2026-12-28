@@ -114,20 +114,13 @@ enum PathKind {
 /// The hierarchy data type of one `PATH` column: the declared model type when present, otherwise
 /// inferred from the column's stored values so caller-built models are validated too. `None`
 /// means the column has no non-blank values to infer from.
-fn path_column_kind(
-    column: &crate::model::ModelColumn,
-    table: &crate::model::ModelTable,
-    index: usize,
-) -> Result<Option<PathKind>, EvalError> {
+fn path_column_kind(column: &crate::model::ModelColumn, table: &crate::model::ModelTable, index: usize) -> Result<Option<PathKind>, EvalError> {
     if let Some(declared) = column.data_type.as_deref() {
         let kind = match declared.to_ascii_lowercase().as_str() {
             "int64" | "int32" | "int16" | "int8" | "integer" | "int" | "whole number" | "long" => PathKind::Integer,
             "string" | "text" | "varchar" => PathKind::Text,
             _ => {
-                return Err(EvalError::new(format!(
-                    "PATH columns must have an integer or text data type, found `{declared}` for `{}`",
-                    column.name
-                )));
+                return Err(EvalError::new(format!("PATH columns must have an integer or text data type, found `{declared}` for `{}`", column.name)));
             }
         };
         return Ok(Some(kind));

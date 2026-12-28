@@ -1141,15 +1141,9 @@ fn script_statements(text: &str) -> Vec<&str> {
 /// The non-measure statements of a mixed measure command, so rewriting measures does not drop
 /// unrelated calculation-script content sharing the same `<Command>` node.
 fn leftover_command_text(text: &str) -> Option<String> {
-    let kept: Vec<&str> = script_statements(text)
-        .into_iter()
-        .filter(|statement| find_ci(statement.as_bytes(), b"CREATE MEASURE", 0).is_none())
-        .collect();
-    if kept.is_empty() {
-        None
-    } else {
-        Some(format!("{};", kept.join(";\n")))
-    }
+    let kept: Vec<&str> =
+        script_statements(text).into_iter().filter(|statement| find_ci(statement.as_bytes(), b"CREATE MEASURE", 0).is_none()).collect();
+    if kept.is_empty() { None } else { Some(format!("{};", kept.join(";\n"))) }
 }
 
 /// Applies measure edits to a parsed `<Load>` document. Kept separate so the root wrapper is

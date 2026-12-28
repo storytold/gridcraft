@@ -596,12 +596,6 @@ fn mantissa_scan(head: &str) -> (Vec<usize>, Option<usize>) {
     (placeholders, dot)
 }
 
-/// Byte positions of the decimal placeholders after the decimal point.
-fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
-    let (placeholders, _) = mantissa_scan(head);
-    placeholders.into_iter().filter(|index| *index > dot).collect()
-}
-
 /// One more decimal place in the first format section.
 fn increase_decimal(head: &mut String) {
     // `General` is not a pattern: it has no placeholder to extend, and appending `.0` would store

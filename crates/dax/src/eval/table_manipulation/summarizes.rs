@@ -926,6 +926,22 @@ fn rolled_columns(dimensions: &[RollupDimension], selection: &[usize]) -> BTreeS
     rolled
 }
 
+/// Extension-only `SUMMARIZECOLUMNS`: one unkeyed group whose extensions produce a single row.
+fn extension_only_columns(
+    ev: &Evaluator<'_>,
+    columns: Vec<TableColumn>,
+    expressions: &[(String, &BoundExpr, bool)],
+    filters: &FilterContext,
+    ctx: &Context,
+) -> Result<TableValue, EvalError> {
+    let mut inner = Context { filters: filters.clone(), rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+    let mut row = Vec::with_capacity(columns.len());
+    for (_, expression, _) in expressions {
+        row.push(ev.eval(expression, &mut inner)?);
+    }
+    Ok(TableValue::new(columns, vec![row]))
+}
+
 fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let parsed = parse_summarize_columns(ev, args)?;
     if parsed.columns.is_empty() && parsed.expressions.is_empty() {
@@ -949,14 +965,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         columns.push(TableColumn { name: name.clone() });
     }
     if parsed.columns.is_empty() {
-        // Extension-only call: one unkeyed group whose extensions produce a single row.
-        let mut inner =
-            Context { filters: measure_filters.clone(), rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
-        let mut row = Vec::with_capacity(columns.len());
-        for (_, expression, _) in &parsed.expressions {
-            row.push(ev.eval(expression, &mut inner)?);
-        }
-        return Ok(TableValue::new(columns, vec![row]));
+        return extension_only_columns(ev, columns, &parsed.expressions, &measure_filters, ctx);
     }
 
     // The auto-exist rule asks, for every candidate combination, whether the contributing table
@@ -1018,12 +1027,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 let mut projections: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
                 for row in table_rows {
                     projections.insert(
-                        varying
-                            .iter()
-                            .map(|&index| {
-                                row.get(parsed.columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)
-                            })
-                            .collect(),
+                        varying.iter().map(|&index| row.get(parsed.columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect(),
                     );
                 }
                 Some((varying, projections))
@@ -1067,9 +1071,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                     Some((varying, projections)) => {
                         let key: Vec<ScalarKey> = varying
                             .iter()
-                            .map(|&index| {
-                                combination.get(index).and_then(|value| value.as_ref()).map(distinct_key).unwrap_or(ScalarKey::Blank)
-                            })
+                            .map(|&index| combination.get(index).and_then(|value| value.as_ref()).map(distinct_key).unwrap_or(ScalarKey::Blank))
                             .collect();
                         if !projections.contains(&key) {
                             continue;
@@ -1192,10 +1194,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     let mut existing: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
     for row in &table.rows {
         existing.insert(
-            positions
-                .iter()
-                .map(|position| position.and_then(|index| row.get(index)).map(distinct_key).unwrap_or(ScalarKey::Blank))
-                .collect(),
+            positions.iter().map(|position| position.and_then(|index| row.get(index)).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect(),
         );
     }
     let mut products: Vec<Vec<Scalar>> = vec![Vec::new()];

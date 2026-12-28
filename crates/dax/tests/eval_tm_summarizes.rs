@@ -315,11 +315,7 @@ fn summarize_resolves_related_columns_through_effective_relationships() {
                 vec![column("OrderDateKey", "Int64"), column("ShipDateKey", "Int64"), column("Amount", "Int64")],
                 vec![vec![int(1), int(2), int(10)], vec![int(1), int(1), int(20)]],
             ),
-            table(
-                "Calendar",
-                vec![column("DateKey", "Int64"), column("Year", "Int64")],
-                vec![vec![int(1), int(2023)], vec![int(2), int(2024)]],
-            ),
+            table("Calendar", vec![column("DateKey", "Int64"), column("Year", "Int64")], vec![vec![int(1), int(2023)], vec![int(2), int(2024)]]),
         ],
         relationships: vec![
             Relationship {
