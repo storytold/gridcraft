@@ -4349,6 +4349,133 @@ mod inner {
     }
 
     #[test]
+    fn group_cross_apply_direct_selectors_cost_one_work_unit_per_filter_row() {
+        // Every filter column is a group column, so each row of the correlated filter table pins one
+        // group tuple: the call must not run out of its work allowance well before the tuple cap.
+        const ROWS: i64 = 900_000;
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let a_rows: Vec<Vec<Scalar>> = (1..=ROWS).map(|value| vec![Scalar::Integer(value)]).collect();
+        let b_rows: Vec<Vec<Scalar>> = (1..=ROWS).map(|value| vec![Scalar::Integer(value)]).collect();
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![int("K")], rows: a_rows },
+                ModelTable { name: "B".into(), columns: vec![int("J")], rows: b_rows },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let filter = format!(r#"TREATAS(ADDCOLUMNS(SELECTCOLUMNS(GENERATESERIES(1, {ROWS}), "K", [Value]), "J", [K]), A[K], B[J])"#);
+        let source = format!(r#"GROUPCROSSAPPLY(A[K], B[J], {filter}, "Mark", 1)"#);
+        let expr = parse_expression(&source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("direct selectors stay inside the work allowance");
+        assert_eq!(table.rows.len(), ROWS as usize);
+    }
+
+    #[test]
+    fn a_two_way_dimension_resolves_the_fact_rows_the_context_leaves_visible() {
+        // Product P1 (red) has its first sale in 2023 on channel B and a 2024 sale on channel A;
+        // P2 (blue) has a 2024 sale on channel B. Under a 2024 slicer the filter lists (A, red)
+        // and (B, blue) and every visible sale is listed, so the hidden 2023 sale of P1 must not
+        // make the two-way Product table look widened.
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let text = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let s = |value: &str| Scalar::String(value.into());
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Sales".into(),
+                    columns: vec![int("Prod"), text("Channel"), int("Year")],
+                    rows: vec![
+                        vec![Scalar::Integer(1), s("B"), Scalar::Integer(2023)],
+                        vec![Scalar::Integer(1), s("A"), Scalar::Integer(2024)],
+                        vec![Scalar::Integer(2), s("B"), Scalar::Integer(2024)],
+                    ],
+                },
+                ModelTable {
+                    name: "Product".into(),
+                    columns: vec![int("Prod"), text("Color")],
+                    rows: vec![vec![Scalar::Integer(1), s("red")], vec![Scalar::Integer(2), s("blue")]],
+                },
+            ],
+            relationships: vec![Relationship {
+                from_table: "Sales".into(),
+                from_column: "Prod".into(),
+                to_table: "Product".into(),
+                to_column: "Prod".into(),
+                bidirectional: true,
+                inactive: false,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        assert_eq!(
+            run("CALCULATE(CALCULATE(COUNTROWS(Sales), SUMMARIZE(Sales, Sales[Channel], Product[Color])), Sales[Year] = 2024)"),
+            Ok(Scalar::Integer(2)),
+            "the fact-derived filter lists every visible sale"
+        );
+        // Without the slicer the 2023 sale (B, red) is visible and unlisted: still refused.
+        let error = run(
+            r#"CALCULATE(COUNTROWS(Sales), TREATAS(UNION(ROW("C", "A", "R", "red"), ROW("C", "B", "R", "blue")), Sales[Channel], Product[Color]))"#,
+        )
+        .expect_err("a visible unlisted sale widens the filter");
+        assert!(error.contains("correlated cross-table filter"), "{error}");
+    }
+
+    #[test]
+    fn group_cross_apply_lists_only_groups_a_two_table_filter_reaches() {
+        // The groups come from Fact, which the filtered tables A and B reach through
+        // relationships: only the channels of fact rows with A[K] = 1 and B[J] = 1 are listed,
+        // with and without expressions, as with a one-table filter.
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let text = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let relationship = |column: &str, to: &str, to_column: &str| Relationship {
+            from_table: "Fact".into(),
+            from_column: column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let fact_row = |channel: &str, k: i64, j: i64| vec![Scalar::String(channel.into()), Scalar::Integer(k), Scalar::Integer(j)];
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![int("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![int("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![text("Channel"), int("AK"), int("BJ")],
+                    rows: vec![fact_row("web", 1, 1), fact_row("shop", 2, 2), fact_row("phone", 1, 2)],
+                },
+            ],
+            relationships: vec![relationship("AK", "A", "K"), relationship("BJ", "B", "J")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let channels = |source: &str| {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).expect("evaluates");
+            table.rows.iter().map(|row| row[0].clone()).collect::<Vec<_>>()
+        };
+        let web = vec![Scalar::String("web".into())];
+        let filter = r#"TREATAS(ROW("K", 1, "J", 1), A[K], B[J])"#;
+        assert_eq!(channels(r#"GROUPCROSSAPPLY(Fact[Channel], TREATAS({1}, A[K]), "Mark", 1)"#).len(), 2, "one-table control");
+        assert_eq!(channels(&format!("GROUPCROSSAPPLY(Fact[Channel], {filter})")), web);
+        assert_eq!(channels(&format!(r#"GROUPCROSSAPPLY(Fact[Channel], {filter}, "Mark", 1)"#)), web);
+        assert_eq!(channels(&format!("GROUPCROSSAPPLYTABLE(Fact[Channel], {filter})")), web);
+    }
+
+    #[test]
     fn group_cross_apply_indexes_large_correlated_model_rows_once() {
         const ROWS: i64 = 100_000;
         let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };

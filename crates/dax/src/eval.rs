@@ -379,6 +379,9 @@ struct ResolutionLink {
     candidate_column: usize,
     /// The relationship key column on the filtered table's rows.
     filtered_column: usize,
+    /// Whether the candidate is the key side: a key then reaches every row of the filtered
+    /// (many-side) table instead of one.
+    to_many: bool,
 }
 
 /// The one effective link from `candidate` to `filtered`.
@@ -391,17 +394,17 @@ fn resolving_link(links: &[EffectiveLink], candidate: usize, filtered: usize) ->
     let mut found = None;
     for link in links {
         let columns = if link.from == candidate && link.to == filtered && link.flow.one_to_many {
-            Some((link.from_column, link.to_column))
+            Some((link.from_column, link.to_column, false))
         } else if link.to == candidate && link.from == filtered && link.flow.many_to_one {
-            Some((link.to_column, link.from_column))
+            Some((link.to_column, link.from_column, true))
         } else {
             None
         };
-        let Some((candidate_column, filtered_column)) = columns else { continue };
+        let Some((candidate_column, filtered_column, to_many)) = columns else { continue };
         if found.is_some() {
             return None;
         }
-        found = Some(ResolutionLink { candidate_column, filtered_column });
+        found = Some(ResolutionLink { candidate_column, filtered_column, to_many });
     }
     found
 }
@@ -666,7 +669,8 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
     let projection = listed_projection(listed, restricted, groups);
     // The related rows of every filtered table, keyed by the key column the link joins on. A
     // reverse (one-side to many-side) key can match several rows with different projections, so
-    // every tuple is kept, never only the first row.
+    // every tuple is kept, never only the first row. The visible scan reads only the many-side
+    // rows the calling context leaves visible: a hidden row pairs with nothing the measure sees.
     let mut related: RelatedTuples = BTreeMap::new();
     for filtered in restricted {
         let Some(link) = resolving_link(links, candidate, *filtered) else { continue };
@@ -674,7 +678,15 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
         if !map.is_empty() {
             continue;
         }
-        for row in &ev.model.tables[*filtered].rows {
+        let visible_rows = match scope {
+            RowScope::Visible(filters) if link.to_many => Some(ev.table(*filtered, filters)),
+            _ => None,
+        };
+        let rows: &[Vec<Scalar>] = match &visible_rows {
+            Some(table) => &table.rows,
+            None => &ev.model.tables[*filtered].rows,
+        };
+        for row in rows {
             let key = crate::value::relationship_key(row.get(link.filtered_column).unwrap_or(&Scalar::Blank));
             let tuple: Vec<ScalarKey> =
                 groups[filtered].iter().map(|(_, column)| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect();
