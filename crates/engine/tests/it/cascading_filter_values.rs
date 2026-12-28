@@ -492,3 +492,35 @@ fn full_table_filter_recovers_a_hidden_total_only_on_request() {
         assert_eq!(sh.is_row_hidden(3), !recover);
     }
 }
+
+#[test]
+fn hidden_total_survives_bulk_clear_and_can_be_recovered_after_clearing_criteria() {
+    let mut s = full_table_filter();
+    s.execute("data.filterBy", json!({"column":"A","values":["b"]})).unwrap();
+    s.execute("home.rowHeight", json!({"rows":"4:4","height":0})).unwrap();
+    s.execute("edit.clearContents", json!({"range":"B2:B4"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(2, 1)), Value::Empty);
+    assert!(sh.cell(CellRef::new(3, 1)).is_some_and(|c| c.formula.is_some()));
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3));
+    s.execute("data.clearFilter", json!({"unhideTotals":true})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().row_height(3) > 0.0);
+}
+
+#[test]
+fn totals_recovery_respects_the_neighboring_tables_criterion() {
+    let mut s = full_table_filter();
+    s.execute("range.setValues", json!({"range":"D1","values":[["Group"],["x"],["x"],["y"]]})).unwrap();
+    s.execute("insert.table", json!({"range":"D1:D4","header":true,"name":"Groups"})).unwrap();
+    s.execute("data.filterBy", json!({"column":"A","values":["b"]})).unwrap();
+    for (value, allowed) in [("x", false), ("y", true)] {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.rows.entry(3).or_default().hidden = true;
+        sh.tables[1].filter = vec![(0, FilterCriterion::Values { values: vec![value.into()], blanks: false, identities: vec![] })];
+        let result = s.execute("data.clearFilter", json!({"unhideTotals":true}));
+        assert_eq!(result.is_ok(), allowed);
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), !allowed);
+    }
+}

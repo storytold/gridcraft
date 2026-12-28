@@ -82,7 +82,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Clear",
             ["Data", "Sort & Filter"],
             None,
-            "{unhideTotals?: bool} Set true to reveal a totals row covered by an active legacy filter, even if hidden manually.",
+            "{unhideTotals?: bool} Set true to reveal a totals row covered by the filter, even after clearing criteria or hiding it manually.",
             has_doc,
             clear_filter
         ),
