@@ -260,40 +260,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         }
                     });
                 }
-                "inkMathModel" => {
-                    let dialog_folder = d.values.get("folder").and_then(Json::as_str).unwrap_or_default().to_string();
-                    let folder = app.session.math_model_dir().map(|p| p.display().to_string()).unwrap_or(dialog_folder);
-                    let reason = d.values.get("reason").and_then(Json::as_str).unwrap_or_default().to_string();
-                    // A host that supplies local repair steps (the desktop adapter) or names a
-                    // model folder shows it; install steps stay conditional on the adapter.
-                    let setup = app.session.math_recognizer().and_then(|recognizer| recognizer.setup_help());
-                    let has_folder = app.session.math_model_dir().is_some() || setup.is_some();
-                    if setup.is_some() {
-                        ui.label(app.ui.language.tr("Ink to Math uses a local handwriting math model. GridCraft never downloads model weights at startup; the recognizer only talks to a loopback server on this machine."));
-                        ui.add_space(6.0);
-                    }
-                    if !reason.is_empty() {
-                        ui.label(egui::RichText::new(reason).color(crate::theme::Tokens::get(ui.ctx()).text_dim));
-                        ui.add_space(6.0);
-                    }
-                    if has_folder {
-                        ui.label(egui::RichText::new(app.ui.language.tr("Model folder")).strong());
-                        ui.add(egui::Label::new(egui::RichText::new(folder.as_str()).monospace()).wrap());
-                        if !folder.is_empty() && ui.button(app.ui.language.tr("Copy Folder Path")).clicked() {
-                            ui.ctx().copy_text(folder.clone());
-                        }
-                        ui.add_space(6.0);
-                    }
-                    if let Some(setup) = setup {
-                        ui.label(app.ui.language.tr(setup));
-                        ui.add_space(6.0);
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button(app.ui.language.tr("Close")).clicked() {
-                            open = false;
-                        }
-                    });
-                }
+                "inkMathModel" => ink_math_model_panel(app, ui, &d, &mut open),
                 "macros" => crate::macro_ui::macros_dialog(app, ui, &mut d, &mut open),
                 "recordMacro" => crate::macro_ui::record_dialog(app, ui, &mut d, &mut open),
                 "statistics" | "accessibility" | "errorChecking" | "evaluateFormula" | "comments" => {
@@ -796,6 +763,45 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     });
 }
 
+/// The Ink to Math model panel: the host's readiness reason, the model folder when the host has
+/// one, and local install steps only when the active recognizer supplies them.
+fn ink_math_model_panel(app: &SheetApp, ui: &mut egui::Ui, d: &Dialog, open: &mut bool) {
+    let dialog_folder = d.values.get("folder").and_then(Json::as_str).unwrap_or_default().to_string();
+    let folder =
+        if dialog_folder.is_empty() { app.session.math_model_dir().map(|p| p.display().to_string()).unwrap_or_default() } else { dialog_folder };
+    let reason = d.values.get("reason").and_then(Json::as_str).unwrap_or_default().to_string();
+    // A host that supplies local repair steps (the desktop adapter) or names a model folder
+    // shows it; install steps stay conditional on the adapter.
+    let setup = app.session.math_recognizer().and_then(|recognizer| recognizer.setup_help());
+    let has_folder = app.session.math_model_dir().is_some() || setup.is_some();
+    if setup.is_some() {
+        ui.label(app.ui.language.tr("Ink to Math uses a local handwriting math model. GridCraft never downloads model weights at startup; the recognizer only talks to a loopback server on this machine."));
+        ui.add_space(6.0);
+    }
+    if !reason.is_empty() {
+        ui.label(egui::RichText::new(reason).color(crate::theme::Tokens::get(ui.ctx()).text_dim));
+        ui.add_space(6.0);
+    }
+    if has_folder {
+        ui.label(egui::RichText::new(app.ui.language.tr("Model folder")).strong());
+        ui.add(egui::Label::new(egui::RichText::new(folder.as_str()).monospace()).wrap());
+        if !folder.is_empty() && ui.button(app.ui.language.tr("Copy Folder Path")).clicked() {
+            ui.ctx().copy_text(folder.clone());
+        }
+        ui.add_space(6.0);
+    }
+    if let Some(setup) = setup {
+        ui.label(app.ui.language.tr(setup));
+        ui.add_space(6.0);
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if ui.button(app.ui.language.tr("Close")).clicked() {
+            *open = false;
+        }
+    });
+}
+
 /// Page Setup's picture of a page order: four pages, two tall and two wide, numbered in the
 /// order they print, with a line through them from the first to the last.
 fn page_order_preview(ui: &mut egui::Ui, order: PageOrder) {
@@ -849,21 +855,18 @@ mod tests {
             }
         }
 
-        let panel = |folder: Option<&str>, recognizer: Option<std::sync::Arc<dyn MathRecognizer>>| {
+        let panel = |session_folder: Option<&str>, dialog_folder: &str, recognizer: Option<std::sync::Arc<dyn MathRecognizer>>| {
             let mut session = gridcraft_engine::Session::new();
             session.new_workbook();
-            if let Some(folder) = folder {
+            if let Some(folder) = session_folder {
                 session.set_math_model_dir(Some(std::path::PathBuf::from(folder)));
             }
             if let Some(recognizer) = recognizer {
                 session.set_math_recognizer(Some(recognizer));
             }
             let mut app = SheetApp::new(session, Services::default());
-            app.dialog = Some(Dialog::custom(
-                "inkMathModel",
-                "Ink to Math Model",
-                json!({"folder": "/models/qwen3-vl", "reason": "the model folder is empty"}),
-            ));
+            app.dialog =
+                Some(Dialog::custom("inkMathModel", "Ink to Math Model", json!({"folder": dialog_folder, "reason": "the model folder is empty"})));
             let mut h = egui_kittest::Harness::builder()
                 .with_size(vec2(900.0, 600.0))
                 .build_ui_state(|ui, app: &mut SheetApp| crate::dialogs::show(app, ui.ctx()), app);
@@ -871,17 +874,19 @@ mod tests {
             h
         };
 
-        let web = panel(None, None);
+        let web = panel(None, "models (set GRIDCRAFT_INK_MATH_MODEL_DIR)", None);
         assert!(web.query_by_label("the model folder is empty").is_some(), "the host's reason is shown");
         assert!(web.query_by_label("Model folder").is_none(), "no desktop folder instructions without a model folder");
         assert!(web.query_by_label_contains("Install Qwen3VL").is_none(), "no desktop install steps on the web");
 
-        let folder_only = panel(Some("/models/qwen3-vl"), None);
+        let folder_only = panel(Some("/models/qwen3-vl"), "/models/qwen3-vl", None);
         assert!(folder_only.query_by_label("Model folder").is_some(), "a host that names a model folder shows it");
         assert!(folder_only.query_by_label_contains("Install Qwen3VL").is_none(), "install steps need the adapter");
 
-        let desktop = panel(Some("/models/qwen3-vl"), Some(std::sync::Arc::new(Adapter(Some("Install the GGUF pair here.")))));
+        let desktop = panel(Some("/session/models"), "/recognizer/models", Some(std::sync::Arc::new(Adapter(Some("Install the GGUF pair here.")))));
         assert!(desktop.query_by_label("Model folder").is_some(), "the adapter shows its folder");
+        assert!(desktop.query_by_label("/recognizer/models").is_some(), "the recognizer's folder is shown");
+        assert!(desktop.query_by_label("/session/models").is_none(), "the session folder does not override it");
         assert!(desktop.query_by_label("Install the GGUF pair here.").is_some(), "the adapter's setup steps are shown");
     }
 }

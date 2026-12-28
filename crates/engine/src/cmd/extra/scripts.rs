@@ -112,40 +112,46 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let _sandbox = crate::io::ScriptSandbox::enter();
-    let mut n = 0;
-    // What ran, for a recorder in progress: the recording keeps these steps with the run, so
-    // editing or deleting the script before the recording stops does not change what it saved.
-    let mut ran_steps: Vec<(String, Json)> = Vec::new();
-    for st in &steps {
-        let id = st["command"].as_str().unwrap_or("");
-        if id.starts_with("automate.") {
-            continue;
-        }
-        let before = s.ui_requests.len();
-        let wb_before = s.doc().ok().map(|d| (d.uid, d.wb.clone()));
-        let ran = s.execute(id, st["params"].clone());
-        // A step that asks the host to open a URL leaves the app: drop the request and stop.
-        if s.ui_requests.get(before..).is_some_and(|new| new.iter().any(|r| matches!(r, crate::UiRequest::OpenUrl(_)))) {
-            let mut i = 0;
-            s.ui_requests.retain(|r| {
-                i += 1;
-                i <= before || !matches!(r, crate::UiRequest::OpenUrl(_))
-            });
-            return Err(bad("automate.runScript", format!("scripts can't open links (`{id}`)")));
-        }
-        let result = ran?;
-        n += 1;
-        if s.recorder.is_some() {
-            // The recorder's rule for each step, as for a command run on its own: a menu-style
-            // step that only opened a dialog is left out (playing it back would stop at the
-            // dialog), and a toggle keeps the state it set.
-            let opened_dialog = s.ui_requests.get(before..).is_some_and(|new| new.iter().any(|r| matches!(r, crate::UiRequest::Dialog(..))));
-            let changed = wb_before.as_ref().is_some_and(|(uid, wb)| s.docs.iter().any(|d| d.uid == *uid && !std::sync::Arc::ptr_eq(&d.wb, wb)));
-            if !opened_dialog || changed {
-                ran_steps.push((id.to_string(), crate::record::with_toggle_state(id, st["params"].clone(), &result)));
+    s.script_depth = s.script_depth.saturating_add(1);
+    let run = (|| -> Result<(usize, Vec<(String, Json)>)> {
+        let mut n = 0;
+        // What ran, for a recorder in progress: the recording keeps these steps with the run, so
+        // editing or deleting the script before the recording stops does not change what it saved.
+        let mut ran_steps: Vec<(String, Json)> = Vec::new();
+        for st in &steps {
+            let id = st["command"].as_str().unwrap_or("");
+            if id.starts_with("automate.") {
+                continue;
+            }
+            let before = s.ui_requests.len();
+            let wb_before = s.doc().ok().map(|d| (d.uid, d.wb.clone()));
+            let ran = s.execute(id, st["params"].clone());
+            // A step that asks the host to open a URL leaves the app: drop the request and stop.
+            if s.ui_requests.get(before..).is_some_and(|new| new.iter().any(|r| matches!(r, crate::UiRequest::OpenUrl(_)))) {
+                let mut i = 0;
+                s.ui_requests.retain(|r| {
+                    i += 1;
+                    i <= before || !matches!(r, crate::UiRequest::OpenUrl(_))
+                });
+                return Err(bad("automate.runScript", format!("scripts can't open links (`{id}`)")));
+            }
+            let result = ran?;
+            n += 1;
+            if s.recorder.is_some() {
+                // The recorder's rule for each step, as for a command run on its own: a menu-style
+                // step that only opened a dialog is left out (playing it back would stop at the
+                // dialog), and a toggle keeps the state it set.
+                let opened_dialog = s.ui_requests.get(before..).is_some_and(|new| new.iter().any(|r| matches!(r, crate::UiRequest::Dialog(..))));
+                let changed = wb_before.as_ref().is_some_and(|(uid, wb)| s.docs.iter().any(|d| d.uid == *uid && !std::sync::Arc::ptr_eq(&d.wb, wb)));
+                if !opened_dialog || changed {
+                    ran_steps.push((id.to_string(), crate::record::with_toggle_state(id, st["params"].clone(), &result)));
+                }
             }
         }
-    }
+        Ok((n, ran_steps))
+    })();
+    s.script_depth = s.script_depth.saturating_sub(1);
+    let (n, ran_steps) = run?;
     if s.recorder.is_some() {
         s.script_ran = Some(ran_steps);
     }

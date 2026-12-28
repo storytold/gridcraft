@@ -566,6 +566,13 @@ pub struct Session {
     /// Where Ink to Math looks for its model (`manifest.json` and weights). Front ends set it;
     /// headless callers can use `GRIDCRAFT_INK_MATH_MODEL_DIR`.
     pub(crate) math_model_dir: Option<std::path::PathBuf>,
+    /// Whether confined automation (agents/control) may run Ink to Math inference. Off by
+    /// default; a host grants it explicitly (`GRIDCRAFT_INK_MATH_MODEL_DIR` for headless,
+    /// `GRIDCRAFT_INK_MATH_AUTOMATION` for the desktop window).
+    pub(crate) math_automation_allowed: bool,
+    /// How many stored scripts (`automate.runScript`) are currently executing; nested commands
+    /// may not reach outside the workbook even through wrappers such as `macro.run` or buttons.
+    pub(crate) script_depth: u32,
     /// The host-installed Ink to Math recognizer. The engine never supplies one itself: without
     /// it the command reports that this build has no local VLM adapter.
     pub(crate) math_recognizer: Option<Arc<dyn ink_math::MathRecognizer>>,

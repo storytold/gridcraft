@@ -2563,6 +2563,86 @@ fn a_stored_script_cannot_use_ink_to_math() {
 }
 
 #[test]
+fn a_stored_script_cannot_reach_ink_to_math_through_wrappers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
+
+    struct Counting(AtomicUsize);
+    impl MathRecognizer for Counting {
+        fn model_name(&self) -> String {
+            "Counting".into()
+        }
+        fn status(&self) -> MathModelStatus {
+            MathModelStatus::ready("Counting", None)
+        }
+        fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok("x".into())
+        }
+    }
+
+    // A macro.run wrapper (with approve: true) inside a script stays in the script scope.
+    let mut s = s();
+    s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
+    let calls = Arc::new(Counting(AtomicUsize::new(0)));
+    s.set_math_recognizer(Some(calls.clone()));
+    put(&mut s, json!({"name": "Math", "permissions": ["draw.inkToMath"], "steps": [{"command": "draw.inkToMath", "params": {}}]}));
+    s.execute("automate.newScript", json!({"name": "ViaMacro", "commands": [{"command": "macro.run", "params": {"name": "Math", "approve": true}}]}))
+        .unwrap();
+    let err = s.execute("automate.runScript", json!({"name": "ViaMacro", "trusted": true})).unwrap_err().to_string();
+    assert!(err.contains("outside the workbook"), "{err}");
+    assert_eq!(calls.0.load(Ordering::SeqCst), 0, "macro wrapper must not call the recognizer");
+
+    // A control.press wrapper (with approve: true) inside a script stays in the script scope.
+    let mut s = super::s();
+    s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
+    let calls = Arc::new(Counting(AtomicUsize::new(0)));
+    s.set_math_recognizer(Some(calls.clone()));
+    let button = s.execute("insert.button", json!({"command": "draw.inkToMath", "params": {}})).unwrap()["control"].as_u64().unwrap();
+    s.execute(
+        "automate.newScript",
+        json!({"name": "ViaButton", "commands": [{"command": "control.press", "params": {"id": button, "approve": true}}]}),
+    )
+    .unwrap();
+    let err = s.execute("automate.runScript", json!({"name": "ViaButton", "trusted": true})).unwrap_err().to_string();
+    assert!(err.contains("outside the workbook"), "{err}");
+    assert_eq!(calls.0.load(Ordering::SeqCst), 0, "button wrapper must not call the recognizer");
+}
+
+#[test]
+fn recording_actions_skips_ink_to_math_so_the_rest_replays() {
+    use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
+
+    struct Ready;
+    impl MathRecognizer for Ready {
+        fn model_name(&self) -> String {
+            "Ready".into()
+        }
+        fn status(&self) -> MathModelStatus {
+            MathModelStatus::ready("Ready", None)
+        }
+        fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+            Ok("x".into())
+        }
+    }
+
+    let mut s = s();
+    s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
+    s.set_math_recognizer(Some(Arc::new(Ready)));
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.start_recording();
+    s.execute("cell.set", json!({"cell": "B1", "input": "1"})).unwrap();
+    s.execute("draw.inkToMath", json!({})).unwrap();
+    let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "Recorded"})).unwrap();
+    assert_eq!(saved["steps"], json!(1), "{saved}");
+    let recorded = s.stop_recording().unwrap();
+    assert!(!recorded.steps.iter().any(|st| st.id == "draw.inkToMath"));
+    let played = s.execute("automate.runScript", json!({"name": "Recorded", "trusted": true})).unwrap();
+    assert_eq!(played["ran"], json!(1));
+}
+
+#[test]
 fn macro_time_limit_is_checked_after_a_slow_step() {
     use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
 

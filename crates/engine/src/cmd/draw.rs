@@ -190,6 +190,16 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
             return Err(EngineError::Other(PROTECTED.into()));
         }
     }
+    if s.in_script() {
+        return Err(EngineError::Other(
+            "scripts can't run `draw.inkToMath`: it sends handwriting to the host recognizer, outside the workbook".into(),
+        ));
+    }
+    if crate::file_access::current().is_some() && !s.math_automation_allowed() {
+        return Err(EngineError::Other(
+            "automation can't run `draw.inkToMath`: the host hasn't granted inference (set GRIDCRAFT_INK_MATH_AUTOMATION=1 to allow it)".into(),
+        ));
+    }
     let source = ink_source(s, p, CMD)?;
     let Some(recognizer) = s.math_recognizer().cloned() else {
         let folder = ink_math::session_model_folder(s);

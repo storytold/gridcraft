@@ -315,6 +315,40 @@ mod tests {
     }
 
     #[test]
+    fn ink_to_math_panel_refreshes_with_the_new_readiness_error() {
+        struct NotReady;
+        impl MathRecognizer for NotReady {
+            fn model_name(&self) -> String {
+                "Fake math model".into()
+            }
+            fn status(&self) -> MathModelStatus {
+                MathModelStatus::not_ready("Fake math model", Some(std::path::PathBuf::from("/models/qwen3-vl")), "HTTP 500 from local server")
+            }
+            fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+                Err(MathRecognizeError::Unavailable("not used".into()))
+            }
+        }
+
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let ink =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let missing = std::env::temp_dir().join(format!("gridcraft-ui-ink-math-refresh-{}-{ink}", std::process::id()));
+        let services = crate::Services { math_model_dir: Some(missing), ..Default::default() };
+        let mut app = SheetApp::new(session, services);
+        app.select_object_id(Some(ink));
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("inkMathModel"));
+
+        app.session.set_math_recognizer(Some(std::sync::Arc::new(NotReady)));
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        let d = app.dialog.as_ref().expect("the updated panel is open");
+        assert_eq!(d.values.get("folder").and_then(|v| v.as_str()), Some("/models/qwen3-vl"));
+        assert_eq!(d.values.get("reason").and_then(|v| v.as_str()), Some("HTTP 500 from local server"));
+        assert!(app.message.is_none());
+    }
+
+    #[test]
     fn ink_to_math_shows_other_errors_while_the_model_panel_is_open() {
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();

@@ -249,6 +249,21 @@ impl Session {
     pub fn math_recognizer(&self) -> Option<&std::sync::Arc<dyn MathRecognizer>> {
         self.math_recognizer.as_ref()
     }
+
+    /// Grants confined automation (agents/control) permission to run Ink to Math inference.
+    pub fn set_math_automation_allowed(&mut self, allowed: bool) {
+        self.math_automation_allowed = allowed;
+    }
+
+    /// Whether confined automation may run Ink to Math inference.
+    pub(crate) fn math_automation_allowed(&self) -> bool {
+        self.math_automation_allowed
+    }
+
+    /// Whether a stored script is currently executing.
+    pub(crate) fn in_script(&self) -> bool {
+        self.script_depth > 0
+    }
 }
 
 #[cfg(test)]

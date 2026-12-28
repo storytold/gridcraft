@@ -50,6 +50,9 @@ pub struct Services {
     /// The local VLM adapter that turns an ink raster into LaTeX. `None` until a host links the
     /// craft-libs adapter: Ink to Math then reports that this build has no recognizer.
     pub math_recognizer: Option<std::sync::Arc<dyn gridcraft_engine::ink_math::MathRecognizer>>,
+    /// Whether confined automation (agents/control) may run Ink to Math inference. Off unless
+    /// the host explicitly grants it.
+    pub math_automation_allowed: bool,
 }
 
 /// Shared queue of files read asynchronously (browser file picker, drag and drop).

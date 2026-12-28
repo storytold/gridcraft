@@ -298,6 +298,7 @@ fn services() -> Services {
         print_native: Some(print::submit()),
         math_model_dir: gridcraft_vlm::model_dir(math_root.as_deref()),
         math_recognizer: gridcraft_vlm::recognizer(math_root),
+        math_automation_allowed: gridcraft_vlm::automation_allowed(),
         ..Default::default()
     }
 }

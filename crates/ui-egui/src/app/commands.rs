@@ -212,9 +212,7 @@ impl SheetApp {
             // Only a menu-style call opens the Ink to Math model panel; programmatic `run` keeps
             // the typed error without changing the active dialog.
             Err(e) if id == "draw.inkToMath" && e.math_panel.is_some() => {
-                if let Some(panel) = e.math_panel
-                    && self.dialog.as_ref().is_none_or(|d| d.name() != "inkMathModel")
-                {
+                if let Some(panel) = e.math_panel {
                     self.open_dialog("inkMathModel", panel);
                 }
             }

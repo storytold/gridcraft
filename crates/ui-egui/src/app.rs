@@ -34,6 +34,9 @@ impl SheetApp {
         if let Some(recognizer) = services.math_recognizer.clone() {
             session.set_math_recognizer(Some(recognizer));
         }
+        if services.math_automation_allowed {
+            session.set_math_automation_allowed(true);
+        }
         SheetApp {
             session,
             ui: UiState::default(),

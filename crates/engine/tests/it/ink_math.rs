@@ -61,6 +61,28 @@ fn draw_ink(session: &mut Session) -> u32 {
 }
 
 #[test]
+fn confined_automation_needs_an_explicit_inference_grant() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-ink-math-automation-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let roots = gridcraft_engine::file_access::AutomationRoots::new(Some(&dir), None).unwrap();
+    let mut session = workbook();
+    let id = draw_ink(&mut session);
+    install_fake(&mut session, "x + y");
+    let before = workbook_json(&session);
+
+    let err =
+        gridcraft_engine::file_access::confine(roots.as_ref(), || session.execute("draw.inkToMath", json!({"id": id}))).unwrap_err().to_string();
+    assert!(err.contains("hasn't granted inference"), "{err}");
+    assert_eq!(workbook_json(&session), before, "the ungranted automation call changes nothing");
+
+    session.set_math_automation_allowed(true);
+    let r = gridcraft_engine::file_access::confine(roots.as_ref(), || session.execute("draw.inkToMath", json!({"id": id}))).unwrap();
+    assert_eq!(r["latex"], "x + y");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_explicit_color_overrides_stored_ink_for_both_stored_ink_paths() {
     let mut session = workbook();
     let first = draw_ink(&mut session);

@@ -21,6 +21,15 @@ const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8080/v1";
 /// The setup steps the model panel shows for the desktop adapter.
 const SETUP_HELP: &str = "Install Qwen3VL-2B-Instruct-Q4_K_M.gguf and mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf in this folder, then start a compatible llama-server at the configured endpoint (GRIDCRAFT_VLM_ENDPOINT, default http://127.0.0.1:8080/v1). GridCraft does not start the server. Choose Ink to Math again.";
 
+/// Environment variable that explicitly grants confined automation (agents/control driving an open
+/// window) permission to run Ink to Math inference. Truthy values are `1`, `true`, `yes` and `on`.
+pub const AUTOMATION_ENV: &str = "GRIDCRAFT_INK_MATH_AUTOMATION";
+
+/// Whether the host explicitly allows automation to run Ink to Math inference.
+pub fn automation_allowed() -> bool {
+    std::env::var(AUTOMATION_ENV).ok().is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
 /// Resolves the models root: `GRIDCRAFT_INK_MATH_MODEL_DIR` when set and non-empty, else
 /// `default` (the host's data folder's `models` folder).
 pub fn model_root(default: Option<PathBuf>) -> Option<PathBuf> {
@@ -36,12 +45,18 @@ pub fn model_dir(root: Option<&Path>) -> Option<PathBuf> {
 /// model folder for the model panel. `default` is the host's `models` folder; a headless caller
 /// passes `None` so only an explicit `GRIDCRAFT_INK_MATH_MODEL_DIR` opts in to inference.
 pub fn install_default(session: &mut Session, default: Option<PathBuf>) {
+    let from_env = model_dir_from_env().is_some();
     let root = model_root(default);
     if session.math_model_dir().is_none() {
         session.set_math_model_dir(model_dir(root.as_deref()));
     }
     if session.math_recognizer().is_none() {
         session.set_math_recognizer(recognizer(root));
+    }
+    // A headless host's model-dir env is its explicit opt-in; a windowed host needs the
+    // separate automation grant.
+    if from_env || automation_allowed() {
+        session.set_math_automation_allowed(true);
     }
 }
 
