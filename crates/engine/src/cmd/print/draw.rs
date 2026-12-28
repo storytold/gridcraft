@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use super::layout::{DENSE_BLOCK, SheetLayout};
 use super::objects::{PicCache, draw_cell_picture};
 use super::text::{TextPlacement, draw_text};
-use gridcraft_model::{GradientFill, GradientKind};
+use gridcraft_model::{GradientFill, GradientKind, SharedGradient, Theme};
 
 use super::{
     BorderLine, BorderStyle, Borders, CellRef, Color, Font, Page, PatternType, Point, RangeRef, Rgb, Sheet, Style, StyleId, Underline, Value,
@@ -262,30 +264,84 @@ fn gradient_tiles(len: f32) -> usize {
     ((len / 8.0).ceil() as usize).clamp(2, 16)
 }
 
+/// Most bytes one PDF export caches for resolved gradient stops and sample axes. A single plan
+/// past this budget is still computed and returned, just not retained across cells.
+const MAX_GRADIENT_CACHE_BYTES: usize = 64 << 20;
+type ResolvedGradient = Arc<[(f64, [u8; 3])]>;
+type GradientSamplesKey = (SharedGradient, usize, bool, bool, bool);
+
+/// Resolved gradient stops and bounded sample axes reused across a PDF export.
+#[derive(Default)]
+pub(super) struct GradientCache {
+    stops: std::collections::HashMap<SharedGradient, (Theme, ResolvedGradient)>,
+    samples: std::collections::HashMap<GradientSamplesKey, Arc<[f64]>>,
+    bytes: usize,
+}
+
+impl GradientCache {
+    pub(super) fn stops(&mut self, gradient: &SharedGradient, theme: &Theme) -> ResolvedGradient {
+        if let Some((cached_theme, stops)) = self.stops.get(gradient)
+            && cached_theme == theme
+        {
+            return stops.clone();
+        }
+        let stops: Arc<[(f64, [u8; 3])]> = gradient.resolved_stops(theme).into();
+        let bytes = stops.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>());
+        let old_bytes = self.stops.get(gradient).map_or(0, |(_, old)| old.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>()));
+        if self.bytes.saturating_sub(old_bytes).saturating_add(bytes) > MAX_GRADIENT_CACHE_BYTES {
+            if let Some((_, old)) = self.stops.remove(gradient) {
+                let old_bytes = old.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>());
+                self.bytes = self.bytes.saturating_sub(old_bytes);
+            }
+            return stops;
+        }
+        self.bytes = self.bytes.saturating_sub(old_bytes).saturating_add(bytes);
+        self.stops.insert(gradient.clone(), (theme.clone(), stops.clone()));
+        stops
+    }
+
+    pub(super) fn samples(
+        &mut self,
+        gradient: &SharedGradient,
+        stops: &[(f64, [u8; 3])],
+        tiles: usize,
+        knots: bool,
+        reverse: bool,
+        mirror: bool,
+    ) -> Arc<[f64]> {
+        let key = (gradient.clone(), tiles, knots, reverse, mirror);
+        if let Some(samples) = self.samples.get(&key) {
+            return samples.clone();
+        }
+        let built: Arc<[f64]> = gradient_axis_samples(tiles, if knots { stops } else { &[] }, reverse, mirror).into();
+        let bytes = built.len().saturating_mul(std::mem::size_of::<f64>());
+        if self.bytes.saturating_add(bytes) <= MAX_GRADIENT_CACHE_BYTES {
+            self.bytes = self.bytes.saturating_add(bytes);
+            self.samples.insert(key, built.clone());
+        }
+        built
+    }
+}
+
 /// Paints a gradient as a small grid of solid rectangles. PDF has real shading objects, but the
 /// writer's page model is deliberately simple, so the cell is tessellated at the grid renderer's
 /// resolution: a bounded number of tiles per axis, from the cell's size.
-fn fill_gradient(pg: &mut Page, b: &Block, x: f32, y: f32, w: f32, h: f32, g: &GradientFill) {
+fn fill_gradient(pg: &mut Page, b: &Block, pics: &mut PicCache, (x, y, w, h): (f32, f32, f32, f32), g: &SharedGradient) {
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return;
     }
-    // Resolve theme colours once per cell, not once per tile (`sample` would allocate per tile).
-    let stops = g.resolved_stops(&b.wb.theme);
+    // Resolve theme colours and the bounded sample axes once per gradient for the whole export.
+    let stops = pics.gradients.stops(g, &b.wb.theme);
     let along = gradient_axis(g);
     // A diagonal or path gradient has no single ramp axis: project every interior stop onto
     // both axes so a narrow band (e.g. black at 0.51) still gets its own sample instead of
     // falling between the uniform tile centres. The sample cap in `gradient_axis_samples`
     // keeps the total bounded.
-    let knots = |axis: GradientAxis| -> &[(f64, [u8; 3])] {
-        match along {
-            Some((a, _)) if a == axis => stops.as_slice(),
-            None => stops.as_slice(),
-            _ => &[],
-        }
-    };
+    let knots_h = along.is_none_or(|(a, _)| a == GradientAxis::Horizontal);
+    let knots_v = along.is_none_or(|(a, _)| a == GradientAxis::Vertical);
     let reversed = |axis: GradientAxis| matches!(along, Some((a, true)) if a == axis);
-    let us = gradient_axis_samples(gradient_tiles(w), knots(GradientAxis::Horizontal), reversed(GradientAxis::Horizontal), b.sh.right_to_left);
-    let vs = gradient_axis_samples(gradient_tiles(h), knots(GradientAxis::Vertical), reversed(GradientAxis::Vertical), false);
+    let us = pics.gradients.samples(g, &stops, gradient_tiles(w), knots_h, reversed(GradientAxis::Horizontal), b.sh.right_to_left);
+    let vs = pics.gradients.samples(g, &stops, gradient_tiles(h), knots_v, reversed(GradientAxis::Vertical), false);
     for (iy, &v) in vs.iter().enumerate() {
         let (y0, y1) = gradient_band(&vs, iy);
         for (ix, &u) in us.iter().enumerate() {
@@ -566,7 +622,7 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
             continue;
         }
         if let Some(g) = l.gradient.as_ref().filter(|g| !g.stops.is_empty()) {
-            fill_gradient(pg, b, b.text_x(x, w), y, w, h, g);
+            fill_gradient(pg, b, pics, (b.text_x(x, w), y, w, h), g);
         } else if let Some(f) = l.fill {
             pg.fill_rect(b.text_x(x, w), y, w, h, f);
         } else if merged && gridlines {

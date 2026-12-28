@@ -220,7 +220,11 @@ fn cached_plan(ctx: &egui::Context, gradient: &SharedGradient, theme: &Theme) ->
     }
     // Estimate the new plan from its stop count and evict before resolving and building it, so
     // cache pressure cannot rebuild a plan only to evict it again in the same paint pass.
-    let estimate = gradient.stops.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>() + 2 * std::mem::size_of::<f64>()).saturating_add(4096);
+    let estimate = if gradient.is_linear() {
+        gradient.stops.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>())
+    } else {
+        gradient.stops.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>() + 2 * std::mem::size_of::<f64>()).saturating_add(4096)
+    };
     if let Some(previous) = guard.entries.remove(gradient) {
         guard.bytes = guard.bytes.saturating_sub(previous.bytes);
     }

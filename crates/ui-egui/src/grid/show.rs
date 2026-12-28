@@ -177,6 +177,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     // A rule over a whole column scans it for its statistics: done once per change of the sheet,
     // not every frame.
     let cf_sheet = wb.sheets.get(si).map(Arc::downgrade);
+    let cf_window = app.session.active_window();
     let mut cf = kept_cf(app, &wb, si);
     let pointer = resp
         .clicked_by(egui::PointerButton::Primary)
@@ -245,8 +246,10 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         crate::paper_view::paint_rulers(app, &painter, rect, &geo, &t);
     }
     show_grid_interactions(app, ui, &resp, &geo, sh, &wb, InteractionInput { cf: &mut cf, label_hit: label_hit.hit(&painter) });
-    // Keep the cache for the next frame; the interactions above still need it this frame.
-    app.grid.cf = cf_sheet.map(|s| (s, cf));
+    // Keep the cache for the next frame; the interactions above still need it this frame. A form
+    // button can have switched windows (and swapped GridState), so restore it to the window that
+    // built it rather than overwriting the incoming window's cache.
+    app.restore_cf_cache(cf_window, cf, cf_sheet);
     let track_x = vertical_scroll_track(available, rect, rtl);
     // The track starts below the column headings and frozen rows; the bar's column beside them
     // takes its colour too instead of showing a light square in dark mode.

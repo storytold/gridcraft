@@ -301,4 +301,46 @@ impl SheetApp {
     pub fn parked_window_with_draft(&self) -> Option<u64> {
         self.parked.iter().filter(|(_, w)| w.editor.is_some() || w.text_box_editor.is_some()).map(|(id, _)| *id).min()
     }
+
+    /// Puts an already-built conditional-format cache back into the window whose grid produced
+    /// it, even when a form interaction switched windows and swapped `GridState` meanwhile.
+    pub(crate) fn restore_cf_cache(
+        &mut self,
+        window: Option<u64>,
+        cf: gridcraft_engine::cf::CfCache,
+        built_from: Option<std::sync::Weak<gridcraft_engine::model::Sheet>>,
+    ) {
+        let cache = built_from.map(|sheet| (sheet, cf));
+        match window {
+            Some(w) if self.ui_window == Some(w) => self.grid.cf = cache,
+            Some(w) => {
+                if let Some(ui) = self.parked.get_mut(&w) {
+                    ui.grid.cf = cache;
+                }
+            }
+            None => self.grid.cf = cache,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cf_cache_returns_to_the_window_that_built_it() {
+        use gridcraft_engine::cf::CfCache;
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("view.newWindow", serde_json::json!({})).unwrap();
+        let active = app.session.active_window().unwrap();
+        let other = app.session.windows().iter().map(|w| w.id).find(|id| *id != active).unwrap();
+        app.grid.cf = None;
+        let wb = app.session.active().unwrap().wb.clone();
+        let sheet = std::sync::Arc::downgrade(wb.sheets.first().unwrap());
+        app.restore_cf_cache(Some(other), CfCache::new(), Some(sheet));
+        assert!(app.grid.cf.is_none(), "the incoming window keeps its own cache slot");
+        assert!(app.parked.get(&other).is_some_and(|ui| ui.grid.cf.is_some()), "the outgoing window gets its cache back");
+    }
 }

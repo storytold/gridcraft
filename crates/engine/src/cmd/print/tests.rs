@@ -2241,6 +2241,27 @@ fn gradient_stop_cluster_keeps_its_colour_extreme_in_the_pdf() {
     assert!(text.matches(" re f").count() <= 6 * (2 + 2), "the samples stay within twice the tile count: {}", text.matches(" re f").count());
 }
 
+#[test]
+fn a_shared_gradient_plan_is_reused_within_one_pdf_export() {
+    use gridcraft_model::{Fill, GradientKind, SharedGradient};
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 90.0 },
+        vec![
+            gridcraft_model::GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) },
+            gridcraft_model::GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) },
+        ],
+    );
+    let gradient: SharedGradient = fill.gradient.expect("gradient fill").clone();
+    let mut cache = super::draw::GradientCache::default();
+    let theme = gridcraft_model::Theme::default();
+    let a = cache.stops(&gradient, &theme);
+    let b = cache.stops(&gradient, &theme);
+    assert!(std::sync::Arc::ptr_eq(&a, &b), "resolved stops reuse one allocation per export");
+    let s = cache.samples(&gradient, &a, 6, true, false, false);
+    let s2 = cache.samples(&gradient, &a, 6, true, false, false);
+    assert!(std::sync::Arc::ptr_eq(&s, &s2), "bounded sample axes reuse one allocation per export");
+}
+
 /// A diagonal or path gradient has no single ramp axis; its interior stops must still be
 /// projected onto both axes so a 0.51 black band is not lost between tile centres.
 #[test]

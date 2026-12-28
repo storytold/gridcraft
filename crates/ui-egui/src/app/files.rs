@@ -247,8 +247,11 @@ impl SheetApp {
 
     /// A save error that depends on the workbook representation (XLSX node budget or a dropped
     /// part) cannot succeed on the same revision; retrying needs a workbook or format change.
+    /// Match only the engine's message prefixes, never the destination path a filesystem error
+    /// carries (a directory named like one of these phrases is still a retryable write error).
     fn save_error_is_permanent(message: &str) -> bool {
-        message.contains("the file is too large:") || message.contains("so saving is refused")
+        message.starts_with("the file is too large:")
+            || (message.starts_with("the workbook's data model ") && message.contains("so saving is refused"))
     }
 
     /// AutoSave's hold on the active workbook lasts while AutoSave is on and the workbook has
@@ -282,6 +285,37 @@ mod tests {
         assert!(SheetApp::save_error_is_permanent("the workbook's data model part could not be kept (x), so saving is refused"));
         assert!(!SheetApp::save_error_is_permanent("Permission denied (os error 13)"));
         assert!(!SheetApp::save_error_is_permanent("Is a directory (os error 21)"));
+        assert!(!SheetApp::save_error_is_permanent("/tmp/so saving is refused.xlsx: Is a directory (os error 21)"));
+    }
+
+    #[test]
+    fn a_write_error_for_a_path_naming_a_permanent_phrase_still_retries() {
+        let ctx = egui::Context::default();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        let dir = std::env::temp_dir().join(format!("gridcraft-autosave-phrase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocked = dir.join("so saving is refused.xlsx");
+        std::fs::create_dir_all(&blocked).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        app.session.active_mut().unwrap().path = Some(blocked.to_string_lossy().into_owned());
+        app.grid.last_autosave = crate::monotonic_ms() - 3000.0;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        let uid = app.session.active().unwrap().uid;
+        assert!(
+            app.held_save_errors.get(&uid).is_some_and(|hold| hold.retry_at.is_finite()),
+            "the path phrase does not make the write error permanent"
+        );
+        std::fs::remove_dir(&blocked).unwrap();
+        app.held_save_errors.get_mut(&uid).unwrap().retry_at = crate::monotonic_ms() - 1.0;
+        app.grid.last_autosave = crate::monotonic_ms() - 3000.0;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(blocked.is_file(), "the transient write error retries once the path becomes writable");
+        assert!(!app.session.active().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -496,9 +496,9 @@ impl GradientFill {
             GradientKind::Path { left, right, top, bottom } => {
                 let edge = |value: f64, lo: f64, hi: f64| {
                     if value < lo {
-                        (lo - value) / lo.max(1e-9)
+                        (lo - value) / lo
                     } else if value > hi {
-                        (value - hi) / (1.0 - hi).max(1e-9)
+                        (value - hi) / (1.0 - hi)
                     } else {
                         0.0
                     }
@@ -1380,6 +1380,15 @@ mod tests {
         let ic = styles.intern(fill(&c));
         assert_eq!(ia, ib, "equal fills intern to one StyleId");
         assert_ne!(ia, ic);
+    }
+
+    #[test]
+    fn near_edge_path_focus_preserves_the_endpoint_colour() {
+        let stop = |p: f64, color: Color| GradientStop { position: p, color };
+        let g = GradientFill::path(1e-10, 1e-10, 0.5, 0.5, vec![stop(0.0, Color::Rgb(0)), stop(1.0, Color::Rgb(0xFFFFFF))]);
+        assert_eq!(g.position(0.0, 0.5), 1.0, "a tiny focus edge still reaches the end colour at the cell edge");
+        let stops = g.resolved_stops(&Theme::default());
+        assert_eq!(g.sample_resolved(&stops, 0.0, 0.5), Some([255, 255, 255]));
     }
 
     #[test]
