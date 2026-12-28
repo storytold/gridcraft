@@ -169,6 +169,26 @@ fn replaces_flat_face(filled_card: bool, td: &gridcraft_model::Shape3d) -> bool 
     filled_card && turned
 }
 
+/// The widest line and total block height of a shape's text. A fitted no-wrap text measures at
+/// both the largest scale (narrowest wrap limit, most lines) and the smallest fitted scale
+/// (widest wrap limit, widest line), so the bounds keep both extents.
+fn text_extent(text: &str, font: Font, size: f32, width: f32, no_wrap: bool, k: f64, fit_to_page: bool) -> (f32, f32) {
+    let wraps: Vec<f32> = if no_wrap {
+        let at_scale_1 = 1_000_000.0 / f64::from(PX_TO_PT) as f32;
+        if fit_to_page { vec![at_scale_1, 1_000_000.0 / fit_k(k, fit_to_page) as f32] } else { vec![1_000_000.0 / k as f32] }
+    } else {
+        vec![(width - 4.0).max(size)]
+    };
+    let (mut widest, mut lines) = (0.0f32, 0usize);
+    for wrap in wraps {
+        let wrapped: Vec<_> = wrap_lines(text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
+        widest =
+            widest.max(wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max));
+        lines = lines.max(wrapped.len());
+    }
+    (widest, lines as f32 * size * 1.2)
+}
+
 /// Measured text bounds of a shape without 3-D formatting (wrapped or no-wrap), under its own
 /// rotation and the right-to-left mirror.
 fn flat_text_bounds(
@@ -185,17 +205,7 @@ fn flat_text_bounds(
     let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
     let k_min = fit_k(k, fit_to_page);
-    // The renderer wraps no-wrap text at 1,000,000 page points. A fitted page can end at scale
-    // 1.0, whose narrower wrap limit produces the most lines, so measure the bounds there.
-    let wrap = if fm.no_wrap {
-        let k_wrap = if fit_to_page { f64::from(PX_TO_PT) } else { k };
-        1_000_000.0 / k_wrap as f32
-    } else {
-        (w as f32 - 4.0).max(size)
-    };
-    let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
-    let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
-    let height = wrapped.len() as f32 * size * 1.2;
+    let (widest, height) = text_extent(&s.text, font, size, w as f32, fm.no_wrap, k, fit_to_page);
     let size_page = size * k as f32;
     let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k_min } else { 0.0 };
     let outline = fm.text_outline;
@@ -383,17 +393,7 @@ fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             // Sheet pixels: the renderer's page-point size divided by k, so scale cancels.
             let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
             let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-            // The renderer wraps no-wrap text at 1,000,000 page points; at a fitted page's largest
-            // scale (1.0) that limit is narrowest and produces the most lines.
-            let wrap = if fm.no_wrap {
-                let k_wrap = if fit_to_page { f64::from(PX_TO_PT) } else { k };
-                1_000_000.0 / k_wrap as f32
-            } else {
-                (w as f32 - 4.0).max(size)
-            };
-            let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
-            let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
-            let height = wrapped.len() as f32 * size * 1.2;
+            let (widest, height) = text_extent(&s.text, font, size, w as f32, fm.no_wrap, k, fit_to_page);
             // The shadow paints down and right; the outline paints symmetrically. Both are
             // measured in the renderer's page points and converted to sheet pixels. A fitted page
             // may shrink the render scale to 10%, where their minimum point widths cover the most

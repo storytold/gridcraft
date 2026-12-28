@@ -392,12 +392,12 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
     });
     f.rtl = ppr.is_some_and(|p| p.flag("rtl", false));
     f.no_wrap = body.child("bodyPr").is_some_and(|b| b.attr("wrap") == Some("none"));
-    let has_runs = body.kids("p").any(|p| p.kids("r").next().is_some());
+    let has_visible_runs = body.kids("p").flat_map(|p| p.kids("r")).any(|r| r.kids("t").any(|t| !t.text.trim().is_empty()));
     let rpr = body
         .kids("p")
         .flat_map(|p| p.kids("r"))
         .find_map(|r| r.child("rPr"))
-        .or_else(|| if has_runs { None } else { body.kids("p").find_map(|p| p.child("endParaRPr")) });
+        .or_else(|| if has_visible_runs { None } else { body.kids("p").find_map(|p| p.child("endParaRPr")) });
     if let Some(r) = rpr {
         // `sz` is in hundredths of a point (100..=400000 in the schema).
         f.font_size = r.attr_f64("sz").filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(1.0, 4000.0) as f32);

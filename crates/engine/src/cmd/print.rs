@@ -294,7 +294,7 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, bo
     let (first, last) = opts.page_span(total, cmd)?;
     // The whole layout can be capped yet the selected page range can still be complete: only
     // report truncation when the request has no upper bound or asks past the pages that exist.
-    let truncated = truncated && opts.to.is_none_or(|to| to > total);
+    let truncated = truncated && opts.to.is_none_or(|to| opts.from.map_or(to, |from| from.max(to)) > total);
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
     let warning = missing_font_warning(&pdf);

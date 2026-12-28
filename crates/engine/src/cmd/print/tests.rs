@@ -1886,6 +1886,8 @@ fn hostile_settings_never_panic_and_cap_pages() {
     assert_eq!((one["pages"].as_u64(), one["truncated"].as_bool()), (Some(1), Some(false)), "the selected one-page output is complete");
     let beyond = s.execute("file.exportPdf", json!({"from": 1, "to": MAX_PAGES as u64 + 1})).unwrap();
     assert_eq!(beyond["truncated"], true, "a request past the capped layout is incomplete");
+    let reversed = s.execute("file.exportPdf", json!({"from": MAX_PAGES as u64 + 1, "to": 1})).unwrap();
+    assert_eq!(reversed["truncated"], true, "a reversed range reaching past the capped layout is incomplete");
     // Over, then down stops at the cap as well, along the first row of pages.
     s.execute("pageLayout.pageSetup", json!({"pageOrder": "overThenDown"})).unwrap();
     let pv = s.execute("file.printPreview", json!({})).unwrap();
