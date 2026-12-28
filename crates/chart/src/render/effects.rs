@@ -394,7 +394,7 @@ fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
         return;
     }
     if blur <= 0.0 {
-        if let Some(copy) = grown(shape, 0.0, color).and_then(|p| tinted(p, color, opacity)) {
+        if let Some(copy) = with_bounded_shape(shape, |shape| grown(shape, 0.0, color)).flatten().and_then(|p| tinted(p, color, opacity)) {
             out.push(shifted(copy, dx, dy));
         }
         return;
@@ -413,13 +413,15 @@ fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
     }
     // Outermost (largest, faintest) first, so the copies build up towards the shape. `sigma` is
     // `blur / 2`, which puts the requested blur radius at two standard deviations.
-    let weights = layer_weights(blur, blur / 2.0);
-    for i in (1..=BLUR_LAYERS).rev() {
-        let grow = blur * i as f32 / BLUR_LAYERS as f32;
-        if let Some(copy) = grown(shape, grow, color).and_then(|p| tinted(p, color, opacity * weights[i - 1])) {
-            out.push(shifted(copy, dx, dy));
+    let _ = with_bounded_shape(shape, |shape| {
+        let weights = layer_weights(blur, blur / 2.0);
+        for i in (1..=BLUR_LAYERS).rev() {
+            let grow = blur * i as f32 / BLUR_LAYERS as f32;
+            if let Some(copy) = grown(shape, grow, color).and_then(|p| tinted(p, color, opacity * weights[i - 1])) {
+                out.push(shifted(copy, dx, dy));
+            }
         }
-    }
+    });
 }
 
 /// Applies `tint` to the fill of a copy produced by [`grown`]; `None` when fully transparent.
@@ -464,30 +466,88 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, budget: &mut rasterfx::
             return;
         }
     }
-    let width = (radius / BLUR_LAYERS as f32).max(0.5);
-    let weights = layer_weights(radius, radius / 2.0);
-    for ring in (1..=BLUR_LAYERS).rev() {
-        let grow = radius * ring as f32 / BLUR_LAYERS as f32;
-        if let Some(color) = tint(color, opacity * weights[ring - 1])
-            && let Some(prim) = outline(shape, grow, color, width)
-        {
-            out.push(prim);
+    let _ = with_bounded_shape(shape, |shape| {
+        let width = (radius / BLUR_LAYERS as f32).max(0.5);
+        let weights = layer_weights(radius, radius / 2.0);
+        for ring in (1..=BLUR_LAYERS).rev() {
+            let grow = radius * ring as f32 / BLUR_LAYERS as f32;
+            if let Some(color) = tint(color, opacity * weights[ring - 1])
+                && let Some(prim) = outline(shape, grow, color, width)
+            {
+                out.push(prim);
+            }
         }
-    }
+    });
 }
 
-/// Most vertices a vector effect fallback ring emits quads for. The raster path refuses dense
-/// outlines past its drawing budget; the vector refusal path uniformly samples the same outline
-/// to this cap so a soft edge's three bands and an inner-shadow ring stay bounded.
+/// Most vertices a vector effect fallback emits edges for. The raster path refuses dense outlines
+/// past its drawing budget; the vector refusal path simplifies the same outline to this cap so a
+/// soft edge's three bands, an inner-shadow ring and backdrop copies stay bounded.
 const MAX_VECTOR_OUTLINE_POINTS: usize = 512;
 
-/// `pts` uniformly sampled down to at most [`MAX_VECTOR_OUTLINE_POINTS`] vertices.
-fn bounded_outline(pts: &[[f32; 2]]) -> std::borrow::Cow<'_, [[f32; 2]]> {
-    if pts.len() <= MAX_VECTOR_OUTLINE_POINTS {
-        return std::borrow::Cow::Borrowed(pts);
+/// Twice the signed area of a closed contour.
+fn outline_area(pts: &[[f32; 2]]) -> f32 {
+    let mut area = 0.0f32;
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        area += a[0] * b[1] - b[0] * a[1];
     }
-    let stride = pts.len().div_ceil(MAX_VECTOR_OUTLINE_POINTS);
-    std::borrow::Cow::Owned(pts.iter().step_by(stride).copied().collect())
+    area * 0.5
+}
+
+/// Simplifies a closed outline to at most [`MAX_VECTOR_OUTLINE_POINTS`] vertices while preserving
+/// its endpoints and per-bucket vertical extrema (an isolated area peak is kept, unlike uniform
+/// stride sampling). Returns `None` when simplification would collapse a nonempty fill, so the
+/// caller keeps its geometry-preserving crisp fill instead of a zero-area replacement.
+fn bounded_outline(pts: &[[f32; 2]]) -> Option<std::borrow::Cow<'_, [[f32; 2]]>> {
+    if pts.len() <= MAX_VECTOR_OUTLINE_POINTS {
+        return Some(std::borrow::Cow::Borrowed(pts));
+    }
+    // Up to four vertices per bucket: first, min-y, max-y, last, emitted in index order.
+    let buckets = (MAX_VECTOR_OUTLINE_POINTS / 4).max(1);
+    let mut kept: Vec<[f32; 2]> = Vec::with_capacity(MAX_VECTOR_OUTLINE_POINTS);
+    let mut last_index = usize::MAX;
+    for bucket in 0..buckets {
+        let start = bucket * pts.len() / buckets;
+        let end = (bucket + 1) * pts.len() / buckets;
+        if start >= end {
+            continue;
+        }
+        let mut min_i = start;
+        let mut max_i = start;
+        for (i, p) in pts.iter().enumerate().take(end).skip(start) {
+            if p[1] < pts[min_i][1] {
+                min_i = i;
+            }
+            if p[1] > pts[max_i][1] {
+                max_i = i;
+            }
+        }
+        let mut picks = [start, min_i, max_i, end - 1];
+        picks.sort_unstable();
+        for i in picks {
+            if i != last_index {
+                kept.push(pts[i]);
+                last_index = i;
+            }
+        }
+    }
+    if kept.len() < 3 || (outline_area(&kept).abs() <= 1e-4 && outline_area(pts).abs() > 1e-4) {
+        return None;
+    }
+    Some(std::borrow::Cow::Owned(kept))
+}
+
+/// Runs `f` on a polygon-bounded view of `shape`, or `None` when the outline would collapse.
+fn with_bounded_shape<R>(shape: &Shape<'_>, f: impl FnOnce(&Shape<'_>) -> R) -> Option<R> {
+    match *shape {
+        Shape::Polygon(pts) => {
+            let bounded = bounded_outline(pts)?;
+            Some(f(&Shape::Polygon(bounded.as_ref())))
+        }
+        _ => Some(f(shape)),
+    }
 }
 
 /// A soft edge's cheap vector fallback: inset bands inside the boundary, painted over the fill.
@@ -549,10 +609,13 @@ fn inset_outline(shape: &Shape<'_>, inset: f32) -> Option<Vec<[f32; 2]>> {
             (w > 0.0 && h > 0.0)
                 .then(|| vec![[x + inset, y + inset], [x + inset + w, y + inset], [x + inset + w, y + inset + h], [x + inset, y + inset + h]])
         }
-        Shape::Polygon(pts) => (pts.len() >= 3).then(|| {
-            let pts = bounded_outline(pts);
-            deflate(pts.as_ref(), inset)
-        }),
+        Shape::Polygon(pts) => {
+            if pts.len() < 3 {
+                return None;
+            }
+            let pts = bounded_outline(pts)?;
+            Some(deflate(pts.as_ref(), inset))
+        }
         Shape::Wedge { .. } => None,
     }
 }
@@ -596,7 +659,9 @@ fn inner_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
             if pts.len() < 3 {
                 return;
             }
-            let pts = bounded_outline(pts);
+            let Some(pts) = bounded_outline(pts) else {
+                return;
+            };
             let inner = deflate(pts.as_ref(), thickness);
             edge_quads(pts.as_ref(), &inner, color, out);
         }
@@ -658,26 +723,46 @@ fn reflection(shape: &Shape<'_>, fill: Rgba, reflection: &ChartReflection, budge
                 out.push(Prim::Rect { x, y: y + h + distance + i as f32 * slice, w, h: slice, fill: Some(color), stroke: None, radius: 0.0 });
             }
         }
-        Shape::Polygon(_) | Shape::Wedge { .. } => {
-            let pts = shape_outline(shape);
-            let (top, bottom) = y_extent(&pts);
-            let height = (bottom - top) * size_y;
-            if pts.len() < 3 || height <= 0.0 || !height.is_finite() {
-                return;
-            }
-            // Fill the reflected band: distance offsets it, size_y scales the mirrored extent.
-            let mirrored: Vec<[f32; 2]> = pts.iter().map(|p| [p[0], bottom + distance + (bottom - p[1]) * size_y]).collect();
-            let slice = height / REFLECTION_SLICES as f32;
-            for i in 0..REFLECTION_SLICES {
-                let band_top = bottom + distance + i as f32 * slice;
-                let clipped = clip_y_band(&mirrored, band_top, band_top + slice);
-                if clipped.len() < 3 {
-                    continue;
-                }
-                let Some(color) = tint(fill, reflection_opacity(start, end, start_pos, end_pos, i)) else { continue };
-                out.push(Prim::Polygon { pts: clipped, fill: color, stroke: None });
-            }
+        Shape::Polygon(pts) => {
+            let Some(pts) = bounded_outline(pts) else { return };
+            reflection_strips(&pts, fill, size_y, distance, start, end, start_pos, end_pos, out);
         }
+        Shape::Wedge { .. } => {
+            let pts = shape_outline(shape);
+            reflection_strips(&pts, fill, size_y, distance, start, end, start_pos, end_pos, out);
+        }
+    }
+}
+
+/// Emits the mirrored fading strips of a polygon or wedge outline.
+#[allow(clippy::too_many_arguments)]
+fn reflection_strips(
+    pts: &[[f32; 2]],
+    fill: Rgba,
+    size_y: f32,
+    distance: f32,
+    start: f32,
+    end: f32,
+    start_pos: f32,
+    end_pos: f32,
+    out: &mut Vec<Prim>,
+) {
+    let (top, bottom) = y_extent(pts);
+    let height = (bottom - top) * size_y;
+    if pts.len() < 3 || height <= 0.0 || !height.is_finite() {
+        return;
+    }
+    // Fill the reflected band: distance offsets it, size_y scales the mirrored extent.
+    let mirrored: Vec<[f32; 2]> = pts.iter().map(|p| [p[0], bottom + distance + (bottom - p[1]) * size_y]).collect();
+    let slice = height / REFLECTION_SLICES as f32;
+    for i in 0..REFLECTION_SLICES {
+        let band_top = bottom + distance + i as f32 * slice;
+        let clipped = clip_y_band(&mirrored, band_top, band_top + slice);
+        if clipped.len() < 3 {
+            continue;
+        }
+        let Some(color) = tint(fill, reflection_opacity(start, end, start_pos, end_pos, i)) else { continue };
+        out.push(Prim::Polygon { pts: clipped, fill: color, stroke: None });
     }
 }
 
@@ -1066,6 +1151,48 @@ mod tests {
             ..Default::default()
         };
         assert!(prims(&effects).is_empty());
+    }
+
+    #[test]
+    fn bounding_an_outline_preserves_an_isolated_area_peak() {
+        // 600-category area with a zero baseline and its only peak at index 1: fixed-stride
+        // sampling (stride 3) discarded the peak and collapsed the fallback fill.
+        let mut pts: Vec<[f32; 2]> = (0..600).map(|i| [i as f32, if i == 1 { 10.0 } else { 40.0 }]).collect();
+        pts.extend((0..600).rev().map(|i| [i as f32, 40.0]));
+        let bounded = bounded_outline(&pts).expect("the peak keeps the fill nonempty");
+        assert!(bounded.len() <= MAX_VECTOR_OUTLINE_POINTS, "bounded length {}", bounded.len());
+        assert!(bounded.iter().any(|q| (q[1] - 10.0).abs() < 1e-3), "the isolated peak survives simplification");
+        let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 1.0 }), ..Default::default() };
+        let out = fallback_fill(&Shape::Polygon(&pts), FILL, &soft).expect("nonempty area keeps its soft-edge fallback");
+        match &out[0] {
+            Prim::Polygon { pts, .. } => assert!(outline_area(pts).abs() > 0.001, "the fallback interior keeps area: {}", outline_area(pts)),
+            other => panic!("expected the interior polygon first, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dense_polygon_backdrop_fallbacks_bound_their_vector_copies() {
+        let pts: Vec<[f32; 2]> = (0..20_000)
+            .map(|i| {
+                let a = i as f32 / 20_000.0 * std::f32::consts::TAU;
+                [40.0 + 30.0 * a.cos(), 40.0 + 30.0 * a.sin()]
+            })
+            .collect();
+        let shape = Shape::Polygon(&pts);
+        let huge_radius = 100_000.0;
+        let bounded = |out: &[Prim]| out.iter().all(|p| matches!(p, Prim::Polygon { pts, .. } if pts.len() <= MAX_VECTOR_OUTLINE_POINTS + 4));
+        let mut out = Vec::new();
+        let mut budget = rasterfx::Budget::default();
+        glow(&shape, FILL, &ChartGlow { radius: Some(huge_radius), ..Default::default() }, &mut budget, &mut out, false);
+        assert!(!out.is_empty() && bounded(&out), "glow vector rings are bounded: {} prims", out.len());
+        let mut out = Vec::new();
+        let mut budget = rasterfx::Budget::default();
+        outer_shadow(&shape, &ChartShadow { blur: Some(huge_radius), ..Default::default() }, &mut budget, &mut out);
+        assert!(!out.is_empty() && bounded(&out), "outer-shadow vector copies are bounded: {} prims", out.len());
+        let mut out = Vec::new();
+        let mut budget = rasterfx::Budget::default();
+        reflection(&shape, FILL, &ChartReflection { blur: Some(huge_radius), distance: Some(2.0), ..Default::default() }, &mut budget, &mut out);
+        assert!(!out.is_empty() && bounded(&out), "reflection vector strips are bounded: {} prims", out.len());
     }
 
     #[test]
