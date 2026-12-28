@@ -505,6 +505,10 @@ fn hidden_total_survives_bulk_clear_and_can_be_recovered_after_clearing_criteria
 
     s.execute("data.clearFilter", json!({})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3));
+    s.execute("edit.clearContents", json!({"range":"B2:B4"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(1, 1)), Value::Empty);
+    assert!(sh.cell(CellRef::new(3, 1)).is_some_and(|c| c.formula.is_some()));
     s.execute("data.clearFilter", json!({"unhideTotals":true})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().row_height(3) > 0.0);
 }
