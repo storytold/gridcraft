@@ -510,8 +510,7 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
 }
 
 pub fn open_macros(app: &mut SheetApp) {
-    let mut w = MacrosWindow::default();
-    w.doc = app.session.active().map(|d| d.uid);
+    let mut w = MacrosWindow { doc: app.session.active().map(|d| d.uid), ..Default::default() };
     match app.session.run("developer.macros", json!({})) {
         Ok(r) => w.list = r.get("macros").and_then(Json::as_array).cloned().unwrap_or_default(),
         Err(e) => w.error = Some(e),

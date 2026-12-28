@@ -470,15 +470,12 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
     }
     let mut ui = UiDecl::default();
     // Add-in commands: <VersionOverrides><Hosts><Host xsi:type="Workbook"><DesktopFormFactor>.
-    if let Some(vo) = app.child("VersionOverrides") {
-        if !matches!(vo.xsi_type(), "VersionOverridesV1_0" | "VersionOverridesV1_1") {
-            return Err(format!("{MANIFEST_FILE}: <VersionOverrides> must be xsi:type=\"VersionOverridesV1_0\" or \"VersionOverridesV1_1\""));
-        }
+    if let Some(vo) = app.child("VersionOverrides")
+        && !matches!(vo.xsi_type(), "VersionOverridesV1_0" | "VersionOverridesV1_1")
+    {
+        return Err(format!("{MANIFEST_FILE}: <VersionOverrides> must be xsi:type=\"VersionOverridesV1_0\" or \"VersionOverridesV1_1\""));
     }
     if let Some(vo) = app.child("VersionOverrides").filter(|vo| override_requirements_supported(vo)) {
-        if !matches!(vo.xsi_type(), "VersionOverridesV1_0" | "VersionOverridesV1_1") {
-            return Err(format!("{MANIFEST_FILE}: <VersionOverrides> must be xsi:type=\"VersionOverridesV1_0\" or \"VersionOverridesV1_1\""));
-        }
         let res = Resources::read(vo);
         let form = vo
             .child("Hosts")
@@ -676,11 +673,7 @@ pub fn https_origin(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end];
-    if authority.is_empty()
-        || authority.starts_with(':')
-        || authority.contains(char::is_whitespace)
-        || authority.contains('@')
-    {
+    if authority.is_empty() || authority.starts_with(':') || authority.contains(char::is_whitespace) || authority.contains('@') {
         return None;
     }
     let mut authority = authority.to_string();

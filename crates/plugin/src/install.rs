@@ -264,7 +264,7 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
     // Swap it in for an earlier install of the same plugin, but keep the old files until the
     // caller says the replacement loaded. The lock covers the move/publish window so discovery
     // does not mistake a live install for a crashed one.
-    let _install_lock = crate::install_lock(root, &manifest.id).map_err(|e| format!("{}: {e}", root.display()))?;
+    let install_lock = crate::install_lock(root, &manifest.id).map_err(|e| format!("{}: {e}", root.display()))?;
     let target = root.join(&manifest.id);
     let backup = root.join(format!(".replaced-{}-{}", manifest.id, std::process::id()));
     let _ = std::fs::remove_dir_all(&backup);
@@ -294,7 +294,11 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
         }
         return Err(format!("{}: {e}", target.display()));
     }
-    Ok((target, backup.exists().then_some(backup), token))
+    let replaced = backup.exists();
+    if replaced {
+        crate::hold_install_lease(&manifest.id, install_lock);
+    }
+    Ok((target, replaced.then_some(backup), token))
 }
 
 /// Unpacks into `root/<id>/` and discards the replaced installation immediately.
@@ -302,6 +306,9 @@ pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
     let (dir, old, _token) = unpack_keep_old(zip_bytes, root)?;
     if let Some(old) = old {
         let _ = std::fs::remove_dir_all(old);
+        if let Some(id) = dir.file_name().and_then(|n| n.to_str()) {
+            crate::release_install_lease(id);
+        }
     }
     Ok(dir)
 }
@@ -324,13 +331,13 @@ pub fn restore_old(target: &Path, old: Option<&Path>, token: &str) -> Result<(),
     if target.exists() {
         std::fs::rename(target, &aside).map_err(|e| format!("{}: {e}", target.display()))?;
     }
-    if let Some(old) = old {
-        if let Err(e) = std::fs::rename(old, target) {
-            if aside.exists() {
-                let _ = std::fs::rename(&aside, target);
-            }
-            return Err(format!("{}: {e}", target.display()));
+    if let Some(old) = old
+        && let Err(e) = std::fs::rename(old, target)
+    {
+        if aside.exists() {
+            let _ = std::fs::rename(&aside, target);
         }
+        return Err(format!("{}: {e}", target.display()));
     }
     let _ = std::fs::remove_dir_all(&aside);
     crate::release_install_lease(id);

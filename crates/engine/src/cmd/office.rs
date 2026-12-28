@@ -140,12 +140,15 @@ pub(crate) fn restore_token_store(snapshot: HashMap<(u64, String), String>) {
     }
 }
 
+/// A rename made in the current batch: `(action, (workbook, old_name), new_name, token)`.
+type BatchRename = (u64, (u64, String), String, String);
+
 thread_local! {
     /// The tokens the batch in progress added; [`run_actions`] drops them when the batch is
     /// rolled back, so the store keeps what the workbook actually shows.
     static ADDED_IN_BATCH: std::cell::RefCell<Vec<(u64, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Renames made in the current batch: reversed when the batch fails.
-    static RENAMED_IN_BATCH: std::cell::RefCell<Vec<(u64, (u64, String), String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RENAMED_IN_BATCH: std::cell::RefCell<Vec<BatchRename>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Settings saved in the current batch: published only when every action succeeds.
     static SETTINGS_IN_BATCH: std::cell::RefCell<Option<HashMap<String, Json>>> = const { std::cell::RefCell::new(None) };
     /// Worksheet renames resolved by the engine in this batch, including proxies whose path

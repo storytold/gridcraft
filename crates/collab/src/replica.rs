@@ -1511,7 +1511,10 @@ impl Replica {
                     match (app, schema) {
                         (Some(a), Some(s)) if &*a == APP && s == u64::from(SCHEMA) => Ok(()),
                         (None, None) if !had_meta => Ok(()),
-                        (a, s) => Err(CollabError::Mismatch { app: a.map(|a| a.to_string()).unwrap_or_else(|| "another app".into()), schema: s.unwrap_or(0) }),
+                        (a, s) => Err(CollabError::Mismatch {
+                            app: a.map(|a| a.to_string()).unwrap_or_else(|| "another app".into()),
+                            schema: s.unwrap_or(0),
+                        }),
                     }
                 }
             }
@@ -1571,11 +1574,11 @@ impl Replica {
                 self.repair.merge(end_clocks(&h));
                 continue;
             }
-            if let Ok(u) = Update::decode_v1(&h) {
-                if let Err(e) = self.integrate(u) {
-                    self.rebuild_shadow();
-                    log::warn!("collab: a held update failed: {e}");
-                }
+            if let Ok(u) = Update::decode_v1(&h)
+                && let Err(e) = self.integrate(u)
+            {
+                self.rebuild_shadow();
+                log::warn!("collab: a held update failed: {e}");
             }
         }
         Ok(())
@@ -2198,13 +2201,9 @@ fn read_names<R: ReadTxn>(txn: &R, wb: &mut Workbook, sheet_ids: &[String]) {
                 let mut n: gridcraft_model::DefinedName = serde_json::from_str(&out_str(Some(v))?).ok()?;
                 if !n.name.is_empty() && n.scope.is_some() {
                     let (_, scope) = key.rsplit_once('@')?;
-                    n.scope = sheet_ids
-                        .iter()
-                        .position(|id| id.as_str() == scope)
-                        .or_else(|| scope.parse::<usize>().ok().filter(|i| *i < sheet_ids.len()));
-                    if n.scope.is_none() {
-                        return None;
-                    }
+                    n.scope =
+                        sheet_ids.iter().position(|id| id.as_str() == scope).or_else(|| scope.parse::<usize>().ok().filter(|i| *i < sheet_ids.len()));
+                    n.scope?;
                 }
                 Some((key, n))
             })

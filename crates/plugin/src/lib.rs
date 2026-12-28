@@ -1590,7 +1590,7 @@ pub fn yields_plugins(root: &Path) -> bool {
 /// The lock an install holds while it moves the predecessor aside and publishes the replacement.
 pub(crate) fn install_lock(root: &Path, id: &str) -> std::io::Result<std::fs::File> {
     let path = root.join(format!(".install-{id}.lock"));
-    let file = std::fs::OpenOptions::new().create(true).read(true).write(true).open(&path)?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
     file.try_lock()?;
     Ok(file)
 }

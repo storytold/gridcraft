@@ -45,16 +45,14 @@ pub trait Launcher {
 /// A fresh 64-hex-character control token per launch: the control port is reachable by every
 /// local process, so the app we start gets its own secret instead of a public constant.
 fn fresh_token() -> String {
-    use std::hash::{BuildHasher, Hash, Hasher};
+    use std::hash::BuildHasher;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let mut out = String::with_capacity(64);
     for i in 0..4u64 {
         let state = std::collections::hash_map::RandomState::new();
-        let mut h = state.build_hasher();
-        (nanos, std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed), i).hash(&mut h);
-        out.push_str(&format!("{:016x}", h.finish()));
+        out.push_str(&format!("{:016x}", state.hash_one((nanos, std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed), i))));
     }
     out
 }

@@ -185,9 +185,7 @@ struct P {
 impl P {
     fn to(&self, mut step: Json) -> P {
         let on_worksheets = self.path.last().and_then(|s| s.get("p")).and_then(Json::as_str) == Some("worksheets");
-        if on_worksheets
-            && matches!(step.get("m").and_then(Json::as_str), Some("getItem" | "getActiveWorksheet"))
-        {
+        if on_worksheets && matches!(step.get("m").and_then(Json::as_str), Some("getItem" | "getActiveWorksheet")) {
             let epoch = self.ctx.borrow().rename_epoch();
             step["epoch"] = serde_json::json!(epoch);
         }

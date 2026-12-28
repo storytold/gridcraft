@@ -10,7 +10,7 @@ fn argument_text_bytes_are_bounded() {
     assert!(within_arg_limit(&[small]));
     let half = Value::Text("x".repeat(MAX_ARG_BYTES / 2 + 1).into());
     assert!(!within_arg_limit(&[half.clone(), half.clone()]), "the cumulative byte budget rejects oversized arguments");
-    let array = Value::Array(gridcraft_core::Array::new(1, 2, vec![half, half]).unwrap());
+    let array = Value::Array(std::sync::Arc::new(gridcraft_core::Array::new(1, 2, vec![half.clone(), half]).unwrap()));
     assert!(!within_arg_limit(&[array]), "nested array text counts toward the budget");
 }
 

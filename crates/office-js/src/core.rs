@@ -180,9 +180,6 @@ pub struct Pending {
 }
 
 struct SheetMove {
-    old_path: Path,
-    new_path: Path,
-    moved: Vec<(String, String)>,
     owned: Vec<(String, String, String, u64)>,
     previous: HashMap<String, Map<String, Json>>,
 }
@@ -397,7 +394,7 @@ impl Ctx {
                         self.cache.entry(to.clone()).or_default().extend(entry);
                     }
                 }
-                self.sheet_moves.insert(id, SheetMove { old_path: path.to_vec(), new_path: next.clone(), moved, owned, previous });
+                self.sheet_moves.insert(id, SheetMove { owned, previous });
             }
             worksheet_new = Some(next);
         }
@@ -471,10 +468,8 @@ impl Ctx {
                         }
                     }
                     if k != old_key {
-                        let gens = entry
-                            .keys()
-                            .map(|prop| (prop.clone(), self.cache_gen.get(&format!("{to}::{prop}")).copied().unwrap_or(0)))
-                            .collect();
+                        let gens =
+                            entry.keys().map(|prop| (prop.clone(), self.cache_gen.get(&format!("{to}::{prop}")).copied().unwrap_or(0))).collect();
                         descendant_gens.insert(to.clone(), gens);
                     }
                     self.cache.entry(to).or_default().extend(entry);
@@ -973,7 +968,7 @@ impl Ctx {
     /// Reads a sync's answer: `{"results": [...]}` fills the loaded objects; `{"error": …}` is the
     /// error the sync rejects with. An answer that doesn't carry one result per action is refused
     /// rather than leaving loaded properties unset.
-    pub fn apply(&mut self, pending: Pending, reply: &Json) -> Result<Json, OfficeError> {
+    pub fn apply(&mut self, mut pending: Pending, reply: &Json) -> Result<Json, OfficeError> {
         enum Answer<'a> {
             Results(&'a [Json]),
             Failed(OfficeError),
@@ -1008,30 +1003,7 @@ impl Ctx {
                 for id in &sheet_ids {
                     self.sheet_moves.remove(id);
                 }
-                if let Some(list) = reply.get("renames").and_then(Json::as_array) {
-                    let mut active = None;
-                    for pair in list {
-                        if let (Some(old), Some(new)) = (pair.get("old").and_then(Json::as_str), pair.get("new").and_then(Json::as_str)) {
-                            let id = if let Some((_, _, id)) =
-                                self.sheet_renames.iter().find(|(f, t, _)| f.eq_ignore_ascii_case(old) && t.eq_ignore_ascii_case(new))
-                            {
-                                *id
-                            } else {
-                                let id = self.next_rename_id;
-                                self.next_rename_id = self.next_rename_id.wrapping_add(1);
-                                self.sheet_renames.push((old.to_string(), new.to_string(), id));
-                                self.move_sheet_cache(old, new);
-                                id
-                            };
-                            if pair.get("active").and_then(Json::as_bool) == Some(true) {
-                                active = Some((new.to_string(), id));
-                            }
-                        }
-                    }
-                    if let Some(a) = active {
-                        self.active_worksheet = Some(a);
-                    }
-                }
+                self.record_host_renames(reply);
                 r
             }
             Answer::Failed(e) => {
@@ -1052,22 +1024,15 @@ impl Ctx {
                     }
                 }
                 self.sheet_renames.retain(|(_, _, id)| !pending.sheet_renames.contains(id));
-                let rejected: Vec<u64> = pending
-                    .table_ops
-                    .iter()
-                    .copied()
-                    .filter(|id| self.rename_log.iter().any(|o| o.id == *id))
-                    .collect();
+                let rejected: Vec<u64> = pending.table_ops.iter().copied().filter(|id| self.rename_log.iter().any(|o| o.id == *id)).collect();
                 for id in rejected {
                     let Some((base, to, from)) = self.rename_log.iter().find(|o| o.id == id).map(|o| (o.base.clone(), o.to.clone(), o.from.clone()))
                     else {
                         continue;
                     };
                     let mut rebased = std::collections::HashSet::new();
-                    for op in self
-                        .rename_log
-                        .iter_mut()
-                        .filter(|o| !o.rejected && o.base.eq_ignore_ascii_case(&base) && o.from.eq_ignore_ascii_case(&to))
+                    for op in
+                        self.rename_log.iter_mut().filter(|o| !o.rejected && o.base.eq_ignore_ascii_case(&base) && o.from.eq_ignore_ascii_case(&to))
                     {
                         op.from = from.clone();
                         rebased.insert(op.id);
@@ -1134,7 +1099,43 @@ impl Ctx {
                 return Err(e);
             }
         };
-        for (i, path, load_epoch) in pending.loads {
+        let loads = std::mem::take(&mut pending.loads);
+        self.apply_loads(&pending, loads, results)?;
+        self.finish_renames(&rename_ids, false);
+        Ok(Json::Array(results.to_vec()))
+    }
+
+    /// Records host-resolved worksheet renames, moving their cached properties and active identity.
+    fn record_host_renames(&mut self, reply: &Json) {
+        let Some(list) = reply.get("renames").and_then(Json::as_array) else { return };
+        let mut active = None;
+        for pair in list {
+            if let (Some(old), Some(new)) = (pair.get("old").and_then(Json::as_str), pair.get("new").and_then(Json::as_str)) {
+                let id = if let Some((_, _, id)) =
+                    self.sheet_renames.iter().find(|(f, t, _)| f.eq_ignore_ascii_case(old) && t.eq_ignore_ascii_case(new))
+                {
+                    *id
+                } else {
+                    let id = self.next_rename_id;
+                    self.next_rename_id = self.next_rename_id.wrapping_add(1);
+                    self.sheet_renames.push((old.to_string(), new.to_string(), id));
+                    self.move_sheet_cache(old, new);
+                    id
+                };
+                if pair.get("active").and_then(Json::as_bool) == Some(true) {
+                    active = Some((new.to_string(), id));
+                }
+            }
+        }
+        if let Some(a) = active {
+            self.active_worksheet = Some(a);
+        }
+    }
+
+    /// Caches a sync's accepted load results, keeping newer queued writes and the collection load
+    /// epoch associated with the matching items snapshot.
+    fn apply_loads(&mut self, pending: &Pending, loads: Vec<(usize, Path, Option<u64>)>, results: &[Json]) -> Result<(), OfficeError> {
+        for (i, path, load_epoch) in loads {
             // The wire path was normalized when the load was queued; replaying worksheet renames
             // here would apply them a second time. Table renames may still have happened since.
             let path = self.with_current_names(&path);
@@ -1149,9 +1150,7 @@ impl Ctx {
             let load_key = key(&path);
             let overridden = |target_key: &str, action: usize, p: &str| {
                 pending.sets.iter().any(|(j, sp, spr, _, _)| {
-                    spr == p
-                        && pending.set_raw.get(j).map_or_else(|| key(sp), |raw| key(&self.with_current_names(raw))) == target_key
-                        && *j > action
+                    spr == p && pending.set_raw.get(j).map_or_else(|| key(sp), |raw| key(&self.with_current_names(raw))) == target_key && *j > action
                 }) || self.sets.iter().any(|(j, sp, spr, _, _)| {
                     spr == p && self.set_raw.get(j).map_or_else(|| key(sp), |raw| key(&self.with_current_names(raw))) == target_key
                 }) || self.latest_write.get(&format!("{target_key}::{p}")).copied().unwrap_or(0) > pending.write_gen
@@ -1203,8 +1202,7 @@ impl Ctx {
                 self.collection_epochs.insert(key(&path), epoch);
             }
         }
-        self.finish_renames(&rename_ids, false);
-        Ok(Json::Array(results.to_vec()))
+        Ok(())
     }
 
     /// A batch whose outcome is unknown (transport failure or timeout): keep speculative renames

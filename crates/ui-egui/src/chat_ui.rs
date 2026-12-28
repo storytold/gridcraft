@@ -280,10 +280,7 @@ pub fn links(text: &str) -> Vec<(usize, usize)> {
         while run > start && text.get(..run).is_some_and(|s| s.ends_with(')')) {
             run -= 1;
         }
-        let (opens, inner_closes) = text
-            .get(start..run)
-            .map(|s| (s.matches('(').count(), s.matches(')').count()))
-            .unwrap_or((0, 0));
+        let (opens, inner_closes) = text.get(start..run).map(|s| (s.matches('(').count(), s.matches(')').count())).unwrap_or((0, 0));
         let unmatched = opens.saturating_sub(inner_closes);
         let closers = text.get(run..end).map(|s| s.matches(')').count()).unwrap_or(0);
         end = run + unmatched.min(closers);

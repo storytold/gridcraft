@@ -234,7 +234,6 @@ fn two_and_three_people_chatting_at_once_converge() {
     // Bob edits and deletes his own; Ann's copy follows; Bob can't touch Ann's.
     let bobs = msgs.iter().find(|m| m.text.as_deref() == Some("1:1")).unwrap().id.clone();
     let anns = msgs.iter().find(|m| m.text.as_deref() == Some("0:0")).unwrap().id.clone();
-    drop(msgs);
     // A fresh receiver starts clean; only the following remote edit may dirty it.
     let mut watcher = Session::new();
     watcher.collab_join_in_memory(json!({"room": "chat-room", "mode": "join", "user": user("u-8", "Watcher", "#7A5AF8")})).unwrap();

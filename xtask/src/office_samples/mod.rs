@@ -181,9 +181,6 @@ pub fn short_diagnosis(v: &Json, file: &str) -> String {
     parts.join("; ")
 }
 
-/// Polls happen every 250 ms of real time; a timeout is that many polls.
-const POLL_MS: u64 = 250;
-
 impl Run<'_> {
     /// A control-channel call: `Err(Abort)` if the app is gone, else its answer.
     pub fn call(&mut self, method: &str, params: Json) -> Result<Result<Json, String>, Abort> {

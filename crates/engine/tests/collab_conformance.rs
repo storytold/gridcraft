@@ -13,7 +13,7 @@
 //! to this one (`../craft-collab`). Without one the test says so and passes.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gridcraft_engine::collab_core::crypto::{self, Key};
@@ -44,7 +44,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The pinned corpus: same revision when its checkout has `.git`, and pinned file hashes
 /// always. An exported corpus without `.git` is judged by its transcript hashes alone.
-fn verify_corpus(dir: &PathBuf, files: &[PathBuf]) -> Result<(), String> {
+fn verify_corpus(dir: &Path, files: &[PathBuf]) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for file in files {
         let name = file.file_name().and_then(|n| n.to_str()).ok_or("a conformance transcript has no name")?;

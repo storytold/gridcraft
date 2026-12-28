@@ -296,16 +296,7 @@ pub fn run_function(app: &mut SheetApp, plugin: String, url: String, function: S
     }
     app.office.next_call = app.office.next_call.wrapping_add(1);
     let id = app.office.next_call;
-    app.office.calls.push(FunctionCall {
-        id,
-        key: k,
-        doc,
-        plugin,
-        function,
-        control,
-        asked_ms: crate::monotonic_ms(),
-        sent_ms: None,
-    });
+    app.office.calls.push(FunctionCall { id, key: k, doc, plugin, function, control, asked_ms: crate::monotonic_ms(), sent_ms: None });
     send_calls(app);
 }
 
