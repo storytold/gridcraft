@@ -151,37 +151,7 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
                 })
                 .collect();
             let target = Arc::make_mut(&mut wb.sheets[ti]);
-            // Three-way merge sheet properties: apply the peer's change only where the group
-            // has not changed that property from `old` itself.
-            macro_rules! merge_prop {
-                ($f:ident) => {
-                    if os.$f != ns.$f && target.$f == os.$f {
-                        target.$f = ns.$f.clone();
-                    }
-                };
-            }
-            merge_prop!(tab_color);
-            merge_prop!(visibility);
-            merge_prop!(show_gridlines);
-            merge_prop!(show_headings);
-            merge_prop!(show_formulas);
-            merge_prop!(show_zeros);
-            merge_prop!(show_outline_symbols);
-            merge_prop!(summary_below);
-            merge_prop!(summary_right);
-            merge_prop!(right_to_left);
-            merge_prop!(zoom);
-            merge_prop!(freeze);
-            merge_prop!(default_col_width);
-            merge_prop!(default_row_height);
-            merge_prop!(print);
-            merge_prop!(view);
-            merge_prop!(view_active);
-            merge_prop!(view_top_left);
-            merge_prop!(merges);
-            merge_prop!(protection);
-            merge_prop!(cols);
-            merge_prop!(rows);
+            rebase_sheet_properties(target, os, ns);
             target.name = ns.name.clone();
             for (c, cell) in changes {
                 match cell {
@@ -241,30 +211,71 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
             wb.active_sheet.set(wb.active_sheet.get().min(wb.sheets.len() - 1));
         }
         if old.chat != new.chat {
-            let mut chat = (*g.wb.chat).clone();
-            if old.chat.cleared_at != new.chat.cleared_at {
-                chat.cleared_at = new.chat.cleared_at;
-            }
-            chat.messages.retain(|m| !(old.chat.get(&m.id).is_some() && new.chat.get(&m.id).is_none()));
-            for m in &new.chat.messages {
-                match old.chat.get(&m.id) {
-                    None => {
-                        if chat.get(&m.id).is_none() {
-                            chat.messages.push(m.clone());
-                        }
-                    }
-                    Some(prev) if prev != m => {
-                        if let Some(slot) = chat.messages.iter_mut().find(|x| x.id == m.id) {
-                            *slot = m.clone();
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            let chat = rebase_chat_snapshot(&g.wb.chat, &old.chat, &new.chat);
             wb.chat = Arc::new(chat);
         }
         g.wb = Arc::new(wb);
     }
+}
+
+/// Three-way merges sheet properties from `os`→`ns` into the rollback snapshot `target`, keeping
+/// properties the group changed from `old` locally.
+fn rebase_sheet_properties(target: &mut gridcraft_model::Sheet, os: &gridcraft_model::Sheet, ns: &gridcraft_model::Sheet) {
+    macro_rules! merge_prop {
+        ($f:ident) => {
+            if os.$f != ns.$f && target.$f == os.$f {
+                target.$f = ns.$f.clone();
+            }
+        };
+    }
+    merge_prop!(tab_color);
+    merge_prop!(visibility);
+    merge_prop!(show_gridlines);
+    merge_prop!(show_headings);
+    merge_prop!(show_formulas);
+    merge_prop!(show_zeros);
+    merge_prop!(show_outline_symbols);
+    merge_prop!(summary_below);
+    merge_prop!(summary_right);
+    merge_prop!(right_to_left);
+    merge_prop!(zoom);
+    merge_prop!(freeze);
+    merge_prop!(default_col_width);
+    merge_prop!(default_row_height);
+    merge_prop!(print);
+    merge_prop!(view);
+    merge_prop!(view_active);
+    merge_prop!(view_top_left);
+    merge_prop!(merges);
+    merge_prop!(protection);
+    merge_prop!(cols);
+    merge_prop!(rows);
+}
+
+/// Applies only the remote chat changes between `old` and `new` to a rollback snapshot, preserving
+/// the snapshot's own (pre-group) messages and dropping the group's own chat changes.
+fn rebase_chat_snapshot(snapshot: &gridcraft_model::Chat, old: &gridcraft_model::Chat, new: &gridcraft_model::Chat) -> gridcraft_model::Chat {
+    let mut chat = snapshot.clone();
+    if old.cleared_at != new.cleared_at {
+        chat.cleared_at = new.cleared_at;
+    }
+    chat.messages.retain(|m| !(old.get(&m.id).is_some() && new.get(&m.id).is_none()));
+    for m in &new.messages {
+        match old.get(&m.id) {
+            None => {
+                if chat.get(&m.id).is_none() {
+                    chat.messages.push(m.clone());
+                }
+            }
+            Some(prev) if prev != m => {
+                if let Some(slot) = chat.messages.iter_mut().find(|x| x.id == m.id) {
+                    *slot = m.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+    chat
 }
 
 /// An open undo group: what runs on `doc` until it ends becomes one undo step.
