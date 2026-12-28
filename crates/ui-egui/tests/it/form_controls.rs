@@ -660,6 +660,7 @@ fn the_controls_group_places_by_click_or_drag() {
 
 #[test]
 fn assign_action_and_format_control_dialogs() {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable as _;
     let (mut h, ids) = fixture();
     // Right-click opens the control's menu; Assign Action picks a command.
@@ -699,7 +700,8 @@ fn assign_action_and_format_control_dialogs() {
     // Format Control: refuses broken limits, then applies good ones and writes the link.
     h.state_mut().open_dialog("formatControl", json!({"id": ids.spin}));
     h.run_steps(2);
-    assert!(h.query_by_label("Incremental change:").is_some());
+    assert!(h.query_by_role_and_label(Role::Label, "Incremental change:").is_some());
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Incremental change:").value().as_deref(), Some("2"));
     assert!(h.query_by_label("Page change:").is_none(), "a spin button has no page change");
     {
         let d = h.state_mut().dialog.as_mut().unwrap();
