@@ -163,6 +163,28 @@ mod inner {
                     ],
                 },
                 ModelTable {
+                    name: "Cancellation".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    // Responses telescope to 2^-600: repeated cancellation must not underflow the
+                    // residual mantissa while the sum remains representable.
+                    rows: (0..23i32)
+                        .map(|index| {
+                            let y = if index == 0 {
+                                2f64.powi(500)
+                            } else {
+                                let step = index - 1;
+                                let high = 2f64.powi(500 - 50 * step);
+                                let low = 2f64.powi(450 - 50 * step);
+                                low - high
+                            };
+                            vec![Scalar::Decimal(1.0), Scalar::Decimal(y)]
+                        })
+                        .collect(),
+                },
+                ModelTable {
                     name: "SubnormalProduct".into(),
                     columns: vec![
                         ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
@@ -567,7 +589,21 @@ mod inner {
         let slope = cell(&table, "Slope1");
         assert!(slope > 0.0 && (slope / 2.906_268_504_948_509e-225 - 1.0).abs() < 1e-9, "slope = {slope:e}");
         let linestx = eval_table("LINESTX(SubnormalProduct, SubnormalProduct[Y], SubnormalProduct[X], FALSE)").expect("LINESTX evaluates");
-        close(cell(&linestx, "Slope1"), slope);
+        let linestx_slope = cell(&linestx, "Slope1");
+        assert!(linestx_slope.is_finite() && (linestx_slope / slope - 1.0).abs() < 1e-9, "LINESTX slope = {linestx_slope:e}");
+    }
+
+    #[test]
+    fn linest_renormalizes_after_nonzero_cancellation() {
+        // Twenty-three predictors equal to 1 with responses telescoping to 2^-600. Keeping the
+        // historical exponent without renormalizing flushes the residual mantissa to zero.
+        let expected = 2f64.powi(-600) / 23.0;
+        let table = eval_table("LINEST(Cancellation[Y], Cancellation[X], FALSE)").expect("LINEST evaluates");
+        let slope = cell(&table, "Slope1");
+        assert!(slope.is_finite() && (slope / expected - 1.0).abs() < 1e-9, "cancellation slope = {slope:e}, expected {expected:e}");
+        let linestx = eval_table("LINESTX(Cancellation, Cancellation[Y], Cancellation[X], FALSE)").expect("LINESTX evaluates");
+        let linestx_slope = cell(&linestx, "Slope1");
+        assert!(linestx_slope.is_finite() && (linestx_slope / expected - 1.0).abs() < 1e-9, "LINESTX cancellation slope = {linestx_slope:e}");
     }
 
     #[test]

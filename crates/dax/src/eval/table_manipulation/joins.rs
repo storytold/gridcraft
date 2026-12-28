@@ -147,6 +147,10 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
 /// A later table's output schema and the model column each output column came from.
 type ScanSchema = (Vec<TableColumn>, Vec<Option<(usize, usize)>>);
 
+/// One GENERATE evaluation: the retained left row, the right rows, and the right table's
+/// filter-removal provenance.
+type GeneratedEntry = (Vec<Scalar>, Vec<Vec<Scalar>>, Vec<(usize, usize)>);
+
 fn extend_generate_schema(ev: &Evaluator<'_>, left: &TableValue, right: &TableValue, schema: &mut Option<ScanSchema>) -> Result<(), EvalError> {
     if right.columns.is_empty() {
         return Ok(());
@@ -180,7 +184,9 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     // The iterated table's filter-removal provenance survives the generation: a later context
     // transition from its rows still treats the cleared columns as removed.
     let left_cleared: Vec<(usize, usize)> = left.cleared_filters.clone();
-    let mut evaluated: Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)> = Vec::with_capacity(left.rows.len());
+    let mut evaluated: Vec<GeneratedEntry> = Vec::with_capacity(left.rows.len());
+    let mut union_cleared: Vec<(usize, usize)> = left_cleared.clone();
+    let mut per_row_cleared = left.row_cleared_filters.is_some();
     let mut schema: Option<ScanSchema> = None;
     let mut output_rows = 0usize;
     let mut evaluated_work = 0usize;
@@ -191,6 +197,12 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         ctx.rows.pop();
         let right = right?;
         extend_generate_schema(ev, &left, &right, &mut schema)?;
+        for pair in &right.cleared_filters {
+            if !union_cleared.contains(pair) {
+                union_cleared.push(*pair);
+            }
+            per_row_cleared = true;
+        }
         output_rows = output_rows.saturating_add(if right.rows.is_empty() && keep_empty { 1 } else { right.rows.len() });
         // Charge the work too: an empty right-hand table advances `output_rows` by nothing while
         // still costing one evaluation per left row, so the ceiling would never see it.
@@ -218,7 +230,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         }
         // Drop the right table's schema immediately: the validated schema is retained once, so an
         // empty second table cannot retain one header per left row.
-        evaluated.push((if dropped { Vec::new() } else { row.clone() }, right.rows));
+        evaluated.push((if dropped { Vec::new() } else { row.clone() }, right.rows, right.cleared_filters));
     }
 
     // An empty first table never evaluates the second one, so its schema would be lost and a later
@@ -245,7 +257,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     }
     // Known rows were charged before retention; `GENERATEALL` blank padding depends on the schema
     // width resolved above, so charge it before materializing those rows.
-    for (_, right_rows) in &evaluated {
+    for (_, right_rows, _) in &evaluated {
         if right_rows.is_empty() && keep_empty {
             output_bytes = output_bytes.saturating_add(fill.saturating_mul(scalar_bytes(&Scalar::Blank)));
             if output_bytes > MAX_GENERATED_BYTES {
@@ -254,12 +266,22 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         }
     }
     let mut rows = Vec::with_capacity(output_rows);
-    for (left_row, right_rows) in evaluated {
+    let mut row_cleared: Vec<Vec<(usize, usize)>> = Vec::with_capacity(output_rows);
+    for (position, (left_row, right_rows, right_cleared)) in evaluated.into_iter().enumerate() {
+        // The left row and the right table evaluated for that row can each have removed filters:
+        // keep the association per emitted row instead of applying one blanket union.
+        let mut combined = left.row_cleared_filters.as_ref().and_then(|rows| rows.get(position).cloned()).unwrap_or_else(|| left_cleared.clone());
+        for pair in right_cleared {
+            if !combined.contains(&pair) {
+                combined.push(pair);
+            }
+        }
         if right_rows.is_empty() {
             if keep_empty {
                 let mut row = left_row;
                 row.extend(vec![Scalar::Blank; fill]);
                 rows.push(row);
+                row_cleared.push(combined);
             }
             continue;
         }
@@ -267,9 +289,11 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
             let mut row = left_row.clone();
             row.extend(right_row);
             rows.push(row);
+            row_cleared.push(combined.clone());
         }
     }
-    Ok(TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(left_cleared))
+    let result = TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(union_cleared);
+    Ok(if per_row_cleared { result.with_row_cleared_filters(row_cleared) } else { result })
 }
 
 /// The raw `(start, end, increment)` of a series whose arguments are all Currency. An omitted

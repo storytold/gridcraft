@@ -86,7 +86,7 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
         None => Vec::new(),
     };
     let mut filters = date_table_filters(ev, &base, dates);
-    apply_filter_ops(ev, &filter_ops, &mut filters, true)?;
+    let inherited = apply_filter_ops(ev, &filter_ops, &mut filters)?;
     // The window only keeps dates that exist in the date column, exactly like DATESMTD/YTD; the
     // keys use the column's own values so an untyped date column still matches its rows.
     let window = dates_between(ev, dates, start, last);
@@ -98,6 +98,9 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
         None => window.clone(),
     };
     filters.set(dates.table, dates.column, keys);
+    // Validate correlated filters against the period-restricted scope: rows outside the period
+    // must not refuse a filter that is exact over the dates the calculation actually reads.
+    ev.apply_correlation_checks(&filter_ops, &mut filters, &inherited, true)?;
     let selection = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| std::rc::Rc::new(ctx.filters.clone())));
     let window_filters = match selection.as_deref() {
         Some(selection) => Some(std::rc::Rc::new(period_selection(ev, dates, selection, &filter_ops, &window)?)),
@@ -116,7 +119,7 @@ fn period_selection(
     window: &BTreeSet<ScalarKey>,
 ) -> Result<FilterContext, EvalError> {
     let mut selected = date_table_filters(ev, source, dates);
-    apply_filter_ops(ev, filter_ops, &mut selected, false)?;
+    apply_filter_ops(ev, filter_ops, &mut selected)?;
     let keys = match selected.filters.get(&(dates.table, dates.column)) {
         Some(existing) => crate::value::fold_intersect(existing, window),
         None => window.clone(),
@@ -125,24 +128,21 @@ fn period_selection(
     Ok(selected)
 }
 
-/// Apply already-evaluated filter operations to both the effective and selection contexts, so a
-/// nested recursive filter expression is evaluated once per TOTAL/BALANCE call.
-///
-/// `validate` runs the correlation checks: the effective context is validated, the saved window
-/// selection is not (it only serves the inferred window relation and never decides which rows an
-/// aggregate sums).
-fn apply_filter_ops(ev: &Evaluator<'_>, ops: &[FilterOp], filters: &mut FilterContext, validate: bool) -> Result<(), EvalError> {
+/// Apply the non-check filter operations of a TOTAL/BALANCE call to `filters` and return the
+/// inherited snapshot the deferred correlation checks need. The caller installs its period or
+/// boundary keys before running `apply_correlation_checks`, so the effective scope is the one
+/// the calculation actually reads; the saved window selection never decides which rows an
+/// aggregate sums and is never validated.
+fn apply_filter_ops(ev: &Evaluator<'_>, ops: &[FilterOp], filters: &mut FilterContext) -> Result<FilterContext, EvalError> {
     let mut inherited = filters.clone();
     inherited.mark_inherited();
     filters.mark_inherited();
     for op in ops {
         if !matches!(op, FilterOp::CorrelationCheck { .. }) {
-            ev.apply_filter_op(op, filters, &inherited, validate)?;
+            ev.apply_filter_op(op, filters, &inherited, false)?;
         }
     }
-    // Correlation checks run after every sibling restriction, a check nested in KEEPFILTERS
-    // included, exactly as in CALCULATE.
-    ev.apply_correlation_checks(ops, filters, &inherited, validate)
+    Ok(inherited)
 }
 
 /// `OPENINGBALANCE*`/`CLOSINGBALANCE*`: `CALCULATE(<expression>, <boundary date>)`.
@@ -188,12 +188,14 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
         None => Vec::new(),
     };
     let mut filters = date_table_filters(ev, &base, dates);
-    apply_filter_ops(ev, &filter_ops, &mut filters, true)?;
+    let inherited = apply_filter_ops(ev, &filter_ops, &mut filters)?;
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
         Some(existing) => crate::value::fold_intersect(existing, &boundary_keys),
         None => boundary_keys.clone(),
     };
     filters.set(dates.table, dates.column, keys);
+    // Validate correlated filters against the boundary-restricted scope, as `total` does.
+    ev.apply_correlation_checks(&filter_ops, &mut filters, &inherited, true)?;
     let selection = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| std::rc::Rc::new(ctx.filters.clone())));
     let window_filters = match selection.as_deref() {
         Some(selection) => Some(std::rc::Rc::new(period_selection(ev, dates, selection, &filter_ops, &boundary_keys)?)),

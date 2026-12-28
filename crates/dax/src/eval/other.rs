@@ -1013,7 +1013,7 @@ fn current_row_index(
     // A relation with no model origin (a table constructor, for instance) carries no model column
     // to identify the current row with: its own columns match the current row context by name.
     if origins.is_empty() {
-        return Ok(relation_local_row(ev, table, ctx, match_by, partition));
+        return relation_local_row(ev, table, ctx, match_by, partition);
     }
     let sources: BTreeSet<usize> = origins.iter().map(|&(source, _)| source).collect();
     // A mixed-origin frame has no single lineage; select it by its per-column table origins.
@@ -1134,7 +1134,13 @@ fn current_row_index(
 /// for the relation's own columns, matched by name against the relation's rows. With `MATCHBY`
 /// only the columns it names (and the `PARTITIONBY` columns the relation carries) take part; the
 /// all-column fallback applies only when `MATCHBY` is absent or names a column the relation omits.
-fn relation_local_row(ev: &Evaluator<'_>, table: &TableValue, ctx: &Context, match_by: &[&BoundExpr], partition: &[&BoundExpr]) -> CurrentRow {
+fn relation_local_row(
+    ev: &Evaluator<'_>,
+    table: &TableValue,
+    ctx: &Context,
+    match_by: &[&BoundExpr],
+    partition: &[&BoundExpr],
+) -> Result<CurrentRow, EvalError> {
     let value_by_name = |name: &str| -> Option<Scalar> { ctx.rows.iter().rev().find_map(|frame| frame.get_name(name)) };
     let all_columns = || -> Vec<(usize, Scalar)> {
         table.columns.iter().enumerate().filter_map(|(position, column)| value_by_name(&column.name).map(|value| (position, value))).collect()
@@ -1152,6 +1158,11 @@ fn relation_local_row(ev: &Evaluator<'_>, table: &TableValue, ctx: &Context, mat
         let mut missing = false;
         let mut wanted: Vec<(usize, Scalar)> = Vec::new();
         for expr in match_by {
+            // An origin-free relation carries no model table, so a qualified column cannot name
+            // one of its rows: match by name only for an unqualified column.
+            if matches!(expr, BoundExpr::Column { .. }) {
+                return Err(EvalError::new("MATCHBY column must belong to the relation table"));
+            }
             match column_name(expr).and_then(|name| table.column_index(&name)) {
                 Some(position) => {
                     if let Some(value) = value_by_name(&table.columns[position].name) {
@@ -1183,7 +1194,7 @@ fn relation_local_row(ev: &Evaluator<'_>, table: &TableValue, ctx: &Context, mat
         }
     };
     if wanted.is_empty() {
-        return CurrentRow::Missing;
+        return Ok(CurrentRow::Missing);
     }
     let mut matches = table
         .rows
@@ -1191,9 +1202,9 @@ fn relation_local_row(ev: &Evaluator<'_>, table: &TableValue, ctx: &Context, mat
         .enumerate()
         .filter(|(_, row)| wanted.iter().all(|(position, value)| row.get(*position).is_some_and(|candidate| identity_match(candidate, value))))
         .map(|(index, _)| index);
-    let Some(first) = matches.next() else { return CurrentRow::Missing };
+    let Some(first) = matches.next() else { return Ok(CurrentRow::Missing) };
     let candidates: Vec<usize> = std::iter::once(first).chain(matches).collect();
-    if candidates.len() > 1 { CurrentRow::Ambiguous(candidates) } else { CurrentRow::Unique(first) }
+    Ok(if candidates.len() > 1 { CurrentRow::Ambiguous(candidates) } else { CurrentRow::Unique(first) })
 }
 
 /// The relation position of a model column, or `None` when the relation does not carry it.

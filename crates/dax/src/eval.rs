@@ -371,17 +371,37 @@ fn effective_links(ev: &Evaluator<'_>, check: &CorrelationCheck<'_>) -> Vec<Effe
     links
 }
 
-/// The one effective many-to-one link from `candidate` to `filtered`.
+/// One link that resolves a filtered table's value from a candidate table's row, with the key
+/// column on each side.
+#[derive(Clone, Copy)]
+struct ResolutionLink {
+    /// The relationship key column on the candidate row.
+    candidate_column: usize,
+    /// The relationship key column on the filtered table's rows.
+    filtered_column: usize,
+}
+
+/// The one effective link from `candidate` to `filtered`.
 ///
-/// The candidate resolves the value of the filtered table through its foreign key. Two active
-/// links leave the value ambiguous, so the link is reported as absent.
-fn resolving_link(links: &[EffectiveLink], candidate: usize, filtered: usize) -> Option<EffectiveLink> {
+/// A forward link resolves the filtered table through the candidate's foreign key; a
+/// bidirectional link also resolves the filtered (many-side) table through the candidate
+/// (one-side) key. Two active links in the same direction leave the value ambiguous, so the link
+/// is reported as absent.
+fn resolving_link(links: &[EffectiveLink], candidate: usize, filtered: usize) -> Option<ResolutionLink> {
     let mut found = None;
-    for link in links.iter().filter(|link| link.from == candidate && link.to == filtered && link.flow.one_to_many) {
+    for link in links {
+        let columns = if link.from == candidate && link.to == filtered && link.flow.one_to_many {
+            Some((link.from_column, link.to_column))
+        } else if link.to == candidate && link.from == filtered && link.flow.many_to_one {
+            Some((link.to_column, link.from_column))
+        } else {
+            None
+        };
+        let Some((candidate_column, filtered_column)) = columns else { continue };
         if found.is_some() {
             return None;
         }
-        found = Some(*link);
+        found = Some(ResolutionLink { candidate_column, filtered_column });
     }
     found
 }
@@ -646,12 +666,12 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
     let mut related: BTreeMap<(usize, usize), BTreeMap<ScalarKey, Vec<ScalarKey>>> = BTreeMap::new();
     for filtered in restricted {
         let Some(link) = resolving_link(links, candidate, *filtered) else { continue };
-        let map = related.entry((*filtered, link.to_column)).or_default();
+        let map = related.entry((*filtered, link.filtered_column)).or_default();
         if !map.is_empty() {
             continue;
         }
         for row in &ev.model.tables[*filtered].rows {
-            let key = crate::value::relationship_key(row.get(link.to_column).unwrap_or(&Scalar::Blank));
+            let key = crate::value::relationship_key(row.get(link.filtered_column).unwrap_or(&Scalar::Blank));
             map.entry(key).or_insert_with(|| {
                 groups[filtered].iter().map(|(_, column)| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect()
             });
@@ -699,8 +719,8 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
                     survives = false;
                     break;
                 };
-                let key = crate::value::relationship_key(&read(link.from_column).unwrap_or(Scalar::Blank));
-                match related.get(&(*filtered, link.to_column)).and_then(|map| map.get(&key)) {
+                let key = crate::value::relationship_key(&read(link.candidate_column).unwrap_or(Scalar::Blank));
+                match related.get(&(*filtered, link.filtered_column)).and_then(|map| map.get(&key)) {
                     Some(values) => values.clone(),
                     // An unmatched key reaches the filtered table's virtual all-BLANK member.
                     None => vec![folded_key(&ScalarKey::Blank); groups[filtered].len()],
@@ -3382,6 +3402,10 @@ impl<'a> Evaluator<'a> {
             .with_lineage_if(table.lineage)
             .with_column_origins(table.origins)
             .with_cleared_filters(table.cleared_filters.iter().copied());
+        if let Some(cleared) = table.row_cleared_filters.as_ref() {
+            result = result
+                .with_row_cleared_filters(selected.iter().map(|&position| cleared.get(position).cloned().unwrap_or_default()).collect::<Vec<_>>());
+        }
         if let Some((positions, (axis_fingerprint, axis_rows))) = metadata {
             let projected = selected.iter().filter_map(|position| positions.get(*position).copied()).collect();
             result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
@@ -3626,6 +3650,7 @@ impl<'a> Evaluator<'a> {
                     TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }).with_column_origins(origins);
                 if !select {
                     result.cleared_filters = table.cleared_filters.clone();
+                    result.row_cleared_filters = table.row_cleared_filters.clone();
                 }
                 if let Some(positions) = table.row_positions.clone() {
                     result.row_positions = Some(positions);

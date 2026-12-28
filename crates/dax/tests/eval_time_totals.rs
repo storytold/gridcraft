@@ -655,3 +655,46 @@ fn a_correlated_filter_wrapped_in_keepfilters_is_refused_by_totals_and_balances(
     assert_number(eval_measure(&model, "CB Single", FilterContext::default()), 1.0);
     assert_number(eval_measure(&model, "YTD Single", FilterContext::default()), 2.0);
 }
+
+#[test]
+fn totals_validate_a_correlated_filter_after_installing_the_period_restriction() {
+    // The off-diagonal rows exist only on January 31; the March boundary holds only diagonal rows.
+    // Validating before the period restriction would see the January rows and refuse a filter
+    // that is exact over the dates the calculation reads.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let relationship = |from_column: &str, to: &str, to_column: &str| Relationship {
+        from_table: "Fact".into(),
+        from_column: from_column.into(),
+        to_table: to.into(),
+        to_column: to_column.into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    let diagonal = "FILTER(CROSSJOIN(VALUES(A[K]), VALUES(B[J])), A[K] = B[J])";
+    let fact_measure = |name: &str, formula: &str| Measure { table: Some("Fact".into()), ..measure(name, formula) };
+    let model = DataModel {
+        tables: vec![
+            ModelTable { name: "A".into(), columns: vec![column("K", "Int64")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ModelTable { name: "B".into(), columns: vec![column("J", "Int64")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![column("AK", "Int64"), column("BJ", "Int64"), column("Amount", "Int64"), column("Date", "DateTime")],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1), date(2024, 1, 31)],
+                    vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(1), date(2024, 1, 31)],
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1), date(2024, 3, 31)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(1), date(2024, 3, 31)],
+                ],
+            },
+        ],
+        relationships: vec![relationship("AK", "A", "K"), relationship("BJ", "B", "J")],
+        measures: vec![
+            fact_measure("MTD", &format!("TOTALMTD(SUM(Fact[Amount]), Fact[Date], KEEPFILTERS({diagonal}))")),
+            fact_measure("CB", &format!("CLOSINGBALANCEMONTH(SUM(Fact[Amount]), Fact[Date], KEEPFILTERS({diagonal}))")),
+        ],
+    };
+    let mut model = model;
+    model.parse_formulas().expect("model formulas parse");
+    assert_number(eval_measure(&model, "MTD", FilterContext::default()), 2.0);
+    assert_number(eval_measure(&model, "CB", FilterContext::default()), 2.0);
+}

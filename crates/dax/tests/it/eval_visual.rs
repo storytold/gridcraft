@@ -5,7 +5,7 @@
 //! as the visual row. Expected values are computed by hand from the three-row `Sales` fixture.
 
 mod inner {
-    use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable};
+    use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable, Relationship};
     use gridcraft_dax::value::{Scalar, TableValue};
     use gridcraft_dax::{Binder, Evaluator, parse_expression};
 
@@ -78,6 +78,36 @@ mod inner {
     #[test]
     fn running_sum_accepts_a_measure() {
         assert_eq!(visual_column("RUNNINGSUM([Total Amount])"), vec![Some(10.0), Some(30.0), Some(60.0)]);
+    }
+
+    #[test]
+    fn visual_axis_includes_the_selected_virtual_blank_row() {
+        // VALUES(Dim[K]) adds the dimension's virtual BLANK row under a BLANK filter because the
+        // fact table has an unmatched key. The visual axis must include that row so NEXT on it
+        // answers BLANK instead of aborting the table evaluation.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "Dim".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)]] },
+                ModelTable { name: "Fact".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(99)]] },
+            ],
+            relationships: vec![Relationship {
+                from_table: "Fact".into(),
+                from_column: "K".into(),
+                to_table: "Dim".into(),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression(r#"CALCULATETABLE(ADDCOLUMNS(VALUES(Dim[K]), "N", NEXT(Dim[K])), TREATAS({BLANK()}, Dim[K]))"#).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("the virtual BLANK row is on the visual axis");
+        assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["K", "N"]);
+        assert_eq!(table.rows, vec![vec![Scalar::Blank, Scalar::Blank]]);
     }
 
     #[test]

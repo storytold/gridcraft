@@ -577,6 +577,37 @@ mod inner {
     }
 
     #[test]
+    fn qualified_matchby_is_rejected_on_an_origin_free_relation() {
+        // A nested constructor relation has no model origin: a qualified MATCHBY column must not
+        // be read by bare name from an inner frame that happens to carry the same column name.
+        let col = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Points".into(),
+                columns: vec![col("Value"), col("Amount")],
+                rows: vec![vec![Scalar::Integer(-5), Scalar::Integer(10)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let qualified = r#"ADDCOLUMNS(FILTER(Points, Points[Value] = -5), "R", RANK(SKIP, ROW("Value", 1, "Amount", 10), ORDERBY([Amount]), MATCHBY(Points[Value])))"#;
+        let expr = parse_expression(qualified).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("qualified MATCHBY cannot name a row of the constructor relation");
+        assert!(error.message.contains("MATCHBY column must belong to the relation table"), "{}", error.message);
+
+        // An unqualified MATCHBY column still identifies the constructor relation row by name.
+        let unqualified =
+            r#"ADDCOLUMNS(FILTER(Points, Points[Value] = -5), "R", RANK(SKIP, ROW("Value", -5, "Amount", 10), ORDERBY([Amount]), MATCHBY([Value])))"#;
+        let expr = parse_expression(unqualified).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("unqualified MATCHBY matches by name");
+        assert_eq!(table.column(table.column_index("R").expect("R")), vec![Scalar::Integer(1)]);
+    }
+
+    #[test]
     fn rank_defaults_to_the_ordering_columns_not_the_whole_table() {
         // Without a `Relation` argument the default relation is ALLSELECTED of the ORDERBY (and
         // PARTITIONBY) columns, so the two Amount=20 rows share one relation row and both rank 2:

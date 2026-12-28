@@ -1428,6 +1428,56 @@ mod inner {
     }
 
     #[test]
+    fn summarize_columns_validates_sibling_correlation_per_rollup_selection() {
+        // Off-diagonal Fact rows have Keep = BLANK; the diagonal TREATAS filter is exact once
+        // each selection's level filter Fact[Keep] = 1 is installed. Validating before the level
+        // filters would see the off-diagonal rows and refuse the call.
+        let col = |name: &str| column(name, "Int64");
+        let relationship = |from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: "Fact".into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: false,
+            inactive: false,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                table("A", vec![col("K")], vec![vec![int(1)], vec![int(2)]]),
+                table("B", vec![col("J")], vec![vec![int(1)], vec![int(2)]]),
+                table(
+                    "Fact",
+                    vec![col("AK"), col("BJ"), col("Keep")],
+                    vec![
+                        vec![int(1), int(1), int(1)],
+                        vec![int(1), int(2), Scalar::Blank],
+                        vec![int(2), int(1), Scalar::Blank],
+                        vec![int(2), int(2), int(1)],
+                    ],
+                ),
+            ],
+            relationships: vec![relationship("AK", "A", "K"), relationship("BJ", "B", "J")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let diagonal = r#"TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[K], B[J])"#;
+        for source in [
+            format!(r#"SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Fact[Keep] = 1, A[K], "AKTotal", Fact[Keep] = 1), {diagonal}, "N", COUNTROWS(Fact))"#),
+            format!(r#"SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(A[K], "AKTotal"), {diagonal}, Fact[Keep] = 1, "N", COUNTROWS(Fact))"#),
+        ] {
+            let expr = parse_expression(&source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {error}"));
+            let details: Vec<(Scalar, Scalar)> =
+                table.rows.iter().filter(|row| row[1] == Scalar::Boolean(false)).map(|row| (row[0].clone(), row[2].clone())).collect();
+            assert_eq!(details, vec![(int(1), int(1)), (int(2), int(1))], "{source}");
+            let total = table.rows.iter().find(|row| row[1] == Scalar::Boolean(true)).expect("grand total row");
+            assert_eq!(total[2], int(2), "{source}");
+        }
+    }
+
+    #[test]
     fn summarize_columns_rollup_nonvisual_level_filter_does_not_restrict_measures() {
         // A NONVISUAL level filter restricts the group domain only: only regions with Widget rows keep
         // a detail row, but East still reports its full 45 rather than its Widget-only 15.

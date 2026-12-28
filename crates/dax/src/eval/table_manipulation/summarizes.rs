@@ -2514,14 +2514,6 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             }
         }
     }
-    // Each correlated filter is validated against the completed sibling context, whichever order
-    // the filter arguments come in.
-    for (evaluated, non_visual) in &evaluated_filters {
-        validate_evaluated_filter(ev, evaluated, &group_filters, false)?;
-        if !*non_visual {
-            validate_evaluated_filter(ev, evaluated, &measure_filters, false)?;
-        }
-    }
     let columns = summarize_output_columns(&parsed);
 
     // The auto-exist rule asks, for every candidate combination, whether the contributing table
@@ -2542,6 +2534,15 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         let mut selection_domains = cross_domains.clone();
         let (selection_filters, level_filters) =
             selection_level_filters(ev, &parsed, &selection, (&measure_filters, &group_filters), &inherited, &mut selection_domains, ctx)?;
+        // Each correlated sibling filter is validated against the completed selection contexts,
+        // after the selection's level filters are installed, whichever order the arguments come
+        // in. Selections without level filters keep the base contexts and are still validated.
+        for (evaluated, non_visual) in &evaluated_filters {
+            validate_evaluated_filter(ev, evaluated, &level_filters, false)?;
+            if !*non_visual {
+                validate_evaluated_filter(ev, evaluated, &selection_filters, false)?;
+            }
+        }
         let mut crossing: Vec<CrossTableProjection> = Vec::new();
         for domain in &selection_domains {
             crossing.extend(domain.compile(&parsed.columns, &rolled)?);

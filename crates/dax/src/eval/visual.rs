@@ -109,23 +109,26 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // iterator would materialize a fresh axis for every later row.
     charge(name, 0)?;
     let value = ev.table(table, &ctx.filters);
+    let mut rows = value.rows;
+    let columns = value.columns;
+    // The dimension's selected virtual all-BLANK member is a value of its columns even when no
+    // physical row carries it (`VALUES(Dim[K])` under a BLANK filter). The axis mirrors that
+    // value so a current frame on the virtual row locates instead of failing the lookup.
+    let add_virtual_blank = !rows.iter().any(|row| row.iter().all(Scalar::is_blank))
+        && ev.has_virtual_blank_member(table, &ctx.filters)
+        && (0..columns.len()).any(|column| ev.selects_virtual_blank_member(table, column, &ctx.filters));
+    if add_virtual_blank {
+        rows.push(vec![Scalar::Blank; columns.len()]);
+    }
     // Charge the axis rows before copying them into the axis, so a rejected charge leaves no
     // materialization behind.
-    charge(name, value.rows.len())?;
+    charge(name, rows.len())?;
     // The axis is hashed once here: `eval_at` hands the fingerprint to every frame it builds, and
     // hashing it per position made one call cost O(rows x cells).
-    let fingerprint = super::support::table_fingerprint(&value.rows);
+    let fingerprint = super::support::table_fingerprint(&rows);
     if !locate {
-        let source_positions = (0..value.rows.len()).collect();
-        return Ok(Axis {
-            table,
-            columns: value.columns,
-            rows: value.rows,
-            source_positions,
-            current: 0,
-            model_fingerprint: fingerprint,
-            fingerprint,
-        });
+        let source_positions = (0..rows.len()).collect();
+        return Ok(Axis { table, columns, rows, source_positions, current: 0, model_fingerprint: fingerprint, fingerprint });
     }
     // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
     // skipped, exactly like context transition does.
@@ -157,19 +160,17 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     let positioned = frame
         .source_axis
         .and_then(|(position, source_fingerprint, source_rows)| {
-            (source_fingerprint == fingerprint && source_rows == value.rows.len() && position < value.rows.len()).then_some(position)
+            (source_fingerprint == fingerprint && source_rows == rows.len() && position < rows.len()).then_some(position)
         })
         .or_else(|| {
             frame.position.filter(|position| {
-                frame.table_fingerprint == Some(fingerprint)
-                    && frame.table_rows == Some(value.rows.len())
-                    && value.rows.get(*position).is_some_and(matches)
+                frame.table_fingerprint == Some(fingerprint) && frame.table_rows == Some(rows.len()) && rows.get(*position).is_some_and(matches)
             })
         });
     let current = match positioned {
         Some(position) => position,
         None => {
-            let mut matching = value.rows.iter().enumerate().filter(|(_, row)| matches(row)).map(|(position, _)| position);
+            let mut matching = rows.iter().enumerate().filter(|(_, row)| matches(row)).map(|(position, _)| position);
             match (matching.next(), matching.next()) {
                 (Some(position), None) => position,
                 (Some(_), Some(_)) => {
@@ -179,8 +180,8 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
             }
         }
     };
-    let source_positions = (0..value.rows.len()).collect();
-    Ok(Axis { table, columns: value.columns, rows: value.rows, source_positions, current, model_fingerprint: fingerprint, fingerprint })
+    let source_positions = (0..rows.len()).collect();
+    Ok(Axis { table, columns, rows, source_positions, current, model_fingerprint: fingerprint, fingerprint })
 }
 
 /// The blanks placement `FIRST`/`LAST` accept in their clause arguments.

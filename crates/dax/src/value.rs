@@ -536,12 +536,25 @@ pub struct TableValue {
     /// membership derived from those columns instead of treating the row as the current
     /// filtered selection.
     pub cleared_filters: Vec<(usize, usize)>,
+    /// Per-row filter-removal provenance, parallel to `rows`, when rows produced by the same
+    /// table function carry different cleared columns (`GENERATE`'s right operand). `None` when
+    /// `cleared_filters` applies to every row.
+    pub row_cleared_filters: Option<Vec<Vec<(usize, usize)>>>,
 }
 
 impl TableValue {
     pub fn new(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>) -> Self {
         let origins = vec![None; columns.len()];
-        TableValue { columns, rows, lineage: None, origins, row_positions: None, row_position_axis: None, cleared_filters: Vec::new() }
+        TableValue {
+            columns,
+            rows,
+            lineage: None,
+            origins,
+            row_positions: None,
+            row_position_axis: None,
+            cleared_filters: Vec::new(),
+            row_cleared_filters: None,
+        }
     }
 
     pub fn with_lineage(mut self, lineage: usize) -> Self {
@@ -558,7 +571,16 @@ impl TableValue {
     /// Builds a table from rows whose column names are given.
     pub fn from_rows(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>, lineage: Option<usize>) -> Self {
         let origins = vec![None; columns.len()];
-        TableValue { columns, rows, lineage, origins, row_positions: None, row_position_axis: None, cleared_filters: Vec::new() }
+        TableValue {
+            columns,
+            rows,
+            lineage,
+            origins,
+            row_positions: None,
+            row_position_axis: None,
+            cleared_filters: Vec::new(),
+            row_cleared_filters: None,
+        }
     }
 
     /// Records the model column each output column came from (parallel to `columns`).
@@ -570,6 +592,13 @@ impl TableValue {
     /// Records the model columns whose filter the producing table function removed.
     pub fn with_cleared_filters(mut self, columns: impl IntoIterator<Item = (usize, usize)>) -> Self {
         self.cleared_filters = columns.into_iter().collect();
+        self.row_cleared_filters = None;
+        self
+    }
+
+    /// Records the filter-removal provenance of each row when it differs per row.
+    pub fn with_row_cleared_filters(mut self, rows: Vec<Vec<(usize, usize)>>) -> Self {
+        self.row_cleared_filters = Some(rows);
         self
     }
 
@@ -618,6 +647,10 @@ impl TableValue {
         let row_positions =
             self.row_positions.as_ref().map(|positions| kept.iter().filter_map(|index| positions.get(*index).copied()).collect::<Vec<usize>>());
         let row_position_axis = if row_positions.is_some() { self.row_position_axis } else { None };
+        let row_cleared_filters = self
+            .row_cleared_filters
+            .as_ref()
+            .map(|cleared| kept.iter().map(|&index| cleared.get(index).cloned().unwrap_or_default()).collect::<Vec<Vec<(usize, usize)>>>());
         TableValue {
             columns: self.columns.clone(),
             rows,
@@ -626,6 +659,7 @@ impl TableValue {
             row_positions,
             row_position_axis,
             cleared_filters: self.cleared_filters.clone(),
+            row_cleared_filters,
         }
     }
 }

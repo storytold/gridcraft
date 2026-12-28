@@ -4057,6 +4057,63 @@ mod inner {
     }
 
     #[test]
+    fn lookup_validates_every_coordinate_table_under_outer_filters() {
+        let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K", "Int64")], rows: vec![vec![Scalar::Integer(1)]] },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![column("J", "Int64"), column("Color", "String")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::String("red".into())], vec![Scalar::Integer(2), Scalar::String("blue".into())]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        assert_eq!(run(r#"CALCULATE(LOOKUP(1, A[K], 1, B[J], 2), B[Color] = "red")"#), Ok(Scalar::Blank));
+        assert_eq!(run(r#"CALCULATE(LOOKUP(1, B[J], 2, A[K], 1), B[Color] = "red")"#), Ok(Scalar::Blank));
+        assert_eq!(run("LOOKUP(1, A[K], 1, B[J], 2)"), Ok(Scalar::Integer(1)));
+    }
+
+    #[test]
+    fn lookup_keeps_the_selected_virtual_blank_cell() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "Fact".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(99)]] },
+                ModelTable { name: "Dim".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Blank], vec![Scalar::Integer(1)]] },
+            ],
+            relationships: vec![Relationship {
+                from_table: "Fact".into(),
+                from_column: "K".into(),
+                to_table: "Dim".into(),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        assert_eq!(run("LOOKUP(1, Fact[K], 99, Dim[K], BLANK())"), Ok(Scalar::Integer(1)));
+        assert_eq!(run("LOOKUP(1, Dim[K], BLANK(), Fact[K], 99)"), Ok(Scalar::Integer(1)));
+        assert_eq!(run("LOOKUPWITHTOTALS(1, Fact[K], 99, Dim[K], BLANK())"), Ok(Scalar::Integer(1)));
+    }
+
+    #[test]
     fn correlation_reachability_follows_reverse_propagation() {
         // Both relationships to Dim are bidirectional, so a filter on A (or B) restricts Dim too.
         // Dim is therefore a consumer of both filtered tables and the independent projections of
@@ -4094,6 +4151,57 @@ mod inner {
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let error = evaluator(&model).evaluate(&bound).expect_err("the independent projections widen Dim");
         assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+    }
+
+    #[test]
+    fn correlation_validation_accepts_exact_reverse_flow_projections() {
+        // Both relationships to Dim are bidirectional; Dim can resolve A[X] and B[Y] through the
+        // reverse path. The diagonal pairs are exact on the visible Dim[K] = 1 row, so the call
+        // must be accepted instead of rejected because resolving_link cannot follow the reverse.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+            from_table: from.into(),
+            from_column: from_column.into(),
+            to_table: to.into(),
+            to_column: to_column.into(),
+            bidirectional: true,
+            inactive: false,
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "Dim".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![column("X"), column("K")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![column("Y"), column("K")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+                },
+            ],
+            relationships: vec![relationship("A", "K", "Dim", "K"), relationship("B", "K", "Dim", "K")],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        let exact = r#"TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[X], B[Y])"#;
+        assert_eq!(
+            run(&format!("CALCULATE(COUNTROWS(Dim), KEEPFILTERS({exact}), Dim[K] = 1)")),
+            Ok(Scalar::Integer(1)),
+            "exact diagonal pairs over the visible Dim row"
+        );
+        assert_eq!(
+            run(&format!("CALCULATE(COUNTROWS(Dim), Dim[K] = 1, {exact})")),
+            Ok(Scalar::Integer(1)),
+            "exact diagonal pairs with the sort independent sibling restriction"
+        );
     }
 
     #[test]
@@ -4189,5 +4297,79 @@ mod inner {
                 vec![Scalar::String("q".into()), Scalar::Integer(2), Scalar::Integer(1)],
             ]
         );
+    }
+
+    #[test]
+    fn group_cross_apply_resolves_two_correlated_columns_of_one_table_jointly() {
+        // K and L must come from the same A model row: resolving them independently admits
+        // ("shared", 1) from K = 1 on one row and L = 10 on another row.
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let text = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![int("K"), int("L"), text("Name")],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::String("p".into())],
+                        vec![Scalar::Integer(1), Scalar::Integer(20), Scalar::String("shared".into())],
+                        vec![Scalar::Integer(2), Scalar::Integer(10), Scalar::String("shared".into())],
+                        vec![Scalar::Integer(2), Scalar::Integer(20), Scalar::String("q".into())],
+                    ],
+                },
+                ModelTable { name: "B".into(), columns: vec![int("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let filter = r#"TREATAS(UNION(ROW("K", 1, "L", 10, "J", 1), ROW("K", 1, "L", 20, "J", 2), ROW("K", 2, "L", 20, "J", 2)), A[K], A[L], B[J])"#;
+        let source = format!(r#"GROUPCROSSAPPLY(A[Name], B[J], {filter}, "Mark", 1)"#);
+        let expr = parse_expression(&source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("correlated grouping");
+        let mut groups: Vec<(String, i64)> = table
+            .rows
+            .iter()
+            .map(|row| {
+                let name = match &row[0] {
+                    Scalar::String(name) => name.clone(),
+                    other => panic!("unexpected name {other:?}"),
+                };
+                let j = match row[1] {
+                    Scalar::Integer(j) => j,
+                    ref other => panic!("unexpected J {other:?}"),
+                };
+                (name, j)
+            })
+            .collect();
+        groups.sort();
+        assert_eq!(groups, vec![("p".into(), 1), ("q".into(), 2), ("shared".into(), 2)]);
+    }
+
+    #[test]
+    fn group_cross_apply_indexes_large_correlated_model_rows_once() {
+        const ROWS: i64 = 100_000;
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let a_rows: Vec<Vec<Scalar>> = (1..=ROWS).map(|value| vec![Scalar::Integer(value), Scalar::Integer(value)]).collect();
+        let b_rows: Vec<Vec<Scalar>> = (1..=ROWS).map(|value| vec![Scalar::Integer(value)]).collect();
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![int("K"), int("Name")], rows: a_rows },
+                ModelTable { name: "B".into(), columns: vec![int("J")], rows: b_rows },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let filter = format!(r#"TREATAS(ADDCOLUMNS(SELECTCOLUMNS(GENERATESERIES(1, {ROWS}), "K", [Value]), "J", [K]), A[K], B[J])"#);
+        let source = format!(r#"GROUPCROSSAPPLY(A[Name], B[J], {filter}, "Mark", 1)"#);
+        let expr = parse_expression(&source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("large correlated groups resolve through one index");
+        assert_eq!(table.rows.len(), ROWS as usize);
+        assert!(table.rows.iter().all(|row| row[0] == row[1] && row[2] == Scalar::Integer(1)));
     }
 }

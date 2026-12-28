@@ -534,7 +534,9 @@ impl<'a> Plan<'a> {
                     match row.get(last.to_column) {
                         Some(value) => {
                             let relationship = crate::value::relationship_key(value);
-                            if relationship == ScalarKey::Blank || crate::value::is_nan_key(&relationship) {
+                            // A row whose display label is physically BLANK belongs to the BLANK
+                            // leaf even when its relationship key is non-BLANK.
+                            if relationship == ScalarKey::Blank || crate::value::is_nan_key(&relationship) || label == blank {
                                 keys.insert(ScalarKey::from(value));
                             }
                         }

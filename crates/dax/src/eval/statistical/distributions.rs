@@ -1202,6 +1202,12 @@ impl ScaledResponse {
             // Exact cancellation leaves no magnitude to anchor the exponent: let the next term set
             // it so a smaller term after the cancellation is not flushed to zero.
             self.exponent = 0;
+        } else if let Some((normalized, shift)) = split_power_of_two(self.mantissa) {
+            // Repeated cancellation can underflow the mantissa even when the accumulated
+            // cross-product remains representable; keep the mantissa normalized so the residual
+            // survives until the next term is scaled against it.
+            self.mantissa = normalized;
+            self.exponent = self.exponent.saturating_add(shift);
         }
     }
 

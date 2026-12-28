@@ -140,7 +140,9 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
                 positions.get(position).copied().zip(table.row_position_axis).map(|(source, (fingerprint, rows))| (source, fingerprint, rows))
             })
         }),
-        cleared_filters: table.cleared_filters.clone(),
+        cleared_filters: position
+            .and_then(|position| table.row_cleared_filters.as_ref().and_then(|rows| rows.get(position)).cloned())
+            .unwrap_or_else(|| table.cleared_filters.clone()),
     }
 }
 

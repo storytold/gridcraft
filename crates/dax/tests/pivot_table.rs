@@ -2122,6 +2122,7 @@ fn blank_leaf_excludes_keyed_dimension_rows_from_dimension_measures() {
             measure("Items", "COUNTROWS(Item)", "Item"),
             measure("AllLabels", "SUMX(ALL(Item[Name]), CALCULATE(SUM(Sales[Amount])))", "Sales"),
             measure("Crossjoined", "SUMX(CROSSJOIN(ALL(Item[Name]), ROW(\"X\", 1)), CALCULATE(SUM(Sales[Amount])))", "Sales"),
+            measure("Generated", "SUMX(GENERATE(ROW(\"X\", 1), ALL(Item[Name])), CALCULATE(SUM(Sales[Amount])))", "Sales"),
         ],
     };
     model.parse_formulas().expect("model parses");
@@ -2143,7 +2144,7 @@ fn blank_leaf_excludes_keyed_dimension_rows_from_dimension_measures() {
     // CROSSJOIN answers the same whole-label total as iterating ALL(label) directly.
     let table = PivotTable::new("blank leaf crossjoin", "Total Sales")
         .with_row_fields(vec!["Item[Name]".into()])
-        .with_values(vec!["AllLabels".to_string(), "Crossjoined".to_string()])
+        .with_values(vec!["AllLabels".to_string(), "Crossjoined".to_string(), "Generated".to_string()])
         .with_filter(PivotFilter::new("Item[Name]", [Scalar::String("Widget".into())]))
         .with_layout(PivotLayout::Tabular)
         .render(&model)
@@ -2151,5 +2152,55 @@ fn blank_leaf_excludes_keyed_dimension_rows_from_dimension_measures() {
     for row in &table.rows {
         assert_eq!(row[1], Scalar::Decimal(90.0), "ALL(label) control: {row:?}");
         assert_eq!(row[2], Scalar::Decimal(90.0), "CROSSJOIN keeps the removal provenance: {row:?}");
+        assert_eq!(row[3], Scalar::Decimal(90.0), "GENERATE keeps the right operand's removal provenance: {row:?}");
     }
+}
+
+#[test]
+fn blank_leaf_keeps_both_a_blank_key_row_and_a_keyed_blank_label_row() {
+    // The BLANK leaf covers the BLANK-key Item row ("Unknown") and the keyed row 2 whose display
+    // label is BLANK. Fact 99 is an orphan admitted by the BLANK member, and fact 2 joins key 2:
+    // both belong to the BLANK leaf, so it holds 60 + 20 = 80.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("Key", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(99), Scalar::Decimal(60.0)], vec![Scalar::Integer(2), Scalar::Decimal(20.0)]],
+            },
+            ModelTable {
+                name: "Item".into(),
+                columns: vec![column("Key", "Int64"), column("Name", "String"), column("Color", "String")],
+                rows: vec![
+                    vec![Scalar::Blank, Scalar::String("Unknown".into()), Scalar::String("Red".into())],
+                    vec![Scalar::Integer(2), Scalar::Blank, Scalar::String("Red".into())],
+                ],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "Key".into(),
+            to_table: "Item".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![Measure {
+            name: "Total Sales".into(),
+            formula: "SUM(Sales[Amount])".into(),
+            table: Some("Sales".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = PivotTable::new("blank-key blank-label", "Total Sales")
+        .with_row_fields(vec!["Item[Name]".into()])
+        .with_filter(PivotFilter::new("Item[Color]", [Scalar::String("Red".into())]))
+        .with_grand_totals(true)
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("render");
+    assert_eq!(table.rows, vec![vec![Scalar::Blank, Scalar::Decimal(80.0)], vec![Scalar::String("Grand Total".into()), Scalar::Decimal(80.0)]]);
 }
