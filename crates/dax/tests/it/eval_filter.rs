@@ -4349,6 +4349,50 @@ mod inner {
     }
 
     #[test]
+    fn nested_removal_revalidates_inherited_correlated_filters() {
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let text = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Sales".into(),
+                    columns: vec![int("Year"), text("Channel"), int("Prod")],
+                    rows: vec![
+                        vec![Scalar::Integer(2024), Scalar::String("A".into()), Scalar::Integer(1)],
+                        vec![Scalar::Integer(2024), Scalar::String("B".into()), Scalar::Integer(2)],
+                        vec![Scalar::Integer(2023), Scalar::String("B".into()), Scalar::Integer(1)],
+                    ],
+                },
+                ModelTable {
+                    name: "Product".into(),
+                    columns: vec![int("Prod"), text("Color")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::String("red".into())], vec![Scalar::Integer(2), Scalar::String("blue".into())]],
+                },
+            ],
+            relationships: vec![Relationship {
+                from_table: "Sales".into(),
+                from_column: "Prod".into(),
+                to_table: "Product".into(),
+                to_column: "Prod".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let control = "CALCULATE(CALCULATE(COUNTROWS(Sales), SUMMARIZE(Sales, Sales[Channel], Product[Color])), Sales[Year] = 2024)";
+        let expr = parse_expression(control).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        assert_eq!(evaluator.evaluate(&bound).expect("control is exact under Year=2024"), Scalar::Integer(2));
+        let source = "CALCULATE(CALCULATE(CALCULATE(COUNTROWS(Sales), REMOVEFILTERS(Sales[Year])), SUMMARIZE(Sales, Sales[Channel], Product[Color])), Sales[Year] = 2024)";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate(&bound).expect_err("the inner removal widens the inherited correlation");
+        assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+    }
+
+    #[test]
     fn group_cross_apply_direct_selectors_cost_one_work_unit_per_filter_row() {
         // Every filter column is a group column, so each row of the correlated filter table pins one
         // group tuple: the call must not run out of its work allowance well before the tuple cap.

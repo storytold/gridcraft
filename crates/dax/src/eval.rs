@@ -879,9 +879,18 @@ impl PartialEq for TupleGroup {
     }
 }
 
+/// A correlated cross-table filter that was accepted in a narrower context and must be
+/// revalidated if a nested removal widens that context.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ActiveCorrelation {
+    table: TableValue,
+    groups: BTreeMap<usize, Vec<(usize, usize)>>,
+    retain_inherited: bool,
+}
+
 /// A set of column-value filters. A column with several keys is an OR; different columns are
 /// ANDed.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct FilterContext {
     pub filters: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
     /// Multi-column filters: a row of `table` must match one listed `(columns, values)` tuple. A
@@ -904,6 +913,19 @@ pub struct FilterContext {
     /// while direct-filter inspection ignores the derived part and removing or replacing an
     /// origin restores the explicit filter that was on the key column before.
     membership: BTreeMap<(usize, usize), Membership>,
+    /// Correlated table filters carried by this context, revalidated after a removal modifier.
+    active_correlations: Vec<ActiveCorrelation>,
+}
+
+impl PartialEq for FilterContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.filters == other.filters
+            && self.tuples == other.tuples
+            && self.relationships == other.relationships
+            && self.lookup_selection == other.lookup_selection
+            && self.sibling_columns == other.sibling_columns
+            && self.membership == other.membership
+    }
 }
 
 /// One column's saved membership and scalar filter inside a [`ColumnFilterSnapshot`].
@@ -971,6 +993,7 @@ impl FilterContext {
         self.tuples.clear();
         self.sibling_columns.clear();
         self.membership.clear();
+        self.active_correlations.clear();
     }
 
     /// Installs a membership restriction on `(table, column)` derived from `origin`'s filter. The
@@ -3409,21 +3432,24 @@ impl<'a> Evaluator<'a> {
         if evaluated.iter().any(|table| table.rows.is_empty()) {
             return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins).with_cleared_filters(cleared));
         }
+        let per_row_cleared = evaluated.iter().any(|table| table.row_cleared_filters.is_some());
         let mut tables = evaluated.into_iter();
-        let Some(mut result) = tables.next() else {
+        let Some(first) = tables.next() else {
             return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins));
         };
+        let mut left_rows = first.rows;
+        let left_cleared = first.cleared_filters;
+        let mut left_row_cleared = first.row_cleared_filters;
         // The Cartesian product folds over every input, not only the first two: each step keeps
         // the previous argument order and multiplies the current rows.
         for right in tables {
             // The byte budget is checked before rows are allocated: a million rows carrying large
             // cells would otherwise clone tens of gigabytes of text. It also counts each product
             // row's header, so the budget alone bounds the step whatever the cell sizes.
-            let left_bytes: usize = result.rows.iter().map(|row| row_bytes(row)).sum();
+            let left_bytes: usize = left_rows.iter().map(|row| row_bytes(row)).sum();
             let right_bytes: usize = right.rows.iter().map(|row| row_bytes(row)).sum();
-            let product_rows = result.rows.len().saturating_mul(right.rows.len());
-            let bytes = result
-                .rows
+            let product_rows = left_rows.len().saturating_mul(right.rows.len());
+            let bytes = left_rows
                 .len()
                 .saturating_mul(right_bytes)
                 .saturating_add(right.rows.len().saturating_mul(left_bytes))
@@ -3432,16 +3458,36 @@ impl<'a> Evaluator<'a> {
                 return Err(EvalError::new("CROSSJOIN result is too large to materialize"));
             }
             let mut rows = Vec::with_capacity(product_rows);
-            for left_row in &result.rows {
-                for right_row in &right.rows {
+            let mut next_row_cleared = per_row_cleared.then(|| Vec::with_capacity(product_rows));
+            for (left_index, left_row) in left_rows.iter().enumerate() {
+                let left_provenance =
+                    left_row_cleared.as_ref().and_then(|lists| lists.get(left_index)).cloned().unwrap_or_else(|| left_cleared.clone());
+                for (right_index, right_row) in right.rows.iter().enumerate() {
                     let mut row = left_row.clone();
                     row.extend(right_row.clone());
                     rows.push(row);
+                    if let Some(out) = &mut next_row_cleared {
+                        let mut combined = left_provenance.clone();
+                        let right_provenance = right
+                            .row_cleared_filters
+                            .as_ref()
+                            .and_then(|lists| lists.get(right_index))
+                            .cloned()
+                            .unwrap_or_else(|| right.cleared_filters.clone());
+                        for pair in right_provenance {
+                            if !combined.contains(&pair) {
+                                combined.push(pair);
+                            }
+                        }
+                        out.push(combined);
+                    }
                 }
             }
-            result = TableValue::new(Vec::new(), rows);
+            left_rows = rows;
+            left_row_cleared = next_row_cleared;
         }
-        Ok(TableValue::new(columns, result.rows).with_column_origins(result_origins).with_cleared_filters(cleared))
+        let result = TableValue::new(columns, left_rows).with_column_origins(result_origins).with_cleared_filters(cleared);
+        Ok(if let Some(cleared) = left_row_cleared { result.with_row_cleared_filters(cleared) } else { result })
     }
 
     /// Evaluates `FILTER(table, predicate)`, preserving the source lineage, column origins, and
@@ -3825,6 +3871,10 @@ impl<'a> Evaluator<'a> {
                     .with_lineage_if(table.lineage)
                     .with_column_origins(table.origins)
                     .with_cleared_filters(table.cleared_filters.iter().copied());
+                if let Some(cleared) = table.row_cleared_filters.as_ref() {
+                    result = result
+                        .with_row_cleared_filters(selected.iter().map(|&position| cleared.get(position).cloned().unwrap_or_default()).collect());
+                }
                 if let Some((positions, (axis_fingerprint, axis_rows))) = metadata {
                     let projected = selected.iter().filter_map(|position| positions.get(*position).copied()).collect();
                     result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
@@ -4211,6 +4261,14 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.apply_correlation_checks(filter_ops, &mut filters, &inherited, validate)?;
+        if validate && !removal_ops.is_empty() {
+            let correlations = filters.active_correlations.clone();
+            for correlation in correlations {
+                let check =
+                    CorrelationCheck { filters: &filters, relationships: &filters.relationships, retain_inherited: correlation.retain_inherited };
+                reject_correlated_table_filter(self, &check, &correlation.table, &correlation.groups)?;
+            }
+        }
         Ok(filters)
     }
 
@@ -4619,7 +4677,13 @@ impl<'a> Evaluator<'a> {
             FilterOp::CorrelationCheck { table, groups, retain_inherited } => {
                 let scope: &FilterContext = filters;
                 let check = CorrelationCheck { filters: scope, relationships: &scope.relationships, retain_inherited: *retain_inherited };
-                reject_correlated_table_filter(self, &check, table, groups)
+                reject_correlated_table_filter(self, &check, table, groups)?;
+                filters.active_correlations.push(ActiveCorrelation {
+                    table: table.clone(),
+                    groups: groups.clone(),
+                    retain_inherited: *retain_inherited,
+                });
+                Ok(())
             }
             FilterOp::KeepFilters(inner_ops) => {
                 let mut narrowed = filters.clone();
