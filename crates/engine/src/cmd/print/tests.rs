@@ -2215,6 +2215,32 @@ fn a_gradient_stop_just_past_a_centre_keeps_its_colour() {
     assert!(fill_colours(&pdf).contains(&[0.0, 0.0, 0.0]), "the 0.51 black band is painted");
 }
 
+/// A cluster of same-coloured stops around a tile centre must not hide a colour extreme: the PDF
+/// picks stops by colour change first, so the black stop between white centre-coincident stops
+/// keeps its band without exceeding twice the tile count.
+#[test]
+fn gradient_stop_cluster_keeps_its_colour_extreme_in_the_pdf() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let white = || GradientStop { position: 0.0, color: Color::Rgb(0xFFFFFF) };
+    let stops = vec![
+        GradientStop { position: 0.0, ..white() },
+        GradientStop { position: 0.25, ..white() },
+        GradientStop { position: 0.49, ..white() },
+        GradientStop { position: 0.5, color: Color::Rgb(0x000000) },
+        GradientStop { position: 0.51, ..white() },
+        GradientStop { position: 0.75, ..white() },
+        GradientStop { position: 1.0, ..white() },
+    ];
+    let fill = Fill::gradient(GradientKind::Linear { degree: 90.0 }, stops);
+    let mut s = s();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    assert!(fill_colours(&pdf).contains(&[0.0, 0.0, 0.0]), "the black stop inside the white cluster is painted");
+    let text = String::from_utf8_lossy(&pdf);
+    // Horizontal six tiles; vertical two tiles plus at most two selected stops.
+    assert!(text.matches(" re f").count() <= 6 * (2 + 2), "the samples stay within twice the tile count: {}", text.matches(" re f").count());
+}
+
 /// A diagonal or path gradient has no single ramp axis; its interior stops must still be
 /// projected onto both axes so a 0.51 black band is not lost between tile centres.
 #[test]

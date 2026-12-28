@@ -431,11 +431,28 @@ fn layer_under(style: &mut Style, lower: &Style) {
     if style.font.color == Color::Auto {
         style.font.color = lower.font.color;
     }
-    style.font.bold |= lower.font.bold;
-    style.font.italic |= lower.font.italic;
-    style.font.strike |= lower.font.strike;
-    if style.font.underline == Underline::None {
-        style.font.underline = lower.font.underline;
+    // `dxf_stated` records an explicit off (a bold turned off, an underline set to none): a
+    // lower-priority rule must not turn the attribute back on when the higher-priority style
+    // states it off, and an attribute the higher style already sets on also wins.
+    let merge_flag = |on: &mut bool, off: &mut bool, lower_on: bool, lower_off: bool| {
+        if *off || *on {
+            return;
+        }
+        if lower_on {
+            *on = true;
+        } else if lower_off {
+            *off = true;
+        }
+    };
+    merge_flag(&mut style.font.bold, &mut style.dxf_stated.bold, lower.font.bold, lower.dxf_stated.bold);
+    merge_flag(&mut style.font.italic, &mut style.dxf_stated.italic, lower.font.italic, lower.dxf_stated.italic);
+    merge_flag(&mut style.font.strike, &mut style.dxf_stated.strike, lower.font.strike, lower.dxf_stated.strike);
+    if style.font.underline == Underline::None && !style.dxf_stated.underline {
+        if lower.font.underline != Underline::None {
+            style.font.underline = lower.font.underline;
+        } else if lower.dxf_stated.underline {
+            style.dxf_stated.underline = true;
+        }
     }
     let b = &mut style.borders;
     for (dst, src) in [

@@ -664,22 +664,31 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     {
         fill.remove("gradient");
     }
+    let keeps_existing_fill_type = patch.get("fill").is_none_or(|f| f.get("pattern").is_none() && f.get("gradient").is_none());
     // The warning is for an edit that turns an effect on, not one that leaves it as it was.
     let turned_on = std::cell::Cell::new(false);
     apply_style(s, p, |st| {
-        if let Ok(cur) = serde_json::to_value(&*st)
-            && let Ok(mut new) = parse_style(merge_style_json(cur, &cell_patch))
-        {
+        // Leave an existing gradient out of the per-style JSON round trip: an imported fill can
+        // share a stop list of thousands of stops across many styles, and serializing, parsing
+        // and normalizing it once per destination would dominate an unrelated formatting edit.
+        // The shared handle is put back below; a replacement gradient is parsed once above.
+        let old_gradient = st.fill.gradient.take();
+        let parsed = serde_json::to_value(&*st).ok().and_then(|cur| parse_style(merge_style_json(cur, &cell_patch)).ok());
+        st.fill.gradient = old_gradient;
+        if let Some(mut new) = parsed {
             if let Some(shared) = &shared_gradient {
                 new.fill.gradient = Some(shared.clone());
                 new.fill.pattern = PatternType::None;
                 new.fill.fg = Color::Auto;
                 new.fill.bg = Color::Auto;
-            } else if patch.get("fill").is_none_or(|f| f.get("pattern").is_none() && f.get("gradient").is_none()) {
+            } else if keeps_existing_fill_type && let Some(gradient) = &st.fill.gradient {
                 // The patch leaves the fill alone (or changes only fg/bg), so the cell keeps the
-                // gradient it had: retain the original shared handle instead of the fresh one the
-                // per-cell JSON parse built.
-                new.fill.gradient = st.fill.gradient.clone();
+                // gradient it had: restore the original shared handle and the normalized fill
+                // fields a gradient keeps (pattern/fg/bg are ignored on a gradient fill).
+                new.fill.gradient = Some(gradient.clone());
+                new.fill.pattern = PatternType::None;
+                new.fill.fg = Color::Auto;
+                new.fill.bg = Color::Auto;
             }
             let (old, now) = (&st.font, &new.font);
             if (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend) {
@@ -1566,6 +1575,47 @@ mod tests {
         let ga = sa.fill.gradient.as_ref().expect("A1 gradient");
         let gb = sb.fill.gradient.as_ref().expect("B1 gradient");
         assert!(ga.ptr_eq(gb), "both styles share one parsed gradient handle");
+    }
+
+    /// A font-only patch on cells that share a large imported gradient leaves that gradient out
+    /// of the per-style JSON round trip: serializing, parsing and normalizing its stops per
+    /// destination style would dominate an unrelated formatting edit.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // native-only timing test: the clock is read off wasm
+    fn a_font_patch_skips_a_large_shared_gradient_round_trip() {
+        use gridcraft_core::CellRef;
+        use gridcraft_model::{GradientKind, GradientStop};
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        const CELLS: u32 = 100;
+        const STOPS: usize = 4000;
+        // Distinct source styles for every cell.
+        for col in 0..CELLS {
+            let cell = CellRef::new(0, col).a1();
+            s.execute("home.formatCells", json!({"range": cell, "style": {"font": {"color": {"Rgb": 0x010000u32 + col}}}})).unwrap();
+        }
+        let stops: Vec<GradientStop> =
+            (0..STOPS).map(|i| GradientStop { position: i as f64 / (STOPS - 1) as f64, color: Color::Rgb(0x010000 + i as u32) }).collect();
+        let gradient = Fill::gradient(GradientKind::Linear { degree: 90.0 }, stops);
+        let range = format!("A1:{}", CellRef::new(0, CELLS - 1).a1());
+        s.execute("home.formatCells", json!({"range": range, "style": {"fill": gradient}})).unwrap();
+        let original = {
+            let d = s.doc().unwrap();
+            let sh = d.wb.sheet(0).unwrap();
+            d.wb.styles.get(sh.style_id(CellRef::new(0, 0))).fill.gradient.clone().expect("A1 gradient")
+        };
+        let start = std::time::Instant::now();
+        s.execute("home.formatCells", json!({"range": range, "style": {"font": {"bold": true}}})).unwrap();
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "the font patch round-tripped the gradient per style: {took:?}");
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        for col in 0..CELLS {
+            let style = d.wb.styles.get(sh.style_id(CellRef::new(0, col)));
+            let gradient = style.fill.gradient.as_ref().expect("the gradient survives the font patch");
+            assert!(gradient.ptr_eq(&original), "A1:{} keeps the shared gradient handle", CellRef::new(0, col).a1());
+            assert!(style.font.bold);
+        }
     }
 
     /// A colour-only patch names no fill type, so it keeps the pattern and the unnamed colour but

@@ -786,6 +786,10 @@ mod tests {
         let rule = CfRule::Expression { formula: "A1>1".into(), style: Box::new(style) };
         let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
         sh.cond_formats.push(CondFormat { ranges: vec![RangeRef::parse("A1:A3").unwrap()], rule, priority: 1, stop_if_true: false });
+        let original = {
+            let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+            sh.cond_formats[0].rule.style().and_then(|style| style.fill.gradient.clone()).expect("an imported gradient")
+        };
 
         // Read the rule's style back and submit it unchanged with a new formula: the round trip
         // keeps the imported style even though its stop list exceeds the submission bound.
@@ -793,6 +797,8 @@ mod tests {
         let mut style_json = list["rules"][0]["rule"]["Expression"]["style"].clone();
         assert_eq!(style_json["fill"]["gradient"]["stops"].as_array().map(Vec::len), Some(1025));
         s.execute("home.manageRules", json!({"edit": 0, "rule": {"type": "expression", "formula": "A1>5", "style": style_json.clone()}})).unwrap();
+        let stored = s.doc().unwrap().wb.sheet(0).unwrap().cond_formats[0].rule.style().and_then(|style| style.fill.gradient.clone());
+        assert!(stored.is_some_and(|stored| stored.ptr_eq(&original)), "the unchanged round trip keeps the shared gradient handle");
         let list = s.execute("home.manageRules", json!({})).unwrap();
         let updated: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
         let CfRule::Expression { formula, style } = updated else { panic!("expected an expression rule") };
@@ -809,6 +815,37 @@ mod tests {
         let list = s.execute("home.manageRules", json!({})).unwrap();
         let unchanged: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
         assert!(matches!(unchanged, CfRule::Expression { ref formula, .. } if formula == "A1>5"), "a refused edit leaves the rule alone");
+    }
+
+    #[test]
+    fn a_lower_priority_rule_does_not_restore_an_explicitly_disabled_font_flag() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+        // The older, lower-priority rule turns bold, italic, strike and underline on.
+        s.execute(
+            "home.conditionalFormat",
+            json!({"range": "A1", "rule": {"type": "noBlanks", "style": {"font": {
+                "bold": true, "italic": true, "strike": true, "underline": "Single"
+            }}}}),
+        )
+        .unwrap();
+        // The newer, higher-priority rule states those attributes explicitly off in its dxf.
+        s.execute(
+            "home.conditionalFormat",
+            json!({"range": "A1", "rule": {"type": "noBlanks", "style": {
+                "font": {"bold": false, "italic": false, "strike": false, "underline": "None"},
+                "dxf_stated": {"bold": true, "italic": true, "strike": true, "underline": true}
+            }}}),
+        )
+        .unwrap();
+        let wb = s.doc().unwrap().wb.clone();
+        let mut cache = crate::cf::CfCache::new();
+        let style = cache.look(&wb, 0, CellRef::new(0, 0)).expect("both noBlanks rules match A1").style.expect("differential style");
+        assert!(!style.font.bold, "the higher rule's explicit bold off wins over the lower rule's bold on");
+        assert!(!style.font.italic, "the higher rule's explicit italic off wins");
+        assert!(!style.font.strike, "the higher rule's explicit strike off wins");
+        assert_eq!(style.font.underline, gridcraft_model::Underline::None, "the higher rule's explicit underline none wins");
     }
 
     #[test]

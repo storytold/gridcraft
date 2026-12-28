@@ -164,18 +164,22 @@ impl SheetApp {
             if !losses.is_empty() {
                 let uid = self.session.active().map(|d| d.uid).unwrap_or_default();
                 if self.held_losses.get(&uid) != Some(&losses) {
-                    let text = format!("AutoSave is on hold for this workbook. {}", losses.messages().join(" "));
-                    self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
+                    let details = losses.messages().join(" ");
+                    let text = self.ui.language.tr_fill("AutoSave is on hold for this workbook. {details}", &[("details", &details)]);
+                    self.notice = Some(self.save_loss_notice(text));
                     self.held_losses.insert(uid, losses);
                 }
                 return;
             }
-            // Ending the hold clears its notice; keep what a repeat failure needs to back off
-            // and whether its warning was still on screen (not dismissed) before that.
+            // A loss hold is over; keep what a repeat failure needs to back off and whether the
+            // window's warning is blocked by another notice. Do not clear any warning before the
+            // save attempt: a failed retry must keep every other window's warning and dismissal.
+            if let Some((uid, _)) = active {
+                self.held_losses.remove(&uid);
+            }
             let previous = active
                 .and_then(|(uid, revision)| self.held_save_errors.get(&uid).filter(|hold| hold.revision == revision).map(|hold| (uid, hold.clone())));
-            let warning_was_shown = self.notice.as_ref().is_some_and(crate::is_save_loss_notice);
-            self.end_autosave_hold();
+            let blocked_by_notice = self.notice.as_ref().is_some_and(|n| !crate::is_save_loss_notice(n));
             self.store_view_state();
             // Changes an agent made are saved only inside its folders (an agent's edit to a workbook
             // the person opened elsewhere waits for the person's own Save).
@@ -188,11 +192,16 @@ impl SheetApp {
             #[cfg(target_arch = "wasm32")]
             let saved = self.session.run("file.save", json!({}));
             match saved {
-                Ok(_) => {}
+                Ok(_) => {
+                    // Clear the hold and every window's save-error warning only once the save
+                    // succeeded; a failed retry must keep the warnings other windows still show.
+                    self.end_autosave_hold();
+                }
                 Err(e) => {
                     // AutoSave must not silently drop a refused save: say why it failed and
                     // offer the manual Save that shows the engine's full error.
-                    let text = format!("AutoSave could not save this workbook. {}", clean_error(&e));
+                    let error = clean_error(&e);
+                    let text = self.ui.language.tr_fill("AutoSave could not save this workbook. {error}", &[("error", &error)]);
                     if let Some((uid, revision)) = active {
                         let repeated =
                             matches!(previous.as_ref(), Some((held_uid, hold)) if *held_uid == uid && hold.revision == revision && hold.text == text);
@@ -211,9 +220,18 @@ impl SheetApp {
                         // Wake at `retry_at` even when the window is idle: no input or event
                         // would otherwise run the logic pass that retries the save.
                         ctx.request_repaint_after(std::time::Duration::from_millis(backoff_ms as u64));
-                        if !repeated || warning_was_shown {
-                            self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
+                        if !repeated {
+                            // A changed failure announces itself again, even in a window that
+                            // dismissed the previous warning.
+                            self.save_warning_dismissed = false;
                         }
+                        // Never replace another notice: the held warning is shown when it closes.
+                        // A repeated failure in a window that dismissed the warning stays silent;
+                        // one whose warning was only pending is shown.
+                        if !blocked_by_notice && !(repeated && self.save_warning_dismissed) {
+                            self.notice = Some(self.save_loss_notice(text.clone()));
+                        }
+                        self.refresh_save_error_notices(uid, &text);
                     }
                 }
             }
@@ -234,6 +252,7 @@ impl SheetApp {
             // that workbook, including the ones parked behind this one.
             self.clear_save_loss_notices(uid);
         }
+        self.save_warning_dismissed = false;
     }
 
     /// Flip AutoSave (title-bar switch / Options ▸ Save). Persisted with the other UI

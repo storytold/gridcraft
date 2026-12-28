@@ -95,6 +95,7 @@ impl SheetApp {
             accepted_losses: Default::default(),
             held_losses: Default::default(),
             held_save_errors: Default::default(),
+            save_warning_dismissed: false,
             after_save: None,
             tab_run: None,
             macros: macro_ui::MacroUi::default(),
@@ -610,6 +611,54 @@ mod lifecycle_tests {
         assert!(app.notice.as_ref().is_none_or(|n| !n.text.contains("AutoSave could not save")), "the error notice clears after a successful save");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    /// A warning the user dismissed stays silent on a repeated failure, while a warning merely
+    /// held back by an unrelated notice stays pending and is shown when that notice closes.
+    fn autosave_warning_distinguishes_dismissal_from_a_blocked_notice() {
+        let ctx = egui::Context::default();
+        for blocked_case in [true, false] {
+            let mut app = app();
+            let dir = std::env::temp_dir().join(format!(
+                "gridcraft-autosave-notice-{}-{}",
+                if blocked_case { "blocked" } else { "dismissed" },
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let blocked = dir.join("blocked.xlsx");
+            std::fs::create_dir_all(&blocked).unwrap();
+            app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+            app.ui.autosave = true;
+            app.session.active_mut().unwrap().path = Some(blocked.to_string_lossy().into_owned());
+            app.grid.last_autosave = monotonic_ms() - 3000.0;
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+            let uid = app.session.active().unwrap().uid;
+            assert!(app.notice.as_ref().is_some_and(|n| n.text.contains("AutoSave could not save")));
+            if blocked_case {
+                app.notice = Some(crate::Notice { text: "Macros were kept.".into(), kind: crate::NoticeKind::Info, action: None });
+            } else {
+                app.run("ui.notice.dismiss", serde_json::json!({})).unwrap();
+                assert!(app.notice.is_none());
+            }
+            // Retry the unchanged revision and fail again (the same failure text).
+            app.held_save_errors.get_mut(&uid).unwrap().retry_at = monotonic_ms() - 1.0;
+            app.grid.last_autosave = monotonic_ms() - 3000.0;
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+            assert_eq!(app.held_save_errors.get(&uid).unwrap().attempts, 2, "the retry failed again");
+            if blocked_case {
+                assert_eq!(app.notice.as_ref().map(|n| n.text.as_str()), Some("Macros were kept."), "the unrelated notice stays");
+                app.run("ui.notice.dismiss", serde_json::json!({})).unwrap();
+                assert!(
+                    app.notice.as_ref().is_some_and(|n| n.text.contains("AutoSave could not save")),
+                    "the pending failure shows once the unrelated notice closes"
+                );
+            } else {
+                assert!(app.notice.is_none(), "a dismissed warning stays silent on the repeated failure");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

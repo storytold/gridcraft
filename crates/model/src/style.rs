@@ -352,6 +352,23 @@ impl GradientKind {
             }
         }
     }
+
+    /// Whether this kind already holds exactly the bits [`GradientKind::normalized`] produces.
+    fn is_normalized(self) -> bool {
+        match self {
+            GradientKind::Linear { degree } => {
+                let norm = if degree.is_finite() { degree.rem_euclid(360.0) + 0.0 } else { 0.0 };
+                degree.to_bits() == norm.to_bits()
+            }
+            GradientKind::Path { left, right, top, bottom } => {
+                let norm = |v: f64| if v.is_finite() { v.clamp(0.0, 1.0) + 0.0 } else { 0.5 };
+                left.to_bits() == norm(left).to_bits()
+                    && right.to_bits() == norm(right).to_bits()
+                    && top.to_bits() == norm(top).to_bits()
+                    && bottom.to_bits() == norm(bottom).to_bits()
+            }
+        }
+    }
 }
 
 /// A cell gradient fill. Excel writes these as `<gradientFill>` and the UI exposes one or two
@@ -383,6 +400,17 @@ impl GradientFill {
         // The schema allows zero `<stop>` elements. Keep the empty list so the gradient's kind
         // (a degree or path focus) still round-trips instead of the fill disappearing.
         GradientFill { kind: kind.normalized(), stops }
+    }
+
+    /// Whether the kind and stops already satisfy [`GradientFill::new`]'s normalization.
+    pub fn is_normalized(&self) -> bool {
+        self.kind.is_normalized()
+            && self.stops.iter().enumerate().all(|(i, stop)| {
+                stop.position.is_finite()
+                    && (0.0..=1.0).contains(&stop.position)
+                    && !(stop.position == 0.0 && stop.position.is_sign_negative())
+                    && i.checked_sub(1).is_none_or(|p| self.stops[p].position <= stop.position)
+            })
     }
 
     pub fn linear(degree: f64, stops: Vec<GradientStop>) -> GradientFill {
@@ -616,8 +644,11 @@ impl Fill {
     /// Repairs values that arrived through JSON: clamps and orders gradient stops and keeps a
     /// gradient and a pattern from both being active.
     pub fn normalize(&mut self) {
-        if let Some(g) = self.gradient.take() {
-            self.gradient = Some(SharedGradient::new(GradientFill::new(g.kind, g.stops.clone())));
+        if let Some(gradient) = self.gradient.take() {
+            self.gradient =
+                Some(if gradient.is_normalized() { gradient } else { SharedGradient::new(GradientFill::new(gradient.kind, gradient.stops.clone())) });
+        }
+        if self.gradient.is_some() {
             self.pattern = PatternType::None;
             self.fg = Color::Auto;
             self.bg = Color::Auto;

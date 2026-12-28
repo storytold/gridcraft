@@ -155,7 +155,9 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                     // Blanks always sort last in a colour sort, whatever the direction: a blank
                     // cell can carry a fill, so its colour is not a reason to move it up.
                     match (va.is_empty(), vb.is_empty()) {
-                        (true, true) => Ordering::Equal,
+                        // Two blanks still sort by their colour keys in the asked direction.
+                        (true, true) if k.desc => ca.cmp(cb).reverse(),
+                        (true, true) => ca.cmp(cb),
                         (true, false) => Ordering::Greater,
                         (false, true) => Ordering::Less,
                         (false, false) if k.desc => ca.cmp(cb).reverse(),

@@ -2929,6 +2929,18 @@ fn a_descending_colour_sort_keeps_blanks_last() {
     assert_eq!(v(&s, "B4"), Value::from("blank"), "a filled blank still sorts last");
 }
 
+/// Two blank cells still have colours, so a colour sort orders them by the requested direction.
+#[test]
+fn a_colour_sort_orders_two_blank_cells_by_their_fills() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:B3", "values": [["K", "Label"], ["", "red"], ["", "blue"]]})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A2", "style": {"fill": {"pattern": "Solid", "fg": {"Rgb": 16711680}}}})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A3", "style": {"fill": {"pattern": "Solid", "fg": {"Rgb": 255}}}})).unwrap();
+    s.execute("data.sort", json!({"range": "A1:B3", "header": true, "keys": [{"column": "A", "by": "cellColor"}]})).unwrap();
+    assert_eq!(v(&s, "B2"), Value::from("blue"), "ascending puts the smaller blue key before red among two blanks");
+    assert_eq!(v(&s, "B3"), Value::from("red"));
+}
+
 /// An automatic first stop renders black, so a black colour filter and a colour sort must see it
 /// as black rather than as an unresolved `Auto` (which a filter never matches and a sort sends to
 /// `u32::MAX`, tying it with an unfilled cell and ordering it after red).

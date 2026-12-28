@@ -1,7 +1,10 @@
 //! Painting a cell gradient with egui's mesh painter.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use egui::{Color32, Mesh, Painter, Rect, pos2};
-use gridcraft_engine::model::{GradientFill, GradientKind, Theme};
+use gridcraft_engine::model::{GradientFill, GradientKind, SharedGradient, Theme};
 
 /// Cap on linear-gradient columns (one per stop transition). A hostile gradient with more stops
 /// than this is subsampled evenly, keeping every cell's mesh bounded.
@@ -12,6 +15,156 @@ const MAX_PATH_LINES: usize = 33;
 /// Extra vertices the fan centres may add on top of the grid, kept as a separate budget so a
 /// saturated grid still gets its bent quads sampled.
 const MAX_PATH_FAN_VERTICES: usize = MAX_PATH_LINES * MAX_PATH_LINES / 2;
+/// Most gradient plans kept in one UI context, and their approximate stop memory.
+const MAX_PLANS: usize = 16;
+const MAX_PLAN_BYTES: usize = 8 << 20;
+/// Most path-grid templates cached per gradient for the base sizes actually drawn.
+const MAX_PATH_TEMPLATES: usize = 8;
+
+/// A gradient's resolved stops and tessellation inputs, reused by every cell that paints it.
+struct Plan {
+    stops: Arc<[(f64, [u8; 3])]>,
+    linear_columns: Option<Vec<(f64, [u8; 3])>>,
+    path: Option<PathPlan>,
+}
+
+type PathLines = HashMap<(u8, u8), Arc<[f64]>>;
+type PathTemplates = HashMap<(u8, u8), Arc<PathTemplate>>;
+
+struct PathPlan {
+    steps: Vec<f64>,
+    changes: Vec<f64>,
+    focus_u: (f64, f64),
+    focus_v: (f64, f64),
+    lines: Mutex<PathLines>,
+    templates: Mutex<PathTemplates>,
+}
+
+/// A path gradient's vertices and triangles for one pair of grid subdivisions, in normalized cell
+/// coordinates and sampled colours: a cell only scales the coordinates to its rect.
+struct PathTemplate {
+    verts: Vec<(f64, f64, [u8; 3])>,
+    indices: Vec<u32>,
+}
+
+#[derive(Default)]
+struct PlanCache {
+    entries: HashMap<SharedGradient, PlanEntry>,
+    bytes: usize,
+}
+
+struct PlanEntry {
+    theme: Theme,
+    plan: Arc<Plan>,
+    bytes: usize,
+    used: u64,
+}
+
+impl Plan {
+    fn new(gradient: &GradientFill, stops: Arc<[(f64, [u8; 3])]>) -> Plan {
+        let linear_columns = match gradient.kind {
+            GradientKind::Linear { .. } => Some(linear_columns(&stops)),
+            GradientKind::Path { .. } => None,
+        };
+        let path = match gradient.kind {
+            GradientKind::Path { left, right, top, bottom } => {
+                Some(PathPlan::new(&stops, (left.min(right), left.max(right)), (top.min(bottom), top.max(bottom))))
+            }
+            GradientKind::Linear { .. } => None,
+        };
+        Plan { stops, linear_columns, path }
+    }
+
+    fn bytes(&self) -> usize {
+        let stops = self.stops.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>());
+        let columns = self.linear_columns.as_ref().map_or(0, |c| c.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>()));
+        let lines = self.path.as_ref().map_or(0, |p| (p.steps.len() + p.changes.len()).saturating_mul(std::mem::size_of::<f64>()) + 256);
+        stops.saturating_add(columns).saturating_add(lines)
+    }
+}
+
+impl PathPlan {
+    fn new(stops: &[(f64, [u8; 3])], focus_u: (f64, f64), focus_v: (f64, f64)) -> PathPlan {
+        let steps: Vec<f64> = stops.windows(2).filter(|w| (w[0].0 - w[1].0).abs() < 1e-12 && w[0].1 != w[1].1).map(|w| w[0].0).collect();
+        let changes: Vec<f64> = stops
+            .iter()
+            .enumerate()
+            .filter(|(i, (_, colour))| {
+                i.checked_sub(1).and_then(|p| stops.get(p)).is_some_and(|(_, prev)| *prev != *colour)
+                    || stops.get(i + 1).is_some_and(|(_, next)| *next != *colour)
+            })
+            .map(|(_, &(position, _))| position.clamp(0.0, 1.0))
+            .collect();
+        PathPlan { steps, changes, focus_u, focus_v, lines: Mutex::new(HashMap::new()), templates: Mutex::new(HashMap::new()) }
+    }
+
+    fn lines(&self, axis: u8, base: usize, stops: &[(f64, [u8; 3])]) -> Arc<[f64]> {
+        let key = (axis, base as u8);
+        if let Some(lines) = self.lines.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+            return lines.clone();
+        }
+        let (lo, hi) = if axis == 0 { self.focus_u } else { self.focus_v };
+        let built: Arc<[f64]> = path_lines(base, lo, hi, stops, &self.steps, &self.changes).into();
+        self.lines.lock().unwrap_or_else(PoisonError::into_inner).insert(key, built.clone());
+        built
+    }
+
+    fn template(&self, gradient: &GradientFill, stops: &[(f64, [u8; 3])], base_u: u8, base_v: u8) -> Arc<PathTemplate> {
+        let key = (base_u, base_v);
+        if let Some(template) = self.templates.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+            return template.clone();
+        }
+        let us = self.lines(0, usize::from(base_u), stops);
+        let vs = self.lines(1, usize::from(base_v), stops);
+        let built = Arc::new(PathTemplate::build(gradient, stops, &us, &vs));
+        let mut templates = self.templates.lock().unwrap_or_else(PoisonError::into_inner);
+        if templates.len() >= MAX_PATH_TEMPLATES {
+            templates.clear();
+        }
+        templates.insert(key, built.clone());
+        built
+    }
+}
+
+impl PathTemplate {
+    fn build(gradient: &GradientFill, stops: &[(f64, [u8; 3])], us: &[f64], vs: &[f64]) -> PathTemplate {
+        let (cols, rows) = (us.len(), vs.len());
+        if cols < 2 || rows < 2 {
+            return PathTemplate { verts: Vec::new(), indices: Vec::new() };
+        }
+        let mut verts = Vec::with_capacity(cols * rows);
+        for &v in vs {
+            for &sample_u in us {
+                let rgb = gradient.sample_resolved(stops, sample_u, v).unwrap_or([0, 0, 0]);
+                verts.push((sample_u, v, rgb));
+            }
+        }
+        let mut indices = Vec::new();
+        let row = cols as u32;
+        let limit = MAX_PATH_LINES * MAX_PATH_LINES + MAX_PATH_FAN_VERTICES;
+        for y in 0..rows as u32 - 1 {
+            for x in 0..cols as u32 - 1 {
+                let i = y * row + x;
+                let c0 = verts[i as usize].2;
+                let c1 = verts[(i + 1) as usize].2;
+                let c2 = verts[(i + row) as usize].2;
+                let c3 = verts[(i + row + 1) as usize].2;
+                let bends = !(c0 == c1 && c1 == c2 && c2 == c3);
+                if bends && verts.len() < limit {
+                    let u_mid = (us[x as usize] + us[x as usize + 1]) * 0.5;
+                    let v_mid = (vs[y as usize] + vs[y as usize + 1]) * 0.5;
+                    let rgb = gradient.sample_resolved(stops, u_mid, v_mid).unwrap_or([0, 0, 0]);
+                    let centre = verts.len() as u32;
+                    verts.push((u_mid, v_mid, rgb));
+                    indices.extend_from_slice(&[i, i + 1, centre, i + 1, i + row + 1, centre, i + row + 1, i + row, centre, i + row, i, centre]);
+                } else {
+                    indices.extend_from_slice(&[i, i + 1, i + row, i + 1, i + row + 1, i + row]);
+                }
+            }
+        }
+        PathTemplate { verts, indices }
+    }
+}
 
 /// Paints `gradient` across `rect`.
 ///
@@ -32,12 +185,58 @@ pub fn paint_rect(painter: &Painter, rect: Rect, gradient: &GradientFill, theme:
     if stops.is_empty() {
         return;
     }
-    let mesh = tessellate(rect, gradient, &stops, mirror_x);
+    let plan = Plan::new(gradient, stops.into());
+    paint_plan(painter, rect, gradient, &plan, mirror_x);
+}
+
+/// Paints a gradient shared by many cells, reusing one resolved-stop/tessellation plan per
+/// gradient handle and theme instead of resolving and preprocessing its stops for every cell.
+pub(crate) fn paint_gradient(painter: &Painter, rect: Rect, gradient: &SharedGradient, theme: &Theme, mirror_x: bool) {
+    if !(rect.is_finite() && rect.is_positive()) || gradient.stops.is_empty() {
+        return;
+    }
+    let plan = cached_plan(painter.ctx(), gradient, theme);
+    paint_plan(painter, rect, gradient, &plan, mirror_x);
+}
+
+fn paint_plan(painter: &Painter, rect: Rect, gradient: &GradientFill, plan: &Plan, mirror_x: bool) {
+    let mesh = mesh_from_plan(rect, gradient, plan, mirror_x);
     if mesh.indices.is_empty() {
         return;
     }
     // Linear tessellation extends the grid outside `rect` (its rotated bounding box): clip it.
     painter.with_clip_rect(rect).add(mesh);
+}
+
+fn cached_plan(ctx: &egui::Context, gradient: &SharedGradient, theme: &Theme) -> Arc<Plan> {
+    let cache = ctx.data_mut(|data| data.get_temp_mut_or_default::<Arc<Mutex<PlanCache>>>(egui::Id::unique("gridcraft.gradient_plans")).clone());
+    let frame = ctx.cumulative_frame_nr();
+    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(entry) = guard.entries.get_mut(gradient)
+        && entry.theme == *theme
+    {
+        entry.used = frame;
+        return entry.plan.clone();
+    }
+    let stops: Arc<[(f64, [u8; 3])]> = gradient.resolved_stops(theme).into();
+    let plan = Arc::new(Plan::new(gradient, stops));
+    let bytes = plan.bytes();
+    if let Some(previous) = guard.entries.remove(gradient) {
+        guard.bytes = guard.bytes.saturating_sub(previous.bytes);
+    }
+    guard.entries.retain(|_, entry| entry.used.saturating_add(120) >= frame);
+    guard.bytes = guard.entries.values().map(|entry| entry.bytes).sum();
+    while !guard.entries.is_empty() && (guard.entries.len() >= MAX_PLANS || guard.bytes.saturating_add(bytes) > MAX_PLAN_BYTES) {
+        let Some(oldest) = guard.entries.iter().min_by_key(|(_, entry)| entry.used).map(|(key, _)| key.clone()) else {
+            break;
+        };
+        if let Some(removed) = guard.entries.remove(&oldest) {
+            guard.bytes = guard.bytes.saturating_sub(removed.bytes);
+        }
+    }
+    guard.entries.insert(gradient.clone(), PlanEntry { theme: theme.clone(), plan: plan.clone(), bytes, used: frame });
+    guard.bytes = guard.bytes.saturating_add(bytes);
+    plan
 }
 
 fn segments(len: f32) -> usize {
@@ -62,7 +261,21 @@ fn capped_lines_keeping(lines: Vec<f64>, keep: &[f64], max: usize) -> Vec<f64> {
     // duplicate and drop position 1 from the ramp entirely.
     let mut chosen: Vec<f64> = vec![0.0];
     let room = max.saturating_sub(2).max(1);
-    let mut middle: Vec<f64> = lines.iter().copied().filter(|t| *t > 0.0 && *t < 1.0 && keep.iter().any(|k| (*k - *t).abs() <= 1e-12)).collect();
+    // Both `lines` and `keep` are position-sorted: walk them once instead of scanning every
+    // colour-change position for each retained line (quadratic on a long imported stop list).
+    let mut middle: Vec<f64> = Vec::new();
+    let mut keep_at = 0usize;
+    for &t in &lines {
+        if !(t > 0.0 && t < 1.0) {
+            continue;
+        }
+        while keep_at < keep.len() && keep[keep_at] < t - 1e-12 {
+            keep_at += 1;
+        }
+        if keep_at < keep.len() && (keep[keep_at] - t).abs() <= 1e-12 {
+            middle.push(t);
+        }
+    }
     if middle.len() > room {
         let step = (middle.len() - 1) as f64 / (room - 1).max(1) as f64;
         middle = (0..room).map(|i| middle[(i as f64 * step).round() as usize]).collect();
@@ -173,60 +386,66 @@ fn capped_columns(columns: Vec<(f64, [u8; 3])>, max: usize) -> Vec<(f64, [u8; 3]
 /// `t` yield the first and the last, so a hard colour step keeps both incident colours. At an
 /// endpoint with no stop there, the gradient clamps to the nearest stop.
 fn incident_colours(stops: &[(f64, [u8; 3])], t: f64) -> Option<([u8; 3], [u8; 3])> {
-    let mut first = None;
-    let mut last = None;
-    for &(position, color) in stops {
-        if (position.clamp(0.0, 1.0) - t).abs() <= 1e-9 {
-            first.get_or_insert(color);
-            last = Some(color);
-        }
+    if stops.is_empty() {
+        return None;
     }
-    match (first, last) {
-        (Some(left), Some(right)) => Some((left, right)),
-        _ => {
-            let (first_position, first_color) = *stops.first()?;
-            let (last_position, last_color) = *stops.last()?;
-            let first_position = first_position.clamp(0.0, 1.0);
-            let last_position = last_position.clamp(0.0, 1.0);
-            let color = if t <= first_position {
-                first_color
-            } else if t >= last_position {
-                last_color
-            } else {
-                return None;
-            };
-            Some((color, color))
-        }
+    // `stops` is position-sorted; the coincident range is found in O(log n), not by scanning a
+    // long imported stop list once for every retained column.
+    let lo = stops.partition_point(|&(position, _)| position.clamp(0.0, 1.0) < t - 1e-9);
+    let hi = stops.partition_point(|&(position, _)| position.clamp(0.0, 1.0) <= t + 1e-9);
+    if lo < hi {
+        return Some((stops[lo].1, stops[hi - 1].1));
     }
+    let (first_position, first_color) = *stops.first()?;
+    let (last_position, last_color) = *stops.last()?;
+    let first_position = first_position.clamp(0.0, 1.0);
+    let last_position = last_position.clamp(0.0, 1.0);
+    let color = if t <= first_position {
+        first_color
+    } else if t >= last_position {
+        last_color
+    } else {
+        return None;
+    };
+    Some((color, color))
 }
 
+#[cfg(test)]
 fn tessellate(rect: Rect, gradient: &GradientFill, stops: &[(f64, [u8; 3])], mirror_x: bool) -> Mesh {
+    let plan = Plan::new(gradient, stops.to_vec().into());
+    mesh_from_plan(rect, gradient, &plan, mirror_x)
+}
+
+fn mesh_from_plan(rect: Rect, gradient: &GradientFill, plan: &Plan, mirror_x: bool) -> Mesh {
     let mut mesh = Mesh::default();
     match gradient.kind {
-        GradientKind::Linear { degree } => linear_mesh(&mut mesh, rect, stops, degree, mirror_x),
-        GradientKind::Path { left, right, top, bottom } => {
-            path_mesh(&mut mesh, rect, gradient, stops, (left.min(right), left.max(right)), (top.min(bottom), top.max(bottom)), mirror_x);
+        GradientKind::Linear { degree } => {
+            if let Some(columns) = &plan.linear_columns {
+                linear_mesh(&mut mesh, rect, columns, degree, mirror_x);
+            }
+        }
+        GradientKind::Path { .. } => {
+            let Some(path) = &plan.path else { return mesh };
+            let base_u = segments(rect.width()) as u8;
+            let base_v = segments(rect.height()) as u8;
+            let template = path.template(gradient, &plan.stops, base_u, base_v);
+            mesh.vertices.reserve(template.verts.len());
+            for &(sample_u, v, rgb) in &template.verts {
+                let u = if mirror_x { 1.0 - sample_u } else { sample_u };
+                let pos = pos2(rect.left() + rect.width() * u as f32, rect.top() + rect.height() * v as f32);
+                mesh.colored_vertex(pos, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+            }
+            mesh.indices.extend_from_slice(&template.indices);
         }
     }
     mesh
 }
 
-/// Tessellates a linear gradient in the gradient's own rotated frame. Colour depends only on the
-/// gradient position `t`, which is affine in cell coordinates; columns at every stop position
-/// make the colour piecewise affine across each cell, so two rows along the perpendicular axis
-/// reproduce the gradient exactly without a uniform subdivision.
-fn linear_mesh(mesh: &mut Mesh, rect: Rect, stops: &[(f64, [u8; 3])], degree: f64, mirror_x: bool) {
-    let angle = degree.to_radians();
-    let (dx, dy) = (angle.cos(), angle.sin());
-    let lo = dx.min(0.0) + dy.min(0.0);
-    let hi = dx.max(0.0) + dy.max(0.0);
-    let span = hi - lo;
-    if span.is_nan() || span <= 0.0 {
-        return;
-    }
-    // Position columns: both ends plus every stop transition inside the cell. A position where
-    // coincident stops change colour gets two columns carrying the incident colours, so the step
-    // survives instead of taking the left stop's colour across the rest of the cell.
+/// Position columns of a linear gradient: both ends plus every stop transition inside the cell,
+/// bounded to twice the column cap. A position where coincident stops change colour gets two
+/// columns carrying the incident colours, so the step survives instead of taking the left stop's
+/// colour across the rest of the cell. Built once per gradient handle, not once per painted cell.
+fn linear_columns(stops: &[(f64, [u8; 3])]) -> Vec<(f64, [u8; 3])> {
     let mut ts = vec![0.0, 1.0];
     for &(position, _) in stops {
         ts.push(position.clamp(0.0, 1.0));
@@ -251,8 +470,20 @@ fn linear_mesh(mesh: &mut Mesh, rect: Rect, stops: &[(f64, [u8; 3])], degree: f6
             columns.push((t, right));
         }
     }
-    let columns = capped_columns(columns, MAX_LINEAR_COLUMNS);
-    if columns.len() < 2 {
+    capped_columns(columns, MAX_LINEAR_COLUMNS)
+}
+
+/// Tessellates a linear gradient in the gradient's own rotated frame. Colour depends only on the
+/// gradient position `t`, which is affine in cell coordinates; columns at every stop position
+/// make the colour piecewise affine across each cell, so two rows along the perpendicular axis
+/// reproduce the gradient exactly without a uniform subdivision.
+fn linear_mesh(mesh: &mut Mesh, rect: Rect, columns: &[(f64, [u8; 3])], degree: f64, mirror_x: bool) {
+    let angle = degree.to_radians();
+    let (dx, dy) = (angle.cos(), angle.sin());
+    let lo = dx.min(0.0) + dy.min(0.0);
+    let hi = dx.max(0.0) + dy.max(0.0);
+    let span = hi - lo;
+    if span.is_nan() || span <= 0.0 || columns.len() < 2 {
         return;
     }
     // Perpendicular coordinate `s = -u' * dy + v * dx` over the unit square's corners: the
@@ -266,7 +497,7 @@ fn linear_mesh(mesh: &mut Mesh, rect: Rect, stops: &[(f64, [u8; 3])], degree: f6
     }
     let cols = columns.len();
     mesh.vertices.reserve(cols * 2);
-    for &(t, rgb) in &columns {
+    for &(t, rgb) in columns {
         let w = lo + t * span;
         let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
         for sv in [s_lo, s_hi] {
@@ -285,120 +516,54 @@ fn linear_mesh(mesh: &mut Mesh, rect: Rect, stops: &[(f64, [u8; 3])], degree: f6
     }
 }
 
-/// Tessellates a path gradient on an axis-aligned grid whose lines include the focus edges and
-/// every stop crossing of each axis's ramp, so each stop contour lies on grid lines.
-fn path_mesh(
-    mesh: &mut Mesh,
-    rect: Rect,
-    gradient: &GradientFill,
-    stops: &[(f64, [u8; 3])],
-    (lo_u, hi_u): (f64, f64),
-    (lo_v, hi_v): (f64, f64),
-    mirror_x: bool,
-) {
-    // A step: two adjacent stops share a position but not their colour. Its contour needs a line
-    // on each side of the vertex, or the mesh draws one colour at the vertex and transitions to
-    // the next uniform line instead of stepping.
-    let steps: Vec<f64> = stops.windows(2).filter(|w| (w[0].0 - w[1].0).abs() < 1e-12 && w[0].1 != w[1].1).map(|w| w[0].0).collect();
-    let colour_changes: Vec<f64> = stops
-        .iter()
-        .enumerate()
-        .filter(|(i, (_, colour))| {
-            i.checked_sub(1).and_then(|p| stops.get(p)).is_some_and(|(_, prev)| *prev != *colour)
-                || stops.get(i + 1).is_some_and(|(_, next)| *next != *colour)
-        })
-        .map(|(_, &(position, _))| position.clamp(0.0, 1.0))
-        .collect();
+/// The lines of a path gradient on one axis: the uniform grid plus the focus edges and every stop
+/// crossing of the ramp, capped with colour-change contours prioritized by group.
+fn path_lines(base: usize, lo: f64, hi: f64, stops: &[(f64, [u8; 3])], steps: &[f64], colour_changes: &[f64]) -> Vec<f64> {
     let split = 1e-5;
-    let path_lines = |base: usize, lo: f64, hi: f64| -> Vec<f64> {
-        let mut transitions = vec![0.0, 1.0, lo, hi];
-        // Each retained contour is a group: a hard step keeps its two side samples with it, so a
-        // tight cap can drop the whole step but can never keep one side without the other.
-        let mut groups: Vec<Vec<f64>> = Vec::new();
-        for &(position, _) in stops {
-            let p = position.clamp(0.0, 1.0);
-            if p > 0.0 && p < 1.0 {
-                let left = lo - p * lo.max(1e-9);
-                let right = hi + p * (1.0 - hi).max(1e-9);
-                // `steps` is sorted (it comes from consecutive equal positions); binary search
-                // keeps the per-stop work logarithmic, so a long imported stop list stays linear
-                // overall before the mesh cap applies.
-                let is_step = steps.binary_search_by(|s| s.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
-                let changes_colour = colour_changes.binary_search_by(|c| c.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
-                for t in [left, right] {
-                    if t > 0.0 && t < 1.0 {
-                        transitions.push(t);
-                        // Only a contour that carries a colour change deserves budget priority;
-                        // same-colour stops remain available to the even fill.
-                        if is_step || changes_colour {
-                            let mut retained = vec![t];
-                            if is_step {
-                                for side in [-split, split] {
-                                    let near = t + side;
-                                    if near > 0.0 && near < 1.0 {
-                                        transitions.push(near);
-                                        retained.push(near);
-                                    }
+    let mut transitions = vec![0.0, 1.0, lo, hi];
+    // Each retained contour is a group: a hard step keeps its two side samples with it, so a
+    // tight cap can drop the whole step but can never keep one side without the other.
+    let mut groups: Vec<Vec<f64>> = Vec::new();
+    for &(position, _) in stops {
+        let p = position.clamp(0.0, 1.0);
+        if p > 0.0 && p < 1.0 {
+            let left = lo - p * lo.max(1e-9);
+            let right = hi + p * (1.0 - hi).max(1e-9);
+            // `steps` is sorted (it comes from consecutive equal positions); binary search keeps
+            // the per-stop work logarithmic, so a long imported stop list stays linear overall
+            // before the mesh cap applies.
+            let is_step = steps.binary_search_by(|s| s.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
+            let changes_colour = colour_changes.binary_search_by(|c| c.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
+            for t in [left, right] {
+                if t > 0.0 && t < 1.0 {
+                    transitions.push(t);
+                    // Only a contour that carries a colour change deserves budget priority;
+                    // same-colour stops remain available to the even fill.
+                    if is_step || changes_colour {
+                        let mut retained = vec![t];
+                        if is_step {
+                            for side in [-split, split] {
+                                let near = t + side;
+                                if near > 0.0 && near < 1.0 {
+                                    transitions.push(near);
+                                    retained.push(near);
                                 }
                             }
-                            groups.push(retained);
                         }
+                        groups.push(retained);
                     }
                 }
             }
         }
-        let uniform: Vec<f64> = (0..=base).map(|i| i as f64 / base as f64).collect();
-        let mut lines = sorted_unique(uniform.into_iter().chain(transitions.iter().copied()).collect());
-        if lines.len() > MAX_PATH_LINES {
-            // Many stops: spend the budget on the transition lines, always keeping the contour
-            // positions where the colour changes (and both ends).
-            lines = capped_lines_keeping_groups(transitions, &groups, MAX_PATH_LINES);
-        }
-        lines
-    };
-    let us = path_lines(segments(rect.width()), lo_u, hi_u);
-    let vs = path_lines(segments(rect.height()), lo_v, hi_v);
-    let (cols, rows) = (us.len(), vs.len());
-    mesh.vertices.reserve(cols * rows);
-    for &v in &vs {
-        for &sample_u in &us {
-            let rgb = gradient.sample_resolved(stops, sample_u, v).unwrap_or([0, 0, 0]);
-            let u = if mirror_x { 1.0 - sample_u } else { sample_u };
-            let pos = pos2(rect.left() + rect.width() * u as f32, rect.top() + rect.height() * v as f32);
-            mesh.colored_vertex(pos, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
-        }
     }
-    let row = cols as u32;
-    let limit = MAX_PATH_LINES * MAX_PATH_LINES + MAX_PATH_FAN_VERTICES;
-    for y in 0..rows as u32 - 1 {
-        for x in 0..cols as u32 - 1 {
-            let i = y * row + x;
-            let c0 = mesh.vertices[i as usize].color;
-            let c1 = mesh.vertices[(i + 1) as usize].color;
-            let c2 = mesh.vertices[(i + row) as usize].color;
-            let c3 = mesh.vertices[(i + row + 1) as usize].color;
-            // A path ramp can bend inside a quad (the contour through a corner): the fixed
-            // diagonal then joins two equal-colour corners and paints the whole tile that colour.
-            // Give such a quad its true centre and fan four triangles around it, within the same
-            // vertex budget; quads whose corners already agree keep the cheap diagonal.
-            let bends = !(c0 == c1 && c1 == c2 && c2 == c3);
-            if bends && mesh.vertices.len() < limit {
-                let u_mid = (us[x as usize] + us[x as usize + 1]) * 0.5;
-                let v_mid = (vs[y as usize] + vs[y as usize + 1]) * 0.5;
-                let rgb = gradient.sample_resolved(stops, u_mid, v_mid).unwrap_or([0, 0, 0]);
-                let u = if mirror_x { 1.0 - u_mid } else { u_mid };
-                let pos = pos2(rect.left() + rect.width() * u as f32, rect.top() + rect.height() * v_mid as f32);
-                let centre = mesh.vertices.len() as u32;
-                mesh.colored_vertex(pos, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
-                for (a, b) in [(i, i + 1), (i + 1, i + row + 1), (i + row + 1, i + row), (i + row, i)] {
-                    mesh.add_triangle(a, b, centre);
-                }
-            } else {
-                mesh.add_triangle(i, i + 1, i + row);
-                mesh.add_triangle(i + 1, i + row + 1, i + row);
-            }
-        }
+    let uniform: Vec<f64> = (0..=base).map(|i| i as f64 / base as f64).collect();
+    let mut lines = sorted_unique(uniform.into_iter().chain(transitions.iter().copied()).collect());
+    if lines.len() > MAX_PATH_LINES {
+        // Many stops: spend the budget on the transition lines, always keeping the contour
+        // positions where the colour changes (and both ends).
+        lines = capped_lines_keeping_groups(transitions, &groups, MAX_PATH_LINES);
     }
+    lines
 }
 
 #[cfg(test)]
@@ -414,6 +579,19 @@ mod tests {
             GradientStop { position: 0.53, color: Color::Rgb(0xFFFFFF) },
             GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
         ]
+    }
+
+    #[test]
+    fn a_gradient_plan_is_shared_between_cells() {
+        let ctx = egui::Context::default();
+        let th = Theme::default();
+        let stops: Vec<GradientStop> = (0..2000).map(|i| GradientStop { position: i as f64 / 1999.0, color: Color::Rgb(0x010000 + i) }).collect();
+        let g = SharedGradient::from(GradientFill::linear(30.0, stops));
+        let a = cached_plan(&ctx, &g, &th);
+        let b = cached_plan(&ctx, &g, &th);
+        assert!(Arc::ptr_eq(&a, &b), "the second cell reuses the gradient's resolved stops and columns");
+        assert_eq!(a.stops.len(), 2000);
+        assert!(a.linear_columns.as_ref().is_some_and(|columns| columns.len() <= MAX_LINEAR_COLUMNS * 2));
     }
 
     #[test]

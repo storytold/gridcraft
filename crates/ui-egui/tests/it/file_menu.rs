@@ -1318,6 +1318,28 @@ fn autosave_save_error_warning_follows_the_workbook_across_windows() {
 }
 
 #[test]
+fn a_failed_autosave_retry_keeps_the_other_windows_warning() {
+    let (mut h, dir, _blocked) = autosave_failure_setup("retry-windows");
+    let first = h.state().session.active_window().unwrap();
+    h.state_mut().run("view.newWindow", serde_json::json!({})).unwrap();
+    h.run_steps(2);
+    let second = h.state().session.active_window().unwrap();
+    assert_ne!(first, second);
+    assert!(save_error_warning(h.state()), "the second window shows the held warning");
+
+    // Make the next AutoSave attempt fail again while the second window is active.
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "B1", "input": "2"})).unwrap();
+    h.state_mut().grid.last_autosave = gridcraft_ui_egui::monotonic_ms() - 3000.0;
+    h.run_steps(1);
+    assert!(save_error_warning(h.state()), "the active window shows the new failure");
+    // Quiet drawing of the parked window (as every frame of a child window does) must preserve
+    // its undismissed warning: a retry attempt used to clear every window before saving.
+    h.state_mut().enter_window_quiet(first);
+    assert!(save_error_warning(h.state()), "the parked window kept its undismissed warning: {:?}", h.state().notice);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn ending_an_autosave_hold_clears_its_warning_in_parked_windows() {
     let (mut h, dir, blocked) = autosave_failure_setup("parked");
     let first = h.state().session.active_window().unwrap();
@@ -1344,6 +1366,62 @@ fn ending_an_autosave_hold_clears_its_warning_in_parked_windows() {
     assert!(
         h.state().notice.as_ref().is_none_or(|n| !n.text.contains("AutoSave could not save")),
         "the parked window's stale warning was cleared: {:?}",
+        h.state().notice
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_autosave_error_shows_when_the_unrelated_notice_closes() {
+    let (mut h, dir, _blocked) = autosave_failure_setup("unrelated-notice");
+    let first = h.state().session.active_window().unwrap();
+    h.state_mut().run("view.newWindow", serde_json::json!({})).unwrap();
+    h.run_steps(2);
+    let second = h.state().session.active_window().unwrap();
+    let other = gridcraft_ui_egui::Notice { text: "Macros were kept.".into(), kind: gridcraft_ui_egui::NoticeKind::Info, action: None };
+    h.state_mut().notice = Some(other.clone());
+    // Come back to this window: the unrelated notice must stay, with the held error pending.
+    h.state_mut().run("window.activate", serde_json::json!({"window": first})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("window.activate", serde_json::json!({"window": second})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().notice.as_ref(), Some(&other), "activation does not overwrite an unrelated notice");
+    // Dismissing the unrelated notice reveals the still-held AutoSave error.
+    h.state_mut().run("ui.notice.dismiss", serde_json::json!({})).unwrap();
+    assert!(save_error_warning(h.state()), "the held AutoSave error appears once the other notice closes: {:?}", h.state().notice);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_scan_warning_stays_separate_from_the_autosave_warning() {
+    let (mut h, dir, blocked) = autosave_failure_setup("scan-warning");
+    let first = h.state().session.active_window().unwrap();
+    h.state_mut()
+        .run("data.validation", serde_json::json!({"range": "A1:A100001", "type": "whole", "operator": "greater", "formula1": "0"}))
+        .unwrap();
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A100001", "input": "1"})).unwrap();
+    h.state_mut().run("data.circleInvalid", serde_json::json!({})).unwrap();
+    h.run_steps(1);
+    let scan = "The scan stopped after 100,000 cell visits";
+    let notice = h.state().notice.as_ref().expect("a warning");
+    assert!(notice.text.contains(scan), "the truncated scan warning is shown: {}", notice.text);
+    assert!(!notice.text.contains("AutoSave could not save"), "the scan warning is not folded into the save notice: {}", notice.text);
+
+    // Returning to the window keeps the independent warning, with the save error still held.
+    h.state_mut().run("view.newWindow", serde_json::json!({})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("window.activate", serde_json::json!({"window": first})).unwrap();
+    h.run_steps(2);
+    let text = h.state().notice.as_ref().expect("the scan warning survives").text.clone();
+    assert!(text.contains(scan), "returning to the window must not replace the scan warning: {text}");
+
+    // A successful save clears the held save warning without discarding the independent notice.
+    std::fs::remove_dir_all(&blocked).unwrap();
+    h.state_mut().run("file.save", serde_json::json!({})).unwrap();
+    h.run_steps(2);
+    assert!(
+        h.state().notice.as_ref().is_some_and(|n| n.text.contains(scan)),
+        "clearing the save warning keeps the independent notice: {:?}",
         h.state().notice
     );
     let _ = std::fs::remove_dir_all(&dir);

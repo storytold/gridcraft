@@ -265,7 +265,7 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
         // A zero-stop gradient paints nothing; skipping it lets the merged-cell white fallback
         // below clear the internal gridlines instead of leaving them visible.
         if let Some(g) = lk.gradient.as_ref().filter(|g| !g.stops.is_empty()) {
-            crate::gradient::paint_rect(p, rect, g, &wb.theme, geo.rtl);
+            crate::gradient::paint_gradient(p, rect, g, &wb.theme, geo.rtl);
         } else if let Some(f) = lk.fill {
             p.rect_filled(rect.expand(0.0), 0.0, f);
         } else if merge.is_some() {
@@ -397,23 +397,17 @@ fn clear_text_overflow(q: &mut QuadrantPaint<'_>, p: &Painter, lk: &Look, c: Cel
         return;
     }
     // Conditional formats live in the effective look, not the stored style, so ask `look`.
-    let gradient_spans: Vec<(f32, f32)> = (lo_col..=hi_col)
+    let mut gradient_spans: Vec<(f32, f32)> = (lo_col..=hi_col)
         .filter(|col| *col != c.col)
         .filter(|col| look(wb, si, sh, CellRef::new(c.row, *col), &mut *q.cf).0.gradient.is_some())
-        .map(|col| (geo.x(sh, col), geo.x_end(sh, col)))
+        .map(|col| {
+            let (a, b) = (geo.x(sh, col), geo.x_end(sh, col));
+            (a.min(b), a.max(b))
+        })
         .collect();
     let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
     // The parts outside the text's own cell; its interior is left alone.
-    let mut spans: Vec<(f32, f32)> = vec![(inner.left(), rect.left() + 1.0), (rect.right() - 1.0, inner.right())];
-    for (g0, g1) in gradient_spans {
-        spans =
-            spans
-                .into_iter()
-                .flat_map(|(a, b)| {
-                    if g1 <= a || g0 >= b { vec![(a, b)] } else { [(a, g0.min(b)), (g1.max(a), b)].into_iter().filter(|(s, e)| e > s).collect() }
-                })
-                .collect();
-    }
+    let spans = clearing_spans((inner.left(), inner.right()), (rect.left() + 1.0, rect.right() - 1.0), &mut gradient_spans);
     for (a, b) in spans {
         if b <= a {
             continue;
@@ -422,6 +416,35 @@ fn clear_text_overflow(q: &mut QuadrantPaint<'_>, p: &Painter, lk: &Look, c: Cel
         p.rect_filled(part, 0.0, t.grid_bg);
         paint_active_row(q, Some(part));
     }
+}
+
+/// The clearing intervals outside the text's own cell (`own`) inside `inner`, with the ordered
+/// gradient spans subtracted in one pass. Emits the intervening plain spans in order.
+fn clearing_spans(inner: (f32, f32), own: (f32, f32), gradients: &mut [(f32, f32)]) -> Vec<(f32, f32)> {
+    gradients.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut spans = Vec::new();
+    for (a, b) in [(inner.0, own.0), (own.1, inner.1)] {
+        let mut cur = a;
+        for &(g0, g1) in gradients.iter() {
+            if g1 <= cur {
+                continue;
+            }
+            if g0 >= b {
+                break;
+            }
+            if g0 > cur && cur < b {
+                spans.push((cur, g0.min(b)));
+            }
+            cur = cur.max(g1);
+            if cur >= b {
+                break;
+            }
+        }
+        if cur < b {
+            spans.push((cur, b));
+        }
+    }
+    spans
 }
 
 fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment, show_formulas: bool, horizontal: f32, height: f32) -> f32 {
@@ -807,5 +830,28 @@ fn paint_filter_buttons(q: &QuadrantPaint<'_>, range: RangeRef) {
             continue;
         }
         paint_filter_button(p, filter_button_rect(geo, sh, c), active);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clearing_spans;
+
+    #[test]
+    fn clearing_spans_walks_gradient_columns_once() {
+        let mut gradients = vec![(20.0, 30.0), (10.0, 15.0), (40.0, 45.0)];
+        let spans = clearing_spans((0.0, 60.0), (28.0, 32.0), &mut gradients);
+        assert_eq!(spans, vec![(0.0, 10.0), (15.0, 20.0), (32.0, 40.0), (45.0, 60.0)]);
+        // Thousands of alternating gradient columns still emit disjoint plain spans without quadratic work.
+        let mut many: Vec<(f32, f32)> = (0..4000)
+            .map(|i| {
+                let x = i as f32 * 4.0;
+                (x + 2.0, x + 4.0)
+            })
+            .collect();
+        many.reverse();
+        let spans = clearing_spans((0.0, 16_000.0), (7_990.0, 7_995.0), &mut many);
+        assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0), "plain spans stay ordered and disjoint");
+        assert!(spans.iter().all(|&(a, b)| many.iter().all(|&(g0, g1)| b <= g0 || a >= g1)), "no plain span overlaps a gradient column");
     }
 }

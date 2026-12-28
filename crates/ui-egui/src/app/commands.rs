@@ -127,12 +127,14 @@ impl SheetApp {
         {
             let scan = "The scan stopped after 100,000 cell visits; some validated cells were not checked for invalid data.";
             // An open-time warning that is still shown keeps its text and action; the scan note joins it.
+            // An AutoSave warning is held separately: replacing it with this independent warning
+            // keeps the scan note visible through restoring or clearing the save warning.
             match self.notice.as_mut() {
-                Some(n) => {
+                Some(n) if !crate::is_save_loss_notice(n) => {
                     n.text = format!("{} {scan}", n.text);
                     n.kind = NoticeKind::Warning;
                 }
-                None => self.notice = Some(Notice { text: scan.into(), kind: NoticeKind::Warning, action: None }),
+                _ => self.notice = Some(Notice { text: scan.into(), kind: NoticeKind::Warning, action: None }),
             }
         }
         // Formatting that is kept but not drawn would otherwise look like it did nothing.
@@ -141,13 +143,14 @@ impl SheetApp {
             && let Some(warning) = r.get("warnings").and_then(|w| w.get(0)).and_then(Json::as_str)
         {
             let text = self.ui.language.tr(warning).to_string();
+            // Keep an independent warning out of the AutoSave warning's notice slot.
             match self.notice.as_mut() {
-                Some(n) if n.text.contains(&text) => {}
-                Some(n) => {
+                Some(n) if !crate::is_save_loss_notice(n) && n.text.contains(&text) => {}
+                Some(n) if !crate::is_save_loss_notice(n) => {
                     n.text = format!("{} {text}", n.text);
                     n.kind = NoticeKind::Warning;
                 }
-                None => self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: None }),
+                _ => self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: None }),
             }
         }
         r
@@ -434,7 +437,7 @@ impl SheetApp {
                 None => Json::Null,
             }),
             "ui.notice.dismiss" => {
-                self.notice = None;
+                self.dismiss_notice();
                 Ok(Json::Null)
             }
             _ => return None,

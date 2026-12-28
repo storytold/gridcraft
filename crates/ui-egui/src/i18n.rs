@@ -716,6 +716,8 @@ mod tests {
             "Macro “{name}” stopped: {message}",
             "Ran macro “{name}” ({steps} step)",
             "Ran macro “{name}” ({steps} steps)",
+            "AutoSave could not save this workbook. {error}",
+            "AutoSave is on hold for this workbook. {details}",
         ] {
             for language in Language::ALL {
                 let text = language.tr(template);

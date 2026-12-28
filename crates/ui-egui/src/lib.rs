@@ -397,6 +397,10 @@ pub struct SheetApp {
     /// when its backoff next retries, so a refused save is shown once and an unchanged workbook
     /// is not re-encoded on every tick while a transient failure still recovers without an edit.
     held_save_errors: std::collections::HashMap<u64, SaveErrorHold>,
+    /// Whether the current window's AutoSave save-error warning was dismissed. A repeated failure
+    /// with the same text stays silent in that window until it is activated again; a warning
+    /// merely held back by another notice stays pending and is shown when that notice closes.
+    save_warning_dismissed: bool,
     /// What follows the save being run, until a question holds that save back and takes it along.
     after_save: Option<state::AfterSave>,
     /// A run of Tabs: (doc uid, sheet, column it started in, cell the last Tab landed on).

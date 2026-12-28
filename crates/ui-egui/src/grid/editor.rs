@@ -74,7 +74,7 @@ pub(super) fn in_cell_editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, s
     let clip = if on_screen { ui.clip_rect().intersect(screen_quadrant) } else { Rect::NOTHING };
     let painter = ui.painter().with_clip_rect(clip);
     if let Some(g) = &gradient {
-        crate::gradient::paint_rect(&painter, erect, g, &wb.theme, geo.rtl);
+        crate::gradient::paint_gradient(&painter, erect, g, &wb.theme, geo.rtl);
     } else {
         painter.rect_filled(erect, 0.0, fill);
     }
