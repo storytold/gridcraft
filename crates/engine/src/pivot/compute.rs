@@ -923,7 +923,8 @@ fn fill_line_values(
         let (Some(spec), Some(vi)) = (specs.get(*si), &line_vi) else { continue };
         let Some((_, vdef)) = vals.get(*vi) else { continue };
         let cp = spec.path.as_slice();
-        let Some(raw) = lookup.get(rp, cp, *vi) else {
+        let result = lookup.try_get(rp, cp, *vi);
+        let Some(raw) = result.transpose() else {
             // No records: blank, or the "For empty cells show" caption (a number when it
             // reads as one, as Excel stores `missingCaption="0"`).
             if let Some(c) = &pt.empty_caption {
@@ -934,7 +935,11 @@ fn fill_line_values(
             continue;
         };
         let context = ShowContext { row_path: rp, col_path: cp, value_index: *vi, level0, siblings, cache: show_cache };
-        let shown = show_value(vdef, raw, lookup, &context);
+        // Preserve a refusal even on Rank grand totals, whose normal result is blank.
+        let shown = match raw {
+            Ok(value) => show_value(vdef, value, lookup, &context),
+            Err(error) => Value::Error(error),
+        };
         if data.len() >= MAX_INDEXED_CELLS {
             return Err(format!("A PivotTable report can have at most {MAX_INDEXED_CELLS} value cells."));
         }
