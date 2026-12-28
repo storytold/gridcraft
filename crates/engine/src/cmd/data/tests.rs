@@ -963,6 +963,56 @@ fn filter_menu_sort_on_a_table_keeps_the_totals_row_and_uses_the_tables_header_f
     assert_eq!(column_text(&s, "A", 5..=5), totals_row);
 }
 
+fn hidden_rows(s: &Session) -> Vec<u32> {
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    sh.rows.iter().filter(|(_, row)| row.hidden).map(|(row, _)| *row).collect()
+}
+
+#[test]
+fn filter_menu_sort_recomputes_hidden_rows_on_a_table_with_a_totals_row() {
+    // FredApps on #3620 asked for this PR and #3946 in one case: the filter drop-down's
+    // sort sorts the filter's own range (#3544), and the sort recomputes which rows the
+    // active criterion hides (#3946) — with a criterion active, the cursor outside the
+    // filter, and a totals row on the table. The AutoFilter covers the table's header
+    // and data, as a saved file has it; the totals row sits below it.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "Keep", 30], ["R02", "Hide", 10], ["R03", "Keep", 40], ["R04", "Hide", 20], ["R05", "Keep", 5]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C6", "header": true, "name": "Orders"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "Orders", "on": true})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:C6"})).unwrap();
+    // An active criterion: only "Keep" rows show. Rows are 0-based, so R02 (2) and R04 (4)
+    // are the hidden ones before the sort.
+    let r = s.execute("data.filterBy", json!({"column": "B", "values": ["Keep"]})).unwrap();
+    assert_eq!(r["hiddenRows"], json!(2));
+    assert_eq!(hidden_rows(&s), vec![2, 4]);
+    let totals_a = column_text(&s, "A", 7..=7);
+    let totals_c = column_text(&s, "C", 7..=7);
+    // The cursor sits outside the filter when the drop-down's sort is invoked.
+    s.execute("selection.set", json!({"range": "J16"})).unwrap();
+    s.execute("data.sortAscending", json!({"column": "C", "filter": true})).unwrap();
+    // The filter's own range sorted by Amount, whole rows together: header on top, the
+    // totals row untouched at the bottom.
+    assert_eq!(column_text(&s, "A", 1..=6), ["ID", "R05", "R02", "R04", "R01", "R03"]);
+    assert_eq!(column_text(&s, "B", 2..=6), ["Keep", "Hide", "Hide", "Keep", "Keep"]);
+    assert_eq!(column_text(&s, "C", 2..=6), ["5", "10", "20", "30", "40"]);
+    assert_eq!(column_text(&s, "A", 7..=7), totals_a);
+    assert_eq!(column_text(&s, "C", 7..=7), totals_c);
+    // The hidden rows were recomputed against the sorted values, not left at the positions
+    // they held before it: R04 moved up to 0-based row 3 and is hidden there, and 0-based
+    // row 4, hidden before the sort, now holds R01 and shows.
+    assert_eq!(hidden_rows(&s), vec![2, 3]);
+    // Row by row: a data row is hidden exactly when its Group fails the criterion.
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    for r in 1..=5u32 {
+        let keep = sh.value(CellRef::new(r, 1)) == Value::from("Keep");
+        let hidden = sh.rows.get(&r).is_some_and(|row| row.hidden);
+        assert_eq!(hidden, !keep, "row {r} must follow the criterion after the sort");
+    }
+    // As in Excel, the active cell does not move.
+    assert_eq!(s.doc().unwrap().selection.active, CellRef::parse("J16").unwrap());
+}
+
 #[test]
 fn filter_menu_sort_from_a_second_table_sorts_that_table_not_the_sheet_filter() {
     let mut s = Session::new();
