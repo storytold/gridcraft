@@ -297,9 +297,14 @@ pub fn recover_cache_texts(wb: &mut Workbook, cell_text: CellText) {
             .iter()
             .enumerate()
             .filter_map(|(i, pt)| {
+                if pt.cache_fields.is_empty() {
+                    return None;
+                }
                 let (src, r, _) = resolve_source(wb, &pt.source, si, 0)?;
                 let src = wb.sheet(src)?;
-                let headers: Vec<String> = (r.start.col..=r.end.col).map(|c| cell_text(wb, src, CellRef::new(r.start.row, c))).collect();
+                // Only the headers at the cached positions are compared.
+                let headers: Vec<String> =
+                    (r.start.col..=r.end.col).take(pt.cache_fields.len()).map(|c| cell_text(wb, src, CellRef::new(r.start.row, c))).collect();
                 let texts = cached_texts(&pt.cache_fields, &headers);
                 (texts != pt.cache_fields).then_some((i, texts))
             })
