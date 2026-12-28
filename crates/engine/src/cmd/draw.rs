@@ -213,17 +213,18 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let raster = ink_math::rasterise(&source.points).map_err(|e| bad(CMD, e))?;
     const SENT: &str = " (the handwriting was sent to the local recognizer)";
+    const MAYBE_SENT: &str = " (the handwriting may have been sent to the local recognizer)";
     s.math_inference_calls = s.math_inference_calls.saturating_add(1);
     let latex = match recognizer.recognize(&raster) {
         Ok(latex) => latex,
         Err(MathRecognizeError::Unavailable(m)) => {
-            return Err(bad(CMD, format!("the handwriting math recognizer is unavailable: {m}{SENT}")));
+            return Err(bad(CMD, format!("the handwriting math recognizer is unavailable: {m}{MAYBE_SENT}")));
         }
         Err(MathRecognizeError::Refused(m)) => {
-            return Err(bad(CMD, format!("the handwriting math model couldn't read the ink: {m}{SENT}")));
+            return Err(bad(CMD, format!("the handwriting math model couldn't read the ink: {m}{MAYBE_SENT}")));
         }
         Err(MathRecognizeError::ModelNotReady { folder, problem }) => {
-            return Err(EngineError::MathModelMissing { folder, problem: format!("{problem}{SENT}") });
+            return Err(EngineError::MathModelMissing { folder, problem: format!("{problem}{MAYBE_SENT}") });
         }
     };
     let latex = normalise_latex(&latex);

@@ -856,6 +856,7 @@ impl Session {
         if result.is_err() {
             self.rollback_groups_from(first_group);
         }
+        let ran_steps = self.script_ran.take();
         let wrapper_inference = self.math_inference_calls != math_calls_before && id != "draw.inkToMath";
         if spec.journal && result.is_ok() {
             // A command that started recording is not part of the recording; one that stopped it
@@ -880,7 +881,7 @@ impl Session {
                 let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
                 // A script or macro run is kept with the steps it ran, so editing or deleting the
                 // script or macro before the recording stops does not change what was recorded.
-                if let Some(ran) = self.script_ran.take()
+                if let Some(ran) = ran_steps
                     && kept
                     && matches!(id, "automate.runScript" | "macro.run")
                 {

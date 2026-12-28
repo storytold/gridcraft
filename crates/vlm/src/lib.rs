@@ -77,7 +77,7 @@ fn server_problem(endpoint: &str, detail: Option<&str>) -> String {
 /// down: a running server can answer with an HTTP error.
 fn request_problem(endpoint: &str, detail: &str) -> String {
     format!(
-        "the local math server at {endpoint} could not answer ({detail}); the handwriting was sent to it; check that a compatible llama-server is running there with both model files (GridCraft does not start the server)"
+        "the local math server at {endpoint} could not answer ({detail}); the handwriting may have been sent to it; check that a compatible llama-server is running there with both model files (GridCraft does not start the server)"
     )
 }
 
@@ -283,6 +283,7 @@ mod tests {
             assert!(problem.contains(endpoint), "{problem} names the endpoint");
             assert!(problem.contains(detail), "{problem} keeps the transport detail");
             assert!(problem.contains("llama-server"), "{problem} says where to look");
+            assert!(problem.contains("may have been sent"), "{problem} does not claim confirmed delivery");
             assert!(!problem.contains("is not running"), "{problem} does not invent a stopped server");
         }
     }
