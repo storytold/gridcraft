@@ -179,7 +179,12 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             if !tail.is_finite() {
                 return Err(domain("BETA.DIST", "the beta tail did not converge (non-finite result)"));
             }
-            (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+            // A tail above one half leaves a small CDF that `1 - tail` cancels down to a few
+            // digits or to zero; read it directly when the lower fraction is representable. The
+            // rounding of `z` moves I_z(alpha, beta) by about `alpha * epsilon` relative, so a huge
+            // alpha keeps the complementary form.
+            let direct = if tail > 0.5 && z < 1.0 && alpha <= 1.0e6 { reg_inc_beta(z, alpha, beta) } else { f64::NAN };
+            if direct.is_finite() { direct.clamp(0.0, 1.0) } else { (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0) }
         } else if z > 0.0 && z < 1.0 {
             let value = reg_inc_beta(z, alpha, beta);
             if !value.is_finite() {
@@ -204,7 +209,7 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
         if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_scale).exp() }
     } else {
-        let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() && z > 0.0 && z < 1.0 && !rounded_one {
+        let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() && z > 0.0 && z < 1.0 {
             let (sum_hi, sum_lo) = two_sum(alpha, beta);
             let sum = sum_hi + sum_lo;
             let total_sum = sum;

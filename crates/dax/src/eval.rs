@@ -988,6 +988,13 @@ impl Membership {
 }
 
 impl FilterContext {
+    /// Whether the context still restricts `(table, column)`: a scalar filter, or a column of one
+    /// of the table's tuple groups.
+    fn column_is_filtered(&self, table: usize, column: usize) -> bool {
+        self.filters.contains_key(&(table, column))
+            || self.tuples.get(&table).is_some_and(|groups| groups.iter().any(|group| group.columns.contains(&column)))
+    }
+
     pub fn clear(&mut self) {
         self.filters.clear();
         self.tuples.clear();
@@ -4264,9 +4271,24 @@ impl<'a> Evaluator<'a> {
         if validate && !removal_ops.is_empty() {
             let correlations = filters.active_correlations.clone();
             for correlation in correlations {
+                // Only the columns the context still filters carry the correlation: a removal that
+                // cleared the others leaves a filter with nothing to pair, and a single remaining
+                // table is an exact per-table filter.
+                let groups: BTreeMap<usize, Vec<(usize, usize)>> = correlation
+                    .groups
+                    .iter()
+                    .filter_map(|(table, entries)| {
+                        let kept: Vec<(usize, usize)> =
+                            entries.iter().filter(|(_, column)| filters.column_is_filtered(*table, *column)).copied().collect();
+                        (!kept.is_empty()).then_some((*table, kept))
+                    })
+                    .collect();
+                if groups.len() < 2 {
+                    continue;
+                }
                 let check =
                     CorrelationCheck { filters: &filters, relationships: &filters.relationships, retain_inherited: correlation.retain_inherited };
-                reject_correlated_table_filter(self, &check, &correlation.table, &correlation.groups)?;
+                reject_correlated_table_filter(self, &check, &correlation.table, &groups)?;
             }
         }
         Ok(filters)

@@ -375,6 +375,29 @@ mod inner {
     }
 
     #[test]
+    fn beta_above_the_midpoint_keeps_small_cdfs_and_large_shape_densities() {
+        // A small lower-tail probability must be read directly, not as `1 - (1 - p)`.
+        // I_x(a, b) for an integer b is a binomial upper tail with n = a + b - 1 trials.
+        let binomial_tail = |x: f64, a: u32, b: u32| -> f64 {
+            let n = a + b - 1;
+            (a..=n)
+                .map(|successes| {
+                    let failures = n - successes;
+                    let choose = (1..=failures).fold(1.0_f64, |total, step| total * f64::from(n - failures + step) / f64::from(step));
+                    choose * x.powi(successes as i32) * (1.0 - x).powi(failures as i32)
+                })
+                .sum()
+        };
+        close(number("BETA.DIST(0.8, 200, 5, TRUE)"), binomial_tail(0.8, 200, 5));
+        close(number("BETA.DIST(0.6, 1000, 1, TRUE)"), 0.6_f64.powi(1000));
+        close(number("BETA.DIST(0.75, 200, 1, TRUE)"), 0.75_f64.powi(200));
+        // Upper-half densities with shapes of 1e10 and above are the mirror image of the lower
+        // half, which evaluates without cancellation.
+        close(number("BETA.DIST(0.75, 30000000000, 10000000000, FALSE)"), number("BETA.DIST(0.25, 10000000000, 30000000000, FALSE)"));
+        close(number("BETA.DIST(0.7501, 30000000000, 10000000000, FALSE)"), number("BETA.DIST(0.2499, 10000000000, 30000000000, FALSE)"));
+    }
+
+    #[test]
     fn large_shape_beta_cumulative_and_inverse_match_reference() {
         // Medium 138: shapes of 1e4 and up must evaluate rather than fail the cutoff.
         close(number("BETA.DIST(0.49, 10000, 10000, TRUE)"), 0.002_337_059_330_110_092);

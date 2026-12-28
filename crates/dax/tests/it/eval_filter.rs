@@ -4390,6 +4390,16 @@ mod inner {
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let error = evaluator.evaluate(&bound).expect_err("the inner removal widens the inherited correlation");
         assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+        // ALL(Sales) clears the correlated filter's Channel and Year columns: only the exact
+        // single-table Color filter remains, so nothing is left to widen.
+        for removal in ["ALL(Sales)", "ALL(Sales[Year], Sales[Channel])", "ALLEXCEPT(Sales, Sales[Prod])"] {
+            let source = format!(
+                "CALCULATE(CALCULATE(CALCULATE(COUNTROWS(Sales), {removal}), SUMMARIZE(Sales, Sales[Channel], Product[Color])), Sales[Year] = 2024)"
+            );
+            let expr = parse_expression(&source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            assert_eq!(evaluator.evaluate(&bound).expect("a cleared correlation is not rechecked"), Scalar::Integer(3), "{removal}");
+        }
     }
 
     #[test]
