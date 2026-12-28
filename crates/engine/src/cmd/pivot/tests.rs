@@ -1033,6 +1033,11 @@ fn field_list_hides_and_shows_the_fields_pane() {
     // A PivotTable named that isn't there is an error and leaves the pane shown.
     assert!(s.execute("pivot.fieldList", json!({"on": false, "pivot": "No such report"})).is_err());
     assert!(!s.field_list_hidden);
+    // Away from a PivotTable, with none named, it is an error too and leaves the pane shown.
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    assert!(s.execute("pivot.fieldList", json!({})).is_err());
+    assert!(!s.field_list_hidden);
 }
 
 #[test]
