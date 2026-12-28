@@ -33,6 +33,21 @@ mod craft_fonts {
     include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
 }
 
+pub use craft_fonts_build::{EmbeddedFace, ServedFace};
+
+/// The craft-fonts faces web builds serve beside the wasm under `fonts/ui/` and fetch on demand
+/// through `UiFonts::served_faces` + `FontFetcher`. Empty on native or without `CRAFT_FONTS_DIR`.
+pub static SERVED_FONTS: &[ServedFace] = include!(concat!(env!("OUT_DIR"), "/craft_fonts_served.rs"));
+
+/// The embedded craft-fonts faces permitted in this build as `craft_fonts_build::EmbeddedFace`s,
+/// for passing into `craft_ui::fonts::UiFonts::craft_faces`.
+pub fn craft_embedded_faces() -> Vec<EmbeddedFace> {
+    craft_font_faces()
+        .into_iter()
+        .map(|(_, f)| EmbeddedFace { family: f.family, style: f.style, scripts: f.scripts, index: 0, bytes: f.bytes, role: None })
+        .collect()
+}
+
 /// The light or dark value of a colour, by mode.
 pub(super) fn pick<T>(dark: bool, light: T, dark_value: T) -> T {
     if dark { dark_value } else { light }
@@ -526,6 +541,11 @@ pub(super) fn font_definitions_impl(
     if let Some(ui) = fonts.families.get(&FontFamily::Name(UI.into())).cloned() {
         fonts.families.insert(FontFamily::Proportional, ui);
     }
+    // The framework's signature family follows the proportional one; a family left out draws
+    // missing-glyph boxes. Its semibold role falls back to the proportional family when the
+    // definitions have no semibold family.
+    let proportional = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    fonts.families.insert(craft_ui::fonts::FontRef::signature().family(), proportional);
     // Installed workbook fonts, so a cell's chosen font actually renders in it. They are bound
     // after the proportional chain has the script faces, which their chains end with.
     for (family, faces) in installed {
