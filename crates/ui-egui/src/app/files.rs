@@ -210,7 +210,7 @@ impl SheetApp {
                             }
                             _ => 1,
                         };
-                        let permanent = save_error_is_permanent(&error);
+                        let permanent = Self::save_error_is_permanent(&error);
                         let backoff_ms = (2000.0 * 2f64.powi(attempts.saturating_sub(1).min(5) as i32)).min(60_000.0);
                         // Start the backoff when the save *finished*, not when it started: a slow
                         // encode must not let the next input-driven tick retry at once. A budget
@@ -278,10 +278,10 @@ mod tests {
 
     #[test]
     fn xlsx_budget_refusals_are_not_retried_without_an_edit() {
-        assert!(save_error_is_permanent("the file is too large: sheet \"Sheet1\" would hold more than 1000000 XML nodes"));
-        assert!(save_error_is_permanent("the workbook's data model part could not be kept (x), so saving is refused"));
-        assert!(!save_error_is_permanent("Permission denied (os error 13)"));
-        assert!(!save_error_is_permanent("Is a directory (os error 21)"));
+        assert!(SheetApp::save_error_is_permanent("the file is too large: sheet \"Sheet1\" would hold more than 1000000 XML nodes"));
+        assert!(SheetApp::save_error_is_permanent("the workbook's data model part could not be kept (x), so saving is refused"));
+        assert!(!SheetApp::save_error_is_permanent("Permission denied (os error 13)"));
+        assert!(!SheetApp::save_error_is_permanent("Is a directory (os error 21)"));
     }
 
     #[test]
