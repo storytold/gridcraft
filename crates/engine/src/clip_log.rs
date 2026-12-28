@@ -22,6 +22,12 @@ impl ClipLog {
         self.0.last().map(|step| step.clipboard.as_ref().map(|c| c.id))
     }
 
+    /// Whether a rollback could still bring back a copy after one in `group` is cancelled now.
+    pub fn can_bring_back(&self, group: Option<u64>) -> bool {
+        let cancelled = self.0.last().is_some_and(|step| step.group == group && step.clipboard.is_none());
+        !cancelled && self.0.iter().any(|step| step.clipboard.is_some())
+    }
+
     /// A command in `group` (`None`: in none) left this on the clipboard.
     pub fn note(&mut self, group: Option<u64>, clipboard: Option<Clipboard>) {
         self.0.push(Step { group, clipboard });

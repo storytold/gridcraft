@@ -23,7 +23,7 @@ pub const MAX_BREAKPOINTS: usize = 10_000;
 const MAX_LISTED: usize = 500;
 
 /// Commands that run on the debugged workbook between steps, besides `macro.debug` and queries.
-/// They only look around (the selection, the active sheet, Go To, Find, zoom, copying), switch to
+/// They only look around (the selection, the active sheet, Go To, Find, zoom, copying and cancelling a copy), switch to
 /// another window, close the workbook (which ends the run) or stop the run (Stop Action). The
 /// debugger puts the run's active sheet and selection back before its next step runs.
 pub const LOOKS_AROUND: &[&str] = &[
@@ -41,6 +41,7 @@ pub const LOOKS_AROUND: &[&str] = &[
     "edit.goToSpecial",
     "edit.find",
     "edit.copy",
+    "edit.clearClipboard",
     "view.zoom",
     "view.zoom100",
     "view.zoomToSelection",

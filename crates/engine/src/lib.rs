@@ -1090,7 +1090,7 @@ impl Session {
             // A command that opened, closed or switched workbooks reaches past the one it ran on,
             // and rolling back a group there doesn't undo that: it belongs to no workbook. Nor does
             // one that changed the session, such as its region.
-            let doc = before.map(|(uid, ..)| *uid).filter(|uid| !record::lasts(id) && self.active().is_some_and(|d| d.uid == *uid));
+            let mut doc = before.map(|(uid, ..)| *uid).filter(|uid| !record::lasts(id) && self.active().is_some_and(|d| d.uid == *uid));
             let mut params = cmd::journal_params(params);
             // The groups taken out leave gaps in the ids: a replay gives this one the same id. Only
             // what the command reads is kept, since a trim can't drop an open group's beginning.
@@ -1102,9 +1102,24 @@ impl Session {
             // Which workbook a command was sent to isn't journaled: the id finds the group.
             if id == "history.endGroup" {
                 params["anyWorkbook"] = Json::Bool(true);
+                // It goes with its beginning, whichever workbook was in front.
+                doc = self.group_began_on(params.get("group")).or(doc);
             }
             self.push_journal(id, params, doc);
         }
+    }
+
+    /// The workbook the journaled `history.beginGroup` of `group` ran on.
+    fn group_began_on(&self, group: Option<&Json>) -> Option<u64> {
+        let begins = |(id, params): &(String, Json)| id == "history.beginGroup" && params.get("group") == group;
+        let at = self.journal.iter().rposition(begins)?;
+        self.journal_places.get(at).filter(|_| self.journal_places.len() == self.journal.len())?.doc
+    }
+
+    /// Whether cancelling the copy or cut now changes anything: one is pending, or rolling back an
+    /// open undo group could bring one back.
+    pub fn copy_to_cancel(&self) -> bool {
+        self.clipboard.is_some() || self.clip_log.can_bring_back(self.active().and_then(|d| self.innermost_group(d.uid)))
     }
 
     /// Runs a command by id. Undoable commands record a history step when the workbook changed,

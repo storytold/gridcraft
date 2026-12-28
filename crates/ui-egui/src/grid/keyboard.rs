@@ -122,7 +122,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                     // Excel: Enter while a copied range is marked pastes it and ends copy mode.
                     Key::Enter if !m.alt && !m.ctrl && !shift && !cmd && app.session.clipboard.is_some() => {
                         app.run_or_alert("edit.paste", json!({}));
-                        app.end_copy_mode();
+                        app.end_copy_mode(true);
                         app.grid.ensure_visible = true;
                     }
                     Key::Enter => {
@@ -348,7 +348,7 @@ fn form_control_event(app: &mut SheetApp, sh: &Sheet, ev: &egui::Event) -> bool 
 /// Analysis popup owns the key: it closes and the pending copy stays.
 fn cancel_pending(app: &mut SheetApp) {
     if app.grid.quick_analysis.open.take().is_none() {
-        app.end_copy_mode();
+        app.end_copy_mode(false);
         app.session.format_painter = None;
     }
 }

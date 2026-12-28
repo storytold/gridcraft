@@ -801,3 +801,51 @@ fn a_group_rollback_keeps_a_cut_cancelled_with_escape_cancelled() {
     app.run("history.endGroup", json!({"group": group, "rollback": true})).unwrap();
     assert!(app.session.clipboard.is_none());
 }
+
+/// Escape also cancels a cut that a group only cleared: rolling the group back would bring it
+/// back. With nothing to bring back, it runs no command.
+#[test]
+fn escape_cancels_a_cut_an_open_group_cleared() {
+    let mut h = harness(Services::default());
+    let app = h.state_mut();
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.activate", json!({"index": 0})).unwrap();
+    app.run("edit.cut", json!({"range": "A1"})).unwrap();
+    let group = app.run("history.beginGroup", json!({})).unwrap()["group"].clone();
+    app.run("edit.clearClipboard", json!({})).unwrap();
+    app.run("window.activate", json!({"index": 1})).unwrap();
+    h.run_steps(3);
+    let before = h.state().session.journal.len();
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let cancelled = h.state().session.journal.len();
+    assert!(cancelled > before);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().session.journal.len(), cancelled, "it is cancelled already");
+    let app = h.state_mut();
+    app.run("window.activate", json!({"index": 0})).unwrap();
+    app.run("history.endGroup", json!({"group": group, "rollback": true})).unwrap();
+    assert!(app.session.clipboard.is_none());
+}
+
+/// Enter pastes and ends the copy, but keeps a locked Format Painter, also when replayed.
+#[test]
+fn a_replayed_enter_paste_keeps_the_format_painter() {
+    let mut h = harness(Services::default());
+    let app = h.state_mut();
+    app.run("edit.formatPainter", json!({"sticky": true})).unwrap();
+    app.run("edit.copy", json!({"range": "A1"})).unwrap();
+    app.run("selection.set", json!({"cell": "D5"})).unwrap();
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    let app = h.state_mut();
+    assert!(app.session.clipboard.is_none());
+    app.run("edit.formatPainter", json!({"apply": "F5"})).unwrap();
+    let mut again = Session::new();
+    again.new_workbook();
+    for (id, params) in app.session.journal.clone() {
+        again.execute(&id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+}

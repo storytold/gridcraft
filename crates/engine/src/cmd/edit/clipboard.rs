@@ -309,10 +309,12 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
     copy_impl(s, p, true)
 }
 
-pub(super) fn clear_clipboard(s: &mut Session, _: &Json) -> Result<Json> {
+pub(super) fn clear_clipboard(s: &mut Session, p: &Json) -> Result<Json> {
     s.clipboard = None;
     s.clipboard_writes = s.clipboard_writes.wrapping_add(1);
-    s.format_painter = None;
+    if bool_param(p, "keepFormatPainter") != Some(true) {
+        s.format_painter = None;
+    }
     ok()
 }
 

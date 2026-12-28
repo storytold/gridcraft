@@ -610,3 +610,30 @@ fn a_rollback_discards_its_copy_after_another_workbooks_dry_run() {
     on(&mut s, one, "history.endGroup", json!({"group": g, "rollback": true}));
     assert_eq!(copied(&s), "");
 }
+
+/// Rolling back a group takes the ones inside it out of the journal whole, also when one ended
+/// while another workbook was in front.
+#[test]
+fn a_rollback_takes_out_an_inner_group_that_ended_behind() {
+    let (mut s, one, two) = two_workbooks();
+    on(&mut s, one, "window.activate", json!({"index": 0}));
+    let outer = begin(&mut s, "Outer");
+    let inner = begin(&mut s, "Inner");
+    on(&mut s, two, "history.endGroup", json!({"group": inner, "anyWorkbook": true}));
+    on(&mut s, one, "history.endGroup", json!({"group": outer, "rollback": true}));
+    let mut again = replay(&s);
+    assert_eq!((grouping(&mut s), grouping(&mut again)), (json!(false), json!(false)));
+}
+
+/// A macro being debugged locks its workbook, but a copy can still be cancelled there, for good.
+#[test]
+fn a_rollback_does_not_bring_back_a_copy_cancelled_while_debugging() {
+    let (mut s, one, two) = two_workbooks();
+    let steps = json!([{"command": "cell.set", "params": {"cell": "B1", "input": "1"}}]);
+    on(&mut s, two, "macro.save", json!({"macro": {"name": "Steps", "steps": steps}}));
+    on(&mut s, two, "macro.debug", json!({"name": "Steps", "action": "start"}));
+    let g = on(&mut s, one, "history.beginGroup", json!({}))["group"].clone();
+    on(&mut s, two, "edit.clearClipboard", json!({}));
+    on(&mut s, one, "history.endGroup", json!({"group": g, "rollback": true}));
+    assert_eq!(copied(&s), "");
+}
