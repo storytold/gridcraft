@@ -2519,6 +2519,22 @@ fn simplex_cleanup_keeps_a_feasible_bounded_model_feasible() {
 }
 
 #[test]
+fn simplex_cleanup_closes_a_row_with_only_tiny_coefficients() {
+    // No coefficient of the leftover artificial rows is above the pivot size, yet z closes them.
+    // With x <= 150 Phase I leaves 7.5e-8 of each row; with x <= 300 it leaves nothing, but
+    // Phase II would still grow the artificials. x = 0, z = 15000 is optimal.
+    use super::lp::Sense;
+    for (sense, cap) in [(Sense::Eq, 150.0), (Sense::Ge, 150.0), (Sense::Eq, 300.0)] {
+        let tiny = || (vec![5e-10, 1e-11], sense, 1.5e-7);
+        let rows = vec![(vec![1.0, 0.0], Sense::Le, cap), tiny(), tiny(), tiny()];
+        let mut budget = 1_000_000;
+        let out = super::lp::solve_lp(&[1.0, 0.0], &rows, &[0.0; 2], &[f64::INFINITY; 2], &mut budget);
+        let super::lp::Outcome::Solved(x, val, _) = out else { panic!("{sense:?} {cap}: {out:?}") };
+        assert!(val.abs() < 1e-6 && x[1] > 1.0, "{sense:?} {cap}: {x:?} {val}");
+    }
+}
+
+#[test]
 fn simplex_cleanup_keeps_a_feasible_unbounded_model_unbounded() {
     // x <= 1 and 1e-7 x + 1e-10 z >= 1.5e-7 are feasible (x = 1, z = 1000) though z never enters
     // Phase I. The cleanup must not pivot a leftover residual of 5e-8 into x = 1.5.

@@ -245,6 +245,8 @@ fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], budge
             }
         }
     }
+    // The input rows and each one's unit column, to tell a later tableau entry from rounding.
+    let (input, unit) = (tableau.rows.clone(), tableau.basis.clone());
     let all = vec![true; tableau.width];
     if matches!(simplex(&mut tableau.rows, &mut tableau.basis, &mut objective, &all, budget), Step::Limit) {
         return Err(Outcome::Limit);
@@ -257,69 +259,73 @@ fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], budge
     if has_pos_art && violates_rows(normalized, &basic_point(tableau)) {
         return Err(Outcome::Infeasible);
     }
+    let open = tableau.decision_cols + tableau.slack_cols;
     for i in 0..tableau.rows.len() {
-        if tableau.basis.get(i).is_none_or(|basic| *basic < tableau.decision_cols + tableau.slack_cols) {
+        if tableau.basis.get(i).is_none_or(|basic| *basic < open) {
             continue;
         }
-        // The largest coefficient keeps a leftover artificial value from being amplified into a
+        let Some(row) = tableau.rows.get(i) else { continue };
+        let residual = row.get(tableau.width).copied().unwrap_or(0.0);
+        // The columns that take the artificial out without making a value negative: either sign at
+        // a zero residual, otherwise the residual's sign. A coefficient at or below `EPS` counts
+        // too when it is more than rounding, or Phase II could grow the artificial left basic.
+        let mut closers: Vec<(usize, f64)> = row
+            .iter()
+            .take(open)
+            .enumerate()
+            .filter(|&(c, &v)| {
+                (residual.abs() <= EPS || (v > 0.0) == (residual > 0.0))
+                    && (v.abs() > EPS || (v.abs() > ROW_NOISE && !is_rounding(row, &input, &unit, c)))
+            })
+            .map(|(c, &v)| (c, v.abs()))
+            .collect();
+        // Largest first: that keeps a leftover artificial value from being amplified into a
         // far-off point, as a pivot on a tiny coefficient would.
-        let pivot_col = tableau.rows.get(i).and_then(|row| {
-            let mut best: Option<(usize, f64)> = None;
-            for column in 0..tableau.decision_cols + tableau.slack_cols {
-                let size = row.get(column).map_or(0.0, |value| value.abs());
-                if size > EPS && best.is_none_or(|(_, b)| size > b) {
-                    best = Some((column, size));
-                }
+        closers.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut largest: Option<(usize, f64)> = None;
+        for (column, value) in row.iter().take(open).enumerate() {
+            if value.abs() > EPS && largest.is_none_or(|(_, b)| value.abs() > b) {
+                largest = Some((column, value.abs()));
             }
-            best.map(|(column, _)| column)
-        });
-        if let Some(column) = pivot_col {
-            let saved = (tableau.rows.clone(), objective.clone(), tableau.basis.clone());
-            pivot(&mut tableau.rows, &mut objective, i, column);
-            if let Some(basic) = tableau.basis.get_mut(i) {
-                *basic = column;
-            }
-            // A pivot that moves the point off the rows is undone: the artificial stays basic at
-            // its small residual, as when no column qualifies, and the model is not judged by a
-            // point the cleanup itself made infeasible.
-            if violates_rows(normalized, &basic_point(tableau)) {
-                (tableau.rows, objective, tableau.basis) = saved;
-                // A column with a positive coefficient closes the row from below: raising it
-                // by `r / c` brings the artificial to zero. Even a small one is tried, in
-                // decreasing order, and kept when its point satisfies the rows, so Phase II does
-                // not start from a leftover artificial that its first pivot could grow.
-                let open = tableau.decision_cols + tableau.slack_cols;
-                let mut closers: Vec<(usize, f64)> = tableau.rows.get(i).map_or_else(Vec::new, |row| {
-                    row.iter().take(open).enumerate().filter(|&(c, &v)| v > ROW_NOISE && c != column).map(|(c, &v)| (c, v)).collect()
-                });
-                closers.sort_by(|a, b| b.1.total_cmp(&a.1));
-                for (closer, _) in closers {
-                    let saved = (tableau.rows.clone(), objective.clone(), tableau.basis.clone());
-                    pivot(&mut tableau.rows, &mut objective, i, closer);
-                    if let Some(basic) = tableau.basis.get_mut(i) {
-                        *basic = closer;
-                    }
-                    if !violates_rows(normalized, &basic_point(tableau)) {
-                        break;
-                    }
-                    (tableau.rows, objective, tableau.basis) = saved;
-                }
-                if tableau.basis.get(i).is_none_or(|basic| *basic < open) {
-                    continue;
-                }
-                // The row still reads `a + Σ c_j v_j = r` with r > 0. Unless some column has a
-                // positive coefficient, no point with v ≥ 0 brings the artificial to zero, so
-                // the rows contradict each other.
-                if let Some(row) = tableau.rows.get(i)
-                    && row.get(tableau.width).copied().unwrap_or(0.0) > EPS
-                    && !row.iter().take(open).any(|&c| c > ROW_NOISE)
-                {
-                    return Err(Outcome::Infeasible);
-                }
-            }
+        }
+        // Failing those, the largest coefficient of either sign, which keeps the miss as a
+        // negative value within the row's tolerance.
+        let fallback = largest.map(|(column, _)| column).filter(|column| closers.iter().all(|(c, _)| c != column));
+        let mut columns = closers.iter().map(|&(c, _)| c).chain(fallback);
+        if columns.any(|column| try_pivot(tableau, &mut objective, normalized, i, column)) {
+            continue;
+        }
+        // The row still reads `a + Σ c_j v_j = r`. With r > 0, unless some column has a positive
+        // coefficient, no point with v ≥ 0 brings the artificial to zero, so the rows contradict
+        // each other. A row with no coefficient above `EPS` is left to the final point check.
+        if largest.is_some() && residual > EPS && tableau.rows.get(i).is_some_and(|row| !row.iter().take(open).any(|&c| c > ROW_NOISE)) {
+            return Err(Outcome::Infeasible);
         }
     }
     Ok(())
+}
+
+/// Pivots row `r` on column `j` and keeps the pivot when the new point satisfies the rows. A pivot
+/// that moves the point off them is undone, so the model is not judged by a point the cleanup
+/// itself made infeasible.
+fn try_pivot(tableau: &mut Tableau, objective: &mut Vec<f64>, normalized: &[(Vec<f64>, Sense, f64)], r: usize, j: usize) -> bool {
+    let saved = (tableau.rows.clone(), objective.clone(), tableau.basis.clone());
+    pivot(&mut tableau.rows, objective, r, j);
+    if let Some(basic) = tableau.basis.get_mut(r) {
+        *basic = j;
+    }
+    let kept = !violates_rows(normalized, &basic_point(tableau));
+    if !kept {
+        (tableau.rows, *objective, tableau.basis) = saved;
+    }
+    kept
+}
+
+/// Whether entry `j` of a tableau row is no more than the rounding left where input rows cancel.
+/// The row is `Σ_k m_k · input_k`, with `m_k` its entry in input row `k`'s unit column.
+fn is_rounding(row: &[f64], input: &[Vec<f64>], unit: &[usize], j: usize) -> bool {
+    let terms: f64 = unit.iter().zip(input).map(|(&u, from)| (row.get(u).copied().unwrap_or(0.0) * from.get(j).copied().unwrap_or(0.0)).abs()).sum();
+    row.get(j).is_none_or(|v| v.abs() <= TERM_TOL * terms)
 }
 
 /// The values of the decision columns at the tableau's current basis.
