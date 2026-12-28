@@ -285,7 +285,7 @@ pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
             in_head = true;
         }
         // Only a direct, unconditional sibling link can supply cell types.
-        let decoded = |key: &str| attr(attrs, key).map(|v| craft_html::unescape_attr(v));
+        let decoded = |key: &str| attr(attrs, key).map(craft_html::unescape_attr);
         if name.eq_ignore_ascii_case("base") && attr(attrs, "href").is_some() {
             return false;
         }
