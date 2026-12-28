@@ -932,43 +932,11 @@ pub(crate) fn reapply_after_sort(wb: &mut Workbook, sheet: usize, body: RangeRef
 }
 
 /// Clears all active AutoFilter criteria on the active worksheet.
-pub(super) fn clear_filter(s: &mut Session, p: &Json) -> Result<Json> {
+pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
-    // The stored range survives Clear, so a second call can still recover a legacy hide.
-    let mut reveal = None;
-    if bool_param(p, "unhideTotals").unwrap_or(false) {
-        crate::cmd::refuse_unless_allowed(s, sheet, "Formatting rows", |p| p.format_rows)?;
-        let wb = &s.doc()?.wb;
-        if let Some(sh) = wb.sheet(sheet)
-            && let Some(af) = &sh.autofilter
-            && sh.effective_filter_range(af.range) != af.range
-        {
-            let row = af.range.end.row;
-            // Another table can span the same row without excluding it.
-            for t in &sh.tables {
-                if !t.filter.is_empty()
-                    && let Some(range) = table_filter_range(t)
-                    && row > range.start.row
-                    && row <= range.end.row
-                    && !PreparedFilter::new(wb, sh, range, &t.filter).row_passes(wb, sh, row, false)
-                {
-                    return Err(bad("data.clearFilter", "another table filter hides the totals row"));
-                }
-            }
-            reveal = Some(row);
-        }
-    }
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
-        if let Some(row) = reveal
-            && let Some(info) = sh.rows.get_mut(&row)
-        {
-            info.hidden = false;
-            if info.size == Some(0.0) {
-                info.set_size(None);
-            }
-        }
         if let Some(a) = sh.autofilter.as_mut() {
             a.criteria.clear();
         }

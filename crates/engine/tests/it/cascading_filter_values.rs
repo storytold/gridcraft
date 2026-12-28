@@ -428,7 +428,8 @@ fn large_values_criteria_preserve_unicode_case_and_blank_matching() {
     assert_eq!(choices, expected);
 }
 
-fn full_table_filter() -> Session {
+#[test]
+fn full_table_filter_keeps_totals_out_of_choices_and_rankings() {
     let mut s = Session::new();
     s.new_workbook();
     s.execute("range.setValues", json!({"range":"A1","values":[["Item","Amount"],["a",10],["b",20]]})).unwrap();
@@ -438,12 +439,6 @@ fn full_table_filter() -> Session {
     // A stored filter can span the totals row even though a new filter stops above it.
     let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
     sh.autofilter = Some(gridcraft_engine::model::AutoFilter { range: sh.tables[0].range, criteria: vec![] });
-    s
-}
-
-#[test]
-fn full_table_filter_keeps_totals_out_of_choices_and_rankings() {
-    let mut s = full_table_filter();
     s.execute("data.filterBy", json!({"column":"A","values":["b"]})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert_eq!(sh.autofilter.as_ref().unwrap().range, sh.tables[0].range);
@@ -470,61 +465,4 @@ fn full_table_filter_keeps_totals_out_of_choices_and_rankings() {
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(!sh.is_row_hidden(1));
     assert!(sh.is_row_hidden(3));
-}
-
-#[test]
-fn full_table_filter_recovers_a_hidden_total_only_on_request() {
-    for (recover, protected) in [(false, false), (true, false), (false, true)] {
-        let mut s = full_table_filter();
-        s.execute("data.filterBy", json!({"column":"A","values":["b"]})).unwrap();
-        // A legacy filter hide and a manual hide have the same stored flag.
-        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
-        sh.rows.entry(3).or_default().hidden = true;
-        if protected {
-            s.execute("review.protectSheet", json!({"autofilter":true})).unwrap();
-            assert!(s.execute("data.clearFilter", json!({"unhideTotals":true})).is_err());
-            assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(1));
-        }
-        let params = if recover { json!({"unhideTotals":true}) } else { json!({}) };
-        s.execute("data.clearFilter", params).unwrap();
-        let sh = s.doc().unwrap().wb.active().unwrap();
-        assert!(!sh.is_row_hidden(1));
-        assert_eq!(sh.is_row_hidden(3), !recover);
-    }
-}
-
-#[test]
-fn hidden_total_survives_bulk_clear_and_can_be_recovered_after_clearing_criteria() {
-    let mut s = full_table_filter();
-    s.execute("data.filterBy", json!({"column":"A","values":["b"]})).unwrap();
-    s.execute("home.rowHeight", json!({"rows":"4:4","height":0})).unwrap();
-    s.execute("edit.clearContents", json!({"range":"B2:B4"})).unwrap();
-    let sh = s.doc().unwrap().wb.active().unwrap();
-    assert_eq!(sh.value(CellRef::new(2, 1)), Value::Empty);
-    assert!(sh.cell(CellRef::new(3, 1)).is_some_and(|c| c.formula.is_some()));
-
-    s.execute("data.clearFilter", json!({})).unwrap();
-    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3));
-    s.execute("edit.clearContents", json!({"range":"B2:B4"})).unwrap();
-    let sh = s.doc().unwrap().wb.active().unwrap();
-    assert_eq!(sh.value(CellRef::new(1, 1)), Value::Empty);
-    assert!(sh.cell(CellRef::new(3, 1)).is_some_and(|c| c.formula.is_some()));
-    s.execute("data.clearFilter", json!({"unhideTotals":true})).unwrap();
-    assert!(s.doc().unwrap().wb.active().unwrap().row_height(3) > 0.0);
-}
-
-#[test]
-fn totals_recovery_respects_the_neighboring_tables_criterion() {
-    let mut s = full_table_filter();
-    s.execute("range.setValues", json!({"range":"D1","values":[["Group"],["x"],["x"],["y"]]})).unwrap();
-    s.execute("insert.table", json!({"range":"D1:D4","header":true,"name":"Groups"})).unwrap();
-    s.execute("data.filterBy", json!({"column":"A","values":["b"]})).unwrap();
-    for (value, allowed) in [("x", false), ("y", true)] {
-        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
-        sh.rows.entry(3).or_default().hidden = true;
-        sh.tables[1].filter = vec![(0, FilterCriterion::Values { values: vec![value.into()], blanks: false, identities: vec![] })];
-        let result = s.execute("data.clearFilter", json!({"unhideTotals":true}));
-        assert_eq!(result.is_ok(), allowed);
-        assert_eq!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), !allowed);
-    }
 }
