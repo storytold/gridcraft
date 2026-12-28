@@ -82,11 +82,15 @@ impl SheetApp {
         let r = match self.session.execute(id, params) {
             Ok(result) => Ok(result),
             Err(error) => {
-                let math_model = matches!(
-                    error,
-                    gridcraft_engine::EngineError::MathModelMissing { .. } | gridcraft_engine::EngineError::MathRecognizerUnavailable { .. }
-                );
-                Err(CommandError { message: error.to_string(), math_model })
+                let math_panel = match &error {
+                    gridcraft_engine::EngineError::MathModelMissing { folder, problem } => Some(json!({"folder": folder, "reason": problem})),
+                    gridcraft_engine::EngineError::MathRecognizerUnavailable { folder } => Some(json!({
+                        "folder": folder,
+                        "reason": "This host has no local handwriting math recognizer installed, so Ink to Math can't convert ink here."
+                    })),
+                    _ => None,
+                };
+                Err(CommandError { message: error.to_string(), math_panel })
             }
         };
         if let Some(from) = zoom_from {
@@ -205,8 +209,15 @@ impl SheetApp {
         match self.run_result(id, params) {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e.message) => {}
-            // Ink to Math opened the model panel, which already explains the same model-readiness problem.
-            Err(e) if id == "draw.inkToMath" && e.math_model && self.dialog.as_ref().is_some_and(|d| d.name() == "inkMathModel") => {}
+            // Only a menu-style call opens the Ink to Math model panel; programmatic `run` keeps
+            // the typed error without changing the active dialog.
+            Err(e) if id == "draw.inkToMath" && e.math_panel.is_some() => {
+                if let Some(panel) = e.math_panel
+                    && self.dialog.as_ref().is_none_or(|d| d.name() != "inkMathModel")
+                {
+                    self.open_dialog("inkMathModel", panel);
+                }
+            }
             Err(e) => self.alert(e.message),
             Ok(_) => {}
         }
@@ -611,11 +622,11 @@ impl SheetApp {
     }
 }
 
-/// A command failure for the UI: the message to show, plus whether Ink to Math failed with a
-/// typed model-readiness error (its panel already shows that reason).
+/// A command failure for the UI: the message to show, plus the model-panel parameters when
+/// Ink to Math failed with a typed model-readiness error.
 struct CommandError {
     message: String,
-    math_model: bool,
+    math_panel: Option<Json>,
 }
 
 impl CommandError {
@@ -626,6 +637,6 @@ impl CommandError {
 
 impl From<String> for CommandError {
     fn from(message: String) -> Self {
-        Self { message, math_model: false }
+        Self { message, math_panel: None }
     }
 }

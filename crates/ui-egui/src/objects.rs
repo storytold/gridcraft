@@ -251,6 +251,8 @@ mod tests {
         app.select_object_id(Some(ink));
 
         assert!(app.run("draw.inkToMath", json!({"id": ink})).is_err());
+        assert!(app.dialog.is_none(), "programmatic calls do not open the model panel");
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
         assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("inkMathModel"));
         let sheet = app.session.active().unwrap().wb.active().unwrap();
         assert_eq!(sheet.shapes.len(), 1);
@@ -300,7 +302,7 @@ mod tests {
         let services = crate::Services { math_model_dir: Some(missing), ..Default::default() };
         let mut app = SheetApp::new(session, services);
         app.select_object_id(Some(ink));
-        assert!(app.run("draw.inkToMath", json!({"id": ink})).is_err());
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
         assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("inkMathModel"));
         assert!(app.message.is_none());
 
@@ -323,7 +325,7 @@ mod tests {
         let mut app = SheetApp::new(session, services);
         app.select_object_id(Some(ink));
 
-        assert!(app.run("draw.inkToMath", json!({"id": ink})).is_err());
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
         assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("inkMathModel"));
         assert!(app.message.is_none(), "the model panel explains the first error");
 

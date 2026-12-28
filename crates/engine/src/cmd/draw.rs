@@ -4,7 +4,6 @@ use gridcraft_core::CellRef;
 use gridcraft_model::{Anchor, AnchorMode, Color, Shape, ShapeKind};
 use serde_json::{Value as Json, json};
 
-use crate::UiRequest;
 use crate::ink_math::{self, MathRecognizeError};
 
 use super::{CommandSpec, EngineError, PROTECTED, Result, Session, bad, bool_param, cmd, edit, f64_param, has_doc, ok, str_param, u32_param};
@@ -194,14 +193,12 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
     let source = ink_source(s, p, CMD)?;
     let Some(recognizer) = s.math_recognizer().cloned() else {
         let folder = ink_math::session_model_folder(s);
-        ask_for_model(s, &folder, "This host has no local handwriting math recognizer installed, so Ink to Math can't convert ink here.");
         return Err(EngineError::MathRecognizerUnavailable { folder });
     };
     let status = recognizer.status();
     if !status.ready {
         let folder = status.folder_display();
         let problem = status.problem_text();
-        ask_for_model(s, &folder, &problem);
         return Err(EngineError::MathModelMissing { folder, problem });
     }
     let raster = ink_math::rasterise(&source.points).map_err(|e| bad(CMD, e))?;
@@ -214,7 +211,6 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
             return Err(bad(CMD, format!("the handwriting math model couldn't read the ink: {m}")));
         }
         Err(MathRecognizeError::ModelNotReady { folder, problem }) => {
-            ask_for_model(s, &folder, &problem);
             return Err(EngineError::MathModelMissing { folder, problem });
         }
     };
@@ -254,11 +250,6 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
         sh.shapes.push(equation);
         Ok(json!({"equation": id, "latex": latex, "model": model_name}))
     })
-}
-
-/// Opens the model panel with the folder a person needs to fill in.
-fn ask_for_model(s: &mut Session, folder: &str, reason: &str) {
-    s.ui_requests.push(UiRequest::Dialog("inkMathModel".into(), json!({"folder": folder, "reason": reason})));
 }
 
 /// Validates and detaches the ink a conversion reads: `{id}` (the selected stroke), `{points}`

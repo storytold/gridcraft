@@ -685,6 +685,13 @@ impl Machine {
             f.next += 1;
         }
         let mut r = self.exec(s, &path, st);
+        if r.is_ok() && self.clock.elapsed_ms().is_some_and(|ms| ms > self.time_limit_ms) {
+            r = Err(StepError::new(
+                &path,
+                None,
+                format!("The macro ran longer than {} seconds and was stopped.", (self.time_limit_ms / 1000.0).round()),
+            ));
+        }
         if let Err(e) = r.as_mut() {
             e.wrote_files.clone_from(&self.wrote_files);
             self.frames.clear();

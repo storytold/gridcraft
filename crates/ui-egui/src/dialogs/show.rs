@@ -261,11 +261,13 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     });
                 }
                 "inkMathModel" => {
-                    let folder = d.values.get("folder").and_then(Json::as_str).unwrap_or_default().to_string();
+                    let dialog_folder = d.values.get("folder").and_then(Json::as_str).unwrap_or_default().to_string();
+                    let folder = app.session.math_model_dir().map(|p| p.display().to_string()).unwrap_or(dialog_folder);
                     let reason = d.values.get("reason").and_then(Json::as_str).unwrap_or_default().to_string();
-                    // Only a host that supplies local repair steps (the desktop adapter) names a
-                    // model folder and install steps; other hosts show their readiness reason.
+                    // A host that supplies local repair steps (the desktop adapter) or names a
+                    // model folder shows it; install steps stay conditional on the adapter.
                     let setup = app.session.math_recognizer().and_then(|recognizer| recognizer.setup_help());
+                    let has_folder = app.session.math_model_dir().is_some() || setup.is_some();
                     if setup.is_some() {
                         ui.label(app.ui.language.tr("Ink to Math uses a local handwriting math model. GridCraft never downloads model weights at startup; the recognizer only talks to a loopback server on this machine."));
                         ui.add_space(6.0);
@@ -274,13 +276,15 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         ui.label(egui::RichText::new(reason).color(crate::theme::Tokens::get(ui.ctx()).text_dim));
                         ui.add_space(6.0);
                     }
-                    if let Some(setup) = setup {
+                    if has_folder {
                         ui.label(egui::RichText::new(app.ui.language.tr("Model folder")).strong());
                         ui.add(egui::Label::new(egui::RichText::new(folder.as_str()).monospace()).wrap());
                         if !folder.is_empty() && ui.button(app.ui.language.tr("Copy Folder Path")).clicked() {
                             ui.ctx().copy_text(folder.clone());
                         }
                         ui.add_space(6.0);
+                    }
+                    if let Some(setup) = setup {
                         ui.label(app.ui.language.tr(setup));
                         ui.add_space(6.0);
                     }
@@ -845,9 +849,12 @@ mod tests {
             }
         }
 
-        let panel = |recognizer: Option<std::sync::Arc<dyn MathRecognizer>>| {
+        let panel = |folder: Option<&str>, recognizer: Option<std::sync::Arc<dyn MathRecognizer>>| {
             let mut session = gridcraft_engine::Session::new();
             session.new_workbook();
+            if let Some(folder) = folder {
+                session.set_math_model_dir(Some(std::path::PathBuf::from(folder)));
+            }
             if let Some(recognizer) = recognizer {
                 session.set_math_recognizer(Some(recognizer));
             }
@@ -864,12 +871,16 @@ mod tests {
             h
         };
 
-        let web = panel(None);
+        let web = panel(None, None);
         assert!(web.query_by_label("the model folder is empty").is_some(), "the host's reason is shown");
-        assert!(web.query_by_label("Model folder").is_none(), "no desktop folder instructions without an adapter");
+        assert!(web.query_by_label("Model folder").is_none(), "no desktop folder instructions without a model folder");
         assert!(web.query_by_label_contains("Install Qwen3VL").is_none(), "no desktop install steps on the web");
 
-        let desktop = panel(Some(std::sync::Arc::new(Adapter(Some("Install the GGUF pair here.")))));
+        let folder_only = panel(Some("/models/qwen3-vl"), None);
+        assert!(folder_only.query_by_label("Model folder").is_some(), "a host that names a model folder shows it");
+        assert!(folder_only.query_by_label_contains("Install Qwen3VL").is_none(), "install steps need the adapter");
+
+        let desktop = panel(Some("/models/qwen3-vl"), Some(std::sync::Arc::new(Adapter(Some("Install the GGUF pair here.")))));
         assert!(desktop.query_by_label("Model folder").is_some(), "the adapter shows its folder");
         assert!(desktop.query_by_label("Install the GGUF pair here.").is_some(), "the adapter's setup steps are shown");
     }

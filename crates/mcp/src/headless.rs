@@ -33,11 +33,11 @@ impl Headless {
         Self::with_session(session)
     }
 
-    /// A session wrapping an existing one (e.g. with a file already open). A headless session
-    /// installs the local Ink to Math adapter by default, so installing the model repairs it.
+    /// A session wrapping an existing one (e.g. with a file already open). The local Ink to Math
+    /// adapter is installed only when the host explicitly sets `GRIDCRAFT_INK_MATH_MODEL_DIR`, so
+    /// an MCP command grant does not implicitly grant inference service use.
     pub fn with_session(mut session: Session) -> Self {
-        let default_root = crate::agents::settings_dir().map(|dir| dir.join("models"));
-        gridcraft_vlm::install_default(&mut session, default_root);
+        gridcraft_vlm::install_default(&mut session, None);
         Self { session, roots: None }
     }
 

@@ -69,6 +69,10 @@ fn denied_script_step(id: &str, params: &Json) -> Option<String> {
     if id.starts_with("window.") || matches!(id, "view.switchWindows" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow") {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }
+    // The recognizer is a host service outside the workbook (it may send the ink to a server).
+    if id == "draw.inkToMath" {
+        return Some(format!("scripts can't run `{id}`: it sends handwriting to the host recognizer, outside the workbook"));
+    }
     if params.get("path").is_some() {
         return Some(format!("scripts can't pass a file `path` to `{id}`"));
     }

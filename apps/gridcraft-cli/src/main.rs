@@ -203,11 +203,10 @@ fn exec(s: &mut Session, id: &str, params: Value) -> Result<Value, String> {
     r
 }
 
-/// Installs the local Ink to Math adapter on a headless session, as the desktop app does; the
-/// model root is `GRIDCRAFT_INK_MATH_MODEL_DIR` or the shared settings folder's `models`.
+/// Installs the local Ink to Math adapter on a headless session when the host explicitly opts in
+/// with `GRIDCRAFT_INK_MATH_MODEL_DIR`.
 fn math_ready(mut s: Session) -> Session {
-    let default_root = gridcraft_mcp::agents::settings_dir().map(|dir| dir.join("models"));
-    gridcraft_vlm::install_default(&mut s, default_root);
+    gridcraft_vlm::install_default(&mut s, None);
     s
 }
 

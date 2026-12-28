@@ -2541,10 +2541,51 @@ fn checking_a_macro_does_not_call_the_ink_to_math_recognizer() {
     s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
     let calls = Arc::new(Counting(AtomicUsize::new(0)));
     s.set_math_recognizer(Some(calls.clone()));
-    put(&mut s, json!({"name": "Math", "steps": [{"command": "draw.inkToMath", "params": {}}]}));
+    put(&mut s, json!({"name": "Math", "permissions": ["draw.inkToMath"], "steps": [{"command": "draw.inkToMath", "params": {}}]}));
     let before = s.doc().unwrap().wb.clone();
     let c = s.execute("macro.check", json!({"name": "Math"})).unwrap();
     assert_eq!(calls.0.load(Ordering::SeqCst), 0, "Check must not send the handwriting to the recognizer: {c}");
-    assert_eq!(c["footprint"]["partial"]["reason"], json!("draw.inkToMath can't be previewed"), "{c}");
+    assert!(
+        c["needsApproval"]
+            .as_array()
+            .is_some_and(|asks| asks.iter().any(|ask| ask.as_str().is_some_and(|a| a.contains("draw.inkToMath") && a.contains("recognizer")))),
+        "Check asks for inference permission before running anything: {c}"
+    );
     assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "Check must leave the workbook unchanged");
+}
+
+#[test]
+fn a_stored_script_cannot_use_ink_to_math() {
+    let mut s = s();
+    s.execute("automate.newScript", json!({"name": "Math", "commands": [{"command": "draw.inkToMath", "params": {}}]})).unwrap();
+    let err = s.execute("automate.runScript", json!({"name": "Math", "trusted": true})).unwrap_err().to_string();
+    assert!(err.contains("sends handwriting to the host recognizer"), "{err}");
+}
+
+#[test]
+fn macro_time_limit_is_checked_after_a_slow_step() {
+    use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
+
+    struct Slow;
+    impl MathRecognizer for Slow {
+        fn model_name(&self) -> String {
+            "Slow".into()
+        }
+        fn status(&self) -> MathModelStatus {
+            MathModelStatus::ready("Slow", None)
+        }
+        fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            Ok("x".into())
+        }
+    }
+
+    let mut s = s();
+    s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
+    s.set_math_recognizer(Some(Arc::new(Slow)));
+    put(&mut s, json!({"name": "Slow", "permissions": ["draw.inkToMath"], "steps": [{"command": "draw.inkToMath", "params": {}}]}));
+    let before = s.doc().unwrap().wb.clone();
+    let err = s.execute("macro.run", json!({"name": "Slow", "timeLimit": 1, "approve": true, "overwrite": true})).unwrap_err().to_string();
+    assert!(err.contains("ran longer than"), "{err}");
+    assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "the slow step is rolled back");
 }

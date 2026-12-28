@@ -72,6 +72,8 @@ pub fn macro_policy(id: &str, params: &Json, trust: Trust) -> Policy {
         Policy::Deny((*why).into())
     } else if READS_FILES.contains(&id) && has_path {
         Policy::NeedsPermission("reads a file".into())
+    } else if id == "draw.inkToMath" {
+        Policy::NeedsPermission("sends ink to the handwriting recognizer".into())
     } else {
         Policy::Allow
     };
@@ -81,11 +83,14 @@ pub fn macro_policy(id: &str, params: &Json, trust: Trust) -> Policy {
     }
 }
 
-/// Whether the footprint dry run can preview a command. Solver can take long and Ink to Math
-/// sends the handwriting to a host recognizer (possibly a network request), so a dry run stops
-/// before them and reports the footprint as partial.
+/// Whether the footprint dry run can preview a command. Solver can take long, so a dry run stops
+/// before it and reports the footprint as partial.
 pub fn previewable(id: &str) -> bool {
-    !matches!(id, "data.solver" | "draw.inkToMath")
+    // Ink to Math sends the handwriting to a host recognizer (possibly a network request).
+    if id == "draw.inkToMath" {
+        return false;
+    }
+    id != "data.solver"
 }
 
 #[cfg(test)]
@@ -139,13 +144,16 @@ mod tests {
             assert_eq!(macro_policy(id, &none, Trust::Local), Policy::Allow, "{id}");
             assert!(matches!(macro_policy(id, &none, Trust::FromFile), Policy::Ask(_)), "{id}");
         }
-        assert!(!previewable("data.solver") && !previewable("draw.inkToMath") && previewable("cell.set"));
+        assert!(!previewable("data.solver") && previewable("cell.set"));
+        assert!(!previewable("draw.inkToMath"));
+        assert!(matches!(macro_policy("draw.inkToMath", &none, Trust::Local), Policy::NeedsPermission(_)));
     }
 
     #[test]
     fn every_listed_command_exists() {
-        for id in ALLOWED.iter().chain(READS_FILES).chain(EXPORTS).chain(DENIED.iter().map(|(id, _)| id)).chain(&["data.solver", "draw.inkToMath"]) {
+        for id in ALLOWED.iter().chain(READS_FILES).chain(EXPORTS).chain(DENIED.iter().map(|(id, _)| id)).chain(&["data.solver"]) {
             assert!(crate::find_command(id).is_some(), "{id}");
         }
+        assert!(crate::find_command("draw.inkToMath").is_some());
     }
 }

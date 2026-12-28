@@ -33,7 +33,8 @@ pub fn model_dir(root: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// Installs the local adapter on a headless session that has no recognizer yet, and names its
-/// model folder for the model panel. `default` is the host's `models` folder.
+/// model folder for the model panel. `default` is the host's `models` folder; a headless caller
+/// passes `None` so only an explicit `GRIDCRAFT_INK_MATH_MODEL_DIR` opts in to inference.
 pub fn install_default(session: &mut Session, default: Option<PathBuf>) {
     let root = model_root(default);
     if session.math_model_dir().is_none() {
@@ -178,14 +179,17 @@ fn map_vlm_error(endpoint: &str, folder: &Path, result: Result<String, VlmError>
     }
 }
 
-/// The loopback transport: ureq with environment proxies explicitly disabled, so a configured
-/// `HTTP_PROXY`/`ALL_PROXY` can never receive the ink image.
+/// The loopback transport: ureq with environment proxies explicitly disabled and no redirects,
+/// so a configured `HTTP_PROXY`/`ALL_PROXY` cannot receive the ink image and a redirect cannot
+/// send the request off the configured loopback origin. The endpoint is the person's own
+/// loopback llama-server; llama.cpp exposes no authenticated identity to verify beyond that.
 #[derive(Clone, Copy, Debug, Default)]
 struct LoopbackClient;
 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
+        .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_send_request(Some(Duration::from_secs(30)))
         .timeout_send_body(Some(Duration::from_secs(60)))
@@ -220,8 +224,23 @@ impl HttpClient for LoopbackClient {
 mod tests {
     use super::*;
 
+    /// Tests that bind loopback ports run one at a time, so a just-freed port cannot be taken by
+    /// another test in this module before the stopped-server assertion runs.
+    static PORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn port_guard() -> std::sync::MutexGuard<'static, ()> {
+        PORT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[test]
+    fn loopback_agent_disables_proxies_and_redirects() {
+        let agent = agent();
+        assert!(agent.config().proxy().is_none(), "environment proxies are ignored");
+        assert_eq!(agent.config().max_redirects(), 0, "redirects cannot leave the loopback origin");
+    }
+
     #[test]
     fn endpoint_probe_distinguishes_a_running_loopback_server() {
+        let _guard = port_guard();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
         let port = listener.local_addr().expect("address").port();
         let endpoint = format!("http://127.0.0.1:{port}/v1");
@@ -269,6 +288,7 @@ mod tests {
     fn recognize_rechecks_model_files_after_an_earlier_ready_status() {
         use std::sync::atomic::Ordering;
 
+        let _guard = port_guard();
         let bytes = b"model bytes";
         let manifest = craft_ai_vlm::ModelManifest {
             id: "tiny-model".into(),
@@ -311,6 +331,8 @@ mod tests {
     fn loopback_client_ignores_environment_proxies() {
         use std::io::{Read, Write};
         use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _guard = port_guard();
 
         if std::env::var_os("GRIDCRAFT_VLM_PROXY_CHILD").is_some() {
             let target = std::net::TcpListener::bind("127.0.0.1:0").expect("target listener");
