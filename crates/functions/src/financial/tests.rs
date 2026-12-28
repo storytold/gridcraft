@@ -574,6 +574,23 @@ fn securities() {
     close_tol(ev("YIELD", vec![d(2008, 2, 15), d(2008, 6, 15), n(0.05), n(pv), n(100.0), n(2.0)]), 0.04, 1e-9);
 }
 
+/// The year of the accrued interest also measures the rest of the term under actual/actual, however
+/// long the years up to maturity are (#4054).
+#[test]
+fn maturity_securities_use_the_accrual_year_for_all_actual_day_counts() {
+    // 73 days accrued in 2023, then 991 days to maturity including a leap day.
+    let (s, m, i) = (d(2023, 3, 15), d(2025, 11, 30), d(2023, 1, 1));
+    let price = (100.0 + 5.0 * 1064.0 / 365.0) / (1.0 + 0.04 * 991.0 / 365.0) - 5.0 * 73.0 / 365.0;
+    close_tol(ev("PRICEMAT", vec![s.clone(), m.clone(), i.clone(), n(0.05), n(0.04), n(1.0)]), price, 1e-12);
+    // At a price of 100 the buyer pays 101 with the accrued interest and earns 5 a year on it.
+    close_tol(ev("YIELDMAT", vec![s, m, i, n(0.05), n(100.0), n(1.0)]), 5.0 / 101.0, 1e-12);
+
+    // 547 days accrued over 2023 and 2024, whose average year is 365.5 days; 184 days are left.
+    let (s, m, i) = (d(2024, 7, 1), d(2025, 1, 1), d(2023, 1, 1));
+    let price = (100.0 + 5.0 * 731.0 / 365.5) / (1.0 + 0.04 * 184.0 / 365.5) - 5.0 * 547.0 / 365.5;
+    close_tol(ev("PRICEMAT", vec![s, m, i, n(0.05), n(0.04), n(1.0)]), price, 1e-12);
+}
+
 /// Under US 30/360 the settlement-to-maturity interval is the issue-to-maturity count less the
 /// issue-to-settlement count, so a 30th-to-31st span still counts one day (issue #4093).
 #[test]
