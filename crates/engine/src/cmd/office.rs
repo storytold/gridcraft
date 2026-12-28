@@ -115,17 +115,29 @@ pub(crate) fn restore_settings(backup: &SettingsBackup) {
     }
 }
 
-/// Worksheets added without a name, per open workbook: the library's token → the name given.
-fn added_store() -> &'static std::sync::Mutex<HashMap<(u64, String), String>> {
-    static S: std::sync::LazyLock<std::sync::Mutex<HashMap<(u64, String), String>>> = std::sync::LazyLock::new(Default::default);
+/// Worksheets added without a name, per open workbook: the library's token → (sheet uid, name).
+fn added_store() -> &'static std::sync::Mutex<HashMap<(u64, String), (u64, String)>> {
+    static S: std::sync::LazyLock<std::sync::Mutex<HashMap<(u64, String), (u64, String)>>> = std::sync::LazyLock::new(Default::default);
     &S
+}
+
+/// Releases the Office stores of a workbook that is closing.
+pub(crate) fn release_workbook(uid: u64) {
+    match added_store().lock() {
+        Ok(mut store) => store.retain(|(u, _), _| *u != uid),
+        Err(p) => p.into_inner().retain(|(u, _), _| *u != uid),
+    }
+    match settings_store().lock() {
+        Ok(mut store) => store.retain(|(u, _), _| *u != uid),
+        Err(p) => p.into_inner().retain(|(u, _), _| *u != uid),
+    }
 }
 
 /// Most tokens kept (they are only needed while the add-in's proxy lives).
 const MAX_ADDED: usize = 10_000;
 
 /// The token store, for a macro call that must undo token renames when its whole call fails.
-pub(crate) fn token_store_snapshot() -> HashMap<(u64, String), String> {
+pub(crate) fn token_store_snapshot() -> HashMap<(u64, String), (u64, String)> {
     match added_store().lock() {
         Ok(g) => g.clone(),
         Err(p) => p.into_inner().clone(),
@@ -133,7 +145,7 @@ pub(crate) fn token_store_snapshot() -> HashMap<(u64, String), String> {
 }
 
 /// Puts the token store back after a failed macro call.
-pub(crate) fn restore_token_store(snapshot: HashMap<(u64, String), String>) {
+pub(crate) fn restore_token_store(snapshot: HashMap<(u64, String), (u64, String)>) {
     match added_store().lock() {
         Ok(mut g) => *g = snapshot,
         Err(p) => *p.into_inner() = snapshot,
@@ -167,14 +179,14 @@ fn can_remember(s: &Session, token: &str) -> bool {
     store.len() < MAX_ADDED || store.contains_key(&(uid, key))
 }
 
-fn remember_added(s: &Session, token: &str, name: &str) {
+fn remember_added(s: &Session, token: &str, name: &str, sheet_uid: u64) {
     let uid = s.active().map(|d| d.uid).unwrap_or(0);
     let key = token.chars().take(64).collect::<String>();
     let mut store = match added_store().lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    store.insert((uid, key.clone()), name.to_string());
+    store.insert((uid, key.clone()), (sheet_uid, name.to_string()));
     ADDED_IN_BATCH.with(|b| b.borrow_mut().push((uid, key)));
 }
 
@@ -204,7 +216,7 @@ fn stage_settings(addin: &str, all: Json) {
     });
 }
 
-fn added_name(s: &Session, token: &str) -> Option<String> {
+fn added_entry(s: &Session, token: &str) -> Option<(u64, String)> {
     let uid = s.active().map(|d| d.uid).unwrap_or(0);
     let store = match added_store().lock() {
         Ok(g) => g,
@@ -221,9 +233,9 @@ fn renamed(s: &Session, old: &str, new: &str) {
         Err(p) => p.into_inner(),
     };
     let mut changed = Vec::new();
-    for (key, name) in store.iter_mut() {
-        if key.0 == uid && name == old {
-            *name = new.to_string();
+    for (key, value) in store.iter_mut() {
+        if key.0 == uid && value.1 == old {
+            value.1 = new.to_string();
             changed.push(key.clone());
         }
     }
@@ -248,10 +260,10 @@ fn drop_renamed_in_batch(s: &Session) {
         if u != uid {
             continue;
         }
-        if let Some(name) = store.get_mut(&key)
-            && name == &new
+        if let Some(value) = store.get_mut(&key)
+            && value.1 == new
         {
-            *name = old;
+            value.1 = old;
         }
     }
 }
@@ -519,9 +531,11 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
             (Obj::Worksheets, Step::Method { m, .. }) if m == "getActiveWorksheet" => Obj::Worksheet(active_sheet(s)),
             (Obj::Worksheets, Step::Method { m, a }) if m == "getAdded" => {
                 let token = arg_str(a, 0).ok_or_else(|| invalid("getAdded needs a token"))?;
-                let name = added_name(s, token).ok_or_else(|| OfficeError("ItemNotFound", "the added worksheet is gone".into()))?;
-                let i =
-                    sheet_names(s).iter().position(|n| *n == name).ok_or_else(|| OfficeError("ItemNotFound", format!("no worksheet `{name}`")))?;
+                let (sheet_uid, name) = added_entry(s, token).ok_or_else(|| OfficeError("ItemNotFound", "the added worksheet is gone".into()))?;
+                let i = s
+                    .active()
+                    .and_then(|d| d.wb.sheets.iter().position(|sh| sh.uid.get() == sheet_uid))
+                    .ok_or_else(|| OfficeError("ItemNotFound", format!("no worksheet `{name}`")))?;
                 Obj::Worksheet(i)
             }
             (Obj::Worksheets, Step::Method { m, a }) if m == "getItem" => {
@@ -1167,6 +1181,11 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
                 }
             }
             let name = out.get("name").and_then(Json::as_str).unwrap_or_default().to_string();
+            let sheet_uid = out
+                .get("index")
+                .and_then(Json::as_u64)
+                .and_then(|i| s.active().and_then(|d| d.wb.sheets.get(i as usize)).map(|sh| sh.uid.get()))
+                .unwrap_or(0);
             // The library's proxy for an unnamed worksheet finds it by this token (`getAdded`).
             let token = args.get(1).and_then(|o| o.get("token")).and_then(Json::as_str);
             if let Some(token) = token
@@ -1175,7 +1194,7 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
                 return Err(OfficeError("GeneralException", "too many worksheet aliases are registered".into()));
             }
             if let Some(token) = token {
-                remember_added(s, token, &name);
+                remember_added(s, token, &name, sheet_uid);
             }
             Ok(json!({"name": name}))
         }
@@ -1217,7 +1236,7 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
         (Obj::Names, "add") => {
             let name = arg_str(args, 0).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| invalid("names.add needs a name"))?;
             let formula = arg_str(args, 1).ok_or_else(|| invalid("names.add needs a formula"))?;
-            let mut params = json!({"name": name, "refersTo": formula});
+            let mut params = json!({"name": name, "refersTo": formula, "relative": false});
             if let Some(comment) = arg_str(args, 2).filter(|c| !c.is_empty()) {
                 params["comment"] = json!(comment);
             }
