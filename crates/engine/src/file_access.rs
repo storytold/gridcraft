@@ -2,7 +2,7 @@
 //!
 //! Adapted from Isaac Levine's PR #480 (20bc9432a773689698190e0b32067a7863e0cf22).
 //!
-//! `gridcraft-cli mcp --headless --automation-read-root <dir> --automation-write-root <dir>`
+//! `gridcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>`
 //! confines the files an agent's commands reach (in the open window, the agent folders of its
 //! Agents page apply instead). [`AutomationRoots`] holds the two folders. While they are in
 //! force, every document open and save applies their read or write policy. The checks sit behind
@@ -651,6 +651,21 @@ mod tests {
         assert!(result.is_err());
         assert!(std::fs::symlink_metadata(&alias).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(target).unwrap(), "inside sentinel");
+    }
+
+    /// An inside-root symlink to a sibling folder still saves while roots are active.
+    #[cfg(unix)]
+    #[test]
+    fn confined_save_through_an_inside_sibling_symlink_succeeds() {
+        let (base, roots) = folders("inside-sibling-alias");
+        std::fs::create_dir_all(base.join("out/sub")).unwrap();
+        let target = base.join("out/target.xlsx");
+        std::fs::write(&target, "original target").unwrap();
+        let alias = base.join("out/sub/book.xlsx");
+        std::os::unix::fs::symlink("../target.xlsx", &alias).unwrap();
+        confine(Some(&roots), || crate::io::write_file(alias.to_str().unwrap(), b"new saved copy")).unwrap();
+        assert_eq!(std::fs::read(&alias).unwrap(), b"new saved copy");
+        assert_eq!(std::fs::read(&target).unwrap(), b"original target");
     }
 
     /// Ordinary inside-pointing links remain usable after resolving them to root-relative names.

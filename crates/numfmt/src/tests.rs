@@ -1270,3 +1270,11 @@ fn date_override_renders_the_dax_calendar_date_with_the_selected_format() {
     let date_only = NumberFormat::parse("dd/mm/yyyy");
     assert_eq!(format_value_selecting_date(&Value::Number(1.5), &date_only, S, 1.5, (1899, 12, 31)).text, "31/12/1899");
 }
+
+#[test]
+fn date_override_carries_a_rounded_midnight_into_the_next_day() {
+    let fmt = NumberFormat::parse("yyyy-mm-dd hh:mm:ss");
+    let serial = 1.0 - 0.25 / 86_400.0;
+    let out = format_value_selecting_date(&Value::Number(serial), &fmt, S, serial, (1899, 12, 30));
+    assert_eq!(out.text, "1899-12-31 00:00:00");
+}

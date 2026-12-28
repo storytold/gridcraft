@@ -8,15 +8,16 @@ Two backends:
 
 | Mode | Command | What it drives |
 |---|---|---|
-| Headless (default) | `gridcraft-cli mcp [--in book.xlsx \| --sample budget]` | An in-process engine session — no window. |
-| Remote | `gridcraft-cli mcp --connect 7979` | A running app started with `gridcraft --control 7979` (TCP JSON lines on `127.0.0.1`, authenticated with the app's token: it is read from the app's token file or `GRIDCRAFT_CONTROL_TOKEN`, see [`control-protocol.md`](control-protocol.md)). |
+| Headless (default) | `gridcraft-cli mcp --automation-read-root DIR --automation-write-root DIR [--in book.xlsx \| --sample budget]` | An in-process engine session — no window, with file access confined to the two roots. |
+
+Both root flags are required: the server refuses to start without them, and refuses reads or writes
+outside the selected folders. `--connect` is not accepted because it cannot enforce those roots in
+the desktop app; use `gridcraft-cli send 7979 …` for control-channel requests to a running app.
 
 ## Claude Code
 
 ```sh
-claude mcp add gridcraft -- gridcraft-cli mcp
-# or drive the desktop app you are looking at:
-claude mcp add gridcraft-app -- gridcraft-cli mcp --connect 7979
+claude mcp add gridcraft -- gridcraft-cli mcp --automation-read-root /path/to/work --automation-write-root /path/to/work
 ```
 
 JSON config (`.mcp.json`, Claude Desktop, other clients):
@@ -26,14 +27,13 @@ JSON config (`.mcp.json`, Claude Desktop, other clients):
   "mcpServers": {
     "gridcraft": {
       "command": "gridcraft-cli",
-      "args": ["mcp"]
+      "args": ["mcp", "--automation-read-root", "/path/to/work", "--automation-write-root", "/path/to/work"]
     }
   }
 }
 ```
 
-Use `"args": ["mcp", "--connect", "7979"]` for the desktop app, or `["mcp", "--in", "/path/book.xlsx"]` to start
-with a file open.
+Add `"--in", "/path/to/work/book.xlsx"` to start with a file open (it must lie inside the read root).
 
 ## Tools
 
@@ -55,7 +55,7 @@ with a file open.
 | `filter` | `column`, `range?`, `values?`, `custom?`, `top?`, `blanks?`, `clear?` | `data.filterBy` (turns AutoFilter on when needed). |
 | `open_workbook` / `save_workbook` / `new_workbook` | `path` / `path?` / `sample?` | Files (`.xlsx`, `.csv`, `.tsv`, `.json`, `.html`). |
 | `undo` / `redo` | `steps?` | History. |
-| `screenshot` | `path` | PNG of the window (Remote only). |
+| `screenshot` | `path` | PNG of the window (desktop window only; the headless server has no window). |
 | `list_functions` | `search?`, `category?` | Worksheet functions with signatures. |
 
 Every tool that acts on a workbook (all but `list_commands`, `list_functions`, `list_windows`, `open_workbook`,

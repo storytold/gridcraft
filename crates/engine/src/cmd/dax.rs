@@ -650,7 +650,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         if *serial < 0.0 {
             return number_text(*serial);
         }
-        return match dax_datetime(*serial) {
+        return match dax_datetime(serial.floor()) {
             Some(dt) => {
                 format_value_selecting_date(&CoreValue::Number(*serial), &number_format, DateSystem::D1900, *serial, (dt.year, dt.month, dt.day)).text
             }
@@ -762,7 +762,8 @@ fn decrease_decimal(head: &mut String) {
 /// Excel's Increase/Decrease Decimal on a format code: `delta` places more (or fewer), the rest of
 /// the format (currency sign, thousands separator, percent sign) unchanged.
 fn adjust_decimals(format: &str, delta: i32) -> String {
-    let code = preset_code(format).unwrap_or(format).to_string();
+    // `General` has no numeric skeleton; adjust the default two-decimal code like an absent format.
+    let code = if format.eq_ignore_ascii_case("General") { "0.00" } else { preset_code(format).unwrap_or(format) }.to_string();
     let first_end = code.find(';').unwrap_or(code.len());
     let (head, tail) = code.split_at(first_end);
     let mut head = head.to_string();
@@ -1249,30 +1250,51 @@ fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<Str
 /// homed on it. Used when a formula cannot bind, so a broken formula that still names the
 /// measure blocks a rename or delete while an unrelated broken formula does not.
 fn references_measure(expr: &Expr, name: &str, model: &DataModel) -> bool {
-    let mut found = false;
-    expr.walk(&mut |node| {
-        if found {
-            return;
-        }
-        let ExprKind::Name(reference) = &node.kind else { return };
-        if !reference.name.text.eq_ignore_ascii_case(name) {
-            return;
-        }
-        if let Some(table) = &reference.table {
-            let Some(table_index) = model.table_index(&table.text) else { return };
-            if model.column_index(table_index, &reference.name.text).is_some() {
-                return;
+    fn walk(expr: &Expr, name: &str, model: &DataModel, vars: &[String]) -> bool {
+        match &expr.kind {
+            ExprKind::Name(reference) => {
+                if !reference.name.text.eq_ignore_ascii_case(name) {
+                    return false;
+                }
+                if let Some(table) = &reference.table {
+                    let Some(table_index) = model.table_index(&table.text) else { return false };
+                    if model.column_index(table_index, &reference.name.text).is_some() {
+                        return false;
+                    }
+                    return model
+                        .measure_index(&reference.name.text)
+                        .is_some_and(|index| model.measures[index].table.as_deref().and_then(|home| model.table_index(home)) == Some(table_index));
+                }
+                if reference.name.style == gridcraft_dax::NameStyle::Bracketed {
+                    return model.measure_index(&reference.name.text).is_some();
+                }
+                // Bare names resolve to variables first, then tables, then measures (binder order).
+                if vars.iter().any(|var| var.eq_ignore_ascii_case(&reference.name.text)) {
+                    return false;
+                }
+                if model.table_index(&reference.name.text).is_some() {
+                    return false;
+                }
+                model.measure_index(&reference.name.text).is_some()
             }
-            if let Some(index) = model.measure_index(&reference.name.text)
-                && model.measures[index].table.as_deref().and_then(|home| model.table_index(home)) == Some(table_index)
-            {
-                found = true;
+            ExprKind::Call(call) => call.args.iter().any(|arg| walk(arg, name, model, vars)),
+            ExprKind::Unary { expr, .. } => walk(expr, name, model, vars),
+            ExprKind::Binary { left, right, .. } => walk(left, name, model, vars) || walk(right, name, model, vars),
+            ExprKind::Table(items) | ExprKind::Tuple(items) => items.iter().any(|item| walk(item, name, model, vars)),
+            ExprKind::VarReturn { vars: declarations, body } => {
+                let mut scope = vars.to_vec();
+                for declaration in declarations {
+                    if walk(&declaration.expr, name, model, &scope) {
+                        return true;
+                    }
+                    scope.push(declaration.name.text.clone());
+                }
+                walk(body, name, model, &scope)
             }
-        } else {
-            found = true;
+            ExprKind::Literal(_) => false,
         }
-    });
-    found
+    }
+    walk(expr, name, model, &[])
 }
 
 fn dangling_reference_error(cmd: &str, action: &str, target: &str, dependent: &BTreeSet<String>) -> EngineError {
@@ -2664,6 +2686,9 @@ mod tests {
         s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.00E+00"})).expect("exponent format");
         let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase");
         assert_eq!(measure(&status, "Total")["format"], json!("0.000E+00"));
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "General"})).expect("General");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase from General");
+        assert_eq!(measure(&status, "Total")["format"], json!("0.000"), "General adjusts like an absent format");
         let long = format!("0.{}", "0".repeat(126));
         s.execute("dataModel.setFormat", json!({"name": "Total", "format": long})).expect("128-char format");
         let error = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect_err("over the limit");
@@ -3081,6 +3106,9 @@ mod tests {
         assert_eq!(display_scalar(&Scalar::DateTime(1.5), Some("dd/mm/yyyy hh:mm:ss")), "31/12/1899 12:00:00");
         assert_eq!(display_scalar(&Scalar::DateTime(1.0), Some("[>=2]yyyy-mm-dd;0.0")), "1.0");
         assert_eq!(display_scalar(&Scalar::DateTime(1.5), Some("[h]:mm")), "36:00");
+        // A value that rounds up to the next day carries the DAX calendar date with the clock.
+        let almost_one = 1.0 - 0.25 / 86_400.0;
+        assert_eq!(display_scalar(&Scalar::DateTime(almost_one), Some("yyyy-mm-dd hh:mm:ss")), "1899-12-31 00:00:00");
         // Numeric formats keep the serial and never reflect a negative date into a positive one.
         assert_eq!(display_scalar(&Scalar::DateTime(-1.0), Some("0.0")), "-1.0");
     }
@@ -3133,6 +3161,44 @@ mod tests {
         s.execute("dataModel.sortTable", json!({"table": "T", "column": "Value"})).expect("sort");
         let view = s.execute("dataModel.view", json!({"table": "T"})).expect("view");
         assert_eq!(view["row_numbers"], json!([0, 1]), "{view}");
+    }
+
+    /// A broken formula whose bare name is a local VAR does not reference the measure.
+    #[test]
+    fn a_broken_formula_local_variable_does_not_block_measure_edit() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"},
+                {"name":"Broken","formula":"VAR Total = 1 RETURN Total + SUM(Missing[Amount])","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.updateMeasure", json!({"name": "Total", "new_name": "Grand"})).expect("a local variable is not a reference");
+    }
+
+    /// A content-only no-op model edit still advances the revision, so rolling its group back
+    /// marks later revision-guarded journal entries as non-replayable.
+    #[test]
+    fn rollback_of_a_noop_model_edit_still_marks_revision_divergence() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+        }"#;
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let token = s.group_begin("No-op").unwrap();
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1"})).expect("add");
+        s.execute("dataModel.deleteMeasure", json!({"name": "Extra"})).expect("delete");
+        s.group_rollback(token).unwrap();
+        let revision = s.execute("dataModel.status", json!({})).unwrap()["revision"].as_u64().expect("revision");
+        s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "2", "revision": revision})).unwrap();
+        let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "dataModel.updateMeasure").unwrap();
+        assert!(record["requires"].as_array().unwrap().contains(&json!("revision")), "{record}");
     }
 
     /// A pivot's measure format applies only to value cells, not group-key cells.

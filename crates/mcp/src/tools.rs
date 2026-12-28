@@ -388,7 +388,8 @@ fn base_tool_definitions() -> Vec<Value> {
         tool(
             "screenshot",
             "Screenshot",
-            "Save a PNG screenshot of the GridCraft window to `path`. Desktop app only (`gridcraft-cli mcp --connect 7979`).",
+            "Save a PNG screenshot of the GridCraft window to `path`. Needs the GridCraft desktop window; the headless MCP server \
+             is confined to --automation-read-root and --automation-write-root and has no window.",
             obj(json!({"path": string("Output PNG path")}), &["path"]),
             true,
         ),

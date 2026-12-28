@@ -283,7 +283,8 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
                 } else {
                     "The command's target changed while the question was open, so nothing ran. Try it again to see the current state."
                 };
-                app.message = Some((q.title.clone(), why.into()));
+                let text = app.ui.language.tr(why).to_string();
+                app.message = Some((q.title.clone(), text));
                 return;
             }
             let mut params = q.params.clone();

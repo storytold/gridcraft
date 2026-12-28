@@ -2801,6 +2801,57 @@ fn a_macro_cannot_load_a_model_file_without_file_permission() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A successful macro wrapper is audit-only while its nested model edits are the executable
+/// journal records; replaying those records applies the edit once.
+#[test]
+fn a_macro_wrapper_is_audit_only_beside_its_nested_model_edits() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    put(
+        &mut s,
+        json!({"name": "Add", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "dataModel.addMeasure", "params": {"name": "Extra", "formula": "1"}}
+        ]}),
+    );
+    let start = s.journal.len();
+    s.execute("macro.run", json!({"name": "Add"})).unwrap();
+    let records = s.journal_records();
+    let wrapper = records.iter().rev().find(|r| r["command"] == "macro.run").expect("wrapper record");
+    assert_eq!(wrapper["replayable"], json!(false), "{wrapper}");
+    assert!(wrapper["requires"].as_array().unwrap().contains(&json!("macro")), "{wrapper}");
+    let nested: Vec<_> = records[start..].iter().filter(|r| r["command"] == "dataModel.addMeasure").collect();
+    assert_eq!(nested.len(), 1);
+    assert_eq!(nested[0]["replayable"], json!(true), "{nested:?}");
+    let mut replay = crate::Session::new();
+    replay.new_workbook();
+    replay.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    for record in records[start..].iter().filter(|record| record["replayable"] == json!(true)) {
+        replay.execute(record["command"].as_str().unwrap(), record["params"].clone()).unwrap();
+    }
+    let status = replay.execute("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["measures"].as_array().unwrap().iter().filter(|m| m["name"] == json!("Extra")).count(), 1);
+}
+
+/// A persistent file export is not marked rolled back when its enclosing group rolls back.
+#[test]
+fn a_rolled_back_group_does_not_discard_a_file_export() {
+    let dir = std::env::temp_dir().join(format!("gc-export-rollback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let token = s.group_begin("Export").unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    s.group_rollback(token).unwrap();
+    let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert!(
+        !record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("rollback"))),
+        "the file stayed written: {record}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A debugger model edit is pending while the run is paused, rolled back when the user stops
 /// without Keep, and replayable once Keep commits it; the debugger control entries themselves are
 /// audit-only so replay skips them and applies the committed nested edit.

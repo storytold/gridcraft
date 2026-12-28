@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use crate::backend::Backend;
 
 /// Error for methods that need a window.
-pub(crate) const NO_UI: &str = "no UI in headless mode: start the app with `gridcraft --control 7979` and run the MCP server \
-with `gridcraft-cli mcp --connect 7979`";
+pub(crate) const NO_UI: &str = "no UI in headless MCP: screenshots and UI input need the GridCraft desktop window, \
+not the headless server; file access stays confined to --automation-read-root and --automation-write-root";
 
 /// Headless backend: a [`Session`] with one blank workbook to start with.
 pub struct Headless {

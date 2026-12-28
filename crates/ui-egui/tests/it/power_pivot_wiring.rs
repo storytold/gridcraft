@@ -373,6 +373,22 @@ fn assert_autosum_selects_new_measure(h: &mut Harness) {
 }
 
 #[test]
+fn escape_dismisses_the_function_picker_without_closing_the_measure_draft() {
+    let mut h = open();
+    set_value(&mut h, "overlay", json!("addMeasure"));
+    set_value(&mut h, "newMeasureName", json!("Draft"));
+    set_value(&mut h, "newMeasureFormula", json!("1"));
+    set_value(&mut h, "showFunctions", json!(true));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    let v = values(&h);
+    assert_eq!(v["showFunctions"], json!(false), "the picker closes: {v}");
+    assert_eq!(v["overlay"], json!("addMeasure"), "the measure overlay stays open: {v}");
+    assert_eq!(v["newMeasureName"], json!("Draft"), "the draft name survives: {v}");
+    assert_eq!(v["newMeasureFormula"], json!("1"), "the draft formula survives: {v}");
+}
+
+#[test]
 fn update_measure_keeps_an_unassigned_home_table() {
     let model = r#"{
         "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],

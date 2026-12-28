@@ -105,11 +105,12 @@ Groups: Perspectives, Show Implicit Measures, Summarize By, Reporting Properties
   up to 1,000 distinct values from the whole table plus **All** and **Clear Filter**, in a
   scrollable list; the filter applies to every model row before the view limit, not only the
   displayed page.
-  At most 200 rows are shown, with a count when more remain. A date column paints as ISO text
-  (`2024-01-01`, with ` HH:MM:SS` when the value carries a time of day), which is also the text a
-  filter lists and **Find** matches. `rows` does not always contain a serial: a stored DateTime is
-  returned as `{"$dateTime": 45292.0}`, while an ISO string loaded into a DateTime column remains a
-  string until converted.
+  At most 200 rows are shown, with a count when more remain. A stored DateTime value paints as ISO
+  text (`2024-01-01`, with ` HH:MM:SS` when the value carries a time of day), which is also the text
+  a filter lists and **Find** matches; a date string loaded into a DateTime column (for example
+  `2024-01-01T00:00:00`) paints unchanged. `rows` does not always contain a serial: a stored
+  DateTime is returned as `{"$dateTime": 45292.0}`, while an ISO string loaded into a DateTime
+  column remains a string until converted.
 - **Calculation Area** (toggleable): a Name / Formula / Format grid of measures. **Add Measure**
   opens the measure dialog, **Update** edits the selected measure, and **Delete** calls
   `dataModel.deleteMeasure` immediately. The format column shows the status `format` (or
@@ -268,8 +269,8 @@ window without that slice does not register them.
   explicit measure with the same caption. The Power Pivot window clears an implicit selection the
   refreshed status no longer lists and refuses a result that lacks `implicit: true` when it
   evaluated an implicit selection. DAX `DateTime` serials below 2 (0 = 1899-12-30,
-  1 = 1899-12-31) use the DAX calendar's ISO text under date formats; negative serials are not
-  dates and format as numbers. A unique
+  1 = 1899-12-31) use the DAX calendar while preserving the selected format's date order, literals
+  and time precision; negative serials are not dates and format as numbers. A unique
   implicit measure selected by caption alone (or by `{measure, table, column}`) returns
   `{value, display, implicit, aggregate, formula}` with no `format` field. `pivot` groups one
   measure by row fields and optional column fields; it returns a table, not a worksheet PivotTable,

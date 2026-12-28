@@ -167,10 +167,12 @@ fn escape_dismisses(d: &mut Dialog, open: &mut bool) {
     }
     let child_overlay = d.values.get("overlay").and_then(Json::as_str).is_some_and(|overlay| !overlay.is_empty());
     let function_picker = d.values.get("showFunctions").and_then(Json::as_bool).unwrap_or(false);
-    if child_overlay || function_picker {
-        // Escape dismisses the child first, keeping the Data Model window and its draft.
-        d.values.insert("overlay".into(), json!(""));
+    if function_picker {
+        // Dismiss the Function Picker alone; an open measure overlay keeps its draft.
         d.values.insert("showFunctions".into(), json!(false));
+    } else if child_overlay {
+        // Escape dismisses the child overlay, keeping the Data Model window and its draft.
+        d.values.insert("overlay".into(), json!(""));
         d.model_inbox = None;
         d.values.remove("modelPickRevision");
     } else {

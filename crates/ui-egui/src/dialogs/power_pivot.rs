@@ -2705,6 +2705,12 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
         }
     });
     if browse {
+        // A click on Browse supersedes an arrival handled in this same pass: discard the old
+        // arrival's bytes instead of loading them, and keep only the new picker's inbox.
+        arrival_load = false;
+        stale_pick = false;
+        d.values.remove("modelName");
+        d.values.remove("modelJson");
         if app.services.pick_model_async.is_some() {
             // Replace any previous pick: a late result from the old picker has nowhere to land.
             // Remember the model revision now, so a load or edit committed while the file is
@@ -3038,21 +3044,6 @@ fn power_pivot_calculation_options(ui: &mut egui::Ui, d: &mut Dialog, t: &theme:
     }
 }
 
-/// The model column index of a table's column (hidden columns included), for `find` highlight.
-fn power_pivot_column_index(d: &Dialog, table: &str, column: &str) -> Option<i64> {
-    let model = d.values.get("model").cloned().unwrap_or(Json::Null);
-    let columns = model
-        .get("tables")
-        .and_then(Json::as_array)
-        .and_then(|tables| tables.iter().find(|entry| entry.get("name").and_then(Json::as_str).is_some_and(|name| name.eq_ignore_ascii_case(table))))
-        .and_then(|entry| entry.get("columns"))
-        .and_then(Json::as_array)?;
-    columns
-        .iter()
-        .position(|entry| entry.get("name").and_then(Json::as_str).is_some_and(|name| name.eq_ignore_ascii_case(column)))
-        .map(|index| index as i64)
-}
-
 /// Find: text search over the model's rows (`dataModel.find`). A result moves the Data View to its
 /// table and row and highlights the cell.
 fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog, t: &theme::Tokens, close: &mut bool) {
@@ -3171,13 +3162,25 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
         }
         if let Some((table, column, row)) = chosen {
             let index = tables.iter().position(|name| name.eq_ignore_ascii_case(&table)).unwrap_or(0);
-            let column_index = power_pivot_column_index(d, &table, &column).unwrap_or(-1);
-            d.values.insert("tableIndex".into(), json!(index));
-            d.values.insert("column".into(), json!(column));
-            d.values.insert("columnIndex".into(), json!(column_index));
             let generated_formula = d.values.get("implicitMeasure").and_then(Json::as_str).filter(|name| !name.is_empty()).is_some_and(|name| {
                 d.values.get("formula").and_then(Json::as_str).is_some_and(|formula| formula.eq_ignore_ascii_case(&format!("[{name}]")))
             });
+            // Ask the view to page around the hit, then resolve the column index from the returned
+            // view rather than the cached status: automation may have reordered the columns.
+            power_pivot_select_table(app, d, index);
+            let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
+            let column_index = data
+                .get("columns")
+                .and_then(Json::as_array)
+                .and_then(|columns| columns.iter().position(|entry| entry.as_str().is_some_and(|name| name.eq_ignore_ascii_case(&column))))
+                .and_then(|position| data.get("column_indexes").and_then(Json::as_array).and_then(|indexes| indexes.get(position)))
+                .and_then(Json::as_i64);
+            let Some(column_index) = column_index else {
+                d.values.insert("error".into(), json!(tr(ui, "The matched column is not available in the current view.")));
+                return;
+            };
+            d.values.insert("column".into(), json!(column));
+            d.values.insert("columnIndex".into(), json!(column_index));
             d.values.insert("measureIndex".into(), json!(-1));
             d.values.insert("implicitMeasure".into(), json!(""));
             d.values.insert("implicitTable".into(), json!(""));
@@ -3191,21 +3194,11 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
             d.values.insert("findRow".into(), json!(row));
             d.values.insert("findColumnIndex".into(), json!(column_index));
             d.values.insert("findScroll".into(), json!(true));
-            // Ask the view to page around the hit. Filters can hide it and a hidden column has no
-            // cell to highlight; explain instead of silently clearing the user's filters.
-            power_pivot_select_table(app, d, index);
-            let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
+            // Filters can hide the row; explain instead of silently clearing the user's filters.
             let row_shown = power_pivot_view_shows_row(&data, row);
-            let column_shown = column_index < 0
-                || data
-                    .get("column_indexes")
-                    .and_then(Json::as_array)
-                    .is_some_and(|indexes| indexes.iter().any(|value| value.as_i64() == Some(column_index)));
-            if row_shown && column_shown {
+            if row_shown {
                 d.values.insert("view".into(), json!("Data"));
                 *close = true;
-            } else if row_shown {
-                d.values.insert("error".into(), json!(tr(ui, "The matched column is hidden; turn on Show Hidden to see it.")));
             } else {
                 d.values.insert("error".into(), json!(tr(ui, "The selected row is not displayed; clear its filters and try again.")));
             }

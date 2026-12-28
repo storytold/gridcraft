@@ -104,12 +104,14 @@ pub(crate) fn render_date_on(sec: &Section, v: f64, sys: DateSystem, date: Optio
         return None;
     }
     let unit: i64 = 10i64.pow(3 - u32::from(sec.sub_digits.min(3)));
-    let mut day = v.floor() as i64;
+    let original_day = v.floor() as i64;
+    let mut day = original_day;
     let mut ms = (((v - v.floor()) * 86_400_000.0) / unit as f64).round() as i64 * unit;
     if ms >= 86_400_000 {
         ms -= 86_400_000;
         day += 1;
     }
+    let carried_days = day - original_day;
     let total_ms = day.saturating_mul(86_400_000).saturating_add(ms);
     // Under `B2`, Excel shows the 1900 system's fictitious 29 February (serial 60) as `#VALUE!`
     // whenever a clock or calendar part is shown, even for `hh:mm` (`[h]` alone still works).
@@ -122,10 +124,11 @@ pub(crate) fn render_date_on(sec: &Section, v: f64, sys: DateSystem, date: Optio
     }
     let mut dt = if sec.needs_date { datetime_from_serial(sys, day as f64)? } else { datetime_from_serial(sys, 0.0).unwrap_or_default() };
     if let Some((year, month, day)) = date {
+        let days = gridcraft_core::date::days_from_civil(year, month, day) + carried_days;
+        let (year, month, day) = gridcraft_core::date::civil_from_days(days);
         dt.year = year;
         dt.month = month;
         dt.day = day;
-        let days = gridcraft_core::date::days_from_civil(year, month, day);
         dt.weekday = ((days + 4).rem_euclid(7)) as u32;
     }
     let ampm = sec.ampm;

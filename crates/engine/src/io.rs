@@ -1069,9 +1069,10 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     let roots = crate::file_access::current();
     let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
     let metadata = dir.metadata(&name).or_else(|err| {
-        // A desktop save may replace a symlink to a file outside its immediate parent.
-        // Only follow that link with ambient authority when no automation roots are active.
-        if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
+        // A save may replace a symlink; `write_parent` already resolved and checked the leaf
+        // against the active roots, so reading the target's metadata cannot escape them. This
+        // also lets an in-root symlink point to a sibling folder of the save's parent.
+        if dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
             std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
         } else {
             Err(err)
