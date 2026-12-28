@@ -61,8 +61,8 @@ fn print_command_discovery_documents_settings_and_submission() {
     assert_eq!(reply["ok"], true);
     let commands = reply["result"].as_array().unwrap();
     for (id, expected_docs) in [
-        ("ui.printSettings", &["copies", "duplex", "refresh", "discovering", "status", "detail"][..]),
-        ("ui.printSubmit", &["file.print", "pagination", "pending", "without opening a dialog"][..]),
+        ("ui.printSettings", &["copies", "duplex", "refresh", "discovering", "status", "detail", "pageRanges"][..]),
+        ("ui.printSubmit", &["file.print", "pagination", "pending", "without opening a dialog", "pageRanges"][..]),
     ] {
         let command = commands.iter().find(|command| command["id"] == id).unwrap();
         assert_eq!(command["ui"], true);

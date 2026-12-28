@@ -106,6 +106,11 @@ fn invalid_print_settings_are_rejected_without_partial_changes() {
         json!({"to":u64::MAX}),
         json!({"from":2,"to":0}),
         json!({"pages":2}),
+        json!({"pageRanges":""}),
+        json!({"pageRanges":"3-x","copies":3}),
+        json!({"pageRanges":"1-","printer":"Queue"}),
+        json!({"pageRanges":"1,3","to":2}),
+        json!({"pageRanges":5}),
         json!([]),
     ] {
         assert!(app.run("ui.printSettings", params.clone()).is_err(), "{params}");
@@ -217,6 +222,42 @@ fn print_settings_hold_the_page_range_that_print_submit_prints() {
 }
 
 #[test]
+fn a_sparse_job_submits_one_ordered_pdf_with_two_collated_copies() {
+    let mut session = five_pages();
+    session.run("home.insertSheet", json!({"name": "Two"})).unwrap();
+    session.run("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    let rows: Vec<_> = (1..=30).map(|r| vec![json!(r)]).collect();
+    session.run("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    session.run("pageLayout.pageSetup", json!({"rowBreaks": [11, 21], "footer": "&CPage &P of &N"})).unwrap();
+    let mut app = SheetApp::new(session, Services::default());
+    let jobs = Rc::new(RefCell::new(Vec::new()));
+    let observed = jobs.clone();
+    app.services.print_native = Some(Box::new(move |bytes, settings| {
+        observed.borrow_mut().push((bytes, settings));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(Ok("queued".into())).unwrap();
+        receiver
+    }));
+    app.printing.printers.push(Printer::new("Queue"));
+    app.printing.settings.collate = true;
+    let set = app.run("ui.printSettings", json!({"printer": "Queue", "copies": 2, "pageRanges": "1; 3–5, 8"})).unwrap();
+    assert_eq!(set["pageRanges"], "1; 3–5, 8");
+    assert!(app.run("ui.printSubmit", json!({})).is_err(), "the active sheet has only three pages");
+    assert!(app.run("ui.printSubmit", json!({"pageRanges": "2-"})).is_err());
+    assert!(jobs.borrow().is_empty());
+    let before = app.run("ui.printSettings", json!({})).unwrap();
+    assert!(app.run("ui.printSettings", json!({"copies": 1, "pageRanges": "1;"})).is_err());
+    assert_eq!(app.run("ui.printSettings", json!({})).unwrap(), before);
+    app.run("ui.printSubmit", json!({"sheets": "all"})).unwrap();
+    let jobs = jobs.borrow();
+    assert_eq!(jobs.len(), 1);
+    let (bytes, settings) = &jobs[0];
+    assert_eq!(settings.copies, 2);
+    assert!(settings.collate);
+    assert_eq!(footers(bytes), ["Page 1 of 8", "Page 3 of 8", "Page 4 of 8", "Page 5 of 8", "Page 8 of 8"]);
+}
+
+#[test]
 /// Each window keeps its own page range: a range set in one window's Print view doesn't print
 /// from another window, and comes back when its window is active again.
 fn each_window_keeps_its_own_page_range() {
@@ -232,10 +273,10 @@ fn each_window_keeps_its_own_page_range() {
     assert_eq!(app.print_pages, PageRange::default(), "a new window prints every page");
     app.run("ui.printSettings", json!({"from": 2, "to": 3})).unwrap();
     app.run("window.activate", json!({"window": first})).unwrap();
-    assert_eq!(app.print_pages, PageRange { from: Some(4), to: None });
+    assert_eq!(app.print_pages, PageRange { list: None, from: Some(4), to: None });
     assert_eq!(app.run("ui.printSettings", json!({})).unwrap()["from"], 4);
     app.run("window.activate", json!({"window": second})).unwrap();
-    assert_eq!(app.print_pages, PageRange { from: Some(2), to: Some(3) });
+    assert_eq!(app.print_pages, PageRange { list: None, from: Some(2), to: Some(3) });
 }
 
 #[test]
@@ -281,7 +322,7 @@ fn print_calls_for_another_window_use_its_page_range() {
     app.poll_printing(&ctx);
     assert_eq!(footers(&jobs.borrow_mut().pop().unwrap()), ["Page 4 of 5"]);
     app.run("window.activate", json!({"window": first})).unwrap();
-    assert_eq!(app.print_pages, PageRange { from: Some(4), to: Some(4) });
+    assert_eq!(app.print_pages, PageRange { list: None, from: Some(4), to: Some(4) });
 }
 
 #[test]
@@ -303,7 +344,7 @@ fn the_print_views_page_fields_set_the_range_and_the_preview_follows() {
     assert!(h.query_by_label("Page 1 of 5").is_some());
     type_into(&mut h, "Pages", "2");
     type_into(&mut h, "to", "3x");
-    let range = h.state().print_pages;
+    let range = &h.state().print_pages;
     assert_eq!((range.from, range.to), (Some(2), Some(3)), "digits only");
     assert!(h.query_by_label("Page 2 of 5").is_some(), "the preview starts at the range's first page, under its own number");
     h.get_by_label("▶").click();
@@ -330,6 +371,26 @@ fn the_print_views_page_fields_set_the_range_and_the_preview_follows() {
     assert_eq!(h.get_by_role_and_label(Role::TextInput, "Pages").value().as_deref(), Some("4"));
     assert_eq!(h.get_by_role_and_label(Role::TextInput, "to").value().as_deref(), Some(""));
     assert!(h.query_by_label("Page 4 of 5").is_some());
+    // A custom draft survives loss of focus. Neither malformed nor unavailable pages submit.
+    h.get_by_label("Custom").click();
+    h.run_steps(3);
+    type_into(&mut h, "Pages", "2-");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Pages").value().as_deref(), Some("2-"));
+    assert!(h.query_by_label("Enter positive page numbers or complete ranges.").is_some());
+    assert!(h.get_all_by_role_and_label(Role::Button, "Print").any(|b| b.accesskit_node().is_disabled()));
+    type_into(&mut h, "Pages", "1; 3–5");
+    assert!(h.query_by_label("Page 1 of 5").is_some());
+    h.get_by_label("▶").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Page 3 of 5").is_some());
+    h.get_by_label("Fit Sheet on One Page").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Page 3 is unavailable. Number of pages: 1.").is_some());
+    assert!(h.get_all_by_role_and_label(Role::Button, "Print").any(|b| b.accesskit_node().is_disabled()));
+    h.get_by_label("Fit Sheet on One Page").click();
+    h.state_mut().run("ui.printSettings", json!({"from": 4})).unwrap();
     // In another language the labels come from its catalog, or stay English where it has none.
     h.state_mut().run("app.language.set", json!({"language": "de"})).unwrap();
     h.run_steps(3);
@@ -363,6 +424,17 @@ fn create_pdf_exports_the_page_range_under_it() {
     h.run_steps(3);
     assert!(h.state().message.is_none(), "{:?}", h.state().message);
     assert_eq!(footers(&std::fs::read(&target).unwrap()), ["Page 4 of 5", "Page 5 of 5"]);
+    h.state_mut().run("ui.backstage", json!({"page": "export"})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Custom").click();
+    h.run_steps(3);
+    type_into(&mut h, "Pages", "1,6");
+    assert!(h.get_by_role_and_label(Role::Button, "Create PDF").accesskit_node().is_disabled());
+    assert_eq!(footers(&std::fs::read(&target).unwrap()), ["Page 4 of 5", "Page 5 of 5"]);
+    type_into(&mut h, "Pages", "5; 1, 3");
+    h.get_by_role_and_label(Role::Button, "Create PDF").click();
+    h.run_steps(3);
+    assert_eq!(footers(&std::fs::read(&target).unwrap()), ["Page 1 of 5", "Page 3 of 5", "Page 5 of 5"]);
     assert_eq!(h.state().print_pages, gridcraft_ui_egui::printing::PageRange::default(), "File › Print keeps its own range");
     let _ = std::fs::remove_dir_all(&dir);
 }

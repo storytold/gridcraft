@@ -1292,7 +1292,7 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
 
     // 64×64 RGB is 12,288 bytes: a 64 KiB budget holds a handful of page copies, not one per page.
     let budget = 64 * 1024;
-    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget, 1..=usize::MAX).unwrap();
+    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget, |_| true).unwrap();
     assert_eq!(capped_pages, pages, "pages past the budget still print, without the pictures");
     let capped_draws = draws(&capped);
     assert!((1..full_draws / 2).contains(&capped_draws), "{capped_draws} of {full_draws} picture draws kept with a {budget}-byte budget");
@@ -1868,6 +1868,53 @@ fn pages_of(s: &mut Session, cmd: &str, p: Json) -> Vec<(String, String)> {
     let pages = printed_pages(&pdf);
     assert_eq!(r["pages"].as_u64(), Some(pages.len() as u64), "{cmd} {p}: `pages` counts the printed pages");
     pages
+}
+
+#[test]
+fn sparse_pages_follow_the_job_across_sheets_in_preview_export_and_print() {
+    let mut s = paged_book();
+    let all = s.execute("file.printPreview", json!({"sheets": "all"})).unwrap();
+    let pdf = pages_of(&mut s, "file.exportPdf", json!({"sheets": "all"}));
+    assert_eq!(pdf.len(), 8);
+    for (text, numbers) in [
+        ("1; 3–5, 8", vec![1usize, 3, 4, 5, 8]),
+        ("8, 1; 5, 3, 4, 3", vec![1, 3, 4, 5, 8]),
+        ("1‑2, 2—4; 4, 6−7", vec![1, 2, 3, 4, 6, 7]),
+        (" 6 ‐ 5 , 5-6 ", vec![5, 6]),
+    ] {
+        let args = json!({"sheets": "all", "pageRanges": text});
+        let preview = s.execute("file.printPreview", args.clone()).unwrap();
+        assert_eq!(preview["total"], 8);
+        assert_eq!(preview["pages"], numbers.len());
+        let expected: Vec<_> = numbers.iter().map(|n| &all["pageList"][n - 1]).collect();
+        assert_eq!(preview["pageList"], json!(expected));
+        let output: Vec<_> = numbers.iter().map(|n| pdf[n - 1].clone()).collect();
+        for cmd in ["file.exportPdf", "file.print"] {
+            assert_eq!(pages_of(&mut s, cmd, args.clone()), output, "{cmd} {text}");
+        }
+    }
+    let one = json!({"sheets": "all", "pageRanges": "1,8", "page": 8});
+    assert_eq!(s.execute("file.printPreview", one).unwrap()["page"], all["pageList"][7]);
+    assert!(s.execute("file.printPreview", json!({"pageRanges": "1,3", "page": 2})).is_err());
+}
+
+#[test]
+fn a_bad_list_never_falls_back_to_the_full_job_or_clips_to_its_last_page() {
+    let mut s = paged_book();
+    for cmd in ["file.exportPdf", "file.print", "file.printPreview"] {
+        for list in ["", " ", "0", "3-x", "2-", "2,,3", "9", "4-6", "1-999999999999999999999999999999999"] {
+            assert!(s.execute(cmd, json!({"pageRanges": list})).is_err(), "{cmd}: {list}");
+        }
+        assert!(s.execute(cmd, json!({"pageRanges": "1,3", "from": 2})).is_err());
+        assert!(s.execute(cmd, json!({"pageRanges": [1, 3]})).is_err());
+    }
+    let huge = format!("1-{}", "9".repeat(32_000));
+    assert!(matches!(parse_output_pages(&huge, 8), Err(PageRangeError::TooLong)));
+    let missing = s.execute("file.printPreview", json!({"pageRanges": "1,6"})).unwrap_err().to_string();
+    assert!(missing.contains('6') && missing.contains('5'), "include the unavailable endpoint and the job count: {missing}");
+    let input = json!({"pageRanges": "1,5"});
+    assert_eq!(s.execute("file.printPreview", input.clone()).unwrap()["pages"], 2);
+    assert!(s.execute("file.printPreview", json!({"pageRanges": "1,5", "fitToPage": true})).is_err());
 }
 
 #[test]

@@ -9,7 +9,7 @@ use super::{
 pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
     let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;
-    let Some((uid, revision)) = app.session.active().map(|d| (d.uid, d.revision)) else {
+    let Some((uid, revision, sheet)) = app.session.active().map(|d| (d.uid, d.revision, d.wb.active_sheet())) else {
         dim(ui, lang.tr("No workbook is open."));
         return;
     };
@@ -25,20 +25,33 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
     if bs.fit_to_page {
         params["fitToPage"] = json!(true);
     }
-    app.print_pages.apply(&mut params);
-    let key = PreviewKey { document: uid, revision, scope: bs.print_scope, selection, fit_to_page: bs.fit_to_page, pages: app.print_pages };
+    // Cache the unfiltered job while typing a list. The provider can then check each
+    // keystroke against the real count without paginating the workbook again.
+    let bounds = if app.print_pages.list.is_some() { PageRange::default() } else { app.print_pages.clone() };
+    bounds.apply(&mut params);
+    let key = PreviewKey { document: uid, revision, sheet, scope: bs.print_scope, selection, fit_to_page: bs.fit_to_page, pages: bounds };
     if bs.preview.as_ref().is_none_or(|(k, _)| *k != key) {
-        if bs.preview.as_ref().is_some_and(|(k, _)| k.pages != key.pages) {
-            bs.preview_page = 0;
-        }
+        bs.preview_page = 0;
         // A range that starts after the last page is an error: nothing to print.
         let preview = app.session.run("file.printPreview", params.clone()).unwrap_or(Json::Null);
         bs.preview = Some((key, preview));
     }
     let preview = bs.preview.as_ref().map(|(_, p)| p);
-    let pages: Vec<Json> = preview.and_then(|p| p.get("pageList")).and_then(Json::as_array).cloned().unwrap_or_default();
+    let mut pages: Vec<Json> = preview.and_then(|p| p.get("pageList")).and_then(Json::as_array).cloned().unwrap_or_default();
     // The whole job's page count: a page range previews only its pages, under their numbers in the job.
     let total = preview.and_then(|p| p.get("total")).and_then(Json::as_u64).unwrap_or(pages.len() as u64);
+    let field = ui.make_persistent_id("backstage_print_pages");
+    let mut error = None;
+    if let Some(text) = &app.print_pages.list {
+        match page_list(text, total as usize, lang) {
+            Ok(numbers) => pages.retain(|p| p["page"].as_u64().is_some_and(|n| numbers.binary_search(&(n as usize)).is_ok())),
+            Err(message) => {
+                error = Some(message);
+                pages.clear();
+            }
+        }
+        app.print_pages.apply(&mut params);
+    }
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(340.0);
@@ -67,15 +80,18 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
                 .response
                 .accessible_name(lang.tr("Print What"));
             ui.add_space(8.0);
-            // Pages … to …, counted over what the scope prints; empty fields print every page.
-            ui.horizontal(|ui| {
-                if let Some(range) = page_range_fields(ui, lang, "backstage_print_pages", &mut bs.print_drafts, app.print_pages) {
-                    // Set through `ui.printSettings`, as a control client sets them. It refuses changes
-                    // only while a job is being handed to the printer; a field left then shows the kept range.
-                    let _ = app.run("ui.printSettings", json!({"from": range.from, "to": range.to}));
-                    ui.ctx().request_repaint();
-                }
+            ui.add_enabled_ui(!app.printing.busy(), |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(range) = page_range_fields(ui, lang, field, &mut bs.print_drafts, &app.print_pages) {
+                        app.print_pages = range;
+                        bs.preview_page = 0;
+                        ui.ctx().request_repaint();
+                    }
+                });
             });
+            if app.print_pages.list.is_some() {
+                list_feedback(ui, lang, field, error.as_deref());
+            }
             ui.add_space(8.0);
             if ui.checkbox(&mut bs.fit_to_page, lang.tr("Fit Sheet on One Page")).changed() {
                 bs.preview_page = 0;
@@ -127,11 +143,54 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
     });
 }
 
-/// Pages [from] to [to]: a page range as two small number fields, in a horizontal layout. Empty
-/// fields mean the first and the last page. `drafts` hold the text as typed (a field that isn't
-/// being edited shows `range`); returns the new range when a field changed it.
-pub(super) fn page_range_fields(ui: &mut Ui, lang: Language, id: &str, drafts: &mut [String; 2], range: PageRange) -> Option<PageRange> {
-    let mut next = range;
+/// Count against the current scope, giving an unfinished token and an unavailable page
+/// different feedback. Use the same parser as the commands that produce the PDF.
+pub(super) fn page_list(text: &str, total: usize, lang: Language) -> Result<Vec<usize>, String> {
+    use gridcraft_engine::cmd::print::{PageRangeError, parse_output_pages};
+    parse_output_pages(text, total).map_err(|err| match err {
+        PageRangeError::OutOfRange { page, count } if page > 0 => {
+            let template = "Page {page} is unavailable. Number of pages: {count}.";
+            lang.tr_fill(template, &[("page", &page.to_string()), ("count", &count.to_string())])
+        }
+        PageRangeError::NotAPage(token) if !token.trim().is_empty() => {
+            let short: String = token.trim().chars().take(30).collect();
+            lang.tr_fill("Invalid page number: {token}.", &[("token", &short)])
+        }
+        PageRangeError::TooLong => lang.tr("The page list is too long.").to_owned(),
+        _ => lang.tr("Enter positive page numbers or complete ranges.").to_owned(),
+    })
+}
+
+pub(super) fn list_feedback(ui: &mut Ui, lang: Language, field: egui::Id, error: Option<&str>) {
+    let example = format!("{}: 1; 3–5, 8", lang.tr("Pages"));
+    ui.label(example.as_str());
+    let description = if let Some(message) = error {
+        let warning = ui.label(message);
+        ui.ctx().accesskit_node_builder(warning.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        format!("{message} {example}")
+    } else {
+        example
+    };
+    ui.ctx().accesskit_node_builder(field, |node| node.set_description(description));
+}
+
+/// Both Print and Create PDF retain their own text as typed, including incomplete lists.
+/// Leaving Custom returns to the interval fields with both bounds clear (every page).
+pub(super) fn page_range_fields(ui: &mut Ui, lang: Language, id: egui::Id, drafts: &mut [String; 2], range: &PageRange) -> Option<PageRange> {
+    let mut next = range.clone();
+    let mut custom = next.list.is_some();
+    if ui.checkbox(&mut custom, lang.tr("Custom")).changed() {
+        next = PageRange { list: custom.then(String::new), ..Default::default() };
+    }
+    if let Some(text) = &mut next.list {
+        let label = ui.label(lang.tr("Pages"));
+        let edit = egui::TextEdit::singleline(text).id(id).desired_width(140.0);
+        ui.add(edit).labelled_by(label.id);
+        if ui.small_button(lang.tr("All pages")).clicked() {
+            next = PageRange::default();
+        }
+        return (&next != range).then_some(next);
+    }
     for (i, (label, bound)) in [("Pages", &mut next.from), ("Print pages|to", &mut next.to)].into_iter().enumerate() {
         let Some(draft) = drafts.get_mut(i) else { continue };
         let label = ui.label(lang.tr(label));
@@ -146,7 +205,7 @@ pub(super) fn page_range_fields(ui: &mut Ui, lang: Language, id: &str, drafts: &
             *bound = draft.parse::<u32>().ok().filter(|page| *page >= 1);
         }
     }
-    (next != range).then_some(next)
+    (&next != range).then_some(next)
 }
 
 /// Most rows and columns one preview page draws (a page holds far fewer at any readable scale).

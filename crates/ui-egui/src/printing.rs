@@ -14,20 +14,26 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, discover: &Discover, translate
     }
 }
 
-/// File › Print's page range (Pages … to …): 1-based page numbers counted over the whole print
+/// File › Print's page range: 1-based page numbers counted over the whole print
 /// job. `None` prints from the first page or to the last.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageRange {
+    /// Keep unfinished typing. An invalid list must block output even after focus moves.
+    pub list: Option<String>,
     pub from: Option<u32>,
     pub to: Option<u32>,
 }
 
 impl PageRange {
-    /// Adds the range to print-command params as `from` and `to`, unless they name a range of
+    /// Adds the range to print-command params as `pageRanges` or `from` and `to`, unless they name a range of
     /// their own (either bound, `null` included).
     pub fn apply(&self, params: &mut serde_json::Value) {
         let Some(map) = params.as_object_mut() else { return };
-        if map.contains_key("from") || map.contains_key("to") {
+        if map.contains_key("from") || map.contains_key("to") || map.contains_key("pageRanges") {
+            return;
+        }
+        if let Some(list) = &self.list {
+            map.insert("pageRanges".into(), list.as_str().into());
             return;
         }
         for (key, page) in [("from", self.from), ("to", self.to)] {
@@ -48,7 +54,7 @@ fn printer_name(settings: &Settings) -> &str {
 
 /// Read print settings/status, or validate an explicit update before changing anything.
 /// `refresh: true` starts discovery only; this command never submits a job or opens a dialog.
-/// `from` and `to` set the Print view's page range (`null` clears a bound).
+/// Set a custom list or a pair of bounds. `null` clears the list or one bound.
 pub fn settings(
     state: &mut State,
     pages: &mut PageRange,
@@ -57,8 +63,9 @@ pub fn settings(
 ) -> Result<serde_json::Value, String> {
     use serde_json::{Value, json};
     let object = params.as_object().ok_or("print settings must be an object")?;
-    if object.keys().any(|key| !["printer", "copies", "duplex", "grayscale", "from", "to", "refresh"].contains(&key.as_str())) {
-        return Err("unknown print setting; use printer, copies, duplex, grayscale, from, to or refresh".into());
+    let keys = ["printer", "copies", "duplex", "grayscale", "from", "to", "pageRanges", "refresh"];
+    if object.keys().any(|key| !keys.contains(&key.as_str())) {
+        return Err("unknown print setting; use printer, copies, duplex, grayscale, from, to, pageRanges or refresh".into());
     }
     if state.busy() && !object.is_empty() {
         return Err("wait for the active print submission before changing settings".into());
@@ -88,7 +95,23 @@ pub fn settings(
     if let Some(value) = object.get("grayscale") {
         next.grayscale = value.as_bool().ok_or("grayscale must be a boolean")?;
     }
-    let mut range = *pages;
+    let mut range = pages.clone();
+    let bounds = object.contains_key("from") || object.contains_key("to");
+    if let Some(value) = object.get("pageRanges") {
+        if bounds && !value.is_null() {
+            return Err("use either pageRanges or from/to".into());
+        }
+        range = PageRange::default();
+        if !value.is_null() {
+            let text = value.as_str().ok_or("pageRanges must be a page list or null")?;
+            // Scope is chosen at submission. Check syntax here and actual pagination on output.
+            use gridcraft_engine::cmd::print::{MAX_PAGES, parse_output_pages};
+            parse_output_pages(text, MAX_PAGES).map_err(|e| format!("pageRanges: {e}"))?;
+            range.list = Some(text.to_owned());
+        }
+    } else if bounds {
+        range.list = None;
+    }
     for (key, bound) in [("from", &mut range.from), ("to", &mut range.to)] {
         if let Some(value) = object.get(key) {
             *bound = match value {
@@ -126,7 +149,7 @@ pub fn settings(
     Ok(json!({
         "printer": printer_name(&state.settings), "copies": state.settings.copies,
         "duplex": match state.settings.duplex { Some(Duplex::Off) => "off", Some(Duplex::LongEdge) => "longEdge", Some(Duplex::ShortEdge) => "shortEdge", _ => "printerDefault" },
-        "grayscale": state.settings.grayscale, "from": pages.from, "to": pages.to,
+        "grayscale": state.settings.grayscale, "from": pages.from, "to": pages.to, "pageRanges": pages.list,
         "printers": state.printers.iter().map(|printer| json!({"name": printer.name, "default": printer.default})).collect::<Vec<Value>>(),
         "busy": state.busy(), "discovering": state.discovering(), "ready": state.ready(), "status": status, "detail": detail,
     }))

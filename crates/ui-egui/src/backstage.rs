@@ -108,6 +108,7 @@ struct PreviewKey {
     scope: PrintScope,
     selection: String,
     fit_to_page: bool,
+    sheet: usize,
     pages: PageRange,
 }
 
@@ -158,11 +159,14 @@ pub struct Backstage {
     preview_page: usize,
     /// Print: the preview and what it was made for.
     preview: Option<(PreviewKey, Json)>,
-    /// Print: the Pages … to … fields as typed.
+    /// Print: legacy interval fields as typed.
     print_drafts: [String; 2],
-    /// Export: the page range of Create PDF, and its fields as typed.
+    /// Create PDF has its own scope and selection.
     pdf_pages: PageRange,
     pdf_drafts: [String; 2],
+    pdf_workbook: bool,
+    /// A new page list can use the count until the document or output scope changes.
+    pdf_count: Option<(PreviewKey, usize)>,
     /// Save As: the chosen file type (an extension from [`SAVE_TYPES`]).
     pub save_format: &'static str,
     /// Save can open this same page as a fallback without requesting a new host file.
@@ -193,6 +197,8 @@ impl Backstage {
             print_drafts: Default::default(),
             pdf_pages: PageRange::default(),
             pdf_drafts: Default::default(),
+            pdf_workbook: false,
+            pdf_count: None,
             save_format: "xlsx",
             save_as_explicit: true,
             recent: RecentFiles::default(),
@@ -798,21 +804,60 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
 
 fn export(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
     let lang = app.ui.language;
-    let create_pdf =
-        action_row(ui, Icon::Paper, lang.tr("Create PDF"), lang.tr("Save the sheet as a PDF document that keeps its page layout.")).clicked();
-    // Create PDF's page range, in line with its description; empty fields export every page.
+    let field = ui.make_persistent_id("backstage_pdf_pages");
+    let scope = if bs.pdf_workbook { PrintScope::EntireWorkbook } else { PrintScope::ActiveSheets };
+    let mut params = json!({"sheets": if bs.pdf_workbook { "all" } else { "active" }});
+    let error = bs.pdf_pages.list.as_ref().and_then(|text| {
+        let d = app.session.active()?;
+        let key = PreviewKey {
+            document: d.uid,
+            revision: d.revision,
+            sheet: d.wb.active_sheet(),
+            scope,
+            selection: String::new(),
+            fit_to_page: false,
+            pages: PageRange::default(),
+        };
+        if bs.pdf_count.as_ref().is_none_or(|(k, _)| *k != key) {
+            let count = app.session.run("file.printPreview", params.clone()).ok().and_then(|p| p["total"].as_u64()).unwrap_or(0);
+            bs.pdf_count = Some((key, count as usize));
+        }
+        print::page_list(text, bs.pdf_count.as_ref().map_or(0, |(_, n)| *n), lang).err()
+    });
+    let create_pdf = ui
+        .add_enabled_ui(error.is_none(), |ui| {
+            let detail = if bs.pdf_workbook { scope.label() } else { "Save the sheet as a PDF document that keeps its page layout." };
+            action_row(ui, Icon::Paper, lang.tr("Create PDF"), lang.tr(detail))
+        })
+        .inner
+        .clicked();
+    bs.pdf_pages.apply(&mut params);
     ui.horizontal(|ui| {
         ui.add_space(52.0);
-        if let Some(range) = page_range_fields(ui, lang, "backstage_pdf_pages", &mut bs.pdf_drafts, bs.pdf_pages) {
-            bs.pdf_pages = range;
-        }
+        ui.vertical(|ui| {
+            egui::ComboBox::from_id_salt("backstage_pdf_scope")
+                .width(230.0)
+                .selected_text(lang.tr(scope.label()))
+                .show_ui(ui, |ui| {
+                    for scope in [PrintScope::ActiveSheets, PrintScope::EntireWorkbook] {
+                        ui.selectable_value(&mut bs.pdf_workbook, scope == PrintScope::EntireWorkbook, lang.tr(scope.label()));
+                    }
+                })
+                .response
+                .accessible_name(lang.tr("Print What"));
+            ui.horizontal(|ui| {
+                if let Some(range) = page_range_fields(ui, lang, field, &mut bs.pdf_drafts, &bs.pdf_pages) {
+                    bs.pdf_pages = range;
+                    ui.ctx().request_repaint();
+                }
+            });
+            if bs.pdf_pages.list.is_some() {
+                print::list_feedback(ui, lang, field, error.as_deref());
+            }
+        });
     });
-    if create_pdf {
-        let mut params = json!({});
-        bs.pdf_pages.apply(&mut params);
-        if export_as(app, "pdf", params) {
-            out.close = true;
-        }
+    if create_pdf && export_as(app, "pdf", params) {
+        out.close = true;
     }
     ui.add_space(14.0);
     section(ui, lang, "Change File Type");
