@@ -1639,7 +1639,7 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
             continue;
         };
         let cache_xml = crate::xml::parse(&cache_bytes.data)?;
-        let Some(cache) = read_cache_xml(&cache_xml, &cache_part, &mut report, connections) else { continue };
+        let Some(cache) = read_cache_xml(&cache_xml, &cache_part, &mut report, &connections) else { continue };
         let Some(info) = read_table(&table_xml, &cache, &[], &[], &mut report) else { continue };
         out.push(ModelPivotPartInfo { sheet, location: info.0, spec: info.1 });
     }
