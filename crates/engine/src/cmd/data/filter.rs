@@ -932,11 +932,26 @@ pub(crate) fn reapply_after_sort(wb: &mut Workbook, sheet: usize, body: RangeRef
 }
 
 /// Clears all active AutoFilter criteria on the active worksheet.
-pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
+pub(super) fn clear_filter(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
+    let unhide_totals = bool_param(p, "unhideTotals").unwrap_or(false);
+    if unhide_totals {
+        crate::cmd::refuse_unless_allowed(s, sheet, "Formatting rows", |p| p.format_rows)?;
+    }
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
+        // Old filters and manual hides set the same flag. Only recover on request,
+        // and leave a row covered by another table's active filter alone.
+        if unhide_totals
+            && let Some(af) = &sh.autofilter
+            && !af.criteria.is_empty()
+            && sh.effective_filter_range(af.range) != af.range
+            && !sh.is_row_filtered(af.range.end.row)
+            && let Some(info) = sh.rows.get_mut(&af.range.end.row)
+        {
+            info.hidden = false;
+        }
         if let Some(a) = sh.autofilter.as_mut() {
             a.criteria.clear();
         }

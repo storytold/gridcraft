@@ -77,7 +77,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             filter_by
         ),
-        cmd!("data.clearFilter", "Clear", ["Data", "Sort & Filter"], None, "{}", has_doc, clear_filter),
+        cmd!(
+            "data.clearFilter",
+            "Clear",
+            ["Data", "Sort & Filter"],
+            None,
+            "{unhideTotals?: bool} Set true to reveal a totals row covered by an active legacy filter, even if hidden manually.",
+            has_doc,
+            clear_filter
+        ),
         cmd!("data.reapply", "Reapply", ["Data", "Sort & Filter"], None, "{}", has_doc, reapply),
         cmd!(
             "data.removeDuplicates",
