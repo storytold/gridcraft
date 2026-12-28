@@ -270,11 +270,22 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
                 }
                 // The originals are back however the clipboard stands — a cell
                 // copy may have replaced the pending cut since — so a paste step
-                // elsewhere must not redo the transfer beside them.
+                // elsewhere must not redo the transfer beside them, and a later
+                // undo of that paste must not re-arm the cut beside them either.
+                // Record the restoration itself: the spent mark alone is kept
+                // only while a redo step references the cut, and here the paste
+                // step is still on its undo stack.
+                s.restored_object_cuts.insert(id);
                 s.mark_cut_spent(id);
             }
             CutEvent::Paste(paste) => {
-                if let Some((_, cut_id)) = paste.clip.cut_from {
+                // The destination no longer holds the cut, but if the source
+                // undo already restored the originals the transfer is over:
+                // neither the marks nor the payload come back.
+                let restored = paste.clip.cut_from.is_some_and(|(_, cut_id)| s.restored_object_cuts.contains(&cut_id));
+                if let Some((_, cut_id)) = paste.clip.cut_from
+                    && !restored
+                {
                     s.spent_object_cuts.remove(&cut_id);
                     s.committed_object_cuts.remove(&cut_id);
                 }
@@ -285,7 +296,7 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
                 // destination does not re-arm its cut as the newer one's.
                 let accounted = event_seqs.iter().filter(|ord| **ord > paste.ord).count() as u64;
                 let standing = seq_before == paste.seq || seq_before.saturating_sub(paste.seq) == accounted;
-                if s.object_clipboard.is_none() && s.clipboard.is_none() && standing {
+                if !restored && s.object_clipboard.is_none() && s.clipboard.is_none() && standing {
                     s.object_clipboard = Some(paste.clip);
                 }
             }
@@ -399,6 +410,9 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     for (_, event) in events {
         match event {
             CutEvent::Cut(id) => {
+                // The deletion stands again, so the originals are no longer
+                // restored, whoever holds the transfer now.
+                s.restored_object_cuts.remove(&id);
                 if !s.committed_object_cuts.contains(&id) {
                     s.spent_object_cuts.remove(&id);
                     if s.object_clipboard.is_none() && s.undone_object_cut.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, cut)| cut == id) {

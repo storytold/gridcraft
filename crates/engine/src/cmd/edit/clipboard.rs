@@ -19,6 +19,7 @@ fn trim_clipboard_range(sh: &gridcraft_model::Sheet, range: RangeRef) -> RangeRe
 }
 
 fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
+    s.check_authored_clipboard_replace(if cut { "edit.cut" } else { "edit.copy" })?;
     let multiple = || EngineError::Other("This action won't work on multiple selections.".into());
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
@@ -315,6 +316,7 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 pub(super) fn clear_clipboard(s: &mut Session, _: &Json) -> Result<Json> {
+    s.check_authored_clipboard_replace("edit.clearClipboard")?;
     s.clipboard_seq = s.clipboard_seq.saturating_add(1);
     s.clipboard = None;
     s.object_clipboard = None;

@@ -498,6 +498,7 @@ pub(super) fn duplicate_objects(s: &mut Session, p: &Json) -> Result<Json> {
 /// With `cut: true` the originals are removed in the same step and the clipboard pastes once.
 /// Copying objects replaces any copied cells, as the host clipboard holds one copy at a time.
 pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
+    s.check_authored_clipboard_replace("object.copy")?;
     let refs = objects_param(p, "object.copy")?;
     let sheet = check_objects(s, &refs, "object.copy")?;
     let copies = clone_objects(s, sheet, &refs, "object.copy")?;
@@ -569,6 +570,14 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
         && s.pending_cut_records.iter().any(|pending| pending.id == cut_id && pending.groups.iter().any(|g| s.groups_on(source).contains(g)))
     {
         return Err(bad("object.paste", "the cut objects are still being edited in their workbook; finish or stop that run, then paste"));
+    }
+    // A cut whose originals an undo or rollback restored is not pasteable,
+    // however its payload reached the clipboard (a group snapshot restored
+    // after the source was undone, say): the originals are back.
+    if let Some((_, cut_id)) = clip.cut_from
+        && s.restored_object_cuts.contains(&cut_id)
+    {
+        return Err(bad("object.paste", "the cut objects are back in their workbook; cut them again to move them"));
     }
     let sheet = s.doc()?.wb.active_sheet();
     let step = clip.pastes.saturating_add(1) as f32;

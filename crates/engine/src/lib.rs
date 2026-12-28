@@ -928,6 +928,13 @@ pub struct Session {
     /// same cut elsewhere would recreate it beside them. Undoing the committed
     /// paste removes the cut here (and its spent mark).
     pub(crate) committed_object_cuts: std::collections::HashSet<u64>,
+    /// Object cuts whose originals an undo (or a group rollback) restored while
+    /// the deletion has not been reapplied. A destination undoing its paste, or
+    /// a group rollback restoring a logged clipboard, must not make such a cut
+    /// pasteable again beside the restored originals, however the two
+    /// workbooks' histories interleave. Redoing the cut removes it; entries no
+    /// clipboard, log, group or history step references any more are pruned.
+    pub(crate) restored_object_cuts: std::collections::HashSet<u64>,
     /// The last history-step identity when the outermost command began, so a
     /// deferred paste attaches only to a step that command created.
     frame_history_id: u64,
@@ -1321,6 +1328,7 @@ impl Session {
         let pending_cuts_before = self.pending_cut_records.len();
         let spent_before = self.spent_object_cuts.clone();
         let committed_before = self.committed_object_cuts.clone();
+        let restored_before = self.restored_object_cuts.clone();
         let clipboard_before = (self.clipboard_seq, self.clipboard_ids());
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
@@ -1400,6 +1408,7 @@ impl Session {
                 self.pending_cut_records.truncate(pending_cuts_before);
                 self.spent_object_cuts = spent_before;
                 self.committed_object_cuts = committed_before;
+                self.restored_object_cuts = restored_before;
                 self.journal_nesting = nesting_before;
                 let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
                 let region = self.region();
@@ -1566,11 +1575,6 @@ impl Session {
     /// Logs the clipboard state as it stands, made by `owner`, for a later group
     /// rollback (see [`ClipboardChange`]).
     fn push_clipboard_log(&mut self, owner: Option<(u64, u64)>) {
-        // Entries no open group can still roll back to are dropped, so a long
-        // paused run does not keep every copy made meanwhile.
-        if let Some(oldest) = self.groups.iter().map(|g| g.clipboard_seq).min() {
-            self.clipboard_log.retain(|c| c.seq > oldest);
-        }
         self.clipboard_log.push(ClipboardChange {
             seq: self.clipboard_seq,
             owner,
@@ -1579,6 +1583,92 @@ impl Session {
             undone_object_cut: self.undone_object_cut.clone(),
             ids: self.clipboard_ids(),
         });
+        // Coalesce superseded snapshots: a rollback needs, per open group, only
+        // the latest state an independent change left after that group began
+        // (its starting state is kept on the group itself), plus the latest
+        // entry overall so a direct change can tell it is already logged. A
+        // macro copying a large range a thousand times inside one group
+        // therefore retains a bounded number of clipboard payloads, not one
+        // per copy.
+        let groups: Vec<(u64, u64, u64)> = self.groups.iter().map(|g| (g.id, g.doc, g.clipboard_seq)).collect();
+        let needed: std::collections::HashSet<u64> = groups
+            .iter()
+            .filter_map(|(gid, gdoc, gseq)| {
+                self.clipboard_log.iter().rev().find(|c| c.seq > *gseq && !c.owner.is_some_and(|(id, doc)| doc == *gdoc && id >= *gid)).map(|c| c.seq)
+            })
+            .collect();
+        let last = self.clipboard_log.last().map(|c| c.seq);
+        self.clipboard_log.retain(|c| needed.contains(&c.seq) || Some(c.seq) == last);
+    }
+
+    /// Drops restored-cut marks nothing references any more (see
+    /// [`Session::restored_object_cuts`]), so the set stays bounded by the
+    /// clipboards, logs, groups and history steps that could still revive one.
+    pub(crate) fn prune_restored_object_cuts(&mut self) {
+        if self.restored_object_cuts.is_empty() {
+            return;
+        }
+        let mut referenced: std::collections::HashSet<u64> = Default::default();
+        fn note(referenced: &mut std::collections::HashSet<u64>, clip: &Option<ObjectClipboard>) {
+            if let Some((_, id)) = clip.as_ref().and_then(|c| c.cut_from) {
+                referenced.insert(id);
+            }
+        }
+        note(&mut referenced, &self.object_clipboard);
+        note(&mut referenced, &self.undone_object_cut);
+        for change in &self.clipboard_log {
+            note(&mut referenced, &change.object_clipboard);
+            note(&mut referenced, &change.undone_object_cut);
+        }
+        for g in &self.groups {
+            note(&mut referenced, &g.object_clipboard);
+            note(&mut referenced, &g.undone_object_cut);
+        }
+        for pending in &self.pending_paste_cuts {
+            note(&mut referenced, &Some(pending.clip.clone()));
+        }
+        for pending in &self.pending_cut_records {
+            referenced.insert(pending.id);
+        }
+        for d in &self.docs {
+            for e in d.undo.iter().chain(&d.redo) {
+                for (id, _, _) in &e.object_cuts {
+                    referenced.insert(*id);
+                }
+                for paste in &e.object_pastes {
+                    note(&mut referenced, &Some(paste.clip.clone()));
+                }
+            }
+            // A group rollback restores the redo stack it began with.
+            for g in self.groups.iter().filter(|g| g.doc == d.uid) {
+                for e in &g.redo {
+                    for (id, _, _) in &e.object_cuts {
+                        referenced.insert(*id);
+                    }
+                    for paste in &e.object_pastes {
+                        note(&mut referenced, &Some(paste.clip.clone()));
+                    }
+                }
+            }
+        }
+        self.restored_object_cuts.retain(|id| referenced.contains(id));
+    }
+
+    /// Refuses a workbook-authored action (a macro step or command button)
+    /// replacing the clipboard while it holds another workbook's pending
+    /// object cut: approving the action never authorised discarding the only
+    /// copy of objects already deleted from their workbook. The cut stays
+    /// pending for the person to paste or replace themselves.
+    pub(crate) fn check_authored_clipboard_replace(&self, command: &str) -> Result<()> {
+        if let Some(authored_doc) = self.authored_doc
+            && let Some((source, _)) = self.object_clipboard.as_ref().and_then(|c| c.cut_from)
+            && source != authored_doc
+        {
+            return Err(EngineError::Other(format!(
+                "{command} can't replace the clipboard while it holds objects cut from another workbook; paste or replace them first"
+            )));
+        }
+        Ok(())
     }
 
     /// Logs a clipboard change made outside a command (a front end clearing it,
@@ -1706,6 +1796,7 @@ impl Session {
         {
             self.undone_object_cut = None;
         }
+        self.prune_restored_object_cuts();
     }
 
     /// The next object-cut identity.
@@ -1959,8 +2050,22 @@ impl Session {
             !owned
         });
         // Cut records the group created go with the removal they recorded: the
-        // originals are back, and no step will carry the event.
+        // originals are back, and no step will carry the event. Remember them
+        // as restored, so another group's rollback restoring a snapshot of
+        // the cut cannot revive it beside those originals.
+        for pending in self.pending_cut_records.iter().filter(|pending| pending.groups.contains(&g.id)) {
+            self.restored_object_cuts.insert(pending.id);
+        }
         self.pending_cut_records.retain(|pending| !pending.groups.contains(&g.id));
+        // A logged clipboard restored above may hold a cut whose source undo
+        // (or an earlier rollback) already restored the originals while the
+        // clipboard stood empty, so no newer state was logged: that cut is
+        // not pending any more, whatever the snapshot says.
+        if let Some((_, cut_id)) = self.object_clipboard.as_ref().and_then(|c| c.cut_from)
+            && self.restored_object_cuts.contains(&cut_id)
+        {
+            self.object_clipboard = None;
+        }
         for clip in discarded {
             if let Some((_, cut_id)) = clip.cut_from {
                 // The insertion is gone, so no destination holds this cut.
@@ -1985,6 +2090,7 @@ impl Session {
         if self.groups.is_empty() {
             self.clipboard_log.clear();
         }
+        self.prune_restored_object_cuts();
         Ok(())
     }
 

@@ -1064,6 +1064,7 @@ struct Saved {
     pending_cut_records: Vec<crate::PendingCut>,
     clipboard_log: Vec<crate::ClipboardChange>,
     committed_object_cuts: std::collections::HashSet<u64>,
+    restored_object_cuts: std::collections::HashSet<u64>,
     prefs: crate::Prefs,
     /// `Session::default_zoom_writes`, which goes with the preferences.
     default_zoom_writes: u64,
@@ -1104,6 +1105,7 @@ impl Saved {
             pending_cut_records: s.pending_cut_records.clone(),
             clipboard_log: s.clipboard_log.clone(),
             committed_object_cuts: s.committed_object_cuts.clone(),
+            restored_object_cuts: s.restored_object_cuts.clone(),
             prefs: s.prefs.clone(),
             default_zoom_writes: s.default_zoom_writes,
             mode: s.mode,
@@ -1146,6 +1148,7 @@ impl Saved {
         s.pending_cut_records = self.pending_cut_records;
         s.clipboard_log = self.clipboard_log;
         s.committed_object_cuts = self.committed_object_cuts;
+        s.restored_object_cuts = self.restored_object_cuts;
         s.prefs = self.prefs;
         s.default_zoom_writes = self.default_zoom_writes;
         s.mode = self.mode;
