@@ -554,6 +554,7 @@ fn record_macro(s: &mut Session, p: &Json) -> Result<Json> {
     if !stop {
         macro_plugin(ID, p)?;
         s.recording = Some(s.journal.len());
+        s.recording_doc = s.active().map(|d| d.uid);
         return Ok(json!({"recording": true}));
     }
     let Some(start) = s.recording else { return Ok(json!({"recording": false})) };
@@ -564,22 +565,41 @@ fn record_macro(s: &mut Session, p: &Json) -> Result<Json> {
         .filter(|(id, _)| !id.starts_with("developer.") && !id.starts_with("automate."))
         .map(|(id, p)| json!({"command": id, "params": p}))
         .collect();
-    let (plugin, _) = macro_plugin(ID, p)?;
-    let code = call(s, ID, &plugin, "macros/record", json!({"steps": steps}))?;
-    let source = code.get("source").and_then(Json::as_str).ok_or_else(|| bad(ID, "macros/record returned no `source`"))?.to_string();
-    // The new macro goes at the end of the module (Module1 by default), as Excel records it.
-    let module = str_param(p, "module").unwrap_or("Module1").to_string();
-    let existing = call(s, ID, &plugin, "macros/modules", json!({}))?;
-    let before = existing
-        .get("modules")
-        .and_then(Json::as_array)
-        .and_then(|m| m.iter().find(|x| x.get("name").and_then(Json::as_str) == Some(module.as_str())))
-        .and_then(|m| m.get("source").and_then(Json::as_str))
-        .map(|t| format!("{}\r\n\r\n", t.trim_end()))
-        .unwrap_or_default();
-    call(s, ID, &plugin, "macros/saveModule", json!({"name": module, "source": format!("{before}{source}")}))?;
-    s.recording = None;
-    Ok(json!({"recording": false, "module": module, "source": source, "steps": steps.len()}))
+    // Save into the workbook where recording started, even if the person switched windows since.
+    let guard = match s.recording_doc {
+        Some(uid) => {
+            if !s.documents().iter().any(|d| d.uid == uid) {
+                s.recording = None;
+                s.recording_doc = None;
+                return Err(bad(ID, "the workbook where recording started was closed; the recording was discarded"));
+            }
+            s.enter_target(crate::windows::Target::Doc(uid)).map_err(|e| bad(ID, e.to_string()))?
+        }
+        None => None,
+    };
+    let result = (|| -> Result<Json> {
+        let (plugin, _) = macro_plugin(ID, p)?;
+        let code = call(s, ID, &plugin, "macros/record", json!({"steps": steps}))?;
+        let source = code.get("source").and_then(Json::as_str).ok_or_else(|| bad(ID, "macros/record returned no `source`"))?.to_string();
+        // The new macro goes at the end of the module (Module1 by default), as Excel records it.
+        let module = str_param(p, "module").unwrap_or("Module1").to_string();
+        let existing = call(s, ID, &plugin, "macros/modules", json!({}))?;
+        let before = existing
+            .get("modules")
+            .and_then(Json::as_array)
+            .and_then(|m| m.iter().find(|x| x.get("name").and_then(Json::as_str) == Some(module.as_str())))
+            .and_then(|m| m.get("source").and_then(Json::as_str))
+            .map(|t| format!("{}\r\n\r\n", t.trim_end()))
+            .unwrap_or_default();
+        call(s, ID, &plugin, "macros/saveModule", json!({"name": module, "source": format!("{before}{source}")}))?;
+        Ok(json!({"recording": false, "module": module, "source": source, "steps": steps.len()}))
+    })();
+    s.leave_target(guard);
+    if result.is_ok() {
+        s.recording = None;
+        s.recording_doc = None;
+    }
+    result
 }
 
 fn enable_macros(s: &mut Session, p: &Json) -> Result<Json> {

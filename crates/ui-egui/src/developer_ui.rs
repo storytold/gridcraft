@@ -772,6 +772,14 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
     let discard_question = lang.tr("This workbook has unsaved module edits. Discard them?").to_string();
     let keep_editing = lang.tr("Keep editing").to_string();
     let discard_drafts = lang.tr("Discard drafts").to_string();
+    // Module edits run through `app.run` (after the window closure) so queued host requests are
+    // drained even when the edit succeeds.
+    enum DevAct {
+        Save { params: Json, source: String },
+        Insert { params: Json, name: String, source: String },
+        Delete(Json),
+    }
+    let mut action: Option<DevAct> = None;
     egui::Window::new(title)
         .id(egui::Id::unique("dev_editor"))
         .collapsible(false)
@@ -783,17 +791,7 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 if ui.add_enabled(e.dirty && bound, egui::Button::new(&save)).on_hover_text(&save_hint).clicked() {
                     let name = e.modules.get(e.current).map(|module| module.name.clone()).unwrap_or_else(|| "Module1".into());
                     let params = plugin_params(json!({"name": name, "source": e.text.clone()}), e.plugin.as_deref());
-                    match app.session.run("developer.saveModule", params) {
-                        Ok(_) => {
-                            if let Some(m) = e.modules.get_mut(e.current) {
-                                m.source = e.text.clone();
-                                m.dirty = false;
-                            }
-                            e.dirty = false;
-                            e.error = None;
-                        }
-                        Err(err) => e.error = Some(err),
-                    }
+                    action = Some(DevAct::Save { params, source: e.text.clone() });
                 }
                 if ui.button(&run_macro).clicked() {
                     open_macros(app);
@@ -805,31 +803,15 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 if ui.add_enabled(valid && bound, egui::Button::new(&insert_module)).clicked() {
                     let name = e.new_module.trim().to_string();
                     let source = format!("Attribute VB_Name = \"{name}\"\r\n");
-                    let params = plugin_params(json!({"name": name, "source": source}), e.plugin.as_deref());
-                    match app.session.run("developer.saveModule", params) {
-                        Ok(_) => {
-                            e.insert_module(name, source);
-                            e.new_module.clear();
-                            e.error = None;
-                        }
-                        Err(err) => e.error = Some(err),
-                    }
+                    let params = plugin_params(json!({"name": name, "source": source.clone()}), e.plugin.as_deref());
+                    action = Some(DevAct::Insert { params, name, source });
                 }
                 let standard = e.modules.get(e.current).is_some_and(|m| m.kind == "standard");
                 if ui.add_enabled(standard && bound, egui::Button::new(&remove_module)).clicked()
                     && let Some(name) = e.modules.get(e.current).map(|m| m.name.clone())
                 {
                     let params = plugin_params(json!({"name": name}), e.plugin.as_deref());
-                    match app.session.run("developer.deleteModule", params) {
-                        Ok(_) => {
-                            e.modules.remove(e.current);
-                            e.current = 0;
-                            e.text = e.modules.first().map(|m| m.source.clone()).unwrap_or_default();
-                            e.dirty = e.modules.first().is_some_and(|m| m.dirty);
-                            e.error = None;
-                        }
-                        Err(err) => e.error = Some(err),
-                    }
+                    action = Some(DevAct::Delete(params));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.weak(language());
@@ -874,6 +856,39 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 });
             });
         });
+    if let Some(act) = action {
+        match act {
+            DevAct::Save { params, source } => match app.run("developer.saveModule", params) {
+                Ok(_) => {
+                    if let Some(m) = e.modules.get_mut(e.current) {
+                        m.source = source;
+                        m.dirty = false;
+                    }
+                    e.dirty = false;
+                    e.error = None;
+                }
+                Err(err) => e.error = Some(err),
+            },
+            DevAct::Insert { params, name, source } => match app.run("developer.saveModule", params) {
+                Ok(_) => {
+                    e.insert_module(name, source);
+                    e.new_module.clear();
+                    e.error = None;
+                }
+                Err(err) => e.error = Some(err),
+            },
+            DevAct::Delete(params) => match app.run("developer.deleteModule", params) {
+                Ok(_) => {
+                    e.modules.remove(e.current);
+                    e.current = 0;
+                    e.text = e.modules.first().map(|m| m.source.clone()).unwrap_or_default();
+                    e.dirty = e.modules.first().is_some_and(|m| m.dirty);
+                    e.error = None;
+                }
+                Err(err) => e.error = Some(err),
+            },
+        }
+    }
     if !open && (e.dirty || e.modules.iter().any(|m| m.dirty)) {
         // Closing the window would drop unsaved text: ask before doing that.
         open = true;

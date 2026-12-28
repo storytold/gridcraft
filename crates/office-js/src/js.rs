@@ -1767,7 +1767,7 @@ fn install_globals() {
 
 /// Installs the library in a task pane that talks to GridCraft through
 /// `globalThis.__craftOffice.post`.
-#[cfg_attr(not(test), wasm_bindgen(start))]
+#[cfg_attr(all(not(test), not(feature = "no-autostart")), wasm_bindgen(start))]
 pub fn install() {
     TRANSPORT.with(|t| *t.borrow_mut() = None);
     install_globals();

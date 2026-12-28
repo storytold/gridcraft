@@ -272,11 +272,79 @@ fn filter_commands(commands: Vec<Json>, search: Option<&str>) -> Vec<Json> {
     commands.into_iter().filter(|c| has(c, "id") || has(c, "label") || in_menu(c)).collect()
 }
 
+/// The Office add-in control methods (`office.panes`, `office.open`, `office.close`,
+/// `office.eval`). `None` for any other method so the main dispatcher handles it.
+fn office_control(app: &mut SheetApp, method: &str, p: &Json) -> Option<Outcome> {
+    let s = |k: &str| p.get(k).and_then(Json::as_str);
+    Some(match method {
+        "office.panes" => ok(crate::office_pane::list(app)),
+        "office.open" => {
+            let Some(plugin) = s("plugin") else { return Some(err("missing `plugin`")) };
+            let command = match s("command") {
+                Some(c) => c.to_string(),
+                None => match first_taskpane_command(plugin) {
+                    Some(c) => c,
+                    None => return Some(err(format!("{plugin} has no task pane command"))),
+                },
+            };
+            // `office.open` only opens task panes; function commands go through `plugins.run`.
+            let plugin_info = gridcraft_engine::plugin::get(plugin);
+            let office = plugin_info.as_ref().and_then(|p| p.manifest.office.clone());
+            let is_taskpane = office
+                .as_ref()
+                .and_then(|o| o.commands.get(&command))
+                .is_some_and(|c| matches!(c, gridcraft_engine::plugin::office::OfficeCommand::ShowTaskpane { .. }));
+            if !is_taskpane {
+                return Some(err(format!("{command} doesn't open a task pane")));
+            }
+            if app.services.office.is_none() {
+                return Some(err("Office add-ins need the GridCraft desktop app on macOS or Windows"));
+            }
+            if let Some(msg) = app.services.office.as_ref().and_then(|h| h.unavailable()) {
+                return Some(err(msg));
+            }
+            match app.run("plugins.run", json!({"plugin": plugin, "command": command})) {
+                Ok(mut r) => {
+                    if let Some(o) = r.as_object_mut() {
+                        let pane = crate::office_pane::find_page(app, plugin);
+                        o.insert("pane".into(), json!(pane));
+                    }
+                    ok(r)
+                }
+                Err(e) => err(e),
+            }
+        }
+        "office.close" => {
+            let Some(pane) = s("pane").and_then(|p| crate::office_pane::find_page(app, p)) else {
+                return Some(err("no such pane"));
+            };
+            if crate::office_pane::close_key(app, &pane) { ok(json!({"closed": pane})) } else { err("that page is a function page, not a pane") }
+        }
+        "office.eval" => {
+            let Some(script) = s("script") else { return Some(err("missing `script`")) };
+            if script.len() > crate::office_pane::MAX_EVAL_SCRIPT {
+                return Some(err("script too large"));
+            }
+            let Some(pane) = s("pane").or(s("plugin")).and_then(|p| crate::office_pane::find_page(app, p)) else {
+                return Some(err("no such pane (see `office.panes`)"));
+            };
+            let timeout_ms = p.get("timeoutMs").and_then(Json::as_f64).unwrap_or(EVAL_TIMEOUT_MS);
+            let timeout_ms = if timeout_ms.is_finite() { timeout_ms.clamp(100.0, MAX_EVAL_TIMEOUT_MS) } else { EVAL_TIMEOUT_MS };
+            return Some(Outcome::OfficeEval { pane, script: script.to_string(), timeout_ms });
+        }
+        _ => return None,
+    })
+}
+
 /// Dispatches one control request: commands, inspection, UI state, dialogs, editing, synthetic input, open/save/quit and screenshots. Unknown methods (and unknown command ids) return an error. Immediate answers request a repaint; `ui.screenshot` is admitted asynchronously instead of being answered here.
-#[allow(clippy::cognitive_complexity)] // One dispatch table for the control channel; each method's body stays short.
 pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -> Outcome {
     let s = |k: &str| p.get(k).and_then(Json::as_str);
     let f = |k: &str| p.get(k).and_then(Json::as_f64).unwrap_or(0.0) as f32;
+    if method.starts_with("office.")
+        && let Some(out) = office_control(app, method, p)
+    {
+        return out;
+    }
     let out = match method {
         "engine.execute" | "command" | "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
@@ -543,59 +611,6 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             }
         }
         "app.save" => wrap(app.run("file.save", json!({"path": s("path")}))),
-        "office.panes" => ok(crate::office_pane::list(app)),
-        "office.open" => {
-            let Some(plugin) = s("plugin") else { return err("missing `plugin`") };
-            let command = match s("command") {
-                Some(c) => c.to_string(),
-                None => match first_taskpane_command(plugin) {
-                    Some(c) => c,
-                    None => return err(format!("{plugin} has no task pane command")),
-                },
-            };
-            // `office.open` only opens task panes; function commands go through `plugins.run`.
-            let plugin_info = gridcraft_engine::plugin::get(plugin);
-            let office = plugin_info.as_ref().and_then(|p| p.manifest.office.clone());
-            let is_taskpane = office
-                .as_ref()
-                .and_then(|o| o.commands.get(&command))
-                .is_some_and(|c| matches!(c, gridcraft_engine::plugin::office::OfficeCommand::ShowTaskpane { .. }));
-            if !is_taskpane {
-                return err(format!("{command} doesn't open a task pane"));
-            }
-            if app.services.office.is_none() {
-                return err("Office add-ins need the GridCraft desktop app on macOS or Windows");
-            }
-            if let Some(msg) = app.services.office.as_ref().and_then(|h| h.unavailable()) {
-                return err(msg);
-            }
-            match app.run("plugins.run", json!({"plugin": plugin, "command": command})) {
-                Ok(mut r) => {
-                    if let Some(o) = r.as_object_mut() {
-                        let pane = crate::office_pane::find_page(app, plugin);
-                        o.insert("pane".into(), json!(pane));
-                    }
-                    ok(r)
-                }
-                Err(e) => err(e),
-            }
-        }
-        "office.close" => {
-            let Some(pane) = s("pane").and_then(|p| crate::office_pane::find_page(app, p)) else { return err("no such pane") };
-            if crate::office_pane::close_key(app, &pane) { ok(json!({"closed": pane})) } else { err("that page is a function page, not a pane") }
-        }
-        "office.eval" => {
-            let Some(script) = s("script") else { return err("missing `script`") };
-            if script.len() > crate::office_pane::MAX_EVAL_SCRIPT {
-                return err("script too large");
-            }
-            let Some(pane) = s("pane").or(s("plugin")).and_then(|p| crate::office_pane::find_page(app, p)) else {
-                return err("no such pane (see `office.panes`)");
-            };
-            let timeout_ms = p.get("timeoutMs").and_then(Json::as_f64).unwrap_or(EVAL_TIMEOUT_MS);
-            let timeout_ms = if timeout_ms.is_finite() { timeout_ms.clamp(100.0, MAX_EVAL_TIMEOUT_MS) } else { EVAL_TIMEOUT_MS };
-            return Outcome::OfficeEval { pane, script: script.to_string(), timeout_ms };
-        }
         "app.quit" => {
             // Programmatic calls never open dialogs: quitting from here doesn't ask about unsaved work.
             app.allow_close = true;

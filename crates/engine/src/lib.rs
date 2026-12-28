@@ -151,6 +151,37 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
                 })
                 .collect();
             let target = Arc::make_mut(&mut wb.sheets[ti]);
+            // Three-way merge sheet properties: apply the peer's change only where the group
+            // has not changed that property from `old` itself.
+            macro_rules! merge_prop {
+                ($f:ident) => {
+                    if os.$f != ns.$f && target.$f == os.$f {
+                        target.$f = ns.$f.clone();
+                    }
+                };
+            }
+            merge_prop!(tab_color);
+            merge_prop!(visibility);
+            merge_prop!(show_gridlines);
+            merge_prop!(show_headings);
+            merge_prop!(show_formulas);
+            merge_prop!(show_zeros);
+            merge_prop!(show_outline_symbols);
+            merge_prop!(summary_below);
+            merge_prop!(summary_right);
+            merge_prop!(right_to_left);
+            merge_prop!(zoom);
+            merge_prop!(freeze);
+            merge_prop!(default_col_width);
+            merge_prop!(default_row_height);
+            merge_prop!(print);
+            merge_prop!(view);
+            merge_prop!(view_active);
+            merge_prop!(view_top_left);
+            merge_prop!(merges);
+            merge_prop!(protection);
+            merge_prop!(cols);
+            merge_prop!(rows);
             target.name = ns.name.clone();
             for (c, cell) in changes {
                 match cell {
@@ -193,6 +224,22 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
             }
         }
         wb.sheets = ordered;
+        // A rollback snapshot must always keep a visible worksheet: if the peer's deletion
+        // removed the snapshot's last visible sheet, bring in the current visible sheet.
+        if !wb.sheets.iter().any(|s| s.visibility == gridcraft_model::Visibility::Visible)
+            && let Some(ns) = new.sheets.iter().find(|n| n.visibility == gridcraft_model::Visibility::Visible)
+        {
+            let mut sh = (**ns).clone();
+            let cells: Vec<(CellRef, gridcraft_model::Cell)> = sh.cells.iter().map(|(p, c)| (p, c.clone())).collect();
+            for (pos, mut cell) in cells {
+                cell.style = interned(&mut wb, new, &cell);
+                sh.cells.set(pos, cell);
+            }
+            wb.sheets.push(Arc::new(sh));
+        }
+        if !wb.sheets.is_empty() {
+            wb.active_sheet.set(wb.active_sheet.get().min(wb.sheets.len() - 1));
+        }
         if old.chat != new.chat {
             let mut chat = (*g.wb.chat).clone();
             if old.chat.cleared_at != new.chat.cleared_at {
@@ -745,6 +792,8 @@ pub struct Session {
     pub hide_ruler: bool,
     /// Journal position where Automate › Record Actions started.
     pub recording: Option<usize>,
+    /// The document whose journal the Developer recording started in.
+    pub recording_doc: Option<u64>,
     /// The recording buffer while a recorder runs ([`Session::start_recording`]): top-level
     /// commands with the place they ran in, kept apart from the journal.
     pub recorder: Option<record::Recorder>,

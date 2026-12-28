@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "GridCraft's Office JavaScript API (Office.onReady, Excel.run) for Office add-ins' task panes, in Rust compiled to wasm"
 
+[features]
+# Integration tests (wasm-bindgen-test) drive the bootstrap before the library starts; this
+# disables the automatic wasm start hook for those builds.
+no-autostart = []
+
 [lints]
 workspace = true
 
@@ -25,6 +30,7 @@ js-sys = "0.3"
 gridcraft-plugin = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+gridcraft-office-js = { path = ".", features = ["no-autostart"] }
 wasm-bindgen-test = "0.3"
 gridcraft-engine = { workspace = true }
 gridcraft-plugin = { workspace = true }
