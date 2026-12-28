@@ -2840,7 +2840,8 @@ fn debugger_model_edits_commit_status_and_replay_after_keep() {
     assert_eq!(committed["replayable"], json!(true), "Keep commits the edit: {committed}");
     assert!(committed.get("requires").is_none(), "{committed}");
     // Replay the committed entries into a fresh session with the same starting model.
-    let mut replay = s();
+    let mut replay = crate::Session::new();
+    replay.new_workbook();
     replay.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
     for record in records[start..].iter().filter(|record| record["replayable"] == json!(true)) {
         let command = record["command"].as_str().unwrap();
