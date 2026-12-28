@@ -2811,7 +2811,8 @@ fn debugger_model_edits_commit_status_and_replay_after_keep() {
     put(
         &mut s,
         json!({"name": "Edit", "output": {"onConflict": "overwrite"}, "steps": [
-            {"command": "dataModel.updateMeasure", "params": {"name": "Total", "formula": "SUM(Sales[Amount]) + 1"}}
+            {"command": "dataModel.updateMeasure", "params": {"name": "Total", "formula": "SUM(Sales[Amount]) + 1"}},
+            {"command": "cell.set", "params": {"cell": "A1", "input": "after"}}
         ]}),
     );
     let start = s.journal.len();
