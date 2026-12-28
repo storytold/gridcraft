@@ -108,13 +108,12 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // An exhausted budget must fail before the axis is materialized, or an `IFERROR` inside an
     // iterator would materialize a fresh axis for every later row.
     charge(name, 0)?;
-    let value = ev.table(table, &ctx.filters);
+    let (value, blank_passes) = ev.table_with_blank(table, &ctx.filters, &mut std::collections::BTreeSet::new());
     let mut rows = value.rows;
     let columns = value.columns;
     // The dimension's selected virtual all-BLANK member is a value of its columns even when no
     // physical row carries it (`VALUES(Dim[K])` under a BLANK filter). The axis mirrors that
     // value so a current frame on the virtual row locates instead of failing the lookup.
-    let blank_passes = ev.table_with_blank(table, &ctx.filters, &mut std::collections::BTreeSet::new()).1;
     let add_virtual_blank = blank_passes
         && !rows.iter().any(|row| row.iter().all(Scalar::is_blank))
         && ev.has_virtual_blank_member(table, &ctx.filters)

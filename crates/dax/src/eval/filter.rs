@@ -2517,6 +2517,9 @@ fn correlation_constraints(
                     };
                     let mut combined = Vec::new();
                     let mut combined_bytes = 0usize;
+                    if values.len() > 1 {
+                        charge_apply_work(work, values.len().saturating_mul(partial.len()), name)?;
+                    }
                     for prefix in &partial {
                         for value in &values {
                             let bytes: usize = prefix.iter().chain(value.iter()).fold(0usize, |total, key| {
@@ -2528,7 +2531,6 @@ fn correlation_constraints(
                             if combined_bytes.saturating_add(bytes) > MAX_APPLY_BYTES {
                                 return Err(EvalError::new(format!("{name} result is too large to materialize")));
                             }
-                            charge_apply_work(work, 1, name)?;
                             let mut next = prefix.clone();
                             next.extend(value.iter().cloned());
                             if next.len() > MAX_APPLY_ROWS {
