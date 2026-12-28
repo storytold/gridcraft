@@ -1396,6 +1396,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "White - Red" => "Білий — червоний",
         "Win/Loss" => "Перемога/поразка",
         "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md" => "Доступно команд рушія: {count}. Див. docs/mcp.md і docs/control-protocol.md.",
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => "Доступно команд рушія: {count}. Див. docs/mcp.md і docs/control-protocol.md.",
         _ => return None,
     })
 }
