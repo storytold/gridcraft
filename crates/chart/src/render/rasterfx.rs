@@ -53,6 +53,12 @@ impl Budget {
             false
         }
     }
+
+    /// The convolution work still available to the drawing.
+    #[cfg(test)]
+    pub(super) fn remaining(&self) -> u64 {
+        self.remaining
+    }
 }
 
 /// Gaussian standard deviation per DrawingML blur radius. DrawingML's `rad` is the blur's
@@ -193,9 +199,10 @@ impl Mask {
     }
 
     /// The mask mirrored below its bottom edge, narrowed to `size` (0–1 of the height) and fading
-    /// from `start` to `end` alpha. The mask is the shape's own coverage, so distance, height and
-    /// fade are measured from the shape rather than any blur padding around it.
-    pub(super) fn reflected(&self, size: f32, start: f32, end: f32, distance: f32) -> Mask {
+    /// from `start` to `end` alpha between `start_pos` and `end_pos` (0–1 of the reflection
+    /// height). The mask is the shape's own coverage, so distance, height and fade are measured
+    /// from the shape rather than any blur padding around it.
+    pub(super) fn reflected(&self, size: f32, start: f32, end: f32, start_pos: f32, end_pos: f32, distance: f32) -> Mask {
         let size = size.clamp(0.0, 1.0);
         let h = (self.h as f32 * size).round() as usize;
         if h == 0 {
@@ -204,7 +211,7 @@ impl Mask {
         let mut alpha = vec![0.0f32; self.w * h];
         for row in 0..h {
             let t = (row as f32 + 0.5) / h as f32;
-            let fade = start + (end - start) * t;
+            let fade = super::effects::reflection_fade(t, start, end, start_pos, end_pos);
             // Mirror the whole shape into `size × height` rows: destination row 0 samples the
             // bottom row, the last destination row samples the top row.
             let last = (h - 1) as f32;
@@ -356,6 +363,15 @@ pub(super) fn try_spend(points: &[[f32; 2]], pad: f32, radius: f32, budget: &mut
     blur_cost(points, pad, radius).is_some_and(|work| budget.spend(work))
 }
 
+/// Charges `budget` for two Gaussian blurs of the same padded mask (a composed blur and soft
+/// edge), so the allowance covers both convolutions before either runs; `false` when the geometry
+/// is outside the raster limits or the allowance is exhausted.
+pub(super) fn try_spend_pair(points: &[[f32; 2]], pad: f32, first: f32, second: f32, budget: &mut Budget) -> bool {
+    let Some(a) = blur_cost(points, pad, first) else { return false };
+    let Some(b) = blur_cost(points, pad, second) else { return false };
+    budget.spend(a.saturating_add(b))
+}
+
 /// The blurred fill of a shape, for `a:blur`. `None` when the blur radius is zero or the raster
 /// limits or drawing work allowance are exceeded (the caller then keeps the crisp shape).
 pub(super) fn blurred_shape(shape: &super::effects::Shape<'_>, fill: Rgba, radius: f32, budget: &mut Budget) -> Option<Prim> {
@@ -427,6 +443,25 @@ mod tests {
         let mid = mask.alpha[12 * mask.w + 12];
         assert!(mid > 0.95, "interior coverage {mid}");
         assert_eq!(mask.alpha[0], 0.0, "outside the padded shape");
+    }
+
+    #[test]
+    fn reflection_stop_positions_bound_the_fade_range() {
+        let points = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let mask = coverage(&points, 0.0).expect("coverage");
+        let out = mask.reflected(1.0, 1.0, 0.0, 0.25, 0.75, 0.0);
+        assert_eq!(out.h, mask.h, "full-height mirror");
+        let mid = |row: usize| out.alpha[row * out.w + out.w / 2];
+        // Rows 1..h-1 are inside the shape's coverage, so their alpha is the fade fraction alone.
+        assert!((mid(1) - 1.0).abs() < 1e-4, "before start_pos the start alpha holds: {}", mid(1));
+        assert!((mid(2) - 1.0).abs() < 1e-4, "the start alpha holds through start_pos: {}", mid(2));
+        assert!(mid(2) > mid(3), "the fade only starts inside the stop range: {} {}", mid(2), mid(3));
+        assert!((mid(out.h / 2) - 0.5).abs() < 0.12, "halfway is half alpha: {}", mid(out.h / 2));
+        assert_eq!(mid(out.h - 2), 0.0, "after end_pos the end alpha holds: {}", mid(out.h - 2));
+        // Absent stop positions keep the whole-height fade.
+        let full = mask.reflected(1.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let full_mid = |row: usize| full.alpha[row * full.w + full.w / 2];
+        assert!(full_mid(1) > 0.8 && full_mid(full.h - 2) < 0.2, "defaults fade from top to bottom: {} {}", full_mid(1), full_mid(full.h - 2));
     }
 
     #[test]

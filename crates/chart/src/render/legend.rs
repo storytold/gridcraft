@@ -159,9 +159,11 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     let fill_color = legend_fill(chart);
     let shape = effects::Shape::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
     // A glow (or shadow) with no explicit colour falls back to the legend's text colour, so an
-    // automatic glow on an unfilled legend still draws instead of silently vanishing.
+    // automatic glow on an unfilled legend still draws instead of silently vanishing. An unfilled
+    // legend has no body to glow through, so the barrier keeps the glow outside its interior.
     let backdrop = fill_color.unwrap_or(TEXT);
-    ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects, &mut ctx.raster));
+    let hollow = fill_color.is_none() && surface.picture.is_none();
+    ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects, &mut ctx.raster, hollow));
     let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
     let filter_applies = surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none();
     let mut soft_edge_applied = false;
@@ -264,7 +266,8 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                             style_series(ctx, start, spec, e.1);
                             if matches!(e.2, Swatch::Box)
                                 && let Some(mid) = spec.and_then(|s| {
-                                    s.gradient.as_ref().map(fill::mid_color).or_else(|| s.pattern.as_ref().and_then(pattern::mid_color))
+                                    s.pattern.as_ref().filter(|p| pattern::renderable(p)).and_then(pattern::mid_color)
+                                        .or_else(|| s.gradient.as_ref().filter(|g| fill::renderable(g)).map(fill::mid_color))
                                 })
                                 && let Some(Prim::Rect { fill: Some(fill), .. }) =
                                     ctx.out[start..].iter_mut().find(|p| matches!(p, Prim::Rect { .. }))

@@ -172,7 +172,7 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     // stays visible without painting a white panel inside the plot.
     let effect_fill = if fill_color[3] == 0 { chart.format.chart_area.fill.unwrap_or(WHITE) } else { fill_color };
     let shape = effects::Shape::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h };
-    ctx.out.extend(effects::backdrop(&shape, effect_fill, &style.effects, &mut ctx.raster));
+    ctx.out.extend(effects::backdrop(&shape, effect_fill, &style.effects, &mut ctx.raster, false));
     let stroke = (width > 0.0).then_some((style.border.unwrap_or(GRID), width));
     let filter_applies = style.picture.is_none() && style.pattern.is_none() && style.gradient.is_none();
     let mut soft_edge_applied = false;

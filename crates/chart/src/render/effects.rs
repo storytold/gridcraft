@@ -70,8 +70,10 @@ pub(super) enum Shape<'a> {
 ///
 /// `fill` is the shape's effective fill (the gradient's midpoint for a gradient surface); effects
 /// that default to the shape's colour use it — the glow when it has no explicit colour and the
-/// reflection.
-pub(super) fn backdrop(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects, budget: &mut rasterfx::Budget) -> Vec<Prim> {
+/// reflection. `hollow` is set when the shape is painted without a body fill (an unfilled
+/// legend): its glow is kept outside the shape's interior so it cannot paint a panel the shape
+/// never asked for.
+pub(super) fn backdrop(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects, budget: &mut rasterfx::Budget, hollow: bool) -> Vec<Prim> {
     if effects.outer_shadow.is_none() && effects.reflection.is_none() && effects.glow.is_none() {
         return Vec::new();
     }
@@ -83,7 +85,7 @@ pub(super) fn backdrop(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects, bu
         reflection(shape, fill, spec, budget, &mut out);
     }
     if let Some(spec) = &effects.glow {
-        glow(shape, fill, spec, budget, &mut out);
+        glow(shape, fill, spec, budget, &mut out, hollow);
     }
     // `effects.blur` is intentionally skipped: see the module documentation.
     out
@@ -154,7 +156,7 @@ pub(super) fn filtered_fill(
     {
         let points = shape_outline(shape);
         let pad = blur.radius * 2.0 + soft.radius * 2.0 + 1.0;
-        if rasterfx::try_spend(&points, pad, blur.radius.max(soft.radius), budget)
+        if rasterfx::try_spend_pair(&points, pad, blur.radius, soft.radius, budget)
             && let Some(mut prim) = rasterfx::coverage(&points, pad)
                 .map(|mask| mask.blurred(blur.radius).multiply(&mask.blurred(soft.radius)))
                 .and_then(|mask| mask.image(fill, 1.0, Some(fill)))
@@ -434,7 +436,7 @@ fn tinted(prim: Prim, color: Rgba, opacity: f32) -> Option<Prim> {
 
 /// A glow: expanding outlines weighted by the same Gaussian kernel, painted from the outermost
 /// inwards. A multi-layer approximation of a raster glow.
-fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, budget: &mut rasterfx::Budget, out: &mut Vec<Prim>) {
+fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, budget: &mut rasterfx::Budget, out: &mut Vec<Prim>, hollow: bool) {
     let radius = length(glow.radius);
     if radius <= 0.0 {
         return;
@@ -447,10 +449,20 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, budget: &mut rasterfx::
     let points = shape_outline(shape);
     let pad = radius * 2.0 + 1.0;
     if rasterfx::try_spend(&points, pad, radius, budget)
-        && let Some(prim) = rasterfx::coverage(&points, pad).map(|mask| mask.blurred(radius)).and_then(|mask| mask.image(color, opacity, None))
+        && let Some(cov) = rasterfx::coverage(&points, pad)
     {
-        out.push(prim);
-        return;
+        let mut mask = cov.blurred(radius);
+        if hollow {
+            // An unfilled shape has no body to glow through: keep only the part of the blurred
+            // coverage outside the shape, so the interior stays transparent.
+            for (a, c) in mask.alpha.iter_mut().zip(&cov.alpha) {
+                *a = (*a * (1.0 - c)).clamp(0.0, 1.0);
+            }
+        }
+        if let Some(prim) = mask.image(color, opacity, None) {
+            out.push(prim);
+            return;
+        }
     }
     let width = (radius / BLUR_LAYERS as f32).max(0.5);
     let weights = layer_weights(radius, radius / 2.0);
@@ -595,6 +607,8 @@ fn reflection(shape: &Shape<'_>, fill: Rgba, reflection: &ChartReflection, budge
     let size_y = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
     let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
     let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
+    let start_pos = reflection.start_pos.map_or(0.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 0.0 });
+    let end_pos = reflection.end_pos.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
     let distance = length(reflection.distance);
     let blur = length(reflection.blur);
     if blur > 0.0 {
@@ -605,7 +619,7 @@ fn reflection(shape: &Shape<'_>, fill: Rgba, reflection: &ChartReflection, budge
         if rasterfx::try_spend(&points, pad, blur, budget)
             && let Some(base) = rasterfx::coverage(&points, 0.0)
         {
-            let mirrored = base.reflected(size_y, start, end, distance);
+            let mirrored = base.reflected(size_y, start, end, start_pos, end_pos, distance);
             if mirrored.h > 0
                 && let Some(prim) = mirrored.padded(blur * 2.0 + 1.0).map(|padded| padded.blurred(blur)).and_then(|mask| mask.image(fill, 1.0, None))
             {
@@ -622,7 +636,7 @@ fn reflection(shape: &Shape<'_>, fill: Rgba, reflection: &ChartReflection, budge
             }
             let slice = height / REFLECTION_SLICES as f32;
             for i in 0..REFLECTION_SLICES {
-                let Some(color) = tint(fill, reflection_opacity(start, end, i)) else { continue };
+                let Some(color) = tint(fill, reflection_opacity(start, end, start_pos, end_pos, i)) else { continue };
                 out.push(Prim::Rect { x, y: y + h + distance + i as f32 * slice, w, h: slice, fill: Some(color), stroke: None, radius: 0.0 });
             }
         }
@@ -642,17 +656,31 @@ fn reflection(shape: &Shape<'_>, fill: Rgba, reflection: &ChartReflection, budge
                 if clipped.len() < 3 {
                     continue;
                 }
-                let Some(color) = tint(fill, reflection_opacity(start, end, i)) else { continue };
+                let Some(color) = tint(fill, reflection_opacity(start, end, start_pos, end_pos, i)) else { continue };
                 out.push(Prim::Polygon { pts: clipped, fill: color, stroke: None });
             }
         }
     }
 }
 
+/// The fade fraction at position `t` (0–1 down the reflection): `start` alpha before `start_pos`,
+/// `end` alpha after `end_pos`, and linear between them. Matches the SVG gradient stops.
+pub(super) fn reflection_fade(t: f32, start: f32, end: f32, start_pos: f32, end_pos: f32) -> f32 {
+    let p = start_pos.clamp(0.0, 1.0);
+    let q = end_pos.clamp(0.0, 1.0).max(p);
+    if t <= p {
+        start
+    } else if t >= q {
+        end
+    } else {
+        start + (end - start) * ((t - p) / (q - p))
+    }
+}
+
 /// The fade fraction of reflection strip `index`, at the strip's midpoint.
-fn reflection_opacity(start: f32, end: f32, index: usize) -> f32 {
+fn reflection_opacity(start: f32, end: f32, start_pos: f32, end_pos: f32, index: usize) -> f32 {
     let t = (index as f32 + 0.5) / REFLECTION_SLICES as f32;
-    start + (end - start) * t
+    reflection_fade(t, start, end, start_pos, end_pos)
 }
 
 /// The shape's boundary as polygon points; wedges are sampled along both arcs and radial edges.
@@ -846,7 +874,7 @@ mod tests {
     /// Both groups in draw order: backdrop first, overlay after the fill.
     fn prims(effects: &ChartEffects) -> Vec<Prim> {
         let mut budget = rasterfx::Budget::default();
-        let mut out = backdrop(&rect(), FILL, effects, &mut budget);
+        let mut out = backdrop(&rect(), FILL, effects, &mut budget, false);
         let mut soft_edge_applied = false;
         let filtered = filtered_fill(&rect(), FILL, effects, &mut budget, &mut soft_edge_applied);
         let fill_filter = if soft_edge_applied {
@@ -956,8 +984,8 @@ mod tests {
             ..Default::default()
         };
         let mut budget = rasterfx::Budget::default();
-        let right = backdrop(&rect(), FILL, &ChartEffects { outer_shadow: Some(shadow("r")), ..Default::default() }, &mut budget);
-        let left = backdrop(&rect(), FILL, &ChartEffects { outer_shadow: Some(shadow("l")), ..Default::default() }, &mut budget);
+        let right = backdrop(&rect(), FILL, &ChartEffects { outer_shadow: Some(shadow("r")), ..Default::default() }, &mut budget, false);
+        let left = backdrop(&rect(), FILL, &ChartEffects { outer_shadow: Some(shadow("l")), ..Default::default() }, &mut budget, false);
         let (rx, _, _, _, _) = rect_prim(&right[0]).expect("right copy");
         let (lx, _, _, _, _) = rect_prim(&left[0]).expect("left copy");
         assert!((rx - 16.0).abs() < 0.01, "align=r points right: {rx}");
@@ -1070,7 +1098,7 @@ mod tests {
 
         let poly_pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let mut budget = rasterfx::Budget::default();
-        let poly = backdrop(&Shape::Polygon(&poly_pts), [0, 0, 0, 255], &effects, &mut budget);
+        let poly = backdrop(&Shape::Polygon(&poly_pts), [0, 0, 0, 255], &effects, &mut budget, false);
         assert!(!poly.is_empty(), "polygon reflection emits mirrored strips");
         for p in &poly {
             let Prim::Polygon { pts, .. } = p else { panic!("a mirrored polygon strip: {p:?}") };
@@ -1079,7 +1107,7 @@ mod tests {
         }
 
         let wedge = Shape::Wedge { cx: 20.0, cy: 20.0, r_outer: 10.0, r_inner: 0.0, a0: 0.0, a1: std::f32::consts::PI };
-        let wedge_out = backdrop(&wedge, [0, 0, 0, 255], &effects, &mut budget);
+        let wedge_out = backdrop(&wedge, [0, 0, 0, 255], &effects, &mut budget, false);
         assert!(!wedge_out.is_empty(), "wedge reflection emits mirrored strips");
         for p in &wedge_out {
             let Prim::Polygon { pts, .. } = p else { panic!("a mirrored wedge strip: {p:?}") };
@@ -1098,6 +1126,56 @@ mod tests {
         let out = prims(&effects);
         assert_eq!(out.iter().filter(|p| image_size(p).is_some()).count(), 1, "one composed mask: {out:?}");
         assert!(!out.iter().any(|p| rect_prim(p).is_some()), "no sharp soft-edge bands over the blur: {out:?}");
+    }
+
+    #[test]
+    fn composed_blur_and_soft_edge_charges_both_convolutions() {
+        let effects = ChartEffects {
+            blur: Some(gridcraft_model::ChartBlur { radius: 3.0 }),
+            soft_edge: Some(ChartSoftEdge { radius: 4.0 }),
+            ..Default::default()
+        };
+        let shape = rect();
+        let points = shape_outline(&shape);
+        let pad = 3.0 * 2.0 + 4.0 * 2.0 + 1.0;
+        let first = rasterfx::blur_cost(&points, pad, 3.0).expect("blur cost");
+        let second = rasterfx::blur_cost(&points, pad, 4.0).expect("soft-edge cost");
+        let single = first.max(second);
+        let pair = first + second;
+        assert!(pair > single + 1, "two convolutions cost more than one");
+        // Leave room for one blur at the larger radius but not for both.
+        let mut budget = rasterfx::Budget::default();
+        assert!(budget.spend(rasterfx::MAX_DRAWING_WORK - (single + 1)));
+        let before = budget.remaining();
+        let mut soft_edge_applied = false;
+        assert!(
+            filtered_fill(&shape, FILL, &effects, &mut budget, &mut soft_edge_applied).is_none(),
+            "the composed filter is refused when only one of its two blurs fits the allowance"
+        );
+        assert!(!soft_edge_applied);
+        assert_eq!(budget.remaining(), before, "the refused composed filter spends nothing");
+    }
+
+    #[test]
+    fn reflection_stop_positions_control_the_vector_strip_fade() {
+        let effects = ChartEffects {
+            reflection: Some(ChartReflection { start_pos: Some(25.0), end_pos: Some(75.0), distance: Some(2.0), ..Default::default() }),
+            ..Default::default()
+        };
+        let out = prims(&effects);
+        let alphas: Vec<u8> = out.iter().filter_map(|p| rect_prim(p).map(|(_, _, _, _, c)| c[3])).collect();
+        // Strips past end_pos (75%) fade to the end alpha (0), so only the first six remain.
+        assert_eq!(alphas.len(), 6, "strips after end_pos are fully transparent: {alphas:?}");
+        assert_eq!((alphas[0], alphas[1]), (255, 255), "before start_pos the start alpha holds: {alphas:?}");
+        assert!(alphas[1] > alphas[2] && alphas[2] > alphas[3], "the fade starts only inside the stop range: {alphas:?}");
+        // Defaults (0%–100%) spread the fade across the whole reflection instead.
+        let fallback = ChartEffects {
+            reflection: Some(ChartReflection { distance: Some(2.0), ..Default::default() }),
+            ..Default::default()
+        };
+        let full: Vec<u8> = prims(&fallback).iter().filter_map(|p| rect_prim(p).map(|(_, _, _, _, c)| c[3])).collect();
+        assert!(full[0] < alphas[0], "the default fade starts at the top: {full:?}");
+        assert!(full.len() >= alphas.len(), "the default fade runs further: {full:?}");
     }
 
     #[test]
@@ -1122,7 +1200,7 @@ mod tests {
                 ..Default::default()
             };
             let mut budget = rasterfx::Budget::default();
-            let out = backdrop(&shape, [0, 0, 0, 255], &effects, &mut budget);
+            let out = backdrop(&shape, [0, 0, 0, 255], &effects, &mut budget, false);
             let ys: Vec<f32> = out
                 .iter()
                 .flat_map(|p| match p {
@@ -1183,9 +1261,9 @@ mod tests {
             ..Default::default()
         };
         let mut budget = rasterfx::Budget::default();
-        let near = backdrop(&rect(), FILL, &reflection(4.0), &mut budget);
+        let near = backdrop(&rect(), FILL, &reflection(4.0), &mut budget, false);
         let mut budget = rasterfx::Budget::default();
-        let far = backdrop(&rect(), FILL, &reflection(30.0), &mut budget);
+        let far = backdrop(&rect(), FILL, &reflection(30.0), &mut budget, false);
         assert_eq!((near.len(), far.len()), (1, 1), "each reflection is one raster layer");
         let (_, ny, nw, nh) = image_size(&near[0]).expect("near reflection image");
         let (_, fy, fw, fh) = image_size(&far[0]).expect("far reflection image");

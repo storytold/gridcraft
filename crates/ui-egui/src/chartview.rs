@@ -495,6 +495,11 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 if let Some(i) = drawing.owner(index) {
                     return remember(ChartElement::Series(i));
                 }
+                // An overlaid legend's picture fill has no series owner: select the legend before
+                // the plot-area picture branch can claim it.
+                if drawing.is_legend(index) {
+                    return remember(ChartElement::Legend);
+                }
                 if chart.format.plot_area.picture.is_some() && chart.format.chart_area.picture.is_none() {
                     return remember(ChartElement::PlotArea);
                 }
@@ -1089,7 +1094,10 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     if let Some(y) = baseline {
         let base_count = v.iter().rev().take_while(|p| p.y.to_bits() == y.to_bits()).count();
         let top_len = v.len().saturating_sub(base_count);
-        if base_count >= 2 && top_len >= 2 && v[top_len..].iter().all(|p| p.y.to_bits() == y.to_bits()) {
+        // The split is only valid for a constant baseline: the trailing half of the outline is
+        // the reversed base polyline, so all of it must sit on the baseline. A varying base (a
+        // stacked area's cumulative total) is a simple polygon filled whole below.
+        if base_count >= v.len() / 2 && top_len >= 2 && v[top_len..].iter().all(|p| p.y.to_bits() == y.to_bits()) {
             // The polygon is top polyline followed by the constant baseline; fill each top
             // segment's trapezoid to the baseline, split above/below at crossings.
             for pair in v[..top_len].windows(2) {
@@ -1205,7 +1213,7 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
             if path.closed {
                 // The non-border callouts have a filled body with no outline; only their pointer
                 // and accent strokes show. A hole contour takes no fill of its own.
-                let body_unstroked = i == 0 && gridcraft_shapes::borderless_callout(preset);
+                let body_unstroked = (i == 0 && gridcraft_shapes::borderless_callout(preset)) || !path.stroke;
                 if fill != Color32::TRANSPARENT && !path.hole {
                     let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
                     contours.extend(gridcraft_shapes::holes(&paths, i).into_iter().map(|j| paths[j].points.as_slice()));
@@ -2600,5 +2608,29 @@ mod baseline_area_tests {
             area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
         }
         assert!((area - 100.0).abs() < 1.0, "both lobes are filled once: {area}");
+    }
+
+    #[test]
+    fn a_varying_base_keeps_its_sloping_bottom_edge() {
+        // A stacked area run: top [30,30,30,10], base [20,20,20,0] reversed into the outline. The
+        // three constant base vertices at y=20 must not trigger a split against a 20 baseline that
+        // would replace the sloping bottom edge.
+        let v = vec![
+            Pos2::new(0.0, 30.0),
+            Pos2::new(10.0, 30.0),
+            Pos2::new(20.0, 30.0),
+            Pos2::new(30.0, 10.0),
+            Pos2::new(30.0, 0.0),
+            Pos2::new(20.0, 20.0),
+            Pos2::new(10.0, 20.0),
+            Pos2::new(0.0, 20.0),
+        ];
+        let mesh = area_mesh(&v, Color32::BLACK);
+        let mut area = 0.0f32;
+        for tri in mesh.indices.chunks_exact(3) {
+            let [a, b, c] = [mesh.vertices[tri[0] as usize].pos, mesh.vertices[tri[1] as usize].pos, mesh.vertices[tri[2] as usize].pos];
+            area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
+        }
+        assert!((area - 300.0).abs() < 1.0, "the outlined area is filled exactly once: {area}");
     }
 }

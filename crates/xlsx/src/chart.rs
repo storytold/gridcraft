@@ -1157,7 +1157,7 @@ pub(crate) fn label_position_to_xml(value: &str) -> Option<&'static str> {
 /// Whether a chart group's `c:dLbls` shows any label: one of its show flags is on and it is not
 /// deleted. An empty `dLbls` shows none.
 fn d_lbls_shows(dl: &El) -> bool {
-    const FLAGS: [&str; 5] = ["showVal", "showCatName", "showSerName", "showPercent", "showBubbleSize"];
+    const FLAGS: [&str; 6] = ["showVal", "showCatName", "showSerName", "showPercent", "showBubbleSize", "showLegendKey"];
     !dl.child("delete").is_some_and(|e| e.flag("val", true)) && FLAGS.iter().any(|name| dl.child(name).is_some_and(|e| e.flag("val", true)))
 }
 
@@ -2456,7 +2456,8 @@ fn reflection_xml(reflection: &ChartReflection) -> String {
     let mut attrs = String::new();
     for (name, value) in [
         ("blurRad", emu_xml(reflection.blur)),
-        ("stA", percent_xml(reflection.start_alpha.map(f32::from))),
+        // Both alpha endpoints are 0–100 percent, as rendering and import clamp them.
+        ("stA", percent_xml(reflection.start_alpha.map(|alpha| f32::from(alpha.min(100))))),
         ("stPos", percent_stop_xml(reflection.start_pos)),
     ] {
         if let Some(value) = value {
@@ -2464,7 +2465,7 @@ fn reflection_xml(reflection: &ChartReflection) -> String {
         }
     }
     for (name, value) in [
-        ("endA", percent_xml(reflection.end_alpha.map(f32::from))),
+        ("endA", percent_xml(reflection.end_alpha.map(|alpha| f32::from(alpha.min(100))))),
         ("endPos", percent_stop_xml(reflection.end_pos)),
         ("dist", emu_xml(reflection.distance)),
         ("dir", angle_xml(reflection.direction)),

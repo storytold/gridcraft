@@ -665,6 +665,28 @@ mod tests {
         assert_eq!(unfill("Mismatched {command}", "Mismatch: x"), None);
     }
 
+    /// The ribbon split button's menu-half suffix and the size steppers use translated templates
+    /// in every catalog, keep their `{name}` placeholder, and the split-button name starts with
+    /// its visible label.
+    #[test]
+    fn split_button_and_size_stepper_names_are_translated_templates() {
+        for key in ["{name} options", "Increase {name}", "Decrease {name}"] {
+            assert_eq!(Language::En.tr(key), key);
+            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+                let code = language.code();
+                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
+                assert!(shown.contains("{name}"), "{code}: placeholder missing in {key:?}: {shown:?}");
+                assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
+            }
+        }
+        for language in Language::ALL {
+            let label = "Shape Fill";
+            let shown = language.tr_fill("{name} options", &[("name", label)]);
+            assert!(shown.starts_with(label), "{}: split-button name must start with its label: {shown:?}", language.code());
+        }
+    }
+
     /// The templates the UI translates first and fills in after (status bar, toasts, dialog
     /// notes and titles) keep their placeholders in every catalog, so no value goes missing.
     #[test]

@@ -5,6 +5,9 @@
 /// Returns the Spanish translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "{name} options" => "{name}: opciones",
+        "Increase {name}" => "Aumentar {name}",
+        "Decrease {name}" => "Reducir {name}",
         "Linear Trend" => "Tendencia lineal",
         "Growth Trend" => "Tendencia geométrica",
         "Diagram" => "Diagrama",

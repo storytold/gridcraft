@@ -4,6 +4,9 @@
 /// Returns the Turkish translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "{name} options" => "{name} seçenekleri",
+        "Increase {name}" => "{name} artır",
+        "Decrease {name}" => "{name} azalt",
         "Linear Trend" => "Doğrusal Eğilim",
         "Growth Trend" => "Büyüme Eğilimi",
         "Diagram" => "Diyagram",

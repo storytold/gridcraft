@@ -482,7 +482,7 @@ impl Ctx<'_> {
                 .or_else(|| surface.pattern.as_ref().and_then(pattern::mid_color))
                 .or_else(|| surface.gradient.as_ref().map(fill::mid_color))
                 .unwrap_or([0, 0, 0, 0]);
-            self.out.extend(effects::backdrop(&shape, backdrop, &surface.effects, &mut self.raster));
+            self.out.extend(effects::backdrop(&shape, backdrop, &surface.effects, &mut self.raster, false));
             let stroke = surface.border.map(|c| (c, surface.border_width.unwrap_or(1.0))).filter(|(_, w)| *w > 0.0);
             let filter_applies = surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none();
             let mut soft_edge_applied = false;
@@ -760,7 +760,7 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         .or_else(|| area_style.gradient.as_ref().map(fill::mid_color))
         .unwrap_or(WHITE);
     let area_shape = effects::Shape::Rect { x: 0.0, y: 0.0, w, h };
-    ctx.out.extend(effects::backdrop(&area_shape, chart_fill, &area_style.effects, &mut ctx.raster));
+    ctx.out.extend(effects::backdrop(&area_shape, chart_fill, &area_style.effects, &mut ctx.raster, false));
     let area_stroke = (border > 0.0).then_some((area_style.border.unwrap_or(GRID), border));
     let area_filter_applies = area_style.picture.is_none() && area_style.pattern.is_none() && area_style.gradient.is_none();
     let mut area_soft_edge_applied = false;

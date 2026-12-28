@@ -772,6 +772,11 @@ pub struct ChartSoftEdge {
     pub radius: f32,
 }
 
+/// Most encoded bytes one chart picture fill may carry. The XLSX reader skips embedded chart
+/// media larger than this, so an admitted picture must fit it or the saved fill would disappear
+/// when the file is reopened.
+pub const MAX_CHART_PICTURE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// A mirrored reflection (`a:reflection`).
 ///
 /// `blur` and `distance` are in points, `start_pos`/`end_pos` and `size_x`/`size_y` are
@@ -829,6 +834,20 @@ pub struct ChartGradient {
     pub path: Option<ChartGradientPath>,
 }
 
+impl ChartGradientStop {
+    /// Folds the colour's own alpha into the percent `alpha`, leaving the colour opaque so one
+    /// opacity source reaches the renderer, the format pane and the XLSX writer.
+    pub fn normalize_opacity(&mut self) {
+        let channel = u16::from(self.color[3]);
+        let base = u16::from(self.alpha.unwrap_or(100).min(100));
+        if channel != 255 || self.alpha.is_some_and(|alpha| alpha > 100) {
+            let folded = ((base * channel + 127) / 255) as u8;
+            self.alpha = (folded < 100).then_some(folded);
+            self.color[3] = 255;
+        }
+    }
+}
+
 impl ChartGradient {
     /// A two-stop gradient from `from` to `to`, suitable as a preset base.
     pub fn two_stop(from: [u8; 4], to: [u8; 4]) -> Self {
@@ -845,8 +864,15 @@ impl ChartGradient {
     /// stop at a position wins), and capped at ten. A finite angle is normalized to 0–360 and
     /// forces the linear path; a non-finite angle is dropped.
     pub fn sanitized(&self) -> Option<Self> {
-        let mut stops: Vec<ChartGradientStop> =
-            self.stops.iter().map(|stop| ChartGradientStop { pos: stop.pos.min(1000), color: stop.color, alpha: stop.alpha }).collect();
+        let mut stops: Vec<ChartGradientStop> = self
+            .stops
+            .iter()
+            .map(|stop| {
+                let mut stop = ChartGradientStop { pos: stop.pos.min(1000), color: stop.color, alpha: stop.alpha };
+                stop.normalize_opacity();
+                stop
+            })
+            .collect();
         stops.sort_by_key(|stop| stop.pos);
         stops.dedup_by(|next, kept| {
             let same = next.pos == kept.pos;
@@ -1088,6 +1114,44 @@ pub struct ChartTextFormat {
     /// the chart role's effects.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub effects_explicit: bool,
+}
+
+impl ChartFormat {
+    /// Folds each gradient stop's colour alpha into its percent `alpha`, so every gradient in a
+    /// format has one opacity source.
+    pub fn normalize_gradient_opacity(&mut self) {
+        fn fix(gradient: &mut Option<ChartGradient>) {
+            if let Some(gradient) = gradient {
+                for stop in &mut gradient.stops {
+                    stop.normalize_opacity();
+                }
+            }
+        }
+        fix(&mut self.chart_area.gradient);
+        fix(&mut self.plot_area.gradient);
+        fix(&mut self.legend.gradient);
+        for text in self.text.values_mut() {
+            fix(&mut text.gradient);
+        }
+        if let Some(options) = self.data_label_options.as_mut() {
+            fix(&mut options.fill.gradient);
+            fix(&mut options.text.gradient);
+            for point in options.points.values_mut() {
+                fix(&mut point.fill.gradient);
+                fix(&mut point.text.gradient);
+            }
+        }
+        for style in self.series.values_mut() {
+            fix(&mut style.gradient);
+            for point in style.points.values_mut() {
+                fix(&mut point.gradient);
+            }
+            for label in style.label_points.values_mut() {
+                fix(&mut label.fill.gradient);
+                fix(&mut label.text.gradient);
+            }
+        }
+    }
 }
 
 impl ChartTextFormat {

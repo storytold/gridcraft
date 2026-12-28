@@ -111,8 +111,8 @@ impl Xf {
 }
 
 /// Most decoded RGBA bytes one call's picture cache retains. A payload that would push the cache
-/// past this is still decoded for the primitive that needs it, just not kept, so the retained
-/// memory stays bounded however many distinct fills a chart has.
+/// past this resets the cache to that (already bounded) decoder output, so the retained memory
+/// stays bounded however many distinct fills a chart has.
 const MAX_PICTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Decoded chart pictures shared by the primitives of one call, bounded by the RGBA bytes kept.
@@ -130,9 +130,8 @@ impl Default for PictureCache {
 
 impl PictureCache {
     /// The decoded image for one payload: a cache hit borrows the retained image; a miss decodes
-    /// it and retains it when it fits, else returns it owned for this primitive only.
+    /// it and retains it when it fits, else resets the cache to this already bounded image.
     fn image(&mut self, key: (usize, usize, Option<image::ImageFormat>), data: &[u8], mime: &str) -> Option<Cow<'_, image::RgbaImage>> {
-        let mut unretained = None;
         if !self.decoded.contains_key(&key) {
             match decode_chart_picture(data, mime, key.2) {
                 None => {
@@ -173,9 +172,6 @@ impl PictureCache {
                     }
                 }
             }
-        }
-        if let Some(image) = unretained {
-            return Some(Cow::Owned(image));
         }
         self.decoded.get(&key).and_then(Option::as_ref).map(Cow::Borrowed)
     }
@@ -322,31 +318,36 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
     if r <= l || b <= t {
         return None;
     }
-    // Bilinear sample the fractional source box directly: flooring the source rectangle before
-    // resizing would shift a cropped picture by up to a pixel and change its aspect.
+    // Sample the fractional source box directly: flooring the source rectangle before resizing
+    // would shift a cropped picture by up to a pixel and change its aspect. A reduced picture
+    // averages the source pixels inside each output pixel's footprint (weighted by overlap), so a
+    // large reduction keeps thin light/dark detail instead of aliasing it away; upscaling and
+    // near-1:1 output keep the four-tap bilinear sample.
     let mut out = image::RgbaImage::new(tw, th);
     let (sx, sy) = ((r - l) * sw as f32, (b - t) * sh as f32);
     let (ox, oy) = (l * sw as f32, t * sh as f32);
+    let (reduce_x, reduce_y) = (sx > tw as f32, sy > th as f32);
+    let x_taps: Vec<Vec<(u32, f32)>> = (0..tw)
+        .map(|dx| axis_taps(ox + dx as f32 / tw as f32 * sx, ox + (dx + 1) as f32 / tw as f32 * sx, sw as usize, reduce_x))
+        .collect();
+    let y_taps: Vec<Vec<(u32, f32)>> = (0..th)
+        .map(|dy| axis_taps(oy + dy as f32 / th as f32 * sy, oy + (dy + 1) as f32 / th as f32 * sy, sh as usize, reduce_y))
+        .collect();
     for dy in 0..th {
-        let fy = (oy + (dy as f32 + 0.5) / th as f32 * sy - 0.5).clamp(0.0, sh.saturating_sub(1) as f32);
-        let y0 = fy.floor() as u32;
-        let y1 = (y0 + 1).min(sh - 1);
-        let wy = fy - y0 as f32;
+        let yt = &y_taps[dy as usize];
         for dx in 0..tw {
-            let fx = (ox + (dx as f32 + 0.5) / tw as f32 * sx - 0.5).clamp(0.0, sw.saturating_sub(1) as f32);
-            let x0 = fx.floor() as u32;
-            let x1 = (x0 + 1).min(sw - 1);
-            let wx = fx - x0 as f32;
-            let p00 = image.get_pixel(x0, y0);
-            let p10 = image.get_pixel(x1, y0);
-            let p01 = image.get_pixel(x0, y1);
-            let p11 = image.get_pixel(x1, y1);
-            let mut px = [0u8; 4];
-            for c in 0..4 {
-                let top = f32::from(p00[c]) * (1.0 - wx) + f32::from(p10[c]) * wx;
-                let bot = f32::from(p01[c]) * (1.0 - wx) + f32::from(p11[c]) * wx;
-                px[c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+            let xt = &x_taps[dx as usize];
+            let mut acc = [0.0f32; 4];
+            for &(y, wy) in yt {
+                for &(x, wx) in xt {
+                    let p = image.get_pixel(x, y);
+                    let weight = wx * wy;
+                    for c in 0..4 {
+                        acc[c] += f32::from(p[c]) * weight;
+                    }
+                }
             }
+            let px = [acc[0].round().clamp(0.0, 255.0) as u8, acc[1].round().clamp(0.0, 255.0) as u8, acc[2].round().clamp(0.0, 255.0) as u8, acc[3].round().clamp(0.0, 255.0) as u8];
             out.put_pixel(dx, dy, image::Rgba(px));
         }
     }
@@ -356,6 +357,44 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
         }
     }
     Some((out.into_raw(), tw, th))
+}
+
+/// Source indices and weights for one output pixel's footprint along one axis; `start`/`end` are
+/// continuous source pixel coordinates where pixel `i` spans `[i, i+1)`. Under reduction the
+/// weights are the source pixel overlaps (normalized to one); otherwise a bilinear pair is
+/// sampled at the footprint centre.
+fn axis_taps(start: f32, end: f32, len: usize, reduce: bool) -> Vec<(u32, f32)> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let last = (len - 1) as u32;
+    if !reduce {
+        let centre = ((start + end) * 0.5 - 0.5).clamp(0.0, last as f32);
+        let i0 = centre.floor();
+        let frac = centre - i0;
+        let a = i0 as u32;
+        let b = (a + 1).min(last);
+        return vec![(a, 1.0 - frac), (b, frac)];
+    }
+    let lo = start.clamp(0.0, len as f32);
+    let hi = end.clamp(0.0, len as f32);
+    if hi <= lo {
+        return vec![(lo.floor().min(last as f32) as u32, 1.0)];
+    }
+    let first = lo.floor() as u32;
+    let last_exclusive = (hi.ceil() as u32).min(len as u32);
+    let mut taps: Vec<(u32, f32)> = (first..last_exclusive)
+        .map(|i| (i, hi.min(i as f32 + 1.0) - lo.max(i as f32)))
+        .filter(|&(_, weight)| weight > 0.0)
+        .collect();
+    let total: f32 = taps.iter().map(|&(_, weight)| weight).sum();
+    if total <= 0.0 || taps.is_empty() {
+        return vec![(first.min(last), 1.0)];
+    }
+    for (_, weight) in &mut taps {
+        *weight /= total;
+    }
+    taps
 }
 
 /// Draws one `Prim::Image` box, through the same [`Page::image_rgba`] path as inserted pictures:
@@ -951,13 +990,39 @@ mod image_tests {
         assert!(cache.image(key(&b), &b, "image/png").is_some(), "the second image fits");
         assert_eq!((cache.bytes, cache.decoded.len()), (128, 2), "two 64-byte images are retained");
         assert!(cache.image(key(&c), &c, "image/png").is_some(), "an image past the cap still renders");
-        assert_eq!(cache.decoded.len(), 2, "the image past the cap is not retained");
-        assert_eq!(cache.bytes, 128, "an unretained image spends no bytes");
-        assert!(matches!(cache.image(key(&c), &c, "image/png"), Some(Cow::Owned(_))), "a payload past the cap decodes for its own call");
-        assert!(matches!(cache.image(key(&a), &a, "image/png"), Some(Cow::Borrowed(_))), "a retained image is reused");
+        assert_eq!(cache.decoded.len(), 1, "the cache resets to the new image");
+        assert_eq!(cache.bytes, 64, "only the new image's bytes are retained");
+        assert!(matches!(cache.image(key(&c), &c, "image/png"), Some(Cow::Borrowed(_))), "the retained third picture is reused");
+        assert!(matches!(cache.image(key(&a), &a, "image/png"), Some(Cow::Borrowed(_))), "an evicted image decodes again into the freed share");
+        assert_eq!((cache.bytes, cache.decoded.len()), (128, 2), "the evicted image decodes again and fits");
         let bad = b"not an image".to_vec();
         assert!(cache.image(key(&bad), &bad, "image/x-unknown").is_none(), "a broken payload decodes to none");
         assert_eq!((cache.bytes, cache.decoded.len()), (128, 3), "the failure is remembered without spending bytes");
+    }
+
+    #[test]
+    fn an_eightfold_reduction_averages_the_source_footprint() {
+        // [white, white, white, black, black, white, white, white] repeating: 6 light of 8.
+        let image = image::RgbaImage::from_fn(8, 8, |x, _| {
+            image::Rgba(if x < 3 || x >= 5 { [255, 255, 255, 255] } else { [0, 0, 0, 255] })
+        });
+        let (pixels, w, h) = picture_pixels(&image, None, 1, 1, 1.0).expect("one output pixel");
+        assert_eq!((w, h), (1, 1));
+        let grey = pixels[0];
+        assert!((i32::from(grey) - 191).abs() <= 2, "the reduced motif averages to light grey, not black: {grey}");
+        assert_eq!(pixels[3], 255, "opaque source stays opaque");
+    }
+
+    #[test]
+    fn an_upscaled_picture_keeps_the_four_tap_bilinear_sample() {
+        let image = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba(if x == 0 { [0, 0, 0, 255] } else { [255, 255, 255, 245] }));
+        let (pixels, w, h) = picture_pixels(&image, None, 3, 1, 1.0).expect("three output pixels");
+        assert_eq!((w, h), (3, 1));
+        assert!(pixels[0] < 64, "left edge stays dark: {}", pixels[0]);
+        assert!(pixels[4] > 160 && pixels[4] < 220, "the middle interpolates linearly: {}", pixels[4]);
+        assert!(pixels[8] > 240, "right edge stays light: {}", pixels[8]);
+        assert_eq!(pixels[3], 255, "alpha stays at the left pixel's 255");
+        assert!(pixels[7] < 255 && pixels[7] > 200, "alpha interpolates too: {}", pixels[7]);
     }
 
     #[test]

@@ -1462,6 +1462,9 @@ pub(super) const EXTRA: &[(&str, &str)] = &[
     ("Fill Months", "月単位で入力"),
     ("Fill Years", "年単位で入力"),
     ("Auto Fill Options", "オートフィル オプション"),
+    ("{name} options", "{name} のオプション"),
+    ("Increase {name}", "{name} を増やす"),
+    ("Decrease {name}", "{name} を減らす"),
 ];
 
 /// Translates an interface label; `None` for a label the catalog does not know, so `i18n.rs` can

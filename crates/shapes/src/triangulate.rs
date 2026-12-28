@@ -293,9 +293,13 @@ fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, us
     let covers = |j: usize| {
         let p = points[j];
         if strict {
-            // A region outline walks a hole's hinge vertex twice, at one and the same point. Only
-            // a vertex strictly inside the ear can block it, so the coincident pair still clips.
-            cross(pa, pb, p) > local_eps && cross(pb, pc, p) > local_eps && cross(pc, pa, p) > local_eps
+            // A region outline walks a hole's hinge vertex twice, at one and the same point. A
+            // coincident copy of an ear corner does not block it; any other vertex inside the ear
+            // or on one of its edges does, so an ear cannot swallow part of a hole.
+            if p == pa || p == pb || p == pc {
+                return false;
+            }
+            cross(pa, pb, p) >= -local_eps && cross(pb, pc, p) >= -local_eps && cross(pc, pa, p) >= -local_eps
         } else {
             point_in_triangle(p, pa, pb, pc, eps)
         }
@@ -481,6 +485,27 @@ mod tests {
     fn ring_area(points: &[[f32; 2]]) -> f32 {
         signed_area(points, &(0..points.len()).collect::<Vec<_>>()).abs()
     }
+}
+
+#[test]
+fn a_hole_vertex_on_an_ear_edge_still_blocks_the_ear() {
+    let outer = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+    let hole = [[46.0, 57.0], [42.0, 73.0], [41.0, 41.0]];
+    let tris = region_indices(&outer, &[&hole]);
+    let mut points = outer.to_vec();
+    points.extend_from_slice(&hole);
+    let contains = |p: [f32; 2], [a, b, c]: [[f32; 2]; 3]| {
+        let d = |u: [f32; 2], v: [f32; 2]| (u[0] - v[0]) * (p[1] - v[1]) - (u[1] - v[1]) * (p[0] - v[0]);
+        let (d1, d2, d3) = (d(a, b), d(b, c), d(c, a));
+        (d1 > 0.0 && d2 > 0.0 && d3 > 0.0) || (d1 < 0.0 && d2 < 0.0 && d3 < 0.0)
+    };
+    let mut area = 0.0f32;
+    for tri in &tris {
+        let t = [points[tri[0] as usize], points[tri[1] as usize], points[tri[2] as usize]];
+        assert!(!contains([44.0, 52.0], t), "triangle {t:?} covers part of the hole");
+        area += cross(t[0], t[1], t[2]).abs() * 0.5;
+    }
+    assert!((area - (10_000.0 - 72.0)).abs() < 1.0, "outer minus hole area, got {area}");
 }
 
 #[test]

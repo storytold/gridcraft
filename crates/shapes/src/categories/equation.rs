@@ -108,13 +108,14 @@ fn math_divide(w: f32, h: f32) -> Vec<Path> {
     let bar_right = hc + w * BAR_HALF;
 
     vec![
-        Path { points: circle(hc, upper_centre, radius), closed: true, hole: false, shade: 1.0 },
-        Path { points: circle(hc, lower_centre, radius), closed: true, hole: false, shade: 1.0 },
+        Path { points: circle(hc, upper_centre, radius), closed: true, hole: false, shade: 1.0, stroke: true },
+        Path { points: circle(hc, lower_centre, radius), closed: true, hole: false, shade: 1.0, stroke: true },
         Path {
             points: vec![[bar_left, bar_top], [bar_right, bar_top], [bar_right, bar_bottom], [bar_left, bar_bottom]],
             closed: true,
             hole: false,
             shade: 1.0,
+            stroke: true,
         },
     ]
 }
@@ -132,8 +133,8 @@ fn math_equal(w: f32, h: f32) -> Vec<Path> {
     let lower_bottom = vc + offset + bar_thickness;
 
     vec![
-        Path { points: vec![[x1, upper_top], [x2, upper_top], [x2, upper_bottom], [x1, upper_bottom]], closed: true, hole: false, shade: 1.0 },
-        Path { points: vec![[x1, lower_top], [x2, lower_top], [x2, lower_bottom], [x1, lower_bottom]], closed: true, hole: false, shade: 1.0 },
+        Path { points: vec![[x1, upper_top], [x2, upper_top], [x2, upper_bottom], [x1, upper_bottom]], closed: true, hole: false, shade: 1.0, stroke: true },
+        Path { points: vec![[x1, lower_top], [x2, lower_top], [x2, lower_bottom], [x1, lower_bottom]], closed: true, hole: false, shade: 1.0, stroke: true },
     ]
 }
 
@@ -143,7 +144,7 @@ fn math_not_equal(w: f32, h: f32) -> Vec<Path> {
     let mut contours: Vec<Vec<[f32; 2]>> = bars.drain(..).map(|path| path.points).collect();
     contours.push(slash);
     let outline = union_outline(&contours);
-    vec![Path { points: outline, closed: true, hole: false, shade: 1.0 }]
+    vec![Path { points: outline, closed: true, hole: false, shade: 1.0, stroke: true }]
 }
 
 fn union_outline(polys: &[Vec<[f32; 2]>]) -> Vec<[f32; 2]> {

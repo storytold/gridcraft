@@ -11,17 +11,17 @@ use crate::{Path, ShapePreset};
 
 /// A closed path from a point list.
 fn closed(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: true, hole: false, shade: 1.0 }
+    Path { points, closed: true, hole: false, shade: 1.0, stroke: true }
 }
 
 /// A closed contour cut out of the filled contour before it (`donut`, `frame`, `noSmoking`).
 fn holed(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: true, hole: true, shade: 1.0 }
+    Path { points, closed: true, hole: true, shade: 1.0, stroke: true }
 }
 
 /// A stroked (unfilled) path from a point list.
 fn open(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: false, hole: false, shade: 1.0 }
+    Path { points, closed: false, hole: false, shade: 1.0, stroke: true }
 }
 
 fn clamp_paths(mut paths: Vec<Path>, w: f32, h: f32) -> Vec<Path> {
@@ -147,8 +147,22 @@ fn heart(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn lightning_bolt(w: f32, h: f32) -> Vec<Path> {
-    let unit = [[0.55, 0.0], [0.95, 0.0], [0.68, 0.40], [0.92, 0.40], [0.28, 1.0], [0.42, 0.55], [0.08, 0.55], [0.32, 0.30]];
-    polygon(unit.iter().map(|&[x, y]| [x * w, y * h]).collect())
+    // Native `lightningBolt`: eleven vertices in its 21600-unit box, pointing to the bottom-right
+    // corner.
+    const UNIT: [(f32, f32); 11] = [
+        (8472.0, 0.0),
+        (12860.0, 6080.0),
+        (11050.0, 6797.0),
+        (16577.0, 12007.0),
+        (14767.0, 12877.0),
+        (21600.0, 21600.0),
+        (10012.0, 14915.0),
+        (12222.0, 13987.0),
+        (5022.0, 9705.0),
+        (7602.0, 8382.0),
+        (0.0, 3890.0),
+    ];
+    polygon(UNIT.iter().map(|&(x, y)| [x / 21600.0 * w, y / 21600.0 * h]).collect())
 }
 
 fn sun(w: f32, h: f32) -> Vec<Path> {
@@ -208,17 +222,51 @@ fn cloud(w: f32, h: f32) -> Vec<Path> {
     polygon(points)
 }
 
+/// Appends a DrawingML `arcTo`: an arc of the ellipse with radii `wr`/`hr` starting at the
+/// current point `from` at angle `start` (degrees, clockwise in the y-down frame) and sweeping
+/// `sweep` degrees. The start point is not repeated.
+#[allow(clippy::too_many_arguments)]
+fn arc_to(points: &mut Vec<[f32; 2]>, from: [f32; 2], wr: f32, hr: f32, start: f32, sweep: f32, steps: usize) {
+    let (s, c) = start.to_radians().sin_cos();
+    let (cx, cy) = (from[0] - wr * c, from[1] - hr * s);
+    let start = start.to_radians();
+    let sweep = sweep.to_radians();
+    for i in 1..=steps {
+        let angle = start + sweep * i as f32 / steps as f32;
+        points.push([cx + wr * angle.cos(), cy + hr * angle.sin()]);
+    }
+}
+
+/// Appends a DrawingML `quadBezTo`, excluding the start point.
+fn quad_to(points: &mut Vec<[f32; 2]>, from: [f32; 2], control: [f32; 2], to: [f32; 2], steps: usize) {
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let u = 1.0 - t;
+        points.push([
+            u * u * from[0] + 2.0 * u * t * control[0] + t * t * to[0],
+            u * u * from[1] + 2.0 * u * t * control[1] + t * t * to[1],
+        ]);
+    }
+}
+
 fn teardrop(w: f32, h: f32) -> Vec<[f32; 2]> {
-    let s = |x: f32, y: f32| [x * w, y * h];
-    cubic_chain(
-        &[
-            (s(0.95, 0.0), s(1.0, 0.15), s(0.95, 0.35), s(0.85, 0.50)),
-            (s(0.85, 0.50), s(0.75, 0.85), s(0.40, 1.0), s(0.20, 0.85)),
-            (s(0.20, 0.85), s(0.0, 0.70), s(0.0, 0.25), s(0.25, 0.10)),
-            (s(0.25, 0.10), s(0.45, 0.0), s(0.80, 0.0), s(0.95, 0.0)),
-        ],
-        14,
-    )
+    // Native `teardrop`: quarter ellipse arcs from the left-middle to the top-middle and around
+    // the bottom, and two quadratic guides meeting at the top-right pointed tip. The contour
+    // touches (0,h/2), (w,0), (w,h/2) and (w/2,h).
+    let (hc, vc) = (w / 2.0, h / 2.0);
+    let (wd2, hd2) = (w / 2.0, h / 2.0);
+    let start = [0.0, vc];
+    let top = [hc, 0.0];
+    let tip = [w, 0.0];
+    let right = [w, vc];
+    let mut points = vec![start];
+    arc_to(&mut points, start, wd2, hd2, 180.0, 90.0, 16);
+    quad_to(&mut points, top, [hc + (tip[0] - hc) / 2.0, 0.0], tip, 12);
+    quad_to(&mut points, tip, [w, vc / 2.0], right, 12);
+    arc_to(&mut points, right, wd2, hd2, 0.0, 90.0, 16);
+    arc_to(&mut points, [hc, h], wd2, hd2, 90.0, 90.0, 16);
+    points.pop(); // the last arc ends on the starting point
+    points
 }
 
 fn frame(w: f32, h: f32) -> Vec<Path> {
@@ -411,34 +459,110 @@ fn folded_corner(w: f32, h: f32) -> Vec<Path> {
     vec![closed(vec![[0.0, 0.0], [w, 0.0], [w, h - d], [w - d, h], [0.0, h]]), fold]
 }
 
-/// Normalised brace "{" points: strokes from the top-right end to the bottom-right end, with the
-/// sharp point on the left at mid-height.
-fn brace_norm() -> Vec<[f32; 2]> {
-    cubic_chain(
-        &[
-            ([0.95, 0.0], [0.55, 0.0], [0.62, 0.10], [0.62, 0.22]),
-            ([0.62, 0.22], [0.62, 0.38], [0.52, 0.46], [0.32, 0.50]),
-            ([0.32, 0.50], [0.52, 0.54], [0.62, 0.62], [0.62, 0.78]),
-            ([0.62, 0.78], [0.62, 0.90], [0.55, 1.0], [0.95, 1.0]),
-        ],
-        10,
-    )
+/// Native `leftBrace` geometry (default adjustments): the fill-only body contour, starting at
+/// the bottom-right end, bulging to the left-middle point and ending at the top-right end. The
+/// segment closing back to the start along the right edge is only for fill; the stroke contour
+/// is the same polyline left open.
+fn brace_body(w: f32, h: f32) -> Vec<[f32; 2]> {
+    let ss = w.min(h);
+    let (wd2, y1, hc) = (w / 2.0, ss * 8333.0 / 100000.0, w / 2.0);
+    let y3 = h / 2.0;
+    let y4 = y3 + y1;
+    let mut p = vec![[w, h]];
+    arc_to(&mut p, [w, h], wd2, y1, 90.0, 90.0, 12);
+    p.push([hc, y4]);
+    arc_to(&mut p, [hc, y4], wd2, y1, 0.0, -90.0, 12);
+    arc_to(&mut p, [0.0, y3], wd2, y1, 90.0, -90.0, 12);
+    p.push([hc, y1]);
+    arc_to(&mut p, [hc, y1], wd2, y1, 180.0, 90.0, 12);
+    p
 }
 
-fn brace(x0: f32, span: f32, h: f32, mirror: bool) -> Path {
-    let points = brace_norm()
-        .into_iter()
-        .map(|[x, y]| {
-            let x = if mirror { 1.0 - x } else { x };
-            [x0 + x * span, y * h]
-        })
-        .collect();
-    open(points)
+fn mirror_x(points: &[[f32; 2]], w: f32) -> Vec<[f32; 2]> {
+    points.iter().map(|&[x, y]| [w - x, y]).collect()
 }
 
-fn bracket(w: f32, h: f32, mirror: bool) -> Path {
-    let arm = (0.25 * w.min(h)).min(w / 2.0);
-    if mirror { open(vec![[w - arm, 0.0], [w, 0.0], [w, h], [w - arm, h]]) } else { open(vec![[arm, 0.0], [0.0, 0.0], [0.0, h], [arm, h]]) }
+/// A brace carries its fill-only body contour and the separate open outline, so filling it keeps
+/// the body and stroking it does not draw a line across its open right side.
+fn brace(w: f32, h: f32, mirror: bool) -> Vec<Path> {
+    let body = if mirror { mirror_x(&brace_body(w, h), w) } else { brace_body(w, h) };
+    let outline = open(body.clone());
+    vec![Path { points: body, closed: true, hole: false, shade: 1.0, stroke: false }, outline]
+}
+
+fn bracket_body(w: f32, h: f32) -> Vec<[f32; 2]> {
+    let ss = w.min(h);
+    let y1 = ss * 8333.0 / 100000.0;
+    let mut p = vec![[w, h]];
+    arc_to(&mut p, [w, h], w, y1, 90.0, 90.0, 16);
+    p.push([0.0, y1]);
+    arc_to(&mut p, [0.0, y1], w, y1, 180.0, 90.0, 16);
+    p
+}
+
+fn bracket(w: f32, h: f32, mirror: bool) -> Vec<Path> {
+    let body = if mirror { mirror_x(&bracket_body(w, h), w) } else { bracket_body(w, h) };
+    let outline = open(body.clone());
+    vec![Path { points: body, closed: true, hole: false, shade: 1.0, stroke: false }, outline]
+}
+
+/// Native `bracePair`: one fill-only body contour joining both braces, plus the two open brace
+/// outlines.
+fn brace_pair(w: f32, h: f32) -> Vec<Path> {
+    let ss = w.min(h);
+    let x1 = ss * 8333.0 / 100000.0;
+    let (x2, x3, x4) = (x1 * 2.0, w - x1 * 2.0, w - x1);
+    let (y2, y3, y4) = (h / 2.0 - x1, h / 2.0 + x1, h - x1);
+    let mut p = vec![[x2, h]];
+    arc_to(&mut p, [x2, h], x1, x1, 90.0, 90.0, 8);
+    p.push([x1, y3]);
+    arc_to(&mut p, [x1, y3], x1, x1, 0.0, -90.0, 8);
+    arc_to(&mut p, [0.0, h / 2.0], x1, x1, 90.0, -90.0, 8);
+    p.push([x1, x1]);
+    arc_to(&mut p, [x1, x1], x1, x1, 180.0, 90.0, 8);
+    p.push([x3, 0.0]);
+    arc_to(&mut p, [x3, 0.0], x1, x1, 270.0, 90.0, 8);
+    p.push([x4, y2]);
+    arc_to(&mut p, [x4, y2], x1, x1, 180.0, -90.0, 8);
+    arc_to(&mut p, [w, h / 2.0], x1, x1, 270.0, -90.0, 8);
+    p.push([x4, y4]);
+    arc_to(&mut p, [x4, y4], x1, x1, 0.0, 90.0, 8);
+    let fill = Path { points: p.clone(), closed: true, hole: false, shade: 1.0, stroke: false };
+    // The two open halves: from the bottom of the left brace up to its top, and from the top of
+    // the right brace down to its bottom.
+    let left_end = p.iter().position(|q| *q == [x1, x1]).unwrap_or(0) + 1;
+    let right_start = p.iter().position(|q| *q == [x3, 0.0]).unwrap_or(left_end);
+    let left = open(p[..left_end].to_vec());
+    let right = open(p[right_start..].to_vec());
+    vec![fill, left, right]
+}
+
+/// Native `bracketPair`: one fill-only body contour around the pair, plus the two open bracket
+/// outlines.
+fn bracket_pair(w: f32, h: f32) -> Vec<Path> {
+    let ss = w.min(h);
+    let x1 = ss * 16667.0 / 100000.0;
+    let (x2, y2) = (w - x1, h - x1);
+    let mut p = vec![[0.0, x1]];
+    arc_to(&mut p, [0.0, x1], x1, x1, 180.0, 90.0, 8);
+    p.push([x2, 0.0]);
+    arc_to(&mut p, [x2, 0.0], x1, x1, 270.0, 90.0, 8);
+    p.push([w, y2]);
+    arc_to(&mut p, [w, y2], x1, x1, 0.0, 90.0, 8);
+    p.push([x1, h]);
+    arc_to(&mut p, [x1, h], x1, x1, 90.0, 90.0, 8);
+    let fill = Path { points: p.clone(), closed: true, hole: false, shade: 1.0, stroke: false };
+    // Open outlines: the left bracket from (x1,b) up to (l,x1) and the right bracket from (x2,t)
+    // down to (r,y2).
+    let mut left = vec![[x1, h]];
+    arc_to(&mut left, [x1, h], x1, x1, 90.0, 90.0, 8);
+    left.push([0.0, x1]);
+    arc_to(&mut left, [0.0, x1], x1, x1, 180.0, 90.0, 8);
+    let mut right = vec![[x2, 0.0]];
+    arc_to(&mut right, [x2, 0.0], x1, x1, 270.0, 90.0, 8);
+    right.push([w, y2]);
+    arc_to(&mut right, [w, y2], x1, x1, 0.0, 90.0, 8);
+    vec![fill, open(left), open(right)]
 }
 
 fn gear(w: f32, h: f32, teeth: usize) -> Vec<Path> {
@@ -663,14 +787,12 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::Donut => donut(w, h),
         ShapePreset::NoSmoking => no_smoking(w, h),
         ShapePreset::FoldedCorner => folded_corner(w, h),
-        ShapePreset::LeftBrace => vec![brace(0.0, w, h, false)],
-        ShapePreset::RightBrace => vec![brace(0.0, w, h, true)],
-        ShapePreset::LeftBracket => vec![bracket(w, h, false)],
-        ShapePreset::RightBracket => vec![bracket(w, h, true)],
-        ShapePreset::BracePair => vec![brace(0.0, 0.46 * w, h, false), brace(0.54 * w, 0.46 * w, h, true)],
-        ShapePreset::BracketPair => {
-            vec![open(vec![[0.20 * w, 0.0], [0.0, 0.0], [0.0, h], [0.20 * w, h]]), open(vec![[0.80 * w, 0.0], [w, 0.0], [w, h], [0.80 * w, h]])]
-        }
+        ShapePreset::LeftBrace => brace(w, h, false),
+        ShapePreset::RightBrace => brace(w, h, true),
+        ShapePreset::LeftBracket => bracket(w, h, false),
+        ShapePreset::RightBracket => bracket(w, h, true),
+        ShapePreset::BracePair => brace_pair(w, h),
+        ShapePreset::BracketPair => bracket_pair(w, h),
         ShapePreset::Gear6 => gear(w, h, 6),
         ShapePreset::Gear9 => gear(w, h, 9),
         ShapePreset::Funnel => funnel(w, h),

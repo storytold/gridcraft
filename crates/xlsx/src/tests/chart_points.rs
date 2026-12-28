@@ -175,11 +175,13 @@ fn out_of_range_and_duplicate_indices_are_tolerated() {
     assert_eq!(points.get(&1).and_then(|p| p.fill_color), Some([0x11, 0x11, 0x11, 0xFF]));
     assert!(!points.contains_key(&3), "a point past the series' data is ignored");
 
-    // Without a cache the data length is unknown; an index past u16::MAX is not representable
-    // and is skipped instead of aliasing another point.
+    // Without a cache the data length is unknown; point keys are u32, so an index past u16::MAX
+    // is retained under its own key instead of aliasing another point.
     let ser = format!("{}{}", dpt(70_000, &fill_style("ABCDEF")), "<c:val><c:numLit/></c:val>");
     let chart = read(&native_chart(&ser, None));
-    assert!(chart.format.series.get(&0).is_none_or(|style| style.points.is_empty()), "index 70,000 is dropped, not aliased");
+    let points = &chart.format.series.get(&0).expect("series format").points;
+    assert_eq!(points.len(), 1, "index 70,000 is retained under its own key: {points:?}");
+    assert_eq!(points.get(&70_000).and_then(|p| p.fill_color), Some([0xAB, 0xCD, 0xEF, 0xFF]), "index 70,000 keeps its own colour");
 }
 
 #[test]
@@ -370,7 +372,7 @@ fn an_unrenderable_point_pattern_falls_back_to_the_fill_it_cannot_replace() {
 }
 
 #[test]
-fn point_indices_past_u16_are_skipped_instead_of_aliasing() {
+fn point_indices_past_u16_are_retained_without_aliasing() {
     let ser = format!(
         "{}{}{}",
         dpt(65535, &fill_style("00FF00")),
@@ -379,8 +381,9 @@ fn point_indices_past_u16_are_skipped_instead_of_aliasing() {
     );
     let chart = read(&native_chart(&ser, None));
     let points = &chart.format.series.get(&0).expect("series format").points;
-    assert_eq!(points.get(&65535).and_then(|p| p.fill_color), Some([0x00, 0xFF, 0x00, 0xFF]), "the last u16 index stays valid");
-    assert!(points.get(&65535).is_some() && points.len() == 1, "index 65536 must not alias 65535: {points:?}");
+    assert_eq!(points.get(&65535).and_then(|p| p.fill_color), Some([0x00, 0xFF, 0x00, 0xFF]), "index 65535 keeps its colour");
+    assert_eq!(points.get(&65536).and_then(|p| p.fill_color), Some([0xFF, 0x00, 0x00, 0xFF]), "index 65536 keeps its own colour");
+    assert_eq!(points.len(), 2, "both u32 indices are retained without aliasing: {points:?}");
 }
 
 #[test]

@@ -152,36 +152,37 @@ fn quad_arrow(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn left_right_up_arrow(w: f32, h: f32) -> Vec<Path> {
-    let m = w.min(h);
-    // Below one quarter of the short side, as in [`quad_arrow`]: the vertical head's shoulder and
-    // the right head's shoulder cross once the head is longer than that (the left head has the
-    // same relation), and the ear clipper and the PDF outline need a simple polygon.
-    let head = 0.24 * m;
-    let thickness = 0.12 * m;
-    let cx = w / 2.0;
-    let cy = h / 2.0;
+    // Native `leftRightUpArrow` guides (default adj1=adj2=adj3=25000): the horizontal heads sit
+    // on the lower crossbar at y4 = h - ss/4 and there is no downward stem; the lower shoulders
+    // reach the bottom edge at x1 and x6 while the crossbar's bottom is y5 = h - ss/8.
+    let ss = w.min(h);
+    let hc = w / 2.0;
+    let x1 = 0.25 * ss;
+    let dx2 = 0.25 * ss;
+    let dx3 = 0.125 * ss;
+    let (x2, x3, x4, x5, x6) = (hc - dx2, hc - dx3, hc + dx3, hc + dx2, w - x1);
+    let y2 = h - 0.5 * ss;
+    let y3 = h - 0.375 * ss;
+    let y4 = h - 0.25 * ss;
+    let y5 = h - 0.125 * ss;
     polygon(vec![
-        [0.0, cy],
-        [head, cy - head],
-        [head, cy - thickness],
-        [cx - thickness, cy - thickness],
-        [cx - thickness, head],
-        [cx - head, head],
-        [cx, 0.0],
-        [cx + head, head],
-        [cx + thickness, head],
-        [cx + thickness, cy - thickness],
-        [w - head, cy - thickness],
-        [w - head, cy - head],
-        [w, cy],
-        [w - head, cy + head],
-        [w - head, cy + thickness],
-        [cx + thickness, cy + thickness],
-        [cx + thickness, h],
-        [cx - thickness, h],
-        [cx - thickness, cy + thickness],
-        [head, cy + thickness],
-        [head, cy + head],
+        [0.0, y4],
+        [x1, y2],
+        [x1, y3],
+        [x3, y3],
+        [x3, x1],
+        [x2, x1],
+        [hc, 0.0],
+        [x5, x1],
+        [x4, x1],
+        [x4, y3],
+        [x6, y3],
+        [x6, y2],
+        [w, y4],
+        [x6, h],
+        [x6, y5],
+        [x1, y5],
+        [x1, h],
     ])
 }
 

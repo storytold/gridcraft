@@ -53,6 +53,10 @@ pub struct Path {
     /// Fill brightness: `1.0` is the shape's fill, lower values darken a detail contour (the
     /// native `darkenLess` glyphs and folds).
     pub shade: f32,
+    /// Whether a closed contour is stroked as well as filled. `false` carries a fill-only body
+    /// whose separate open outline is a second contour (the brace and bracket presets), so
+    /// stroking the closed body would draw a line across its opening.
+    pub stroke: bool,
 }
 
 /// The indices of the contours cut out of `paths[outline]`: the run of `hole` contours after it.

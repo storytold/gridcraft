@@ -325,10 +325,14 @@ pub(super) fn draw_point_segments(
             None => None,
         };
         if let Some((a, b)) = segment {
+            let width = point.line_width.unwrap_or(width);
+            if width <= 0.0 {
+                continue;
+            }
             ctx.out.push(Prim::Line {
                 pts: vec![a, b],
                 color: point.line_color.unwrap_or(color),
-                width: point.line_width.unwrap_or(width),
+                width,
                 dash: dashed,
             });
         }
@@ -401,7 +405,13 @@ pub(super) fn style_series(ctx: &mut Ctx, start: usize, spec: Option<&gridcraft_
                 if spec.no_line {
                     continue;
                 }
-                *width = spec.line_width.unwrap_or(*width);
+                // A resolved width of zero suppresses the stroke: finalization would clamp a
+                // zero-width line up to a visible hairline.
+                let resolved = spec.line_width.unwrap_or(*width);
+                if resolved <= 0.0 {
+                    continue;
+                }
+                *width = resolved;
                 *dash = spec.dashed;
                 *c = spec.line_color.unwrap_or(color);
             }
@@ -504,7 +514,7 @@ pub(super) fn draw_area_run(
     outline.extend(base.iter().rev().copied());
     let shape = effects::Shape::Polygon(&outline);
     if let Some(fx) = fx {
-        ctx.out.extend(effects::backdrop(&shape, color, fx, &mut ctx.raster));
+        ctx.out.extend(effects::backdrop(&shape, color, fx, &mut ctx.raster, false));
     }
     // A gradient paints the strip as clipped band polygons (sampled to a bounded segment count).
     if let Some(g) = gradient

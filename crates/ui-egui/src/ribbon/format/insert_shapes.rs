@@ -159,6 +159,9 @@ fn paint_preset(ui: &Ui, rect: Rect, preset: ShapePreset, accent: Color32) {
         let outline = egui::epaint::PathShape { points, closed: true, fill: Color32::TRANSPARENT, stroke: stroke.into() };
         let tint = if path.shade < 1.0 { shaded(fill, path.shade) } else { fill };
         let holes = gridcraft_shapes::holes(&paths, i);
+        // A borderless callout's body has fill without a border; its pointer/accent contours keep
+        // their stroke, matching the painted shape on the sheet.
+        let body_unstroked = (i == 0 && gridcraft_shapes::borderless_callout(preset)) || !path.stroke;
         if path.hole {
             // Already cut out of the contour before it: only its boundary shows.
             ui.painter().add(egui::Shape::Path(outline));
@@ -166,12 +169,16 @@ fn paint_preset(ui: &Ui, rect: Rect, preset: ShapePreset, accent: Color32) {
             // A closed concave preset must be ear-clipped, not handed to epaint's convex path fill.
             let contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
             crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), tint);
-            ui.painter().add(egui::Shape::Path(outline));
+            if !body_unstroked {
+                ui.painter().add(egui::Shape::Path(outline));
+            }
         } else {
             let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
             contours.extend(holes.iter().map(|&j| paths[j].points.as_slice()));
             crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), tint);
-            ui.painter().add(egui::Shape::Path(outline));
+            if !body_unstroked {
+                ui.painter().add(egui::Shape::Path(outline));
+            }
         }
     }
 }

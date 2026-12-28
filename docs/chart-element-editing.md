@@ -27,9 +27,12 @@ Legend groups can be dragged after enabling **Overlay Legend**; trendline-label 
 This is not full Excel formatting parity: error bars, 3-D, arbitrary
 per-point selection/styles and the complete data-label layout model are not implemented;
 effect support and its limits are listed in `chart-parity.md`.
-Series hit testing uses rendered colors because primitives do not yet carry
-stable series/point IDs; coincident colors can make selection ambiguous, and
-line-only or filled series have more limited selection feedback.
+Series hit testing checks the ownership metadata the renderer records in
+`Drawing.owners` (`drawing.owner(index)`) before falling back to rendered
+colors, so owned series remain separately selectable even when their colors
+match. The color fallback only serves primitives without ownership metadata
+(for example trendlines), where coincident colors can still make selection
+ambiguous, and line-only or filled series have more limited selection feedback.
 Standalone image export, clipboard/duplication, and installation-local templates
 are separate subsequent parts. Actual UI captures and manual Excel inspection
 remain distinct from automated rendering and persistence tests.

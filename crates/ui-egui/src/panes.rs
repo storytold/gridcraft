@@ -1661,6 +1661,7 @@ fn chart_type_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine
                 ("Doughnut", "doughnut", ""),
                 ("Scatter", "scatter", ""),
                 ("Radar", "radar", ""),
+                ("Pareto", "pareto", ""),
             ] {
                 let selected = chart.kind == gridcraft_engine::cmd::insert::chart_kind(kind, subtype);
                 if ui.selectable_label(selected, crate::widgets::tr(ui, label)).clicked() {
@@ -2210,7 +2211,11 @@ fn chart_picture_mime(data: &[u8]) -> Option<&'static str> {
 
 /// Largest encoded picture file the fill picker will read, so a file larger than the decoded
 /// limit is rejected before it is allocated.
-const MAX_PICTURE_FILE_BYTES: u64 = gridcraft_chart::MAX_PICTURE_DECODE_BYTES;
+const MAX_PICTURE_FILE_BYTES: u64 = if gridcraft_chart::MAX_PICTURE_DECODE_BYTES < gridcraft_engine::model::MAX_CHART_PICTURE_BYTES {
+    gridcraft_chart::MAX_PICTURE_DECODE_BYTES
+} else {
+    gridcraft_engine::model::MAX_CHART_PICTURE_BYTES
+};
 
 /// Reads a picture file through a byte limit: a file past `max_bytes` is rejected without
 /// allocating more than `max_bytes + 1` bytes.

@@ -149,7 +149,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
         });
         ui.add_space(2.0);
         ui.allocate_ui_with_layout(vec2(167.0, ROW_H), Layout::left_to_right(Align::Center), |ui| {
-            disabled_wide_h(ui, Icon::WordArt, "Shape Effects", "Shape Effects", "Effects are not modelled yet", true, vec2(167.0, ROW_H));
+            disabled_wide_h(ui, Icon::WordArt, "Shape Effects", "Shape Effects", "Use Format Object to edit Shape Effects", true, vec2(167.0, ROW_H));
         });
         ui.add_space(4.0);
         // The dialog launcher sits in Excel's fourth, 20 px row at the group's right edge.

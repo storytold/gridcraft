@@ -110,8 +110,10 @@ pub(super) fn wide_split_button_h(ui: &mut Ui, icon: Icon, label: &str, tip: &st
     icons::paint(ui.painter(), Rect::from_center_size(pos2(arrow.center().x, rect.center().y + 1.0), vec2(10.0, 10.0)), Icon::Chevron, t.text_dim);
     let name = if label.is_empty() { tr(ui, tip).to_string() } else { label.replace('\n', " ") };
     let enabled = ui.is_enabled();
+    // The menu half's accessible name is a translated template that starts with the visible label.
+    let options_name = crate::i18n::current(ui.ctx()).tr_fill("{name} options", &[("name", &name)]);
     m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
-    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} options")));
+    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &options_name));
     let tip = tr(ui, tip);
     (m.on_hover_text(tip), a.on_hover_text(tip))
 }

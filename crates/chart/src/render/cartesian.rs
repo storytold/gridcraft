@@ -558,7 +558,7 @@ fn draw_area_run_pattern(
         let shape = effects::Shape::Polygon(&outline);
         let fx = fx.filter(|e| !e.is_default());
         if let Some(fx) = fx {
-            ctx.out.extend(effects::backdrop(&shape, color, fx, &mut ctx.raster));
+            ctx.out.extend(effects::backdrop(&shape, color, fx, &mut ctx.raster, false));
         }
         ctx.extend_tiles(prims);
         if let Some(fx) = fx {
@@ -576,7 +576,7 @@ fn draw_area_run_pattern(
     let shape = effects::Shape::Polygon(&outline);
     let fx = fx.filter(|e| !e.is_default());
     if let Some(fx) = fx {
-        ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster));
+        ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster, false));
     }
     if let Some(prims) = pattern::area_prims(&top, &base, p) {
         let from = ctx.out.len();
@@ -733,7 +733,7 @@ fn draw_bar_series(
             let fx = chart.format.series.get(&opts.series).map(|f| &f.effects);
             let shape = effects::Shape::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
             if let Some(fx) = fx {
-                ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster));
+                ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster, false));
             }
             let filter_applies = picture.is_none() && bar_pattern.is_none() && gradient.is_none();
             let mut soft_edge_applied = false;
@@ -884,7 +884,9 @@ fn draw_line_series(
                     Some("right") => (p[0] + 5.0, p[1], HAlign::Left, VAlign::Middle),
                     _ => (p[0], p[1] - 5.0, HAlign::Center, VAlign::Bottom),
                 };
-                let key = points::line_color(chart, opts.series, j).unwrap_or(s.color);
+                let key = points::line_color(chart, opts.series, j)
+                    .or_else(|| chart.format.series.get(&opts.series).and_then(|style| style.line_color))
+                    .unwrap_or(s.color);
                 ctx.data_label_point(x, y, &label, LABEL_SIZE, TEXT, align, valign, key);
             }
         }
@@ -1182,7 +1184,8 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                         Some("right") => (p[0] + 6.0, p[1], HAlign::Left, VAlign::Middle),
                         _ => (p[0], p[1] - 6.0, HAlign::Center, VAlign::Bottom),
                     };
-                    ctx.data_label_point(dx, dy, &label, LABEL_SIZE, TEXT, align, valign, s.color);
+                    let key = points::line_color(chart, i, j).or_else(|| chart.format.series.get(&i).and_then(|style| style.line_color)).unwrap_or(s.color);
+                    ctx.data_label_point(dx, dy, &label, LABEL_SIZE, TEXT, align, valign, key);
                 }
             }
         }

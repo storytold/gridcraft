@@ -268,6 +268,34 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     if f.alt_decorative {
         f.alt_description = None;
     }
+    // Reflection alpha endpoints are percentages (0–100), as the renderer and XLSX writer both
+    // assume; reject values the model cannot render instead of clamping them silently.
+    fn reflection_alpha_ok(effects: &gridcraft_model::ChartEffects) -> bool {
+        effects
+            .reflection
+            .as_ref()
+            .is_none_or(|r| r.start_alpha.is_none_or(|a| a <= 100) && r.end_alpha.is_none_or(|a| a <= 100))
+    }
+    let effects_ok = |effects: &gridcraft_model::ChartEffects| reflection_alpha_ok(effects);
+    let label_effects_ok = f.data_label_options.as_ref().is_none_or(|options| {
+        effects_ok(&options.fill.effects)
+            && effects_ok(&options.text.effects)
+            && options.points.values().all(|point| effects_ok(&point.fill.effects) && effects_ok(&point.text.effects))
+    });
+    let series_effects_ok = f.series.values().all(|style| {
+        effects_ok(&style.effects)
+            && style.label_points.values().all(|label| effects_ok(&label.fill.effects) && effects_ok(&label.text.effects))
+    });
+    if ![&f.chart_area, &f.plot_area, &f.legend].iter().all(|surface| effects_ok(&surface.effects))
+        || f.text.values().any(|text| !effects_ok(&text.effects))
+        || !label_effects_ok
+        || !series_effects_ok
+    {
+        return Err(bad(cmd, "Reflection alpha must be between 0 and 100"));
+    }
+    // One opacity source per gradient stop: fold a stop's colour alpha into its percent alpha so
+    // the renderer, the format pane and the XLSX writer agree.
+    f.normalize_gradient_opacity();
     if [f.legend_position, f.trendline_label_position].into_iter().flatten().flatten().any(|n| !n.is_finite() || !(0.0..=1.0).contains(&n)) {
         return Err(bad(cmd, "Chart annotation positions must be between 0 and 1"));
     }
@@ -324,7 +352,9 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
         || [&f.chart_area, &f.plot_area].iter().any(|s| !width_ok(s.border_width))
         || f.gap_width.is_some_and(|n| !n.is_finite() || !(0.0..=500.0).contains(&n))
         || f.overlap.is_some_and(|n| !n.is_finite() || !(-100.0..=100.0).contains(&n))
-        || f.series.len() > 255
+        // The XLSX sanitizer retains series indices 0..255 (256 stored formats); the renderer
+        // draws at most 255. Keep all 256 addressable so an imported format remains editable.
+        || f.series.len() > 256
         || f.series.values().any(|v| {
             !width_ok(v.line_width)
                 || !width_ok(v.border_width)
@@ -376,6 +406,9 @@ fn format_pictures(f: &ChartFormat) -> impl Iterator<Item = &gridcraft_model::Ch
 /// prove the pixels decode. Vector-only EMF/WMF has no raster decode to prove and passes on the
 /// model's own `sanitized` rule.
 fn validate_picture(cmd: &str, picture: &gridcraft_model::ChartPictureFill) -> Result<()> {
+    if picture.data.len() as u64 > gridcraft_model::MAX_CHART_PICTURE_BYTES {
+        return Err(bad(cmd, "The picture is larger than the 64 MiB XLSX chart media limit; the current fill was kept"));
+    }
     let picture =
         picture.clone().sanitized().ok_or_else(|| bad(cmd, "The picture is not a supported PNG, JPEG, GIF, BMP, TIFF, EMF or WMF image"))?;
     let Some(format) = image::ImageFormat::from_mime_type(&picture.mime) else { return Ok(()) };

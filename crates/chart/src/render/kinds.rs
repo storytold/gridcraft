@@ -390,7 +390,7 @@ fn wedge(
     };
     let shape = effects::Shape::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1 };
     if let Some(fx) = fx {
-        ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster));
+        ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster, false));
     }
     if let Some(prims) = picture_prims {
         ctx.extend_tiles(prims);
@@ -604,8 +604,9 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     let room = sweep * base;
                     let outside = !names && position == Some("outsideEnd");
                     // Resolve the effective label style once, so inside and outside fit checks use
-                    // the same size, weight and family the label primitive paints.
-                    let style = label.as_ref().map_or_else(|| ctx.format.text_style("data_labels"), |l| ctx.label_style(Some(l)));
+                    // the same size, weight and family the label primitive paints. Series names
+                    // (`names`) are painted through the `x_axis` role, so they measure with it.
+                    let style = label.as_ref().map_or_else(|| ctx.format.text_style(if names { "x_axis" } else { "data_labels" }), |l| ctx.label_style(Some(l)));
                     let size = style.size.unwrap_or(LABEL_SIZE);
                     let (t, x, y) = if outside {
                         let t = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t };
@@ -953,7 +954,35 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         if let Some(p) = pts.first().copied() {
             pts.push(p);
         }
-        ctx.line(pts.clone(), s.color, 2.0);
+        // Segments ending at a point with its own line format are excluded from the base
+        // geometry, so the point's resolved segment replaces them instead of blending over them.
+        let overridden = |j: usize| {
+            points::point(chart, si, j).is_some_and(|point| point.line_color.is_some() || point.line_width.is_some())
+        };
+        let any_overridden = (0..ncat).any(overridden);
+        if !any_overridden {
+            ctx.line(pts.clone(), s.color, 2.0);
+        } else if let Some(start) = (0..ncat).find(|&j| overridden(j)).map(|j| (j + 1) % ncat) {
+            let mut run: Vec<[f32; 2]> = Vec::new();
+            for k in 0..ncat {
+                let j = (start + k) % ncat;
+                if overridden(j) {
+                    if run.len() >= 2 {
+                        ctx.line(std::mem::take(&mut run), s.color, 2.0);
+                    }
+                    run.clear();
+                    continue;
+                }
+                let prev = if j == 0 { ncat - 1 } else { j - 1 };
+                if run.is_empty() {
+                    run.push(pts[prev]);
+                }
+                run.push(pts[j]);
+            }
+            if run.len() >= 2 {
+                ctx.line(run, s.color, 2.0);
+            }
+        }
         // Base markers are part of the series styling and are drawn before the style pass; point
         // replacements follow it.
         if let Some(m) = points::base_mark(chart, si, 3.5, s.color) {
@@ -976,11 +1005,13 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
                 if point.line_color.is_none() && point.line_width.is_none() {
                     continue;
                 }
+                let width = point.line_width.unwrap_or(base_width);
+                // A zero-width segment resolves to no stroke at all, like `Ctx::line`.
+                if width <= 0.0 {
+                    continue;
+                }
                 if let (Some(from), Some(to)) = (pts.get(if j == 0 { ncat - 1 } else { j - 1 }).copied(), pts.get(j).copied()) {
-                    let width = point.line_width.unwrap_or(base_width);
-                    if width > 0.0 {
-                        ctx.out.push(Prim::Line { pts: vec![from, to], color: point.line_color.unwrap_or(base_color), width, dash: dashed });
-                    }
+                    ctx.out.push(Prim::Line { pts: vec![from, to], color: point.line_color.unwrap_or(base_color), width, dash: dashed });
                 }
             }
         }

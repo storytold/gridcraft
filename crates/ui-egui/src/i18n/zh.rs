@@ -3,6 +3,9 @@
 /// Returns the Chinese translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "{name} options" => "{name}选项",
+        "Increase {name}" => "{name}增大",
+        "Decrease {name}" => "{name}减小",
         "Linear Trend" => "线性趋势",
         "Growth Trend" => "等比趋势",
         "Diagram" => "图示",

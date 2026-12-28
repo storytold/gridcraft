@@ -87,7 +87,7 @@ fn clear_changed_surface(old: &ChartSurface, new: &ChartSurface, local: &mut Cha
     }
     // A point-level explicit "No Effects" is a complete choice; clear any inherited local
     // effects that would mask it, while an unrelated chart-wide edit still only clears fields.
-    if old.effects != new.effects && new.effects_explicit && new.effects.is_default() {
+    if (old.effects != new.effects || old.effects_explicit != new.effects_explicit) && new.effects_explicit && new.effects.is_default() {
         local.effects = Default::default();
         local.effects_explicit = true;
     } else if local.effects_explicit {
@@ -144,7 +144,7 @@ fn clear_changed_text(old: &ChartTextFormat, new: &ChartTextFormat, local: &mut 
         local.caps = None;
     }
     // A point-level explicit "No Effects" wins over an inherited local effect list.
-    if old.effects != new.effects && new.effects_explicit && new.effects.is_default() {
+    if (old.effects != new.effects || old.effects_explicit != new.effects_explicit) && new.effects_explicit && new.effects.is_default() {
         local.effects = Default::default();
         local.effects_explicit = true;
     } else if local.effects_explicit {
@@ -289,6 +289,34 @@ mod tests {
         let text = &format.text["title"];
         assert_eq!(text.color, Some([1, 2, 3, 255]));
         assert!(text.gradient.is_none() && text.pattern.is_none() && text.picture.is_none());
+    }
+
+    #[test]
+    fn choosing_no_effects_on_default_group_effects_clears_local_effects() {
+        use gridcraft_engine::model::{ChartDataLabels, ChartGlow};
+        // The group point already has default effects; choosing No Effects only flips the
+        // explicit flag. A series-local glow must still be cleared so it cannot merge through.
+        let mut before = ChartFormat::default();
+        before.data_label_options = Some(ChartDataLabels {
+            points: [(1, ChartPointLabels { text: ChartTextFormat::default(), ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        });
+        let mut after = before.clone();
+        let point = after.data_label_options.as_mut().unwrap().points.get_mut(&1).unwrap();
+        point.text.effects_explicit = true;
+        let glow = ChartGlow { color: Some([255, 0, 0, 255]), alpha: Some(100), radius: Some(3.0) };
+        let local = after.series.entry(0).or_default();
+        local.label_points.insert(
+            1,
+            ChartPointLabels {
+                text: ChartTextFormat { effects: ChartEffects { glow: Some(glow) }, ..Default::default() },
+                ..Default::default()
+            },
+        );
+        sync_series_point_labels(&before, &mut after);
+        let label = after.series.get(&0).and_then(|style| style.label_points.get(&1)).expect("the local label entry survives");
+        assert!(label.text.effects.is_default(), "the explicit No Effects choice clears the local glow");
+        assert!(label.text.effects_explicit, "the cleared local choice stays explicit");
     }
 
     #[test]

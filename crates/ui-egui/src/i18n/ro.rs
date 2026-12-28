@@ -8,6 +8,9 @@
 /// Returns the Romanian translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "{name} options" => "{name}: opțiuni",
+        "Increase {name}" => "Mărește {name}",
+        "Decrease {name}" => "Micșorează {name}",
         "Linear Trend" => "Tendință liniară",
         "Growth Trend" => "Tendință de creștere",
         "Diagram" => "Schemă",

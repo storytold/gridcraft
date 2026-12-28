@@ -363,7 +363,7 @@ fn draw_picture(
             None
         };
         let v = crop[1] + (crop[3] - crop[1]) * ((py as f32 + 0.5 - y) / h).clamp(0.0, 0.999_999);
-        let sy = (v * sh as f32) as usize % sh;
+        let sy = ((v * sh as f32) as usize).min(sh - 1);
         let mut span = 0;
         for px in x0..x1 {
             if cv.work == 0 {
@@ -388,7 +388,7 @@ fn draw_picture(
                 continue;
             }
             let u = crop[0] + (crop[2] - crop[0]) * ((px as f32 + 0.5 - x) / w).clamp(0.0, 0.999_999);
-            let sx = (u * sw as f32) as usize % sw;
+            let sx = ((u * sw as f32) as usize).min(sw - 1);
             let Some(p) = raw.get((sy * sw + sx) * 4..(sy * sw + sx) * 4 + 4) else { continue };
             let a = (f32::from(p[3]) * alpha).round().clamp(0.0, 255.0) as u8;
             cv.blend(px, py, [p[0], p[1], p[2], a], 1.0);
@@ -579,5 +579,35 @@ mod tests {
         assert!(stroke_paths(&[[0.0, 0.0], [1e6, 0.0]], 1.0, true, false).len() <= 65_536);
         let prim = [Prim::Line { pts: vec![[0.0, 0.0], [10.0, 0.0]], color: [0, 0, 0, 255], width: 1.0, dash: true }];
         assert_eq!(rasterize(&prim, 1, 1, [0, 0, 0, 255]).len(), 4);
+    }
+
+    #[test]
+    fn a_narrow_crop_keeps_the_last_sample_inside_the_cropped_columns() {
+        // Two columns: red left, blue right. A crop of the right column upscaled across 10,000
+        // pixels rounds the last sample's u to 1.0 in f32; wrapping would pick column 0 again.
+        let png = {
+            let image = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba(if x == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, image::ImageFormat::Png).ok();
+            std::sync::Arc::new(bytes.into_inner())
+        };
+        let prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10_000.0,
+            h: 1.0,
+            data: png,
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: Some([0.9998, 0.0, 1.0, 1.0]),
+            clip: None,
+            fallback: None,
+            fallback_clip: None,
+            decorative: false,
+        };
+        let pixels = rasterize(&[prim], 10_000, 1, [0, 0, 0, 255]);
+        let last = &pixels[pixels.len() - 4..];
+        assert_eq!(last, &[0, 0, 255, 255], "the last output pixel stays in the cropped right column");
+        assert_eq!(&pixels[0..4], &[0, 0, 255, 255], "every output pixel samples the cropped column");
     }
 }

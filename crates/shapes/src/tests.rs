@@ -150,3 +150,48 @@ fn legacy_kinds_keep_their_geometry() {
     assert!(arrow[0].closed);
     assert!(arrow[0].points.iter().any(|&[x, y]| x == 100.0 && y == 25.0), "arrow tip missing: {:?}", arrow[0].points);
 }
+
+fn point_in_polygon(p: [f32; 2], poly: &[[f32; 2]]) -> bool {
+    let n = poly.len();
+    let mut inside = false;
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+#[test]
+fn native_arrow_and_basic_presets_follow_their_definitions() {
+    let lru = geometry(ShapePreset::LeftRightUpArrow, 100.0, 100.0);
+    assert!(lru[0].closed);
+    assert!(!point_in_polygon([50.0, 95.0], &lru[0].points), "the native preset has no downward stem");
+    assert!(point_in_polygon([50.0, 70.0], &lru[0].points), "the crossbar holds the up arrow's shaft");
+    assert!(point_in_polygon([10.0, 75.0], &lru[0].points), "the left head sits on the lower crossbar");
+
+    let bolt = geometry(ShapePreset::LightningBolt, 100.0, 100.0);
+    assert!(bolt[0].points.iter().any(|p| (p[0] - 100.0).abs() < 0.01 && (p[1] - 100.0).abs() < 0.01), "bolt reaches the bottom-right corner");
+    assert!(!point_in_polygon([75.0, 10.0], &bolt[0].points), "bolt does not fill the top-right corner");
+
+    let drop = geometry(ShapePreset::Teardrop, 100.0, 100.0);
+    for target in [[0.0, 50.0], [100.0, 0.0], [100.0, 50.0], [50.0, 100.0]] {
+        assert!(
+            drop[0].points.iter().any(|p| (p[0] - target[0]).abs() < 0.05 && (p[1] - target[1]).abs() < 0.05),
+            "teardrop misses {target:?}"
+        );
+    }
+
+    for preset in [ShapePreset::LeftBrace, ShapePreset::RightBrace, ShapePreset::LeftBracket, ShapePreset::RightBracket] {
+        let paths = geometry(preset, 100.0, 100.0);
+        assert!(paths.iter().any(|p| p.closed && !p.stroke), "{preset:?}: fill-only body");
+        assert!(paths.iter().any(|p| !p.closed && p.stroke), "{preset:?}: open outline");
+    }
+    for preset in [ShapePreset::BracePair, ShapePreset::BracketPair] {
+        let paths = geometry(preset, 100.0, 100.0);
+        assert!(paths.iter().any(|p| p.closed && !p.stroke), "{preset:?}: fill-only body");
+        assert_eq!(paths.iter().filter(|p| !p.closed).count(), 2, "{preset:?}: two open outlines");
+    }
+}

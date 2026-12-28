@@ -415,15 +415,16 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             if path.hole {
                 continue; // cut out of the outline before it, which strokes it
             }
-            let body_unstroked = i == 0 && gridcraft_shapes::borderless_callout(preset);
+            let body_unstroked = (i == 0 && gridcraft_shapes::borderless_callout(preset)) || !path.stroke;
+            let stroke = if body_unstroked { None } else { line };
             let path_fill = fill.map(|color| shade_rgb(color, path.shade));
             if holes.is_empty() {
-                pg.polygon(&turned[i], path_fill, if body_unstroked { None } else { line });
+                pg.polygon(&turned[i], path_fill, stroke);
             } else {
                 // One even-odd path: the inner contour leaves the page beneath the shape visible.
                 let mut contours: Vec<&[[f32; 2]]> = vec![turned[i].as_slice()];
                 contours.extend(holes.into_iter().map(|j| turned[j].as_slice()));
-                pg.compound(&contours, path_fill, line);
+                pg.compound(&contours, path_fill, stroke);
             }
         }
         // An open-path preset with `kind: Arrow` (an imported connector, or insert.shape's
