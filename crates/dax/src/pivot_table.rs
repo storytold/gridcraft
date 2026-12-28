@@ -526,7 +526,7 @@ impl<'a> Plan<'a> {
             if let (Some(last), Some(dimension)) = (field.hops.last(), model.tables.get(field.field.table)) {
                 let mut keys: BTreeSet<ScalarKey> = BTreeSet::new();
                 for row in &dimension.rows {
-                    let Some(member) = row.get(field.field.column) else { continue };
+                    let member = row.get(field.field.column).unwrap_or(&Scalar::Blank);
                     let label = crate::value::folded_key(&ScalarKey::from(member));
                     if !members.contains(&label) {
                         continue;

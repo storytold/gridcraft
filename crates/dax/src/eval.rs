@@ -655,15 +655,19 @@ struct WideningInputs<'a> {
     allowed: &'a BTreeMap<usize, Vec<BTreeSet<ScalarKey>>>,
 }
 
+/// Every tuple a key resolves to in one filtered table, keyed by the link column.
+type RelatedTuples = BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<Vec<ScalarKey>>>>;
+
 /// Whether a consumer row carries a combination the filter table does not list.
 fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInputs<'_>) -> bool {
     let (candidate, restricted, links, groups, listed, allowed) =
         (inputs.candidate, inputs.restricted, inputs.links, inputs.groups, inputs.listed, inputs.allowed);
     // The combinations the filter lists, restricted to the tables this consumer resolves.
     let projection = listed_projection(listed, restricted, groups);
-    // The related rows of every filtered table, keyed by the key column the link joins on. Only the
-    // values the filtered columns take are kept, so no row is copied.
-    let mut related: BTreeMap<(usize, usize), BTreeMap<ScalarKey, Vec<ScalarKey>>> = BTreeMap::new();
+    // The related rows of every filtered table, keyed by the key column the link joins on. A
+    // reverse (one-side to many-side) key can match several rows with different projections, so
+    // every tuple is kept, never only the first row.
+    let mut related: RelatedTuples = BTreeMap::new();
     for filtered in restricted {
         let Some(link) = resolving_link(links, candidate, *filtered) else { continue };
         let map = related.entry((*filtered, link.filtered_column)).or_default();
@@ -672,9 +676,9 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
         }
         for row in &ev.model.tables[*filtered].rows {
             let key = crate::value::relationship_key(row.get(link.filtered_column).unwrap_or(&Scalar::Blank));
-            map.entry(key).or_insert_with(|| {
-                groups[filtered].iter().map(|(_, column)| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect()
-            });
+            let tuple: Vec<ScalarKey> =
+                groups[filtered].iter().map(|(_, column)| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect();
+            map.entry(key).or_default().insert(tuple);
         }
     }
     // The rows this scan walks: visible rows come from the storage fast path when it can answer,
@@ -708,40 +712,45 @@ fn consumer_widens(ev: &Evaluator<'_>, scope: RowScope<'_>, inputs: &WideningInp
                 _ => None,
             }
         };
-        let mut combination = Vec::new();
-        let mut survives = true;
+        let mut combinations: Vec<Vec<ScalarKey>> = vec![Vec::new()];
         for filtered in restricted {
-            let values: Vec<ScalarKey> = if *filtered == candidate {
+            let tuples: Vec<Vec<ScalarKey>> = if *filtered == candidate {
                 // The consumer is the filtered table itself: its own row holds the value.
-                groups[filtered].iter().map(|(_, column)| folded_key(&ScalarKey::from(&read(*column).unwrap_or(Scalar::Blank)))).collect()
+                vec![groups[filtered].iter().map(|(_, column)| folded_key(&ScalarKey::from(&read(*column).unwrap_or(Scalar::Blank)))).collect()]
             } else {
                 let Some(link) = resolving_link(links, candidate, *filtered) else {
-                    survives = false;
+                    combinations.clear();
                     break;
                 };
                 let key = crate::value::relationship_key(&read(link.candidate_column).unwrap_or(Scalar::Blank));
                 match related.get(&(*filtered, link.filtered_column)).and_then(|map| map.get(&key)) {
-                    Some(values) => values.clone(),
+                    Some(values) => values.iter().cloned().collect(),
                     // An unmatched key reaches the filtered table's virtual all-BLANK member.
-                    None => vec![folded_key(&ScalarKey::Blank); groups[filtered].len()],
+                    None => vec![vec![folded_key(&ScalarKey::Blank); groups[filtered].len()]],
                 }
             };
-            for (index, value) in values.iter().enumerate() {
-                if !allowed[filtered][index].contains(value) {
-                    survives = false;
-                    break;
+            let mut next = Vec::new();
+            for combination in &combinations {
+                for tuple in &tuples {
+                    if tuple.len() != groups[filtered].len()
+                        || !tuple.iter().enumerate().all(|(index, value)| allowed[filtered].get(index).is_some_and(|set| set.contains(value)))
+                    {
+                        continue;
+                    }
+                    let mut combined = combination.clone();
+                    combined.extend(tuple.iter().cloned());
+                    next.push(combined);
                 }
-                combination.push(value.clone());
             }
-            if !survives {
+            combinations = next;
+            if combinations.is_empty() {
                 break;
             }
         }
-        if !survives {
-            continue;
-        }
-        if !projection.contains(&combination) {
-            return true;
+        for combination in &combinations {
+            if !projection.contains(combination) {
+                return true;
+            }
         }
     }
     false

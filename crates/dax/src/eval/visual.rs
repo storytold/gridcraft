@@ -114,7 +114,9 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // The dimension's selected virtual all-BLANK member is a value of its columns even when no
     // physical row carries it (`VALUES(Dim[K])` under a BLANK filter). The axis mirrors that
     // value so a current frame on the virtual row locates instead of failing the lookup.
-    let add_virtual_blank = !rows.iter().any(|row| row.iter().all(Scalar::is_blank))
+    let blank_passes = ev.table_with_blank(table, &ctx.filters, &mut std::collections::BTreeSet::new()).1;
+    let add_virtual_blank = blank_passes
+        && !rows.iter().any(|row| row.iter().all(Scalar::is_blank))
         && ev.has_virtual_blank_member(table, &ctx.filters)
         && (0..columns.len()).any(|column| ev.selects_virtual_blank_member(table, column, &ctx.filters));
     if add_virtual_blank {

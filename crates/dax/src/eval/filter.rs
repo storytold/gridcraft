@@ -1873,7 +1873,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     // The filter tables are cross-joined first, and their values restrict the group domain before
     // the cross-join/auto-exist (GROUPCROSSAPPLYTABLE remarks); the group pin then follows so an
     // `ALL(Sales)` filter table cannot undo the grouping.
-    let (base, window_selection) = filter_context(ev, ctx, &filter_tables)?;
+    let (base, loop_base, window_selection) = filter_context(ev, ctx, &filter_tables)?;
     let window_selection = window_selection.map(std::rc::Rc::new);
     // The selection an inferred relation restores is captured before the group's own filter is
     // installed: the group values are set per group below, so a relation read inside a group
@@ -1921,7 +1921,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     }
     let mut output_bytes = 0usize;
     for group in &groups {
-        let mut filters = base.clone();
+        let mut filters = loop_base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
@@ -2059,29 +2059,35 @@ fn is_nonfilter(expr: &BoundExpr) -> bool {
     matches!(expr, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("NONFILTER"))
 }
 
-/// The outer context with every filter table cross-joined into it.
-fn filter_context(ev: &Evaluator<'_>, ctx: &Context, filter_tables: &[TableValue]) -> Result<(FilterContext, Option<FilterContext>), EvalError> {
+/// The outer context with every filter table cross-joined into it. Returns the full domain
+/// context, the lighter per-group loop context, and the saved window selection. The loop context
+/// omits multi-table filter projections (the correlation constraints and per-group matching
+/// replace them) so cloning it per group does not copy every row of a huge filter table; the
+/// domain context keeps them because relationship propagation narrows the group domain.
+fn filter_context(
+    ev: &Evaluator<'_>,
+    ctx: &Context,
+    filter_tables: &[TableValue],
+) -> Result<(FilterContext, FilterContext, Option<FilterContext>), EvalError> {
     let mut filters = ev.transitioned_filters(ctx);
     let mut inherited = filters.clone();
     inherited.mark_inherited();
     filters.mark_inherited();
+    let mut loop_filters = filters.clone();
     for table in filter_tables {
         let origins = filter_table_origins(ev, table);
         let sources: BTreeSet<usize> = origins.iter().map(|(_, source, _)| *source).collect();
+        apply_table_filter(ev, table, &mut filters, &inherited)?;
         if sources.len() < 2 {
-            apply_table_filter(ev, table, &mut filters, &inherited)?;
+            apply_table_filter(ev, table, &mut loop_filters, &inherited)?;
             continue;
         }
-        // A multi-table filter table's per-table projections are the widened approximation the
-        // correlation constraints and per-group matching replace: leave only the replacement of
-        // inherited filters here, so cloning the base context per group does not copy every row
-        // of a huge filter table.
         let mut by_source: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (_, source, column) in &origins {
             by_source.entry(*source).or_default().push(*column);
         }
         for (source, columns) in by_source {
-            filters.replace_columns(&inherited, source, &columns);
+            loop_filters.replace_columns(&inherited, source, &columns);
         }
     }
     let window_selection = if let Some(source) = ctx.window_filters.as_deref() {
@@ -2096,7 +2102,7 @@ fn filter_context(ev: &Evaluator<'_>, ctx: &Context, filter_tables: &[TableValue
     } else {
         None
     };
-    Ok((filters, window_selection))
+    Ok((filters, loop_filters, window_selection))
 }
 
 fn eval_without_rows(
@@ -2473,6 +2479,7 @@ fn correlation_constraints(
             continue;
         }
         let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+        let mut tuples_bytes = 0usize;
         {
             for row in &correlation.rows {
                 charge_apply_work(work, 1, name)?;
@@ -2509,13 +2516,25 @@ fn correlation_constraints(
                         }
                     };
                     let mut combined = Vec::new();
+                    let mut combined_bytes = 0usize;
                     for prefix in &partial {
                         for value in &values {
+                            let bytes: usize = prefix.iter().chain(value.iter()).fold(0usize, |total, key| {
+                                total.saturating_add(match key {
+                                    ScalarKey::String(text) => text.len() + 24,
+                                    _ => 32,
+                                })
+                            });
+                            if combined_bytes.saturating_add(bytes) > MAX_APPLY_BYTES {
+                                return Err(EvalError::new(format!("{name} result is too large to materialize")));
+                            }
+                            charge_apply_work(work, 1, name)?;
                             let mut next = prefix.clone();
                             next.extend(value.iter().cloned());
                             if next.len() > MAX_APPLY_ROWS {
                                 return Err(EvalError::new(format!("{name} result is too large")));
                             }
+                            combined_bytes = combined_bytes.saturating_add(bytes);
                             combined.push(next);
                             if combined.len() > MAX_APPLY_ROWS {
                                 return Err(EvalError::new(format!("{name} result is too large")));
@@ -2529,6 +2548,16 @@ fn correlation_constraints(
                     }
                 }
                 if resolvable {
+                    let partial_bytes: usize = partial.iter().flat_map(|tuple| tuple.iter()).fold(0usize, |total, key| {
+                        total.saturating_add(match key {
+                            ScalarKey::String(text) => text.len() + 24,
+                            _ => 32,
+                        })
+                    });
+                    if tuples_bytes.saturating_add(partial_bytes) > MAX_APPLY_BYTES {
+                        return Err(EvalError::new(format!("{name} result is too large to materialize")));
+                    }
+                    tuples_bytes = tuples_bytes.saturating_add(partial_bytes);
                     tuples.extend(partial);
                     if tuples.len() > MAX_APPLY_ROWS {
                         return Err(EvalError::new(format!("{name} result is too large")));
@@ -2636,7 +2665,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // The filter tables gate the group domain, and every scan runs in their context. The scans
     // are then natural-joined and grouped, so a group is returned once when the join has a row,
     // and the scan payload never reaches the result (FILTERCLUSTER return value).
-    let (base, window_selection) = filter_context(ev, ctx, &filter_tables)?;
+    let (base, loop_base, window_selection) = filter_context(ev, ctx, &filter_tables)?;
     let window_selection = window_selection.map(std::rc::Rc::new);
     // A filter table that spans several source tables keeps its rows together: the group domain
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
@@ -2648,7 +2677,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &constraints, &mut work)?;
     let mut rows = Vec::new();
     for group in &groups {
-        let mut filters = base.clone();
+        let mut filters = loop_base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }

@@ -148,8 +148,13 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
 type ScanSchema = (Vec<TableColumn>, Vec<Option<(usize, usize)>>);
 
 /// One GENERATE evaluation: the retained left row, the right rows, and the right table's
-/// filter-removal provenance.
-type GeneratedEntry = (Vec<Scalar>, Vec<Vec<Scalar>>, Vec<(usize, usize)>);
+/// filter-removal provenance (table-wide and per row).
+struct GeneratedEntry {
+    left_row: Vec<Scalar>,
+    right_rows: Vec<Vec<Scalar>>,
+    right_cleared: Vec<(usize, usize)>,
+    right_row_cleared: Option<Vec<Vec<(usize, usize)>>>,
+}
 
 fn extend_generate_schema(ev: &Evaluator<'_>, left: &TableValue, right: &TableValue, schema: &mut Option<ScanSchema>) -> Result<(), EvalError> {
     if right.columns.is_empty() {
@@ -197,6 +202,9 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         ctx.rows.pop();
         let right = right?;
         extend_generate_schema(ev, &left, &right, &mut schema)?;
+        if right.row_cleared_filters.is_some() {
+            per_row_cleared = true;
+        }
         for pair in &right.cleared_filters {
             if !union_cleared.contains(pair) {
                 union_cleared.push(*pair);
@@ -230,7 +238,12 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         }
         // Drop the right table's schema immediately: the validated schema is retained once, so an
         // empty second table cannot retain one header per left row.
-        evaluated.push((if dropped { Vec::new() } else { row.clone() }, right.rows, right.cleared_filters));
+        evaluated.push(GeneratedEntry {
+            left_row: if dropped { Vec::new() } else { row.clone() },
+            right_rows: right.rows,
+            right_cleared: right.cleared_filters,
+            right_row_cleared: right.row_cleared_filters,
+        });
     }
 
     // An empty first table never evaluates the second one, so its schema would be lost and a later
@@ -257,8 +270,8 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     }
     // Known rows were charged before retention; `GENERATEALL` blank padding depends on the schema
     // width resolved above, so charge it before materializing those rows.
-    for (_, right_rows, _) in &evaluated {
-        if right_rows.is_empty() && keep_empty {
+    for entry in &evaluated {
+        if entry.right_rows.is_empty() && keep_empty {
             output_bytes = output_bytes.saturating_add(fill.saturating_mul(scalar_bytes(&Scalar::Blank)));
             if output_bytes > MAX_GENERATED_BYTES {
                 return Err(EvalError::new("GENERATE result is too large to materialize"));
@@ -267,17 +280,19 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     }
     let mut rows = Vec::with_capacity(output_rows);
     let mut row_cleared: Vec<Vec<(usize, usize)>> = Vec::with_capacity(output_rows);
-    for (position, (left_row, right_rows, right_cleared)) in evaluated.into_iter().enumerate() {
+    for (position, entry) in evaluated.into_iter().enumerate() {
+        let GeneratedEntry { left_row, right_rows, right_cleared, right_row_cleared } = entry;
         // The left row and the right table evaluated for that row can each have removed filters:
         // keep the association per emitted row instead of applying one blanket union.
-        let mut combined = left.row_cleared_filters.as_ref().and_then(|rows| rows.get(position).cloned()).unwrap_or_else(|| left_cleared.clone());
-        for pair in right_cleared {
-            if !combined.contains(&pair) {
-                combined.push(pair);
-            }
-        }
+        let left_base = left.row_cleared_filters.as_ref().and_then(|rows| rows.get(position).cloned()).unwrap_or_else(|| left_cleared.clone());
         if right_rows.is_empty() {
             if keep_empty {
+                let mut combined = left_base;
+                for pair in right_cleared {
+                    if !combined.contains(&pair) {
+                        combined.push(pair);
+                    }
+                }
                 let mut row = left_row;
                 row.extend(vec![Scalar::Blank; fill]);
                 rows.push(row);
@@ -285,11 +300,19 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
             }
             continue;
         }
-        for right_row in right_rows {
+        for (right_position, right_row) in right_rows.into_iter().enumerate() {
+            let mut combined = left_base.clone();
+            let right_specific =
+                right_row_cleared.as_ref().and_then(|cleared| cleared.get(right_position)).cloned().unwrap_or_else(|| right_cleared.clone());
+            for pair in right_specific {
+                if !combined.contains(&pair) {
+                    combined.push(pair);
+                }
+            }
             let mut row = left_row.clone();
             row.extend(right_row);
             rows.push(row);
-            row_cleared.push(combined.clone());
+            row_cleared.push(combined);
         }
     }
     let result = TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(union_cleared);
