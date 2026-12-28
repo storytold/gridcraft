@@ -29,6 +29,10 @@ fn required(value: Option<&std::ffi::OsStr>) -> Result<bool, String> {
 }
 
 fn executable(path: &Path) -> bool {
+    #[cfg(windows)]
+    if path.extension().is_none() && path.with_extension("exe").is_file() {
+        return true;
+    }
     if !path.is_file() {
         return false;
     }

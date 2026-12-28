@@ -259,26 +259,39 @@ fn mutate(s: &mut Session, si: usize, op: &str, p: &Json) -> Result<Json> {
             }
             let mut cols = t.columns.clone();
             cols.truncate(r.width() as usize);
+            let mut used: std::collections::BTreeSet<_> = cols.iter().map(|c| c.name.to_ascii_lowercase()).collect();
+            let mut serial = 1usize;
             while cols.len() < r.width() as usize {
-                cols.push(new_column(&cols));
+                if used.insert(format!("column{serial}")) {
+                    cols.push(named_column(format!("Column{serial}")));
+                }
+                serial += 1;
             }
             let ti = find(s, si, uid)?;
+            let header = t.header_row.then(|| RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col)));
+            let before: Vec<_> =
+                header.iter().flat_map(|h| h.iter()).map(|at| s.doc().ok().and_then(|d| d.wb.sheet(si)).map(|sh| sh.value(at))).collect();
             super::super::edit(s, |cx| {
                 let sh = cx.sheet_mut(si)?;
                 let v = sh.tables.get_mut(ti).ok_or(EngineError::NoDocument)?;
+                if r != v.range {
+                    v.shape_uid = Default::default();
+                }
+                if r.width() != v.range.width() {
+                    v.columns_uid = Default::default();
+                }
                 v.range = r;
                 v.columns = cols.clone();
-                v.filter.retain(|(i, _)| *i < r.width());
+                v.filter = t.filter.iter().filter(|(i, _)| *i < r.width()).cloned().collect();
+                if let Some(af) = &mut sh.autofilter
+                    && (af.range == filter_range(&t) || af.range == t.range)
+                {
+                    af.range = filter_range(v);
+                    af.criteria.clone_from(&v.filter);
+                }
                 cx.structural = true;
                 Ok(Json::Null)
             })?;
-            let header = table(s, si, uid)?.header_range();
-            let before: Vec<_> = header
-                .as_ref()
-                .into_iter()
-                .flat_map(|h| h.iter())
-                .map(|at| s.doc().ok().and_then(|d| d.wb.sheet(si)).map(|sh| sh.value(at)))
-                .collect();
             fill_headers(s, si, uid)?;
             let after: Vec<_> = header
                 .as_ref()
@@ -319,6 +332,9 @@ fn new_column(columns: &[TableColumn]) -> TableColumn {
         .map(|i| format!("Column{i}"))
         .find(|n| !columns.iter().any(|c| c.name.eq_ignore_ascii_case(n)))
         .unwrap_or_else(|| "Column".into());
+    named_column(name)
+}
+fn named_column(name: String) -> TableColumn {
     TableColumn { name, totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, query_field_id: None, xml: None }
 }
 fn fill_headers(s: &mut Session, si: usize, uid: u64) -> Result<()> {
@@ -432,6 +448,12 @@ fn column(s: &mut Session, si: usize, t: Table, op: &str, p: &Json) -> Result<Js
                 }
             })
             .collect();
+        if let Some(af) = &mut sh.autofilter
+            && (af.range == filter_range(&t) || af.range == t.range || af.range == filter_range(&v) || af.range == v.range)
+        {
+            af.range = filter_range(&v);
+            af.criteria.clone_from(&v.filter);
+        }
         sh.tables.insert(original_index.min(sh.tables.len()), v);
         cx.structural = true;
         Ok(Json::Null)
@@ -545,6 +567,8 @@ fn set(s: &mut Session, si: usize, t: Table, p: &Json) -> Result<Json> {
 fn sync_filter(s: &mut Session, si: usize, old: &Table, uid: u64) -> Result<()> {
     let active = s.doc()?.wb.sheet(si).and_then(|sh| sh.autofilter.as_ref()).is_some_and(|a| a.range == filter_range(old) || a.range == old.range);
     let t = table(s, si, uid)?;
+    let active =
+        active || s.doc()?.wb.sheet(si).and_then(|sh| sh.autofilter.as_ref()).is_some_and(|a| a.range == filter_range(&t) || a.range == t.range);
     if active || !t.filter.is_empty() {
         filter(s, si, uid, None, false)?;
     }

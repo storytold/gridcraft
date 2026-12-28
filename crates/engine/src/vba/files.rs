@@ -60,6 +60,7 @@ struct Channel {
     ranges: Vec<ranges::Lease>,
 }
 struct Grant {
+    parent: Option<cap_std::fs::Dir>,
     file: File,
     path: PathBuf,
     writable: bool,
@@ -101,6 +102,9 @@ fn read_text_line(g: &mut Grant, ch: &Channel, length: u64) -> R<Json> {
     Ok(json!({"data":crate::io::base64_encode(&bytes[..end]),"position":ch.position,"count":count}))
 }
 impl State {
+    pub(crate) fn output_parent(&self, uid: u64, path: &std::path::Path) -> Option<&cap_std::fs::Dir> {
+        self.docs.get(&uid).filter(|g| g.path == path && g.writable && g.channels.is_empty())?.parent.as_ref()
+    }
     pub(crate) fn snapshot(&mut self, uid: u64, path: &std::path::Path) -> R<(Vec<u8>, bool)> {
         let grant =
             self.docs.get_mut(&uid).filter(|g| g.path == path).ok_or_else(|| err(70, "Open requires an explicitly authorized workbook file"))?;
@@ -165,12 +169,15 @@ impl State {
                 .join(path.file_name().ok_or_else(|| err(52, "Invalid filename"))?)
         };
         let text = path.to_str().ok_or_else(|| err(52, "Invalid file path"))?;
+        let mut parent = None;
         let file = if writable {
             let roots = crate::file_access::current();
             let (directory, leaf) = crate::file_access::write_parent(text, roots.as_deref()).map_err(|_| err(70, "Cannot authorize file parent"))?;
             let mut options = cap_std::fs::OpenOptions::new();
             options.read(true).write(true).create_new(create && !path.exists());
-            directory.open_with(leaf, &options).map(cap_std::fs::File::into_std).map_err(|_| err(70, "Cannot authorize file"))?
+            let file = directory.open_with(leaf, &options).map(cap_std::fs::File::into_std).map_err(|_| err(70, "Cannot authorize file"))?;
+            parent = Some(directory);
+            file
         } else {
             crate::file_access::open_read(text).map_err(|_| err(70, "Cannot authorize file"))?
         };
@@ -178,7 +185,7 @@ impl State {
         if !meta.is_file() || meta.len() > LIMIT {
             return Err(err(70, "Only regular files up to 8 MiB are supported"));
         }
-        self.docs.insert(uid, Grant { file, path, writable, os_locked: false, channels: BTreeMap::new() });
+        self.docs.insert(uid, Grant { parent, file, path, writable, os_locked: false, channels: BTreeMap::new() });
         Ok(self.status(uid))
     }
     pub fn status(&self, uid: u64) -> Json {

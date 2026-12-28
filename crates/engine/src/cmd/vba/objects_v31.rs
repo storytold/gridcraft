@@ -76,11 +76,14 @@ pub(super) fn names(s: &mut Session, method: &str, args: &Json) -> Result<Json> 
             let comment =
                 p.get("comment").and_then(Json::as_str).filter(|s| s.len() <= 65_536).ok_or_else(|| bad("host/sync", "invalid name comment"))?;
             let visible = p.get("visible").and_then(Json::as_bool).ok_or_else(|| bad("host/sync", "invalid name visibility"))?;
-            s.execute("formulas.defineName", json!({"name":name,"scope":scope_name,"refersTo":refers,"comment":comment,"hidden":!visible}))?;
+            s.execute(
+                "formulas.defineName",
+                json!({"name":name,"scope":scope_name,"sheetScope":sc.is_some(),"refersTo":refers,"comment":comment,"hidden":!visible}),
+            )?;
             let n = s.doc()?.wb.names.iter().find(|n| n.name.eq_ignore_ascii_case(name) && n.scope == sc).ok_or(EngineError::NoDocument)?;
             name_json(s, n)
         }
-        "nameDelete" => s.execute("formulas.deleteName", json!({"name":name,"scope":scope_name})),
+        "nameDelete" => s.execute("formulas.deleteName", json!({"name":name,"scope":scope_name,"sheetScope":sc.is_some()})),
         _ => Err(bad("host/sync", "unknown names operation")),
     }
 }

@@ -152,9 +152,7 @@ impl Backend for Windows {
         self.store(object)
     }
     fn invoke_typed(&mut self, id: u64, member: &str, args: &[Json], value: Option<&Json>, kind: Option<&str>) -> Result<Json> {
-        if self.objects.len() >= OBJECTS {
-            return Err(Error::new(7, "COM object budget exhausted; release unused references"));
-        }
+        // Only store() consumes a new slot. An existing object can still return a scalar.
         let object = self.object(id)?.clone();
         let args = args.iter().map(|v| self.input(v)).collect::<Result<Vec<_>>>()?;
         let borrowed = args.iter().collect::<Vec<_>>();

@@ -86,6 +86,32 @@ fn live_v41_open_needs_grant_is_readonly_and_closed_handles_do_not_rebind() {
     s.set_active(s.document_index(owner).unwrap());
     assert!(s.execute("vba.run", json!({"name":"Books41.Stale"})).is_err());
     assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 1)), Value::Number(99.));
+    // A writable file grant cannot replace the workbook's modify password.
+    let reserved = root.join("reserved.xlsx");
+    let mut fixture = session();
+    std::sync::Arc::make_mut(&mut fixture.doc_mut().unwrap().wb).write_reservation = Some(gridcraft_model::WriteReservation {
+        password: Some(gridcraft_model::PasswordHash::new_sha512("synthetic-test", b"0123456789abcdef")),
+        ..Default::default()
+    });
+    fixture.execute("file.saveAs", json!({"path":reserved})).unwrap();
+    for (options, success, readonly) in [
+        ("", false, false),
+        (r#", WriteResPassword:="wrong""#, false, false),
+        (", ReadOnly:=True", true, true),
+        (r#", WriteResPassword:="synthetic-test""#, true, false),
+    ] {
+        let mut s = prepared();
+        let source = format!("Sub Main()\n Dim b As Object\n Set b=Workbooks.Open(Filename:=\"{}\"{})\nEnd Sub", reserved.display(), options);
+        s.execute("vba.saveModule", json!({"name":"Books41","source":source})).unwrap();
+        s.execute("vba.files", json!({"path":reserved,"writable":true})).unwrap();
+        let result = s.execute("vba.run", json!({"name":"Books41.Main"}));
+        assert_eq!(result.is_ok(), success, "{options}: {result:?}");
+        if success {
+            assert_eq!(s.doc().unwrap().read_only, readonly);
+        } else {
+            assert_eq!(s.documents().len(), 1);
+        }
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 fn live_v41_cross_copy_uses_native_styles_and_foreign_sheet_renames_keep_handles() {

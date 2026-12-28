@@ -210,8 +210,20 @@ fn open_or_add(s: &mut Session, owner: u64, p: &Json) -> Result<Json> {
         {
             return Err(bad("host/workbooks", "another open workbook has the same filename"));
         }
+        // An open password decrypts the package. A modification password authorizes edits.
+        let read_only = !writable || p.get("readOnly") == Some(&json!(true));
+        if !read_only && let Some(hash) = wb.write_reservation.as_ref().and_then(|r| r.password.as_ref()) {
+            let password =
+                p.get("modifyPassword").and_then(Json::as_str).ok_or_else(|| bad("host/workbooks", crate::io::MODIFY_PASSWORD_REQUIRED))?;
+            if !hash.verify(password).map_err(|e| bad("host/workbooks", e))? {
+                return Err(bad("host/workbooks", crate::io::WRONG_PASSWORD));
+            }
+        }
         let mut doc = DocState::from_saved(wb, if encrypted { None } else { Some(name) }, title, Trust::FromFile);
-        doc.read_only = !writable || p.get("readOnly") == Some(&json!(true));
+        doc.read_only = read_only;
+        if doc.read_only {
+            doc.read_only_source = Some(canonical.to_string_lossy().into_owned());
+        }
         let index = s.add_document(doc);
         let id = s.documents().get(index).ok_or_else(|| bad("host/workbooks", "cannot open workbook"))?.uid;
         s.set_active(s.document_index(project).ok_or_else(|| bad("host/workbooks", "project workbook closed"))?);

@@ -115,7 +115,7 @@ fn areas(a: RangeRef, b: RangeRef) -> Vec<RangeRef> {
     }
     out
 }
-fn change(s: &Session, si: usize, ranges: &[RangeRef]) -> Result<Json> {
+pub(super) fn change(s: &Session, si: usize, ranges: &[RangeRef]) -> Result<Json> {
     let first = ranges.first().copied().ok_or_else(|| bad("VBA events", "missing range"))?;
     let bounds = ranges.iter().skip(1).fold(first, |a, b| a.union(b));
     let mut event = descriptor(s, "Change", Some(si), Some(bounds))?;

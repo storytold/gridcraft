@@ -75,10 +75,10 @@ pub(super) fn special(s: &Session, si: usize, mut r: RangeRef, p: &Json) -> Resu
     if ty == 11 {
         return address(s, si, RangeRef::cell(sh.used_range().map(|r| r.end).unwrap_or_default()));
     }
-    if r.is_single() {
+    if r.is_single() && !matches!(ty, -4144 | -4172 | -4174) {
         r = sh.used_range().unwrap_or(r);
     }
-    if matches!(ty, 2 | -4123 | -4144 | -4172 | -4173 | -4174 | -4175) {
+    if matches!(ty, 2 | -4123) {
         r = match sh.used_range().and_then(|used| r.intersection(&used)) {
             Some(r) => r,
             None => return Err(bad("host/sync", "No cells were found")),
@@ -125,11 +125,24 @@ pub(super) fn special(s: &Session, si: usize, mut r: RangeRef, p: &Json) -> Resu
         } else {
             ranges.push(RangeRef::cell(at));
         }
-        if ranges.len() > 65_536 {
+    }
+    let mut vertical: std::collections::BTreeMap<(u32, u32), usize> = Default::default();
+    let mut areas: Vec<RangeRef> = Vec::new();
+    for span in ranges {
+        let key = (span.start.col, span.end.col);
+        if let Some(area) = vertical.get(&key).and_then(|i| areas.get_mut(*i))
+            && area.end.row + 1 == span.start.row
+        {
+            area.end = span.end;
+            continue;
+        }
+        vertical.insert(key, areas.len());
+        areas.push(span);
+        if areas.len() > 65_536 {
             return Err(bad("host/sync", "too many SpecialCells areas"));
         }
     }
-    ranges.iter().map(|r| address(s, si, *r)).collect::<Result<Vec<_>>>().map(Json::Array)
+    areas.iter().map(|r| address(s, si, *r)).collect::<Result<Vec<_>>>().map(Json::Array)
 }
 pub(super) fn size(s: &Session, si: usize, r: RangeRef, p: &str) -> Result<Json> {
     let sh = s.doc()?.wb.sheet(si).ok_or(EngineError::NoDocument)?;

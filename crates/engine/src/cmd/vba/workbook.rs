@@ -7,9 +7,43 @@ pub(crate) struct Pending {
     save: Option<Save>,
     mark: Option<Option<Arc<Workbook>>>,
     close: bool,
-    prints: Vec<(crate::VbaPrintJob, Option<String>, u64)>,
+    prints: Vec<(crate::VbaPrintJob, Option<Output>, u64)>,
+}
+struct Output {
+    path: std::path::PathBuf,
+    parent: cap_std::fs::Dir,
+}
+impl Output {
+    fn pin(s: &Session, path: &str, authority: u64) -> Result<Self> {
+        permit_for(s, path, authority)?;
+        let path = Path::new(path).canonicalize().map_err(|_| bad("host/sync", "cannot resolve output"))?;
+        let parent = if let Some(parent) = s.vba.files.output_parent(authority, &path) {
+            parent.try_clone().map_err(|_| bad("host/sync", "cannot retain authorized directory"))?
+        } else {
+            let d = s.doc()?;
+            if d.uid != authority || d.path.as_ref().and_then(|p| Path::new(p).canonicalize().ok()).as_ref() != Some(&path) {
+                return Err(bad("host/sync", "output permission changed"));
+            }
+            let name = path.to_str().ok_or_else(|| bad("host/sync", "invalid output path"))?;
+            crate::file_access::write_parent(name, crate::file_access::current().as_deref()).map_err(EngineError::Other)?.0
+        };
+        Ok(Self { path, parent })
+    }
+    fn write(&self, s: &mut Session, authority: u64, bytes: &[u8]) -> Result<()> {
+        let text = self.path.to_str().ok_or_else(|| bad("host/sync", "invalid destination"))?;
+        if self.path.canonicalize().ok().as_ref() != Some(&self.path) {
+            return Err(bad("host/sync", "destination changed"));
+        }
+        permit_for(s, text, authority)?;
+        crate::file_access::check_write(text).map_err(EngineError::Other)?;
+        let leaf = self.path.file_name().ok_or_else(|| bad("host/sync", "invalid filename"))?;
+        let file = crate::io::write_file_capability(text, &self.parent, leaf, bytes)?;
+        s.vba.files.replace_written(authority, &self.path, file);
+        Ok(())
+    }
 }
 struct Save {
+    output: Output,
     authority: u64,
     path: String,
     bytes: Vec<u8>,
@@ -26,12 +60,10 @@ fn permit_for(s: &Session, path: &str, authority: u64) -> Result<()> {
     let d = s.doc()?;
     let canonical = Path::new(path).canonicalize().map_err(|_| bad("host/sync", "SaveAs requires an existing explicitly authorized file"))?;
     let own = d.path.as_ref().and_then(|p| Path::new(p).canonicalize().ok());
-    if own.as_ref() == Some(&canonical) {
+    if d.uid == authority && own.as_ref() == Some(&canonical) {
         return Ok(());
     }
-    let status = s.vba.files.status(authority);
-    let granted = status.get("path").and_then(Json::as_str).and_then(|p| Path::new(p).canonicalize().ok());
-    if status.get("writable") == Some(&json!(true)) && status.get("openFiles") == Some(&json!(0)) && granted.as_ref() == Some(&canonical) {
+    if s.vba.files.output_parent(authority, &canonical).is_some() {
         return Ok(());
     }
     Err(bad("host/sync", "workbook save path is not authorized for writing"))
@@ -152,13 +184,15 @@ fn queue_save(s: &mut Session, p: &Json) -> Result<()> {
     }
     let uid = d.uid;
     let authority = authority(s)?;
+    let output = Output::pin(s, &path, authority)?;
     let pending = s.vba.workbook.entry(uid).or_default();
-    pending.save = Some(Save { authority, path, bytes, at, written });
+    pending.save = Some(Save { output, authority, path, bytes, at, written });
     pending.mark = None;
     Ok(())
 }
 pub(super) fn queue_print(s: &mut Session, uid: u64, job: crate::VbaPrintJob, path: Option<String>) -> Result<()> {
     let authority = authority(s)?;
+    let path = path.map(|p| Output::pin(s, &p, authority)).transpose()?;
     let pending = s.vba.workbook.entry(uid).or_default();
     if pending.prints.len() >= 8 || pending.prints.iter().map(|(p, _, _)| p.bytes.len()).sum::<usize>().saturating_add(job.bytes.len()) > 32 << 20 {
         return Err(bad("host/sync", "macro print queue exceeds its budget"));
@@ -195,11 +229,14 @@ fn complete_one(s: &mut Session, uid: u64, success: bool) -> Result<()> {
     if s.doc()?.uid != uid {
         return Err(EngineError::Other("VBA workbook changed before completion".into()));
     }
+    let mut mark = p.mark;
     if let Some(save) = p.save {
-        permit_for(s, &save.path, save.authority)?;
-        let canonical = Path::new(&save.path).canonicalize().map_err(|_| bad("host/sync", "save target disappeared"))?;
-        let file = crate::io::write_file_capability(&save.path, &save.bytes)?;
-        s.vba.files.replace_written(save.authority, &canonical, file);
+        save.output.write(s, save.authority, &save.bytes)?;
+        if let Some(Some(at)) = &mut mark
+            && Arc::ptr_eq(at, &save.at)
+        {
+            *at = save.written.clone();
+        }
         let d = s.doc_mut()?;
         if Arc::ptr_eq(&d.wb, &save.at) {
             d.wb = save.written.clone();
@@ -210,7 +247,7 @@ fn complete_one(s: &mut Session, uid: u64, success: bool) -> Result<()> {
         d.path = Some(save.path);
         d.read_only = false;
     }
-    if let Some(mark) = p.mark {
+    if let Some(mark) = mark {
         let d = s.doc_mut()?;
         match mark {
             Some(at) => d.saved = at,
@@ -219,8 +256,7 @@ fn complete_one(s: &mut Session, uid: u64, success: bool) -> Result<()> {
     }
     for (job, path, authority) in p.prints {
         if let Some(path) = path {
-            permit_for(s, &path, authority)?;
-            crate::io::write_file(&path, &job.bytes)?;
+            path.write(s, authority, &job.bytes)?;
         } else {
             s.ui_requests.push(crate::UiRequest::VbaPrint(Box::new(job)));
         }

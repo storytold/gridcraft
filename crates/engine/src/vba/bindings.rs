@@ -311,7 +311,10 @@ fn commit(s: &mut Session, key: &(u64, String), before: &OpenForm) -> Result<()>
             if let Some(text) = v.as_str().filter(|t| t.starts_with('=')) {
                 // range.setValues intentionally treats '=' strings as formulas even
                 // with parse:false. Text entered in a bound control remains literal.
-                s.execute("cell.set", json!({"sheet":si,"cell":r.start.a1(),"input":format!("'{text}")}))?;
+                let wb = &s.doc()?.wb;
+                let style = wb.sheet(*si).ok_or_else(|| error("bound sheet is missing"))?.style_id(r.start);
+                let input = if wb.styles.get(style).num_fmt.as_str() == "@" { text.to_owned() } else { format!("'{text}") };
+                s.execute("cell.set", json!({"sheet":si,"cell":r.start.a1(),"input":input}))?;
             } else {
                 s.execute("range.setValues", json!({"sheet":si,"range":r.a1(),"values":[[v]],"parse":false}))?;
             }

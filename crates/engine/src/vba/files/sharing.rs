@@ -128,6 +128,15 @@ pub(super) fn directory(path: &Path) -> R<PathBuf> {
         a = (a ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
         b = (b ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
     }
+    // Private lease directories cannot coordinate users with separate home accounts.
+    #[cfg(unix)]
+    let directory = {
+        use std::os::unix::fs::MetadataExt;
+        let home = std::env::home_dir().ok_or_else(|| err(70, "Cannot identify sharing account"))?;
+        let uid = home.metadata().map_err(|_| err(70, "Cannot inspect sharing account"))?.uid();
+        std::env::temp_dir().join(format!("gridcraft-vba-sharing-v2-{uid}-{a:016x}{b:016x}"))
+    };
+    #[cfg(not(unix))]
     let directory = std::env::temp_dir().join(format!("gridcraft-vba-sharing-v1-{a:016x}{b:016x}"));
     #[cfg(unix)]
     let builder = {

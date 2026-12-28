@@ -25,25 +25,53 @@ fn static_dependencies(e: &gridcraft_formula::Expr, wb: &Workbook, si: usize, bl
     });
     valid
 }
-fn refs(v: &Json, name: &str) -> Result<()> {
-    match v {
-        Json::String(s) if s.contains('!') => {
-            let e = gridcraft_formula::parse_name(s).map_err(|_| fail("unparsed metadata reference"))?;
-            if !contained(&e, name) {
-                return Err(fail("sheet metadata refers to another worksheet"));
+// Only inspect reference-bearing fields. Titles and prompts may contain punctuation.
+fn metadata_refs(sh: &Sheet, mut visit: impl FnMut(&str) -> Result<()>) -> Result<()> {
+    for chart in &sh.charts {
+        for source in chart.source.iter().chain(chart.pivot.iter()) {
+            visit(source)?;
+        }
+        for series in &chart.series {
+            for source in std::iter::once(&series.values).chain(series.categories.iter()).chain(series.bubble_sizes.iter()) {
+                visit(source)?;
+            }
+            if let Some(name) = &series.name
+                && (name.starts_with('=') || gridcraft_formula::parse_name(name).is_ok_and(|e| !e.references().is_empty()))
+            {
+                visit(name)?;
             }
         }
-        Json::Array(a) => {
-            for v in a {
-                refs(v, name)?
-            }
+    }
+    for rule in &sh.validations {
+        visit(&rule.f1)?;
+        if let Some(f) = &rule.f2 {
+            visit(f)?;
         }
-        Json::Object(o) => {
-            for v in o.values() {
-                refs(v, name)?
-            }
+    }
+    for cf in &sh.cond_formats {
+        for f in cf.rule.formulas() {
+            visit(f)?;
         }
-        _ => {}
+    }
+    for spark in &sh.sparklines {
+        visit(&spark.source)?;
+    }
+    Ok(())
+}
+fn guard_incoming(text: &str, source: &str, same: bool, block: Option<gridcraft_core::RangeRef>) -> Result<()> {
+    if text.is_empty() || (!same && !text.contains('!')) {
+        return Ok(());
+    }
+    let expr = gridcraft_formula::parse_name(text.trim_start_matches('=')).map_err(|_| fail("unparsed dependency"))?;
+    if expr.references().iter().any(|v| {
+        let on_source = match &v.sheet {
+            gridcraft_formula::SheetSel::Current => same,
+            gridcraft_formula::SheetSel::Named(n) => n.eq_ignore_ascii_case(source),
+            _ => true,
+        };
+        on_source && block.is_none_or(|r| v.range().intersects(&r))
+    }) {
+        return Err(fail("metadata or a defined name requires external-link rebinding"));
     }
     Ok(())
 }
@@ -81,17 +109,25 @@ fn check_sheet(wb: &Workbook, si: usize, moving: bool) -> Result<()> {
             if moving && n.scope.is_none() {
                 return Err(fail("workbook names require external-link rebinding on Move"));
             }
+        } else if moving {
+            guard_incoming(&n.formula, &sh.name, false, None)?;
         }
     }
-    for v in [json!(sh.charts), json!(sh.validations), json!(sh.cond_formats), json!(sh.sparklines)] {
-        refs(&v, &sh.name)?;
-    }
+    metadata_refs(sh, |text| {
+        if text.contains('!') {
+            let e = gridcraft_formula::parse_name(text.trim_start_matches('=')).map_err(|_| fail("unparsed metadata reference"))?;
+            if !contained(&e, &sh.name) {
+                return Err(fail("sheet metadata refers to another worksheet"));
+            }
+        }
+        Ok(())
+    })?;
     if moving {
         if sh.visibility == Visibility::Visible && wb.sheets.iter().filter(|s| s.visibility == Visibility::Visible).count() <= 1 {
             return Err(fail("cannot move the last visible worksheet"));
         }
-        for (i, other) in wb.sheets.iter().enumerate().filter(|(i, _)| *i != si) {
-            let _ = i;
+        for (_, other) in wb.sheets.iter().enumerate().filter(|(i, _)| *i != si) {
+            metadata_refs(other, |text| guard_incoming(text, &sh.name, false, None))?;
             for (_, c) in other.cells.iter() {
                 if c.formula.as_ref().and_then(|f| f.expr()).is_some_and(|e| {
                     e.references().iter().any(|r| {
@@ -420,6 +456,7 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
             return Err(fail("Cut must contain merged areas completely"));
         }
         for (i, other) in wb.sheets.iter().enumerate() {
+            metadata_refs(other, |text| guard_incoming(text, &sh.name, i == si, Some(r)))?;
             for (at, c) in other.cells.iter() {
                 if c.py.is_some() {
                     return Err(fail("Python references require rebinding"));
@@ -536,4 +573,27 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
         })?;
     }
     Ok(json!({}))
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::*;
+    #[test]
+    fn local_name_on_another_sheet_prevents_move() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("home.insertSheet", json!({"name":"Keep"})).unwrap();
+        s.execute("formulas.defineName", json!({"name":"Amount","scope":"Keep","refersTo":"=Sheet1!$A$1"})).unwrap();
+        let wb = &s.doc().unwrap().wb;
+        let index = wb.sheet_index("Sheet1").unwrap();
+        assert!(check_sheet(wb, index, false).is_ok());
+        assert!(check_sheet(wb, index, true).is_err());
+    }
+    #[test]
+    fn cut_only_rejects_intersecting_metadata() {
+        let area = Some(gridcraft_core::RangeRef::cell(gridcraft_core::CellRef::new(0, 0)));
+        assert!(guard_incoming("Data!$A$1:$A$9", "Data", false, area).is_err());
+        assert!(guard_incoming("Data!$B$1:$B$9", "Data", false, area).is_ok());
+        assert!(guard_incoming("A1", "Data", true, area).is_err());
+    }
 }

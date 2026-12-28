@@ -350,8 +350,9 @@ impl Doc {
             .and_then(|o| if let Object::Connection(c) = o { Some(c) } else { None })
             .ok_or_else(|| AdoError::new(3709, "ActiveConnection must be an open connection"))?;
         let db = c.db.as_mut().ok_or_else(|| AdoError::new(3704, "Connection is closed"))?;
-        db.timeout = timeout;
+        let saved = std::mem::replace(&mut db.timeout, timeout);
         let result = db.execute(sql, params, budget, row_only);
+        db.timeout = saved;
         if let Err(e) = &result {
             c.error = Some(e.clone());
         }

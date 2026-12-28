@@ -855,6 +855,11 @@ fn live_vba_form_bindings_read_write_refresh_events_undo_and_modal_cancel() {
     assert_eq!(at(&s, "J1"), Value::Number(2.));
     s.execute("vba.formEvent", json!({"form":"Bound","control":"Flag","event":"Click","value":true})).unwrap();
     assert_eq!(at(&s, "J1"), Value::Number(4.), "modeless missing handlers still settle their bound-cell events");
+    for (fmt, value) in [("General", "=1+2"), ("@", "=3+4")] {
+        s.execute("home.numberFormat", json!({"range":"F1","code":fmt})).unwrap();
+        s.execute("vba.formEvent", json!({"form":"Bound","control":"Amount","event":"Change","value":value})).unwrap();
+        assert_eq!(at(&s, "F1"), Value::text(value));
+    }
     if let Some(path) = std::env::var_os("GRIDCRAFT_BINDINGS_OUTPUT") {
         std::fs::write(path, gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap()).unwrap();
     }
@@ -1037,4 +1042,33 @@ fn live_vba_runtime_regressions() {
     runtime_cases(&mut cases);
     let result = crate::vba_runtime_tests::run(cases).expect("invalid VBA test configuration");
     assert!(!result.has_failed(), "VBA runtime cases failed; see the individual results above");
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn change_areas_follow_written_rows() {
+    let ranges =
+        super::events::written_ranges(gridcraft_core::CellRef::new(1, 1), &serde_json::json!({"values":[[1,2,3],[4,5,6],[],[7,8],[9]]})).unwrap();
+    assert_eq!(ranges.iter().map(|r| r.a1()).collect::<Vec<_>>(), ["B2:D3", "B5:C5", "B6"]);
+}
+#[test]
+fn special_cells_includes_blank_validation_areas_and_coalesces_rows() {
+    let mut s = session();
+    s.execute("data.validation", json!({"range":"E10:E12","type":"list","formula1":r#""a,b""#,"showError":false})).unwrap();
+    let area = RangeRef::new(CellRef::new(1, 4), CellRef::new(14, 4));
+    let values = super::range_query::special(&s, 0, area, &json!({"type":-4174})).unwrap();
+    assert_eq!(values.as_array().unwrap().len(), 1);
+    assert!(values[0].as_str().unwrap().ends_with("!E10:E12"));
+}
+#[test]
+fn sheet_named_workbook_has_independent_name_scope() {
+    let mut s = session();
+    s.execute("sheet.rename", json!({"name":"Workbook"})).unwrap();
+    for sheet in [Json::Null, json!("Workbook")] {
+        super::objects_v31::names(&mut s, "namePut", &json!([{"name":"Amount","sheet":sheet,"comment":"","visible":true,"refersTo":"=1"}])).unwrap();
+    }
+    assert_eq!(s.doc().unwrap().wb.names.len(), 2);
+    super::objects_v31::names(&mut s, "nameDelete", &json!([{"sheet":"Workbook","name":"Amount"}])).unwrap();
+    assert_eq!(s.doc().unwrap().wb.names.len(), 1);
+    assert!(s.doc().unwrap().wb.names.iter().all(|n| n.scope.is_none()));
 }

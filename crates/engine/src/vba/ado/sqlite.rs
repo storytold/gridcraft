@@ -60,11 +60,7 @@ impl Capability {
                 "provider" if ["gridcraft.sqlite", "sqlite", "msdasql", "msdasql.1"].iter().any(|s| value.eq_ignore_ascii_case(s)) => {}
                 "driver" if ["sqlite3 odbc driver", "sqlite odbc driver", "sqlite3", "sqlite"].iter().any(|s| value.eq_ignore_ascii_case(s)) => {}
                 "database" | "data source" | "datasource" => {
-                    let requested = if value == ":memory:" {
-                        PathBuf::from(&value)
-                    } else {
-                        PathBuf::from(&value).canonicalize().unwrap_or_else(|_| PathBuf::from(&value))
-                    };
+                    let requested = if value == ":memory:" { PathBuf::from(&value) } else { Self::new(&value, self.writable, self.create)?.path };
                     if requested != self.path {
                         return Err(AdoError::new(70, "Connection string does not name the authorized database"));
                     }
@@ -327,7 +323,7 @@ impl Database {
         }
         let mut query = stmt.raw_query();
         while let Some(row) = query.next()? {
-            if rows.len() >= 10_000 || rows.len().saturating_mul(columns.len()) >= 100_000 {
+            if rows.len() >= 10_000 || rows.len().saturating_add(1).saturating_mul(columns.len()) > 100_000 {
                 return Err(AdoError::new(7, "Recordset exceeds its row/cell limit"));
             }
             let mut values = Vec::new();

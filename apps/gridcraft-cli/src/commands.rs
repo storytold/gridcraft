@@ -333,7 +333,8 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
     if let Some(out) = &a.out {
         let out = unicode(out)?;
         let r = exec(io, &mut s, "file.save", json!({"path": out}))?;
-        errln!(io, "wrote {out} ({} bytes)", r["bytes"]);
+        let bytes = r["bytes"].as_u64().ok_or_else(|| CliError::engine("Workbook save was cancelled or did not write a file"))?;
+        errln!(io, "wrote {out} ({bytes} bytes)");
     }
     for range in &a.print {
         let range = if range.is_empty() || range == "used" { None } else { Some(range.as_str()) };

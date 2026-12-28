@@ -158,21 +158,49 @@ pub fn wraps(s: &Session, id: &str) -> bool {
         && s.active().is_some_and(|d| d.wb.vba_project.is_some() && (d.wb.code_name.is_some() || d.wb.sheets.iter().any(|sh| sh.code_name.is_some())))
 }
 #[cfg(not(target_arch = "wasm32"))]
+pub(super) fn written_ranges(start: gridcraft_core::CellRef, p: &Json) -> Result<Vec<RangeRef>> {
+    let mut ranges: Vec<RangeRef> = Vec::new();
+    let rows = p.get("values").and_then(Json::as_array).ok_or_else(|| bad("range.setValues", "missing values"))?;
+    for (i, row) in rows.iter().enumerate() {
+        let Some(first) = start.offset(i as i64, 0) else { break };
+        let width = row.as_array().map_or(1, Vec::len).min((gridcraft_core::MAX_COLS - start.col) as usize);
+        if width == 0 {
+            continue;
+        }
+        let last = gridcraft_core::CellRef::new(first.row, first.col + width as u32 - 1);
+        if let Some(previous) = ranges.last_mut()
+            && previous.end.row + 1 == first.row
+            && previous.end.col == last.col
+        {
+            previous.end = last;
+        } else {
+            if ranges.len() >= 65536 {
+                return Err(bad("range.setValues", "too many change areas"));
+            }
+            ranges.push(RangeRef::new(first, last));
+        }
+    }
+    Ok(ranges)
+}
+#[cfg(not(target_arch = "wasm32"))]
 pub fn edit(s: &mut Session, id: &str, p: Json) -> Result<Json> {
     binary::load(s)?;
     vba::prepare(s)?;
     let sheet = cmd::target_sheet(s, &p)?;
     let old_sheet = s.doc()?.wb.active_sheet();
     let old_selection = s.doc()?.selection.clone();
-    let range = if id == "cell.set" {
-        p.get("cell").and_then(Json::as_str).and_then(gridcraft_core::CellRef::parse).map(RangeRef::cell).ok_or_else(|| bad(id, "invalid cell"))?
-    } else {
-        cmd::target_range(s, &p)?
-    };
-    let mut events = if matches!(id, "cell.set" | "range.setValues" | "edit.clearContents" | "edit.clearAll") {
-        vec![descriptor(s, "Change", Some(sheet), Some(range))?]
-    } else {
-        Vec::new()
+    let mut events = match id {
+        "cell.set" => {
+            let at = cmd::cell_param_on(s, &p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
+            vec![descriptor(s, "Change", Some(sheet), Some(RangeRef::cell(at)))?]
+        }
+        "range.setValues" => {
+            let start = cmd::target_range(s, &p)?.start;
+            let ranges = written_ranges(start, &p)?;
+            if ranges.is_empty() { Vec::new() } else { vec![super::events_changes::change(s, sheet, &ranges)?] }
+        }
+        "edit.clearContents" | "edit.clearAll" => vec![super::events_changes::change(s, sheet, &cmd::target_ranges(s, &p)?)?],
+        _ => Vec::new(),
     };
     let d = s.doc()?;
     let disabled = s
@@ -254,6 +282,9 @@ pub(crate) fn before_file(s: &mut Session, kind: &str, save_as_ui: bool) -> Resu
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if crate::file_access::is_agent_request() {
+            return Ok(false);
+        }
         let Some(d) = s.active() else { return Ok(false) };
         if !vba::enabled(s) || d.wb.vba_project.is_none() || d.wb.code_name.is_none() {
             return Ok(false);
@@ -264,6 +295,9 @@ pub(crate) fn before_file(s: &mut Session, kind: &str, save_as_ui: bool) -> Resu
     }
 }
 pub(crate) fn before_close(s: &mut Session) -> Result<bool> {
+    if crate::file_access::is_agent_request() {
+        return Ok(false);
+    }
     let d = s.doc()?;
     let (uid, project) = (d.uid, d.wb.vba_project.clone());
     if s.vba.closing.get(&uid) == Some(&project) {

@@ -229,12 +229,15 @@ fn rebuild(s: &Session, c: &mut Chart, si: usize, r: RangeRef, plot: i64) -> Res
         return Err(fail("PlotBy must be xlRows or xlColumns"));
     }
     let n = if plot == 1 { r.height() } else { r.width() };
-    if n as usize > MAX_SERIES {
+    if n as usize > MAX_SERIES + 2 {
         return Err(fail("too many chart series"));
     }
     let sh = s.doc()?.wb.sheet(si).ok_or(EngineError::NoDocument)?;
     c.series = crate::cmd::insert::series_from_range(sh, r, plot == 1);
     crate::cmd::insert::scatter_x_from_first(c.kind, &mut c.series);
+    if c.series.len() > MAX_SERIES {
+        return Err(fail("too many chart series"));
+    }
     c.source = Some(qualified(s, si, r)?);
     c.by_rows = plot == 1;
     Ok(())

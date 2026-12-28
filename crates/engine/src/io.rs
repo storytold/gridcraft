@@ -1147,8 +1147,15 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
 
 /// Save through the same pinned directory and retain the exact authorized output handle.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_file_capability(path: &str, bytes: &[u8]) -> Result<std::fs::File> {
-    write_file_inner(path, bytes, true)?.ok_or_else(|| EngineError::Other("save did not retain its file capability".into()))
+pub(crate) fn write_file_capability(path: &str, parent: &cap_std::fs::Dir, name: &std::ffi::OsStr, bytes: &[u8]) -> Result<std::fs::File> {
+    script_sandbox_check(path)?;
+    let metadata = parent.symlink_metadata(name).map_err(|e| EngineError::Other(e.to_string()))?;
+    if !metadata.is_file() {
+        return Err(EngineError::Other("The authorized destination must be a regular file.".into()));
+    }
+    atomic_write(parent, name, bytes, Ok(metadata), true)
+        .map_err(|e| EngineError::Other(e.to_string()))?
+        .ok_or_else(|| EngineError::Other("save did not retain its file capability".into()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
