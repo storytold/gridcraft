@@ -729,8 +729,8 @@ fn a_stale_deferred_type_inverse_does_not_overwrite_a_permanent_type() {
 /// (CodeRabbit, #3412).
 #[test]
 fn a_joint_model_restore_keeps_a_later_permanent_measure() {
-    let base = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[]}"#;
-    let accepted = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[["bad"]]}],"relationships":[],"measures":[]}"#;
+    let base = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[{"name":"Base","formula":"1","table":"T"}]}"#;
+    let accepted = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[["bad"]]}],"relationships":[],"measures":[{"name":"Base","formula":"1","table":"T"}]}"#;
     for reverse in [false, true] {
         let mut s = Session::new();
         s.new_workbook();
@@ -743,6 +743,7 @@ fn a_joint_model_restore_keeps_a_later_permanent_measure() {
         s.execute("dataModel.setColumnType", json!({"table": "T", "column": "K", "data_type": "String"})).expect("B sets String");
         s.new_workbook();
         s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "T"})).expect("permanent Extra measure");
+        s.execute("dataModel.addMeasure", json!({"name": "Later", "formula": "1", "table": "T"})).expect("permanent Later measure");
         if reverse {
             s.group_rollback(b).expect("roll back B first");
             s.group_rollback(a).expect("roll back A second");
@@ -754,6 +755,26 @@ fn a_joint_model_restore_keeps_a_later_permanent_measure() {
         assert_eq!(column(&state, "T", "K")["type"], json!("Int64"), "the original type came back (reverse={reverse}): {state}");
         let sum = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[K])"})).expect("evaluate").clone();
         assert_eq!(sum["value"].as_f64(), Some(1.0), "the original row came back (reverse={reverse}): {sum}");
-        assert_eq!(measure(&state, "Extra")["formula"], json!("1"), "the permanent measure stayed (reverse={reverse}): {state}");
+        let names: Vec<&str> = state["measures"].as_array().expect("measures").iter().map(|m| m["name"].as_str().expect("name")).collect();
+        assert_eq!(names, ["Base", "Extra", "Later"], "the surviving measure order is preserved (reverse={reverse}): {state}");
     }
+}
+
+/// A joint model restore keeps a dependent measure and restores its missing prerequisite
+/// (CodeRabbit, #3412).
+#[test]
+fn a_joint_model_restore_keeps_a_dependent_measure_with_its_prerequisite() {
+    let base = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[{"name":"M","formula":"1","table":"T"}]}"#;
+    let removed = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[["bad"]]}],"relationships":[],"measures":[]}"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, base);
+    let g = s.group_begin("G").expect("group G");
+    load(&mut s, removed);
+    s.new_workbook();
+    s.execute("dataModel.addMeasure", json!({"name": "Derived", "formula": "[M]", "table": "T"})).expect("permanent Derived measure");
+    s.group_rollback(g).expect("roll back G");
+    let state = status(&mut s);
+    assert_eq!(measure(&state, "M")["formula"], json!("1"), "the prerequisite came back: {state}");
+    assert_eq!(measure(&state, "Derived")["formula"], json!("[M]"), "the dependent measure stayed: {state}");
 }

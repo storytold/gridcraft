@@ -1339,9 +1339,40 @@ impl Writes {
         let mut dummy_view = view.clone();
         for (_, key) in later {
             if let Some(entity) = read(current_model, metadata, view, key) {
-                write(target, &mut dummy_metadata, &mut dummy_view, key, entity, 0);
+                // Missing tables, measures and relationships insert at their live position, not
+                // at zero, so several later additions keep the order the session shows.
+                let at = match key {
+                    Key::Table(name) => current_model.as_ref().and_then(|model| model.table_index(name)).unwrap_or(0),
+                    Key::Measure(name) => current_model.as_ref().and_then(|model| model.measure_index(name)).unwrap_or(0),
+                    Key::Relationship(relationship) => {
+                        current_model.as_ref().and_then(|model| model.relationships.iter().position(|entry| relationship.matches(entry))).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                write(target, &mut dummy_metadata, &mut dummy_view, key, entity, at);
             }
         }
+    }
+
+    /// Whether every measure formula that resolves after a restore also resolved before it: a
+    /// joint restore must not leave a surviving dependent measure without its prerequisite
+    /// (CodeRabbit, #3412).
+    fn measure_dependencies_preserved(before: &Option<DataModel>, after: &DataModel) -> bool {
+        let Some(before_model) = before.as_ref() else { return true };
+        for measure in &after.measures {
+            let missing = crate::cmd::dax::formula_missing_references(after, &measure.formula);
+            if missing.is_empty() {
+                continue;
+            }
+            let Some(previous) = before_model.measures.iter().find(|old| old.name.eq_ignore_ascii_case(&measure.name)) else {
+                return false;
+            };
+            let before_missing = crate::cmd::dax::formula_missing_references(before_model, &previous.formula);
+            if missing.iter().any(|reference| !before_missing.contains(reference)) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether restoring every change of a wait cycle together leaves valid state: each entity
@@ -1390,6 +1421,9 @@ impl Writes {
             }
         }
         if crate::cmd::dax::validate_loaded_date_tables(candidate_model, &candidate_metadata).is_err() {
+            return false;
+        }
+        if !Self::measure_dependencies_preserved(model, candidate_model) {
             return false;
         }
         for pending in cycle {
