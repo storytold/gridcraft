@@ -273,30 +273,31 @@ type GradientSamplesKey = (SharedGradient, usize, bool, bool, bool);
 /// Resolved gradient stops and bounded sample axes reused across a PDF export.
 #[derive(Default)]
 pub(super) struct GradientCache {
-    stops: std::collections::HashMap<SharedGradient, (Theme, ResolvedGradient)>,
+    /// The export's workbook theme, retained once rather than per gradient.
+    theme: Option<Theme>,
+    stops: std::collections::HashMap<SharedGradient, ResolvedGradient>,
     samples: std::collections::HashMap<GradientSamplesKey, Arc<[f64]>>,
     bytes: usize,
 }
 
 impl GradientCache {
     pub(super) fn stops(&mut self, gradient: &SharedGradient, theme: &Theme) -> ResolvedGradient {
-        if let Some((cached_theme, stops)) = self.stops.get(gradient)
-            && cached_theme == theme
-        {
+        if self.theme.as_ref() != Some(theme) {
+            self.theme = Some(theme.clone());
+            self.stops.clear();
+            self.samples.clear();
+            self.bytes = 0;
+        }
+        if let Some(stops) = self.stops.get(gradient) {
             return stops.clone();
         }
-        let stops: Arc<[(f64, [u8; 3])]> = gradient.resolved_stops(theme).into();
+        let stops: ResolvedGradient = gradient.resolved_stops(theme).into();
         let bytes = stops.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>());
-        let old_bytes = self.stops.get(gradient).map_or(0, |(_, old)| old.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>()));
-        if self.bytes.saturating_sub(old_bytes).saturating_add(bytes) > MAX_GRADIENT_CACHE_BYTES {
-            if let Some((_, old)) = self.stops.remove(gradient) {
-                let old_bytes = old.len().saturating_mul(std::mem::size_of::<(f64, [u8; 3])>());
-                self.bytes = self.bytes.saturating_sub(old_bytes);
-            }
+        if self.bytes.saturating_add(bytes) > MAX_GRADIENT_CACHE_BYTES {
             return stops;
         }
-        self.bytes = self.bytes.saturating_sub(old_bytes).saturating_add(bytes);
-        self.stops.insert(gradient.clone(), (theme.clone(), stops.clone()));
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.stops.insert(gradient.clone(), stops.clone());
         stops
     }
 
