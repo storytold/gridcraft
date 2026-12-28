@@ -680,27 +680,44 @@ fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) -> Rect
     let slack = if sp.text.is_empty() { 0.0 } else { (sp.text.chars().count() as f32 * font_px * 1.2).max(font_px) };
     let depth = f64::from(sp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
     let reach = if sp.format.three_d.is_some() && depth.is_finite() { depth.abs() as f32 * 1.35 } else { 0.0 };
-    let margin = slack + reach + 2.0;
-    let (x0, y0, x1, y1) = (r.min.x - margin, r.min.y - margin, r.max.x + margin, r.max.y + margin);
+    // The outline/frame stroke is centered on its path and painted after projection.
+    let stroke_w = match sp.format.stroke_width_pt() {
+        Some(w) => w as f32 * (4.0 / 3.0) * z,
+        None => 0.75 * (4.0 / 3.0) * z,
+    };
+    let stroke_half = stroke_w.max(1.0) * 0.5;
+    let pre = slack + 2.0;
     let center = r.center();
     let (cx, cy) = (f64::from(center.x), f64::from(center.y));
-    let angle = if sp.rotation.is_finite() { sp.rotation.to_radians() } else { 0.0 };
-    let (sn, cs) = angle.sin_cos();
+    let (rx0, ry0, rx1, ry1) = (r.min.x - pre, r.min.y - pre, r.max.x + pre, r.max.y + pre);
     let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for [px, py] in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
+    for [px, py] in [[rx0, ry0], [rx1, ry0], [rx1, ry1], [rx0, ry1]] {
         let [qx, qy] = match camera {
             Some(rot) => crate::wordart_glyphs::project([f64::from(px), f64::from(py)], [cx, cy], (rot.x, rot.y, rot.z)),
             None => [f64::from(px), f64::from(py)],
         };
-        let dx = (qx - cx) as f32 * cs - (qy - cy) as f32 * sn;
-        let dy = (qx - cx) as f32 * sn + (qy - cy) as f32 * cs;
-        let (tx, ty) = (center.x + dx, center.y + dy);
-        lo_x = lo_x.min(tx);
-        lo_y = lo_y.min(ty);
-        hi_x = hi_x.max(tx);
-        hi_y = hi_y.max(ty);
+        let (qx, qy) = (qx as f32, qy as f32);
+        lo_x = lo_x.min(qx);
+        lo_y = lo_y.min(qy);
+        hi_x = hi_x.max(qx);
+        hi_y = hi_y.max(qy);
     }
-    Rect::from_min_max(pos2(lo_x, lo_y), pos2(hi_x, hi_y))
+    // Extrusion offsets and the centered frame stroke are in view space, after projection.
+    let post = reach + stroke_half;
+    let (lo_x, lo_y, hi_x, hi_y) = (lo_x - post, lo_y - post, hi_x + post, hi_y + post);
+    let angle = if sp.rotation.is_finite() { sp.rotation.to_radians() } else { 0.0 };
+    let (sn, cs) = angle.sin_cos();
+    let (mut out_x0, mut out_y0, mut out_x1, mut out_y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for [qx, qy] in [[lo_x, lo_y], [hi_x, lo_y], [hi_x, hi_y], [lo_x, hi_y]] {
+        let dx = (qx - center.x) * cs - (qy - center.y) * sn;
+        let dy = (qx - center.x) * sn + (qy - center.y) * cs;
+        let (tx, ty) = (center.x + dx, center.y + dy);
+        out_x0 = out_x0.min(tx);
+        out_y0 = out_y0.min(ty);
+        out_x1 = out_x1.max(tx);
+        out_y1 = out_y1.max(ty);
+    }
+    Rect::from_min_max(pos2(out_x0, out_y0), pos2(out_x1, out_y1))
 }
 
 pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Workbook>, si: usize, sh: &Sheet) -> Vec<PaintedObject> {
@@ -1281,6 +1298,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn cull_bounds_include_projected_stroke_and_view_space_extrusion() {
+        use gridcraft_engine::model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+        let make = |depth: f32| Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor::default(),
+            fill: Color::Auto,
+            line: Color::Rgb(0x112233),
+            text: String::new(),
+            format: ShapeFormat {
+                line_width_pt: Some(30.0),
+                three_d: Some(Shape3d {
+                    format: Sp3d { extrusion_height: Some(depth), ..Sp3d::default() },
+                    scene: Some(Scene3d {
+                        camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 90.0 }), ..Camera3d::default() },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        };
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 40.0));
+        let stroke = shape_cull_rect(&make(0.0), r, 1.0);
+        assert!(stroke.bottom() >= 89.5, "a 30 pt stroke reaches below the projected frame: {stroke:?}");
+        let extruded = shape_cull_rect(&make(96.0), r, 1.0);
+        assert!(extruded.bottom() >= 240.0, "projected 3-D extrusion reach is included in view space: {extruded:?}");
+    }
+
+    #[test]
     fn editing_text_suppresses_glyph_extrusion() {
         use gridcraft_engine::model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind};
         let ctx = egui::Context::default();
@@ -1297,10 +1345,11 @@ pub(crate) mod tests {
             rotation: 0.0,
             math: Default::default(),
         };
-        let mut shapes = 0;
+        let paths = |out: &egui::FullOutput| out.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::Path(_))).count();
+        let (mut disabled, mut enabled) = (0, 0);
         for _ in 0..2 {
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                shapes = paint_wordart_extrusion(
+                paint_wordart_extrusion(
                     ui.painter(),
                     &wb,
                     &shape,
@@ -1308,12 +1357,26 @@ pub(crate) mod tests {
                     1.0,
                     Color32::TRANSPARENT,
                     false,
-                )
-                .len();
+                );
             });
             out.textures_delta.clear();
+            disabled = paths(&out);
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                paint_wordart_extrusion(
+                    ui.painter(),
+                    &wb,
+                    &shape,
+                    Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 60.0)),
+                    1.0,
+                    Color32::TRANSPARENT,
+                    true,
+                );
+            });
+            out.textures_delta.clear();
+            enabled = paths(&out);
         }
-        assert_eq!(shapes, 0, "editing a fill-less text box does not extrude stored glyphs");
+        assert_eq!(disabled, 0, "editing a fill-less text box emits no glyph extrusion geometry");
+        assert!(enabled > 0, "the same text emits side faces when not editing");
     }
 
     #[test]

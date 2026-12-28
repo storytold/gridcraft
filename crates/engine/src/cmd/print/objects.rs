@@ -853,7 +853,7 @@ pub(super) fn painted_bounds(
     }
     // Unwrapped text paints past its anchor: measure it as the renderer does and include the
     // aligned box, projected like the card.
-    if !shp.text.is_empty() && (shp.format.three_d.is_some() || matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox)) {
+    if !shp.text.is_empty() && shp.kind != ShapeKind::Equation {
         let fm = &shp.format;
         // Measure in the renderer's page points (font_size * scale, a 1,000,000-point wrap
         // limit), then convert back to sheet pixels.

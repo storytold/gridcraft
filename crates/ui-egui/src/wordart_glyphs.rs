@@ -80,7 +80,7 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (gi, glyph) in glyphs.iter().enumerate() {
+    'glyphs: for (gi, glyph) in glyphs.iter().enumerate() {
         if budget.glyphs >= MAX_GLYPHS || budget.points >= MAX_TOTAL_POINTS {
             budget.truncated |= gi < glyphs.len();
             break;
@@ -109,7 +109,7 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
             let points: usize = contours.iter().map(Vec::len).sum();
             if budget.points.saturating_add(points) > MAX_TOTAL_POINTS {
                 budget.truncated = true;
-                break;
+                break 'glyphs;
             }
             budget.points += points;
             if let Some(shape) = GlyphShape::classify(contours) {
@@ -119,7 +119,7 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
                 // painter, so they cannot crowd out the letters after them.
                 if budget.glyphs >= MAX_GLYPHS {
                     budget.truncated |= gi + 1 < glyphs.len();
-                    break;
+                    break 'glyphs;
                 }
             }
             break;

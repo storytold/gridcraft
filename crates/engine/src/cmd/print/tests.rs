@@ -254,6 +254,24 @@ fn fitted_text_effects_measure_their_size_and_conversion_at_one_scale() {
 }
 
 #[test]
+fn painted_bounds_measure_no_wrap_text_on_ordinary_shapes() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let shape = Shape {
+        id: 1,
+        kind: ShapeKind::Rectangle,
+        anchor: Anchor::default(),
+        fill: Color::Rgb(0x336699),
+        line: Color::Auto,
+        text: "i".repeat(100),
+        format: ShapeFormat { font: Some("Courier".into()), font_size: Some(11.0), no_wrap: true, ..ShapeFormat::default() },
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    let (_, _, width, _) = super::objects::painted_bounds(&shape, (100.0, 100.0, 40.0, 20.0), 1.0, 0.75, false);
+    assert!(width > 500.0, "a no-wrap Rectangle label paints past its 40 px anchor and must be measured: width={width}");
+}
+
+#[test]
 fn painted_bounds_cover_the_maximum_bevel_fringe_reach() {
     use gridcraft_model::{Anchor, Bevel3d, BevelPreset, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
     let shape = Shape {
