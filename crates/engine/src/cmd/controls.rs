@@ -559,7 +559,14 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
             let _sandbox = (!file_command).then(crate::io::ScriptSandbox::enter);
             s.grouped(&name, |s| {
                 let queued = s.ui_requests.len();
+                // As a macro step: the command is fixed when the button is
+                // authored, but what `object.paste` would import is chosen
+                // later from the session clipboard, and the approval above is
+                // keyed by document, command and parameters, not the clipboard
+                // item. The button pastes only its own workbook's objects.
+                let outer_authored_doc = s.authored_doc.replace(doc);
                 let r = s.execute(&id, params.clone());
+                s.authored_doc = outer_authored_doc;
                 // As a macro step: a command that would open a dialog or a web page is refused
                 // and its group rolled back; messages for the person stay queued.
                 let blocked = take_requests(s, queued, &name);

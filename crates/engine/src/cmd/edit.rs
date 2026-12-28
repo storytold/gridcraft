@@ -267,12 +267,16 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
             CutEvent::Cut(id) => {
                 if s.object_clipboard.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, cut)| cut == id) {
                     s.undone_object_cut = s.object_clipboard.take();
-                    s.mark_cut_spent(id);
                 }
+                // The originals are back however the clipboard stands — a cell
+                // copy may have replaced the pending cut since — so a paste step
+                // elsewhere must not redo the transfer beside them.
+                s.mark_cut_spent(id);
             }
             CutEvent::Paste(paste) => {
                 if let Some((_, cut_id)) = paste.clip.cut_from {
                     s.spent_object_cuts.remove(&cut_id);
+                    s.committed_object_cuts.remove(&cut_id);
                 }
                 // Re-arm only while the clipboard still stands as the paste left
                 // it: the sequence has not moved on through a copy or transfer
@@ -330,7 +334,13 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
             for (_, event) in &events {
                 match event {
                     CutEvent::Cut(id) => {
-                        spent.remove(id);
+                        // Replaying the source deletion clears the spent mark
+                        // only when no destination still holds the cut through
+                        // a committed paste: that acknowledgment is not the
+                        // cut step's to erase.
+                        if !s.committed_object_cuts.contains(id) {
+                            spent.remove(id);
+                        }
                     }
                     CutEvent::Paste(paste) => {
                         if let Some((_, cut_id)) = paste.clip.cut_from {
@@ -389,9 +399,11 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     for (_, event) in events {
         match event {
             CutEvent::Cut(id) => {
-                s.spent_object_cuts.remove(&id);
-                if s.object_clipboard.is_none() && s.undone_object_cut.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, cut)| cut == id) {
-                    s.object_clipboard = s.undone_object_cut.take();
+                if !s.committed_object_cuts.contains(&id) {
+                    s.spent_object_cuts.remove(&id);
+                    if s.object_clipboard.is_none() && s.undone_object_cut.as_ref().and_then(|c| c.cut_from).is_some_and(|(_, cut)| cut == id) {
+                        s.object_clipboard = s.undone_object_cut.take();
+                    }
                 }
             }
             CutEvent::Paste(paste) => {
@@ -399,6 +411,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
                     s.object_clipboard = None;
                 }
                 if let Some((_, cut_id)) = paste.clip.cut_from {
+                    s.committed_object_cuts.insert(cut_id);
                     s.mark_cut_spent(cut_id);
                 }
             }

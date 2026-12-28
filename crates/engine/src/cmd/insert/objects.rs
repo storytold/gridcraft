@@ -530,6 +530,13 @@ pub(super) fn copy_objects(s: &mut Session, p: &Json) -> Result<Json> {
     s.clipboard = None;
     s.undone_object_cut = None;
     s.object_clipboard = Some(crate::ObjectClipboard { id, source_doc, macros, objects: copies, cut, pastes: 0, trust, cut_from });
+    if let Some((doc, cut_id)) = cut_from {
+        // Recorded now, not read back from the clipboard when the command or
+        // group ends: a paste in the same group may consume it first, and the
+        // step that removed the originals must still carry the cut event.
+        let groups = s.groups_on(doc);
+        s.pending_cut_records.push(crate::PendingCut { doc, id: cut_id, seq: s.clipboard_seq, groups });
+    }
     Ok(json!({"objects": refs, "cut": cut}))
 }
 
@@ -541,14 +548,27 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(clip) = s.object_clipboard.clone() else {
         return Err(EngineError::Other("Nothing to paste.".into()));
     };
-    // A workbook macro pastes only what was copied from its own workbook: the
-    // session clipboard may hold another workbook's objects, and approving the
-    // macro never authorised importing whatever happens to be copied on a later
-    // run. The copy stays pending for the person to paste themselves.
-    if let Some(macro_doc) = s.macro_doc
-        && clip.source_doc != macro_doc
+    // A workbook-authored action — a macro step or a command button — pastes
+    // only what was copied from its own workbook: the session clipboard may
+    // hold another workbook's objects, and approving the macro or button never
+    // authorised importing whatever happens to be copied on a later run or
+    // press. The copy stays pending for the person to paste themselves.
+    if let Some(authored_doc) = s.authored_doc
+        && clip.source_doc != authored_doc
     {
-        return Err(bad("object.paste", "a macro can't paste objects copied from another workbook; copy them in this workbook first"));
+        return Err(bad("object.paste", "a macro or button can't paste objects copied from another workbook; copy them in this workbook first"));
+    }
+    // A cut made inside an undo group that is still open on its source (a
+    // paused debugger run, say) is not transferable to another workbook yet:
+    // the destination would commit its insertion while stopping the run could
+    // still restore the originals, leaving both workbooks holding the group.
+    // Pasting it back into its own workbook stays inside the group, and once
+    // the group commits the cut pastes anywhere.
+    if let Some((source, cut_id)) = clip.cut_from
+        && source != s.doc()?.uid
+        && s.pending_cut_records.iter().any(|pending| pending.id == cut_id && pending.groups.iter().any(|g| s.groups_on(source).contains(g)))
+    {
+        return Err(bad("object.paste", "the cut objects are still being edited in their workbook; finish or stop that run, then paste"));
     }
     let sheet = s.doc()?.wb.active_sheet();
     let step = clip.pastes.saturating_add(1) as f32;
@@ -573,6 +593,7 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
     if clip.cut {
         s.object_clipboard = None;
         if let Some((_, cut_id)) = clip.cut_from {
+            s.committed_object_cuts.insert(cut_id);
             s.mark_cut_spent(cut_id);
         }
         // Kept with the paste's undo step: undoing the paste re-arms the cut, so the
