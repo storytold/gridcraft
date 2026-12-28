@@ -1628,6 +1628,37 @@ mod agent_autosave {
         }
     }
 
+    /// Input of two agents waits together: what the first one's changes is not saved within the
+    /// second one's folders, which hold the file.
+    #[test]
+    fn input_queued_by_two_agents_is_not_saved_within_the_second_ones_folders() {
+        let dir = temp("input-of-two");
+        let (first, second) = (dir.join("first"), dir.join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let mut app = test_app();
+        let path = second.join("book.xlsx");
+        app.run("file.saveAs", json!({"path": path})).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        app.ui.autosave = true;
+        let ctx = egui::Context::default();
+        for (folder, call) in [(&first, ("ui.text", json!({"text": "x"}))), (&second, ("ui.move", json!({"x": 900.0, "y": 700.0})))] {
+            app.agents = Some(agents(&dir, true, folder));
+            poll_agents(&mut app, &ctx);
+            let replies = agent_calls(&mut app, &ctx, &dir, vec![call]);
+            assert!(replies[0].is_ok(), "{replies:?}");
+        }
+        // A later pass applies the first agent's input: here, the edit it makes.
+        app.with_agent_input(|app| app.run("cell.set", json!({"cell": "B2", "input": "typed by the first"}))).unwrap();
+        app.synthetic.clear();
+        app.synthetic_pending = false;
+        poll_agents(&mut app, &ctx);
+        assert!(app.agent_input.is_none());
+        app.run("file.close", json!({})).unwrap();
+        assert!(std::fs::read(&path).unwrap() == saved, "saved the first agent's change within the second one's folders");
+        assert!(!app.session.documents().is_empty(), "the person is asked");
+    }
+
     /// The person's own change falls due while an agent's queued input confines the pass to the
     /// agent's folders: AutoSave waits for a pass without that input, rather than failing and
     /// turning itself off, and saves it then.

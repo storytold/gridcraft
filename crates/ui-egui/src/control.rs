@@ -639,7 +639,9 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
             if app.agent_input.is_none() {
                 app.agent_seen_draft = open_draft(app);
             }
-            app.agent_input = Some(roots.clone());
+            // Input another agent queued may still wait: the passes that apply both are in neither
+            // one's folders.
+            app.agent_input = Some(app.agent_input.as_ref().map_or_else(|| roots.clone(), |waiting| common_roots(waiting, &roots)));
             app.agent_seen = workbooks(app);
         }
         match outcome {
