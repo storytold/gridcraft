@@ -24,8 +24,8 @@ pub enum SaveAnswer {
 pub(crate) enum SaveRequest {
     /// The save command as it was run (`file.save` or `file.saveAs`, with its params).
     Command { id: String, params: serde_json::Value },
-    /// The web's Save, which hands the .xlsx file to the browser.
-    Download,
+    /// Deliver an XLSX through the browser, keeping the initiating action through a loss prompt.
+    Download { save_as: bool },
 }
 
 /// What follows a save once it has written the workbook.
