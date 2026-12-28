@@ -322,7 +322,7 @@ fn a_rollback_keeps_the_region_in_the_journal_and_the_recording() {
 }
 
 #[test]
-fn a_rollback_empties_the_clipboard_only_of_a_copy_made_in_the_group() {
+fn a_rollback_puts_back_the_copy_made_before_the_group() {
     let mut s = workbook();
     s.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
     s.execute("edit.copy", json!({"range": "A1"})).unwrap();
@@ -337,15 +337,17 @@ fn a_rollback_empties_the_clipboard_only_of_a_copy_made_in_the_group() {
     s.execute("cell.set", json!({"cell": "A2", "input": "dropped"})).unwrap();
     s.execute("edit.copy", json!({"range": "A2"})).unwrap();
     roll_back(&mut s, &g);
-    assert!(s.execute("edit.paste", json!({"at": "B2"})).is_err(), "the copied cell was discarded");
-    replay(&s);
+    s.execute("edit.paste", json!({"at": "B2"})).unwrap();
+    assert_eq!(value(&mut s, "B2"), "before", "the copied cell was discarded, and the earlier copy is back");
+    assert_eq!(value(&mut replay(&s), "B2"), "before");
 
-    // Also of the same cells again: another copy may have come between the two.
-    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    // With nothing copied before the group, a copy made in it leaves nothing to paste.
+    s.execute("edit.clearClipboard", json!({})).unwrap();
     let g = begin(&mut s, "");
     s.execute("edit.copy", json!({"range": "A1"})).unwrap();
     roll_back(&mut s, &g);
-    assert!(s.clipboard.is_none());
+    assert!(s.execute("edit.paste", json!({"at": "B3"})).is_err());
+    assert!(replay(&s).clipboard.is_none());
 }
 
 #[test]
@@ -436,6 +438,7 @@ fn a_group_whose_beginning_the_journal_outgrew_still_replays_as_one_step() {
         let filler = |n: usize| std::iter::repeat_n(("selection.set".to_string(), json!({"range": "B1"})), n);
         s.journal.extend(filler(if trimmed_after_the_end { 6_000 } else { 10_000 }));
         s.execute("cell.set", json!({"cell": "A2", "input": "kept"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A4", "input": "kept too"})).unwrap();
         end(&mut s, &long);
         if trimmed_after_the_end {
             s.journal.extend(filler(4_000));
@@ -445,10 +448,67 @@ fn a_group_whose_beginning_the_journal_outgrew_still_replays_as_one_step() {
 
         let mut again = replay(&s);
         assert_eq!(value(&mut again, "A2"), "kept");
+        assert_eq!(value(&mut again, "A4"), "kept too");
         assert_eq!(grouping(&mut again), grouping(&mut s));
         let labels = undo_labels(&mut again);
         assert_eq!(labels.iter().filter(|l| **l == "Long").count(), 1, "{labels:?}");
         // Only the beginning that still has an end is kept.
         assert_eq!(s.journal.iter().filter(|(id, _)| id == "history.beginGroup").count(), 1);
+    }
+}
+
+/// The trim that bounds the journal keeps the beginnings of open groups, so they must stay small.
+#[test]
+fn a_groups_beginning_takes_little_room_in_the_journal() {
+    let mut s = workbook();
+    let huge = "x".repeat(1_000_000);
+    assert!(s.execute("history.beginGroup", json!({"label": huge})).is_err());
+    assert_eq!(grouping(&mut s), json!(false));
+    let g = s.execute("history.beginGroup", json!({"label": "Named", "note": huge})).unwrap()["group"].clone();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    end(&mut s, &g);
+    let begun = s.journal.iter().find(|(id, _)| id == "history.beginGroup").unwrap();
+    assert!(begun.1.to_string().len() < huge.len(), "only what a replay needs is kept");
+    assert_eq!(undo_labels(&mut replay(&s))[0], "Named");
+}
+
+/// A cut that a rolled-back group pasted is waiting again, as its cells are: live and in a replay.
+#[test]
+fn a_rollback_puts_back_the_cut_its_group_pasted() {
+    // What the group does with the cut: pastes it, cancels it or copies something else.
+    for used in [("edit.paste", json!({"at": "C1"})), ("edit.clearClipboard", json!({})), ("edit.copy", json!({"range": "D1"}))] {
+        let mut s = workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "moved"})).unwrap();
+        let text = s.execute("edit.cut", json!({"range": "A1"})).unwrap()["text"].clone();
+        let g = begin(&mut s, "");
+        s.execute(used.0, used.1.clone()).unwrap();
+        roll_back(&mut s, &g);
+        assert_eq!(value(&mut s, "A1"), "moved");
+        s.execute("edit.paste", json!({"at": "B1", "text": text})).unwrap();
+        for s in [&mut replay(&s), &mut s] {
+            assert_eq!(value(s, "B1"), "moved", "{}", used.0);
+            assert_eq!(value(s, "A1"), Value::Null, "{}: the cut moves its cells", used.0);
+        }
+    }
+}
+
+/// What another workbook's commands did with the clipboard meanwhile isn't undone with the group.
+#[test]
+fn a_rollback_leaves_the_clipboard_another_workbook_changed() {
+    let copy = json!({"range": "A1"});
+    let script = json!({"commands": [{"command": "edit.copy", "params": copy}]});
+    for (used, params, there) in [("edit.copy", copy, "theirs"), ("automate.runScript", script, "theirs"), ("edit.clearClipboard", json!({}), "")] {
+        let mut s = workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "mine"})).unwrap();
+        s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+        let g = begin(&mut s, "");
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "theirs"})).unwrap();
+        s.execute(used, params).unwrap();
+        s.execute("window.activate", json!({"index": 0})).unwrap();
+        roll_back(&mut s, &g);
+        for s in [&mut replay(&s), &mut s] {
+            assert_eq!(s.clipboard.as_ref().map_or("", |c| c.text.trim_end()), there, "{used}");
+        }
     }
 }

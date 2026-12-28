@@ -116,8 +116,9 @@ struct OpenGroup {
     /// The number of the last journal entry when the group began: a rollback takes out the entries
     /// journaled since on its document, so a replay doesn't run discarded edits.
     journaled: u64,
-    /// Which copy the clipboard held when the group began: a rollback empties it of a later one.
-    copied: Option<u64>,
+    /// The clipboard when the group began, or as a command that a rollback doesn't undo (another
+    /// workbook's) left it since: a rollback puts it back, as a replay of the journal has it then.
+    clipboard: Option<Clipboard>,
 }
 
 static NEXT_COPY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -669,6 +670,8 @@ pub struct Session {
     /// raises the count itself, as it is not a journaled command). Only the outermost one is
     /// journaled; Run Script stores its steps together so replay preserves its single undo boundary.
     journal_nesting: u32,
+    /// Which copy the clipboard held when the outermost journaled command began.
+    copied_before: Option<u64>,
     /// The steps the last successful `automate.runScript` or `macro.run` ran while a recorder was
     /// on, for the recorder to keep with that step (see [`record::Recorder::ran`]); taken by the
     /// recording hook.
@@ -917,6 +920,12 @@ impl Session {
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
     /// keeps pointing at the same entry (the steps the trim dropped are lost).
     fn push_journal(&mut self, id: &str, params: Json, doc: Option<u64>) {
+        // What the command did to the clipboard outlasts the rollback of a group it isn't part of.
+        if self.clipboard.as_ref().map(|c| c.id) != self.copied_before {
+            for g in self.groups.iter_mut().filter(|g| doc != Some(g.doc)) {
+                g.clipboard = self.clipboard.clone();
+            }
+        }
         // `journal` is public: if it was changed from outside, measure it again.
         if self.journal_sizes.len() != self.journal.len() {
             self.journal_sizes = self.journal.iter().map(journal_entry_size).collect();
@@ -1079,14 +1088,12 @@ impl Session {
             // one that changed the session, such as its region.
             let doc = before.map(|(uid, ..)| *uid).filter(|uid| !record::lasts(id) && self.active().is_some_and(|d| d.uid == *uid));
             let mut params = cmd::journal_params(params);
-            // The groups taken out leave gaps in the ids: a replay gives this one the same id.
+            // The groups taken out leave gaps in the ids: a replay gives this one the same id. Only
+            // what the command reads is kept, since a trim can't drop an open group's beginning.
             if id == "history.beginGroup"
                 && let Ok(r) = result
             {
-                if !params.is_object() {
-                    params = Json::Object(Default::default());
-                }
-                params["group"] = r["group"].clone();
+                params = serde_json::json!({"label": params.get("label"), "group": r["group"]});
             }
             self.push_journal(id, params, doc);
         }
@@ -1106,6 +1113,9 @@ impl Session {
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
         let params = if params.is_null() { Json::Object(Default::default()) } else { params };
+        if self.journal_nesting == 0 {
+            self.copied_before = self.clipboard.as_ref().map(|c| c.id);
+        }
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
@@ -1355,7 +1365,7 @@ impl Session {
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
             journaled: self.journal_seq,
-            copied: self.clipboard.as_ref().map(|c| c.id),
+            clipboard: self.clipboard.clone(),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1477,11 +1487,9 @@ impl Session {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
         self.cut_journal(g.journaled, g.doc);
-        // A copy of the workbook made in the group holds cells that were rolled back, and its journal
-        // entry is gone: pasting it later would leave content no replay can make.
-        if self.clipboard.as_ref().is_some_and(|c| c.doc_uid == g.doc && g.copied != Some(c.id)) {
-            self.clipboard = None;
-        }
+        // A copy made in the group holds cells that were rolled back, and a cut pasted there has its
+        // cells again. The journal has neither step any more.
+        self.clipboard = g.clipboard;
         Ok(())
     }
 

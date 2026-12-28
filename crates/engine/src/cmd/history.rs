@@ -12,6 +12,10 @@ const MAX_GROUP_ID: u64 = 1 << 53;
 /// The most groups open at once: each keeps a snapshot of its workbook.
 const MAX_OPEN_GROUPS: usize = 64;
 
+/// The longest name an undo step can be given: the journal keeps the names of open groups past the
+/// trim that bounds its size.
+const MAX_LABEL_CHARS: usize = 255;
+
 /// The undo step's name when `history.beginGroup` is given none.
 const DEFAULT_LABEL: &str = "Grouped Changes";
 
@@ -22,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Begin Undo Group",
             [],
             None,
-            "{label?: undo step name (default \"Grouped Changes\"), group?: the id to give it, above every earlier one (a replayed journal names them)} → {group: id to pass to history.endGroup, open: groups now open on the active workbook}: until history.endGroup, the commands that change the active workbook make one undo step, and Undo, Redo and saving the workbook wait. Groups nest and end innermost first; a command that fails inside one doesn't end it, and what it changed before failing stays in the group (end with rollback to discard the whole group). The id is a handle, not a permission: any caller of this session that has it can end the group. Commands aren't tied to a group: one that arrives after Stop Action ended the group runs on its own, so a caller that may be stopped checks `grouping` in history.list, or waits for each reply, before sending more",
+            "{label?: undo step name, up to 255 characters (default \"Grouped Changes\"), group?: the id to give it, above every earlier one (a replayed journal names them)} → {group: id to pass to history.endGroup, open: groups now open on the active workbook}: until history.endGroup, the commands that change the active workbook make one undo step, and Undo, Redo and saving the workbook wait. Groups nest and end innermost first; a command that fails inside one doesn't end it, and what it changed before failing stays in the group (end with rollback to discard the whole group). The id is a handle, not a permission: any caller of this session that has it can end the group. Commands aren't tied to a group: one that arrives after Stop Action ended the group runs on its own, so a caller that may be stopped checks `grouping` in history.list, or waits for each reply, before sending more",
             has_doc,
             begin_group
         ),
@@ -31,7 +35,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "End Undo Group",
             [],
             None,
-            "{group: id from history.beginGroup, rollback?: bool (default false)} → {changed, open}: ends that group. It must be open on the active workbook, with no group opened inside it still open (end that one first); one already ended is an error, not the next group. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began, the clipboard is emptied of a copy made there, and the journal and a Record Actions recording drop the commands it ran there",
+            "{group: id from history.beginGroup, rollback?: bool (default false)} → {changed, open}: ends that group. It must be open on the active workbook, with no group opened inside it still open (end that one first); one already ended is an error, not the next group. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began, so does the clipboard (unless another workbook's commands changed it since), and the journal and a Record Actions recording drop the commands it ran there",
             has_doc,
             end_group
         ),
@@ -69,6 +73,9 @@ fn begin_group(s: &mut Session, p: &Json) -> Result<Json> {
     on_its_own(s, "history.beginGroup")?;
     prune(s);
     let label = str_param(p, "label").map(str::trim).filter(|l| !l.is_empty()).unwrap_or(DEFAULT_LABEL);
+    if label.chars().count() > MAX_LABEL_CHARS {
+        return Err(EngineError::Other(format!("label can have up to {MAX_LABEL_CHARS} characters.")));
+    }
     let next = s.last_history_group.saturating_add(1);
     let group = match p.get("group").filter(|g| !g.is_null()) {
         None => next,
