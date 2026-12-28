@@ -778,3 +778,27 @@ fn a_joint_model_restore_keeps_a_dependent_measure_with_its_prerequisite() {
     assert_eq!(measure(&state, "M")["formula"], json!("1"), "the prerequisite came back: {state}");
     assert_eq!(measure(&state, "Derived")["formula"], json!("[M]"), "the dependent measure stayed: {state}");
 }
+
+/// A cycle-restored formula that already referenced an absent name in the accepted snapshot is
+/// not rejected as a new dependency failure (CodeRabbit, #3412).
+#[test]
+fn a_joint_restore_allows_an_accepted_missing_reference_in_a_restored_formula() {
+    let base = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[{"name":"M","formula":"[Missing]","table":"T"}]}"#;
+    let changed = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[["bad"]]}],"relationships":[],"measures":[{"name":"M","formula":"1","table":"T"}]}"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, base);
+    let a = s.group_begin("A").expect("group A");
+    load(&mut s, changed);
+    s.new_workbook();
+    let b = s.group_begin("B").expect("group B");
+    load(&mut s, changed);
+    s.execute("dataModel.setColumnType", json!({"table": "T", "column": "K", "data_type": "String"})).expect("B sets String");
+    s.group_rollback(a).expect("roll back A");
+    s.group_rollback(b).expect("roll back B");
+    let state = status(&mut s);
+    assert_eq!(measure(&state, "M")["formula"], json!("[Missing]"), "the accepted missing-reference formula came back: {state}");
+    assert_eq!(column(&state, "T", "K")["type"], json!("Int64"), "the type came back: {state}");
+    let sum = s.execute("dataModel.evaluate", json!({"formula": "SUM(T[K])"})).expect("evaluate").clone();
+    assert_eq!(sum["value"].as_f64(), Some(1.0), "the original row came back: {sum}");
+}

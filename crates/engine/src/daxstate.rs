@@ -1355,19 +1355,43 @@ impl Writes {
     }
 
     /// Whether every measure formula that resolves after a restore also resolved before it: a
-    /// joint restore must not leave a surviving dependent measure without its prerequisite
-    /// (CodeRabbit, #3412).
-    fn measure_dependencies_preserved(before: &Option<DataModel>, after: &DataModel) -> bool {
+    /// joint restore must not leave a surviving dependent measure without its prerequisite. A
+    /// formula restored by a cycle member is exempt only for references its own restored text
+    /// already left unresolved in the pre-rollback model (CodeRabbit, #3412).
+    fn measure_dependencies_preserved(before: &Option<DataModel>, after: &DataModel, cycle: &[Change]) -> bool {
         let Some(before_model) = before.as_ref() else { return true };
+        let mut restored: HashMap<String, String> = HashMap::new();
+        for pending in cycle {
+            match (&pending.key, &pending.before) {
+                (Key::Measure(_), Entity::Measure(Some(measure))) => {
+                    restored.insert(measure.name.to_ascii_lowercase(), measure.formula.clone());
+                }
+                (Key::MeasureFormula(name), Entity::MeasureFormula(formula, _)) => {
+                    restored.insert(name.to_ascii_lowercase(), formula.clone());
+                }
+                (Key::Model, Entity::Model(Some(model))) => {
+                    for measure in &model.measures {
+                        restored.insert(measure.name.to_ascii_lowercase(), measure.formula.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
         for measure in &after.measures {
             let missing = crate::cmd::dax::formula_missing_references(after, &measure.formula);
             if missing.is_empty() {
                 continue;
             }
-            let Some(previous) = before_model.measures.iter().find(|old| old.name.eq_ignore_ascii_case(&measure.name)) else {
-                return false;
+            let key = measure.name.to_ascii_lowercase();
+            let cycle_restored = restored.get(&key).is_some_and(|formula| formula == &measure.formula);
+            let before_missing = if cycle_restored {
+                crate::cmd::dax::formula_missing_references(before_model, &measure.formula)
+            } else {
+                let Some(previous) = before_model.measures.iter().find(|old| old.name.eq_ignore_ascii_case(&measure.name)) else {
+                    return false;
+                };
+                crate::cmd::dax::formula_missing_references(before_model, &previous.formula)
             };
-            let before_missing = crate::cmd::dax::formula_missing_references(before_model, &previous.formula);
             if missing.iter().any(|reference| !before_missing.contains(reference)) {
                 return false;
             }
@@ -1423,7 +1447,7 @@ impl Writes {
         if crate::cmd::dax::validate_loaded_date_tables(candidate_model, &candidate_metadata).is_err() {
             return false;
         }
-        if !Self::measure_dependencies_preserved(model, candidate_model) {
+        if !Self::measure_dependencies_preserved(model, candidate_model, cycle) {
             return false;
         }
         for pending in cycle {
