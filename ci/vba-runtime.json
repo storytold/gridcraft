@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/storytold/craft-libs",
+  "package": "craft-vba",
+  "source": "same revision as craft-vba-bridge; no separate runtime pin",
+  "runtimeState": 22,
+  "userForms": 14,
+  "debugger": 4,
+  "documentEvents": 2
+}
