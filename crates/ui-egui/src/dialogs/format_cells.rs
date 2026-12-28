@@ -121,7 +121,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             ui.caption(egui::RichText::new(lang.tr("Reading direction")).strong());
             ui.horizontal_wrapped(|ui| {
                 let mut direction = st.align.reading_order.unwrap_or_default();
-                if ui.options(
+                if ui.options_activated(
                     lang.tr("Reading direction"),
                     &mut direction,
                     [(ReadingOrder::Context, "Context"), (ReadingOrder::LeftToRight, "Left to right"), (ReadingOrder::RightToLeft, "Right to left")]

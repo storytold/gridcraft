@@ -320,9 +320,9 @@ fn command_choices(search: &str) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-fn text_field(ui: &mut Ui, d: &mut Dialog, key: &str, width: f32) {
+fn text_field(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, width: f32) {
     let mut s = val(d, key);
-    ui.add(crate::controls::Input::new(&mut s).desired_width(width).id_salt(("control_dialog", key.to_string()))).accessible_name(key);
+    ui.add(crate::controls::Input::new(&mut s).desired_width(width).id_salt(("control_dialog", key.to_string()))).accessible_name(label);
     d.values.insert(key.into(), json!(s));
 }
 
@@ -368,17 +368,19 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         RadioGroup::new("Run it on", Bind::bound(&mut fixed)).show(ui, |ui, _| {
             Radio::new(false).label("The selection when the button is pressed").show(ui);
             ui.horizontal(|ui| {
-                let choice = Radio::new(true).label("Always this range:").show(ui);
+                let label = app.ui.language.tr("Always this range:");
+                let choice = Radio::new(true).label(label).show(ui);
                 if input == "fixed" || choice.clicked() {
-                    text_field(ui, d, "range", 160.0);
+                    text_field(ui, d, "range", label, 160.0);
                 }
             });
         });
         input = if fixed { "fixed" } else { "selection" }.to_owned();
         d.values.insert("input".into(), json!(input));
         ui.horizontal(|ui| {
-            ui.caption("Output to (optional):");
-            text_field(ui, d, "output", 120.0);
+            let label = app.ui.language.tr("Output to (optional):");
+            ui.caption(label);
+            text_field(ui, d, "output", label, 120.0);
         });
     } else {
         let mut search = val(d, "search");
@@ -533,8 +535,9 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
             }
             fields.push(("link", "Cell link:"));
             for (key, label) in fields {
+                let label = app.ui.language.tr(label);
                 ui.caption(label);
-                text_field(ui, d, key, if key == "link" { 160.0 } else { 90.0 });
+                text_field(ui, d, key, label, if key == "link" { 160.0 } else { 90.0 });
                 ui.end_row();
             }
         });

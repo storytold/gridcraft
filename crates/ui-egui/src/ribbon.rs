@@ -268,7 +268,11 @@ fn file_menu(app: &mut SheetApp, ui: &mut Ui) {
 fn theme_choices(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
     let mut mode = app.ui.theme_mode();
-    if ui.options(lang.tr("Display theme"), &mut mode, [("system", lang.tr("System")), ("light", lang.tr("Light")), ("dark", lang.tr("Dark"))]) {
+    if ui.options_activated(
+        lang.tr("Display theme"),
+        &mut mode,
+        [("system", lang.tr("System")), ("light", lang.tr("Light")), ("dark", lang.tr("Dark"))],
+    ) {
         act(app, "view.theme", json!({"mode": mode}));
         ui.close();
     }

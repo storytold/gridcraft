@@ -17,7 +17,13 @@ pub trait EditorUi {
     }
     fn check_enabled(&mut self, enabled: bool, on: &mut bool, text: impl Into<WidgetText>) -> Response;
     /// Each set is one tab stop. The framework owns movement between its members.
-    fn options<V: craft_behavior::Value, const N: usize>(&mut self, label: &str, current: &mut V, entries: [(V, &str); N]) -> bool;
+    fn options<V: craft_behavior::Value, const N: usize>(&mut self, label: &str, current: &mut V, entries: [(V, &str); N]) -> bool {
+        let before = current.clone();
+        self.options_activated(label, current, entries);
+        before != *current
+    }
+    /// Reports a committed choice even when the current option was chosen again.
+    fn options_activated<V: craft_behavior::Value, const N: usize>(&mut self, label: &str, current: &mut V, entries: [(V, &str); N]) -> bool;
     fn link_action(&mut self, text: impl Into<WidgetText>) -> Response;
     fn caption(&mut self, text: impl Into<WidgetText>) -> Response;
     fn action(&mut self, text: impl Into<WidgetText>) -> Response;
@@ -62,19 +68,18 @@ impl EditorUi for Ui {
         }
         response
     }
-    fn options<V: craft_behavior::Value, const N: usize>(&mut self, label: &str, current: &mut V, entries: [(V, &str); N]) -> bool {
-        let before = current.clone();
+    fn options_activated<V: craft_behavior::Value, const N: usize>(&mut self, label: &str, current: &mut V, entries: [(V, &str); N]) -> bool {
         // A radio group starts a vertical body by default. Retain the host's
         // row direction and wrapping so a labelled field can sit beside it.
         let layout = *self.layout();
-        RadioGroup::new(label.to_owned(), Bind::bound(current)).show(self, |ui, _| {
+        let group = RadioGroup::new(label.to_owned(), Bind::bound(current)).show(self, |ui, _| {
             ui.with_layout(layout, |ui| {
                 for (value, name) in &entries {
                     Radio::new(value.clone()).label((*name).to_owned()).show(ui);
                 }
             });
         });
-        before != *current
+        group.output.events.committed().is_some()
     }
     fn link_action(&mut self, text: impl Into<WidgetText>) -> Response {
         craft_ui::buttons::Link::new(text.into().text().to_owned()).show(self).response
@@ -250,7 +255,14 @@ impl Widget for Action {
         if menu {
             // Host menus provide their own keyboard navigation and dismissal.
             // Keep their button role, compact spacing and leading alignment.
-            let button = Button::new(label).id(id).tight().align(craft_ui::primitives::HAlign::Start).variant(craft_theme::Variant::GHOST);
+            let mut button = Button::new(label).id(id).tight().align(craft_ui::primitives::HAlign::Start).variant(craft_theme::Variant::GHOST);
+            if let Some(selected) = self.selected {
+                button = button.selected(selected);
+                if selected {
+                    let ink = crate::theme::Tokens::get(ui.ctx()).accent_soft;
+                    button = button.tint(craft_theme::Rgba(ink.to_srgba_unmultiplied()));
+                }
+            }
             let mut response = button.show_at(ui, rect).response;
             response.rect = rect;
             response
