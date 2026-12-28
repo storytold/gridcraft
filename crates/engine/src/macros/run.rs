@@ -1060,6 +1060,7 @@ struct Saved {
     undone_object_cut: Option<crate::ObjectClipboard>,
     recovered_object_cuts: Vec<crate::ObjectClipboard>,
     transfer_pastes: Vec<crate::TransferPaste>,
+    saved_destination_claims: Vec<crate::TransferPaste>,
     clipboard_cleared_seq: u64,
     clipboard_seq: u64,
     spent_object_cuts: std::collections::HashSet<u64>,
@@ -1104,6 +1105,7 @@ impl Saved {
             undone_object_cut: s.undone_object_cut.clone(),
             recovered_object_cuts: s.recovered_object_cuts.clone(),
             transfer_pastes: s.transfer_pastes.clone(),
+            saved_destination_claims: s.saved_destination_claims.clone(),
             clipboard_cleared_seq: s.clipboard_cleared_seq,
             clipboard_seq: s.clipboard_seq,
             spent_object_cuts: s.spent_object_cuts.clone(),
@@ -1150,6 +1152,7 @@ impl Saved {
         s.undone_object_cut = self.undone_object_cut;
         s.recovered_object_cuts = self.recovered_object_cuts;
         s.transfer_pastes = self.transfer_pastes;
+        s.saved_destination_claims = self.saved_destination_claims;
         s.clipboard_cleared_seq = self.clipboard_cleared_seq;
         s.clipboard_seq = self.clipboard_seq;
         s.spent_object_cuts = self.spent_object_cuts;

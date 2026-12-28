@@ -918,3 +918,27 @@ fn copy_as_markdown_clears_a_suspended_object_cut() {
     h.run_steps(2);
     assert_eq!(object_count(&h), before - 1, "the suspended cut was not revived");
 }
+
+#[test]
+fn a_fresh_programmatic_cut_is_noted_not_taken_for_a_recovered_cut() {
+    let (mut h, o) = fixture();
+    // Cut the shape through the UI: its names are published.
+    let p = rect(&h, o.shape).center();
+    click(&mut h, p);
+    let before = object_count(&h);
+    h.input_mut().events.push(Event::Cut);
+    h.step();
+    assert!(!exists(&h, o.shape), "the cut removed the shape");
+    // Text is copied elsewhere, then the picture is cut
+    // programmatically: that fresh cut is newer than the text, so
+    // Paste pastes the picture, not the text into cells.
+    h.state_mut().services.paste_text = Some(Box::new(|| Some("host text".to_string())));
+    h.state_mut().run("object.copy", json!({ "kind": "image", "id": o.image.id, "cut": true })).unwrap();
+    assert!(!exists(&h, o.image), "the programmatic cut removed the picture");
+    h.state_mut().run("selection.set", json!({ "cell": "R30" })).unwrap();
+    h.state_mut().paste_external("host text".to_string());
+    h.run_steps(2);
+    assert_eq!(object_count(&h), before - 1, "the fresh cut pasted, the shape stays cut");
+    assert!(exists(&h, o.image), "the picture is back");
+    assert_eq!(kept(&h), Value::text("keep me"), "the host text was not written into the cell");
+}

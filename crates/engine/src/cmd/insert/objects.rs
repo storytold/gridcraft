@@ -73,7 +73,7 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     if d.wb.active().is_some_and(|sh| sh.is_protected()) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
-    let id = d.next_object_id();
+    let id = s.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
     let scale = (640.0 / w.max(1) as f32).min(1.0);
     let img = Image {
@@ -136,7 +136,7 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
         _ => ShapeKind::Rectangle,
     };
     let d = s.doc()?;
-    let id = d.next_object_id();
+    let id = s.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
     let fill = crate::cmd::format::color_param(p.get("fill")).unwrap_or(if kind == ShapeKind::TextBox {
         Color::rgb(255, 255, 255)
@@ -436,7 +436,7 @@ fn insert_copies(
             return Err(bad(cmd, "this workbook already holds the most macros it can; the buttons' macros can't come with them"));
         }
     }
-    let ids = s.doc()?.free_object_ids(objects.len());
+    let ids = s.free_object_ids(objects.len());
     if ids.len() < objects.len() {
         return Err(bad(cmd, "no free object ids left in this workbook"));
     }
@@ -604,23 +604,44 @@ pub(super) fn paste_objects(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return Err(bad("object.paste", "the cut objects are back in their workbook; cut them again to move them"));
     }
-    // A destination that saved this cut's paste and then undid it still
-    // holds the objects in its saved file until that removal is saved:
+    // A cut a destination already accepted must not paste again,
+    // however its payload reached the clipboard again (a discarded
+    // destination returning it beside a redirected insertion, say):
+    // an insertion still present in a workbook, or saved in a closed
+    // destination's file, is the transfer standing. A destination
+    // that saved this cut's paste and then undid it still holds the
+    // objects in its saved file until that removal is saved:
     // redirecting the re-armed cut into another workbook before then
-    // would leave the transfer durably in both. The claim releases when
-    // that workbook saves the removal. Closing it without saving the
-    // removal instead restores the saved insertion and consumes the cut,
-    // so closing is not a way to redirect it.
+    // would leave the transfer durably in both. The claim releases
+    // when that workbook saves the removal. Closing it without saving
+    // the removal instead restores the saved insertion and consumes
+    // the cut, so closing is not a way to redirect it. Pasting back
+    // into that same workbook recreates its own insertion, so only
+    // another workbook's saved claim blocks.
     if let Some((_, cut_id)) = clip.cut_from {
         let here = s.doc()?.uid;
-        let claimed = s.transfer_pastes.iter().any(|t| {
-            t.doc != here
-                && t.clip.cut_from.is_some_and(|(_, id)| id == cut_id)
-                && s.docs.iter().find(|d| d.uid == t.doc).is_some_and(|d| {
-                    let holds = |wb: &crate::model::Workbook| t.inserted.iter().any(|o| wb.sheets.iter().any(|sh| sh.has_object(*o)));
-                    holds(&d.saved) && !holds(&d.wb)
-                })
-        });
+        let mut already_accepted = false;
+        let mut claimed = false;
+        for (doc, record_clip, inserted, claim) in s.transfer_records() {
+            if !record_clip.cut_from.is_some_and(|(_, id)| id == cut_id) {
+                continue;
+            }
+            if claim {
+                already_accepted = true;
+                continue;
+            }
+            if let Some(d) = s.docs.iter().find(|d| d.uid == doc) {
+                let holds = |wb: &crate::model::Workbook| inserted.iter().any(|o| wb.sheets.iter().any(|sh| sh.has_object(*o)));
+                if holds(&d.wb) {
+                    already_accepted = true;
+                } else if doc != here && holds(&d.saved) {
+                    claimed = true;
+                }
+            }
+        }
+        if already_accepted {
+            return Err(bad("object.paste", "the cut objects were already pasted into a workbook; undo that paste before pasting them elsewhere"));
+        }
         if claimed {
             return Err(bad(
                 "object.paste",

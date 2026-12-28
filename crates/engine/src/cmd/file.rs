@@ -255,7 +255,10 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
     let d = s.doc()?;
-    if matches!(fmt, "xlsx" | "json") {
+    // The guarded formats are the ones the writer below resolves the
+    // name to: `XLSX`, `xlsm` and the other macro/template kinds write
+    // the full workbook just as `xlsx` does, so they are guarded too.
+    if matches!(crate::io::FileKind::from_path(&format!("Book.{fmt}")), Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
         s.check_transfer_save(d.uid)?;
     }
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));

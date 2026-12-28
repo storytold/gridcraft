@@ -2142,3 +2142,152 @@ fn redoing_a_paste_keeps_the_saved_destination_claim() {
     s.execute("object.paste", json!({})).unwrap();
     assert_eq!(shape_count(&s), 1, "the cut pastes once the removal is saved");
 }
+
+#[test]
+fn another_workbooks_macro_cannot_invalidate_an_unsaved_moves_recovery() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    // The deletion is saved; only the destination's insertion is not, so
+    // its record is the payload's only remaining custody.
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "pasted into the destination");
+    // A third workbook's macro clearing or copying over the empty
+    // clipboard would authorise abandoning that payload when the
+    // destination is discarded, although it owns neither side.
+    s.new_workbook();
+    s.execute("macro.save", json!({ "name": "ClearIt", "steps": [{ "command": "edit.clearClipboard", "params": {} }] })).unwrap();
+    assert!(s.execute("macro.run", json!({ "name": "ClearIt" })).is_err(), "the macro cannot invalidate the recovery by clearing");
+    s.execute("macro.save", json!({ "name": "CopyCells", "steps": [{ "command": "edit.copy", "params": { "range": "A1" } }] })).unwrap();
+    assert!(s.execute("macro.run", json!({ "name": "CopyCells" })).is_err(), "nor by copying cells over it");
+    // Discarding the destination therefore still returns the cut.
+    s.set_active(1);
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_some(), "the cut returned with the discard");
+    s.set_active(1);
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the recovered cut pastes exactly once");
+    assert!(s.execute("object.paste", json!({})).is_err(), "and only once");
+
+    // Once the destination saves the insertion, no recovery is needed
+    // and the third workbook's macro may clear again.
+    let mut s = super::s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.new_workbook();
+    s.execute("macro.save", json!({ "name": "ClearIt", "steps": [{ "command": "edit.clearClipboard", "params": {} }] })).unwrap();
+    s.execute("macro.run", json!({ "name": "ClearIt" })).unwrap();
+}
+
+#[test]
+fn a_successor_object_does_not_revive_an_earlier_transfer() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    let pasted = refs_of(&s.execute("object.paste", json!({})).unwrap());
+    // Undo the unsaved paste and redirect the cut to a third workbook.
+    s.execute("edit.undo", json!({})).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "redirected into the third workbook");
+    // A new shape in the first destination must not reuse the freed
+    // insertion id the transfer record still cites, or discarding that
+    // workbook would return the old payload beside the redirected copy.
+    s.set_active(1);
+    let successor = insert_shape(&mut s, "B6");
+    assert_ne!(successor, pasted[0].id, "the successor does not reuse the cited insertion id");
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.object_clipboard.is_none(), "the earlier transfer does not return again");
+    s.set_active(1);
+    assert!(s.execute("object.paste", json!({})).is_err(), "no second copy beside the redirected one");
+    assert_eq!(shape_count(&s), 1, "the redirected copy stands alone");
+}
+
+#[test]
+fn an_already_accepted_cut_does_not_paste_again() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    let payload = s.object_clipboard.clone();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "pasted into the destination");
+    // However the payload reaches the clipboard again, the insertion
+    // still present there is the transfer standing: no second paste.
+    s.object_clipboard = payload;
+    s.new_workbook();
+    assert!(s.execute("object.paste", json!({})).is_err(), "the accepted cut does not paste beside itself");
+    assert_eq!(shape_count(&s), 0);
+}
+
+#[test]
+fn a_saved_destination_claim_survives_the_destination_closing() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    // The destination is gone, but its file holds the insertion: the
+    // source can neither close discarding its deletion nor, after
+    // undoing the cut, save or close with the original back.
+    s.set_active(0);
+    assert!(s.execute("file.close", json!({ "force": true })).is_err(), "closing discarding the deletion is refused");
+    assert_eq!(s.documents().len(), 1, "the source stays open");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    assert!(s.execute("file.saveBytes", json!({ "format": "xlsx" })).is_err(), "saving the restored original is refused");
+    assert!(s.execute("file.close", json!({ "force": true })).is_err(), "closing with the original in its file is refused");
+    // Deleting the original and saving the deletion releases both.
+    s.execute("object.delete", json!({ "kind": "shape", "id": shape })).unwrap();
+    s.execute("file.saveBytes", json!({ "format": "xlsx" })).unwrap();
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    assert!(s.documents().is_empty(), "the source closes once the deletion is saved");
+}
+
+#[test]
+fn a_same_workbook_transfer_does_not_block_saving() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.execute("object.paste", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "pasted back into the same workbook");
+    // Undo the paste and the cut: the original stands again, and the
+    // paste record on the redo stack names that same object. One
+    // workbook cannot leave the transfer in two files.
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_count(&s), 1, "the original is back");
+    s.execute("file.saveBytes", json!({ "format": "xlsx" })).unwrap();
+}
+
+#[test]
+fn guarded_save_formats_follow_the_writer_classifier() {
+    let mut s = s();
+    let shape = insert_shape(&mut s, "B2");
+    s.doc_mut().unwrap().saved = s.doc().unwrap().wb.clone();
+    s.execute("object.copy", json!({ "kind": "shape", "id": shape, "cut": true })).unwrap();
+    s.new_workbook();
+    s.execute("object.paste", json!({})).unwrap();
+    // Closing the source without saving puts the original back in its
+    // file, so saving the destination insertion is refused in every
+    // full-fidelity format the writer resolves, however it is spelled.
+    s.set_active(0);
+    s.execute("file.close", json!({ "force": true })).unwrap();
+    s.set_active(0);
+    for format in ["xlsx", "XLSX", "xlsm", "xltx", "json"] {
+        assert!(s.execute("file.saveBytes", json!({ "format": format })).is_err(), "format {format} is guarded");
+    }
+    // CSV carries no floating objects and stays unguarded.
+    s.execute("file.saveBytes", json!({ "format": "csv" })).unwrap();
+}

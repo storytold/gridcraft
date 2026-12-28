@@ -84,7 +84,7 @@ fn insert_equation(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     let at = at.unwrap_or(d.selection.active);
-    let id = d.next_object_id();
+    let id = s.next_object_id();
     let (width, height) = frame_for(&list, (size * PX_PER_PT) as f32);
     let mut shape = Shape {
         id,

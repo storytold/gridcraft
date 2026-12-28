@@ -136,7 +136,7 @@ fn insert_slicer(s: &mut Session, p: &Json) -> Result<Json> {
     let columns = u32_param(p, "columns").unwrap_or(1).clamp(1, 10);
     let width = f64_param(p, "width").unwrap_or(168.0).clamp(60.0, 10000.0) as f32;
     let height = f64_param(p, "height").unwrap_or(200.0).clamp(60.0, 10000.0) as f32;
-    let id = d.next_object_id();
+    let id = s.next_object_id();
     let slicer = Slicer {
         id,
         table,

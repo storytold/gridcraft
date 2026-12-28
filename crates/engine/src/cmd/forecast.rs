@@ -301,8 +301,11 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let (tfmt, vfmt) = (fmt_of(tcells.get(skip)), fmt_of(vcells.get(skip)));
     let sheet_name = d.wb.next_sheet_name();
     let table_name = (1..).map(|n| format!("Table{n}")).find(|n| d.wb.table(n).is_none()).unwrap_or_else(|| "Table".into());
-    let chart_id = d.next_object_id();
-    let table_id = chart_id.saturating_add(1);
+    // Both ids come from the allocator: the table's must not land on an
+    // id the saved workbook or a transfer record still cites either.
+    let ids = s.free_object_ids(2);
+    let chart_id = ids.first().copied().unwrap_or(u32::MAX);
+    let table_id = ids.get(1).copied().unwrap_or_else(|| chart_id.saturating_add(1));
 
     // Columns: A timeline, B values, C forecast, D/E bounds.
     let n = rows.len() as u32;

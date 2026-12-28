@@ -183,7 +183,7 @@ fn insert_word_art(s: &mut Session, p: &Json) -> Result<Json> {
     if d.wb.active().is_some_and(|sh| sh.is_protected()) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
-    let id = d.next_object_id();
+    let id = s.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
     let mut shape = Shape {
         id,

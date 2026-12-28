@@ -211,7 +211,7 @@ fn insert_button(s: &mut Session, p: &Json) -> Result<Json> {
     let anchor = new_anchor(s, p, (96.0, 28.0))?;
     let action = action_param(s, CMD, p)?;
     let d = s.doc()?;
-    let id = d.next_object_id();
+    let id = s.next_object_id();
     let text = text_param(CMD, p, "text")?.unwrap_or_else(|| format!("Button {id}"));
     let sheet = d.wb.active_sheet();
     let control = FormControl { id, kind: ControlKind::Button, anchor, text, action, ..FormControl::default() };
@@ -232,7 +232,7 @@ fn insert_number_control(s: &mut Session, p: &Json, kind: ControlKind) -> Result
     let anchor = new_anchor(s, p, size)?;
     let d = s.doc()?;
     let sheet = d.wb.active_sheet();
-    let id = d.next_object_id();
+    let id = s.next_object_id();
     let mut c = FormControl { id, kind, anchor, horizontal, ..FormControl::default() };
     numbers(cmd, p, &mut c)?;
     if let Some(link) = link_param(cmd, &d.wb, sheet, p)? {
