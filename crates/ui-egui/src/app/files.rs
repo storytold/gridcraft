@@ -218,8 +218,7 @@ impl SheetApp {
                         // an edit changes the revision, without re-encoding on a timer.
                         let failed_at = crate::monotonic_ms();
                         let retry_at = if permanent { f64::INFINITY } else { failed_at + backoff_ms };
-                        self.held_save_errors
-                            .insert(uid, crate::SaveErrorHold { revision, text: text.clone(), attempts, retry_at });
+                        self.held_save_errors.insert(uid, crate::SaveErrorHold { revision, text: text.clone(), attempts, retry_at });
                         if !permanent {
                             // Wake at `retry_at` even when the window is idle: no input or event
                             // would otherwise run the logic pass that retries the save.
