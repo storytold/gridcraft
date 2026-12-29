@@ -1869,6 +1869,9 @@ pub(crate) struct RowFrame {
     /// The computed columns a visual selected-row frame cannot supply: unqualified lookup must
     /// not fall through to an outer iterator's value for them.
     pub(crate) unavailable_columns: Vec<String>,
+    /// Whether this frame takes part in the context transition (CALCULATE and measure calls). A
+    /// frame copied into a grouped extension for column lookup only is not transitioned.
+    pub(crate) transition: bool,
 }
 
 impl RowFrame {
@@ -2462,8 +2465,9 @@ impl<'a> Evaluator<'a> {
         let mut replaced = BTreeSet::new();
         // Every active row frame transitions, outermost first: a nested iterator's inner frame
         // overrides the outer frame on the columns they share, while the outer frame's restriction
-        // on the other columns stays in force.
-        for frame in &ctx.rows {
+        // on the other columns stays in force. A lookup-only frame copied into a grouped extension
+        // keeps the outer row visible to column lookup but never becomes a filter transition.
+        for frame in ctx.rows.iter().filter(|frame| frame.transition) {
             // The transition replaces the filters on the row's columns, including their part in a
             // multi-column filter: an inherited tuple group would otherwise keep rejecting rows
             // the transition now describes. Each cell carries its own table, so a row-frame built
@@ -2508,7 +2512,7 @@ impl<'a> Evaluator<'a> {
         // `ALLSELECTED` of an inferred window relation restores the selection the active iterator
         // started from, not the row's transitioned filters. The pre-transition filters are that
         // selection; a grouped evaluation records its own outer selection explicitly.
-        let window_filters = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| Rc::new(ctx.filters.clone())));
+        let window_filters = ctx.window_filters.clone().or_else(|| ctx.has_transition_frame().then(|| Rc::new(ctx.filters.clone())));
         // A measure keeps the grouping scope it is called from.
         let mut inner =
             Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone(), window_filters, depth: ctx.depth };
@@ -3352,7 +3356,7 @@ impl<'a> Evaluator<'a> {
     }
 
     fn eval_calculatetable(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<(TableValue, FilterContext), EvalError> {
-        let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
+        let selection = ctx.window_filters.as_deref().cloned().or_else(|| ctx.has_transition_frame().then(|| ctx.filters.clone()));
         let (removal_ops, filter_ops) = self.calculate_filter_ops(&args[1..], ctx)?;
         let (transitioned, transitioned_replaced) = self.transitioned_filters_with_replacements(ctx);
         let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, transitioned, true, transitioned_replaced)?;
@@ -3481,7 +3485,7 @@ impl<'a> Evaluator<'a> {
                 // Context transition comes first: an explicit `CALCULATE` inside a row context
                 // reports that row, the way a measure reference does; the filter arguments then
                 // override the transitioned filters, and the row frames are gone.
-                let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
+                let selection = ctx.window_filters.as_deref().cloned().or_else(|| ctx.has_transition_frame().then(|| ctx.filters.clone()));
                 let (removal_ops, filter_ops) = self.calculate_filter_ops(&args[1..], ctx)?;
                 let (transitioned, transitioned_replaced) = self.transitioned_filters_with_replacements(ctx);
                 let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, transitioned, true, transitioned_replaced)?;
@@ -5347,6 +5351,14 @@ pub(crate) struct Context {
     pub(crate) window_filters: Option<Rc<FilterContext>>,
     /// Expression recursion depth on the current path, including nested measure references.
     pub(crate) depth: usize,
+}
+
+impl Context {
+    /// Whether any active row frame is a context-transition frame (a lookup-only frame copied into
+    /// a grouped extension is not).
+    pub(crate) fn has_transition_frame(&self) -> bool {
+        self.rows.iter().any(|frame| frame.transition)
+    }
 }
 
 fn literal_value(literal: &Literal) -> Scalar {

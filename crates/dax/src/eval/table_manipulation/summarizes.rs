@@ -1233,9 +1233,21 @@ fn eval_in_group(
     grouping_scope: &[(usize, usize)],
     window_filters: Option<Rc<FilterContext>>,
 ) -> Result<Scalar, EvalError> {
+    // The outer iterator's row frames stay visible for column lookup without becoming filter
+    // transitions: a group extension reading `U[V]` resolves the current outer row, while a
+    // measure inside it must not inherit that row's transitioned filter.
+    let rows: Vec<RowFrame> = ctx
+        .rows
+        .iter()
+        .cloned()
+        .map(|mut frame| {
+            frame.transition = false;
+            frame
+        })
+        .collect();
     let mut inner = Context {
         filters: group_filters.clone(),
-        rows: Vec::new(),
+        rows,
         vars: ctx.vars.clone(),
         grouping_scope: Some(grouping_scope.to_vec()),
         window_filters,

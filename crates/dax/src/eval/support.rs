@@ -158,6 +158,7 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
             .unwrap_or_else(|| table.cleared_filters.clone()),
         iterated_table: None,
         unavailable_columns,
+        transition: true,
     }
 }
 
@@ -211,6 +212,7 @@ pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scal
         cleared_filters: Vec::new(),
         iterated_table: None,
         unavailable_columns: Vec::new(),
+        transition: true,
     }
 }
 
@@ -233,6 +235,7 @@ pub(crate) fn derived_row_frame(
         cleared_filters: Vec::new(),
         iterated_table: None,
         unavailable_columns: Vec::new(),
+        transition: true,
     }
 }
 

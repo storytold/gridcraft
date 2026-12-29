@@ -1142,6 +1142,7 @@ mod tests {
                 cleared_filters: Vec::new(),
                 iterated_table: None,
                 unavailable_columns: Vec::new(),
+                transition: true,
             };
             let mut ctx = Context {
                 filters: FilterContext::default(),
@@ -1206,6 +1207,7 @@ mod tests {
                 cleared_filters: Vec::new(),
                 iterated_table: None,
                 unavailable_columns: Vec::new(),
+                transition: true,
             };
             let mut ctx = Context {
                 filters: FilterContext::default(),
