@@ -204,7 +204,10 @@ fn magnetic_tape(w: f32, h: f32) -> Vec<Path> {
     // `at2 w h` locates the point where the tail leaves the circle; atan2 keeps (0,0) finite.
     let tail = h.atan2(w);
     push_arc(&mut points, cx, cy, rx, ry, TAU, tail);
-    let shoulder = (h / 2.0) * (1.0 + FRAC_PI_4.cos());
+    // The tail leaves the ellipse horizontally from that endpoint: the shoulder is at the same
+    // height (`h/2 * (1 + sin(tail))`), so the closing segment runs outward, not back through
+    // the arc (which the old fixed `cos(pi/4)` shoulder did on tall boxes).
+    let shoulder = (h / 2.0) * (1.0 + tail.sin());
     line_to(&mut points, w, shoulder);
     line_to(&mut points, w, h);
     closed(points)
@@ -332,6 +335,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn magnetic_tape_stays_simple_on_a_tall_box() {
+        let points = &path(ShapePreset::FlowChartMagneticTape, 100.0, 1000.0)[0].points;
+        let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]| -> bool {
+            let side = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+            let (d1, d2, d3, d4) = (side(a, b, c), side(a, b, d), side(c, d, a), side(c, d, b));
+            d1 * d2 < 0.0 && d3 * d4 < 0.0
+        };
+        let n = points.len();
+        for i in 0..n {
+            for j in i + 2..n {
+                if i == 0 && j == n - 1 {
+                    continue;
+                }
+                assert!(!cross(points[i], points[(i + 1) % n], points[j], points[(j + 1) % n]), "edges {i} and {j} cross");
+            }
+        }
+        assert!(path(ShapePreset::FlowChartMagneticTape, 0.0, 0.0).iter().all(|p| p.points.iter().flatten().all(|v| v.is_finite())));
     }
 
     #[test]

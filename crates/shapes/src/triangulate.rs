@@ -56,11 +56,13 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
     let mut points: Vec<[f32; 2]> = outer.to_vec();
     let mut rings: Vec<Vec<usize>> = Vec::with_capacity(holes.len());
     for hole in holes {
+        // Every supplied hole keeps its vertex offsets even when it is too short to form a ring:
+        // indices for the following holes address the caller's combined vertex list.
+        let start = points.len();
+        points.extend_from_slice(hole);
         if hole.len() < 3 {
             continue;
         }
-        let start = points.len();
-        points.extend_from_slice(hole);
         rings.push((start..points.len()).collect());
     }
     let Some((mut outline, scale)) = clean(outer) else {
@@ -419,6 +421,17 @@ mod tests {
         }
         // A region without holes is the plain polygon triangulation.
         assert_eq!(region_indices(&outer, &[]), triangle_indices(&outer));
+    }
+
+    #[test]
+    fn a_short_hole_keeps_the_vertex_offsets_of_later_holes() {
+        let outer = [[0.0f32, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let short = [[10.0f32, 10.0], [20.0, 20.0]];
+        let hole = [[25.0f32, 25.0], [75.0, 25.0], [75.0, 75.0], [25.0, 75.0]];
+        let tris = region_indices(&outer, &[&short, &hole]);
+        let points = joined(&outer, &[&short, &hole]);
+        let filled = area(&points, &tris);
+        assert!((filled - 7500.0).abs() < 1e-3, "filled area {filled}, expected 7500");
     }
 
     #[test]

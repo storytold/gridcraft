@@ -30,9 +30,13 @@ clear that option on the legend's options page first.
 This is not full Excel formatting parity: error bars, 3-D and the complete
 data-label layout model are not implemented. Clicking a point does not select it
 individually; choose points by number in the pane's Point selector (0 is All). For a
-point, the selector sets its fill, border and marker where the series type supports
-them, and sets its data-label content, position, number format and delete toggle.
-Point styles for treemap and waterfall series are not modelled.
+point, the selector sets its fill and marker where the series type supports them, and
+sets its data-label content, position, number format and delete toggle; point
+borders are supported by the renderer but not exposed by this pane. On the Data
+Labels page the Point selector picks the label's point number independently of the
+selected series: a label edit applies chart-wide to that point number rather than
+only to the selected series. Point styles for treemap and waterfall series are not
+modelled.
 Chart areas, plot areas, series and text expose their supported effects controls,
 including shadow and glow; true Gaussian blur, text inner shadow, soft edge,
 reflection, and shadow align/rotate remain unsupported.

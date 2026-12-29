@@ -1012,7 +1012,10 @@ fn read_series_formats(
                 custom.is_some_and(|style| style.marker_fill.is_some()) || fill[3] != 255 || marker_fill_color.as_ref() != series_color
             });
             let marker_border_fill = marker.and_then(|m| m.path(&["spPr", "ln", "solidFill"]));
-            let marker_border_color = marker_border_fill.and_then(read_rgba).filter(|color| *color != [255, 255, 255, 255]);
+            // White is the writer's generated default border, except when the stored style
+            // explicitly configured white: keep that explicit white border.
+            let explicit_white = custom.is_some_and(|style| style.marker_border_color == Some([255, 255, 255, 255]));
+            let marker_border_color = marker_border_fill.and_then(read_rgba).filter(|color| *color != [255, 255, 255, 255] || explicit_white);
             // `noFill` hides the marker border even when `w` is positive, as for points and
             // surfaces: reading only `w` would turn a hidden border into a 2pt solid one.
             let marker_border_width =
@@ -1452,13 +1455,19 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
             .or_else(|| units.child_val("custUnit").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0));
         options.display_unit_label = units.child("dispUnitsLbl").is_some();
     }
-    // The extension is a fallback: only a native `a:ln` replaces its stored axis line.
+    // The extension is a fallback: only what a native `a:ln` states replaces the stored axis line.
     if let Some(ln) = a.path(&["spPr", "ln"]) {
         let surface = read_surface_with(a.child("spPr"), pictures);
-        options.line.color = surface.border.filter(|color| *color != [217, 217, 217, 255]);
-        options.line.width = surface.border_width;
         if ln.child("noFill").is_some() {
+            // `noFill` hides the line without changing its colour: keep the stored colour.
             options.line.width = Some(0.0);
+        } else {
+            if let Some(color) = surface.border.filter(|color| *color != [217, 217, 217, 255]) {
+                options.line.color = Some(color);
+            }
+            if let Some(width) = surface.border_width {
+                options.line.width = Some(width);
+            }
         }
     }
     if let Some(num_fmt) = a.child("numFmt") {
@@ -1470,15 +1479,19 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
 /// The native gridline stroke, assigned by the axis' drawn position (bottom/top → vertical).
 fn read_gridline_stroke(format: &mut gridcraft_model::ChartFormat, a: &El, bottom: bool, pictures: PictureLookup<'_>) {
     if let Some(grid) = a.child("majorGridlines") {
-        let surface = read_surface_with(grid.child("spPr"), pictures);
-        let style = gridcraft_model::ChartStroke {
-            color: surface.border.filter(|color| *color != [217, 217, 217, 255]),
-            width: surface.border_width.filter(|width| *width != 1.0),
-        };
-        if bottom {
-            format.vertical_gridline = style;
-        } else {
-            format.horizontal_gridline = style;
+        let sp = grid.child("spPr");
+        let surface = read_surface_with(sp, pictures);
+        let target = if bottom { &mut format.vertical_gridline } else { &mut format.horizontal_gridline };
+        if sp.and_then(|sp| sp.path(&["ln", "noFill"])).is_some() {
+            // `noFill` hides the gridline without changing its colour: keep the stored colour.
+            target.width = Some(0.0);
+            return;
+        }
+        if let Some(color) = surface.border.filter(|color| *color != [217, 217, 217, 255]) {
+            target.color = Some(color);
+        }
+        if let Some(width) = surface.border_width.filter(|width| *width != 1.0) {
+            target.width = Some(width);
         }
     }
 }
@@ -1883,7 +1896,12 @@ fn read_text_props(rpr: &El, pictures: PictureLookup<'_>) -> gridcraft_model::Ch
     let picture = read_picture_fill(rpr.child("blipFill"), pictures);
     let pattern = if picture.is_some() { None } else { rpr.child("pattFill").and_then(read_pattern) };
     let gradient = if picture.is_some() || pattern.is_some() { None } else { rpr.child("gradFill").and_then(read_gradient) };
-    let color = if picture.is_some() || pattern.is_some() || gradient.is_some() { None } else { rpr.child("solidFill").and_then(read_rgba) };
+    let color = if picture.is_some() || pattern.is_some() || gradient.is_some() {
+        None
+    } else {
+        // A native `a:noFill` is an explicit transparent fill, not an omitted property.
+        rpr.child("solidFill").and_then(read_rgba).or_else(|| rpr.child("noFill").is_some().then_some([0, 0, 0, 0]))
+    };
     gridcraft_model::ChartTextFormat {
         name: None,
         size: rpr.attr_f64("sz").map(|v| (v / 100.0) as f32).filter(|v| (1.0..=400.0).contains(v)),
@@ -1929,7 +1947,8 @@ pub(crate) fn text_props_from_part_with(part: &El, pictures: PictureLookup<'_>) 
             && (rpr.child("solidFill").is_some()
                 || rpr.child("gradFill").is_some()
                 || rpr.child("pattFill").is_some()
-                || rpr.child("blipFill").is_some())
+                || rpr.child("blipFill").is_some()
+                || rpr.child("noFill").is_some())
         {
             text.color = native.color;
             text.gradient = native.gradient;
@@ -1996,7 +2015,8 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
         target.gradient = None;
         target.pattern = None;
         if target.fill_choice.is_some() {
-            target.fill_choice = Some(gridcraft_model::ChartTextFill::Solid);
+            target.fill_choice =
+                Some(if native.color == Some([0, 0, 0, 0]) { gridcraft_model::ChartTextFill::None } else { gridcraft_model::ChartTextFill::Solid });
         }
     }
     target.caps = native.caps.or(target.caps);
@@ -2048,6 +2068,7 @@ fn set_text_fill_slot(style: &mut gridcraft_model::ChartTextFormat, slot: &TextF
     // choice, any other fill supersedes it. Without a stored choice the fill stays Automatic.
     if style.fill_choice.is_some() {
         style.fill_choice = match slot {
+            TextFillSlot::Color([0, 0, 0, 0]) => Some(gridcraft_model::ChartTextFill::None),
             TextFillSlot::Color(_) => Some(gridcraft_model::ChartTextFill::Solid),
             _ => None,
         };
@@ -2822,6 +2843,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
     sanitize_width(&mut format.border_width);
     sanitize_width(&mut format.chart_area.border_width);
     sanitize_width(&mut format.plot_area.border_width);
+    sanitize_width(&mut format.legend.border_width);
     format.legend.gradient = format.legend.gradient.take().and_then(|gradient| gradient.sanitized());
     format.legend.pattern = format.legend.pattern.take().and_then(|pattern| pattern.sanitized());
     format.legend.picture = format.legend.picture.take().and_then(|picture| picture.sanitized());
@@ -2831,6 +2853,10 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
         options.number_format = options.number_format.take().filter(|format| !format.is_empty() && format.len() <= 256);
         if options.number_format_linked {
             options.number_format = None;
+        }
+        sanitize_width(&mut options.fill.border_width);
+        for point in options.points.values_mut() {
+            sanitize_width(&mut point.fill.border_width);
         }
         options.fill.gradient = options.fill.gradient.take().and_then(|gradient| gradient.sanitized());
         options.fill.pattern = options.fill.pattern.take().and_then(|pattern| pattern.sanitized());
@@ -2860,6 +2886,12 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
         style.pattern = style.pattern.take().and_then(|pattern| pattern.sanitized());
         style.picture = style.picture.take().and_then(|picture| picture.sanitized());
         sanitize_effects(&mut style.effects);
+        if let Some(labels) = style.data_labels.as_mut() {
+            sanitize_width(&mut labels.fill.border_width);
+            for point in labels.points.values_mut() {
+                sanitize_width(&mut point.fill.border_width);
+            }
+        }
         style.marker_size = style.marker_size.filter(|value| value.is_finite() && (2.0..=72.0).contains(value));
         style.marker = style
             .marker
@@ -4142,6 +4174,9 @@ fn text_rpr_at(style: &gridcraft_model::ChartTextFormat, tag: &str, location: &s
             None => {
                 if let Some(color) = style.color {
                     let _ = write!(inner, "<a:solidFill>{}</a:solidFill>", rgba_xml(color));
+                } else if style.fill_choice == Some(gridcraft_model::ChartTextFill::None) {
+                    // A choice-only No Fill (no colour stored) must still export natively.
+                    inner.push_str("<a:noFill/>");
                 }
             }
         }
@@ -4157,6 +4192,7 @@ pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
         || style.italic.is_some()
         || style.caps.is_some()
         || style.color.is_some()
+        || style.fill_choice.is_some()
         || style.gradient.is_some()
         || style.pattern.is_some()
         || style.picture.is_some()
@@ -4722,6 +4758,37 @@ mod marker_safety_tests {
         let labels = ch.format.series.get(&0).and_then(|s| s.data_labels.as_ref()).expect("series 0 owns the group point");
         assert!(labels.points[&2].delete, "the group deletion reached model position 0");
         assert!(!ch.format.series.contains_key(&7), "nothing was keyed by the native idx");
+    }
+
+    #[test]
+    fn choice_only_no_fill_exports_and_hidden_lines_keep_their_colour() {
+        use gridcraft_model::{ChartSeriesFormat, ChartStroke, ChartTextFill, ChartTextFormat};
+        let mut ch = chart(ChartKind::ColumnClustered);
+        ch.title = Some("Sales".into());
+        ch.data_labels = true;
+        ch.format.text.insert("title".into(), ChartTextFormat { fill_choice: Some(ChartTextFill::None), ..Default::default() });
+        ch.format.x_axis.line = ChartStroke { color: Some([255, 0, 0, 255]), width: Some(0.0) };
+        ch.format.series.insert(
+            0,
+            ChartSeriesFormat {
+                marker: Some("circle".into()),
+                marker_no_fill: true,
+                marker_border_color: Some([255, 255, 255, 255]),
+                marker_border_width: Some(1.0),
+                ..Default::default()
+            },
+        );
+        let xml = write_chart(&Workbook::default(), 0, &ch, "Book");
+        assert!(xml.contains("<a:defRPr><a:noFill/></a:defRPr>"), "a choice-only No Fill text role exports natively");
+        let root = crate::xml::parse(xml.as_bytes()).unwrap();
+        let back = read_chart(&root).unwrap().0;
+        assert_eq!(back.format.x_axis.line.color, Some([255, 0, 0, 255]), "hiding an axis with noFill keeps its stored colour");
+        assert_eq!(back.format.x_axis.line.width, Some(0.0));
+        assert_eq!(
+            back.format.series.get(&0).and_then(|s| s.marker_border_color),
+            Some([255, 255, 255, 255]),
+            "an explicit white marker border survives reopen"
+        );
     }
 
     #[test]

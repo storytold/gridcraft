@@ -210,9 +210,35 @@ fn normalised(points: &[[f32; 2]], w: f32, h: f32, flip_y: bool) -> Vec<[f32; 2]
 }
 
 /// A banner outline: `curved` selects the ellipse-ribbon silhouette, `flip_y` the down variant.
+/// Besides the silhouette it carries the dark fold contours (`darkenLess`) and the stroke-only
+/// fold creases (`none`) from the ECMA-376 ribbon definitions: the two side tails and the lower
+/// band are shaded, with a crease at each fold.
 fn ribbon(w: f32, h: f32, curved: bool, flip_y: bool) -> Vec<Path> {
-    let outline = if curved { &ELLIPSE_RIBBON[..] } else { &RIBBON[..] };
-    vec![Path { points: normalised(outline, w, h, flip_y), closed: true, hole: false, fill: PathFill::Normal }]
+    let (outline, folds, creases) = if curved {
+        (
+            &ELLIPSE_RIBBON[..],
+            [
+                &[[0.0, 0.82], [0.25, 0.86], [0.125, 0.42]][..],
+                &[[1.0, 0.82], [0.75, 0.86], [0.875, 0.42]][..],
+                &[[0.25, 0.86], [0.75, 0.86], [0.75, 0.95], [0.28, 0.98]][..],
+            ],
+            [&[[0.25, 0.86], [0.28, 0.98]][..], &[[0.75, 0.86], [0.75, 0.95]][..]],
+        )
+    } else {
+        (
+            &RIBBON[..],
+            [
+                &[[0.0, 5.0 / 6.0], [0.25, 5.0 / 6.0], [0.125, 5.0 / 12.0]][..],
+                &[[1.0, 5.0 / 6.0], [0.75, 5.0 / 6.0], [0.875, 5.0 / 12.0]][..],
+                &[[0.25, 5.0 / 6.0], [0.75, 5.0 / 6.0], [0.75, 23.0 / 24.0], [0.28125, 1.0]][..],
+            ],
+            [&[[0.25, 5.0 / 6.0], [0.28125, 1.0]][..], &[[0.75, 5.0 / 6.0], [0.75, 23.0 / 24.0]][..]],
+        )
+    };
+    let mut paths = vec![Path { points: normalised(outline, w, h, flip_y), closed: true, hole: false, fill: PathFill::Normal }];
+    paths.extend(folds.iter().map(|points| Path { points: normalised(points, w, h, flip_y), closed: true, hole: false, fill: PathFill::DarkenLess }));
+    paths.extend(creases.iter().map(|points| Path { points: normalised(points, w, h, flip_y), closed: false, hole: false, fill: PathFill::None }));
+    paths
 }
 
 /// Sample an elliptical arc that starts at `from` with the given OOXML start angle/sweep.
@@ -348,6 +374,18 @@ mod tests {
             assert_eq!(paths.len(), 1, "{}: expected one path", preset.xml_name());
             assert!(paths[0].closed, "{}: star must be closed", preset.xml_name());
             assert_eq!(paths[0].points.len(), 2 * n, "{}: expected {} vertices", preset.xml_name(), 2 * n);
+        }
+    }
+
+    #[test]
+    fn ribbon_presets_carry_fold_contours() {
+        for preset in [ShapePreset::Ribbon, ShapePreset::Ribbon2, ShapePreset::EllipseRibbon, ShapePreset::EllipseRibbon2] {
+            let paths = geometry(preset, 100.0, 60.0);
+            assert_eq!(paths.len(), 6, "{preset:?}");
+            assert_eq!(paths[0].fill, PathFill::Normal);
+            assert_eq!(paths.iter().filter(|p| p.fill == PathFill::DarkenLess).count(), 3, "{preset:?}");
+            assert_eq!(paths.iter().filter(|p| p.fill == PathFill::None).count(), 2, "{preset:?}");
+            assert!(paths[4].fill == PathFill::None && !paths[4].closed, "{preset:?}: crease strokes are open");
         }
     }
 

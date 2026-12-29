@@ -962,6 +962,9 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             pts.push(p);
         }
         ctx.line(pts.clone(), s.color, 2.0);
+        // Apply the series style to the base radar line before the point overrides, so an
+        // explicit point marker/segment survives series styling (e.g. `marker="none"`).
+        style_series(ctx, from, chart.format.series.get(&si), s.color);
         // The segment ending at a point takes the point's line colour; a point's own marker is
         // drawn even though the series itself has none.
         for j in 0..ncat {
@@ -976,9 +979,6 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
                 points::draw_mark(ctx, *at, &m);
             }
         }
-        // Apply the series style to the radar geometry like the legend swatch does, so a
-        // styled line and its swatch describe the same colour.
-        style_series(ctx, from, chart.format.series.get(&si), s.color);
         ctx.mark_series(from, si);
     }
 }

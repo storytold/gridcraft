@@ -199,7 +199,8 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 role_axis(val).and_then(|axis| axis.child("majorGridlines")).map(|grid| {
                     let sp = grid.child("spPr");
                     let mut surface = crate::chart::read_surface(sp);
-                    if !sp.is_some_and(|sp| sp.path(&["ln", "solidFill", "srgbClr"]).is_some() || sp.path(&["ln", "noFill"]).is_some()) {
+                    let hidden = sp.is_some_and(|sp| sp.path(&["ln", "noFill"]).is_some());
+                    if !hidden && !sp.is_some_and(|sp| sp.path(&["ln", "solidFill", "srgbClr"]).is_some()) {
                         surface.border = None;
                     }
                     if surface.border == Some([191, 191, 191, 255]) {
@@ -208,11 +209,28 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     if surface.border_width == Some(0.75) {
                         surface.border_width = None;
                     }
-                    gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width }
+                    (hidden, gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width })
                 })
             };
-            format.vertical_gridline = gridline_stroke(false).unwrap_or_else(|| format.vertical_gridline.clone());
-            format.horizontal_gridline = gridline_stroke(true).unwrap_or_else(|| format.horizontal_gridline.clone());
+            let merge_stroke = |stored: &gridcraft_model::ChartStroke, native: Option<(bool, gridcraft_model::ChartStroke)>| {
+                let mut stroke = stored.clone();
+                if let Some((hidden, style)) = native {
+                    if hidden {
+                        // `noFill` only hides the line: keep the stored colour.
+                        stroke.width = Some(0.0);
+                    } else {
+                        if let Some(color) = style.color {
+                            stroke.color = Some(color);
+                        }
+                        if let Some(width) = style.width {
+                            stroke.width = Some(width);
+                        }
+                    }
+                }
+                stroke
+            };
+            format.vertical_gridline = merge_stroke(&format.vertical_gridline, gridline_stroke(false));
+            format.horizontal_gridline = merge_stroke(&format.horizontal_gridline, gridline_stroke(true));
             // Use the same XML-to-model mapping as the data reader: a hidden non-Pareto series is
             // skipped there, so its fill must not land on the visible series at that model index.
             // Hidden Pareto columns are appended to the model, so keep their fills too.

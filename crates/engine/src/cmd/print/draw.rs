@@ -391,10 +391,12 @@ fn draw_chart_picture(
     if pixels > cache.work_left {
         return;
     }
-    cache.work_left -= pixels;
     let format = image::ImageFormat::from_mime_type(mime);
     let Some(image) = cache.decoded(data, mime, format) else { return };
     let Some((mut rgba, pw, ph)) = picture_pixels(&image, source, tw, th, alpha) else { return };
+    // Debit only preparation that actually ran: unsupported pictures and failed crop validation
+    // must not consume the resampling allowance.
+    cache.work_left -= pixels;
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
         mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
     }

@@ -363,11 +363,14 @@ fn collect_ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize,
         }
         return true;
     }
-    let effective = clipped_reference(wb, sheet, f, count);
+    // Bound the validation evaluation by the slots this part can still fill, not the whole
+    // series count: a large trailing range must not materialize for one remaining format slot.
+    let remaining = count.saturating_sub(out.len()).max(1);
+    let effective = clipped_reference(wb, sheet, f, remaining);
     let Some((sh, r)) = parse_ref(wb, sheet, effective.as_deref().unwrap_or(f)) else { return false };
     let Some(s) = wb.sheet(sh) else { return false };
     let width = r.width().max(1) as usize;
-    let total = r.count().min(count as u64) as usize;
+    let total = r.count().min(remaining as u64) as usize;
     // An oversized reference evaluates to a single scalar error rather than its cells; the
     // format positions would then no longer line up with the values, so abandon the collection.
     let evaluated = evaluate(wb, sheet, CellRef::default(), effective.as_deref().unwrap_or(f));
@@ -378,7 +381,7 @@ fn collect_ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize,
     if produced < total {
         return false;
     }
-    out.reserve(total.min(count - out.len()));
+    out.reserve(total.min(remaining));
     for j in 0..total {
         if out.len() >= count {
             break;
