@@ -79,9 +79,13 @@ fn a_prepared_points_job_recomputes_its_anchor_after_a_column_resize() {
     assert_eq!(applied, expected, "apply recomputes the cell and offset from the requested points");
     assert_eq!(applied.cell.col, 0, "100px sits inside column A once it grows to 140px");
 
-    // A resize after apply keeps the equation as it was placed.
-    session.execute("home.columnWidth", json!({"cols": "B:B", "width": 200})).unwrap();
-    assert_eq!(session.doc().unwrap().wb.active().unwrap().shapes[0].anchor, applied);
+    // A resize of the anchor's own column after apply keeps the stored anchor and the x position
+    // it resolves to: the equation stays where it was placed.
+    session.execute("home.columnWidth", json!({"cols": "A:A", "width": 200})).unwrap();
+    let sh = session.doc().unwrap().wb.active().unwrap();
+    let placed = sh.shapes[0].anchor;
+    assert_eq!(placed, applied, "a resize after apply keeps the stored anchor");
+    assert_eq!(sh.col_left(placed.cell.col) + f64::from(placed.dx), 100.0, "the equation keeps the x it was placed at");
 }
 
 #[test]
