@@ -31,6 +31,9 @@ fn edge_sheet(sheets: &[Arc<Sheet>], last: bool) -> Option<usize> {
 /// Switch to sheet `i` from the tab strip or the navigator. In point mode the formula being typed keeps going on the
 /// other sheet; otherwise the edit is committed first.
 fn activate_sheet(app: &mut SheetApp, i: usize) {
+    if app.editor.is_some() && app.function_arguments_open() {
+        return;
+    }
     if app.editor.as_ref().is_some_and(|e| e.can_point()) {
         let _ = app.session.run("sheet.activate", json!({"sheet": i}));
     } else {
@@ -93,10 +96,74 @@ fn dragged_share(x: f32, bar: (f32, f32), right: f32) -> f32 {
     ((x - left) / width).clamp(min, max)
 }
 
+/// The last rendered splitter's inputs, associated with the workbook it was drawn for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TabStripLayout {
+    document: u64,
+    bar: (f32, f32),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TabStripRatioRequest {
+    window: u64,
+    document: u64,
+    activation: u64,
+    ratio: f32,
+}
+
+fn active_tab_strip_layout(app: &SheetApp) -> Option<TabStripLayout> {
+    let layout = app.grid.tab_strip_layout?;
+    let doc = app.session.active()?;
+    (layout.document == doc.uid && doc.wb.view.show_sheet_tabs && doc.wb.view.show_horizontal_scroll && app.backstage.is_none()).then_some(layout)
+}
+
+pub(crate) fn tab_strip_ratio(app: &SheetApp) -> Option<f32> {
+    let layout = active_tab_strip_layout(app)?;
+    let split = app.grid.tab_split?;
+    let (left, width) = layout.bar;
+    Some(((split.left() - left) / width).clamp(0.0, 1.0))
+}
+
+pub(crate) fn set_tab_strip_ratio(app: &mut SheetApp, ratio: f64) -> Result<(), &'static str> {
+    let layout = active_tab_strip_layout(app).ok_or("the active workbook has no rendered tab strip splitter")?;
+    let window = app.session.active_window().ok_or("there is no active window")?;
+    app.tab_strip_ratio_request = Some(TabStripRatioRequest {
+        window,
+        document: layout.document,
+        activation: app.session.window_activation_stamp(),
+        ratio: ratio.clamp(0.0, 1.0) as f32,
+    });
+    Ok(())
+}
+
+/// The tabs are drawn before the grid. Only after both have laid out do they describe the same frame.
+pub(crate) fn apply_tab_strip_ratio(app: &mut SheetApp, ctx: &egui::Context) {
+    let Some(request) = app.tab_strip_ratio_request else { return };
+    if request.activation != app.session.window_activation_stamp()
+        || !app.session.window(request.window).is_some_and(|w| w.doc_uid == request.document && !w.hidden)
+    {
+        app.tab_strip_ratio_request = None;
+        return;
+    }
+    // Native viewports temporarily enter each window as they draw. Wait for the target's pass.
+    if app.session.active_window() != Some(request.window) {
+        return;
+    }
+    let Some(layout) = active_tab_strip_layout(app).filter(|layout| layout.document == request.document) else { return };
+    let Some(grid) = app.grid.rect else { return };
+    app.tab_strip_ratio_request = None;
+    let (left, width) = layout.bar;
+    let right = grid.right().min(left + width);
+    let share = dragged_share(left + width * request.ratio, layout.bar, right);
+    app.grid.tab_shares.insert(layout.document, share);
+    ctx.request_repaint();
+}
+
 /// The handle at the left edge of the horizontal scrollbar: dragging it gives the sheet tabs more
 /// or less of the bar, as in Excel, for the workbook `uid`.
 fn tab_split_handle(app: &mut SheetApp, ui: &mut Ui, split: Rect, bar: (f32, f32), right: f32, uid: u64, t: &Tokens) {
     app.grid.tab_split = Some(split);
+    app.grid.tab_strip_layout = (bar.1.is_finite() && bar.1 > 0.0).then_some(TabStripLayout { document: uid, bar });
     let resp = ui.interact(split, ui.scope_id().with("tab_split"), Sense::drag());
     let name = app.ui.language.tr("Split tabs");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
@@ -121,6 +188,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
     // Only the controls drawn this frame have a rectangle: a hidden one keeps no stale geometry.
     app.grid.hscroll = None;
     app.grid.tab_split = None;
+    app.grid.tab_strip_layout = None;
     // File › Options › Advanced › Display options for this workbook (#3101): with neither the
     // sheet tabs nor the horizontal scroll bar, the bar isn't there at all.
     let view = app.session.active().map(|d| d.wb.view).unwrap_or_default();
@@ -270,7 +338,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                             ed.request_focus();
                                         }
                                         if ed.lost_focus() {
-                                            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && text != name {
+                                            if !crate::framework::escape_pressed(ui.ctx()) && text != name {
                                                 app.run_or_alert("sheet.rename", json!({"sheet": i, "name": text}));
                                             }
                                             app.grid.renaming_tab = None;
@@ -382,6 +450,23 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
     });
 }
 
+/// How many statistics, given their widths left to right, fit when drawn from the right end of
+/// `room` points with `gap` points of space after each. The leftmost (lowest-priority) labels are
+/// the ones left out; a label wider than the whole room leaves none.
+fn fitting_statistics(widths: &[f32], room: f32, gap: f32) -> usize {
+    let mut used = 0.0;
+    let mut kept = 0;
+    for w in widths.iter().rev() {
+        let need = w + gap;
+        if used + need > room {
+            break;
+        }
+        used += need;
+        kept += 1;
+    }
+    kept
+}
+
 /// Draws status mode/messages, zoom controls/view-mode buttons and selection statistics.
 pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
@@ -403,6 +488,11 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     gridcraft_engine::Mode::Point => "Point",
                 };
                 text(ui, egui::RichText::new(app.ui.language.tr(mode)).font(theme::ui_font(12.5)).color(t.text_dim));
+                // F8 / Shift+F8 selection mode.
+                if let Some(label) = app.grid.selection_mode.status_text() {
+                    ui.add_space(12.0);
+                    text(ui, egui::RichText::new(app.ui.language.tr(label)).font(theme::ui_font(12.5)).color(t.text_dim));
+                }
                 crate::macro_ui::status(app, ui);
                 if let Some(d) = app.session.active() {
                     if d.wb.vba_project.is_some() {
@@ -479,7 +569,17 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     ui.add_space(16.0);
                     // The layout runs right to left, so the last statistic is drawn first.
                     // Clicking a statistic copies its value (without the label) to the clipboard.
-                    for p in selection_statistics(app).into_iter().rev() {
+                    // Only the rightmost statistics that fit are drawn: on a narrow window the rest
+                    // would paint over the mode text such as "Ready" at the left end (#4187).
+                    let stats = selection_statistics(app);
+                    let font = theme::ui_font(12.5);
+                    let widths: Vec<f32> = stats.iter().map(|p| ui.painter().layout_no_wrap(p.clone(), font.clone(), t.text_dim).size().x).collect();
+                    // Each label is followed by egui's automatic item spacing as well as the
+                    // explicit 10 points of `add_space` below.
+                    let gap = 10.0 + ui.spacing().item_spacing.x;
+                    let keep = fitting_statistics(&widths, ui.available_width(), gap);
+                    let span = stats.len();
+                    for p in stats.into_iter().skip(span - keep).rev() {
                         let value = p.split_once(": ").map_or(p.as_str(), |(_, v)| v).to_owned();
                         let resp = ui.add(
                             egui::Label::new(egui::RichText::new(p).font(theme::ui_font(12.5)).color(t.text_dim))
@@ -608,6 +708,16 @@ mod tests {
         let italian: Vec<String> = parts.iter().map(|(label, value)| format!("{}: {value}", Language::It.tr(label))).collect();
         assert_eq!(super::selection_statistics(&app), italian, "each label as the right-click menu shows it");
         assert!(italian.iter().zip(&english).all(|(it, en)| it != en), "the Italian catalog translates every label: {italian:?}");
+    }
+
+    #[test]
+    fn statistics_that_do_not_fit_are_left_out() {
+        // Widths left to right (Average, Count, Sum), 10 points of gap after each. Only a suffix fits.
+        let widths = [60.0, 50.0, 40.0];
+        assert_eq!(super::fitting_statistics(&widths, 300.0, 10.0), 3);
+        assert_eq!(super::fitting_statistics(&widths, 159.0, 10.0), 2);
+        assert_eq!(super::fitting_statistics(&widths, 100.0, 10.0), 1);
+        assert_eq!(super::fitting_statistics(&widths, 49.0, 10.0), 0);
     }
 
     #[test]
