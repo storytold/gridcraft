@@ -663,7 +663,7 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                         || d.values.get("implicitMeasure").and_then(Json::as_str).is_some_and(|name| !name.is_empty());
                     let column = d.values.get("column").cloned();
                     let column_index = d.values.get("columnIndex").cloned();
-                    power_pivot_select_table(app, d, table_index);
+                    power_pivot_select_table(app, d, table_index, None);
                     if measure_selected {
                         if let Some(column) = column {
                             d.values.insert("column".into(), column);
@@ -689,7 +689,7 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
 fn power_pivot_run_and_refresh(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) {
     if power_pivot_run(app, d, id, params) {
         let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
-        power_pivot_select_table(app, d, index);
+        power_pivot_select_table(app, d, index, None);
     }
 }
 
@@ -736,36 +736,22 @@ fn power_pivot_connected_tables(d: &Dialog, table: &str) -> Vec<String> {
     out
 }
 
-/// The sorted table's key column of the relationship that joins two tables.
-fn power_pivot_relationship_key(d: &Dialog, table: &str, by_table: &str) -> Option<String> {
+/// Every relationship between two tables as `(table key column, related key column)` pairs.
+fn power_pivot_relationship_pairs(d: &Dialog, table: &str, by_table: &str) -> Vec<(String, String)> {
     let model = d.values.get("model").cloned().unwrap_or(Json::Null);
+    let mut pairs = Vec::new();
     for relationship in model.get("relationships").and_then(Json::as_array).into_iter().flatten() {
         let from = relationship.get("from_table").and_then(Json::as_str).unwrap_or("");
         let to = relationship.get("to_table").and_then(Json::as_str).unwrap_or("");
+        let from_column = relationship.get("from_column").and_then(Json::as_str).unwrap_or("");
+        let to_column = relationship.get("to_column").and_then(Json::as_str).unwrap_or("");
         if from.eq_ignore_ascii_case(table) && to.eq_ignore_ascii_case(by_table) {
-            return relationship.get("from_column").and_then(Json::as_str).map(str::to_string);
-        }
-        if to.eq_ignore_ascii_case(table) && from.eq_ignore_ascii_case(by_table) {
-            return relationship.get("to_column").and_then(Json::as_str).map(str::to_string);
+            pairs.push((from_column.to_string(), to_column.to_string()));
+        } else if to.eq_ignore_ascii_case(table) && from.eq_ignore_ascii_case(by_table) {
+            pairs.push((to_column.to_string(), from_column.to_string()));
         }
     }
-    None
-}
-
-/// The related table's key column of the relationship that joins two tables.
-fn power_pivot_related_key(d: &Dialog, table: &str, by_table: &str) -> Option<String> {
-    let model = d.values.get("model").cloned().unwrap_or(Json::Null);
-    for relationship in model.get("relationships").and_then(Json::as_array).into_iter().flatten() {
-        let from = relationship.get("from_table").and_then(Json::as_str).unwrap_or("");
-        let to = relationship.get("to_table").and_then(Json::as_str).unwrap_or("");
-        if from.eq_ignore_ascii_case(table) && to.eq_ignore_ascii_case(by_table) {
-            return relationship.get("to_column").and_then(Json::as_str).map(str::to_string);
-        }
-        if to.eq_ignore_ascii_case(table) && from.eq_ignore_ascii_case(by_table) {
-            return relationship.get("from_column").and_then(Json::as_str).map(str::to_string);
-        }
-    }
-    None
+    pairs
 }
 
 fn power_pivot_table_columns(d: &Dialog, table: &str) -> Vec<String> {
@@ -1027,7 +1013,7 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 d.values.insert("sortKeyColumn".into(), json!(column));
                 let connected_tables = power_pivot_connected_tables(d, &table);
                 let by_table = connected_tables.first().cloned().unwrap_or_default();
-                let related_key = power_pivot_related_key(d, &table, &by_table);
+                let related_key = power_pivot_relationship_pairs(d, &table, &by_table).into_iter().next().map(|(_, related)| related);
                 let by_column = power_pivot_table_columns(d, &by_table)
                     .into_iter()
                     .find(|column| related_key.as_deref().is_none_or(|key| !column.eq_ignore_ascii_case(key)))
@@ -1686,7 +1672,7 @@ fn power_pivot_calculations(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
             egui::Grid::new("pp_calculations_grid").striped(true).spacing(vec2(14.0, 3.0)).show(ui, |ui| {
                 for heading in ["Name", "Formula", "Format"] {
                     egui::Frame::NONE.fill(t.header_bg).inner_margin(egui::Margin::symmetric(5, 2)).show(ui, |ui| {
-                        ui.label(egui::RichText::new(heading).font(theme::ui_bold(12.0)).color(t.header_text));
+                        ui.label(egui::RichText::new(tr(ui, heading)).font(theme::ui_bold(12.0)).color(t.header_text));
                     });
                 }
                 ui.end_row();
@@ -1825,7 +1811,7 @@ fn power_pivot_footer(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t: 
         });
     });
     if let Some(index) = choose {
-        power_pivot_select_table(app, d, index);
+        power_pivot_select_table(app, d, index, None);
     }
 }
 
@@ -1896,7 +1882,7 @@ fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
             d.values.insert("showHidden".into(), view.get("show_hidden").cloned().unwrap_or(json!(false)));
             d.values.insert("showImplicit".into(), view.get("show_implicit_measures").cloned().unwrap_or(json!(false)));
             d.result = None;
-            power_pivot_select_table(app, d, 0);
+            power_pivot_select_table(app, d, 0, None);
         }
         Err(e) => {
             d.values.insert("error".into(), json!(crate::clean_error(&e)));
@@ -2065,6 +2051,11 @@ fn power_pivot_refresh(app: &mut SheetApp, d: &mut Dialog) {
     match app.session.run("dataModel.status", json!({})) {
         Ok(model) => {
             let previous = d.values.get("model").cloned().unwrap_or(Json::Null);
+            if previous.get("revision").and_then(Json::as_u64) != model.get("revision").and_then(Json::as_u64) {
+                d.values.insert("findRow".into(), json!(-1));
+                d.values.insert("findColumnIndex".into(), json!(-1));
+                d.values.insert("findScroll".into(), json!(false));
+            }
             d.values.insert("model".into(), model.clone());
             d.values.insert("error".into(), json!(""));
             let view = model.get("view").cloned().unwrap_or(Json::Null);
@@ -2074,7 +2065,7 @@ fn power_pivot_refresh(app: &mut SheetApp, d: &mut Dialog) {
             power_pivot_reconcile_relationship(&previous, &model, d);
             power_pivot_reconcile_implicit(&model, d);
             let index = power_pivot_reconcile_table(&previous, &model, d);
-            power_pivot_select_table(app, d, index);
+            power_pivot_select_table(app, d, index, None);
         }
         Err(e) => {
             d.values.insert("error".into(), json!(crate::clean_error(&e)));
@@ -2126,7 +2117,7 @@ fn power_pivot_submitted_measure(status: &Json, update: bool, target: &str, draf
 }
 
 /// Selects a Data View table tab and fetches its rows as a table expression (`Table` + `table`).
-fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize) {
+fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize, anchor_row: Option<u64>) {
     let model = d.values.get("model").cloned().unwrap_or(Json::Null);
     let tables = model.get("tables").and_then(Json::as_array).cloned().unwrap_or_default();
     let Some(table) = tables.get(index) else {
@@ -2151,6 +2142,9 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize) {
         d.values.insert("findRow".into(), json!(-1));
         d.values.insert("findColumnIndex".into(), json!(-1));
         d.values.insert("findScroll".into(), json!(false));
+        if let Some(row) = anchor_row {
+            d.values.insert("findRow".into(), json!(row));
+        }
         d.result = None;
     }
     let columns: Vec<String> = table
@@ -2172,6 +2166,9 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize) {
     // The grid is the Data View's own query: hidden columns, filters and the sort all apply, while
     // the model itself stays untouched.
     let show_hidden = d.values.get("showHidden").and_then(Json::as_bool).unwrap_or(false);
+    if let Some(row) = anchor_row {
+        d.values.insert("findRow".into(), json!(row));
+    }
     let mut params = json!({"table": name, "show_hidden": show_hidden});
     if let Some(row) = d.values.get("findRow").and_then(Json::as_i64).filter(|row| *row >= 0) {
         params["row"] = json!(row);
@@ -2896,7 +2893,7 @@ fn power_pivot_manage_relationships(ui: &mut egui::Ui, app: &mut SheetApp, d: &m
                 egui::Grid::new("pp_manage_relationships_grid").striped(true).spacing(vec2(16.0, 3.0)).show(ui, |ui| {
                     for heading in ["From", "To", "Cross filter"] {
                         egui::Frame::NONE.fill(t.header_bg).inner_margin(egui::Margin::symmetric(5, 2)).show(ui, |ui| {
-                            ui.label(egui::RichText::new(heading).font(theme::ui_bold(12.0)).color(t.header_text));
+                            ui.label(egui::RichText::new(tr(ui, heading)).font(theme::ui_bold(12.0)).color(t.header_text));
                         });
                     }
                     ui.end_row();
@@ -2971,7 +2968,7 @@ fn power_pivot_manage_relationships(ui: &mut egui::Ui, app: &mut SheetApp, d: &m
                 d.values.insert("error".into(), json!(""));
                 d.values.insert("relIndex".into(), json!(-1));
                 let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
-                power_pivot_select_table(app, d, index);
+                power_pivot_select_table(app, d, index, None);
             }
             Err(e) => {
                 d.values.insert("error".into(), json!(crate::clean_error(&e)));
@@ -3122,7 +3119,7 @@ fn power_pivot_table_properties(ui: &mut egui::Ui, d: &mut Dialog, t: &theme::To
             egui::Grid::new("pp_table_properties_grid").striped(true).spacing(vec2(20.0, 3.0)).show(ui, |ui| {
                 for heading in ["Column", "Type", "Hidden", "Summarize By"] {
                     egui::Frame::NONE.fill(t.header_bg).inner_margin(egui::Margin::symmetric(5, 2)).show(ui, |ui| {
-                        ui.label(egui::RichText::new(heading).font(theme::ui_bold(12.0)).color(t.header_text));
+                        ui.label(egui::RichText::new(tr(ui, heading)).font(theme::ui_bold(12.0)).color(t.header_text));
                     });
                 }
                 ui.end_row();
@@ -3313,7 +3310,7 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
             });
             // Ask the view to page around the hit, then resolve the column index from the returned
             // view rather than the cached status: automation may have reordered the columns.
-            power_pivot_select_table(app, d, index);
+            power_pivot_select_table(app, d, index, Some(row));
             let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
             if !data.get("table").and_then(Json::as_str).is_some_and(|name| name.eq_ignore_ascii_case(&table)) {
                 d.values.insert("error".into(), json!(tr(ui, "The matched table is not available in the current view.")));
@@ -3367,26 +3364,27 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
 fn power_pivot_sort_by_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog, t: &theme::Tokens, close: &mut bool) {
     let table = power_pivot_current_table(d);
     let connected = power_pivot_connected_tables(d, &table);
-    let key_columns: Vec<String> = connected.iter().filter_map(|other| power_pivot_relationship_key(d, &table, other)).collect();
-    if key_columns.is_empty() || connected.is_empty() {
+    if connected.is_empty() {
         ui.label(egui::RichText::new(tr(ui, "This table has no relationship to sort through.")).italics().color(t.text_dim));
         if ui.button(tr(ui, "Close")).clicked() {
             *close = true;
         }
         return;
     }
-    let mut key = d.values.get("sortKeyColumn").and_then(Json::as_str).unwrap_or("").to_string();
-    if !key_columns.contains(&key) {
-        key = key_columns.first().cloned().unwrap_or_default();
-    }
     let mut by_table = d.values.get("sortByTable").and_then(Json::as_str).unwrap_or("").to_string();
     if !connected.contains(&by_table) {
         by_table = connected.first().cloned().unwrap_or_default();
     }
+    let pairs = power_pivot_relationship_pairs(d, &table, &by_table);
+    let key_columns: Vec<String> = pairs.iter().map(|(key, _)| key.clone()).collect();
+    let mut key = d.values.get("sortKeyColumn").and_then(Json::as_str).unwrap_or("").to_string();
+    if !key_columns.contains(&key) {
+        key = key_columns.first().cloned().unwrap_or_default();
+    }
     let by_columns = power_pivot_table_columns(d, &by_table);
     let mut by_column = d.values.get("sortByColumn").and_then(Json::as_str).unwrap_or("").to_string();
     if !by_columns.contains(&by_column) {
-        let related_key = power_pivot_related_key(d, &table, &by_table);
+        let related_key = pairs.iter().find(|(table_key, _)| table_key == &key).map(|(_, related)| related.clone());
         by_column =
             by_columns.iter().find(|column| related_key.as_deref().is_none_or(|key| !column.eq_ignore_ascii_case(key))).cloned().unwrap_or_default();
     }
@@ -3408,6 +3406,7 @@ fn power_pivot_sort_by_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
             for name in &connected {
                 if ui.selectable_label(by_table == *name, name).clicked() {
                     by_table = name.clone();
+                    key.clear();
                     by_column.clear();
                 }
             }
@@ -3434,7 +3433,7 @@ fn power_pivot_sort_by_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
             let params = json!({"table": table, "by_table": by_table, "by_column": by_column, "column": key, "descending": descending});
             if power_pivot_run(app, d, "dataModel.sortByColumn", params) {
                 let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
-                power_pivot_select_table(app, d, index);
+                power_pivot_select_table(app, d, index, None);
                 *close = true;
             }
         }

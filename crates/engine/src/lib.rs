@@ -1529,7 +1529,9 @@ impl Session {
             };
             for g in self.groups.iter_mut().filter(|g| g.doc == uid && g.dax.is_none()) {
                 g.dax = Some(snapshot.clone());
-                g.dax_revision_start = Some(self.dax_revision);
+                // A released snapshot may leave the group's first revision marker behind;
+                // reacquiring the snapshot must not move that marker forward.
+                g.dax_revision_start.get_or_insert(self.dax_revision);
             }
         }
         Ok(())

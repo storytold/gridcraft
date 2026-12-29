@@ -726,25 +726,51 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 
-/// True when a format-code byte sits outside a quoted literal (`"..."`).
+/// True when a format-code byte sits outside a quoted literal (`"..."`) and any `[...]` condition
+/// or colour/locale clause: a condition's decimal point is not a numeric decimal place.
 fn outside_quotes(text: &str, at: usize) -> bool {
-    text.as_bytes()[..at].iter().filter(|&&byte| byte == b'"').count() % 2 == 0
+    let (mut quoted, mut bracket, mut escaped) = (false, false, false);
+    for (index, c) in text.char_indices() {
+        if index >= at {
+            break;
+        }
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' && !quoted && !bracket {
+            escaped = true;
+            continue;
+        }
+        match c {
+            '"' if !bracket => quoted = !quoted,
+            '[' if !quoted => bracket = true,
+            ']' if !quoted => bracket = false,
+            _ => {}
+        }
+    }
+    !quoted && !bracket
 }
 
 fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
-    let mut quoted = head.as_bytes()[..=dot].iter().filter(|&&byte| byte == b'"').count() % 2 == 1;
     let mut digits = Vec::new();
-    for (offset, c) in head.get(dot + 1..).unwrap_or("").char_indices() {
-        if c == '"' {
-            quoted = !quoted;
-        } else if !quoted {
-            // The exponent section (`E+00`) has no decimal places: only the mantissa counts.
-            if matches!(c, 'E' | 'e') {
-                break;
-            }
-            if matches!(c, '0' | '#' | '?') {
-                digits.push(dot + 1 + offset);
-            }
+    let (mut quoted, mut bracket, mut escaped) = (false, false, false);
+    for (index, c) in head.char_indices().filter(|(index, _)| *index > dot) {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' && !quoted && !bracket {
+            escaped = true;
+            continue;
+        }
+        match c {
+            '"' if !bracket => quoted = !quoted,
+            '[' if !quoted => bracket = true,
+            ']' if !quoted => bracket = false,
+            _ if !quoted && !bracket && matches!(c, 'E' | 'e') => break,
+            _ if !quoted && !bracket && matches!(c, '0' | '#' | '?') => digits.push(index),
+            _ => {}
         }
     }
     digits
@@ -762,8 +788,7 @@ fn increase_decimal(head: &mut String) {
         None => {
             // Only the mantissa takes decimal places; an unquoted `E+00` exponent keeps its
             // sign and placeholders (`0E+00` with one decimal is `0.0E+00`).
-            let mut quoted = false;
-            let mut escaped = false;
+            let (mut quoted, mut bracket, mut escaped) = (false, false, false);
             let mantissa_end = head
                 .char_indices()
                 .find(|(_, c)| {
@@ -771,15 +796,17 @@ fn increase_decimal(head: &mut String) {
                         escaped = false;
                         return false;
                     }
-                    if *c == '\\' && !quoted {
+                    if *c == '\\' && !quoted && !bracket {
                         escaped = true;
                         return false;
                     }
-                    if *c == '"' {
-                        quoted = !quoted;
-                        return false;
+                    match c {
+                        '"' if !bracket => quoted = !quoted,
+                        '[' if !quoted => bracket = true,
+                        ']' if !quoted => bracket = false,
+                        _ => {}
                     }
-                    !quoted && matches!(c, 'E' | 'e')
+                    !quoted && !bracket && matches!(c, 'E' | 'e')
                 })
                 .map_or(head.len(), |(index, _)| index);
             let at = head[..mantissa_end]
@@ -2893,6 +2920,12 @@ mod tests {
         s.execute("dataModel.setFormat", json!({"name": "Total", "format": "General"})).expect("General");
         let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase from General");
         assert_eq!(measure(&status, "Total")["format"], json!("0.000"), "General adjusts like an absent format");
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "[>=1.5]0"})).expect("condition format");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase condition");
+        assert_eq!(measure(&status, "Total")["format"], json!("[>=1.5]0.0"), "the condition's decimal point is not the numeric one");
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "[>=1.5]0.0"})).expect("condition decimals");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": -2})).expect("decrease condition");
+        assert_eq!(measure(&status, "Total")["format"], json!("[>=1.5]0"), "the condition text stays intact");
         s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.00;(0.00);\"0\";@"})).expect("sections");
         let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase sections");
         assert_eq!(measure(&status, "Total")["format"], json!("0.000;(0.000);\"0\";@"));

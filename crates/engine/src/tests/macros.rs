@@ -2986,6 +2986,22 @@ fn a_paste_tracks_clipboard_source_groups_across_workbooks_and_journal_clear() {
     );
 }
 
+/// Reacquiring a released model snapshot keeps the group's first revision marker.
+#[test]
+fn reacquiring_a_model_snapshot_keeps_the_first_revision_marker() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    let group = s.group_begin("G").unwrap();
+    s.execute("dataModel.updateMeasure", json!({"name": "Total"})).expect("content-no-op update");
+    s.execute("dataModel.setFormat", json!({"name": "Total", "preset": "percent"})).expect("reacquires the snapshot");
+    assert_eq!(
+        s.groups.iter().find(|g| g.id == group.id).unwrap().dax_revision_start,
+        Some(1),
+        "the first revision marker must survive reacquiring the snapshot"
+    );
+    s.group_rollback(group).unwrap();
+}
+
 /// A paste dependency inherited on another workbook is carried to later exports, and pending
 /// while the source group stays open.
 #[test]
