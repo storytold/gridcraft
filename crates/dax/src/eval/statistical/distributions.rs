@@ -1003,16 +1003,34 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     }
     // Center around an observation origin before averaging: large common offsets otherwise round
     // the predictor mean and corrupt every centered cross-product. Fall back to zero origin for
-    // an axis whose subtraction would overflow.
+    // an axis whose subtraction would overflow. The subtraction residuals are kept so the mean
+    // still contains terms the rounded shift loses (`[1e16, 1, -1e16]` around origin 1).
     let x_origin: Vec<f64> = if constant { xs.iter().map(|column| observation_origin(column)).collect() } else { vec![0.0; k] };
     let y_origin = if constant { observation_origin(y) } else { 0.0 };
-    let shifted_xs: Vec<Vec<f64>> = xs.iter().zip(&x_origin).map(|(column, origin)| column.iter().map(|value| value - origin).collect()).collect();
-    let shifted_y: Vec<f64> = y.iter().map(|value| value - y_origin).collect();
+    let (shifted_xs, x_errors): (Vec<Vec<f64>>, Vec<Vec<f64>>) = xs
+        .iter()
+        .zip(&x_origin)
+        .map(|(column, origin)| {
+            let mut shifted = Vec::with_capacity(column.len());
+            let mut errors = Vec::with_capacity(column.len());
+            for &value in column {
+                let (difference, error) = two_diff(value, *origin);
+                shifted.push(difference);
+                errors.push(error);
+            }
+            (shifted, errors)
+        })
+        .unzip();
+    let (shifted_y, y_errors): (Vec<f64>, Vec<f64>) = y.iter().map(|&value| two_diff(value, y_origin)).unzip();
     let xs = shifted_xs.as_slice();
     let y = shifted_y.as_slice();
     let nf = n as f64;
-    let x_bar: Vec<f64> = if constant { xs.iter().map(|column| mean_without_overflow(column, nf)).collect() } else { vec![0.0; k] };
-    let y_bar = if constant { mean_without_overflow(y, nf) } else { 0.0 };
+    let x_bar: Vec<f64> = if constant {
+        xs.iter().zip(&x_errors).map(|(column, errors)| mean_without_overflow(column, nf) + mean_without_overflow(errors, nf)).collect()
+    } else {
+        vec![0.0; k]
+    };
+    let y_bar = if constant { mean_without_overflow(y, nf) + mean_without_overflow(&y_errors, nf) } else { 0.0 };
     let magnitudes: Vec<f64> = xs
         .iter()
         .enumerate()
@@ -1869,6 +1887,15 @@ fn ln1p_minus_x(x: f64) -> f64 {
         sum = next;
     }
     sum
+}
+
+/// Exact difference and the residual the rounded subtraction lost (`value - origin ≈ difference +
+/// error`), so a shifted mean can recover terms a large common offset rounds away.
+fn two_diff(value: f64, origin: f64) -> (f64, f64) {
+    let difference = value - origin;
+    let bb = difference - value;
+    let error = (value - (difference - bb)) - (origin + bb);
+    (difference, error)
 }
 
 /// A central observation origin: the column median, falling back to zero when subtracting it

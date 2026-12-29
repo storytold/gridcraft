@@ -478,29 +478,42 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
         });
     }
     // Multi-hop chains use one breadth-first walk over the table graph, so each table is reached
-    // once and shared suffixes cannot multiply the work exponentially. Every edge that reaches
-    // the target from a reached table is kept, so alternative chains remain available.
-    let mut visited = vec![false; model.tables.len()];
-    let mut parents: Vec<Option<(usize, RelatedHop)>> = vec![None; model.tables.len()];
+    // once. Every shortest-path edge into a reached table is kept, so alternative chains that
+    // converge before the target remain available.
+    let mut depth: Vec<Option<usize>> = vec![None; model.tables.len()];
+    let mut parents: Vec<Vec<(usize, RelatedHop)>> = vec![Vec::new(); model.tables.len()];
     let mut target_parents: Vec<(usize, RelatedHop)> = Vec::new();
     let mut queue: VecDeque<usize> = VecDeque::new();
-    if let Some(entry) = visited.get_mut(base) {
-        *entry = true;
+    if let Some(entry) = depth.get_mut(base) {
+        *entry = Some(0);
     }
     for (index, relationship) in model.relationships.iter().enumerate() {
         let Some((next, from_key_name, to_key_name, reverse)) = directed_hop(model, relationship, index, base, filters) else { continue };
-        if next == target || visited.get(next).copied().unwrap_or(true) {
-            continue;
-        }
         let Some(to_key) = model.column_index(next, to_key_name) else { continue };
         let Some(from_key) = table.column_index(from_key_name) else { continue };
-        if let Some(entry) = visited.get_mut(next) {
-            *entry = true;
+        let hop = RelatedHop { relationship: index, from_key, target_table: next, target_key: to_key, reverse };
+        if next == target {
+            target_parents.push((base, hop));
+            continue;
         }
-        parents[next] = Some((base, RelatedHop { relationship: index, from_key, target_table: next, target_key: to_key, reverse }));
-        queue.push_back(next);
+        match depth.get(next).copied().flatten() {
+            None => {
+                if let Some(entry) = depth.get_mut(next) {
+                    *entry = Some(1);
+                }
+                parents[next].push((base, hop));
+                queue.push_back(next);
+            }
+            Some(1) => {
+                if !parents[next].iter().any(|(parent, existing)| *parent == base && existing.relationship == index && existing.reverse == reverse) {
+                    parents[next].push((base, hop));
+                }
+            }
+            Some(_) => {}
+        }
     }
     while let Some(current) = queue.pop_front() {
+        let Some(current_depth) = depth.get(current).copied().flatten() else { continue };
         for (index, relationship) in model.relationships.iter().enumerate() {
             let Some((next, from_key_name, to_key_name, reverse)) = directed_hop(model, relationship, index, current, filters) else { continue };
             let Some(to_key) = model.column_index(next, to_key_name) else { continue };
@@ -510,30 +523,64 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
                 target_parents.push((current, hop));
                 continue;
             }
-            if visited.get(next).copied().unwrap_or(true) {
-                continue;
+            match depth.get(next).copied().flatten() {
+                None => {
+                    if let Some(entry) = depth.get_mut(next) {
+                        *entry = Some(current_depth + 1);
+                    }
+                    parents[next].push((current, hop));
+                    queue.push_back(next);
+                }
+                Some(existing) if existing == current_depth + 1 => {
+                    if !parents[next]
+                        .iter()
+                        .any(|(parent, existing_hop)| *parent == current && existing_hop.relationship == index && existing_hop.reverse == reverse)
+                    {
+                        parents[next].push((current, hop));
+                    }
+                }
+                Some(_) => {}
             }
-            if let Some(entry) = visited.get_mut(next) {
-                *entry = true;
-            }
-            parents[next] = Some((current, hop));
-            queue.push_back(next);
         }
     }
     for (current, final_hop) in target_parents {
-        let mut hops = vec![final_hop];
-        let mut node = current;
-        while let Some((previous, parent_hop)) = parents.get(node).and_then(Option::as_ref) {
-            hops.push(parent_hop.clone());
-            if *previous == base {
+        if links.len() >= MAX_RELATED_CHAINS {
+            break;
+        }
+        let mut chains: Vec<Vec<RelatedHop>> = Vec::new();
+        collect_related_chains(&parents, base, current, &[final_hop], &mut chains);
+        for hops in chains {
+            if links.len() >= MAX_RELATED_CHAINS {
                 break;
             }
-            node = *previous;
+            links.push(RelatedLink { hops, target_column });
         }
-        hops.reverse();
-        links.push(RelatedLink { hops, target_column });
     }
     links
+}
+
+/// The most chains kept for one related column, so a dense graph of converging paths stays
+/// bounded while alternative routes before the target remain available.
+const MAX_RELATED_CHAINS: usize = 64;
+
+/// Enumerates every shortest-path chain from `base` to `node`, appending `suffix` (the hops already
+/// chosen, outermost last) so the collected chains run base-to-target.
+fn collect_related_chains(parents: &[Vec<(usize, RelatedHop)>], base: usize, node: usize, suffix: &[RelatedHop], out: &mut Vec<Vec<RelatedHop>>) {
+    if out.len() >= MAX_RELATED_CHAINS {
+        return;
+    }
+    if node == base {
+        out.push(suffix.iter().rev().cloned().collect());
+        return;
+    }
+    for (previous, hop) in &parents[node] {
+        let mut next = suffix.to_vec();
+        next.push(hop.clone());
+        collect_related_chains(parents, base, *previous, &next, out);
+        if out.len() >= MAX_RELATED_CHAINS {
+            return;
+        }
+    }
 }
 
 /// One eligible directed relationship hop from `current`: `(next table, from key name, to key name,
