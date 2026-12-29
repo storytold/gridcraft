@@ -290,7 +290,7 @@ fn an_empty_native_effect_list_clears_a_stored_label_shadow() {
     let stored = ChartFormat {
         data_label_options: Some(ChartDataLabels {
             text: ChartTextFormat {
-                effects: ChartEffects { outer_shadow: Some(ChartShadow::default()), ..Default::default() },
+                effects: ChartEffects { outer_shadow: Some(ChartShadow { blur: Some(3.0), ..Default::default() }), ..Default::default() },
                 ..Default::default()
             },
             ..Default::default()
@@ -304,4 +304,5 @@ fn an_empty_native_effect_list_clears_a_stored_label_shadow() {
     let back = read(&xml);
     let effects = back.format.data_label_options.as_ref().map(|options| &options.text.effects).cloned().unwrap_or_default();
     assert!(effects.is_default(), "an explicit empty effect list clears the stored shadow");
+    assert!(effects.outer_shadow.is_none(), "the non-default stored shadow is gone");
 }

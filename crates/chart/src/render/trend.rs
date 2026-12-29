@@ -72,18 +72,18 @@ pub(super) fn clip_segment(a: (f64, f64), b: (f64, f64)) -> Option<ClippedSegmen
 /// Clips a sampled polyline in plot fractions (`None` = gap) to the plot box (the unit
 /// square), returning the visible runs.
 pub(super) fn clip_unit(pts: &[Option<(f64, f64)>]) -> Vec<Vec<(f64, f64)>> {
-    const LIM: f64 = 1e9;
     let ok = |p: &(f64, f64)| p.0.is_finite() && p.1.is_finite();
-    let cl = |p: (f64, f64)| (p.0.clamp(-LIM, LIM), p.1.clamp(-LIM, LIM));
     let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut run: Vec<(f64, f64)> = Vec::new();
     for w in pts.windows(2) {
+        // Clip the finite endpoints directly: clamping them to ±1e9 first moves the intersection
+        // on tiny spans (the ratio, and so the visible slope, must be preserved).
         let seg = match w {
-            [Some(a), Some(b)] if ok(a) && ok(b) => clip_segment(cl(*a), cl(*b)),
+            [Some(a), Some(b)] if ok(a) && ok(b) => clip_segment(*a, *b),
             _ => None,
         };
         match seg {
-            Some((p, q, cut_start, cut_end)) => {
+            Some((p, q, cut_start, cut_end)) if p.0.is_finite() && p.1.is_finite() && q.0.is_finite() && q.1.is_finite() => {
                 if cut_start || run.is_empty() {
                     if run.len() >= 2 {
                         runs.push(std::mem::take(&mut run));
@@ -96,7 +96,7 @@ pub(super) fn clip_unit(pts: &[Option<(f64, f64)>]) -> Vec<Vec<(f64, f64)>> {
                     runs.push(std::mem::take(&mut run));
                 }
             }
-            None => {
+            _ => {
                 if run.len() >= 2 {
                     runs.push(std::mem::take(&mut run));
                 }

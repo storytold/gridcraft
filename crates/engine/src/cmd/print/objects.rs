@@ -196,7 +196,15 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     }
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
-        if !visible(r) {
+        // A horizontal or vertical line preset is anchored with a zero side; its stroke still
+        // prints, so require only a positive extent along one axis.
+        let line_like = shp.kind == ShapeKind::Line;
+        let on_page = if line_like {
+            r.2 >= 0.0 && r.3 >= 0.0 && (r.2 > 0.0 || r.3 > 0.0) && r.0 < sx1 && r.0 + r.2 > sx0 && r.1 < sy1 && r.1 + r.3 > sy0
+        } else {
+            visible(r)
+        };
+        if !on_page {
             continue;
         }
         let (x, y, w, h) = place(r);

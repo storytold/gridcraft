@@ -1390,7 +1390,8 @@ fn move_chart_label(app: &mut SheetApp, sh: &Sheet, drag: &Drag, p: Pos2) -> boo
         format.trendline_label_position = Some(new);
     }
     let before = app.session.active().map(|d| d.revision);
-    if app.run("chart.set", json!({"chart": id, "format": format})).is_err() {
+    if let Err(e) = app.run("chart.set", json!({"chart": id, "format": format})) {
+        app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
         return false;
     }
     // Coalesce only when nothing else ran since this drag's previous step: an independent

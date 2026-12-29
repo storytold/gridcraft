@@ -198,32 +198,31 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             let gridline_stroke = |val: bool| {
                 role_axis(val).and_then(|axis| axis.child("majorGridlines")).map(|grid| {
                     let sp = grid.child("spPr");
-                    let mut surface = crate::chart::read_surface(sp);
+                    let ln = sp.and_then(|sp| sp.path(&["ln"]));
+                    let surface = crate::chart::read_surface(sp);
                     let hidden = sp.is_some_and(|sp| sp.path(&["ln", "noFill"]).is_some());
-                    if !hidden && !sp.is_some_and(|sp| sp.path(&["ln", "solidFill", "srgbClr"]).is_some()) {
-                        surface.border = None;
-                    }
-                    if surface.border == Some([191, 191, 191, 255]) {
-                        surface.border = None;
-                    }
-                    if surface.border_width == Some(0.75) {
-                        surface.border_width = None;
-                    }
-                    (hidden, gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width })
+                    // Explicitly stated values replace the stored stroke; the writer's default
+                    // grey/0.75 pt normalizes to no override, matching the default-free storing.
+                    let color = ln.and_then(|ln| ln.child("solidFill")).map(|_| surface.border.filter(|color| *color != [191, 191, 191, 255]));
+                    let width = ln.and_then(|ln| ln.attr("w")).and_then(|value| value.parse::<f32>().ok()).map(|width| {
+                        let width = width / 12700.0;
+                        (width != 0.75).then_some(width)
+                    });
+                    (hidden, color, width)
                 })
             };
-            let merge_stroke = |stored: &gridcraft_model::ChartStroke, native: Option<(bool, gridcraft_model::ChartStroke)>| {
+            let merge_stroke = |stored: &gridcraft_model::ChartStroke, native: Option<NativeGridline>| {
                 let mut stroke = stored.clone();
-                if let Some((hidden, style)) = native {
+                if let Some((hidden, color, width)) = native {
                     if hidden {
                         // `noFill` only hides the line: keep the stored colour.
                         stroke.width = Some(0.0);
                     } else {
-                        if let Some(color) = style.color {
-                            stroke.color = Some(color);
+                        if let Some(color) = color {
+                            stroke.color = color;
                         }
-                        if let Some(width) = style.width {
-                            stroke.width = Some(width);
+                        if let Some(width) = width {
+                            stroke.width = width;
                         }
                     }
                 }
@@ -795,6 +794,10 @@ fn data_labels_xml(ch: &Chart) -> String {
     s.push_str("</cx:dataLabels>");
     s
 }
+
+/// A native gridline stroke: whether it is hidden, plus the explicitly stated colour and width
+/// (each `None` when the native element does not state it).
+type NativeGridline = (bool, Option<Option<[u8; 4]>>, Option<Option<f32>>);
 
 fn gridline_xml(stroke: &gridcraft_model::ChartStroke) -> String {
     if stroke.color.is_none() && stroke.width.is_none() {

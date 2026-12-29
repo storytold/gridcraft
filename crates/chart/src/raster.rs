@@ -630,6 +630,9 @@ fn merge_intervals(spans: &mut Vec<(f32, f32)>) {
         }
     }
     spans.truncate(write + 1);
+    // Release the capacity kept from the pre-merge extensions: the staging/carry budgets count
+    // the reduced lengths, not retained slack.
+    spans.shrink_to_fit();
 }
 
 /// Adds one horizontal span's coverage to the row accumulator.

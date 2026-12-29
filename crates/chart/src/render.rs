@@ -814,7 +814,7 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         .unwrap_or(WHITE);
     let chart_shape = effects::Shape::Rect { x: 0.0, y: 0.0, w, h };
     ctx.out.extend(effects::backdrop(&chart_shape, chart_fill, &area_style.effects));
-    ctx.fill_rect_with_effects(
+    let feathered = ctx.fill_rect_with_effects(
         Bx { x: 0.0, y: 0.0, w, h },
         area_style.picture.as_ref(),
         area_style.pattern.as_ref(),
@@ -824,6 +824,13 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         &chart_shape,
         &area_style.effects,
     );
+    // Overlays (inner shadow, soft edge) paint over the fill; a feathered fill already emitted its
+    // soft-edge bands, so only its inner-shadow overlay remains.
+    ctx.out.extend(if feathered {
+        effects::overlay_feathered(&chart_shape, &area_style.effects)
+    } else {
+        effects::overlay(&chart_shape, chart_fill, &area_style.effects)
+    });
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     if let Some(t) = chart_title(chart, &data) {

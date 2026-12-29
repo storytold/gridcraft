@@ -367,7 +367,11 @@ fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate
     if chart.data_labels {
         elements.push(ChartElement::DataLabels);
     }
-    if chart.series.iter().any(|series| series.trendlines.iter().any(|trend| trend.display_equation || trend.display_r_squared)) {
+    if chart.series.iter().any(|series| {
+        series.trendlines.iter().any(|trend| {
+            (trend.display_equation || trend.display_r_squared) && !matches!(trend.kind, gridcraft_engine::model::TrendlineKind::MovingAverage(_))
+        })
+    }) {
         elements.push(ChartElement::TrendlineText);
     }
     elements.extend((0..chart.series.len()).map(ChartElement::Series));

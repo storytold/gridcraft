@@ -1430,7 +1430,7 @@ fn apply_group_points(
 }
 
 /// Overlays one native axis's explicit options over the extension's stored axis options.
-fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool, pictures: PictureLookup<'_>) {
+fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool, _pictures: PictureLookup<'_>) {
     let options = if x { &mut format.x_axis } else { &mut format.y_axis };
     if let Some(scale) = a.child("scaling") {
         options.minimum = scale.child_val("min").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).or(options.minimum);
@@ -1457,16 +1457,17 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
     }
     // The extension is a fallback: only what a native `a:ln` states replaces the stored axis line.
     if let Some(ln) = a.path(&["spPr", "ln"]) {
-        let surface = read_surface_with(a.child("spPr"), pictures);
         if ln.child("noFill").is_some() {
             // `noFill` hides the line without changing its colour: keep the stored colour.
             options.line.width = Some(0.0);
         } else {
-            if let Some(color) = surface.border.filter(|color| *color != [217, 217, 217, 255]) {
-                options.line.color = Some(color);
+            // Only what the native `a:ln` explicitly states replaces the stored stroke; the
+            // default grey stroke itself normalizes back to no stored colour override.
+            if let Some(fill) = ln.child("solidFill") {
+                options.line.color = read_rgba(fill).filter(|color| *color != [217, 217, 217, 255]);
             }
-            if let Some(width) = surface.border_width {
-                options.line.width = Some(width);
+            if let Some(width) = ln.attr("w").and_then(|value| value.parse::<f32>().ok()) {
+                options.line.width = Some(width / 12700.0);
             }
         }
     }
@@ -1477,22 +1478,23 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
 }
 
 /// The native gridline stroke, assigned by the axis' drawn position (bottom/top → vertical).
-fn read_gridline_stroke(format: &mut gridcraft_model::ChartFormat, a: &El, bottom: bool, pictures: PictureLookup<'_>) {
-    if let Some(grid) = a.child("majorGridlines") {
-        let sp = grid.child("spPr");
-        let surface = read_surface_with(sp, pictures);
-        let target = if bottom { &mut format.vertical_gridline } else { &mut format.horizontal_gridline };
-        if sp.and_then(|sp| sp.path(&["ln", "noFill"])).is_some() {
-            // `noFill` hides the gridline without changing its colour: keep the stored colour.
-            target.width = Some(0.0);
-            return;
-        }
-        if let Some(color) = surface.border.filter(|color| *color != [217, 217, 217, 255]) {
-            target.color = Some(color);
-        }
-        if let Some(width) = surface.border_width.filter(|width| *width != 1.0) {
-            target.width = Some(width);
-        }
+fn read_gridline_stroke(format: &mut gridcraft_model::ChartFormat, a: &El, bottom: bool, _pictures: PictureLookup<'_>) {
+    let Some(grid) = a.child("majorGridlines") else { return };
+    let Some(ln) = grid.path(&["spPr", "ln"]) else { return };
+    let target = if bottom { &mut format.vertical_gridline } else { &mut format.horizontal_gridline };
+    if ln.child("noFill").is_some() {
+        // `noFill` hides the gridline without changing its colour: keep the stored colour.
+        target.width = Some(0.0);
+        return;
+    }
+    // An explicitly stated value replaces the stored stroke even when it equals the default;
+    // the default grey/1 pt stroke itself normalizes back to no stored override.
+    if let Some(fill) = ln.child("solidFill") {
+        target.color = read_rgba(fill).filter(|color| *color != [217, 217, 217, 255]);
+    }
+    if let Some(width) = ln.attr("w").and_then(|value| value.parse::<f32>().ok()) {
+        let width = width / 12700.0;
+        target.width = (width != 1.0).then_some(width);
     }
 }
 
@@ -2858,6 +2860,10 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
         for point in options.points.values_mut() {
             sanitize_width(&mut point.fill.border_width);
         }
+        sanitize_text_format(&mut options.text);
+        for point in options.points.values_mut() {
+            sanitize_text_format(&mut point.text);
+        }
         options.fill.gradient = options.fill.gradient.take().and_then(|gradient| gradient.sanitized());
         options.fill.pattern = options.fill.pattern.take().and_then(|pattern| pattern.sanitized());
         options.fill.picture = options.fill.picture.take().and_then(|picture| picture.sanitized());
@@ -2888,8 +2894,10 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
         sanitize_effects(&mut style.effects);
         if let Some(labels) = style.data_labels.as_mut() {
             sanitize_width(&mut labels.fill.border_width);
+            sanitize_text_format(&mut labels.text);
             for point in labels.points.values_mut() {
                 sanitize_width(&mut point.fill.border_width);
+                sanitize_text_format(&mut point.text);
             }
         }
         style.marker_size = style.marker_size.filter(|value| value.is_finite() && (2.0..=72.0).contains(value));
@@ -2936,6 +2944,13 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
             || style.caps.is_some()
             || style.fill_choice.is_some()
     });
+}
+
+/// Clamps a nested text format to the validator's limits (1..=144 pt, font names up to 256
+/// bytes), so an imported label block never carries values `chart.set` would reject.
+fn sanitize_text_format(text: &mut gridcraft_model::ChartTextFormat) {
+    text.size = text.size.filter(|size| size.is_finite()).map(|size| size.clamp(1.0, 144.0));
+    text.name = text.name.take().filter(|name| name.len() <= 256);
 }
 
 /// Visits every picture slot the native writer can omit from a classic chart part, keyed by the
@@ -3011,10 +3026,10 @@ impl<'de> serde::Deserialize<'de> for JsonStringLen {
                 f.write_str("a JSON value")
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(JsonStringLen(v.len()))
+                Ok(JsonStringLen(base64_decoded_len(v)))
             }
             fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(JsonStringLen(v.len()))
+                Ok(JsonStringLen(base64_decoded_len(&v)))
             }
             fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
                 Ok(JsonStringLen(0))
@@ -3124,15 +3139,25 @@ impl<'de> serde::Deserialize<'de> for InlineDataScan {
     }
 }
 
-/// Base64 characters of every non-empty `data` string value in the extension JSON, using serde's
-/// decoded keys so an escaped key (`"d\u0061ta"`) cannot hide a payload.
+/// Decoded bytes a base64 string value stands for (valid base64; padding removes 1–2 bytes).
+fn base64_decoded_len(s: &str) -> usize {
+    if s.is_empty() {
+        return 0;
+    }
+    let pad = s.as_bytes().iter().rev().take_while(|&&c| c == b'=').take(2).count();
+    (s.len() / 4 * 3).saturating_sub(pad)
+}
+
+/// Decoded picture bytes of every `data` string value in the extension JSON, using serde's decoded
+/// keys so an escaped key (`"d\u0061ta"`) cannot hide a payload, and accounting for base64 padding
+/// so `"QQ=="` counts as one byte, not three.
 fn inline_picture_data_len(json: &str) -> Option<usize> {
     serde_json::from_str::<InlineDataScan>(json).ok().map(|scan| scan.0)
 }
 
 /// Whether the extension's inline picture payload decodes within `limit` bytes.
 fn inline_picture_within(json: &str, limit: usize) -> bool {
-    inline_picture_data_len(json).is_some_and(|len| len.saturating_mul(3) / 4 <= limit)
+    inline_picture_data_len(json).is_some_and(|len| len <= limit)
 }
 
 pub(crate) fn read_custom_format(root: &El, pictures: PictureLookup<'_>) -> Option<gridcraft_model::ChartFormat> {
@@ -4793,17 +4818,20 @@ mod marker_safety_tests {
 
     #[test]
     fn inline_picture_data_is_bounded_before_decoding() {
-        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"AQID","mime":"image/png"}}}"#), Some(4));
-        assert_eq!(inline_picture_data_len(r#"{ "data" : "AQID" }"#), Some(4), "whitespace cannot hide an inline payload");
+        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"AQID","mime":"image/png"}}}"#), Some(3));
+        assert_eq!(inline_picture_data_len(r#"{ "data" : "AQID" }"#), Some(3), "whitespace cannot hide an inline payload");
         assert_eq!(
             inline_picture_data_len(r#"{"chart_area":{"picture":{"d\u0061ta":"AQID"}}}"#),
-            Some(4),
+            Some(3),
             "an escaped key cannot hide an inline payload"
         );
+        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"QQ=="}}}"#), Some(1), "base64 padding is not decoded bytes");
         assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"","mime":"image/png"}}}"#), Some(0));
         assert_eq!(inline_picture_data_len(r#"{"text":{"title":{"size":12.0}}}"#), Some(0));
-        assert!(inline_picture_within(r#"{"chart_area":{"picture":{"data":"AQID"}}}"#, 3), "4 base64 chars decode to 3 bytes");
+        assert!(inline_picture_within(r#"{"chart_area":{"picture":{"data":"AQID"}}}"#, 3), "AQID decodes to 3 bytes");
         assert!(!inline_picture_within(r#"{"chart_area":{"picture":{"data":"AQID"}}}"#, 2), "an oversized inline payload is refused");
+        assert!(inline_picture_within(r#"{"chart_area":{"picture":{"data":"QQ=="}}}"#, 1), "QQ== decodes to 1 byte");
+        assert!(!inline_picture_within(r#"{"chart_area":{"picture":{"data":"QQ=="}}}"#, 0), "padding must not overcount");
         assert!(!inline_picture_within(r#"{"chart_area":{"picture":{"d\u0061ta":"AQID"}}}"#, 2), "escaped keys share the bound");
     }
 

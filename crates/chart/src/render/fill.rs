@@ -97,15 +97,42 @@ pub(crate) fn area_bands(top: &[[f32; 2]], base: &[[f32; 2]], gradient: &ChartGr
         let fill = color_at(&stops, ((t0 + t1) * 0.5 - lo) / (hi - lo));
         for w in idx.windows(2) {
             let (ia, ib) = (w[0], w[1]);
-            let quad = [top[ia], top[ib], base[ib], base[ia]];
-            let mut poly = clip(&quad, dir, t0, true);
-            poly = clip(&poly, dir, t1, false);
-            if poly.len() >= 3 {
-                out.push(Prim::Polygon { pts: poly, fill, stroke: None });
+            let (ta, tb, ba, bb) = (top[ia], top[ib], base[ia], base[ib]);
+            // A strip whose top crosses its base is a bowtie: clipping that quad can give a
+            // non-convex polygon. Split it at the crossing into two triangles first (each convex),
+            // so every clipped band stays convex for the screen mesh.
+            let mut pieces: Vec<[[f32; 2]; 3]> = Vec::with_capacity(2);
+            if let Some(x) = strip_cross(ta, tb, ba, bb) {
+                pieces.push([ta, x, ba]);
+                pieces.push([tb, x, bb]);
+            } else {
+                pieces.push([ta, tb, bb]);
+                pieces.push([ta, bb, ba]);
+            }
+            for piece in pieces {
+                let mut poly = clip(&piece, dir, t0, true);
+                poly = clip(&poly, dir, t1, false);
+                if poly.len() >= 3 {
+                    out.push(Prim::Polygon { pts: poly, fill, stroke: None });
+                }
             }
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Where the top segment `a`–`b` properly crosses the base segment `c`–`d`.
+fn strip_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> Option<[f32; 2]> {
+    let r = [b[0] - a[0], b[1] - a[1]];
+    let s = [d[0] - c[0], d[1] - c[1]];
+    let den = r[0] * s[1] - r[1] * s[0];
+    if den.abs() <= EPS {
+        return None;
+    }
+    let q = [c[0] - a[0], c[1] - a[1]];
+    let t = (q[0] * s[1] - q[1] * s[0]) / den;
+    let u = (q[0] * r[1] - q[1] * r[0]) / den;
+    (t > EPS && t < 1.0 - EPS && u > EPS && u < 1.0 - EPS).then(|| [a[0] + t * r[0], a[1] + t * r[1]])
 }
 
 /// Arc segments a wedge sector is split into for banding: roughly one per 2 points of outer arc,

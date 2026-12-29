@@ -68,7 +68,9 @@ impl Scale {
             if v <= 0.0 {
                 return f32::NAN;
             }
-            let f = ((v.log10() - self.min.log10()) / (self.max.log10() - self.min.log10())).clamp(-0.5, 1.5) as f32;
+            // Ratio logs keep precision for close large bounds whose separate log10 values round
+            // to the same number.
+            let f = (log_frac(v, self.min, self.max)).clamp(-0.5, 1.5) as f32;
             return if self.reversed { 1.0 - f } else { f };
         }
         let span = self.max - self.min;
@@ -89,7 +91,7 @@ impl Scale {
             if !(v > 0.0 && self.min > 0.0 && self.max > self.min && v.is_finite()) {
                 return f64::NAN;
             }
-            let f = (v.log10() - self.min.log10()) / (self.max.log10() - self.min.log10());
+            let f = log_frac(v, self.min, self.max);
             return if self.reversed { 1.0 - f } else { f };
         }
         let span = self.max - self.min;
@@ -99,6 +101,14 @@ impl Scale {
         let f = (v - self.min) / span;
         if self.reversed { 1.0 - f } else { f }
     }
+}
+
+/// Position of `v` on the logarithmic axis from `min` to `max`, computed from the ratio logs so
+/// bounds whose individual `log10` values round together (1e20 and 1.0000000000000002e20) still
+/// give finite, distinct fractions.
+fn log_frac(v: f64, min: f64, max: f64) -> f64 {
+    let span = (max / min).log10();
+    if span.is_finite() && span > 0.0 { (v / min).log10() / span } else { (v.log10() - min.log10()) / (max.log10() - min.log10()) }
 }
 
 pub(crate) fn clean(v: f64) -> f64 {

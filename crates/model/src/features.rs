@@ -1383,7 +1383,7 @@ impl ChartFormat {
         // fills; Automatic (`fill_choice == None`) keeps inheriting them.
         // The chart-wide role's own explicit choice is inherited by the child roles first.
         let (base_color, base_gradient, base_pattern, base_picture) = match base.fill_choice {
-            Some(ChartTextFill::None) => (base.color.or(Some([0, 0, 0, 0])), None, None, None),
+            Some(ChartTextFill::None) => (Some([0, 0, 0, 0]), None, None, None),
             Some(ChartTextFill::Solid) => (base.color, None, None, None),
             None => (base.color, base.gradient, base.pattern, base.picture),
         };
@@ -1392,7 +1392,7 @@ impl ChartFormat {
         let (color, gradient, pattern, picture) = match local.fill_choice {
             // No Fill paints nothing: keep the local (transparent) colour rather than letting
             // the renderer fall back to its default text colour.
-            Some(ChartTextFill::None) => (local.color.or(Some([0, 0, 0, 0])), None, None, None),
+            Some(ChartTextFill::None) => (Some([0, 0, 0, 0]), None, None, None),
             Some(ChartTextFill::Solid) => (local.color.or(base_color), None, None, None),
             None if local.picture.is_some() => (local.color.or(base_color), None, None, local.picture),
             None if local.pattern.is_some() => (local.color.or(base_color), None, local.pattern, None),

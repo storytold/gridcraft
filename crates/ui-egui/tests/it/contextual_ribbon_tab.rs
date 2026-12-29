@@ -515,7 +515,7 @@ fn button_rect(h: &Harness, label: &str) -> egui::Rect {
 
 /// The union of a split button's main half and its arrow.
 fn split_rect(h: &Harness, label: &str) -> egui::Rect {
-    button_rect(h, label).union(button_rect(h, &format!("{label} options")))
+    button_rect(h, label).union(button_rect(h, &format!("{label} Options")))
 }
 
 #[test]

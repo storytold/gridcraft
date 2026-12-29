@@ -127,6 +127,8 @@ pub(super) struct PictureCache {
     limit: usize,
     /// Picture pixels (resampling + masking work) the document may still prepare, across pages.
     work_left: u64,
+    /// Chart pictures skipped because the preparation allowance was exhausted.
+    omitted: usize,
 }
 
 const MAX_DECODED_PICTURE_BYTES: usize = 128 * 1024 * 1024;
@@ -136,7 +138,14 @@ const MAX_PREPARED_PICTURE_PIXELS: u64 = 128 * 1024 * 1024;
 
 impl Default for PictureCache {
     fn default() -> Self {
-        Self { entries: HashMap::new(), oversized: None, bytes: 0, limit: MAX_DECODED_PICTURE_BYTES, work_left: MAX_PREPARED_PICTURE_PIXELS }
+        Self {
+            entries: HashMap::new(),
+            oversized: None,
+            bytes: 0,
+            limit: MAX_DECODED_PICTURE_BYTES,
+            work_left: MAX_PREPARED_PICTURE_PIXELS,
+            omitted: 0,
+        }
     }
 }
 
@@ -389,6 +398,12 @@ fn draw_chart_picture(
     }
     let pixels = u64::from(tw).saturating_mul(u64::from(th));
     if pixels > cache.work_left {
+        // The preparation allowance is a deliberate bound; report the first omission so the
+        // exported document is not silently incomplete.
+        if cache.omitted == 0 {
+            log::warn!("chart picture preparation allowance exhausted: remaining chart picture fills are omitted from the PDF export");
+        }
+        cache.omitted = cache.omitted.saturating_add(1);
         return;
     }
     let format = image::ImageFormat::from_mime_type(mime);

@@ -541,10 +541,12 @@ fn points_bounds(points: &[[f32; 2]]) -> Rect {
     points.iter().fold(Rect::NOTHING, |bounds, p| bounds.union(Rect::from_min_max(pos2(p[0], p[1]), pos2(p[0], p[1]))))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum SeriesSelectionMark {
     Shape(Rect),
     Point(Pos2),
+    /// A pie/doughnut sector outline in chart coordinates (never covers the hole).
+    Wedge(Vec<[f32; 2]>),
 }
 
 /// Returns per-datum geometry for the active series rather than one confusing frame around its
@@ -570,6 +572,17 @@ fn series_selection_marks(drawing: &Drawing, colors: &[[u8; 4]], series: usize) 
             }
             Prim::Circle { cx, cy, fill, stroke, .. } if owned || fill.is_some_and(matches) || stroke.is_some_and(|(color, _)| matches(color)) => {
                 marks.push(SeriesSelectionMark::Point(pos2(*cx, *cy)));
+            }
+            Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, fill, .. } if owned || matches(*fill) => {
+                let n = 24usize;
+                let at = |a: f32, r: f32| [cx + r * a.sin(), cy - r * a.cos()];
+                let mut pts: Vec<[f32; 2]> = (0..=n).map(|i| at(a0 + (a1 - a0) * i as f32 / n as f32, *r_outer)).collect();
+                if *r_inner > 0.0 {
+                    pts.extend((0..=n).rev().map(|i| at(a0 + (a1 - a0) * i as f32 / n as f32, *r_inner)));
+                } else {
+                    pts.push([*cx, *cy]);
+                }
+                marks.push(SeriesSelectionMark::Wedge(pts));
             }
             Prim::Polygon { pts, fill, stroke } if owned || matches(*fill) || stroke.is_some_and(|(color, _)| matches(color)) => {
                 // Small polygons are marker glyphs (triangles/diamonds); large ones are filled
@@ -616,6 +629,10 @@ fn paint_series_selection(p: &Painter, marks: &[SeriesSelectionMark], origin: Po
                 let bounds = Rect::from_center_size(center, vec2(7.0, 7.0));
                 p.rect_filled(bounds, 1.0, Color32::WHITE);
                 p.rect_stroke(bounds, 1.0, Stroke::new(1.25, accent), StrokeKind::Outside);
+            }
+            SeriesSelectionMark::Wedge(points) => {
+                let pts: Vec<Pos2> = points.iter().map(|q| pos2(origin.x + q[0] * z, origin.y + q[1] * z)).collect();
+                p.add(PathShape::closed_line(pts, Stroke::new(1.5, accent)));
             }
         }
     }

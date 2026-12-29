@@ -282,9 +282,14 @@ fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, us
     let covers = |j: usize| {
         let p = points[j];
         if strict {
-            // A region outline walks a hole's hinge vertex twice, at one and the same point. Only
-            // a vertex strictly inside the ear can block it, so the coincident pair still clips.
-            cross(pa, pb, p) > corner_tol(pa, pb, p) && cross(pb, pc, p) > corner_tol(pb, pc, p) && cross(pc, pa, p) > corner_tol(pc, pa, p)
+            // A region outline walks a hole's hinge vertex twice, at one and the same point.
+            // Coincident corner vertices are ignored, but any other vertex on or inside the
+            // closed ear blocks clipping (a hole vertex on an ear's diagonal would overlap).
+            let same = |q: [f32; 2]| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) <= 1e-12;
+            !(same(pa) || same(pb) || same(pc))
+                && cross(pa, pb, p) >= -corner_tol(pa, pb, p)
+                && cross(pb, pc, p) >= -corner_tol(pb, pc, p)
+                && cross(pc, pa, p) >= -corner_tol(pc, pa, p)
         } else {
             point_in_triangle(p, pa, pb, pc, ear_tol)
         }

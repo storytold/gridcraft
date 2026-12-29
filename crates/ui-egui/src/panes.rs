@@ -56,7 +56,7 @@ fn chart_series_controls(
             .active()
             .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.get(i).map(|series| series.values.len()).unwrap_or(0))
             .unwrap_or(0)
-            .min(u16::MAX as usize)
+            .min(usize::from(u16::MAX) + 1)
     } else {
         0
     };
@@ -1391,7 +1391,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 }
             })
             .unwrap_or(0)
-            .min(u16::MAX as usize)
+            .min(usize::from(u16::MAX) + 1)
     } else {
         0
     };

@@ -364,7 +364,11 @@ pub(crate) fn element_choices(chart: &Chart, names: &[String], translate: impl F
     if chart.data_labels {
         choices.push((ChartElement::DataLabels, translate(ChartElement::DataLabels.label())));
     }
-    if chart.series.iter().any(|series| series.trendlines.iter().any(|trend| trend.display_equation || trend.display_r_squared)) {
+    if chart.series.iter().any(|series| {
+        series.trendlines.iter().any(|trend| {
+            (trend.display_equation || trend.display_r_squared) && !matches!(trend.kind, gridcraft_engine::model::TrendlineKind::MovingAverage(_))
+        })
+    }) {
         choices.push((ChartElement::TrendlineText, translate(ChartElement::TrendlineText.label())));
     }
     for (i, series) in chart.series.iter().enumerate() {
