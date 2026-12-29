@@ -21,10 +21,21 @@ pub(super) fn theme_colors(app: &SheetApp) -> [u32; 12] {
 }
 
 /// Runs a command from a ribbon click (menu-style: no params may open a dialog).
-pub(super) fn act(app: &mut SheetApp, id: &str, params: serde_json::Value) {
-    // Ribbon items run before the grid handles focus loss in this frame.
-    if id == "edit.changeCase" && app.editor.is_some() && !app.commit_edit(0, 0, false, false) {
-        return;
+pub(super) fn act(app: &mut SheetApp, id: &str, mut params: serde_json::Value) {
+    // Ribbon items run before the grid handles focus loss. Committing a formula draft may
+    // activate its source sheet, so keep the selection where this action was invoked.
+    if id == "edit.changeCase" && app.editor.is_some() {
+        let Some((doc, sheet, range)) = app.session.active().map(|d| (d.uid, d.wb.active_sheet(), d.selection.a1())) else { return };
+        if !app.commit_edit(0, 0, false, false) || app.session.active().is_none_or(|d| d.uid != doc) {
+            return;
+        }
+        if let Some(params) = params.as_object_mut()
+            && !params.contains_key("range")
+            && !params.contains_key("cell")
+        {
+            params.entry("sheet").or_insert_with(|| sheet.into());
+            params.insert("range".into(), range.into());
+        }
     }
     app.run_or_alert(id, params);
 }
@@ -350,6 +361,40 @@ mod ribbon_control_tests {
         // Key tip: the bool still holds the current setting, so toggle it.
         assert!(checkbox_on(false, false));
         assert!(!checkbox_on(false, true));
+    }
+
+    #[test]
+    fn change_case_keeps_the_invoking_sheet_and_ranges_after_a_formula_commit() {
+        use serde_json::json;
+
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.execute("cell.set", json!({"sheet": "Sheet1", "cell": "A2", "input": "leave alone"})).unwrap();
+        session.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+        for (cell, text) in [("B1", "first"), ("D1", "second"), ("C1", "between")] {
+            session.execute("cell.set", json!({"sheet": "Other", "cell": cell, "input": text})).unwrap();
+        }
+        session.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        session.execute("selection.set", json!({"range": "A1:A2", "active": "A1"})).unwrap();
+        let mut app = SheetApp::new(session, Default::default());
+        app.begin_edit(Some("=1+1".into()), false);
+        app.session.execute("sheet.activate", json!({"sheet": "Other"})).unwrap();
+        app.session.execute("selection.set", json!({"range": "B1,D1"})).unwrap();
+
+        act(&mut app, "edit.changeCase", json!({"mode": "upper"}));
+
+        assert!(app.editor.is_none());
+        assert_eq!(app.run("cell.get", json!({"sheet": "Sheet1", "cell": "A1"})).unwrap()["value"], 2.0);
+        assert_eq!(app.run("cell.get", json!({"sheet": "Sheet1", "cell": "A2"})).unwrap()["value"], "leave alone");
+        for (cell, expected) in [("B1", "FIRST"), ("D1", "SECOND"), ("C1", "between")] {
+            assert_eq!(app.run("cell.get", json!({"sheet": "Other", "cell": cell})).unwrap()["value"], expected);
+        }
+
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.run("cell.get", json!({"sheet": "Sheet1", "cell": "A1"})).unwrap()["value"], 2.0);
+        for (cell, expected) in [("B1", "first"), ("D1", "second"), ("C1", "between")] {
+            assert_eq!(app.run("cell.get", json!({"sheet": "Other", "cell": cell})).unwrap()["value"], expected);
+        }
     }
 
     #[test]
