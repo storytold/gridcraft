@@ -1606,3 +1606,27 @@ fn partly_missing_grouped_filter_still_hides_unselected_items_for_other_readers(
     let cleared = read_xlsx(&with_pivot(&table.replace(" h=\"1\"", ""), Some(&cache))).unwrap().0;
     assert_eq!(cleared.sheet(0).unwrap().pivots[0].filters, vec![]);
 }
+
+#[test]
+fn literal_escape_labels_from_caches_written_before_escaping_stay_literal() {
+    // GridCraft used to write cache text without escaping it, so a literal `_x0041_` is stored bare.
+    let cols = [("Tag", vec![Value::text("_x0041_"), Value::text("B")]), ("Val", vec![Value::number(1.0), Value::number(2.0)])];
+    let parts = small_pivot(&cols, |p| {
+        p.rows = vec![field("Tag")];
+        p.values = vec![PivotValue { source_col: "Val".into(), name: "Sum of Val".into(), ..PivotValue::default() }];
+        p.filters = vec![PivotFilter { source_col: "Tag".into(), selected: Some(vec!["_x0041_".into()]) }];
+    });
+    let (table, cache) = (&parts["xl/pivotTables/pivotTable1.xml"], &parts["xl/pivotCache/pivotCacheDefinition1.xml"]);
+    let read_sel = |cache: &str| read_xlsx(&with_pivot(table, Some(cache))).unwrap().0.sheet(0).unwrap().pivots[0].filters[0].selected.clone();
+    let stored = |v: &str| cache.replace("_x005F_x0041_", v);
+    assert!(cache.contains("<s v=\"_x005F_x0041_\"/>"), "{cache}");
+
+    assert_eq!(read_sel(cache), Some(vec!["_x0041_".into()]));
+    assert_eq!(read_sel(&stored("_x0041_")), Some(vec!["_x0041_".into()]));
+    // Escapes that GridCraft or an app saving its cache again writes are still decoded.
+    assert_eq!(read_sel(&stored("a_x0000_b")), Some(vec!["a\0b".into()]));
+    assert_eq!(read_sel(&stored("a_x000a_b")), Some(vec!["a\nb".into()]));
+    assert_eq!(read_sel(&stored("_x005f_x0041_")), Some(vec!["_x0041_".into()]));
+    // Another app's cache follows the file format.
+    assert_eq!(read_sel(&stored("_x0041_").replace("refreshedBy=\"GridCraft\"", "refreshedBy=\"Someone\"")), Some(vec!["A".into()]));
+}

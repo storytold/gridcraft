@@ -1,7 +1,7 @@
 use super::{
     CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_GC_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError,
     MAX_FIELDS, MAX_ITEMS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort,
-    PivotTable, PivotValue, RangeRef, VALUES_FIELD, abs_range, decode_xstring, func_caption, func_from, number_to_text, quote_sheet,
+    PivotTable, PivotValue, RangeRef, VALUES_FIELD, abs_range, decode_xstring, encode_xstring, func_caption, func_from, number_to_text, quote_sheet,
     serial_from_iso_ymd,
 };
 
@@ -118,7 +118,7 @@ impl CachesIn {
 /// Most data connections read from `xl/connections.xml`.
 const MAX_CONNECTIONS: usize = 100_000;
 
-fn item_label_el(e: &El, sys: DateSystem) -> String {
+fn item_label_el(e: &El, sys: DateSystem, by_gridcraft: bool) -> String {
     let v = e.attr("v").unwrap_or("");
     match e.name.as_str() {
         "m" => "(blank)".into(),
@@ -128,7 +128,13 @@ fn item_label_el(e: &El, sys: DateSystem) -> String {
         "d" => crate::sheet_read::parse_iso_datetime_with(v, |y, m, d| serial_from_iso_ymd(sys, y, m, d))
             .map(number_to_text)
             .unwrap_or_else(|| v.to_string()),
-        _ => decode_xstring(v),
+        _ => {
+            let text = decode_xstring(v);
+            // GridCraft used to write this text unescaped. It escapes only control characters and the
+            // `_` of a literal escape, so any other escape in its caches (`_x0041_`) is literal text.
+            let literal = by_gridcraft && !text.contains(char::is_control) && !encode_xstring(&text).eq_ignore_ascii_case(v);
+            if literal { v.to_string() } else { text }
+        }
     }
 }
 
@@ -198,11 +204,13 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
         }
     };
     let sys = cx.date_system;
+    let by_gridcraft = x.attr("refreshedBy") == Some("GridCraft");
     let mut fields = Vec::new();
     let mut truncated = false;
     if let Some(cf) = x.child("cacheFields") {
         for f in capped(cf.kids("cacheField"), &mut truncated) {
-            let items = f.child("sharedItems").map(|si| si.children.iter().map(|e| item_label_el(e, sys)).collect()).unwrap_or_default();
+            let items =
+                f.child("sharedItems").map(|si| si.children.iter().map(|e| item_label_el(e, sys, by_gridcraft)).collect()).unwrap_or_default();
             let group = f.child("fieldGroup").map(|g| {
                 let base = g.attr_u32("base").map(|b| b as usize);
                 let by = match g.child("rangePr").map(|r| r.attr("groupBy").unwrap_or("range")) {
@@ -212,7 +220,8 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
                     Some("days") => Some(PivotDateGroup::Days),
                     _ => None,
                 };
-                let gi = g.child("groupItems").map(|gi| gi.children.iter().map(|e| item_label_el(e, sys)).collect()).unwrap_or_default();
+                let gi =
+                    g.child("groupItems").map(|gi| gi.children.iter().map(|e| item_label_el(e, sys, by_gridcraft)).collect()).unwrap_or_default();
                 (base, by, gi)
             });
             fields.push(FieldIn {
