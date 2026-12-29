@@ -421,8 +421,10 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 if !magnitude.is_finite() || magnitude == 0.0 {
                     return Err(EvalError::new(format!("{name} result is not a finite number")));
                 }
-                // A power of two divides every binary64 value exactly.
-                let unit = 2f64.powi(magnitude.log2().floor() as i32);
+                // A power of two divides every binary64 value exactly. Cap the exponent so
+                // rounding log2(f64::MAX) to 1024 cannot produce an infinite unit.
+                let exponent = magnitude.log2().floor().min(1023.0) as i32;
+                let unit = 2f64.powi(exponent);
                 let scaled_mean = numbers.iter().map(|number| (number / unit) / count).sum::<f64>();
                 let residual = |number: &f64| (number / unit) - scaled_mean;
                 let scale = max_abs(&numbers, &|number| residual(number));

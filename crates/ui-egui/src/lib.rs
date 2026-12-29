@@ -252,6 +252,17 @@ pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::Autom
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
 
+/// One document's revision, history lengths and model generation for attribution caching.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AttributionState {
+    pub(crate) uid: u64,
+    pub(crate) revision: u64,
+    pub(crate) undo: usize,
+    pub(crate) redo: usize,
+    pub(crate) generation: u64,
+}
+
 pub struct SheetApp {
     pub session: Session,
     pub ui: UiState,
@@ -317,6 +328,10 @@ pub struct SheetApp {
     /// transferred to the destination document when binding occurs.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_model_pending: Option<(std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>, u64)>,
+    /// Document revision, history lengths and model generation when publication attribution was
+    /// last revalidated, so unchanged frames do not rehash preserved workbook parts.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) attribution_revalidated: Option<Vec<AttributionState>>,
     /// Agent folders for dialog values set by an agent, keyed by the dialog instance's identity;
     /// committing a model command from that dialog keeps the agent's write confinement.
     #[cfg(not(target_arch = "wasm32"))]

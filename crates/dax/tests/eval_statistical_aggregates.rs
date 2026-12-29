@@ -312,6 +312,11 @@ fn variance_handles_alternating_large_and_tiny_residuals() {
                 columns: vec![column("Value", "Double")],
                 rows: vec![vec![Scalar::Decimal(-1.7e308)], vec![Scalar::Decimal(1.7e308)]],
             },
+            ModelTable {
+                name: "MaxFinite".into(),
+                columns: vec![column("Value", "Double")],
+                rows: vec![vec![Scalar::Decimal(-f64::MAX)], vec![Scalar::Decimal(f64::MAX)]],
+            },
         ],
         relationships: vec![],
         measures: vec![],
@@ -362,6 +367,14 @@ fn variance_handles_alternating_large_and_tiny_residuals() {
         assert_relative(expression, 1.7e308);
     }
     for expression in ["STDEV.S(Extreme[Value])", "STDEVX.S(Extreme, Extreme[Value])", "VAR.P(Extreme[Value])", "VARX.P(Extreme, Extreme[Value])"] {
+        assert!(eval_in_model(&model, expression).is_err(), "{expression} should reject an unrepresentable result");
+    }
+    // At f64::MAX, log2 rounds to 1024; the capped scale must keep STDEV.P finite.
+    assert_relative("STDEV.P(MaxFinite[Value])", f64::MAX);
+    assert_relative("STDEVX.P(MaxFinite, MaxFinite[Value])", f64::MAX);
+    for expression in
+        ["VAR.P(MaxFinite[Value])", "VARX.P(MaxFinite, MaxFinite[Value])", "STDEV.S(MaxFinite[Value])", "STDEVX.S(MaxFinite, MaxFinite[Value])"]
+    {
         assert!(eval_in_model(&model, expression).is_err(), "{expression} should reject an unrepresentable result");
     }
 }

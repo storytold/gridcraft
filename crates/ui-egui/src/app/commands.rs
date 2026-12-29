@@ -34,7 +34,6 @@ impl SheetApp {
                 {
                     self.agent_model_roots.insert(uid, roots.clone());
                     self.agent_model_changed.insert(uid, self.session.dax_model_generation());
-                    self.agent_model_published.remove(&uid);
                     self.agent_model_pending = None;
                 } else {
                     self.agent_model_pending = Some((roots, self.session.dax_model_generation()));

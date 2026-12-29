@@ -722,7 +722,6 @@ fn mark_model_changes(app: &mut SheetApp, before_revision: u64, roots: &std::syn
     {
         app.agent_model_roots.insert(uid, roots.clone());
         app.agent_model_changed.insert(uid, generation);
-        app.agent_model_published.remove(&uid);
         app.agent_model_pending = None;
     } else {
         app.agent_model_pending = Some((roots.clone(), generation));
@@ -794,7 +793,6 @@ impl SheetApp {
             {
                 self.agent_model_roots.insert(uid, roots);
                 self.agent_model_changed.insert(uid, generation);
-                self.agent_model_published.remove(&uid);
                 self.agent_model_pending = None;
             }
         }
@@ -812,6 +810,21 @@ impl SheetApp {
     /// state or restorable from undo/redo history, and keeps `agent_model_roots` only while a
     /// model attribution remains. Direct workbook confinement in `agent_changed` is untouched.
     pub(crate) fn revalidate_model_attribution(&mut self) {
+        let signature: Vec<crate::AttributionState> = self
+            .session
+            .documents()
+            .iter()
+            .map(|doc| crate::AttributionState {
+                uid: doc.uid,
+                revision: doc.revision,
+                undo: doc.undo.len(),
+                redo: doc.redo.len(),
+                generation: self.session.dax_model_generation(),
+            })
+            .collect();
+        if self.attribution_revalidated.as_ref() == Some(&signature) {
+            return;
+        }
         let stale: Vec<u64> = self
             .agent_model_published
             .iter()
@@ -829,6 +842,7 @@ impl SheetApp {
         let published = &self.agent_model_published;
         self.agent_model_roots
             .retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid) && (model_changed.contains_key(uid) || published.contains_key(uid)));
+        self.attribution_revalidated = Some(signature);
     }
 
     /// Releases agent ownership once the saved workbook actually contains the published model
