@@ -60,7 +60,7 @@ type NamedKey = (CacheKey, String);
 
 /// A filter field's `VALUES(Table[Column])` members read model data, which a cell edit can change,
 /// so they also take the document revision: (uid, revision, model hash, field reference).
-type MemberKey = (u64, u64, u64, String);
+type MemberKey = (u64, u64, u64, u64, String);
 
 /// Where a field sits in the report.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1554,7 +1554,7 @@ fn members(app: &mut SheetApp, state: &mut State, key: CacheKey, reference: &str
     // The members are model data (`DataModel::tables[..].rows`), which a cell edit can change: the
     // cache takes the revision as well as the model's contents.
     let revision = app.session.active().map_or(0, |doc| doc.revision);
-    let named: MemberKey = (key.uid, revision, key.model, reference.to_string());
+    let named: MemberKey = (key.uid, revision, app.session.dax_model_revision(), key.model, reference.to_string());
     if let Some((cached, values)) = &state.members
         && *cached == named
     {

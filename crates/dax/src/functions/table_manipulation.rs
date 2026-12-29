@@ -578,7 +578,6 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             required("Table", ParamKind::Table),
             optional("OrderBy_Expression", ParamKind::Expression),
             optional("Order", ParamKind::Number),
-            optional("Ties", ParamKind::Text),
         ],
         &[
             overload(&[ParamKind::Number, ParamKind::Number, ParamKind::Table]),
@@ -587,10 +586,9 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         ReturnType::Table,
         ITERATOR,
         "Retrieves Rows rows from a table after skipping Skip rows, ordered by the order-by \
-         expressions. Ties can be handled as Skip (ranking skips tied elements) or Dense (all \
-         tied elements count as one); the result has no guaranteed sort order. With a non-zero \
-         skip the table has to reference physical columns that carry lineage, and context \
-         transition cannot occur.",
+         expressions. It returns a fixed count rather than expanding ties; the result has no \
+         guaranteed sort order. With a non-zero skip the table has to reference physical columns \
+         that carry lineage, and context transition cannot occur.",
         &["TOPNSKIP ( 10, 20, Sales, Sales[Amount], DESC )"],
     ),
     spec(

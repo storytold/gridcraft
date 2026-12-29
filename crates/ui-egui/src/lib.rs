@@ -302,10 +302,17 @@ pub struct SheetApp {
     /// yet, so `agent_changed` keeps the provenance until a later Apply publishes the model.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_model_changed: std::collections::HashSet<u64>,
-    /// The session data model as it was when an agent's queued input last started a frame, to
-    /// attribute a model edit made by later passes of that input.
+    /// Documents whose agent model edits have been published into the workbook by Apply and are
+    /// waiting for the person's Save to release their ownership.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_model_seen: Option<gridcraft_dax::model::DataModel>,
+    pub(crate) agent_model_published: std::collections::HashSet<u64>,
+    /// Agent folders pending for a model edit made before the model was bound to any workbook;
+    /// transferred to the destination document when binding occurs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_model_pending: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    /// The session model revision seen for queued agent input, to attribute later queued edits.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_model_seen: Option<u64>,
     /// Each workbook as it was when the agent's queued input last started a frame, to see what
     /// that input changed.
     #[cfg(not(target_arch = "wasm32"))]

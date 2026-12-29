@@ -561,8 +561,9 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     if let Some(roots) = app.agent_input.clone() {
         let seen = std::mem::take(&mut app.agent_seen);
         mark_agent_changes(app, &seen, &roots);
-        if let Some(model_before) = app.agent_model_seen.take() {
-            mark_model_changes(app, Some(&model_before), &roots);
+        if let Some(model_before) = app.agent_model_seen {
+            mark_model_changes(app, model_before, &roots);
+            app.agent_model_seen = Some(app.session.dax_model_revision());
         }
         // Only a draft the input opened or changed is the agent's; a pointer move over the person's
         // open draft leaves it theirs.
@@ -594,11 +595,12 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         }
         let queued = app.synthetic.len();
         let before = workbooks(app);
-        let model_before = app.session.dax_model.clone();
+        let model_before = app.session.dax_model_revision();
         let draft_before = app.editor.as_ref().map(|e| e.text.clone());
         let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
         mark_agent_changes(app, &before, &roots);
-        mark_model_changes(app, model_before.as_ref(), &roots);
+        mark_model_changes(app, model_before, &roots);
+        app.sync_model_attribution();
         // A cell draft this request opened or changed (`ui.edit.begin`, `ui.edit.text`) is the
         // agent's, whoever commits it later. A draft the person opened stays theirs until an agent
         // request really changes it; a refused one leaves it as it was.
@@ -615,7 +617,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
             }
             app.agent_input = Some(roots.clone());
             app.agent_seen = workbooks(app);
-            app.agent_model_seen = app.session.dax_model.clone();
+            app.agent_model_seen = Some(app.session.dax_model_revision());
         }
         match outcome {
             Outcome::Done(v) => {
@@ -663,25 +665,51 @@ fn mark_agent_changes(
 /// Marks the bound document when an agent request changed the session's data model, even though
 /// the workbook itself is unchanged until a later PivotTable Apply publishes those measures.
 #[cfg(not(target_arch = "wasm32"))]
-fn mark_model_changes(
-    app: &mut SheetApp,
-    before: Option<&gridcraft_dax::model::DataModel>,
-    roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
-) {
-    if app.session.dax_model.as_ref() == before {
+fn mark_model_changes(app: &mut SheetApp, before_revision: u64, roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>) {
+    if app.session.dax_model_revision() == before_revision {
         return;
     }
-    let mut uids = Vec::new();
     if let Some(uid) = app.session.dax_model_binding
         && app.session.documents().iter().any(|d| d.uid == uid)
     {
-        uids.push(uid);
-    } else if let Some(active) = app.session.active() {
-        uids.push(active.uid);
-    }
-    for uid in uids {
         app.agent_changed.insert(uid, roots.clone());
         app.agent_model_changed.insert(uid);
+        app.agent_model_published.remove(&uid);
+    } else {
+        app.agent_model_pending = Some(roots.clone());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SheetApp {
+    /// Transfers a pending unbound-model attribution to the document that just bound it.
+    pub(crate) fn sync_model_attribution(&mut self) {
+        if let Some(roots) = self.agent_model_pending.clone()
+            && let Some(uid) = self.session.dax_model_binding
+            && self.session.documents().iter().any(|d| d.uid == uid)
+        {
+            self.agent_changed.insert(uid, roots);
+            self.agent_model_changed.insert(uid);
+            self.agent_model_published.remove(&uid);
+            self.agent_model_pending = None;
+        }
+    }
+
+    /// Releases agent ownership once the published model edits have been saved cleanly.
+    pub(crate) fn release_saved_model_attribution(&mut self) {
+        let saved: Vec<u64> = self
+            .agent_model_published
+            .iter()
+            .copied()
+            .filter(|uid| self.session.documents().iter().any(|d| d.uid == *uid && !d.is_dirty()))
+            .collect();
+        for uid in saved {
+            self.agent_model_published.remove(&uid);
+            self.agent_model_changed.remove(&uid);
+            self.agent_changed.remove(&uid);
+        }
+        let session = &self.session;
+        self.agent_model_published.retain(|uid| session.documents().iter().any(|d| d.uid == *uid));
     }
 }
 

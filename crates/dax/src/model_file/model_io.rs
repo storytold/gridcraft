@@ -606,7 +606,15 @@ const MAX_MATERIALIZED_ROWS: usize = 8 * 1024 * 1024;
 /// Upper bound on the dense relationship index bytes built for a foreign key column.
 const MAX_RELATIONSHIP_INDEX_BYTES: usize = 64 * 1024 * 1024;
 
-fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) -> Result<(Vec<Scalar>, Vec<u32>, usize, usize)> {
+/// Upper bound on string bytes materialized across all rows of a model.
+const MAX_MATERIALIZED_STRING_BYTES: usize = 64 * 1024 * 1024;
+
+fn read_column_values(
+    base: &Base<'_>,
+    column: &ColumnMeta,
+    row_count: usize,
+    string_budget: &mut usize,
+) -> Result<(Vec<Scalar>, Vec<u32>, usize, usize)> {
     if row_count > MAX_MATERIALIZED_ROWS {
         return Err(ModelFileError::TooLarge);
     }
@@ -656,16 +664,14 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
         }
         let value = match &column.encoding {
             ColumnEncoding::Value { base_id, magnitude } => {
-                let raw = (i64::from(*id) + *base_id) as f64 * *magnitude;
+                let raw_id = i64::from(*id).checked_add(*base_id).ok_or_else(|| ModelFileError::Corrupt("value-encoded id overflows".into()))?;
+                let raw = raw_id as f64 * *magnitude;
                 match kind {
                     ColumnKind::Currency => Scalar::Currency(round_currency(raw)),
                     ColumnKind::Date => Scalar::DateTime(raw),
                     ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
                     ColumnKind::Real => Scalar::Decimal(raw),
-                    _ => {
-                        let raw_id = i64::from(*id) + *base_id;
-                        Scalar::Integer(if (*magnitude - 1.0).abs() < 1.0e-9 { raw_id } else { (raw_id as f64 * *magnitude).round() as i64 })
-                    }
+                    _ => Scalar::Integer(if (*magnitude - 1.0).abs() < 1.0e-9 { raw_id } else { (raw_id as f64 * *magnitude).round() as i64 }),
                 }
             }
             ColumnEncoding::HashString { .. } => {
@@ -674,6 +680,7 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
                     .as_ref()
                     .and_then(|values| values.get(index))
                     .ok_or_else(|| ModelFileError::Corrupt(format!("string id {id} is outside the dictionary")))?;
+                *string_budget = string_budget.checked_sub(text.len()).ok_or(ModelFileError::TooLarge)?;
                 Scalar::String(text.clone())
             }
             ColumnEncoding::HashNumeric { real, .. } => {
@@ -682,7 +689,7 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
                     .as_ref()
                     .and_then(|(_, values)| values.get(index).copied())
                     .ok_or_else(|| ModelFileError::Corrupt(format!("numeric id {id} is outside the dictionary")))?;
-                hash_numeric_scalar(kind, *real, raw)
+                hash_numeric_scalar(kind, *real, raw)?
             }
             ColumnEncoding::None => Scalar::Blank,
         };
@@ -699,16 +706,23 @@ fn round_currency(value: f64) -> i64 {
 /// One hash-dictionary numeric, typed by its column. A *real* dictionary stores doubles verbatim,
 /// so a real currency entry already holds dollars; a long dictionary stores a currency in cents,
 /// which is the only case that divides by 100.
-fn hash_numeric_scalar(kind: ColumnKind, real: bool, raw: i64) -> Scalar {
+fn hash_numeric_scalar(kind: ColumnKind, real: bool, raw: i64) -> Result<Scalar> {
     let number = if real { f64::from_bits(raw as u64) } else { raw as f64 };
-    match kind {
-        ColumnKind::Currency => Scalar::Currency(round_currency(if real { number } else { number / 100.0 })),
+    let scalar = match kind {
+        ColumnKind::Currency => {
+            if real {
+                Scalar::Currency(round_currency(number))
+            } else {
+                Scalar::Currency(raw.checked_mul(100).ok_or_else(|| ModelFileError::Corrupt("currency value overflows".into()))?)
+            }
+        }
         ColumnKind::Date => Scalar::DateTime(number),
         ColumnKind::Boolean => Scalar::Boolean(if real { number != 0.0 } else { raw != 0 }),
         ColumnKind::Real => Scalar::Decimal(number),
         // A long dictionary preserves the exact integer instead of rounding through f64.
         _ => Scalar::Integer(if real { number as i64 } else { raw }),
-    }
+    };
+    Ok(scalar)
 }
 
 fn build_measures(base: &Base<'_>) -> Result<Vec<super::ModelMeasure>> {
@@ -762,6 +776,7 @@ pub fn read_model(data: &[u8]) -> Result<ModelData> {
     let layout = ModelLayout::load(&base)?;
     let order = layout.dimensions_in_order()?;
     let mut tables = Vec::new();
+    let mut string_budget = MAX_MATERIALIZED_STRING_BYTES;
     for dimension in &order {
         let Some(table) = layout.table(&dimension.id) else {
             return Err(ModelFileError::Corrupt(format!("cube dimension {} has no table metadata", dimension.id)));
@@ -776,7 +791,7 @@ pub fn read_model(data: &[u8]) -> Result<ModelData> {
             if column.row_number {
                 continue;
             }
-            let (values, ids, _, _) = read_column_values(&base, column, row_count)?;
+            let (values, ids, _, _) = read_column_values(&base, column, row_count, &mut string_budget)?;
             if column.stats.distinct_states > 0 {
                 let distinct: BTreeSet<u32> = ids.iter().copied().collect();
                 if distinct.len() > usize::try_from(column.stats.distinct_states).unwrap_or(usize::MAX) {
@@ -989,6 +1004,9 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
             .map(|info| info.attributes.iter().map(|(id, (name, _))| (id.clone(), name.clone())).collect())
             .unwrap_or_default();
         let previous_table = previous.tables.iter().find(|candidate| candidate.name == dimension.name);
+        if previous_table.is_some_and(|previous_table| previous_table.visible != table_model.visible) {
+            return Err(ModelFileError::InvalidModel(format!("table {} visibility cannot be rewritten", dimension.name)));
+        }
         let data_columns: Vec<&ColumnMeta> = table.columns.iter().filter(|column| !column.row_number).collect();
         if data_columns.len() != table_model.columns.len() {
             return Err(ModelFileError::InvalidModel(format!(
@@ -1022,6 +1040,9 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
             }
         }
         let rows = rows.unwrap_or_else(|| row_count_of(&table.columns));
+        if rows > MAX_MATERIALIZED_ROWS {
+            return Err(ModelFileError::TooLarge);
+        }
         let mut columns = Vec::new();
         for column in &data_columns {
             let model_column = model_column(table_model, &names, &column.storage)
@@ -1390,9 +1411,15 @@ fn numeric_raw(value: &Scalar, real: bool) -> Result<i64> {
         (Scalar::Integer(number), true) => Ok((*number as f64).to_bits() as i64),
         (Scalar::Decimal(number), true) => Ok(number.to_bits() as i64),
         (Scalar::Decimal(number), false) => {
+            if !number.is_finite() {
+                return Err(ModelFileError::InvalidModel("a non-finite value cannot be stored in a long dictionary".into()));
+            }
             let rounded = number.round();
             if (number - rounded).abs() > 1.0e-6 {
                 return Err(ModelFileError::InvalidModel("a fractional value cannot be stored in a long dictionary".into()));
+            }
+            if rounded < -(2f64.powi(63)) || rounded >= 2f64.powi(63) {
+                return Err(ModelFileError::InvalidModel("a value outside the 64-bit integer range cannot be stored in a long dictionary".into()));
             }
             Ok(rounded as i64)
         }
@@ -2009,8 +2036,8 @@ mod tests {
     fn real_currency_dictionary_entries_round_trip_whole_dollars() {
         // A real dictionary stores the double; only a long dictionary stores cents.
         let raw = numeric_raw(&Scalar::Currency(1_234_500), true).expect("real dictionary");
-        assert_eq!(hash_numeric_scalar(ColumnKind::Currency, true, raw), Scalar::Currency(1_234_500));
-        assert_eq!(hash_numeric_scalar(ColumnKind::Currency, false, 12_345), Scalar::Currency(1_234_500));
+        assert_eq!(hash_numeric_scalar(ColumnKind::Currency, true, raw).expect("scalar"), Scalar::Currency(1_234_500));
+        assert_eq!(hash_numeric_scalar(ColumnKind::Currency, false, 12_345).expect("scalar"), Scalar::Currency(1_234_500));
     }
 
     #[test]
@@ -2022,7 +2049,10 @@ mod tests {
 
     #[test]
     fn long_dictionary_preserves_large_integers_and_rejects_fractional_dates() {
-        assert_eq!(hash_numeric_scalar(ColumnKind::Integer, false, 9_007_199_254_740_993), Scalar::Integer(9_007_199_254_740_993));
+        assert_eq!(hash_numeric_scalar(ColumnKind::Integer, false, 9_007_199_254_740_993).expect("scalar"), Scalar::Integer(9_007_199_254_740_993));
+        assert!(matches!(numeric_raw(&Scalar::Decimal(1e20), false), Err(ModelFileError::InvalidModel(_))));
+        assert!(matches!(numeric_raw(&Scalar::Decimal(f64::NAN), false), Err(ModelFileError::InvalidModel(_))));
+        assert!(matches!(hash_numeric_scalar(ColumnKind::Currency, false, i64::MAX), Err(ModelFileError::Corrupt(_))));
         assert!(matches!(numeric_raw(&Scalar::DateTime(45_296.5), false), Err(ModelFileError::InvalidModel(_))));
         assert_eq!(numeric_raw(&Scalar::DateTime(45_296.0), false), Ok(45_296));
     }

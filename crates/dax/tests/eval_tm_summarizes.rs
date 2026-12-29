@@ -573,6 +573,7 @@ fn addmissingitems_marks_rollup_subtotal_columns() {
             vec![text("East"), Scalar::Boolean(false), money(15.0)],
             vec![text("West"), Scalar::Boolean(false), money(20.0)],
             vec![Scalar::Blank, Scalar::Boolean(true), money(35.0)],
+            vec![Scalar::Blank, Scalar::Boolean(false), Scalar::Blank],
             vec![text("North"), Scalar::Boolean(false), Scalar::Blank],
         ]
     );
@@ -759,4 +760,21 @@ fn issue_subtotal_marks_only_the_rolled_up_rows() {
     let flags: Vec<&Scalar> = table.rows.iter().map(|row| &row[1]).collect();
     assert_eq!(flags.iter().filter(|flag| ***flag == Scalar::Boolean(true)).count(), 1);
     assert_eq!(table.rows.last().expect("grand total")[1], Scalar::Boolean(true));
+}
+
+#[test]
+fn extension_only_summaries_suppress_blank_rows() {
+    assert!(eval_table("SUMMARIZECOLUMNS(\"Total\", BLANK())").expect("blank summary").rows.is_empty());
+    let ignored = eval_table("SUMMARIZECOLUMNS(\"Total\", IGNORE(BLANK()))").expect("ignored expression");
+    assert_eq!(ignored.rows.len(), 1, "an all-IGNORE extension keeps its row");
+}
+
+#[test]
+fn same_table_autoexist_counts_existing_tuples_before_the_limit() {
+    let rows: Vec<Vec<Scalar>> = (0..501).map(|i| vec![Scalar::Integer(i), Scalar::Integer(i)]).collect();
+    let mut model =
+        DataModel { tables: vec![table("T", vec![column("A", "Int64"), column("B", "Int64")], rows)], relationships: vec![], measures: vec![] };
+    model.parse_formulas().expect("model parses");
+    let summarized = eval_table_with(&model, "SUMMARIZECOLUMNS(T[A], T[B])").expect("501 existing tuples");
+    assert_eq!(summarized.rows.len(), 501);
 }

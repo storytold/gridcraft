@@ -2545,3 +2545,28 @@ fn a_dry_run_restores_a_deleted_data_model_measure() {
     assert_eq!(view["sort"]["column"], json!("Amount"), "preview restores Data Model view state");
     assert_eq!(view["sort"]["descending"], json!(false), "preview restores the previous sort direction");
 }
+
+#[test]
+fn actual_run_rollback_restores_data_model_edits() {
+    let mut s = s();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+        "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[1]]}],
+        "relationships": [],
+        "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+        }"#}),
+    )
+    .unwrap();
+    put(
+        &mut s,
+        json!({"name": "DropRollback", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "dataModel.deleteMeasure", "params": {"name": "Total"}},
+            {"type": "stop", "message": "undo", "rollback": true}
+        ]}),
+    );
+    let err = s.execute("macro.run", json!({"name": "DropRollback", "onConflict": "overwrite"})).unwrap_err().to_string();
+    assert!(err.contains("Nothing was changed"), "{err}");
+    let status = s.execute("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["measures"][0]["name"], json!("Total"), "rollback restores the deleted measure");
+}

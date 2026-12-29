@@ -57,6 +57,10 @@ impl SheetApp {
             #[cfg(not(target_arch = "wasm32"))]
             agent_model_changed: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            agent_model_published: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_model_pending: None,
+            #[cfg(not(target_arch = "wasm32"))]
             agent_model_seen: None,
             #[cfg(not(target_arch = "wasm32"))]
             agent_seen: Vec::new(),

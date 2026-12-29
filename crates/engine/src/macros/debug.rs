@@ -14,7 +14,7 @@ use std::sync::Arc;
 use gridcraft_model::Workbook;
 use serde_json::{Value as Json, json};
 
-use super::run::{Machine, StepError, rolled_back};
+use super::run::{Machine, ModelSaved, StepError, rolled_back};
 use crate::{EngineError, GroupToken, Result, Selection, Session};
 
 /// The most breakpoints one call sets.
@@ -70,6 +70,8 @@ pub struct Debugger {
     pub only_listed: bool,
     /// The workbook when the run started, for "changed so far".
     start: Arc<Workbook>,
+    /// Data Model state when the run started, restored on rollback.
+    model: ModelSaved,
     /// Every step path in the macro, for checking `runTo` targets and breakpoints.
     paths: BTreeSet<String>,
     /// The workbooks the run has touched (by uid). Steps run on the macro's own workbook and the
@@ -304,12 +306,14 @@ fn start(s: &mut Session, p: &Json, only_listed: bool) -> Result<Json> {
         None => BTreeSet::new(),
     };
     let start_wb = s.doc()?.wb.clone();
+    let model = ModelSaved::take(s);
     let token = s.group_begin(&format!("Run Macro: {}", b.mac.name))?;
     // The run's machine: unless the rule is overwrite, it checks each step for writes over data.
     let (mut machine, shifted) = match super::run::make_way(s, &b) {
         Ok(made) => made,
         Err(e) => {
             let _ = s.group_rollback(token);
+            model.restore(s);
             return Err(e);
         }
     };
@@ -324,6 +328,7 @@ fn start(s: &mut Session, p: &Json, only_listed: bool) -> Result<Json> {
         breakpoints,
         only_listed,
         start: start_wb,
+        model,
         paths,
         touched: BTreeSet::from([b.prepared.doc]),
         base,
@@ -439,6 +444,9 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
         Some(token) => s.group_end(token).is_ok(),
         None => false,
     };
+    if rollback {
+        d.model.clone().restore(s);
+    }
     if !ended {
         let step = error.map(|e| format!("{} ", e.describe())).unwrap_or_default();
         return Err(EngineError::Other(format!("{step}{}", already_ended(&d.name))));
@@ -490,6 +498,9 @@ fn stop(s: &mut Session, keep: bool) -> Result<Json> {
         Some(token) => s.group_rollback(token).is_ok(),
         None => false,
     };
+    if !keep {
+        d.model.clone().restore(s);
+    }
     if !ended {
         return Err(EngineError::Other(already_ended(&d.name)));
     }
@@ -566,6 +577,7 @@ pub(crate) fn recover(s: &mut Session) {
         && let Some(token) = d.token.take()
     {
         let _ = s.group_rollback(token);
+        d.model.restore(s);
     }
 }
 

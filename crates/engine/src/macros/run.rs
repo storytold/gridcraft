@@ -107,6 +107,37 @@ pub fn rolled_back(wrote_files: &[String]) -> String {
     }
 }
 
+/// The Data Model fields a macro can change, saved for a real run's rollback. Workbook edits are
+/// restored by the undo group; the non-undoable model state needs its own snapshot.
+#[derive(Clone)]
+pub(crate) struct ModelSaved {
+    dax_model: Option<gridcraft_dax::DataModel>,
+    dax_model_revision: u64,
+    dax_model_binding: Option<u64>,
+    dax_view: crate::cmd::dax::ModelView,
+    dax_metadata: gridcraft_dax::model::ModelMetadata,
+}
+
+impl ModelSaved {
+    pub(crate) fn take(s: &Session) -> Self {
+        Self {
+            dax_model: s.dax_model.clone(),
+            dax_model_revision: s.dax_model_revision,
+            dax_model_binding: s.dax_model_binding,
+            dax_view: s.dax_view.clone(),
+            dax_metadata: s.dax_metadata.clone(),
+        }
+    }
+
+    pub(crate) fn restore(self, s: &mut Session) {
+        s.dax_model = self.dax_model;
+        s.dax_model_revision = self.dax_model_revision;
+        s.dax_model_binding = self.dax_model_binding;
+        s.dax_view = self.dax_view;
+        s.dax_metadata = self.dax_metadata;
+    }
+}
+
 /// The size of `v` as JSON text, near enough to bound how much a run passes to its commands.
 fn json_bytes(v: &Json) -> u64 {
     match v {
@@ -1067,6 +1098,7 @@ struct Saved {
     comments_pane: bool,
     show_all_notes: bool,
     dax_model: Option<gridcraft_dax::DataModel>,
+    dax_model_revision: u64,
     dax_model_binding: Option<u64>,
     dax_view: crate::cmd::dax::ModelView,
     dax_metadata: gridcraft_dax::model::ModelMetadata,
@@ -1099,6 +1131,7 @@ impl Saved {
             comments_pane: s.comments_pane,
             show_all_notes: s.show_all_notes,
             dax_model: s.dax_model.clone(),
+            dax_model_revision: s.dax_model_revision,
             dax_model_binding: s.dax_model_binding,
             dax_view: s.dax_view.clone(),
             dax_metadata: s.dax_metadata.clone(),
@@ -1137,6 +1170,7 @@ impl Saved {
         s.comments_pane = self.comments_pane;
         s.show_all_notes = self.show_all_notes;
         s.dax_model = self.dax_model;
+        s.dax_model_revision = self.dax_model_revision;
         s.dax_model_binding = self.dax_model_binding;
         s.dax_view = self.dax_view;
         s.dax_metadata = self.dax_metadata;
@@ -1499,7 +1533,8 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
 pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
     let b = begin(s, name, p)?;
     let label = format!("Run Macro: {}", b.mac.name);
-    s.grouped(&label, |s| {
+    let model = ModelSaved::take(s);
+    let result = s.grouped(&label, |s| {
         let (mut machine, shifted) = make_way(s, &b)?;
         let name = &b.mac.name;
         // `ran` counts the run's own steps; the budget also holds the dry runs'.
@@ -1518,7 +1553,11 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
                 Ok(out)
             }
         }
-    })
+    });
+    if result.is_err() {
+        model.restore(s);
+    }
+    result
 }
 
 /// `m` with the run's `output` (a form button that sends the output elsewhere) in place of its own

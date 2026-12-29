@@ -939,6 +939,10 @@ fn extension_only_columns(
     for (_, expression, _) in expressions {
         row.push(ev.eval(expression, &mut inner)?);
     }
+    let judged: Vec<&Scalar> = expressions.iter().zip(&row).filter(|((_, _, ignore), _)| !*ignore).map(|(_, value)| value).collect();
+    if !judged.is_empty() && judged.iter().all(|value| value.is_blank()) {
+        return Ok(TableValue::new(columns, Vec::new()));
+    }
     Ok(TableValue::new(columns, vec![row]))
 }
 
@@ -997,20 +1001,6 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     let mut rows: Vec<Vec<Scalar>> = Vec::new();
     for selection in rollup_selections(&parsed.dimensions)? {
         let rolled = rolled_columns(&parsed.dimensions, &selection);
-        let mut domains: Vec<Vec<Option<Scalar>>> = Vec::with_capacity(parsed.columns.len());
-        let mut combinations = 1usize;
-        for (index, column) in parsed.columns.iter().enumerate() {
-            if rolled.contains(&index) {
-                domains.push(vec![None]);
-            } else {
-                let values = column_domain(ev, column, &group_filters);
-                combinations = combinations.saturating_mul(values.len().max(1));
-                domains.push(values.into_iter().map(Some).collect());
-            }
-        }
-        if combinations > MAX_GROUP_ROWS {
-            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
-        }
         let mut flags = Vec::new();
         for (dimension, depth) in parsed.dimensions.iter().zip(&selection) {
             let keep = dimension.levels.len().saturating_sub(*depth);
@@ -1034,21 +1024,59 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             }
             _ => None,
         };
-        let mut products: Vec<Vec<Option<Scalar>>> = vec![Vec::new()];
-        for domain in &domains {
-            if domain.is_empty() {
-                products.clear();
-                break;
+        let mut products: Vec<Vec<Option<Scalar>>> = Vec::new();
+        if auto_exist_only
+            && single_table.is_some()
+            && let Some(table_rows) = &auto_exist_rows
+        {
+            let varying: Vec<usize> = (0..parsed.columns.len()).filter(|index| !rolled.contains(index)).collect();
+            let mut seen = BTreeSet::new();
+            for row in table_rows {
+                let key: Vec<ScalarKey> =
+                    varying.iter().map(|&index| row.get(parsed.columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
+                if !seen.insert(key) {
+                    continue;
+                }
+                if products.len() >= MAX_GROUP_ROWS {
+                    return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+                }
+                let mut combination = vec![None; parsed.columns.len()];
+                for &index in &varying {
+                    combination[index] = Some(row.get(parsed.columns[index].column).cloned().unwrap_or(Scalar::Blank));
+                }
+                products.push(combination);
             }
-            let mut next = Vec::with_capacity(products.len() * domain.len());
-            for prefix in &products {
-                for value in domain {
-                    let mut values = prefix.clone();
-                    values.push(value.clone());
-                    next.push(values);
+        } else {
+            let mut domains: Vec<Vec<Option<Scalar>>> = Vec::with_capacity(parsed.columns.len());
+            let mut combinations = 1usize;
+            for (index, column) in parsed.columns.iter().enumerate() {
+                if rolled.contains(&index) {
+                    domains.push(vec![None]);
+                } else {
+                    let values = column_domain(ev, column, &group_filters);
+                    combinations = combinations.saturating_mul(values.len().max(1));
+                    domains.push(values.into_iter().map(Some).collect());
                 }
             }
-            products = next;
+            if combinations > MAX_GROUP_ROWS {
+                return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+            }
+            products = vec![Vec::new()];
+            for domain in &domains {
+                if domain.is_empty() {
+                    products.clear();
+                    break;
+                }
+                let mut next = Vec::with_capacity(products.len() * domain.len());
+                for prefix in &products {
+                    for value in domain {
+                        let mut values = prefix.clone();
+                        values.push(value.clone());
+                        next.push(values);
+                    }
+                }
+                products = next;
+            }
         }
         for combination in products {
             let mut filters = measure_filters.clone();
@@ -1191,11 +1219,13 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
     }
     let positions: Vec<Option<usize>> = show_all.iter().map(|column| table.column_index(&column.name)).collect();
+    let flag_positions: Vec<Option<usize>> = subtotal.iter().map(|(_, flag_name)| table.column_index(flag_name)).collect();
     let mut existing: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
     for row in &table.rows {
-        existing.insert(
-            positions.iter().map(|position| position.and_then(|index| row.get(index)).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect(),
-        );
+        let mut key: Vec<ScalarKey> =
+            positions.iter().map(|position| position.and_then(|index| row.get(index)).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
+        key.extend(flag_positions.iter().map(|position| position.and_then(|index| row.get(index)).map(distinct_key).unwrap_or(ScalarKey::Blank)));
+        existing.insert(key);
     }
     let mut products: Vec<Vec<Scalar>> = vec![Vec::new()];
     for domain in &domains {
@@ -1215,7 +1245,8 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     }
     let mut missing = Vec::new();
     for values in products {
-        let key: Vec<ScalarKey> = values.iter().map(distinct_key).collect();
+        let mut key: Vec<ScalarKey> = values.iter().map(distinct_key).collect();
+        key.extend((0..subtotal.len()).map(|_| distinct_key(&Scalar::Boolean(false))));
         if existing.contains(&key) {
             continue;
         }
@@ -1227,15 +1258,10 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 *slot = value.clone();
             }
         }
-        for (column, flag_name) in &subtotal {
+        for (_, flag_name) in &subtotal {
             let Some(position) = table.column_index(flag_name) else { continue };
-            let show_all_position = show_all.iter().position(|candidate| candidate.table == column.table && candidate.column == column.column);
-            let blank = match show_all_position {
-                Some(index) => values.get(index).is_none_or(|value| value.is_blank()),
-                None => true,
-            };
             if let Some(slot) = row.get_mut(position) {
-                *slot = Scalar::Boolean(blank);
+                *slot = Scalar::Boolean(false);
             }
         }
         missing.push(row);

@@ -871,6 +871,10 @@ fn find_statement_end(bytes: &[u8], start: usize) -> usize {
                 line_comment = true;
                 index += 2;
             }
+            b'-' if next == Some(b'-') => {
+                line_comment = true;
+                index += 2;
+            }
             b'/' if next == Some(b'*') => {
                 block_comment = true;
                 index += 2;
@@ -1706,6 +1710,15 @@ mod tests {
         let read_back = read_measures(&bytes)?;
         assert_eq!(read_back, updated);
         println!("wrote {} bytes to {output_path}", bytes.len());
+        Ok(())
+    }
+
+    #[test]
+    fn measure_parser_treats_double_dash_as_a_line_comment() -> Result<()> {
+        let text = "CREATE MEASURE 'Sales'[Line] = 1 -- explanation; ignored text\n+ 2;\n";
+        let measures = parse_measure_statements(text)?;
+        assert_eq!(measures.len(), 1);
+        assert_eq!(measures[0].formula, "1 -- explanation; ignored text\n+ 2");
         Ok(())
     }
 

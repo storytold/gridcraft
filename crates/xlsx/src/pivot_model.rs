@@ -555,11 +555,15 @@ fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashM
             .get(by_column.get(&(filter.field.table.clone(), filter.field.column.clone())).copied().unwrap_or(0))
             .map(|h| h.caption.clone())
             .unwrap_or_else(|| filter.field.column.clone());
-        let mut allowed = filter.allowed.clone();
-        if filter.include_blank && !allowed.iter().any(|v| matches!(v, ModelPivotScalar::Blank)) {
-            allowed.push(ModelPivotScalar::Blank);
+        if filter.all {
+            add(&filter.field.table, &filter.field.column, &caption, false, None, &mut fields);
+        } else {
+            let mut allowed = filter.allowed.clone();
+            if filter.include_blank && !allowed.iter().any(|v| matches!(v, ModelPivotScalar::Blank)) {
+                allowed.push(ModelPivotScalar::Blank);
+            }
+            add(&filter.field.table, &filter.field.column, &caption, false, Some(allowed), &mut fields);
         }
-        add(&filter.field.table, &filter.field.column, &caption, false, Some(allowed), &mut fields);
     }
     for value in &spec.values {
         let caption = if value.caption.trim().is_empty() { value.measure.clone() } else { value.caption.clone() };
@@ -581,10 +585,12 @@ fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashM
     };
     seed(&spec.row_fields, &spec.row_members, &mut fields);
     seed(&spec.column_fields, &spec.column_members, &mut fields);
-    (hierarchies, fields, by_column)
+    (hierarchies, fields, field_index)
 }
 
-fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, IoError> {
+pub(crate) const MODEL_LESS_EXT_URI: &str = "https://gridcraft.app/xml/pivot-cache/model-less";
+
+fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32, model_less: bool) -> Result<String, IoError> {
     let (hierarchies, fields, _) = plan_fields(spec);
     check_indices(&hierarchies, &fields)?;
     let mut s = format!(
@@ -739,7 +745,11 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
         }
     }
     let _ = write!(s, "<maps count=\"{count}\">{map_xml}</maps>");
-    s.push_str("<extLst><ext uri=\"{725AE2AE-9491-48be-B2B4-4EB974FC3084}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:pivotCacheDefinition supportSubqueryNonVisual=\"1\" supportSubqueryCalcMem=\"1\" supportAddCalcMems=\"1\"/></ext></extLst>");
+    s.push_str("<extLst><ext uri=\"{725AE2AE-9491-48be-B2B4-4EB974FC3084}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:pivotCacheDefinition supportSubqueryNonVisual=\"1\" supportSubqueryCalcMem=\"1\" supportAddCalcMems=\"1\"/></ext>");
+    if model_less {
+        let _ = write!(s, "<ext uri=\"{MODEL_LESS_EXT_URI}\"/>");
+    }
+    s.push_str("</extLst>");
     s.push_str("</pivotCacheDefinition>");
     Ok(s)
 }
@@ -762,7 +772,14 @@ fn data_fields_xml(spec: &ModelPivotSpec, field_index: &impl Fn(&str, &str) -> O
 }
 
 fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: usize) -> String {
-    let (hierarchies, fields, _) = plan_fields(spec);
+    let (hierarchies, fields, field_lookup) = plan_fields(spec);
+    let field_index = |table: &str, column: &str| -> Option<usize> { field_lookup.get(&(table.to_string(), column.to_string())).copied() };
+    let row_x: Vec<usize> = spec.row_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
+    let col_x: Vec<usize> = spec.column_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
+    let page_x: Vec<Option<usize>> = spec.filters.iter().map(|f| field_index(&f.field.table, &f.field.column)).collect();
+    let row_set: std::collections::HashSet<usize> = row_x.iter().copied().collect();
+    let col_set: std::collections::HashSet<usize> = col_x.iter().copied().collect();
+    let page_set: std::collections::HashSet<usize> = page_x.iter().flatten().copied().collect();
     let last_row = u32::try_from(rows.saturating_sub(1)).unwrap_or(u32::MAX);
     let last_col = u32::try_from(cols.saturating_sub(1)).unwrap_or(u32::MAX);
     let end = CellRef::new(anchor.row.saturating_add(last_row).min(MAX_ROWS - 1), anchor.col.saturating_add(last_col).min(MAX_COLS - 1));
@@ -799,17 +816,11 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
     }
     s.push_str("/>");
 
-    // Field index → its position among the written fields (== cacheFields order).
-    let field_index = |table: &str, column: &str| -> Option<usize> {
-        fields
-            .iter()
-            .position(|f| if f.measure { f.name == format!("[Measures].[{column}]") } else { f.name == format!("[{table}].[{column}].[{column}]") })
-    };
     let _ = write!(s, "<pivotFields count=\"{}\">", fields.len());
     for (i, f) in fields.iter().enumerate() {
-        let row = spec.row_fields.iter().any(|r| field_index(&r.table, &r.column) == Some(i));
-        let col = spec.column_fields.iter().any(|r| field_index(&r.table, &r.column) == Some(i));
-        let page = spec.filters.iter().any(|r| field_index(&r.field.table, &r.field.column) == Some(i));
+        let row = row_set.contains(&i);
+        let col = col_set.contains(&i);
+        let page = page_set.contains(&i);
         s.push_str("<pivotField");
         if row {
             s.push_str(" axis=\"axisRow\"");
@@ -891,8 +902,6 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
         let _ = write!(out, "</{tag}>");
         out
     };
-    let row_x: Vec<usize> = spec.row_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
-    let col_x: Vec<usize> = spec.column_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
     let values_on_columns = spec.values.len() > 1;
     let axis_xml = |tag: &str, list: &[usize], values: bool| -> String {
         let n = list.len() + usize::from(values);
@@ -916,8 +925,8 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
 
     if !spec.filters.is_empty() {
         let _ = write!(s, "<pageFields count=\"{}\">", spec.filters.len());
-        for filter in &spec.filters {
-            let Some(idx) = field_index(&filter.field.table, &filter.field.column) else { continue };
+        for (filter, idx) in spec.filters.iter().zip(page_x) {
+            let Some(idx) = idx else { continue };
             let hier = fields.get(idx).map(|f| f.hierarchy).unwrap_or(0);
             let allowed = fields.get(idx).and_then(|f| f.allowed.clone()).unwrap_or_default();
             let single = if allowed.len() == 1 { allowed.first().cloned() } else { None };
@@ -1162,8 +1171,8 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
         return spec.clone();
     }
     let Some(part) = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) else { return spec.clone() };
-    let text = String::from_utf8_lossy(&part.data);
-    let names: Vec<&str> = text.split("name=\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+    let Ok(root) = crate::xml::parse(&part.data) else { return spec.clone() };
+    let names: Vec<String> = root.kids("connection").filter_map(|connection| connection.attr("name")).map(str::to_string).collect();
     let mut out = spec.clone();
     for table in &mut out.tables {
         if !table.connection.trim().is_empty() {
@@ -1171,7 +1180,7 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
         }
         let suffix = format!("!{}", table.name);
         if let Some(name) = names.iter().find(|n| n.ends_with(&suffix)) {
-            table.connection = (*name).to_string();
+            table.connection = name.clone();
         }
     }
     out
@@ -1449,8 +1458,10 @@ pub fn attach_model_pivot(
         built.cache_id = *cache_id;
     }
     let built = &built;
+    let model_less =
+        model_data.is_none() && !wb.preserved.as_deref().is_some_and(|p| p.parts.iter().any(|q| q.name.eq_ignore_ascii_case(MODEL_DATA_PART)));
     let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1));
-    let _ = build_cache_xml(built, built.connection_id)?;
+    let _ = build_cache_xml(built, built.connection_id, model_less)?;
     write_report(wb, sheet_index, location, report)?;
 
     // A field-list pane re-applies one pivot as its fields change; `existing` was read before the
@@ -1461,7 +1472,7 @@ pub fn attach_model_pivot(
 
     let p = preserved(wb);
     let connection_id = ensure_connections(p, built.connection_id);
-    let cache_xml = build_cache_xml(built, connection_id)?;
+    let cache_xml = build_cache_xml(built, connection_id, model_less)?;
     let (cache_part, table_part) = match reused {
         Some((table_part, cache_part, _)) => (cache_part, table_part),
         None => (
@@ -1603,8 +1614,17 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
 /// the kept parts, so a spec built here lists the tables the caches name.
 pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>, ReadReport), IoError> {
     let mut report = ReadReport::default();
-    let Some(preserved) = wb.preserved.as_deref() else { return Ok((Vec::new(), report)) };
-    let connections = connection_models_from_parts(&preserved.parts);
+    // PivotTable parts can live in the workbook's kept parts or under their owning worksheet's
+    // kept parts, depending on how the XLSX reader retained them.
+    let mut all_parts: Vec<&PreservedPart> = Vec::new();
+    for preserved in wb.preserved.as_deref().into_iter().chain(wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_deref())) {
+        for part in &preserved.parts {
+            if !all_parts.iter().any(|existing| existing.name.eq_ignore_ascii_case(&part.name)) {
+                all_parts.push(part);
+            }
+        }
+    }
+    let connections = connection_models_from_parts(&all_parts);
     // The sheet that owns each PivotTable part, from the sheets' own kept relationships.
     let mut owners: HashMap<String, String> = HashMap::new();
     for sheet in &wb.sheets {
@@ -1615,7 +1635,7 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
         }
     }
     let mut out = Vec::new();
-    for part in &preserved.parts {
+    for part in all_parts.iter().copied() {
         let lower = part.name.to_ascii_lowercase();
         if !lower.starts_with("xl/pivottables/") || !lower.ends_with(".xml") {
             continue;
@@ -1638,7 +1658,7 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
             report.warn(format!("PivotTable {} has no cache; skipped", part.name));
             continue;
         };
-        let Some(cache_bytes) = preserved.parts.iter().find(|kept| kept.name.eq_ignore_ascii_case(&cache_part)) else {
+        let Some(cache_bytes) = all_parts.iter().find(|kept| kept.name.eq_ignore_ascii_case(&cache_part)) else {
             report.warn(format!("missing part {cache_part}"));
             continue;
         };
@@ -1696,9 +1716,9 @@ fn connection_models(pkg: &mut Package<'_>, wb_rels: &[crate::package::Rel]) -> 
 }
 
 /// Connection classification from kept parts, for callers that do not have a package reader.
-fn connection_models_from_parts(parts: &[gridcraft_model::preserved::PreservedPart]) -> HashMap<u32, bool> {
+fn connection_models_from_parts(parts: &[&gridcraft_model::preserved::PreservedPart]) -> HashMap<u32, bool> {
     let mut models = HashMap::new();
-    let Some(part) = parts.iter().find(|part| part.name.eq_ignore_ascii_case("xl/connections.xml")) else { return models };
+    let Some(part) = parts.iter().copied().find(|part| part.name.eq_ignore_ascii_case("xl/connections.xml")) else { return models };
     let Ok(x) = crate::xml::parse(&part.data) else { return models };
     for c in x.kids("connection") {
         let Some(id) = c.attr_u32("id") else { continue };
@@ -2042,6 +2062,7 @@ fn read_table(
                     .map(|items| {
                         items
                             .kids("item")
+                            .filter(|it| !it.flag("h", false))
                             .filter_map(|it| it.attr_u32("x").map(|x| x as usize))
                             .filter_map(|x| field_def_items.get(x).cloned())
                             .collect()

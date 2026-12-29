@@ -147,8 +147,13 @@ impl SheetApp {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let roots = self.session.active().and_then(|d| self.agent_changed.get(&d.uid).cloned());
-                let session = &mut self.session;
-                let _ = gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})));
+                let saved = {
+                    let session = &mut self.session;
+                    gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})))
+                };
+                if saved.is_ok() {
+                    self.release_saved_model_attribution();
+                }
             }
             #[cfg(target_arch = "wasm32")]
             let _ = self.session.run("file.save", json!({}));

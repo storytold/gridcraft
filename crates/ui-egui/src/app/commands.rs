@@ -7,6 +7,20 @@ impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
         let r = self.run_command(id, params);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.sync_model_attribution();
+            if r.is_ok()
+                && id == "dataModel.createPivot"
+                && let Some(uid) = self.session.active().map(|d| d.uid)
+                && self.agent_model_changed.contains(&uid)
+            {
+                self.agent_model_published.insert(uid);
+            }
+            if r.is_ok() && matches!(id, "file.save" | "file.saveAs" | "file.saveBytes") {
+                self.release_saved_model_attribution();
+            }
+        }
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {

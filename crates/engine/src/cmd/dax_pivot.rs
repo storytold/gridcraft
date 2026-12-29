@@ -1304,10 +1304,10 @@ fn value_json(model: &DataModel, spec: &ModelPivotSpec, value: &ModelPivotValue,
     // metadata, or the model database (`xl/model/item.data`) as a fallback. Without one the
     // caption is only a hint: a suffix makes it ambiguous when a column with that suffixed name
     // exists too.
-    let column = formulas
-        .get(&value.measure.to_ascii_lowercase())
-        .and_then(|formula| column_from_formula(table, aggregate, formula))
-        .or_else(|| column_from_caption(table, rest));
+    let column = match formulas.get(&value.measure.to_ascii_lowercase()) {
+        Some(formula) => column_from_formula(table, aggregate, formula),
+        None => column_from_caption(table, rest),
+    };
     let Some(column) = column else {
         return Json::String(value.measure.clone());
     };
@@ -1652,6 +1652,15 @@ fn filter_scalar(value: &Json) -> Result<Scalar> {
             Some(i) => Scalar::Integer(i),
             None => Scalar::Decimal(n.as_f64().ok_or_else(|| wrong_type("filters", "a list of values"))?),
         },
+        Json::Object(map) => {
+            if let Some(scaled) = map.get("$currency").and_then(Json::as_i64) {
+                Scalar::Currency(scaled)
+            } else if let Some(serial) = map.get("$dateTime").and_then(Json::as_f64) {
+                Scalar::DateTime(serial)
+            } else {
+                return Err(wrong_type("filters", "a list of values"));
+            }
+        }
         _ => return Err(wrong_type("filters", "a list of values")),
     })
 }
@@ -1845,6 +1854,11 @@ fn model_data(s: &mut Session, measure_count: usize, replacing: Option<&str>) ->
             "the loaded data model does not match the workbook's embedded model's tables, columns and data, so its measures cannot be rewritten; load the workbook's own model before creating a PivotTable",
         ));
     }
+    if !relationships_match(model, &embedded.relationships) {
+        return Err(other(
+            "the loaded data model's relationships do not match the workbook's embedded model, and relationship changes cannot be written to the workbook; reload the workbook's own model before creating a PivotTable",
+        ));
+    }
     if !identifies {
         return Err(other(
             "the loaded data model's measures do not match the workbook's embedded model, so it is not bound to this workbook and its measures cannot be rewritten; load the workbook's own model before creating a PivotTable",
@@ -1967,6 +1981,21 @@ fn generated_implicit_measures(s: &Session, parts: &[ModelPivotPartInfo]) -> BTr
 /// their data differs — so the row values must match too. Measures are checked separately by
 /// [`measures_identify_embedded`] when establishing [`Session::dax_model_binding`]; after that
 /// binding, the session model's measures are the edits being written.
+fn relationships_match(model: &DataModel, embedded: &[gridcraft_dax::model_file::ModelRelationship]) -> bool {
+    if model.relationships.len() != embedded.len() {
+        return false;
+    }
+    model.relationships.iter().all(|relationship| {
+        embedded.iter().any(|candidate| {
+            relationship.from_table.eq_ignore_ascii_case(&candidate.foreign_table)
+                && relationship.from_column.eq_ignore_ascii_case(&candidate.foreign_column)
+                && relationship.to_table.eq_ignore_ascii_case(&candidate.primary_table)
+                && relationship.to_column.eq_ignore_ascii_case(&candidate.primary_column)
+                && (!relationship.inactive) == candidate.active
+        })
+    })
+}
+
 fn model_matches_embedded(model: &DataModel, embedded: &gridcraft_dax::model_file::ModelData) -> bool {
     let mut embedded_tables: BTreeMap<String, &gridcraft_dax::model_file::ModelTableData> =
         embedded.tables.iter().filter(|table| table.visible).map(|table| (table.name.to_ascii_lowercase(), table)).collect();
@@ -2689,6 +2718,77 @@ mod tests {
             "xl/pivotCache/pivotCacheDefinition1.xml"
         );
         assert_eq!(resolve_part_target("xl/pivotTables/pivotTable1.xml", "/xl/pivotCache/c.xml"), "xl/pivotCache/c.xml");
+    }
+
+    #[test]
+    fn contradictory_stored_formula_does_not_fall_back_to_caption_inference() {
+        let mut model = DataModel {
+            tables: vec![gridcraft_dax::model::ModelTable {
+                name: "Sales".into(),
+                columns: vec![gridcraft_dax::model::ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) }],
+                rows: Vec::new(),
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("parses");
+        let spec = ModelPivotSpec {
+            name: "P".into(),
+            cache_id: 1,
+            connection_id: 1,
+            tables: vec![ModelPivotTable { name: "Sales".into(), connection: String::new(), columns: Vec::new() }],
+            relationships: Vec::new(),
+            measures: vec![ModelPivotMeasure { table: "Sales".into(), name: "Sum of Amount".into(), formula: String::new(), number_format: None }],
+            row_fields: Vec::new(),
+            row_members: Vec::new(),
+            column_fields: Vec::new(),
+            column_members: Vec::new(),
+            filters: Vec::new(),
+            values: vec![ModelPivotValue { measure: "Sum of Amount".into(), caption: "Sum of Amount".into(), number_format: None }],
+            layout: ModelPivotLayout::Tabular,
+            row_subtotals: true,
+            column_subtotals: true,
+            subtotal_top: false,
+            grand_totals: true,
+            style: None,
+        };
+        let mut formulas = BTreeMap::new();
+        formulas.insert("sum of amount".to_string(), "2 * SUM(Sales[Amount])".to_string());
+        let value = value_json(&model, &spec, &spec.values[0], &formulas);
+        assert_eq!(value, Json::String("Sum of Amount".into()), "a mismatch must keep the measure reference");
+    }
+
+    #[test]
+    fn filter_scalars_accept_currency_and_datetime_tags() {
+        assert_eq!(filter_scalar(&json!({"$currency": 1234})).expect("currency"), Scalar::Currency(1234));
+        assert_eq!(filter_scalar(&json!({"$dateTime": 45292.0})).expect("date"), Scalar::DateTime(45292.0));
+    }
+
+    #[test]
+    fn relationship_mismatch_is_detected() {
+        let mut model = DataModel {
+            tables: Vec::new(),
+            relationships: vec![gridcraft_dax::model::Relationship {
+                from_table: "Sales".into(),
+                from_column: "Key".into(),
+                to_table: "Products".into(),
+                to_column: "Key".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("parses");
+        assert!(!relationships_match(&model, &[]));
+        let embedded = [gridcraft_dax::model_file::ModelRelationship {
+            foreign_table: "Sales".into(),
+            foreign_column: "Key".into(),
+            primary_table: "Products".into(),
+            primary_column: "Key".into(),
+            active: true,
+            multiplicity: gridcraft_dax::model_file::RelationshipMultiplicity::ManyToOne,
+        }];
+        assert!(relationships_match(&model, &embedded));
     }
 
     #[test]

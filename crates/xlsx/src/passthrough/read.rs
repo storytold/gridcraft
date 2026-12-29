@@ -58,6 +58,14 @@ pub struct KeptReader {
     pivot_caches: Vec<(String, KeptSource)>,
 }
 
+/// A cache written for a model PivotTable with no embedded model part carries GridCraft's
+/// marker extension so the preservation reader can keep it across reopen/save without dropping
+/// what looks like a damaged Data Model cache.
+fn cache_is_model_less(cx: &mut Ctx<'_>, cache: &str) -> bool {
+    let Ok(Some(x)) = cx.optional_xml(cache) else { return false };
+    x.child("extLst").is_some_and(|list| list.kids("ext").any(|ext| ext.attr("uri") == Some(crate::pivot_model::MODEL_LESS_EXT_URI)))
+}
+
 impl KeptReader {
     /// Whether unmodelled content is kept for this package (not for Strict Open XML files).
     pub fn keeps(&self) -> bool {
@@ -342,7 +350,7 @@ impl KeptReader {
                     no_connections += 1;
                     continue;
                 }
-                KeptSource::DataModel if !model => {
+                KeptSource::DataModel if !model && !cache_is_model_less(cx, cache) => {
                     no_model += 1;
                     continue;
                 }

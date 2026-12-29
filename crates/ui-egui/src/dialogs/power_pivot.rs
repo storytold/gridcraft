@@ -11,10 +11,16 @@ use serde_json::{Map, Value as Json, json};
 
 use super::Dialog;
 
+/// Translates one static interface label with the application's current language.
+fn power_pivot_text(ui: &egui::Ui, text: &str) -> String {
+    crate::i18n::current(ui.ctx()).tr(text).to_string()
+}
+
 /// A compact accent button, the dialog counterpart of the ribbon's primary actions.
 fn accent_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let t = theme::Tokens::get(ui.ctx());
-    ui.add(egui::Button::new(egui::RichText::new(text).color(t.on_accent)).fill(t.accent).min_size(vec2(76.0, 24.0)))
+    let label = power_pivot_text(ui, text);
+    ui.add(egui::Button::new(egui::RichText::new(label).color(t.on_accent)).fill(t.accent).min_size(vec2(76.0, 24.0)))
 }
 
 /// One Function Library entry: the Excel category, the DAX name and a parseable template.
@@ -240,7 +246,7 @@ fn power_pivot_functions_panel(ctx: &egui::Context, d: &mut Dialog) {
                 ui.label(egui::RichText::new("Insert function").font(theme::ui_bold(13.0)).color(t.text));
                 ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search functions").desired_width(240.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Close").clicked() {
+                    if ui.small_button(power_pivot_text(ui, "Close")).clicked() {
                         close = true;
                     }
                 });
@@ -397,7 +403,7 @@ fn power_pivot_header(ui: &mut egui::Ui, d: &mut Dialog, t: &theme::Tokens) {
         ui.horizontal(|ui| {
             let (icon, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             icons::paint(ui.painter(), icon, Icon::DataModel, t.accent);
-            ui.label(egui::RichText::new("Data Model").font(theme::ui_bold(14.0)).color(t.text));
+            ui.label(egui::RichText::new(power_pivot_text(ui, "Data Model")).font(theme::ui_bold(14.0)).color(t.text));
             let model = d.values.get("model").cloned().unwrap_or(Json::Null);
             let loaded = model.get("loaded").and_then(Json::as_bool).unwrap_or(false);
             let tables = model.get("tables").and_then(Json::as_array).map_or(0, Vec::len);
@@ -423,8 +429,10 @@ fn power_pivot_tabs(ui: &mut egui::Ui, d: &mut Dialog, t: &theme::Tokens) {
     let strip = egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 4, right: 4, top: 0, bottom: 0 }).show(ui, |ui| {
         ui.horizontal(|ui| {
             let file_selected = current == "File";
+            let lang = crate::i18n::current(ui.ctx());
+            let file_label = lang.tr("File");
             let file = ui.add(
-                egui::Button::new(egui::RichText::new("File").font(theme::ui_font(12.5)).color(t.on_accent))
+                egui::Button::new(egui::RichText::new(file_label).font(theme::ui_font(12.5)).color(t.on_accent))
                     .fill(if file_selected { t.accent_dark } else { t.accent })
                     .min_size(vec2(46.0, 22.0)),
             );
@@ -434,7 +442,7 @@ fn power_pivot_tabs(ui: &mut egui::Ui, d: &mut Dialog, t: &theme::Tokens) {
             }
             for tab in ["Home", "Design", "Advanced"] {
                 let selected = current == tab;
-                let response = ui.add(egui::Button::selectable(selected, egui::RichText::new(tab).font(theme::ui_font(12.5))));
+                let response = ui.add(egui::Button::selectable(selected, egui::RichText::new(lang.tr(tab)).font(theme::ui_font(12.5))));
                 if response.clicked() {
                     d.values.insert("tab".into(), json!(tab));
                     d.tab = tab.into();
@@ -448,6 +456,7 @@ fn power_pivot_tabs(ui: &mut egui::Ui, d: &mut Dialog, t: &theme::Tokens) {
 
 /// A ribbon group: its buttons above, Excel's group name underneath.
 fn power_pivot_group(ui: &mut egui::Ui, t: &theme::Tokens, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let label = power_pivot_text(ui, label);
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             ui.add_space(2.0);
@@ -465,7 +474,8 @@ fn power_pivot_separator(ui: &mut egui::Ui, t: &theme::Tokens) {
 
 /// A big ribbon button with an accessibility label (the painted label is not a widget).
 fn power_pivot_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::Response {
-    let response = crate::widgets::big_button(ui, icon, label, tip, false);
+    let label = power_pivot_text(ui, label);
+    let response = crate::widgets::big_button(ui, icon, &label, tip, false);
     let accessible = label.replace('\n', " ");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible));
     response
@@ -475,9 +485,10 @@ fn power_pivot_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> 
 /// says why. `big_button` paints the icon through `command_ink`, which greys it inside the disabled
 /// scope, so the disabled button keeps the enabled button's shape.
 fn power_pivot_disabled_big(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, width: f32) -> egui::Response {
+    let label = power_pivot_text(ui, label);
     let response = ui.add_enabled_ui(false, |ui| {
         ui.set_min_width(width);
-        crate::widgets::big_button(ui, icon, label, tip, false)
+        crate::widgets::big_button(ui, icon, &label, tip, false)
     });
     let response = response.inner;
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, label.replace('\n', " ")));
@@ -488,9 +499,10 @@ fn power_pivot_disabled_big(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &st
 /// icon and the label share one row and keeps the label as the accessibility name.
 fn power_pivot_small_action(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, tip: &str) -> egui::Response {
     let t = theme::Tokens::get(ui.ctx());
+    let label = power_pivot_text(ui, label);
     let ink = if enabled { t.text } else { t.text_disabled };
     let font = theme::ui_font(11.0);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, ink);
+    let galley = ui.painter().layout_no_wrap(label.clone(), font, ink);
     let (rect, response) = ui.allocate_exact_size(vec2(21.0 + galley.size().x, 18.0), if enabled { Sense::click() } else { Sense::hover() });
     if enabled && response.is_pointer_button_down_on() {
         ui.painter().rect_filled(rect, 3.0, t.pressed);
@@ -500,7 +512,7 @@ fn power_pivot_small_action(ui: &mut egui::Ui, icon: Icon, label: &str, enabled:
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(13.0, 13.0)), icon, ink);
     ui.painter().galley(pos2(rect.left() + 17.0, rect.center().y - galley.size().y / 2.0), galley, ink);
     let response = if enabled { response.on_hover_text(tip) } else { response.on_disabled_hover_text(tip) };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     response
 }
 
@@ -533,9 +545,10 @@ const POWER_PIVOT_SUMMARIES: [&str; 6] = ["Sum", "Average", "Count", "Min", "Max
 fn power_pivot_icon_action(ui: &mut egui::Ui, icon: Icon, enabled: bool, label: &str, tip: &str) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(vec2(22.0, 19.0), if enabled { Sense::click() } else { Sense::hover() });
     let t = theme::Tokens::get(ui.ctx());
+    let label = power_pivot_text(ui, label);
     icons::paint(ui.painter(), rect.shrink(3.0), icon, if enabled { t.text } else { t.text_disabled });
     response = if enabled { response.on_hover_text(tip) } else { response.on_disabled_hover_text(tip) };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     response
 }
 
@@ -548,7 +561,8 @@ fn power_pivot_small_enabled(ui: &mut egui::Ui, icon: Icon, enabled: bool, label
 /// A big ribbon button whose availability comes from the window's real state.
 fn power_pivot_button_enabled(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, tip: &str, width: f32) -> egui::Response {
     if enabled {
-        let response = crate::widgets::big_button(ui, icon, label, tip, false);
+        let label = power_pivot_text(ui, label);
+        let response = crate::widgets::big_button(ui, icon, &label, tip, false);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.replace('\n', " ")));
         response
     } else {
@@ -567,6 +581,9 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                     let format = measures.get(selected as usize).and_then(|measure| measure.get("format")).and_then(Json::as_str).unwrap_or("");
                     d.values.insert("formatInput".into(), json!(format));
                 }
+            }
+            if result.get("tables").is_some() {
+                d.values.remove("filterChoices");
             }
             if result.get("loaded").is_some() {
                 if let Some(view) = result.get("view") {
@@ -717,7 +734,10 @@ fn power_pivot_column_hidden(d: &Dialog, table: &str, column: &str) -> bool {
 
 /// A big button that paints like a toggle when it is on (Excel's View group).
 fn power_pivot_toggle(ui: &mut egui::Ui, t: &theme::Tokens, icon: Icon, label: &str, on: bool, tip: &str) -> egui::Response {
-    let response = power_pivot_button(ui, icon, label, tip);
+    let label = power_pivot_text(ui, label);
+    let response = crate::widgets::big_button(ui, icon, &label, tip, false);
+    let accessible = label.replace('\n', " ");
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &accessible));
     if on {
         ui.painter().rect_stroke(response.rect.shrink(2.0), 4.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
     }
@@ -727,7 +747,8 @@ fn power_pivot_toggle(ui: &mut egui::Ui, t: &theme::Tokens, icon: Icon, label: &
 /// A compact stacked toggle, used by View/Calculations so the full Home ribbon fits.
 fn power_pivot_small_toggle(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, tip: &str) -> egui::Response {
     let t = theme::Tokens::get(ui.ctx());
-    let galley = ui.painter().layout_no_wrap(label.to_string(), theme::ui_font(11.0), t.text);
+    let label = power_pivot_text(ui, label);
+    let galley = ui.painter().layout_no_wrap(label.clone(), theme::ui_font(11.0), t.text);
     let width = (21.0 + galley.size().x).max(96.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click());
     if response.is_pointer_button_down_on() {
@@ -742,7 +763,7 @@ fn power_pivot_small_toggle(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(13.0, 13.0)), icon, t.text);
     ui.painter().galley(pos2(rect.left() + 17.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
     let response = response.on_hover_text(tip);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
     response
 }
 
@@ -1175,28 +1196,29 @@ fn power_pivot_advanced_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
 
 /// File tab: Excel's model-window backstage, with the model path moved out of the data canvas.
 fn power_pivot_file_menu(_app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t: &theme::Tokens, open: &mut bool) {
+    let lang = crate::i18n::current(ui.ctx());
     egui::Frame::NONE.fill(t.ribbon).stroke(Stroke::new(1.0, t.ribbon_border)).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(250.0);
-                if ui.add(egui::Button::new("Open Model…").min_size(vec2(230.0, 26.0))).clicked() {
+                if ui.add(egui::Button::new(lang.tr("Open Model…")).min_size(vec2(230.0, 26.0))).clicked() {
                     d.values.insert("overlay".into(), json!("openModel"));
                     d.values.insert("error".into(), json!(""));
                 }
-                if ui.add(egui::Button::new("Existing Connections").min_size(vec2(230.0, 26.0))).clicked() {
+                if ui.add(egui::Button::new(lang.tr("Existing Connections")).min_size(vec2(230.0, 26.0))).clicked() {
                     d.values.insert("overlay".into(), json!("existingConnections"));
                     d.values.insert("error".into(), json!(""));
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Switch to Advanced Mode").min_size(vec2(230.0, 26.0))).clicked() {
+                if ui.add(egui::Button::new(lang.tr("Switch to Advanced Mode")).min_size(vec2(230.0, 26.0))).clicked() {
                     d.values.insert("tab".into(), json!("Advanced"));
                     d.tab = "Advanced".into();
                 }
                 ui.separator();
-                if ui.add(egui::Button::new("Close").min_size(vec2(230.0, 26.0))).clicked() {
+                if ui.add(egui::Button::new(lang.tr("Close")).min_size(vec2(230.0, 26.0))).clicked() {
                     *open = false;
                 }
-                if ui.add(egui::Button::new("Exit").min_size(vec2(230.0, 26.0))).clicked() {
+                if ui.add(egui::Button::new(lang.tr("Exit")).min_size(vec2(230.0, 26.0))).clicked() {
                     *open = false;
                 }
             });
@@ -1207,7 +1229,7 @@ fn power_pivot_file_menu(_app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog,
                 let tables = model.get("tables").and_then(Json::as_array).map_or(0, Vec::len);
                 let measures = model.get("measures").and_then(Json::as_array).map_or(0, Vec::len);
                 let relationships = model.get("relationships").and_then(Json::as_array).map_or(0, Vec::len);
-                ui.label(egui::RichText::new("Data Model").font(theme::ui_bold(14.0)).color(t.text));
+                ui.label(egui::RichText::new(power_pivot_text(ui, "Data Model")).font(theme::ui_bold(14.0)).color(t.text));
                 ui.add_space(2.0);
                 let summary = if loaded {
                     format!(
@@ -1230,7 +1252,7 @@ fn power_pivot_file_menu(_app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog,
                 } else {
                     path.to_string()
                 };
-                ui.label(egui::RichText::new("Model file").small().color(t.text_dim));
+                ui.label(egui::RichText::new(lang.tr("Model file")).small().color(t.text_dim));
                 ui.monospace(source);
                 ui.add_space(8.0);
                 ui.label(
@@ -1494,7 +1516,7 @@ fn power_pivot_filter_choices(app: &mut SheetApp, d: &mut Dialog, table: &str, n
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|row| row.as_array().and_then(|values| values.first()).map(json_scalar_text))
+            .filter_map(|row| row.as_array().and_then(|values| values.first()).map(power_pivot_filter_scalar_text))
             .collect();
         values.into_iter().collect()
     } else {
@@ -1504,6 +1526,14 @@ fn power_pivot_filter_choices(app: &mut SheetApp, d: &mut Dialog, table: &str, n
     cache.insert(cache_key, json!(choices));
     d.values.insert("filterChoices".into(), Json::Object(cache));
     choices
+}
+
+/// A model value as the engine's filter compares it, including tagged Currency and DateTime
+/// values returned by table evaluation.
+fn power_pivot_filter_scalar_text(value: &Json) -> String {
+    serde_json::from_value::<gridcraft_dax::Scalar>(value.clone())
+        .map(|scalar| gridcraft_engine::cmd::dax::scalar_text(&scalar))
+        .unwrap_or_else(|_| json_scalar_text(value))
 }
 
 /// Distinct values in one displayed column, for the header filter menu.
@@ -1599,6 +1629,7 @@ fn power_pivot_calculations(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
         let name = measure.get("name").and_then(Json::as_str).unwrap_or("");
         let format = measure.get("format").and_then(Json::as_str).unwrap_or("").to_string();
         d.values.insert("measureIndex".into(), json!(index));
+        d.values.insert("selectedMeasureName".into(), json!(name));
         d.values.insert("implicitMeasure".into(), json!(""));
         d.values.insert("formatInput".into(), json!(format));
         d.values.insert("formula".into(), json!(gridcraft_dax::column_ref(name)));
@@ -1610,6 +1641,7 @@ fn power_pivot_calculations(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
     }
     if let Some(name) = select_implicit {
         d.values.insert("measureIndex".into(), json!(-1));
+        d.values.insert("selectedMeasureName".into(), json!(""));
         d.values.insert("implicitMeasure".into(), json!(name));
         d.values.insert("formatInput".into(), json!(""));
         d.values.insert("formula".into(), json!(gridcraft_dax::column_ref(&name)));
@@ -1659,7 +1691,7 @@ fn power_pivot_footer(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t: 
     egui::Frame::NONE.fill(t.tab_bar).stroke(Stroke::new(1.0, t.ribbon_border)).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
         ui.horizontal(|ui| {
             if tables.is_empty() {
-                ui.label(egui::RichText::new("No table tabs").small().color(t.text_dim));
+                ui.label(egui::RichText::new(power_pivot_text(ui, "No table tabs")).small().color(t.text_dim));
             }
             let tabs_width = (ui.available_width() - 200.0).max(100.0);
             ui.allocate_ui_with_layout(vec2(tabs_width, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1675,10 +1707,10 @@ fn power_pivot_footer(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t: 
                 });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::selectable(view == "Diagram", egui::RichText::new("Diagram View").small())).clicked() {
+                if ui.add(egui::Button::selectable(view == "Diagram", egui::RichText::new(power_pivot_text(ui, "Diagram View")).small())).clicked() {
                     d.values.insert("view".into(), json!("Diagram"));
                 }
-                if ui.add(egui::Button::selectable(view == "Data", egui::RichText::new("Data View").small())).clicked() {
+                if ui.add(egui::Button::selectable(view == "Data", egui::RichText::new(power_pivot_text(ui, "Data View")).small())).clicked() {
                     d.values.insert("view".into(), json!("Data"));
                 }
             });
@@ -1724,6 +1756,7 @@ fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
             d.values.insert("findMatches".into(), json!([]));
             d.values.insert("findSearched".into(), json!(false));
             d.values.insert("validateReport".into(), Json::Null);
+            d.values.remove("filterChoices");
             let view = d.values.get("model").and_then(|model| model.get("view")).cloned().unwrap_or(Json::Null);
             d.values.insert("showHidden".into(), view.get("show_hidden").cloned().unwrap_or(json!(false)));
             d.values.insert("showImplicit".into(), view.get("show_implicit_measures").cloned().unwrap_or(json!(false)));
@@ -1745,13 +1778,30 @@ fn power_pivot_refresh(app: &mut SheetApp, d: &mut Dialog) {
             let view = model.get("view").cloned().unwrap_or(Json::Null);
             d.values.insert("showHidden".into(), view.get("show_hidden").cloned().unwrap_or(json!(false)));
             d.values.insert("showImplicit".into(), view.get("show_implicit_measures").cloned().unwrap_or(json!(false)));
-            let measures = model.get("measures").and_then(Json::as_array).map_or(0, Vec::len) as i64;
-            let selected = d.values.get("measureIndex").and_then(Json::as_i64).unwrap_or(-1);
-            if selected >= measures {
-                d.values.insert("measureIndex".into(), json!(-1));
+            d.values.remove("filterChoices");
+            let measures = model.get("measures").and_then(Json::as_array).cloned().unwrap_or_default();
+            let previous_name = d.values.get("selectedMeasureName").and_then(Json::as_str).unwrap_or("").to_string();
+            let selected = if previous_name.is_empty() {
+                let index = d.values.get("measureIndex").and_then(Json::as_i64).unwrap_or(-1);
+                if index >= 0 && (index as usize) < measures.len() { index } else { -1 }
+            } else {
+                measures
+                    .iter()
+                    .position(|measure| measure.get("name").and_then(Json::as_str).is_some_and(|name| name.eq_ignore_ascii_case(&previous_name)))
+                    .map_or(-1, |index| index as i64)
+            };
+            d.values.insert("measureIndex".into(), json!(selected));
+            if selected < 0 {
+                d.values.insert("selectedMeasureName".into(), json!(""));
                 d.values.insert("formula".into(), json!(""));
                 d.values.insert("resultKind".into(), json!(""));
                 d.values.insert("resultText".into(), json!(""));
+            } else {
+                let name = measures.get(selected as usize).and_then(|measure| measure.get("name")).and_then(Json::as_str).unwrap_or("").to_string();
+                let format =
+                    measures.get(selected as usize).and_then(|measure| measure.get("format")).and_then(Json::as_str).unwrap_or("").to_string();
+                d.values.insert("selectedMeasureName".into(), json!(name));
+                d.values.insert("formatInput".into(), json!(format));
             }
             let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
             power_pivot_select_table(app, d, index);
@@ -1780,6 +1830,7 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize) {
     if changed {
         d.values.insert("formula".into(), json!(""));
         d.values.insert("measureIndex".into(), json!(-1));
+        d.values.insert("selectedMeasureName".into(), json!(""));
         d.values.insert("implicitMeasure".into(), json!(""));
         d.values.insert("resultKind".into(), json!(""));
         d.values.insert("resultText".into(), json!(""));
@@ -1808,6 +1859,7 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize) {
         d.values.insert("columnIndex".into(), json!(column_index));
         d.values.insert("column".into(), json!(columns.get(column_index).cloned().unwrap_or_default()));
         d.values.insert("measureIndex".into(), json!(-1));
+        d.values.insert("selectedMeasureName".into(), json!(""));
         d.values.insert("implicitMeasure".into(), json!(""));
     }
     // The grid is the Data View's own query: hidden columns, filters and the sort all apply, while
@@ -2352,13 +2404,13 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
     let mut browse = false;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        if (app.services.pick_model_async.is_some() || app.services.pick_open.is_some()) && ui.button("Browse…").clicked() {
+        if (app.services.pick_model_async.is_some() || app.services.pick_open.is_some()) && ui.button(power_pivot_text(ui, "Browse…")).clicked() {
             browse = true;
         }
         if accent_button(ui, "Load").clicked() {
             load = true;
         }
-        if ui.button("Cancel").clicked() {
+        if ui.button(power_pivot_text(ui, "Cancel")).clicked() {
             *close = true;
         }
     });
@@ -2444,7 +2496,7 @@ fn power_pivot_manage_relationships(ui: &mut egui::Ui, app: &mut SheetApp, d: &m
             delete = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Close").clicked() {
+            if ui.button(power_pivot_text(ui, "Close")).clicked() {
                 *close = true;
             }
         });
@@ -2489,7 +2541,7 @@ fn power_pivot_create_relationship(ui: &mut egui::Ui, app: &mut SheetApp, d: &mu
         .unwrap_or_default();
     if tables.is_empty() {
         ui.label(egui::RichText::new("Load a model before creating a relationship.").italics().color(t.text_dim));
-        if ui.button("Close").clicked() {
+        if ui.button(power_pivot_text(ui, "Close")).clicked() {
             *close = true;
         }
         return;
@@ -2553,7 +2605,7 @@ fn power_pivot_create_relationship(ui: &mut egui::Ui, app: &mut SheetApp, d: &mu
         if accent_button(ui, "Create").clicked() {
             create = true;
         }
-        if ui.button("Cancel").clicked() {
+        if ui.button(power_pivot_text(ui, "Cancel")).clicked() {
             *close = true;
         }
     });
@@ -2590,7 +2642,7 @@ fn power_pivot_table_properties(ui: &mut egui::Ui, d: &mut Dialog, t: &theme::To
     let table = model.get("tables").and_then(Json::as_array).and_then(|tables| tables.get(index)).cloned();
     let Some(table) = table else {
         ui.label(egui::RichText::new("No table is selected.").italics().color(t.text_dim));
-        if ui.button("Close").clicked() {
+        if ui.button(power_pivot_text(ui, "Close")).clicked() {
             *close = true;
         }
         return;
@@ -2633,7 +2685,7 @@ fn power_pivot_table_properties(ui: &mut egui::Ui, d: &mut Dialog, t: &theme::To
         });
     });
     ui.add_space(4.0);
-    if ui.button("Close").clicked() {
+    if ui.button(power_pivot_text(ui, "Close")).clicked() {
         *close = true;
     }
 }
@@ -2651,7 +2703,7 @@ fn power_pivot_calculation_options(ui: &mut egui::Ui, d: &mut Dialog, t: &theme:
     );
     d.values.insert("calcMode".into(), json!(mode));
     ui.add_space(4.0);
-    if ui.button("Close").clicked() {
+    if ui.button(power_pivot_text(ui, "Close")).clicked() {
         *close = true;
     }
 }
@@ -2728,7 +2780,7 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
         if ui.button("Find").clicked() {
             run = true;
         }
-        if ui.button("Close").clicked() {
+        if ui.button(power_pivot_text(ui, "Close")).clicked() {
             *close = true;
         }
     });
@@ -2825,7 +2877,7 @@ fn power_pivot_sort_by_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
     let connected = power_pivot_connected_tables(d, &table);
     if key_columns.is_empty() || connected.is_empty() {
         ui.label(egui::RichText::new("This table has no relationship to sort through.").italics().color(t.text_dim));
-        if ui.button("Close").clicked() {
+        if ui.button(power_pivot_text(ui, "Close")).clicked() {
             *close = true;
         }
         return;
@@ -2893,7 +2945,7 @@ fn power_pivot_sort_by_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
                 *close = true;
             }
         }
-        if ui.button("Close").clicked() {
+        if ui.button(power_pivot_text(ui, "Close")).clicked() {
             *close = true;
         }
     });
@@ -2919,12 +2971,13 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
     }
     let mut formula = d.values.get("newMeasureFormula").and_then(Json::as_str).unwrap_or("").to_string();
     let mut format = d.values.get("newMeasureFormat").and_then(Json::as_str).unwrap_or("").to_string();
-    ui.label(egui::RichText::new("Name").small().color(t.text_dim));
+    let lang = crate::i18n::current(ui.ctx());
+    ui.label(egui::RichText::new(lang.tr("Name")).small().color(t.text_dim));
     if ui.add_sized([ui.available_width().max(320.0), 23.0], egui::TextEdit::singleline(&mut name).hint_text("Total Sales")).changed() {
         d.values.insert("newMeasureName".into(), json!(name));
     }
     ui.add_space(2.0);
-    ui.label(egui::RichText::new("Table").small().color(t.text_dim));
+    ui.label(egui::RichText::new(lang.tr("Table")).small().color(t.text_dim));
     // An update never sends `table`, so changing it here would silently do nothing. Disable the
     // selector itself (not only its popup) so accessibility tools report it as disabled too.
     ui.add_enabled_ui(mode != "Update", |ui| {
@@ -2938,7 +2991,7 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
         );
     });
     ui.add_space(2.0);
-    ui.label(egui::RichText::new("Formula").small().color(t.text_dim));
+    ui.label(egui::RichText::new(lang.tr("Formula")).small().color(t.text_dim));
     let width = ui.available_width().max(320.0);
     egui::Frame::NONE.fill(t.input_bg).stroke(Stroke::new(1.0, t.input_border)).corner_radius(3.0).inner_margin(4).show(ui, |ui| {
         if ui
@@ -2952,7 +3005,7 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
         }
     });
     ui.add_space(2.0);
-    ui.label(egui::RichText::new("Format").small().color(t.text_dim));
+    ui.label(egui::RichText::new(lang.tr("Format")).small().color(t.text_dim));
     if ui.add_sized([220.0, 23.0], egui::TextEdit::singleline(&mut format).hint_text("Currency")).changed() {
         d.values.insert("newMeasureFormat".into(), json!(format));
     }
@@ -2967,7 +3020,7 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
         if accent_button(ui, if update { "Update" } else { "Add" }).clicked() {
             submit = true;
         }
-        if ui.button("Cancel").clicked() {
+        if ui.button(power_pivot_text(ui, "Cancel")).clicked() {
             *close = true;
         }
     });
@@ -3009,6 +3062,13 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
                     .get("measures")
                     .and_then(Json::as_array)
                     .and_then(|measures| measures.iter().position(|measure| measure.get("name").and_then(Json::as_str) == Some(&chosen)));
+                let returned_format = index
+                    .and_then(|index| status.get("measures").and_then(Json::as_array).and_then(|measures| measures.get(index)))
+                    .and_then(|measure| measure.get("format"))
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                d.values.remove("filterChoices");
                 d.values.insert("model".into(), status);
                 d.values.insert("error".into(), json!(""));
                 d.values.insert("resultKind".into(), json!(""));
@@ -3016,6 +3076,8 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
                 d.values.insert("column".into(), json!(""));
                 d.values.insert("columnIndex".into(), json!(-1));
                 d.values.insert("measureIndex".into(), json!(index.map_or(-1, |index| index as i64)));
+                d.values.insert("selectedMeasureName".into(), json!(if index.is_some() { chosen.clone() } else { String::new() }));
+                d.values.insert("formatInput".into(), json!(returned_format));
                 d.values.insert("formula".into(), json!(if index.is_some() { gridcraft_dax::column_ref(&chosen) } else { String::new() }));
                 d.result = None;
                 *close = true;
@@ -3055,6 +3117,13 @@ fn json_scalar_text(value: &Json) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_choices_use_the_engine_filter_text_for_tagged_scalars() {
+        assert_eq!(power_pivot_filter_scalar_text(&json!({"$currency": 1234500})), "123.45");
+        assert_eq!(power_pivot_filter_scalar_text(&json!({"$dateTime": 45292.0})), "2024-01-01");
+        assert_eq!(power_pivot_filter_scalar_text(&json!(["not a scalar"])), r#"["not a scalar"]"#);
+    }
 
     #[test]
     fn dax_table_names_are_quoted_only_when_dax_needs_it() {

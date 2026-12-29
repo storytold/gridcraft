@@ -1227,3 +1227,66 @@ fn a_non_model_external_connection_is_skipped_with_a_warning() {
     assert!(pivots.is_empty());
     assert!(report.warnings.iter().any(|warning| warning.contains("not the workbook's Data Model")), "{:?}", report.warnings);
 }
+
+#[test]
+fn all_filters_keep_the_unrestricted_state_on_round_trip() {
+    let mut spec = spec();
+    spec.filters =
+        vec![ModelPivotFilter { field: field("Customers", "Segment"), allowed: vec![ModelPivotScalar::Blank], include_blank: true, all: true }];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    assert!(pivots[0].spec.filters[0].all, "an all filter must remain all");
+    assert!(pivots[0].spec.filters[0].allowed.is_empty());
+}
+
+#[test]
+fn connection_names_are_xml_decoded_before_being_rewritten() {
+    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" name=\"ThisWorkbookDataModel\" type=\"5\"><dbPr connection=\"Data Model\" command=\"Model\" commandType=\"1\"/></connection><connection id=\"2\" name=\"WorksheetConnection_Sales &amp; Budget.xlsx!Sales\" type=\"102\"/></connections>";
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut spec = spec();
+    for table in &mut spec.tables {
+        table.connection.clear();
+    }
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let wb_xml = text(&parts, "xl/workbook.xml");
+    assert!(wb_xml.contains("connection=\"WorksheetConnection_Sales &amp; Budget.xlsx!Sales\""), "{wb_xml}");
+    assert!(!wb_xml.contains("&amp;amp;"), "the connection name must not be escaped twice: {wb_xml}");
+}
+
+#[test]
+fn a_model_less_pivot_survives_reopen_and_save() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let first = write_xlsx(&wb).unwrap();
+    let (reopened, _) = read_xlsx(&first).unwrap();
+    let second = write_xlsx(&reopened).unwrap();
+    let (pivots, report) = read_model_pivots(&second).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    assert_eq!(pivots[0].spec.name, "ModelPivot");
+}
+
+#[test]
+fn kept_pivot_discovery_finds_a_definition_retained_by_its_sheet() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let preserved = Arc::make_mut(wb.preserved.as_mut().unwrap());
+    let index = preserved.parts.iter().position(|part| part.name.to_ascii_lowercase().starts_with("xl/pivottables/")).unwrap();
+    let part = preserved.parts.remove(index);
+    let sheet = wb.sheet_mut(1).unwrap();
+    let sheet_preserved = sheet.preserved.get_or_insert_with(|| Arc::new(Preserved::default()));
+    Arc::make_mut(sheet_preserved).parts.push(part);
+    let (pivots, report) = crate::read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    assert_eq!(pivots[0].sheet, "Pivot");
+}

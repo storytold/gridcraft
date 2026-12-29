@@ -353,9 +353,14 @@ pub fn encode_string_dictionary(strings: &[String], nulls: bool) -> Result<Vec<u
     let mut buffer = Vec::new();
     let mut handles = Vec::with_capacity(strings.len());
     let mut longest = 0usize;
+    let mut decoded_bytes = 0usize;
     for value in strings {
         if value.contains('\0') {
             return Err(ModelFileError::InvalidModel("string dictionary value contains an embedded NUL".into()));
+        }
+        decoded_bytes = decoded_bytes.checked_add(value.len()).ok_or(ModelFileError::TooLarge)?;
+        if decoded_bytes > MAX_DECODED_STRING_BYTES {
+            return Err(ModelFileError::TooLarge);
         }
         handles.push(u32::try_from(buffer.len() / 2).map_err(|_| ModelFileError::TooLarge)?);
         let units: Vec<u16> = value.encode_utf16().collect();
@@ -906,6 +911,12 @@ mod tests {
         let bytes = encode_string_dictionary(&strings, true)?;
         assert_eq!(decode_string_dictionary(&bytes, true)?, strings);
         Ok(())
+    }
+
+    #[test]
+    fn string_dictionary_encoder_bounds_total_string_bytes() {
+        let block = "x".repeat(17 * 1024 * 1024);
+        assert!(matches!(encode_string_dictionary(&[block.clone(), block], true), Err(ModelFileError::TooLarge)));
     }
 
     #[test]

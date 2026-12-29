@@ -25,7 +25,7 @@ const NO_FRAME: &str = "visual calculation requires a visual frame, but the curr
 struct Axis {
     table: usize,
     columns: Vec<TableColumn>,
-    rows: Vec<Vec<Scalar>>,
+    rows: std::sync::Arc<Vec<Vec<Scalar>>>,
     current: usize,
 }
 
@@ -46,13 +46,27 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context) -> Result<Axis, EvalError> {
     if key.is_empty() {
         return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
     }
-    let value = ev.table(table, &ctx.filters);
+    let (columns, rows) = {
+        let mut cache = ev.axis_cache.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(cached) = cache.as_ref()
+            && cached.table == table
+            && cached.filters == ctx.filters
+        {
+            (cached.columns.clone(), std::sync::Arc::clone(&cached.rows))
+        } else {
+            let value = ev.table(table, &ctx.filters);
+            let rows = std::sync::Arc::new(value.rows);
+            let columns = value.columns;
+            *cache = Some(super::AxisCache { table, filters: ctx.filters.clone(), columns: columns.clone(), rows: std::sync::Arc::clone(&rows) });
+            (columns, rows)
+        }
+    };
     let matches = |row: &[Scalar]| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
     let current = match frame.row_index {
-        Some(index) if value.rows.get(index).is_some_and(|row| matches(row)) => index,
-        _ => value.rows.iter().position(|row| matches(row)).ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?,
+        Some(index) if rows.get(index).is_some_and(|row| matches(row)) => index,
+        _ => rows.iter().position(|row| matches(row)).ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?,
     };
-    Ok(Axis { table, columns: value.columns, rows: value.rows, current })
+    Ok(Axis { table, columns, rows, current })
 }
 
 /// DAX equality for locating a row: blanks only equal blanks; everything else uses `compare`

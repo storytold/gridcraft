@@ -23,6 +23,7 @@ use gridcraft_dax::{
 };
 use gridcraft_numfmt::{NumberFormat, format_value};
 use serde_json::{Value as Json, json};
+use std::collections::HashMap;
 
 use super::{CommandSpec, EngineError, Result, Session, always, bad, bool_param, cmd, str_param};
 
@@ -335,7 +336,7 @@ fn filters_json(filters: &[ColumnFilter]) -> Json {
 /// A model value as the Data View paints it and as a filter compares it: blank for BLANK, Excel
 /// booleans, no trailing `.0`, Currency as its decimal amount rather than its scaled integer, and
 /// DateTime as the calendar date (or date and time) Excel shows instead of its serial.
-fn scalar_text(value: &Scalar) -> String {
+pub fn scalar_text(value: &Scalar) -> String {
     match value {
         Scalar::Blank => String::new(),
         Scalar::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.to_string(),
@@ -817,6 +818,7 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     // before those keys existed yields defaults, so it loads exactly as it did.
     let metadata = ModelMetadata::from_model_json(&text).map_err(|error| EngineError::Other(error.to_string()))?;
     s.dax_model = Some(model);
+    s.dax_model_revision = s.dax_model_revision.wrapping_add(1);
     // A new model starts with a fresh window: old sorts and filters name tables that may be gone.
     s.dax_view = ModelView::default();
     s.dax_metadata = metadata;
@@ -936,6 +938,7 @@ fn commit(s: &mut Session, cmd: &str, model: DataModel) -> Result<Json> {
 fn store_model(s: &mut Session, cmd: &str, mut model: DataModel) -> Result<()> {
     model.parse_formulas().map_err(|error| bad(cmd, error.to_string()))?;
     s.dax_model = Some(model);
+    s.dax_model_revision = s.dax_model_revision.wrapping_add(1);
     Ok(())
 }
 
@@ -992,7 +995,7 @@ fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<Str
                 // A broken formula can still contain `[Target]` after the error point. Scan the
                 // parsed AST so a rename/delete cannot leave a dangling reference behind, while
                 // an unrelated broken measure does not block the edit.
-                if measure.expr.as_ref().is_some_and(|expr| references_measure(expr, target)) {
+                if measure.expr.as_ref().is_some_and(|expr| references_measure(model, expr, target)) {
                     found.insert(measure.name.clone());
                 }
             }
@@ -1002,15 +1005,26 @@ fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<Str
     Ok(found)
 }
 
-/// Whether a parsed expression contains `[name]` as an unqualified measure reference.
-fn references_measure(expr: &Expr, name: &str) -> bool {
+/// Whether a parsed expression references measure `name` unqualified or through its home table,
+/// while respecting the binder's column precedence for qualified names.
+fn references_measure(model: &DataModel, expr: &Expr, name: &str) -> bool {
+    let target_home = model.measure_index(name).and_then(|index| model.measures[index].table.clone());
     let mut found = false;
     expr.walk(&mut |node| {
         if let ExprKind::Name(reference) = &node.kind
-            && reference.table.is_none()
             && reference.name.text.eq_ignore_ascii_case(name)
         {
-            found = true;
+            match &reference.table {
+                None => found = true,
+                Some(table) => {
+                    let matches_home = target_home.as_deref().is_some_and(|home| table.text.eq_ignore_ascii_case(home));
+                    let is_column =
+                        model.table_index(&table.text).is_some_and(|table_index| model.column_index(table_index, &reference.name.text).is_some());
+                    if matches_home && !is_column {
+                        found = true;
+                    }
+                }
+            }
         }
     });
     found
@@ -1183,22 +1197,39 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
             (Some(by_table), Some(by_column)) => related_sort_map(model, index, column, by_table, by_column),
             _ => None,
         };
+        let related_index: Option<HashMap<String, Vec<(Scalar, Scalar)>>> = related.as_ref().map(|map| {
+            let mut index: HashMap<String, Vec<(Scalar, Scalar)>> = HashMap::new();
+            for (key, value) in map {
+                index.entry(strict_equality_bucket(key)).or_default().push((key.clone(), value.clone()));
+            }
+            index
+        });
         let key_of = |row: usize| -> Option<Scalar> {
             let key = rows.get(row)?.get(column).cloned();
-            match &related {
-                None => key,
-                Some(map) => key.and_then(|key| map.iter().find(|(candidate, _)| candidate.strict_eq(&key)).map(|(_, value)| value.clone())),
+            match (&related, &related_index) {
+                (None, _) => key,
+                (Some(map), Some(index)) => key.and_then(|key| {
+                    let bucket = index.get(&strict_equality_bucket(&key))?;
+                    bucket
+                        .iter()
+                        .find(|(candidate, _)| candidate.strict_eq(&key))
+                        .map(|(_, value)| value.clone())
+                        .or_else(|| map.iter().find(|(candidate, _)| candidate.strict_eq(&key)).map(|(_, value)| value.clone()))
+                }),
+                _ => None,
             }
         };
-        order.sort_by(|left, right| {
-            let ordering = match (key_of(*left), key_of(*right)) {
-                (Some(left), Some(right)) => compare_sort_values(&left, &right),
+        let mut keyed: Vec<(usize, Option<Scalar>)> = order.iter().map(|row| (*row, key_of(*row))).collect();
+        keyed.sort_by(|(_, left), (_, right)| {
+            let ordering = match (left, right) {
+                (Some(left), Some(right)) => compare_sort_values(left, right),
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Less,
                 (Some(_), None) => Ordering::Greater,
             };
             if sort.descending { ordering.reverse() } else { ordering }
         });
+        order = keyed.into_iter().map(|(row, _)| row).collect();
     }
     let total_rows = rows.len();
     let truncated = order.len() > MAX_VIEW_ROWS;
@@ -1242,6 +1273,26 @@ fn compare_sort_values(left: &Scalar, right: &Scalar) -> Ordering {
         return left.compare(right).unwrap_or_else(|| ScalarKey::from(left).cmp(&ScalarKey::from(right)));
     }
     ScalarKey::from(left).cmp(&ScalarKey::from(right))
+}
+
+/// A hash bucket whose equality is at least as broad as `Scalar::strict_eq`: numeric variants
+/// that can compare equal share a bucket, while large exact integers keep distinct buckets.
+fn strict_equality_bucket(value: &Scalar) -> String {
+    match value {
+        Scalar::Integer(number) if number.unsigned_abs() <= (1 << 53) => {
+            format!("num:{:x}", (if *number == 0 { 0.0 } else { *number as f64 }).to_bits())
+        }
+        Scalar::Currency(number) if number.unsigned_abs() <= (1 << 53) => {
+            let major = *number as f64 / 10_000.0;
+            if (major * 10_000.0).round() as i64 == *number {
+                format!("num:{:x}", (if major == 0.0 { 0.0 } else { major }).to_bits())
+            } else {
+                format!("currency:{number}")
+            }
+        }
+        Scalar::Decimal(number) | Scalar::DateTime(number) => format!("num:{:x}", (if *number == 0.0 { 0.0 } else { *number }).to_bits()),
+        other => format!("{:?}", ScalarKey::from(other)),
+    }
 }
 
 /// Relationship-key/value pairs for a sort that follows a relationship. The lookup compares values
@@ -2092,5 +2143,22 @@ mod tests {
             assert_eq!(status["tables"][0]["name"], "Sales");
         });
         let _ = std::fs::remove_dir_all(base);
+    }
+    #[test]
+    fn delete_measure_sees_a_qualified_measure_reference() {
+        let mut s = Session::new();
+        s.execute(
+            "dataModel.load",
+            json!({"json": r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[1]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"},
+                {"name":"Double","formula":"Sales[Total] * 2","table":"Sales"}
+            ]
+            }"#}),
+        )
+        .unwrap();
+        assert!(s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).is_err(), "a qualified measure reference blocks deletion");
     }
 }

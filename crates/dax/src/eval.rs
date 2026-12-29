@@ -329,6 +329,17 @@ pub struct Evaluator<'a> {
     /// across models — a thread-local would survive a second evaluation on the same stack.
     #[allow(dead_code)] // the family that fills it (a corpus statistic) ships in its own slice
     memo: std::sync::Mutex<Option<(&'static str, Box<dyn std::any::Any + Send>)>>,
+    /// Last visual axis materialization: the iterator's table/filter context is unchanged across
+    /// every row of ADDCOLUMNS/SUMX, so navigation reuses its rows instead of rescanning the model.
+    axis_cache: std::sync::Mutex<Option<AxisCache>>,
+}
+
+/// Materialized visual axis rows keyed by table and effective filter context.
+pub(crate) struct AxisCache {
+    pub(crate) table: usize,
+    pub(crate) filters: FilterContext,
+    pub(crate) columns: Vec<TableColumn>,
+    pub(crate) rows: std::sync::Arc<Vec<Vec<Scalar>>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -351,7 +362,15 @@ impl<'a> Evaluator<'a> {
             Ok(storage) => (Some(storage), None),
             Err(error) => (None, Some(error)),
         };
-        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: std::sync::Mutex::new(None) })
+        Ok(Evaluator {
+            model,
+            measures,
+            storage,
+            storage_error,
+            counters: StorageCounters::default(),
+            memo: std::sync::Mutex::new(None),
+            axis_cache: std::sync::Mutex::new(None),
+        })
     }
 
     /// Runs `with` against the value memoized under `tag`, building it with `build` on first use.
