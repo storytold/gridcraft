@@ -106,10 +106,18 @@ fn endpoint_socket(endpoint: &str) -> Option<(&str, u16)> {
 
 /// A cheap reachability probe for the loopback endpoint. The engine has already checked the model
 /// files; this says whether the runtime the files need is listening.
+#[cfg(test)]
 fn endpoint_reachable(endpoint: &str) -> bool {
+    endpoint_reachable_within(endpoint, Duration::from_millis(500))
+}
+
+fn endpoint_reachable_within(endpoint: &str, timeout: Duration) -> bool {
+    if timeout.is_zero() {
+        return false;
+    }
     let Some((host, port)) = endpoint_socket(endpoint) else { return false };
     let Ok(mut addrs) = (host, port).to_socket_addrs() else { return false };
-    addrs.any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok())
+    addrs.any(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
 }
 
 /// Builds the recognizer when the local VLM adapter can point at a loopback endpoint.
@@ -134,8 +142,19 @@ struct VlmMath {
 
 impl VlmMath {
     /// Checks files and runtime before every recognition, so no verification state outlives the
-    /// conversion that asked for it.
-    fn verify(&self) -> MathModelStatus {
+    /// conversion that asked for it. A macro budget bounds the probe; an exhausted budget skips
+    /// network work and leaves the deadline error to recognition.
+    #[allow(clippy::disallowed_methods)] // gridcraft-vlm is native-only
+    fn verify(&self, budget: Option<Duration>) -> MathModelStatus {
+        let started = web_time::Instant::now();
+        if budget.is_some_and(|budget| budget.is_zero()) {
+            return MathModelStatus {
+                name: self.local.manifest().name.clone(),
+                folder: Some(self.local.dir().to_path_buf()),
+                ready: true,
+                problem: None,
+            };
+        }
         let status = self.local.status();
         let mut problem = status.problem.unwrap_or_else(|| match status.state {
             ModelState::Ready => String::new(),
@@ -144,9 +163,17 @@ impl VlmMath {
             ModelState::Corrupt => "a model file or its manifest is damaged".into(),
         });
         let mut ready = status.state == ModelState::Ready;
-        if ready && !endpoint_reachable(self.local.endpoint()) {
-            problem = server_problem(self.local.endpoint(), None);
-            ready = false;
+        if ready {
+            let remaining = budget.map(|budget| budget.saturating_sub(started.elapsed()));
+            if remaining.is_some_and(|remaining| remaining.is_zero()) {
+                // No time for the probe: recognition reports the expired deadline instead.
+            } else {
+                let timeout = remaining.map_or(Duration::from_millis(500), |remaining| remaining.min(Duration::from_millis(500)));
+                if !endpoint_reachable_within(self.local.endpoint(), timeout) {
+                    problem = server_problem(self.local.endpoint(), None);
+                    ready = false;
+                }
+            }
         }
         MathModelStatus {
             name: self.local.manifest().name.clone(),
@@ -166,7 +193,7 @@ impl VlmMath {
         if budget.is_some_and(|budget| budget.is_zero()) {
             return Err(MathRecognizeError::Refused("the macro deadline expired before the handwriting could be sent".into()));
         }
-        let status = self.verify();
+        let status = self.verify(budget);
         if !status.ready {
             return Err(MathRecognizeError::ModelNotReady { folder: status.folder_display(), problem: status.problem_text() });
         }
@@ -188,7 +215,11 @@ impl MathRecognizer for VlmMath {
     }
 
     fn status(&self) -> MathModelStatus {
-        self.verify()
+        self.verify(None)
+    }
+
+    fn status_within(&self, budget: Option<Duration>) -> MathModelStatus {
+        self.verify(budget)
     }
 
     fn recognize(&self, ink: &InkRaster) -> Result<String, MathRecognizeError> {
@@ -368,6 +399,7 @@ mod tests {
         let local = LocalVlm::new(manifest, &root, endpoint, "Tiny", client.clone()).expect("local adapter");
         let vlm = VlmMath { local };
         assert!(vlm.status().ready, "the model starts ready");
+        assert!(vlm.status_within(Some(Duration::ZERO)).ready, "an exhausted budget skips readiness work");
 
         // Preparation consumes a tiny budget: refuse with a deadline error before contacting the
         // server rather than starting a request after the macro deadline.

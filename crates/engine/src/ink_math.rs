@@ -182,6 +182,10 @@ pub trait MathRecognizer: Send + Sync {
     fn model_name(&self) -> String;
     /// The installed model's verified state. Checked before any image is sent.
     fn status(&self) -> MathModelStatus;
+    /// The verified state, bounded by a macro deadline when the host can honour one.
+    fn status_within(&self, _budget: Option<std::time::Duration>) -> MathModelStatus {
+        self.status()
+    }
     /// Recognises the equation drawn in `ink`, returning LaTeX source.
     fn recognize(&self, ink: &InkRaster) -> Result<String, MathRecognizeError>;
     /// Recognises `ink`, enforcing `budget` when the host transport supports deadlines.

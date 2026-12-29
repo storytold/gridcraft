@@ -2778,7 +2778,7 @@ fn macro_time_limit_reaches_recognition_and_is_checked_after_a_slow_step() {
 
     use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
 
-    struct Slow(Arc<Mutex<Option<Duration>>>);
+    struct Slow(Arc<Mutex<Option<Duration>>>, Arc<Mutex<Option<Duration>>>);
     impl MathRecognizer for Slow {
         fn model_name(&self) -> String {
             "Slow".into()
@@ -2786,6 +2786,10 @@ fn macro_time_limit_reaches_recognition_and_is_checked_after_a_slow_step() {
         fn status(&self) -> MathModelStatus {
             std::thread::sleep(Duration::from_millis(100));
             MathModelStatus::ready("Slow", None)
+        }
+        fn status_within(&self, budget: Option<Duration>) -> MathModelStatus {
+            *self.1.lock().unwrap() = budget;
+            self.status()
         }
         fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
             panic!("the macro deadline must use recognize_within")
@@ -2800,13 +2804,16 @@ fn macro_time_limit_reaches_recognition_and_is_checked_after_a_slow_step() {
     let mut s = s();
     s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
     let seen = Arc::new(Mutex::new(None));
-    s.set_math_recognizer(Some(Arc::new(Slow(seen.clone()))));
+    let seen_status = Arc::new(Mutex::new(None));
+    s.set_math_recognizer(Some(Arc::new(Slow(seen.clone(), seen_status.clone()))));
     put(&mut s, json!({"name": "Slow", "permissions": ["draw.inkToMath"], "steps": [{"command": "draw.inkToMath", "params": {}}]}));
     let before = s.doc().unwrap().wb.clone();
     let start = Instant::now();
     let err = s.execute("macro.run", json!({"name": "Slow", "timeLimit": 1, "approve": true, "overwrite": true})).unwrap_err().to_string();
     let elapsed = start.elapsed();
     assert!(elapsed < Duration::from_secs(2), "recognition returned near the macro deadline: {elapsed:?}");
+    let status_budget = seen_status.lock().unwrap().expect("the readiness check receives the macro budget");
+    assert!(!status_budget.is_zero() && status_budget <= Duration::from_secs(1), "status budget {status_budget:?}");
     let budget = seen.lock().unwrap().expect("the recognizer receives the macro deadline");
     assert!(!budget.is_zero() && budget <= Duration::from_millis(950), "the readiness check is charged to the budget: {budget:?}");
     assert!(err.contains("ran longer than"), "{err}");

@@ -210,7 +210,7 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
     let step_started = Some(std::time::Instant::now());
     #[cfg(target_arch = "wasm32")]
     let step_started: Option<std::time::Instant> = None;
-    let status = recognizer.status();
+    let status = recognizer.status_within(s.math_deadline_ms.map(|ms| std::time::Duration::from_secs_f64((ms / 1000.0).max(0.0))));
     if !status.ready {
         let folder = status.folder_display();
         let problem = status.problem_text();
