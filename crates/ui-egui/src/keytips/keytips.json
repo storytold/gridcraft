@@ -1572,8 +1572,8 @@
   },
   {
    "seq": "MC",
-   "kind": "command",
-   "target": "formulas.createFromSelection",
+   "kind": "dialog",
+   "target": "createFromSelection",
    "excel": "Create From Selection",
    "note": ""
   },
