@@ -644,7 +644,7 @@ pub(super) fn binom_inv(a: &[Arg], _: C) -> R<Value> {
     let n = num(a, 0)?.trunc();
     let p = num(a, 1)?;
     let alpha = num(a, 2)?;
-    if n < 0.0 || !(0.0..=1.0).contains(&p) || !(0.0..=1.0).contains(&alpha) {
+    if n < 0.0 || !(p > 0.0 && p < 1.0 && alpha > 0.0 && alpha < 1.0) {
         return Err(CellError::Num);
     }
     // Smallest k with cdf(k) ≥ alpha, by bisection on the integer k.
