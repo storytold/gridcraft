@@ -437,7 +437,7 @@ fn no_smoking(w: f32, h: f32) -> Vec<Path> {
     let ss = w.min(h);
     let dr = ss * 0.1875;
     let (cx, cy) = (w / 2.0, h / 2.0);
-    let (rw, rh) = ((w / 2.0 - dr).max(1e-3), (h / 2.0 - dr).max(1e-3));
+    let (rw, rh) = ((w / 2.0 - dr).max(0.0), (h / 2.0 - dr).max(0.0));
     let ang = h.atan2(w);
     let (ct, st) = (rh * ang.cos(), rw * ang.sin());
     let m = (ct * ct + st * st).sqrt().max(f32::EPSILON);
@@ -590,7 +590,7 @@ fn funnel(w: f32, h: f32) -> Vec<Path> {
     // plus the holed ellipse opening at the mouth.
     let (wd2, hd4) = (w / 2.0, h / 4.0);
     let d = w.min(h) / 20.0;
-    let (rw2, rh2) = ((wd2 - d).max(1e-3), (hd4 - d).max(1e-3));
+    let (rw2, rh2) = (wd2 - d, hd4 - d);
     let a8 = 8.0f32.to_radians();
     let t1 = wd2 * a8.cos();
     let t2 = hd4 * a8.sin();
@@ -609,11 +609,39 @@ fn funnel(w: f32, h: f32) -> Vec<Path> {
     let n3 = rw3 * rh3 / m3;
     let x3 = wd2 + n3 * da.cos();
     let y2 = h - rh3 + n3 * da.sin();
+    // The guides above place their points by a polar angle on the ellipse; `arc_to` treats its
+    // start angle as the ellipse parameter. Convert before sampling so both arcs keep their
+    // intended shared centers.
+    let param1 = (wd2 * st1.sin()).atan2(hd4 * st1.cos());
+    let param3 = (rw3 * da.sin()).atan2(rh3 * da.cos());
     let mut outer = vec![[x1, y1]];
-    arc_to(&mut outer, [x1, y1], wd2, hd4, st1.to_degrees(), sw1.to_degrees(), 20);
+    arc_to(&mut outer, [x1, y1], wd2, hd4, param1.to_degrees(), sw1.to_degrees(), 20);
     outer.push([x3, y2]);
-    arc_to(&mut outer, [x3, y2], rw3, rh3, da.to_degrees(), sw3.to_degrees(), 20);
-    vec![closed(outer), holed(ellipse_points(wd2, hd4, rw2, rh2, 40))]
+    arc_to(&mut outer, [x3, y2], rw3, rh3, param3.to_degrees(), sw3.to_degrees(), 20);
+    let mut hole = ellipse_points(wd2, hd4, rw2, rh2, 40);
+    if !hole.iter().all(|&p| polygon_contains(&outer, p)) {
+        let mut scale = 0.97f32;
+        for _ in 0..80 {
+            hole = ellipse_points(wd2, hd4, (rw2 * scale).max(f32::EPSILON), (rh2 * scale).max(f32::EPSILON), 40);
+            if hole.iter().all(|&p| polygon_contains(&outer, p)) {
+                break;
+            }
+            scale *= 0.97;
+        }
+    }
+    vec![closed(outer), holed(hole)]
+}
+
+/// Even-odd point membership in a simple closed polygon.
+fn polygon_contains(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
+    let mut inside = false;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -100,23 +100,49 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
             ring.reverse();
         }
     }
-    let mut used_targets: Vec<usize> = Vec::new();
-    for ring in rings {
-        let hinge = rightmost(&points, &ring);
-        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps, len_eps, &used_targets) else { continue };
-        used_targets.push(outline[at]);
-        let h = ring.iter().position(|&v| v == hinge).unwrap_or(0);
-        let back = outline[at];
-        // The ring walked from its hinge and back to it, then the slit back onto the outline vertex
-        // it started from: the joined outline bounds the ring on one side and nothing at all on the
-        // zero-width bridge.
-        let mut stitched = Vec::with_capacity(ring.len() + 2);
-        stitched.extend_from_slice(&ring[h..]);
-        stitched.extend_from_slice(&ring[..=h]);
-        stitched.push(back);
-        outline.splice(at + 1..at + 1, stitched);
+    let base_outline = outline;
+    let stitch = |order: &[usize], prefer_unused: bool| -> Option<Vec<[u32; 3]>> {
+        let mut outline = base_outline.clone();
+        let mut used_targets: Vec<usize> = Vec::new();
+        for &ri in order {
+            let ring = &rings[ri];
+            let hinge = rightmost(&points, ring);
+            let avoid: &[usize] = if prefer_unused { &used_targets } else { &[] };
+            let Some(at) = bridge_target(&points, &outline, ring, hinge, eps, len_eps, avoid) else { continue };
+            used_targets.push(outline[at]);
+            let h = ring.iter().position(|&v| v == hinge).unwrap_or(0);
+            let back = outline[at];
+            // The ring walked from its hinge and back to it, then the slit back onto the outline vertex
+            // it started from: the joined outline bounds the ring on one side and nothing at all on the
+            // zero-width bridge.
+            let mut stitched = Vec::with_capacity(ring.len() + 2);
+            stitched.extend_from_slice(&ring[h..]);
+            stitched.extend_from_slice(&ring[..=h]);
+            stitched.push(back);
+            outline.splice(at + 1..at + 1, stitched);
+        }
+        ear_clip(&points, &outline, eps, true)
+    };
+    // Bridge order and target choice change how zero-width slits meet at shared vertices; try the
+    // natural order, its reverse and rotations with both target policies before giving up.
+    let n = rings.len();
+    let mut orders: Vec<Vec<usize>> = vec![(0..n).collect()];
+    if n > 1 {
+        orders.push((0..n).rev().collect());
+        for shift in 1..n {
+            orders.push((0..n).map(|i| (i + shift) % n).collect());
+        }
     }
-    ear_clip(&points, &outline, eps, true).unwrap_or_else(|| fan(&outline))
+    for order in &orders {
+        for prefer_unused in [true, false] {
+            if let Some(tris) = stitch(order, prefer_unused) {
+                return tris;
+            }
+        }
+    }
+    // Never return an unconstrained fan over a holed region: it fills the holes and overlaps
+    // itself. No mesh is better than a wrong fill when every slitting order failed.
+    Vec::new()
 }
 
 /// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
@@ -519,6 +545,34 @@ fn multiple_holes_sharing_a_bridge_vertex_keep_their_region() {
         area += cross(t[0], t[1], t[2]).abs() * 0.5;
     }
     assert!((area - 9800.0).abs() < 1e-2, "area is outer minus both holes, got {area}");
+}
+
+#[test]
+fn wide_no_smoking_region_keeps_both_holes() {
+    let paths = crate::geometry(crate::ShapePreset::NoSmoking, 100.0, 10.0);
+    let outer = &paths[0].points;
+    let holes: Vec<&[[f32; 2]]> = paths.iter().skip(1).filter(|p| p.hole).map(|p| p.points.as_slice()).collect();
+    assert_eq!(holes.len(), 2, "No Smoking has two segment holes");
+    let tris = region_indices(outer, &holes);
+    let mut points = outer.clone();
+    let mut hole_indices = Vec::new();
+    for hole in &holes {
+        let start = points.len();
+        points.extend_from_slice(hole);
+        hole_indices.push((start..points.len()).collect::<Vec<_>>());
+    }
+    let identity = |n: usize| (0..n).collect::<Vec<_>>();
+    let expected = signed_area(outer, &identity(outer.len())).abs() - holes.iter().map(|h| signed_area(h, &identity(h.len())).abs()).sum::<f32>();
+    let mut area = 0.0;
+    for tri in &tris {
+        let p = [points[tri[0] as usize], points[tri[1] as usize], points[tri[2] as usize]];
+        area += cross(p[0], p[1], p[2]).abs() * 0.5;
+        let centroid = [(p[0][0] + p[1][0] + p[2][0]) / 3.0, (p[0][1] + p[1][1] + p[2][1]) / 3.0];
+        for hi in &hole_indices {
+            assert!(!inside(&points, hi, centroid), "triangle {p:?} covers a hole at {centroid:?}");
+        }
+    }
+    assert!((area - expected).abs() < 0.05, "area {area} should be outer minus both holes {expected}");
 }
 
 #[test]

@@ -233,3 +233,24 @@ fn native_arrow_and_basic_presets_follow_their_definitions() {
     let end = left.points.last().copied().expect("outline endpoint");
     assert!((end[0] - 16.6667).abs() < 0.01 && end[1].abs() < 0.01, "left outline ends at the top of the upper arc: {end:?}");
 }
+
+/// The funnel's mouth opening stays inside its outer contour at wide and tall aspect ratios, and
+/// tiny boxes keep relative hole radii instead of an oversized absolute floor.
+#[test]
+fn native_holes_stay_inside_their_outlines() {
+    for (w, h) in [(200.0f32, 60.0f32), (60.0, 200.0)] {
+        let funnel = geometry(ShapePreset::Funnel, w, h);
+        assert!(
+            funnel[1].points.iter().all(|&p| point_in_polygon(p, &funnel[0].points)),
+            "funnel mouth hole stays inside the outer contour at {w}x{h}"
+        );
+    }
+    for preset in [ShapePreset::NoSmoking, ShapePreset::Funnel] {
+        let tiny = geometry(preset, 0.001, 0.001);
+        assert!(!tiny.is_empty(), "{preset:?}: tiny box still draws");
+        let outer = tiny.iter().find(|p| p.closed && !p.hole).expect("outer contour");
+        for hole in tiny.iter().filter(|p| p.hole) {
+            assert!(hole.points.iter().all(|&q| point_in_polygon(q, &outer.points)), "{preset:?}: tiny hole stays inside the outer contour");
+        }
+    }
+}
