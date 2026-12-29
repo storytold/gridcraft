@@ -648,13 +648,11 @@ impl<'a> Plan<'a> {
                 let context = self.filter_context(&row_group.values, &group.values);
                 let scope = self.grouping_scope(row_group, group);
                 for measure in &self.measures {
-                    let mut measure_context = context.clone();
-                    self.restrict_dimension_for_measure(&mut measure_context, measure, row_group, group);
                     let value = self
                         .evaluator
                         .evaluate_measure_with_scratch_retry(
                             measure,
-                            measure_context,
+                            context.clone(),
                             scope.clone(),
                             &mut scratch_retries,
                             crate::eval::MAX_RENDER_SCRATCH_RETRIES,
@@ -666,38 +664,6 @@ impl<'a> Plan<'a> {
             out_rows.push(out);
         }
         Ok(TableValue::new(header, out_rows).with_lineage(self.table))
-    }
-
-    /// Keeps the keyed dimension rows a virtual BLANK leaf shares a label with out of a measure
-    /// over that dimension. The restriction stays on the measure's own context: on the shared cell
-    /// context it would propagate to the source rows the cell must keep.
-    fn restrict_dimension_for_measure(&self, context: &mut FilterContext, measure: &str, row_group: &RowGroup, column_group: &ColumnGroup) {
-        let Some(index) = self.model.measure_index(measure) else { return };
-        let Some(measure_table) = self.model.measures.get(index).and_then(|entry| entry.table.as_deref()) else { return };
-        let Some(measure_table) = self.model.table_index(measure_table) else { return };
-        let mut candidates: Vec<(&BoundField, &Scalar)> = Vec::new();
-        for (field, value) in self.row_fields.iter().zip(row_group.values.iter()) {
-            candidates.push((field, value));
-        }
-        for (field, value) in self.column_fields.iter().zip(column_group.values.iter()) {
-            candidates.push((field, value));
-        }
-        for (field, value) in candidates {
-            if !value.is_blank() {
-                continue;
-            }
-            let key = (field.field.table, field.field.column);
-            if field.field.table != measure_table || !self.blank_leaf_virtual.contains(&key) {
-                continue;
-            }
-            if let Some(hop) = field.hops.last() {
-                // Local to the dimension table: the dimension measure sees no keyed row of this
-                // leaf, while a fact measure (also one homed in the dimension) keeps the source
-                // rows. Tied to the grouped label as its origin, so removing or replacing the
-                // label releases the restriction and restores the dimension rows.
-                context.set_local_membership(field.field.table, hop.to_column, key, &BTreeSet::new(), &ScalarKey::Blank);
-            }
-        }
     }
 
     /// The source rows the pivot groups: row ids from the substrate when it can answer, the model
@@ -846,6 +812,11 @@ impl<'a> Plan<'a> {
                     // dimension measure would otherwise count keyed rows another leaf owns.
                     if let Some(keys) = self.blank_leaf_keys.get(&key) {
                         context.set_membership(field.field.table, hop.to_column, key, keys, &ScalarKey::Blank, &BTreeSet::new());
+                    } else if self.blank_leaf_virtual.contains(&key) {
+                        // A leaf that holds no keyed dimension row of its own still shares its
+                        // label with keyed rows: keep those rows out of the dimension table locally,
+                        // so related tables keep their facts whatever table a measure is homed in.
+                        context.set_local_membership(field.field.table, hop.to_column, key, &BTreeSet::new(), &ScalarKey::Blank);
                     }
                     return;
                 }
