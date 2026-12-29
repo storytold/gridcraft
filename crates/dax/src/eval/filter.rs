@@ -138,6 +138,7 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     // the result: a later filter can still map an output column back to its model column.
     let row_positions = relation.row_positions.clone();
     let row_position_axis = relation.row_position_axis;
+    let row_unavailable = relation.row_unavailable.clone();
     let mut result = TableValue::new(relation.columns, rows)
         .with_lineage_if(relation.lineage)
         .with_column_origins(relation.origins)
@@ -149,6 +150,10 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     if let (Some(positions), Some((axis_fingerprint, axis_rows))) = (row_positions, row_position_axis) {
         let projected = selected_positions.iter().filter_map(|&position| positions.get(position).copied()).collect();
         result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
+    }
+    if !row_unavailable.is_empty() {
+        result = result
+            .with_row_unavailable(selected_positions.iter().map(|&position| row_unavailable.get(position).cloned().unwrap_or_default()).collect());
     }
     Ok(result)
 }
@@ -211,6 +216,7 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     // the result: a later filter can still map an output column back to its model column.
     let row_positions = relation.row_positions.clone();
     let row_position_axis = relation.row_position_axis;
+    let row_unavailable = relation.row_unavailable.clone();
     let mut result = TableValue::new(relation.columns, rows)
         .with_lineage_if(relation.lineage)
         .with_column_origins(relation.origins)
@@ -222,6 +228,10 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     if let (Some(positions), Some((axis_fingerprint, axis_rows))) = (row_positions, row_position_axis) {
         let projected = selected_positions.iter().filter_map(|&position| positions.get(position).copied()).collect();
         result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
+    }
+    if !row_unavailable.is_empty() {
+        result = result
+            .with_row_unavailable(selected_positions.iter().map(|&position| row_unavailable.get(position).cloned().unwrap_or_default()).collect());
     }
     Ok(result)
 }
@@ -347,6 +357,7 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     // the result: a later filter can still map an output column back to its model column.
     let row_positions = relation.row_positions.clone();
     let row_position_axis = relation.row_position_axis;
+    let row_unavailable = relation.row_unavailable.clone();
     let mut result = TableValue::new(relation.columns, rows)
         .with_lineage_if(relation.lineage)
         .with_column_origins(relation.origins)
@@ -358,6 +369,10 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     if let (Some(positions), Some((axis_fingerprint, axis_rows))) = (row_positions, row_position_axis) {
         let projected = selected_positions.iter().filter_map(|&position| positions.get(position).copied()).collect();
         result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
+    }
+    if !row_unavailable.is_empty() {
+        result = result
+            .with_row_unavailable(selected_positions.iter().map(|&position| row_unavailable.get(position).cloned().unwrap_or_default()).collect());
     }
     Ok(result)
 }
@@ -1330,6 +1345,16 @@ fn current_entry(
     }
     let mut needle: Vec<Scalar> = Vec::new();
     if clause.match_by.is_empty() {
+        // Expression ordering keys that identified the row by value are matched against the same
+        // expression evaluated on each candidate relation row: the model columns alone may not
+        // distinguish rows (e.g. a derived column in an origin-preserving CROSSJOIN).
+        let expression_keys: Vec<&BoundExpr> = clause
+            .order
+            .iter()
+            .map(|order| &order.expr)
+            .filter(|expr| !matches!(expr, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. }))
+            .collect();
+        let expression_needles: Vec<Scalar> = expression_keys.iter().map(|expr| ev.eval(expr, ctx)).collect::<Result<_, _>>()?;
         // The relation's own row is the innermost frame of the relation's table; a frame from an
         // outer iterator (e.g. `Products` around a window over `Sales`) resolves model column
         // indexes against the wrong table. Relations without lineage can only use the innermost.
@@ -1380,6 +1405,22 @@ fn current_entry(
                 identity.push((position, value));
             }
         }
+        let mut expression_matches: Option<BTreeSet<usize>> = None;
+        if !expression_keys.is_empty() {
+            let mut matched = BTreeSet::new();
+            for entry in entries {
+                let Some(row) = relation.rows.get(entry.original_position) else { continue };
+                ctx.rows.push(frame_for_index(ev, relation, row, entry.original_position));
+                let values = expression_keys.iter().map(|expr| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
+                ctx.rows.pop();
+                if let Ok(values) = values
+                    && values.iter().zip(&expression_needles).all(|(value, needle)| identity_key(value) == identity_key(needle))
+                {
+                    matched.insert(entry.original_position);
+                }
+            }
+            expression_matches = Some(matched);
+        }
         // The whole relation row identifies the current row when there is no MATCHBY. Identical
         // rows still match more than one entry, and taking the first would give both the same
         // successor: report the ambiguity instead.
@@ -1388,6 +1429,7 @@ fn current_entry(
             .enumerate()
             .filter(|(_, entry)| {
                 identity.iter().all(|(position, needle)| entry.row.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
+                    && expression_matches.as_ref().is_none_or(|matched| matched.contains(&entry.original_position))
             })
             .map(|(index, _)| index)
             .collect();

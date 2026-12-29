@@ -2889,14 +2889,14 @@ impl<'a> Evaluator<'a> {
             if let Some(value) = frame.get_name(name) {
                 return Ok(value);
             }
+            if frame.unavailable_columns.iter().any(|column| column.eq_ignore_ascii_case(name)) {
+                return Err(EvalError::new(format!("visual calculation cannot supply computed column `[{name}]` for the selected axis row")));
+            }
             if let Some(table) = frame.lineage
                 && let Some(column) = self.model.column_index(table, name)
                 && let Some(value) = frame.get(column)
             {
                 return Ok(value.clone());
-            }
-            if frame.unavailable_columns.iter().any(|column| column.eq_ignore_ascii_case(name)) {
-                return Err(EvalError::new(format!("visual calculation cannot supply computed column `[{name}]` for the selected axis row")));
             }
         }
         let tables = self.model.tables_with_column(name);
@@ -3542,12 +3542,12 @@ impl<'a> Evaluator<'a> {
                 let mut frame_model_column = None;
                 if let BoundExpr::UnqualifiedColumn { name } = argument {
                     for frame in ctx.rows.iter().rev() {
+                        if frame.unavailable_columns.iter().any(|candidate| candidate.eq_ignore_ascii_case(name)) {
+                            return Err(EvalError::new(format!(
+                                "visual calculation cannot supply computed column `[{name}]` for the selected axis row"
+                            )));
+                        }
                         let Some(position) = frame.names.iter().rposition(|candidate| candidate.eq_ignore_ascii_case(name)) else {
-                            if frame.unavailable_columns.iter().any(|candidate| candidate.eq_ignore_ascii_case(name)) {
-                                return Err(EvalError::new(format!(
-                                    "visual calculation cannot supply computed column `[{name}]` for the selected axis row"
-                                )));
-                            }
                             continue;
                         };
                         if let Some(origin) = frame.model_columns.get(position).copied().flatten() {
@@ -3687,12 +3687,17 @@ impl<'a> Evaluator<'a> {
             .collect();
         let lineage =
             first.lineage.filter(|lineage| origins.iter().any(Option::is_some) && tables.iter().all(|table| table.lineage == Some(*lineage)));
+        let any_unavailable = tables.iter().any(|table| !table.row_unavailable.is_empty());
         let mut rows = Vec::new();
+        let mut row_unavailable = Vec::new();
         let mut row_cleared = Vec::new();
         let mut union_cleared = Vec::new();
         for table in &tables {
             for (position, row) in table.rows.iter().enumerate() {
                 rows.push(row.clone());
+                if any_unavailable {
+                    row_unavailable.push(table.unavailable_in_row(position).to_vec());
+                }
                 let cleared = table
                     .row_cleared_filters
                     .as_ref()
@@ -3713,6 +3718,9 @@ impl<'a> Evaluator<'a> {
         let mut result = TableValue::new(columns, rows).with_lineage_if(lineage).with_column_origins(origins).with_cleared_filters(cleared);
         if let Some(cleared) = per_row {
             result = result.with_row_cleared_filters(cleared);
+        }
+        if any_unavailable {
+            result = result.with_row_unavailable(row_unavailable);
         }
         Ok(result)
     }
@@ -3741,6 +3749,7 @@ impl<'a> Evaluator<'a> {
         let row_cleared = left.row_cleared_filters.clone();
         let row_positions = left.row_positions.clone();
         let row_position_axis = left.row_position_axis;
+        let row_unavailable = left.row_unavailable.clone();
         let columns = left.columns;
         let mut rows = Vec::new();
         let mut selected_positions = Vec::new();
@@ -3759,6 +3768,11 @@ impl<'a> Evaluator<'a> {
         if let (Some(positions), Some((axis_fingerprint, axis_rows))) = (row_positions, row_position_axis) {
             let projected = selected_positions.iter().filter_map(|&position| positions.get(position).copied()).collect();
             result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
+        }
+        if !row_unavailable.is_empty() {
+            result = result.with_row_unavailable(
+                selected_positions.iter().map(|&position| row_unavailable.get(position).cloned().unwrap_or_default()).collect(),
+            );
         }
         Ok(result)
     }
@@ -3814,6 +3828,8 @@ impl<'a> Evaluator<'a> {
         let mut left_rows = first.rows;
         let left_cleared = first.cleared_filters;
         let mut left_row_cleared = first.row_cleared_filters;
+        let mut left_row_unavailable = first.row_unavailable;
+        let mut left_width = first.columns.len();
         // The Cartesian product folds over every input, not only the first two: each step keeps
         // the previous argument order and multiplies the current rows.
         for right in tables {
@@ -3833,6 +3849,8 @@ impl<'a> Evaluator<'a> {
             }
             let mut rows = Vec::with_capacity(product_rows);
             let mut next_row_cleared = per_row_cleared.then(|| Vec::with_capacity(product_rows));
+            let mut next_row_unavailable =
+                (!left_row_unavailable.is_empty() || !right.row_unavailable.is_empty()).then(|| Vec::with_capacity(product_rows));
             for (left_index, left_row) in left_rows.iter().enumerate() {
                 let left_provenance =
                     left_row_cleared.as_ref().and_then(|lists| lists.get(left_index)).cloned().unwrap_or_else(|| left_cleared.clone());
@@ -3840,6 +3858,13 @@ impl<'a> Evaluator<'a> {
                     let mut row = left_row.clone();
                     row.extend(right_row.clone());
                     rows.push(row);
+                    if let Some(out) = &mut next_row_unavailable {
+                        let mut combined = left_row_unavailable.get(left_index).cloned().unwrap_or_default();
+                        if !right.row_unavailable.is_empty() {
+                            combined.extend(right.unavailable_in_row(right_index).iter().map(|column| column + left_width));
+                        }
+                        out.push(combined);
+                    }
                     if let Some(out) = &mut next_row_cleared {
                         let mut combined = left_provenance.clone();
                         let right_provenance = right
@@ -3859,9 +3884,14 @@ impl<'a> Evaluator<'a> {
             }
             left_rows = rows;
             left_row_cleared = next_row_cleared;
+            if let Some(unavailable) = next_row_unavailable {
+                left_row_unavailable = unavailable;
+            }
+            left_width += right.columns.len();
         }
         let result = TableValue::new(columns, left_rows).with_column_origins(result_origins).with_cleared_filters(cleared);
-        Ok(if let Some(cleared) = left_row_cleared { result.with_row_cleared_filters(cleared) } else { result })
+        let result = if let Some(cleared) = left_row_cleared { result.with_row_cleared_filters(cleared) } else { result };
+        Ok(if left_row_unavailable.iter().any(|row| !row.is_empty()) { result.with_row_unavailable(left_row_unavailable) } else { result })
     }
 
     /// Evaluates `FILTER(table, predicate)`, preserving the source lineage, column origins, and
@@ -4229,6 +4259,7 @@ impl<'a> Evaluator<'a> {
                         selected.push(*original);
                     }
                 }
+                let source_unavailable = table.row_unavailable.clone();
                 let mut result = TableValue::new(table.columns, rows)
                     .with_lineage_if(table.lineage)
                     .with_column_origins(table.origins)
@@ -4241,6 +4272,7 @@ impl<'a> Evaluator<'a> {
                     let projected = selected.iter().filter_map(|position| positions.get(*position).copied()).collect();
                     result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
                 }
+                carry_row_unavailable(&mut result, &source_unavailable, &selected);
                 Ok(result)
             }
             "DATATABLE" => {
@@ -5388,6 +5420,15 @@ fn literal_value(literal: &Literal) -> Scalar {
         Literal::String(value) => Scalar::String(value.clone()),
         Literal::Boolean(value) => Scalar::Boolean(*value),
     }
+}
+
+/// Copies `source_unavailable` onto the selected rows of a result table, leaving the metadata
+/// empty when the source carried none.
+fn carry_row_unavailable(result: &mut TableValue, source_unavailable: &[Vec<usize>], selected: &[usize]) {
+    if source_unavailable.is_empty() {
+        return;
+    }
+    result.row_unavailable = selected.iter().map(|&position| source_unavailable.get(position).cloned().unwrap_or_default()).collect();
 }
 
 /// The rows of `rows` that also appear in `keep`. Both are ascending row-id lists.

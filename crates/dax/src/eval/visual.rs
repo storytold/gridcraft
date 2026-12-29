@@ -95,6 +95,8 @@ struct Axis {
     /// row when the flat axis can supply them.
     extra_columns: Vec<String>,
     extra_rows: Vec<Option<Vec<Scalar>>>,
+    /// For each axis row, the indices of `extra_columns` whose value the row cannot supply.
+    extra_unavailable: Vec<Vec<usize>>,
     /// Cached table carrying the model columns plus computed columns, rebuilt after visual ordering.
     computed_table: std::cell::RefCell<Option<std::rc::Rc<TableValue>>>,
 }
@@ -124,11 +126,18 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // navigates to another row must evaluate them for that row, not read the caller's row.
     let mut extra_columns: Vec<String> = Vec::new();
     let mut extra_rows: Vec<Option<Vec<Scalar>>> = vec![None; rows.len()];
+    let mut extra_unavailable: Vec<Vec<usize>> = vec![Vec::new(); rows.len()];
     if let Some(iterated) = frame.iterated_table.as_deref() {
         let extra_positions: Vec<usize> = (0..iterated.columns.len()).filter(|&position| iterated.column_origin(position).is_none()).collect();
         if !extra_positions.is_empty() {
             let values_for = |row: &[Scalar]| -> Vec<Scalar> {
                 extra_positions.iter().map(|&position| row.get(position).cloned().unwrap_or(Scalar::Blank)).collect()
+            };
+            // A computed column the source row itself marks unavailable stays unavailable on the
+            // axis row instead of turning its placeholder into a supplied value.
+            let unavailable_for = |row_index: usize| -> Vec<usize> {
+                let unavailable = iterated.unavailable_in_row(row_index);
+                extra_positions.iter().enumerate().filter_map(|(local, &position)| unavailable.contains(&position).then_some(local)).collect()
             };
             // First use the validated source-axis positions when they describe this axis; this
             // preserves duplicate-key rows that carry known identity.
@@ -142,16 +151,19 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
                     return None;
                 }
                 let mut aligned = vec![None; rows.len()];
-                for (row, position) in iterated.rows.iter().zip(positions) {
+                let mut aligned_unavailable = vec![Vec::new(); rows.len()];
+                for (row_index, (row, position)) in iterated.rows.iter().zip(positions).enumerate() {
                     if aligned[*position].is_some() {
                         return None;
                     }
                     aligned[*position] = Some(values_for(row));
+                    aligned_unavailable[*position] = unavailable_for(row_index);
                 }
-                Some(aligned)
+                Some((aligned, aligned_unavailable))
             });
-            if let Some(aligned) = source_aligned {
+            if let Some((aligned, aligned_unavailable)) = source_aligned {
                 extra_rows = aligned;
+                extra_unavailable = aligned_unavailable;
                 extra_columns = extra_positions.iter().map(|&position| iterated.columns[position].name.clone()).collect();
             } else {
                 // Fall back to model-column identity alignment for reordered inputs without
@@ -186,22 +198,26 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
                     }
                     let mut assigned = vec![false; rows.len()];
                     let mut aligned = true;
-                    for row in &iterated.rows {
-                        let Some(Some(row_index)) = axis_index.get(&row_key(row, &mapped)) else {
+                    let mut aligned_unavailable = vec![Vec::new(); rows.len()];
+                    for (row_index, row) in iterated.rows.iter().enumerate() {
+                        let Some(Some(axis_row)) = axis_index.get(&row_key(row, &mapped)) else {
                             aligned = false;
                             break;
                         };
-                        if assigned[*row_index] {
+                        if assigned[*axis_row] {
                             aligned = false;
                             break;
                         }
-                        assigned[*row_index] = true;
-                        extra_rows[*row_index] = Some(values_for(row));
+                        assigned[*axis_row] = true;
+                        extra_rows[*axis_row] = Some(values_for(row));
+                        aligned_unavailable[*axis_row] = unavailable_for(row_index);
                     }
                     if aligned {
+                        extra_unavailable = aligned_unavailable;
                         extra_columns = extra_positions.iter().map(|&position| iterated.columns[position].name.clone()).collect();
                     } else {
                         extra_rows = vec![None; rows.len()];
+                        extra_unavailable = vec![Vec::new(); rows.len()];
                     }
                 }
             }
@@ -214,6 +230,7 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     if add_virtual_blank {
         rows.push(vec![Scalar::Blank; columns.len()]);
         extra_rows.push(None);
+        extra_unavailable.push((0..extra_columns.len()).collect());
     }
     // Charge the axis rows before copying them into the axis, so a rejected charge leaves no
     // materialization behind.
@@ -233,6 +250,7 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
             fingerprint,
             extra_columns,
             extra_rows,
+            extra_unavailable,
             computed_table: std::cell::RefCell::new(None),
         });
     }
@@ -297,6 +315,7 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
         fingerprint,
         extra_columns,
         extra_rows,
+        extra_unavailable,
         computed_table: std::cell::RefCell::new(None),
     })
 }
@@ -403,10 +422,13 @@ fn apply_visual_order(
     let source_positions: Vec<usize> = ranked.iter().map(|(original_position, _)| axis.source_positions[*original_position]).collect();
     let extra_rows: Vec<Option<Vec<Scalar>>> =
         ranked.iter().map(|(original_position, _)| axis.extra_rows.get(*original_position).cloned().unwrap_or(None)).collect();
+    let extra_unavailable: Vec<Vec<usize>> =
+        ranked.iter().map(|(original_position, _)| axis.extra_unavailable.get(*original_position).cloned().unwrap_or_default()).collect();
     axis.current = new_position.get(axis.current).copied().unwrap_or(axis.current);
     axis.rows = rows;
     axis.source_positions = source_positions;
     axis.extra_rows = extra_rows;
+    axis.extra_unavailable = extra_unavailable;
     axis.computed_table.replace(None);
     axis.fingerprint = super::support::table_fingerprint(&axis.rows);
     Ok(())
@@ -447,11 +469,17 @@ fn axis_computed_table(axis: &Axis) -> Option<std::rc::Rc<TableValue>> {
             combined
         })
         .collect();
-    let table = std::rc::Rc::new(TableValue::new(columns, rows).with_lineage_if(Some(axis.table)).with_column_origins(origins).with_row_positions(
+    let row_unavailable: Vec<Vec<usize>> =
+        axis.extra_unavailable.iter().map(|indices| indices.iter().filter_map(|index| axis.columns.len().checked_add(*index)).collect()).collect();
+    let mut table = TableValue::new(columns, rows).with_lineage_if(Some(axis.table)).with_column_origins(origins).with_row_positions(
         axis.source_positions.clone(),
         axis.model_fingerprint,
         axis.rows.len(),
-    ));
+    );
+    if row_unavailable.iter().any(|row| !row.is_empty()) {
+        table = table.with_row_unavailable(row_unavailable);
+    }
+    let table = std::rc::Rc::new(table);
     *axis.computed_table.borrow_mut() = Some(std::rc::Rc::clone(&table));
     Some(table)
 }
@@ -463,8 +491,12 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
     // The selected row carries the computed columns the axis can supply, and it hides the caller's
     // computed columns: an outer iterator's value belongs to the caller's row, not this one.
     let mut supplied: Vec<String> = Vec::new();
+    let unavailable_extras = axis.extra_unavailable.get(position).map(Vec::as_slice).unwrap_or(&[]);
     if let Some(values) = axis.extra_rows.get(position).and_then(|values| values.clone()) {
-        for (name, value) in axis.extra_columns.iter().zip(values) {
+        for (extra_index, (name, value)) in axis.extra_columns.iter().zip(values).enumerate() {
+            if unavailable_extras.contains(&extra_index) {
+                continue;
+            }
             frame.names.push(name.clone());
             frame.values.push(value);
             frame.model_columns.push(None);
@@ -472,8 +504,9 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
         }
     }
     // The caller's computed columns that this row cannot supply must not resolve to the caller's
-    // own values: the axis row is a different row.
-    frame.unavailable_columns = ctx
+    // own values: the axis row is a different row. A computed column this row marks unavailable is
+    // reported rather than treated as a supplied placeholder.
+    let mut unavailable: Vec<String> = ctx
         .rows
         .last()
         .map(|caller| {
@@ -487,6 +520,14 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
                 .collect()
         })
         .unwrap_or_default();
+    for extra_index in unavailable_extras {
+        if let Some(name) = axis.extra_columns.get(*extra_index)
+            && !unavailable.iter().any(|existing| existing.eq_ignore_ascii_case(name))
+        {
+            unavailable.push(name.clone());
+        }
+    }
+    frame.unavailable_columns = unavailable;
     // Nested visual calls read the full computed schema so another selected row can still supply
     // its own computed values; the shared table is built once per axis ordering.
     frame.iterated_table = axis_computed_table(axis);
