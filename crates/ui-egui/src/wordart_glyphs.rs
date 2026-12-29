@@ -156,7 +156,8 @@ pub(crate) fn outlines_label(defs: &FontDefinitions, family: &FontFamily, glyphs
 }
 
 /// Extracts outlines for a whole label through one shared budget. Returns `None` when the budget
-/// was spent before every glyph was processed, so the caller can use its bounded fallback.
+/// was spent before every glyph was processed, so tests can assert the fallback decision.
+#[cfg(test)]
 pub(crate) fn outlines_bounded(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> Option<Vec<GlyphShape>> {
     let (out, complete) = outlines_label(defs, family, glyphs);
     complete.then_some(out)
