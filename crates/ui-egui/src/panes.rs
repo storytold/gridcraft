@@ -20,6 +20,17 @@ fn point_selector_count(values: usize) -> usize {
     values.min(MAX_POINT_SELECTOR)
 }
 
+/// A bounded point number beside the virtualized point list, so every supported point stays
+/// reachable by keyboard even when its row is outside the viewport. Zero means "All".
+fn point_number_field(ui: &mut Ui, picked: &mut usize, count: usize) {
+    let mut number = *picked as f64;
+    let response = ui.add(egui::DragValue::new(&mut number).range(0.0..=count as f64).speed(1.0).min_decimals(0).max_decimals(0));
+    if response.changed() {
+        *picked = number.round().clamp(0.0, count as f64) as usize;
+    }
+    response.on_hover_text(crate::widgets::tr(ui, "Point number (0 = All)"));
+}
+
 /// Series appearance and trendline controls within the selected element's existing UI scope.
 fn chart_series_controls(
     app: &mut SheetApp,
@@ -73,6 +84,7 @@ fn chart_series_controls(
                         },
                     );
                 });
+            point_number_field(ui, &mut picked, point_count);
         });
         point = picked;
         ui.ctx().data_mut(|d| d.insert_temp(key, picked));
@@ -1232,6 +1244,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                         },
                     );
                 });
+            point_number_field(ui, &mut picked, label_point_count);
         });
         ui.ctx().data_mut(|d| d.insert_temp(key, picked));
         label_point = picked;

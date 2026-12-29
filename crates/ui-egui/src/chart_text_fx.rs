@@ -178,18 +178,29 @@ struct Cache {
     pending: HashMap<u64, u64>,
     /// Work reserved this frame for labels drawn last frame without a cache entry.
     reserved: HashMap<u64, u64>,
+    /// Sum of the reserved work, kept up to date so a budget check never scans the map.
+    reserved_total: u64,
 }
 
 impl Cache {
+    /// Releases the reservation held for `key`, keeping the running total in step.
+    fn release_reservation(&mut self, key: u64) {
+        if let Some(work) = self.reserved.remove(&key) {
+            self.reserved_total = self.reserved_total.saturating_sub(work);
+        }
+    }
+
     fn advance(&mut self, frame: u64) {
         if self.frame == frame {
             return;
         }
         if frame == self.frame + 1 {
             self.reserved = std::mem::take(&mut self.pending);
+            self.reserved_total = self.reserved.values().copied().fold(0u64, u64::saturating_add);
         } else {
             self.pending.clear();
             self.reserved.clear();
+            self.reserved_total = 0;
         }
         self.frame = frame;
         self.spent = 0;
@@ -483,7 +494,7 @@ fn cached_layers(p: &Painter, key: u64, frame: u64) -> Option<Vec<CachedLayer>> 
         let mut cache = data.get_persisted::<Cache>(id).unwrap_or_default();
         cache.advance(frame);
         // A cached hit needs no convolution budget this frame, so release any reservation.
-        cache.reserved.remove(&key);
+        cache.release_reservation(key);
         let layers = cache.entries.get_mut(&key).map(|entry| {
             entry.last_frame = frame;
             entry.layers.clone()
@@ -497,7 +508,7 @@ fn store_cached_layers(p: &Painter, key: u64, layers: Vec<CachedLayer>, pixels: 
     let id = cache_id(p);
     let mut cache = p.ctx().data_mut(|data| data.get_persisted::<Cache>(id)).unwrap_or_default();
     cache.advance(frame);
-    cache.reserved.remove(&key);
+    cache.release_reservation(key);
     if pixels > MAX_CACHE_PIXELS {
         cache.pending.insert(key, work);
         p.ctx().data_mut(|data| data.insert_persisted(id, cache));
@@ -650,8 +661,8 @@ fn spend_frame_budget(p: &Painter, frame: u64, key: u64, work: u64) -> bool {
     cache.advance(frame);
     // The label's own reservation is for this key; other pending labels keep theirs so an earlier
     // miss cannot spend the budget they need on an identical frame.
-    cache.reserved.remove(&key);
-    let reserved_other = cache.reserved.values().copied().fold(0u64, u64::saturating_add);
+    cache.release_reservation(key);
+    let reserved_other = cache.reserved_total;
     let allowed = cache.spent.checked_add(work).and_then(|total| total.checked_add(reserved_other)).is_some_and(|total| total <= MAX_FRAME_WORK);
     if allowed {
         cache.spent += work;

@@ -570,7 +570,9 @@ fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pare
             // pattern fill; the chart style part does not inherit one.
             if ch.kind == ChartKind::BoxWhisker && !xml.contains("<a:ln ") {
                 let ln = format!("<a:ln w=\"9525\"><a:solidFill>{color}</a:solidFill></a:ln>");
-                xml = xml.replace("</cx:spPr>", &format!("{ln}</cx:spPr>"));
+                // CT_ShapeProperties order: fill, outline, effect list.
+                let at = xml.find("<a:effectLst").or_else(|| xml.find("</cx:spPr>")).unwrap_or(xml.len());
+                xml.insert_str(at, &ln);
             }
             s.push_str(&xml);
         }
@@ -579,7 +581,10 @@ fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pare
         // the same spPr instead of emitting an effect-only surface.
         if let Some(style) = custom_style {
             let mut xml = fill_xml(&color, ch.kind == ChartKind::BoxWhisker);
-            let fx = crate::chart::effects_xml(&style.effects, None);
+            // The glow and shadow follow the series' own colour when they do not name one.
+            let effective = ser.color.or(Some(gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0)));
+            let fallback = effective.and_then(|c| c.resolve(&wb.theme)).map(|c| [c[0], c[1], c[2], 255]);
+            let fx = crate::chart::effects_xml(&style.effects, fallback);
             if !fx.is_empty() {
                 xml = xml.replace("</cx:spPr>", &format!("{fx}</cx:spPr>"));
             }

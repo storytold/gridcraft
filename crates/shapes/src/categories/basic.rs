@@ -220,8 +220,8 @@ fn cloud(w: f32, h: f32) -> Vec<Path> {
         // endpoints so the ellipse's radii do not shift the arc endpoints.
         let a0 = (start / 60_000.0).to_radians();
         let a1 = ((start + sweep) / 60_000.0).to_radians();
-        let t0 = (rw * a0.sin()).atan2(rh * a0.cos());
-        let mut t1 = (rw * a1.sin()).atan2(rh * a1.cos());
+        let t0 = (wr * a0.sin()).atan2(hr * a0.cos());
+        let mut t1 = (wr * a1.sin()).atan2(hr * a1.cos());
         while t1 <= t0 {
             t1 += std::f32::consts::TAU;
         }

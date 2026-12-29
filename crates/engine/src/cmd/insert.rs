@@ -371,14 +371,35 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&Chart
 }
 
 fn validate_chart_pictures(cmd: &str, f: &ChartFormat, existing: Option<&ChartFormat>) -> Result<()> {
-    let retained: Vec<&gridcraft_model::ChartPictureFill> = existing.map(|e| format_pictures(e).collect()).unwrap_or_default();
+    // The retained pictures are indexed by their content so an unrelated edit never compares every
+    // payload with every stored picture; the bucket keeps the full picture equality.
+    let mut retained: std::collections::HashMap<u64, Vec<&gridcraft_model::ChartPictureFill>> = std::collections::HashMap::new();
+    for picture in existing.map(format_pictures).into_iter().flatten() {
+        retained.entry(picture_key(picture)).or_default().push(picture);
+    }
     let mut seen_pictures = std::collections::HashSet::new();
     for picture in format_pictures(f) {
-        if seen_pictures.insert(std::sync::Arc::as_ptr(&picture.data) as usize) && !retained.contains(&picture) {
+        let key = picture_key(picture);
+        if !seen_pictures.insert(key) {
+            continue;
+        }
+        let unchanged = retained.get(&key).is_some_and(|bucket| bucket.contains(&picture));
+        if !unchanged {
             validate_picture(cmd, picture)?;
         }
     }
     Ok(())
+}
+
+/// A content hash of one picture fill: the MIME type, the opacity and the encoded bytes.
+fn picture_key(picture: &gridcraft_model::ChartPictureFill) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    picture.mime.hash(&mut hasher);
+    picture.alpha.hash(&mut hasher);
+    picture.data.len().hash(&mut hasher);
+    picture.data.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Every picture fill a format stores, wherever it hides: role texts, the legend and area

@@ -330,7 +330,7 @@ fn a_no_effects_role_keeps_its_empty_effect_list_in_native_xml() {
     let native = native_only(&xml);
     let title = native.split("<c:title>").nth(1).expect("title");
     assert!(title.contains("<a:effectLst/>"), "native title carries the explicit clear: {title}");
-    let back = read(&xml);
+    let back = read(&native);
     let stored = &back.format.text["title"];
     assert!(stored.effects_explicit && stored.effects.is_default(), "explicit No Effects round-trips natively");
 }
@@ -347,7 +347,7 @@ fn an_explicit_no_effects_point_label_survives_a_native_roundtrip() {
     let xml = write(&ch);
     let native = native_only(&xml);
     assert!(native.contains("<c:dLbl>") && native.contains("<a:effectLst/>"), "point label writes an empty effect list: {native}");
-    let back = read(&xml);
+    let back = read(&native);
     let label = back.format.data_label_options.as_ref().and_then(|l| l.points.get(&0)).expect("point label");
     assert!(label.fill.effects_explicit && label.fill.effects.is_default(), "the explicit clear survives natively");
 }

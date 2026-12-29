@@ -1274,8 +1274,12 @@ fn merge_point_surface(
     }
     if !native.effects.is_default() {
         merged.effects = native.effects.clone();
+        merged.effects_explicit = true;
     } else if states_effects {
         merged.effects = gridcraft_model::ChartEffects::default();
+        merged.effects_explicit = true;
+    } else if native.effects_explicit {
+        merged.effects_explicit = true;
     }
     merged
 }
@@ -1307,6 +1311,9 @@ fn merge_point_label(stored: &gridcraft_model::ChartPointLabels, native: NativeP
     }
     if text_states_effects && label.text.effects.is_default() {
         merged.text.effects = gridcraft_model::ChartEffects::default();
+    }
+    if text_states_effects {
+        merged.text.effects_explicit = true;
     }
     merged
 }
@@ -2194,6 +2201,9 @@ fn merge_native_text(
         if states_effects && native.effects.is_default() {
             target.effects = gridcraft_model::ChartEffects::default();
         }
+        if states_effects || native.effects_explicit {
+            target.effects_explicit = true;
+        }
     }
     merge(format, "chart", root.child("txPr"), pictures);
     merge(format, "title", root.path(&["chart", "title"]), pictures);
@@ -2378,6 +2388,8 @@ pub(crate) fn merge_native_surface_with(target: &mut gridcraft_model::ChartSurfa
     }
     if sp.child("effectLst").is_some() {
         target.effects = native.effects.clone();
+        // An explicit effect list (even an empty one) is a stated "No Effects".
+        target.effects_explicit = true;
     }
     if let Some(ln) = sp.child("ln") {
         // A native solid colour replaces the stored border; `noFill` only hides the width, so

@@ -636,7 +636,7 @@ fn tile_motifs(
                                         out.push(Prim::Polygon { pts: clipped, fill: pattern.foreground, stroke: None });
                                     }
                                 }
-                                if out.len() - base >= limit {
+                                if out.len() - base > limit {
                                     return false;
                                 }
                             }
@@ -656,7 +656,7 @@ fn tile_motifs(
                             let clipped = clip_to(piece, &pts);
                             if clipped.len() >= 3 {
                                 out.push(Prim::Polygon { pts: clipped, fill: pattern.foreground, stroke: None });
-                                if out.len() - base >= limit {
+                                if out.len() - base > limit {
                                     return false;
                                 }
                             }
@@ -747,6 +747,14 @@ fn clip_to(clip_poly: &[[f32; 2]], subject: &[[f32; 2]]) -> Vec<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_motif_that_exactly_fills_the_allowance_is_kept() {
+        let pattern = ChartPattern { preset: "pct5".into(), foreground: [0, 0, 0, 255], background: [255, 255, 255, 255] };
+        let mut budget = 1usize;
+        let out = rect_prims(Bx { x: 5.0, y: 5.0, w: 6.0, h: 6.0 }, &pattern, Vec::new(), &mut budget);
+        assert!(out.len() > 1, "a motif that exactly fills the allowance is kept: {out:?}");
+    }
 
     #[test]
     fn drawing_pattern_budget_falls_back_to_the_background() {
