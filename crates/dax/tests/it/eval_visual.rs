@@ -97,6 +97,23 @@ mod inner {
     }
 
     #[test]
+    fn visual_computed_columns_keep_duplicate_source_axis_identity() {
+        let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+        let model = local_model(vec![ModelTable {
+            name: "Axis".into(),
+            columns: vec![column("V", "Int64")],
+            rows: vec![vec![Scalar::Integer(5)], vec![Scalar::Integer(5)], vec![Scalar::Integer(9)]],
+        }]);
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(ADDCOLUMNS(Axis, \"X\", 1), \"N\", NEXT([X]))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let index = table.column_index("N").expect("N column");
+        let values: Vec<Option<f64>> = table.rows.iter().map(|row| if row[index].is_blank() { None } else { row[index].to_number() }).collect();
+        assert_eq!(values, vec![Some(1.0), Some(1.0), None]);
+    }
+
+    #[test]
     fn visual_computed_column_shadows_same_named_model_column() {
         let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
         let model = local_model(vec![ModelTable {

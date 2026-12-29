@@ -272,6 +272,7 @@ fn non_blank_value(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut
         }
         inner.window_filters = reusable_window.as_ref().map(std::rc::Rc::clone);
         let value = ev.eval(&args[1], &mut inner)?;
+        inner.window_filters = None;
         if let (Some(selection), Some(saved_snapshot)) = (reusable_window.as_mut(), window_snapshot) {
             std::rc::Rc::make_mut(selection).restore_column_snapshot(saved_snapshot);
         }

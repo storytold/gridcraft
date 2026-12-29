@@ -482,7 +482,7 @@ impl<'a> Plan<'a> {
             // it.
             let label_selects_blank =
                 merged_slicers.get(&key).is_some_and(|slicer| slicer.iter().any(|allowed| crate::value::folded_key(allowed) == blank));
-            let virtual_row_survives = evaluator.virtual_blank_row_survives(field.field.table, &slicer_context);
+            let virtual_row_survives = evaluator.virtual_blank_row_survives(field.field.table, field.field.column, &slicer_context);
             if label_selects_blank && virtual_row_survives {
                 continue;
             }
@@ -547,9 +547,7 @@ impl<'a> Plan<'a> {
                         }
                     }
                 }
-                if !keys.is_empty() {
-                    blank_leaf_keys.insert(key, keys);
-                }
+                blank_leaf_keys.insert(key, keys);
             }
             blank_leaves.insert(key, BlankLeaf { members });
         }

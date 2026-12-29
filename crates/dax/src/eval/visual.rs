@@ -95,6 +95,8 @@ struct Axis {
     /// row when the flat axis can supply them.
     extra_columns: Vec<String>,
     extra_rows: Vec<Option<Vec<Scalar>>>,
+    /// Cached table carrying the model columns plus computed columns, rebuilt after visual ordering.
+    computed_table: std::cell::RefCell<Option<std::rc::Rc<TableValue>>>,
 }
 
 /// Resolves the model table of the innermost row frame, rejecting callers without one.
@@ -125,54 +127,82 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     if let Some(iterated) = frame.iterated_table.as_deref() {
         let extra_positions: Vec<usize> = (0..iterated.columns.len()).filter(|&position| iterated.column_origin(position).is_none()).collect();
         if !extra_positions.is_empty() {
-            // Align computed values to axis rows by their model-column identity, not by ordinal.
-            let mut mapped: Vec<(usize, usize)> = Vec::new();
-            for position in 0..iterated.columns.len() {
-                if let Some((origin_table, origin_column)) = iterated.column_origin(position)
-                    && origin_table == table
-                    && !mapped.iter().any(|(_, column)| *column == origin_column)
-                {
-                    mapped.push((position, origin_column));
+            let values_for = |row: &[Scalar]| -> Vec<Scalar> {
+                extra_positions.iter().map(|&position| row.get(position).cloned().unwrap_or(Scalar::Blank)).collect()
+            };
+            // First use the validated source-axis positions when they describe this axis; this
+            // preserves duplicate-key rows that carry known identity.
+            let model_fingerprint = super::support::table_fingerprint(&rows);
+            let source_aligned = iterated.row_positions.as_ref().and_then(|positions| {
+                let (fingerprint, row_count) = iterated.row_position_axis?;
+                if fingerprint != model_fingerprint || row_count != rows.len() || positions.len() != iterated.rows.len() {
+                    return None;
                 }
-            }
-            if !mapped.is_empty() {
-                let row_key = |row: &[Scalar], positions: &[(usize, usize)]| -> Vec<ScalarKey> {
-                    positions
-                        .iter()
-                        .map(|(position, _)| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
-                        .collect()
-                };
-                let axis_positions: Vec<(usize, usize)> = mapped.iter().map(|(_, column)| (*column, *column)).collect();
-                let mut axis_index: BTreeMap<Vec<ScalarKey>, Option<usize>> = BTreeMap::new();
-                for (row_index, row) in rows.iter().enumerate() {
-                    match axis_index.entry(row_key(row, &axis_positions)) {
-                        std::collections::btree_map::Entry::Vacant(entry) => {
-                            entry.insert(Some(row_index));
-                        }
-                        std::collections::btree_map::Entry::Occupied(mut entry) => {
-                            entry.insert(None);
-                        }
+                if positions.iter().any(|position| *position >= rows.len()) {
+                    return None;
+                }
+                let mut aligned = vec![None; rows.len()];
+                for (row, position) in iterated.rows.iter().zip(positions) {
+                    if aligned[*position].is_some() {
+                        return None;
+                    }
+                    aligned[*position] = Some(values_for(row));
+                }
+                Some(aligned)
+            });
+            if let Some(aligned) = source_aligned {
+                extra_rows = aligned;
+                extra_columns = extra_positions.iter().map(|&position| iterated.columns[position].name.clone()).collect();
+            } else {
+                // Fall back to model-column identity alignment for reordered inputs without
+                // source identity.
+                let mut mapped: Vec<(usize, usize)> = Vec::new();
+                for position in 0..iterated.columns.len() {
+                    if let Some((origin_table, origin_column)) = iterated.column_origin(position)
+                        && origin_table == table
+                        && !mapped.iter().any(|(_, column)| *column == origin_column)
+                    {
+                        mapped.push((position, origin_column));
                     }
                 }
-                let mut assigned = vec![false; rows.len()];
-                let mut aligned = true;
-                for row in &iterated.rows {
-                    let Some(Some(row_index)) = axis_index.get(&row_key(row, &mapped)) else {
-                        aligned = false;
-                        break;
+                if !mapped.is_empty() {
+                    let row_key = |row: &[Scalar], positions: &[(usize, usize)]| -> Vec<ScalarKey> {
+                        positions
+                            .iter()
+                            .map(|(position, _)| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                            .collect()
                     };
-                    if assigned[*row_index] {
-                        aligned = false;
-                        break;
+                    let axis_positions: Vec<(usize, usize)> = mapped.iter().map(|(_, column)| (*column, *column)).collect();
+                    let mut axis_index: BTreeMap<Vec<ScalarKey>, Option<usize>> = BTreeMap::new();
+                    for (row_index, row) in rows.iter().enumerate() {
+                        match axis_index.entry(row_key(row, &axis_positions)) {
+                            std::collections::btree_map::Entry::Vacant(entry) => {
+                                entry.insert(Some(row_index));
+                            }
+                            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                                entry.insert(None);
+                            }
+                        }
                     }
-                    assigned[*row_index] = true;
-                    extra_rows[*row_index] =
-                        Some(extra_positions.iter().map(|&position| row.get(position).cloned().unwrap_or(Scalar::Blank)).collect());
-                }
-                if aligned {
-                    extra_columns = extra_positions.iter().map(|&position| iterated.columns[position].name.clone()).collect();
-                } else {
-                    extra_rows = vec![None; rows.len()];
+                    let mut assigned = vec![false; rows.len()];
+                    let mut aligned = true;
+                    for row in &iterated.rows {
+                        let Some(Some(row_index)) = axis_index.get(&row_key(row, &mapped)) else {
+                            aligned = false;
+                            break;
+                        };
+                        if assigned[*row_index] {
+                            aligned = false;
+                            break;
+                        }
+                        assigned[*row_index] = true;
+                        extra_rows[*row_index] = Some(values_for(row));
+                    }
+                    if aligned {
+                        extra_columns = extra_positions.iter().map(|&position| iterated.columns[position].name.clone()).collect();
+                    } else {
+                        extra_rows = vec![None; rows.len()];
+                    }
                 }
             }
         }
@@ -203,6 +233,7 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
             fingerprint,
             extra_columns,
             extra_rows,
+            computed_table: std::cell::RefCell::new(None),
         });
     }
     // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
@@ -256,7 +287,18 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
         }
     };
     let source_positions = (0..rows.len()).collect();
-    Ok(Axis { table, columns, rows, source_positions, current, model_fingerprint: fingerprint, fingerprint, extra_columns, extra_rows })
+    Ok(Axis {
+        table,
+        columns,
+        rows,
+        source_positions,
+        current,
+        model_fingerprint: fingerprint,
+        fingerprint,
+        extra_columns,
+        extra_rows,
+        computed_table: std::cell::RefCell::new(None),
+    })
 }
 
 /// The blanks placement `FIRST`/`LAST` accept in their clause arguments.
@@ -365,6 +407,7 @@ fn apply_visual_order(
     axis.rows = rows;
     axis.source_positions = source_positions;
     axis.extra_rows = extra_rows;
+    axis.computed_table.replace(None);
     axis.fingerprint = super::support::table_fingerprint(&axis.rows);
     Ok(())
 }
@@ -377,6 +420,36 @@ fn same_value(left: &Scalar, right: &Scalar) -> bool {
         (true, false) | (false, true) => false,
         _ => left.compare(right) == Some(Ordering::Equal),
     }
+}
+
+/// The table carrying the axis model columns plus its computed extra columns for nested visual
+/// calls; built once per axis ordering and reused by every frame.
+fn axis_computed_table(axis: &Axis) -> Option<std::rc::Rc<TableValue>> {
+    if axis.extra_columns.is_empty() || !axis.extra_rows.iter().all(Option::is_some) {
+        return None;
+    }
+    if let Some(cached) = axis.computed_table.borrow().as_ref() {
+        return Some(std::rc::Rc::clone(cached));
+    }
+    let mut columns = axis.columns.clone();
+    columns.extend(axis.extra_columns.iter().map(|name| TableColumn { name: name.clone() }));
+    let mut origins: Vec<Option<(usize, usize)>> = (0..axis.columns.len()).map(|column| Some((axis.table, column))).collect();
+    origins.extend(axis.extra_columns.iter().map(|_| None));
+    let rows: Vec<Vec<Scalar>> = axis
+        .rows
+        .iter()
+        .zip(axis.extra_rows.iter())
+        .map(|(row, extra)| {
+            let mut combined = row.clone();
+            if let Some(extra) = extra {
+                combined.extend(extra.iter().cloned());
+            }
+            combined
+        })
+        .collect();
+    let table = std::rc::Rc::new(TableValue::new(columns, rows).with_lineage_if(Some(axis.table)).with_column_origins(origins));
+    *axis.computed_table.borrow_mut() = Some(std::rc::Rc::clone(&table));
+    Some(table)
 }
 
 /// Evaluates an expression with the axis row at `position` as the row context.
@@ -411,27 +484,8 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
         })
         .unwrap_or_default();
     // Nested visual calls read the full computed schema so another selected row can still supply
-    // its own computed values.
-    if !axis.extra_columns.is_empty() && axis.extra_rows.iter().all(Option::is_some) {
-        let mut columns = axis.columns.clone();
-        columns.extend(axis.extra_columns.iter().map(|name| TableColumn { name: name.clone() }));
-        let mut origins: Vec<Option<(usize, usize)>> = (0..axis.columns.len()).map(|column| Some((axis.table, column))).collect();
-        origins.extend(axis.extra_columns.iter().map(|_| None));
-        let computed_rows: Vec<Vec<Scalar>> = axis
-            .rows
-            .iter()
-            .zip(axis.extra_rows.iter())
-            .map(|(row, extra)| {
-                let mut combined = row.clone();
-                if let Some(extra) = extra {
-                    combined.extend(extra.iter().cloned());
-                }
-                combined
-            })
-            .collect();
-        frame.iterated_table =
-            Some(std::rc::Rc::new(TableValue::new(columns, computed_rows).with_lineage_if(Some(axis.table)).with_column_origins(origins)));
-    }
+    // its own computed values; the shared table is built once per axis ordering.
+    frame.iterated_table = axis_computed_table(axis);
     // The enclosing visual call already knows which axis row it selected, so carry that identity
     // into the nested evaluation: otherwise a nested lookup has to match by value and fails on an
     // axis with duplicate keys. Ordinary model iteration leaves both fields unset.
