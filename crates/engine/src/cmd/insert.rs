@@ -511,7 +511,7 @@ mod tests {
         assert!(e.to_string().contains("already exists"), "{e}");
         let e = s.execute("table.rename", json!({"table": "Table1", "name": "rate"})).unwrap_err();
         assert!(e.to_string().contains("already exists"), "{e}");
-        for n in ["R2C3", "c", "r", "RC", "C5"] {
+        for n in ["R2C3", "c", "r", "RC", "C5", "R1_Total"] {
             let e = s.execute("table.rename", json!({"table": "Table1", "name": n})).unwrap_err();
             assert!(e.to_string().contains("not valid"), "{n}: {e}");
             let e = s.execute("insert.table", json!({"range": "C1:C2", "name": n})).unwrap_err();

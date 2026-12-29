@@ -4377,12 +4377,50 @@ fn create_names_from_selection() {
 #[test]
 fn names_that_look_like_references_are_refused() {
     let mut s = s();
-    for bad in ["R1C1", "r2", "C3", "RC", "R", "c", "rc12", "A1", "XFD1048576", "1st"] {
-        assert!(s.execute("formulas.defineName", json!({"name": bad, "refersTo": "=1"})).is_err(), "{bad}");
+    let whole = "R1C1 r2 C3 RC R c rc12 A1 XFD1048576 1st";
+    // A row or column number on the sheet at the start is enough, whatever follows it (#1663).
+    let begins = "R1x R1_Total r1c1name R1C1.x C1_ C1R1 RC1x R1Cx R01x R1048576x C16384x RC16384x";
+    for bad in whole.split(' ').chain(begins.split(' ')) {
+        let e = s.execute("formulas.defineName", json!({"name": bad, "refersTo": "=1"})).unwrap_err();
+        assert!(e.to_string().contains("not valid"), "{bad}: {e}");
     }
-    for good in ["R1C1X", "Rate", "RCx", "Rx", "_R1", "Cost"] {
-        s.execute("formulas.defineName", json!({"name": good, "refersTo": "=1"})).unwrap();
+    // No number, a number off the sheet, or a `.` after the number.
+    let good = "Rate RCx Rx _R1 Cost R0C0 R0x R1048577C1 C16385x RC16385x R99999999999999999999x R1.x C1.x RC1.x";
+    for good in good.split(' ') {
+        s.execute("formulas.defineName", json!({"name": good, "refersTo": "=1"})).map_err(|e| format!("{good}: {e}")).unwrap();
     }
+}
+
+#[test]
+fn labels_that_begin_like_references_make_names_with_an_underscore() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:B3", "values": [["R1 Total", 1], ["C2 cost", 2], ["Q1 sales", 3]]})).unwrap();
+    s.execute("formulas.createFromSelection", json!({"range": "A1:B3", "top": false, "left": true})).unwrap();
+    let names: Vec<_> = s.doc().unwrap().wb.names.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, ["_R1_Total", "_C2_cost", "Q1_sales"]);
+}
+
+#[test]
+fn a_name_from_a_file_that_begins_like_a_reference_can_still_be_edited() {
+    let mut s = s();
+    // Earlier versions made and saved such names.
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).names_mut().push(gridcraft_model::DefinedName {
+        name: "R1_Total".into(),
+        scope: None,
+        formula: "Sheet1!$A$1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    s.execute("cell.set", json!({"cell": "B2", "input": "7"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=R1_Total"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "R1_Total", "oldName": "R1_Total", "refersTo": "=Sheet1!$B$2"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::Number(7.0));
+    // A new name is checked, and a valid one gets the workbook out of the trouble.
+    let e = s.execute("formulas.defineName", json!({"name": "R2_Total", "oldName": "R1_Total", "refersTo": "=Sheet1!$B$2"})).unwrap_err();
+    assert!(e.to_string().contains("not valid"), "{e}");
+    s.execute("formulas.defineName", json!({"name": "Total", "oldName": "R1_Total", "refersTo": "=Sheet1!$B$2"})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "C1"})).unwrap()["formula"], "=Total");
+    assert_eq!(v(&s, "C1"), Value::Number(7.0));
 }
 
 #[test]
