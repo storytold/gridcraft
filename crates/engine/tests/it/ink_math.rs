@@ -61,6 +61,30 @@ fn draw_ink(session: &mut Session) -> u32 {
 }
 
 #[test]
+fn a_prepared_points_job_recomputes_its_anchor_after_a_column_resize() {
+    let points = json!({"points": [[100.0, 40.0], [160.0, 60.0]]});
+    let mut session = workbook();
+    install_fake(&mut session, "x + y");
+    let job = session.prepare_ink_math(&points).unwrap();
+    session.execute("home.columnWidth", json!({"cols": "A:A", "width": 140})).unwrap();
+    session.apply_ink_math(&job, "x + y").unwrap();
+    let applied = session.doc().unwrap().wb.active().unwrap().shapes[0].anchor;
+
+    let mut fresh = workbook();
+    install_fake(&mut fresh, "x + y");
+    fresh.execute("home.columnWidth", json!({"cols": "A:A", "width": 140})).unwrap();
+    let fresh_job = fresh.prepare_ink_math(&points).unwrap();
+    fresh.apply_ink_math(&fresh_job, "x + y").unwrap();
+    let expected = fresh.doc().unwrap().wb.active().unwrap().shapes[0].anchor;
+    assert_eq!(applied, expected, "apply recomputes the cell and offset from the requested points");
+    assert_eq!(applied.cell.col, 0, "100px sits inside column A once it grows to 140px");
+
+    // A resize after apply keeps the equation as it was placed.
+    session.execute("home.columnWidth", json!({"cols": "B:B", "width": 200})).unwrap();
+    assert_eq!(session.doc().unwrap().wb.active().unwrap().shapes[0].anchor, applied);
+}
+
+#[test]
 fn a_prepared_job_is_refused_after_its_sheet_is_replaced() {
     let mut session = workbook();
     session.execute("home.insertSheet", json!({"name": "Other"})).unwrap();

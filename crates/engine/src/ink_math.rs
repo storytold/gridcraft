@@ -58,6 +58,9 @@ pub struct InkMathJob {
     /// different stroke that took the same id.
     pub(crate) stroke: Vec<[f32; 2]>,
     pub(crate) anchor: gridcraft_model::Anchor,
+    /// For `{points}` input, the requested sheet-point origin (top-left of the requested
+    /// bounds), so a layout change before apply re-derives the cell and offset.
+    pub(crate) points_origin: Option<(f32, f32)>,
     pub(crate) line: gridcraft_model::Color,
     /// The source stroke's own line colour, so a recolour while recognition runs cancels the
     /// apply even when the requested equation colour differs.

@@ -178,6 +178,8 @@ struct InkSource {
     /// Points relative to the stroke's own top-left, as ink shapes store them.
     points: Vec<[f32; 2]>,
     anchor: Anchor,
+    /// For `{points}` input, the requested sheet-point origin (top-left of the bounds).
+    points_origin: Option<(f32, f32)>,
     line: Color,
     /// The stored stroke's own colour for a stroke-derived source; `None` for `{points}`.
     stroke_line: Option<Color>,
@@ -301,6 +303,7 @@ impl Session {
             ink_id: source.id,
             stroke: source.points.clone(),
             anchor: source.anchor,
+            points_origin: source.points_origin,
             line: source.line,
             model_name: recognizer.model_name(),
             stroke_line: source.stroke_line,
@@ -340,9 +343,22 @@ impl Session {
         if self.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
             return Err(EngineError::Other(PROTECTED.into()));
         }
+        // A `{points}` anchor is derived from the sheet layout: recompute it so a column or row
+        // resize while recognition ran still places the equation where the requested points are.
+        let anchor = match job.points_origin {
+            Some((origin_x, origin_y)) => {
+                let d = self.doc()?;
+                let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+                let cell = CellRef::new(sh.row_at(f64::from(origin_y)), sh.col_at(f64::from(origin_x)));
+                let dx = (f64::from(origin_x) - sh.col_left(cell.col)) as f32;
+                let dy = (f64::from(origin_y) - sh.row_top(cell.row)) as f32;
+                Anchor { cell, dx, dy, width: job.anchor.width, height: job.anchor.height, mode: AnchorMode::Absolute }
+            }
+            None => job.anchor,
+        };
         const SENT: &str = " (the handwriting was sent to the local recognizer)";
         // One undo step: removing the ink and inserting the equation undo together.
-        let result = self.grouped("Ink to Math", |s| commit_ink_math(s, CMD, job.ink_id, job.anchor, job.line, latex, &job.model_name, SENT))?;
+        let result = self.grouped("Ink to Math", |s| commit_ink_math(s, CMD, job.ink_id, anchor, job.line, latex, &job.model_name, SENT))?;
         self.journal_from_host(CMD, &job.journal_params);
         Ok(result)
     }
@@ -431,7 +447,14 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
         if points.len() < 2 {
             return Err(bad(cmd, "the ink stroke has no points to recognize"));
         }
-        return Ok(InkSource { id: Some(id), points, anchor: ink.anchor, line: ink_line(p, cmd, ink.line)?, stroke_line: Some(ink.line) });
+        return Ok(InkSource {
+            id: Some(id),
+            points,
+            anchor: ink.anchor,
+            points_origin: None,
+            line: ink_line(p, cmd, ink.line)?,
+            stroke_line: Some(ink.line),
+        });
     }
     if let Some(points) = points_param(p, cmd)? {
         let (min_x, min_y, max_x, max_y) = bounds(&points);
@@ -447,6 +470,7 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
             id: None,
             points: local,
             anchor: Anchor { cell, dx, dy, width: (max_x - origin_x).max(1.0), height: (max_y - origin_y).max(1.0), mode: AnchorMode::Absolute },
+            points_origin: Some((origin_x, origin_y)),
             line,
             stroke_line: None,
         });
@@ -459,7 +483,14 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
     if points.len() < 2 {
         return Err(bad(cmd, "the ink stroke has no points to recognize"));
     }
-    Ok(InkSource { id: Some(ink.id), points, anchor: ink.anchor, line: ink_line(p, cmd, ink.line)?, stroke_line: Some(ink.line) })
+    Ok(InkSource {
+        id: Some(ink.id),
+        points,
+        anchor: ink.anchor,
+        points_origin: None,
+        line: ink_line(p, cmd, ink.line)?,
+        stroke_line: Some(ink.line),
+    })
 }
 
 /// The equation's line colour: an explicit `color` (hex or `auto`) overrides the default, which
