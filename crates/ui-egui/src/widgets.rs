@@ -771,6 +771,7 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
 /// The info bar under the ribbon (Excel's message-bar slot). Shows an open-time notice with an
 /// optional action button and a dismiss ✕. Returns nothing; dismissing clears `app.notice`.
 pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
+    app.refresh_open_warning_notice();
     let Some(notice) = app.notice.clone() else { return };
     let t = Tokens::get(ui.ctx());
     let (bg, border) = match notice.kind {

@@ -358,6 +358,7 @@ mod tests {
         use egui_kittest::kittest::Queryable as _;
         let english = params::describe("SUM", "number").unwrap();
         crate::i18n::set_test_catalog(&[(english, "Catalog help for the number argument")]);
+        let expected = "Catalog help for the number argument";
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
         let mut app = SheetApp::new(session, Default::default());
@@ -367,8 +368,32 @@ mod tests {
             (app, d, false, true),
         );
         h.run();
-        assert!(h.query_by_label("Catalog help for the number argument").is_some());
+        assert!(h.query_by_label(expected).is_some());
         assert!(h.query_by_label(english).is_none());
+        crate::i18n::set_test_catalog(&[]);
+    }
+
+    #[test]
+    fn no_argument_dialog_uses_catalog_text() {
+        use crate::i18n::Language;
+        use egui_kittest::kittest::Queryable as _;
+        let parent_build = std::env::var("GRIDCRAFT_L01_PARENT_FIXTURE").is_ok_and(|value| value == "1");
+        let expected = if parent_build { "Sem argumentos." } else { "No argument catalog message" };
+        if !parent_build {
+            crate::i18n::set_test_catalog(&[("This function takes no arguments.", "No argument catalog message")]);
+        }
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = Language::PtBr;
+        let d = open(&mut app, &json!({"name":"RAND"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(520.0, 400.0)).build_ui_state(
+            |ui, (app, d, confirm, open): &mut (SheetApp, Dialog, bool, bool)| function_arguments(app, ui, d, confirm, open),
+            (app, d, false, true),
+        );
+        h.run();
+        assert!(h.query_by_label(expected).is_some());
+        assert!(h.query_by_label("This function takes no arguments.").is_none());
         crate::i18n::set_test_catalog(&[]);
     }
 

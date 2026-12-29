@@ -22,6 +22,7 @@ pub struct WindowUi {
     message: Option<(String, String)>,
     toast: Option<(String, f64)>,
     notice: Option<Notice>,
+    open_warning_notice: Option<(Notice, serde_json::Value, crate::i18n::Language)>,
     grid: grid::GridState,
     name_box: Option<String>,
     keytips: keytips::KeyTips,
@@ -79,6 +80,7 @@ impl SheetApp {
             message,
             toast,
             notice,
+            open_warning_notice,
             grid,
             name_box,
             keytips,
@@ -97,6 +99,7 @@ impl SheetApp {
         std::mem::swap(&mut self.message, message);
         std::mem::swap(&mut self.toast, toast);
         std::mem::swap(&mut self.notice, notice);
+        std::mem::swap(&mut self.open_warning_notice, open_warning_notice);
         std::mem::swap(&mut self.grid, grid);
         std::mem::swap(&mut self.name_box, name_box);
         std::mem::swap(&mut self.keytips, keytips);

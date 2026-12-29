@@ -40,6 +40,7 @@ impl SheetApp {
             message: None,
             toast: None,
             notice: None,
+            open_warning_notice: None,
             services,
             printing: Default::default(),
             print_pages: Default::default(),
