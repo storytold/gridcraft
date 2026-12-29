@@ -10,9 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use craft_ai_vlm::{HttpClient, HttpError, LocalVlm, MATH_PROMPT, ModelState, OpenAiVision, QWEN3_VL_2B_ID, Recognizer, VisionRequest, VlmError};
+use craft_ai_vlm::{
+    HttpClient, HttpError, LocalVlm, MATH_PROMPT, ModelFile, ModelManifest, ModelState, OpenAiVision, QWEN3_VL_2B_ID, Recognizer, VerifyError,
+    VisionRequest, VlmError,
+};
 use gridcraft_engine::Session;
 use gridcraft_engine::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer, model_dir_from_env};
+use sha2::{Digest, Sha256};
 
 /// The default llama.cpp OpenAI-compatible endpoint. It is loopback, and nothing connects to it
 /// until the person asks for a conversion.
@@ -200,14 +204,114 @@ impl MathRecognizer for InvalidVlm {
     }
 }
 
+/// Bytes hashed between deadline checks while verifying a model file.
+const HASH_CHUNK_BYTES: usize = 64 * 1024;
+
+/// The deadline-aware form of [`craft_ai_vlm::check_dir`]: same states and messages, but the file
+/// hashes stop with `None` as soon as `deadline` passes, so a short macro budget bounds the
+/// verification instead of only the probe that follows it.
+fn check_model_before(manifest: &ModelManifest, dir: &Path, deadline: web_time::Instant) -> Option<(ModelState, Option<String>)> {
+    let corrupt = |problem: String| Some((ModelState::Corrupt, Some(problem)));
+    if let Err(error) = manifest.validate() {
+        return corrupt(format!("the manifest is damaged: {error}"));
+    }
+    match std::fs::metadata(dir) {
+        Err(_) => return Some((ModelState::Absent, None)),
+        Ok(meta) if !meta.is_dir() => return corrupt("the model path is not a directory".into()),
+        Ok(_) => {}
+    }
+    let mut missing = 0usize;
+    for file in &manifest.files {
+        match verify_file_before(dir, file, deadline) {
+            Some(Ok(())) => {}
+            Some(Err(VerifyError::Missing { .. } | VerifyError::NotAFile { .. })) => missing += 1,
+            Some(Err(error)) => return corrupt(error.to_string()),
+            None => return None,
+        }
+    }
+    if missing > 0 {
+        return Some((ModelState::Incomplete, Some(format!("{missing} of {} model files are missing", manifest.files.len()))));
+    }
+    Some((ModelState::Ready, None))
+}
+
+/// Checks one model file the way [`craft_ai_vlm::verify_file`] does, stopping with `None` when the
+/// deadline runs out during its hash.
+fn verify_file_before(dir: &Path, file: &ModelFile, deadline: web_time::Instant) -> Option<Result<(), VerifyError>> {
+    let Some(safe) = file.safe_name() else {
+        return Some(Err(VerifyError::UnsafeName(file.name.clone())));
+    };
+    let path = dir.join(safe);
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(_) => return Some(Err(VerifyError::Missing { name: file.name.clone() })),
+    };
+    if !meta.is_file() {
+        return Some(Err(VerifyError::NotAFile { name: file.name.clone() }));
+    }
+    if meta.len() != file.bytes {
+        return Some(Err(VerifyError::Size { name: file.name.clone(), expected: file.bytes, got: meta.len() }));
+    }
+    let (len, hash) = match sha256_file_before(&path, deadline) {
+        Some(Ok(hashed)) => hashed,
+        Some(Err(error)) => return Some(Err(VerifyError::Io { name: file.name.clone(), problem: error.to_string() })),
+        None => return None,
+    };
+    if len != file.bytes {
+        return Some(Err(VerifyError::Changed { name: file.name.clone() }));
+    }
+    if !hash.eq_ignore_ascii_case(&file.sha256) {
+        return Some(Err(VerifyError::Hash { name: file.name.clone() }));
+    }
+    Some(Ok(()))
+}
+
+/// Hashes `path` in chunks, returning `None` between chunks once `deadline` passes.
+#[allow(clippy::disallowed_methods)] // gridcraft-vlm is native-only
+fn sha256_file_before(path: &Path, deadline: web_time::Instant) -> Option<std::io::Result<(u64, String)>> {
+    use std::io::Read;
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => return Some(Err(error)),
+    };
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; HASH_CHUNK_BYTES];
+    let mut len = 0u64;
+    loop {
+        if web_time::Instant::now() >= deadline {
+            return None;
+        }
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => {
+                len = len.saturating_add(read as u64);
+                hasher.update(buf.get(..read).unwrap_or_default());
+            }
+            Err(error) => return Some(Err(error)),
+        }
+    }
+    Some(Ok((len, hex(&hasher.finalize()))))
+}
+
+/// Lower-case hex, matching the manifest's digest spelling.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 struct VlmMath {
     local: LocalVlm,
 }
 
 impl VlmMath {
     /// Checks files and runtime before every recognition, so no verification state outlives the
-    /// conversion that asked for it. A macro budget bounds the probe; an exhausted budget skips
-    /// network work and leaves the deadline error to recognition.
+    /// conversion that asked for it. A macro budget bounds the model-file hashes and the probe;
+    /// an exhausted budget stops verification without network work and leaves the deadline error
+    /// to recognition.
     #[allow(clippy::disallowed_methods)] // gridcraft-vlm is native-only
     fn verify(&self, budget: Option<Duration>) -> MathModelStatus {
         let started = web_time::Instant::now();
@@ -218,14 +322,29 @@ impl VlmMath {
                 "the macro deadline expired before the model could be checked",
             );
         }
-        let status = self.local.status();
-        let mut problem = status.problem.unwrap_or_else(|| match status.state {
+        let (state, problem) = match budget.and_then(|budget| started.checked_add(budget)) {
+            None => {
+                let status = self.local.status();
+                (status.state, status.problem)
+            }
+            Some(deadline) => match check_model_before(self.local.manifest(), self.local.dir(), deadline) {
+                Some(found) => found,
+                None => {
+                    return MathModelStatus::expired(
+                        self.local.manifest().name.clone(),
+                        Some(self.local.dir().to_path_buf()),
+                        "the macro deadline expired while verifying the model files",
+                    );
+                }
+            },
+        };
+        let mut problem = problem.unwrap_or_else(|| match state {
             ModelState::Ready => String::new(),
             ModelState::Absent => "the model folder is empty".into(),
             ModelState::Incomplete => "one or more model files are missing".into(),
             ModelState::Corrupt => "a model file or its manifest is damaged".into(),
         });
-        let mut ready = status.state == ModelState::Ready;
+        let mut ready = state == ModelState::Ready;
         if ready {
             let remaining = budget.map(|budget| budget.saturating_sub(started.elapsed()));
             if remaining.is_some_and(|remaining| remaining.is_zero()) {
@@ -496,6 +615,8 @@ mod tests {
         let local = LocalVlm::new(manifest, &root, endpoint, "Tiny", client.clone()).expect("local adapter");
         let vlm = VlmMath { local };
         assert!(vlm.status().ready, "the model starts ready");
+        let short = vlm.status_within(Some(Duration::from_nanos(1)));
+        assert!(!short.ready && short.expired, "a positive budget exhausted during verification expires instead of reporting ready");
         let expired = vlm.status_within(Some(Duration::ZERO));
         assert!(!expired.ready && expired.expired, "an exhausted budget is an explicit expiration, not ready");
         assert!(expired.problem.as_deref().is_some_and(|problem| problem.contains("deadline")), "{:?}", expired.problem);
@@ -523,6 +644,49 @@ mod tests {
             "no image request reaches the server once the files are gone"
         );
         drop(listener);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn model_verification_honours_a_positive_deadline() {
+        let bytes = b"model bytes";
+        let manifest = craft_ai_vlm::ModelManifest {
+            id: "deadline-model".into(),
+            name: "Deadline".into(),
+            repo: "owner/deadline".into(),
+            revision: "0123456789abcdef".into(),
+            license: "Apache-2.0".into(),
+            source_url: "https://huggingface.co/owner/deadline".into(),
+            files: vec![craft_ai_vlm::ModelFile {
+                name: "model.gguf".into(),
+                bytes: bytes.len() as u64,
+                sha256: craft_ai_vlm::sha256_hex(bytes),
+                url: "https://huggingface.co/owner/deadline/resolve/main/model.gguf".into(),
+            }],
+        };
+        let root = std::env::temp_dir().join(format!("gridcraft-vlm-deadline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(&manifest.id);
+        std::fs::create_dir_all(&dir).expect("model folder");
+        std::fs::write(dir.join("model.gguf"), bytes).expect("model file");
+        let future = web_time::Instant::now() + Duration::from_secs(5);
+        assert_eq!(check_model_before(&manifest, &dir, future), Some((ModelState::Ready, None)), "a budget that lasts completes verification");
+        assert_eq!(
+            check_model_before(&manifest, &dir, web_time::Instant::now() - Duration::from_millis(1)),
+            None,
+            "a positive budget that has run out stops verification instead of reporting a result"
+        );
+        std::fs::write(dir.join("model.gguf"), b"model bytez").expect("changed model file");
+        let changed = check_model_before(&manifest, &dir, future).expect("a live budget reports the change");
+        assert_eq!(changed.0, ModelState::Corrupt);
+        assert!(changed.1.as_deref().is_some_and(|problem| problem.contains("SHA-256")), "{changed:?}");
+        std::fs::remove_file(dir.join("model.gguf")).expect("remove model file");
+        assert_eq!(
+            check_model_before(&manifest, &dir, future),
+            Some((ModelState::Incomplete, Some("1 of 1 model files are missing".into()))),
+            "a missing file stays distinguishable from a corrupt one"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

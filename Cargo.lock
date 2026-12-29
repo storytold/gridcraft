@@ -3244,6 +3244,7 @@ dependencies = [
  "craft-ai-vlm",
  "gridcraft-engine",
  "log",
+ "sha2 0.11.1",
  "ureq",
  "web-time",
 ]

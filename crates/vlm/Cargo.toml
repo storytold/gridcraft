@@ -15,5 +15,6 @@ gridcraft-engine = { workspace = true }
 # and the llama.cpp endpoint; the engine stays network-free.
 craft-ai-vlm = { workspace = true, features = ["local"] }
  log = { workspace = true }
+sha2 = { workspace = true }
  ureq = { workspace = true }
 web-time = { workspace = true }
