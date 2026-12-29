@@ -362,9 +362,25 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
-    /// A fresh folder holding `in` (read root), `out` (write root) and `outside`.
-    fn folders(name: &str) -> (PathBuf, Arc<AutomationRoots>) {
-        #[allow(clippy::disallowed_methods)] // Native-only filesystem fixture; retain every run.
+    struct FixtureBase(PathBuf);
+
+    impl std::ops::Deref for FixtureBase {
+        type Target = std::path::Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for FixtureBase {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A fresh folder holding `in` (read root), `out` (write root) and `outside`, removed on drop.
+    #[allow(clippy::disallowed_methods)]
+    fn folders(name: &str) -> (FixtureBase, Arc<AutomationRoots>) {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!("gc-file-access-{name}-{}-{stamp}", std::process::id()));
         for d in ["in/sub", "out", "outside", "in2"] {
@@ -373,7 +389,7 @@ mod tests {
         std::fs::write(base.join("in/a.csv"), "a,b").unwrap();
         std::fs::write(base.join("outside/secret.csv"), "x").unwrap();
         let roots = AutomationRoots::new(Some(&base.join("in")), Some(&base.join("out"))).unwrap().unwrap();
-        (base, roots)
+        (FixtureBase(base), roots)
     }
 
     fn s(p: PathBuf) -> String {

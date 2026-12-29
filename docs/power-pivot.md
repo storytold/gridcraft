@@ -188,7 +188,7 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
 | `dataModel.setFormat` | `{name, format?, preset?, decimals?, revision?}` (`decimals` is a delta; ignored when `format` or `preset` is given) | status (also applies to `evaluate`/`pivot` output) |
 | `dataModel.setColumnHidden` | `{table, column, hidden?}` | status |
 | `dataModel.setColumnType` | `{table, column, data_type}` | status (rejects a value the new type cannot hold) |
-| `dataModel.setSummarizeBy` | `{table, column, summarize_by: Sum\|Average\|Count\|Min\|Max\|None}` | status |
+| `dataModel.setSummarizeBy` | `{table, column, summarize_by: Sum\|Average\|Count\|Min\|Max\|None\|null}` (`null` restores the type default; `None` disables the implicit measure) | status |
 | `dataModel.markDateTable` | `{table, column}` | status (the column must be contiguous, unique dates) |
 | `dataModel.unmarkDateTable` | `{table}` | status |
 | `dataModel.validate` | `{}` | `{tables, rows, relationships, findings}` — referential integrity, cardinality, blank keys, cycles |

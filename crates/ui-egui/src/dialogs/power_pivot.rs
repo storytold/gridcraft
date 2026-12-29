@@ -1070,7 +1070,7 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     d.values.insert("implicitMeasure".into(), json!(""));
                     d.values.insert("implicitTable".into(), json!(""));
                     d.values.insert("implicitColumn".into(), json!(""));
-                    d.values.insert("formula".into(), json!(format!("[{name}]")));
+                    d.values.insert("formula".into(), json!(power_pivot_measure_ref(&name)));
                     // The new measure is the selected object now, just as direct measure selection
                     // clears the column selection and its formatting target.
                     d.values.insert("column".into(), json!(""));
@@ -1722,7 +1722,7 @@ fn power_pivot_calculations(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
         d.values.insert("implicitTable".into(), json!(""));
         d.values.insert("implicitColumn".into(), json!(""));
         d.values.insert("formatInput".into(), json!(format));
-        d.values.insert("formula".into(), json!(format!("[{name}]")));
+        d.values.insert("formula".into(), json!(power_pivot_measure_ref(name)));
         d.values.insert("column".into(), json!(""));
         d.values.insert("columnIndex".into(), json!(-1));
         d.values.insert("resultKind".into(), json!(""));
@@ -1735,7 +1735,7 @@ fn power_pivot_calculations(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
         d.values.insert("implicitTable".into(), json!(table));
         d.values.insert("implicitColumn".into(), json!(column));
         d.values.insert("formatInput".into(), json!(""));
-        d.values.insert("formula".into(), json!(format!("[{name}]")));
+        d.values.insert("formula".into(), json!(power_pivot_measure_ref(&name)));
         d.values.insert("column".into(), json!(""));
         d.values.insert("columnIndex".into(), json!(-1));
         d.values.insert("resultKind".into(), json!(""));
@@ -2012,7 +2012,7 @@ fn power_pivot_reconcile_implicit(new: &Json, d: &mut Dialog) {
     if !listed {
         // Clear only the formula selecting the implicit measure generated; a formula the user
         // typed already cleared the selector, so it is kept.
-        if d.values.get("formula").and_then(Json::as_str).is_some_and(|formula| formula.eq_ignore_ascii_case(&format!("[{name}]"))) {
+        if d.values.get("formula").and_then(Json::as_str).is_some_and(|formula| formula.eq_ignore_ascii_case(&power_pivot_measure_ref(&name))) {
             d.values.insert("formula".into(), json!(""));
         }
         d.values.insert("implicitMeasure".into(), json!(""));
@@ -2069,12 +2069,14 @@ fn power_pivot_view_shows_row(view: &Json, row: u64) -> bool {
 /// Resolves the measure a submitted draft acts on and initializes the ribbon's format field from
 /// the returned status. An Update keeps the identity captured when its dialog opened.
 fn power_pivot_submitted_measure(status: &Json, update: bool, target: &str, draft_name: &str) -> (String, String) {
-    let name = if update && (!draft_name.trim().is_empty() && draft_name.trim() != target) {
-        draft_name.trim().to_string()
+    let name = if update && draft_name != target && !draft_name.trim().is_empty() {
+        draft_name.to_string()
     } else if update {
         target.to_string()
-    } else {
+    } else if draft_name.trim().is_empty() {
         draft_name.trim().to_string()
+    } else {
+        draft_name.to_string()
     };
     let measures = status.get("measures").and_then(Json::as_array);
     let index = measures.and_then(|measures| measures.iter().position(|measure| measure.get("name").and_then(Json::as_str) == Some(name.as_str())));
@@ -2241,6 +2243,11 @@ fn power_pivot_bare_measure(raw: &str) -> Option<String> {
     Some(name)
 }
 
+/// A bracketed DAX name, with `]` doubled inside the name so the reference parses back.
+fn power_pivot_measure_ref(name: &str) -> String {
+    format!("[{}]", name.replace(']', "]]"))
+}
+
 /// The measure selected in the Calculation Area, cloned from the cached status.
 fn power_pivot_selected_measure(d: &Dialog) -> Option<Json> {
     let model = d.values.get("model")?;
@@ -2357,11 +2364,11 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
         power_pivot_selected_measure(d).and_then(|measure| measure.get("name").and_then(Json::as_str).map(str::to_string)).unwrap_or_default();
     let implicit_name = d.values.get("implicitMeasure").and_then(Json::as_str).unwrap_or("").to_string();
     let display = if !selected_name.is_empty() {
-        format!("[{selected_name}]")
+        power_pivot_measure_ref(&selected_name)
     } else if !measure_name.is_empty() {
-        format!("[{measure_name}]")
+        power_pivot_measure_ref(&measure_name)
     } else if !implicit_name.is_empty() {
-        format!("[{implicit_name}]")
+        power_pivot_measure_ref(&implicit_name)
     } else {
         "[Select column]".to_string()
     };
@@ -2382,7 +2389,7 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
                         }
                         for (index, name) in columns.iter().enumerate() {
                             let chosen = selected_index == Some(index);
-                            if ui.selectable_label(chosen, format!("[{name}]")).clicked() {
+                            if ui.selectable_label(chosen, power_pivot_measure_ref(name)).clicked() {
                                 chosen_column = Some(index);
                             }
                         }
@@ -3214,14 +3221,35 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
             ui.label(egui::RichText::new(tr(ui, "Only the first matches are listed.")).small().color(t.text_dim));
         }
         if let Some((table, column, row)) = chosen {
-            let index = tables.iter().position(|name| name.eq_ignore_ascii_case(&table)).unwrap_or(0);
+            let status = match app.session.run("dataModel.status", json!({})) {
+                Ok(status) => status,
+                Err(e) => {
+                    d.values.insert("error".into(), json!(crate::clean_error(&e)));
+                    return;
+                }
+            };
+            let live_tables: Vec<String> = status
+                .get("tables")
+                .and_then(Json::as_array)
+                .map(|tables| tables.iter().filter_map(|table| table.get("name")).filter_map(Json::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            let Some(index) = live_tables.iter().position(|name| name.eq_ignore_ascii_case(&table)) else {
+                d.values.insert("error".into(), json!(tr(ui, "The matched table is not available in the current model.")));
+                return;
+            };
+            d.values.insert("model".into(), status);
+            d.values.insert("tableIndex".into(), json!(index));
             let generated_formula = d.values.get("implicitMeasure").and_then(Json::as_str).filter(|name| !name.is_empty()).is_some_and(|name| {
-                d.values.get("formula").and_then(Json::as_str).is_some_and(|formula| formula.eq_ignore_ascii_case(&format!("[{name}]")))
+                d.values.get("formula").and_then(Json::as_str).is_some_and(|formula| formula.eq_ignore_ascii_case(&power_pivot_measure_ref(name)))
             });
             // Ask the view to page around the hit, then resolve the column index from the returned
             // view rather than the cached status: automation may have reordered the columns.
             power_pivot_select_table(app, d, index);
             let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
+            if !data.get("table").and_then(Json::as_str).is_some_and(|name| name.eq_ignore_ascii_case(&table)) {
+                d.values.insert("error".into(), json!(tr(ui, "The matched table is not available in the current view.")));
+                return;
+            }
             let column_index = data
                 .get("columns")
                 .and_then(Json::as_array)
@@ -3453,8 +3481,8 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
                 if let Some(revision) = d.values.get("measureDialogRevision").and_then(Json::as_u64) {
                     params.insert("revision".into(), json!(revision));
                 }
-                if !name.trim().is_empty() && name.trim() != target {
-                    params.insert("new_name".into(), json!(name.trim()));
+                if !name.trim().is_empty() && name != target {
+                    params.insert("new_name".into(), json!(name));
                 }
                 if !formula.trim().is_empty() {
                     params.insert("formula".into(), json!(formula.trim()));
@@ -3464,10 +3492,10 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
             }
         } else {
             let mut params = Map::new();
-            params.insert("name".into(), json!(name.trim()));
+            params.insert("name".into(), json!(name));
             params.insert("formula".into(), json!(formula.trim()));
             if !table.trim().is_empty() {
-                params.insert("table".into(), json!(table.trim()));
+                params.insert("table".into(), json!(table));
             }
             if !format.trim().is_empty() {
                 params.insert("format".into(), json!(format.trim()));
@@ -3496,7 +3524,7 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
                 d.values.insert("implicitColumn".into(), json!(""));
                 d.values.insert("measureIndex".into(), json!(index.map_or(-1, |index| index as i64)));
                 d.values.insert("formatInput".into(), json!(submitted_format));
-                d.values.insert("formula".into(), json!(if index.is_some() { format!("[{submitted}]") } else { String::new() }));
+                d.values.insert("formula".into(), json!(if index.is_some() { power_pivot_measure_ref(&submitted) } else { String::new() }));
                 d.result = None;
                 *close = true;
             }
@@ -3589,6 +3617,17 @@ mod tests {
         assert_eq!(power_pivot_submitted_measure(&status, false, "", "New"), ("New".to_string(), String::new()));
         let added = json!({"measures":[{"name":"New","format":"Currency"}]});
         assert_eq!(power_pivot_submitted_measure(&added, false, "", "New"), ("New".to_string(), "Currency".to_string()));
+        assert_eq!(
+            power_pivot_submitted_measure(&status, true, " Total ", " Total "),
+            (" Total ".to_string(), String::new()),
+            "an unchanged imported name keeps its surrounding spaces"
+        );
+    }
+
+    #[test]
+    fn measure_references_escape_closing_brackets() {
+        assert_eq!(power_pivot_measure_ref("A]B"), "[A]]B]");
+        assert_eq!(power_pivot_bare_measure(&power_pivot_measure_ref("A]B")), Some("A]B".to_string()));
     }
 
     #[test]

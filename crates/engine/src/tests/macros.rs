@@ -2852,6 +2852,23 @@ fn a_rolled_back_group_does_not_discard_a_file_export() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A model load recorded in a macro recording is omitted with an ID-only marker so the stop
+/// report names it as skipped while the saved macro retains no model rows.
+#[test]
+fn recording_reports_an_omitted_model_load_without_keeping_rows() {
+    let mut s = s();
+    s.execute("macro.record", json!({"relative": false})).unwrap();
+    let model = r#"{"tables":[{"name":"SecretRows","columns":[{"name":"Amount"}],"rows":[[7]]}],"relationships":[],"measures":[]}"#;
+    s.execute("dataModel.load", json!({"json": model})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let stopped = s.execute("macro.record", json!({"stop": true})).unwrap();
+    assert_eq!(stopped["skipped"], json!(["dataModel.load"]), "{stopped}");
+    let name = stopped["saved"].as_str().expect("saved macro name");
+    let saved = s.execute("macro.get", json!({"name": name})).unwrap();
+    assert!(!saved.to_string().contains("SecretRows"), "model rows stay out of the saved macro: {saved}");
+    assert_eq!(s.journal_records().iter().filter(|r| r["command"] == "dataModel.load").count(), 1);
+}
+
 /// A published export recorded after discarded edits in the same rolled-back group is audit-only
 /// with a distinct requirement, so replay does not overwrite it against the restored workbook.
 #[test]
@@ -2863,6 +2880,7 @@ fn a_rolled_back_group_marks_a_later_export_discarded() {
     let mut s = s();
     let token = s.group_begin("Edit and export").unwrap();
     s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.journal.clear();
     s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
     s.group_rollback(token).unwrap();
     let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");

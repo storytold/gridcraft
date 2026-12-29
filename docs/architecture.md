@@ -252,7 +252,7 @@ recorded in [`decisions.md`](decisions.md) and re-run by `crates/math/tests/gate
 - Desktop control channel: `gridcraft --control 7979`, JSON lines on localhost
   (`engine.execute`, `ui.screenshot`, pointer and keyboard input…), see
   [`control-protocol.md`](control-protocol.md).
-- MCP: `gridcraft-cli mcp`, headless or `--connect` to a running app, see [`mcp.md`](mcp.md).
+- MCP: `gridcraft-cli mcp --automation-read-root DIR --automation-write-root DIR` (headless, confined), see [`mcp.md`](mcp.md). For a running desktop app use the control channel (`gridcraft-cli send 7979 ...`); `--connect` is not accepted.
 - CLI: [`cli.md`](cli.md).
 
 ## Platforms and builds

@@ -471,7 +471,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         });
     window_shown(ctx, &mut d, collapsed.is_some(), shown.map(|r| r.response.rect));
     if d.name == "powerPivot" {
-        if win_open {
+        if open && win_open {
             super::power_pivot::apply_pending_model_load(app, &mut d);
         } else {
             super::power_pivot::discard_pending_model_load(&mut d);

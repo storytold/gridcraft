@@ -1631,10 +1631,11 @@ fn related_sort_map(
     let by_column = model.column_index(by_index, by_column)?;
     let by_key = related_key_column(model, table, key_column, by_index, by_key_column)?;
     let mut map = BTreeMap::new();
-    for row in &model.tables[by_index].rows {
-        if let (Some(key), Some(value)) = (row.get(by_key), row.get(by_column)) {
-            map.insert(ScalarKey::from(key).relationship(), ScalarKey::from(value));
-        }
+    let rows = &model.tables[by_index].rows;
+    for (row_index, row) in rows.iter().enumerate() {
+        let Some(key) = row.get(by_key) else { continue };
+        let value = cell(rows, row_index, by_column);
+        map.insert(ScalarKey::from(key).relationship(), ScalarKey::from(&value));
     }
     Some(map)
 }
@@ -2064,7 +2065,13 @@ fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
                 serials.push((serial, row));
             }
             Scalar::String(text) => match iso_date_serial(&text) {
-                Some(serial) => serials.push((serial, row)),
+                Some(serial) if is_midnight(serial) => serials.push((serial, row)),
+                Some(_) => {
+                    return Err(bad(
+                        CMD,
+                        format!("row {} of `{table}[{column}]` holds `{text}`, which carries a time of day; a date table needs dates only", row + 1),
+                    ));
+                }
                 None => return Err(bad(CMD, format!("row {} of `{table}[{column}]` holds `{text}`, which is not a date", row + 1))),
             },
             other => {
@@ -3174,6 +3181,8 @@ mod tests {
         // fictitious pre-March-1900 weekday.
         assert_eq!(display_scalar(&Scalar::DateTime(2.0), Some("dddd yyyy-mm-dd")), "Monday 1900-01-01");
         assert_eq!(display_scalar(&Scalar::DateTime(60.0), Some("dddd yyyy-mm-dd")), "Wednesday 1900-02-28");
+        // An explicit DAX date is valid even under the B2 Hijri calendar's worksheet day-60 guard.
+        assert_ne!(display_scalar(&Scalar::DateTime(60.0), Some("B2yyyy-mm-dd")), "########");
     }
 
     /// The DAX early serials round-trip through text: converting DateTime(0)/DateTime(1) to String
@@ -3285,6 +3294,24 @@ mod tests {
         assert_eq!(a["formula"], json!("1"), "the rejected cycle left the model untouched");
     }
 
+    /// A related row whose sort column cell is missing maps to BLANK instead of skipping the row.
+    #[test]
+    fn a_ragged_related_sort_cell_maps_to_blank() {
+        let json = r#"{
+            "tables": [
+                {"name":"A","columns":[{"name":"K"}],"rows":[[1],[2]]},
+                {"name":"B","columns":[{"name":"K"},{"name":"Sort"}],"rows":[[1,null],[2]]}
+            ],
+            "relationships": [{"from_table":"A","from_column":"K","to_table":"B","to_column":"K"}],
+            "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.sortByColumn", json!({"table":"A","by_table":"B","by_column":"Sort"})).expect("sort");
+        let view = s.execute("dataModel.view", json!({"table":"A"})).expect("view");
+        assert_eq!(view["row_numbers"], json!([0, 1]), "{view}");
+    }
+
     /// Missing cells sort as BLANK, matching how `cell` paints them and the evaluator reads them.
     #[test]
     fn missing_cells_sort_as_blank() {
@@ -3357,6 +3384,23 @@ mod tests {
         s.group_rollback(token).unwrap();
         let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "dataModel.deleteMeasure").expect("delete record");
         assert!(record["requires"].as_array().unwrap().contains(&json!("revision")), "{record}");
+    }
+
+    /// Date-table marking rejects a string date that carries a time of day without mutating the model.
+    #[test]
+    fn date_table_mark_rejects_noon_strings() {
+        let json = r#"{
+            "tables": [{"name":"Dates","columns":[{"name":"Date","data_type":"DateTime"}],"rows":[["2024-01-01 12:00:00"]]}],
+            "relationships": [], "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let before = s.execute("dataModel.status", json!({})).unwrap();
+        let error = s.execute("dataModel.markDateTable", json!({"table":"Dates","column":"Date"})).expect_err("noon is not a date-only value");
+        assert!(error.to_string().contains("time of day"), "{error}");
+        let after = s.execute("dataModel.status", json!({})).unwrap();
+        assert_eq!(after["revision"], before["revision"], "rejected mark leaves the revision unchanged");
+        assert!(after["tables"][0]["date_column"].is_null(), "{after}");
     }
 
     /// A pivot's measure format applies only to value cells, not group-key cells.

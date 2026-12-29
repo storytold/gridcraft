@@ -118,6 +118,7 @@ pub(crate) fn render_date_on(sec: &Section, v: f64, sys: DateSystem, date: Optio
     if sec.calendar == Calendar::Hijri
         && sys == DateSystem::D1900
         && day == 60
+        && date.is_none()
         && sec.toks.iter().any(|t| matches!(t, Tok::Date(d) if !d.is_elapsed()))
     {
         return None;

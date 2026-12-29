@@ -117,6 +117,9 @@ struct OpenGroup {
     /// pending (uncommitted), and a rollback marks them discarded. A sequence survives journal
     /// eviction and clearing, unlike a vector offset.
     journal_start: u64,
+    /// Whether an undoable or model command succeeded in this group, even if its journal entry
+    /// was later evicted or cleared. Used to mark later file outputs as replay-dependent.
+    edited: bool,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
     /// Where the recording was when the group began (`None` when nothing was recording): a
@@ -136,6 +139,11 @@ struct DaxSnapshot {
 /// The message for a model-state command refused because a group on another workbook owns the
 /// shared Data Model.
 const MODEL_GROUP_BUSY: &str = "Another workbook has an open undo group that owns the Data Model; finish it first";
+
+/// Commands that publish a file from current workbook state and are not undone by rollback.
+fn is_external_output(id: &str) -> bool {
+    matches!(id, "file.save" | "file.saveAs" | "file.exportCsv" | "file.exportHtml" | "file.exportPdf" | "file.print")
+}
 
 /// JSON parameters as a command sees them: `null` means an empty object.
 fn normalized_params(params: Json) -> Json {
@@ -555,6 +563,8 @@ pub struct Journal {
     /// both.
     sequences: Vec<u64>,
     docs: Vec<u64>,
+    /// Whether an entry is an external file output recorded after edits in an open group.
+    output_dependencies: Vec<bool>,
     next_sequence: u64,
 }
 
@@ -577,6 +587,7 @@ impl Journal {
         self.requires.push(requires);
         self.sequences.push(self.next_sequence);
         self.docs.push(doc);
+        self.output_dependencies.push(false);
         self.next_sequence = self.next_sequence.wrapping_add(1);
     }
     fn drain(&mut self, count: usize) {
@@ -585,12 +596,14 @@ impl Journal {
         self.requires.drain(..count.min(self.requires.len()));
         self.sequences.drain(..count.min(self.sequences.len()));
         self.docs.drain(..count.min(self.docs.len()));
+        self.output_dependencies.drain(..count.min(self.output_dependencies.len()));
     }
     fn truncate(&mut self, keep: usize) {
         self.entries.truncate(keep);
         self.requires.truncate(keep);
         self.sequences.truncate(keep);
         self.docs.truncate(keep);
+        self.output_dependencies.truncate(keep);
     }
     /// The sequence at `index`, for a group boundary that must survive eviction.
     fn sequence(&self, index: usize) -> Option<u64> {
@@ -598,6 +611,14 @@ impl Journal {
     }
     fn doc(&self, index: usize) -> Option<u64> {
         self.docs.get(index).copied()
+    }
+    fn output_dependency(&self, index: usize) -> bool {
+        self.output_dependencies.get(index).copied().unwrap_or(false)
+    }
+    fn mark_last_output_dependency(&mut self) {
+        if let Some(last) = self.output_dependencies.last_mut() {
+            *last = true;
+        }
     }
     /// The sequence the next pushed entry will carry.
     fn next_sequence(&self) -> u64 {
@@ -618,6 +639,7 @@ impl Journal {
         self.requires.clear();
         self.sequences.clear();
         self.docs.clear();
+        self.output_dependencies.clear();
     }
 }
 
@@ -874,7 +896,7 @@ impl Session {
 
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
     /// keeps pointing at the same entry (the steps the trim dropped are lost).
-    fn push_journal(&mut self, id: &str, params: Json, requires: Vec<String>, doc: u64) {
+    fn push_journal(&mut self, id: &str, params: Json, requires: Vec<String>, doc: u64, output_dependency: bool) {
         // Counted as it is written, without building the text: a paste's params can be MBs.
         let size = |e: &(String, Json)| {
             let mut counter = ByteCounter(0);
@@ -887,6 +909,9 @@ impl Session {
         let entry = (id.to_string(), params);
         let entry_size = size(&entry);
         self.journal.push(entry, requires, doc);
+        if output_dependency {
+            self.journal.mark_last_output_dependency();
+        }
         self.journal_sizes.push(entry_size);
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
         let len = self.journal.len();
@@ -1065,6 +1090,14 @@ impl Session {
         // `group_begin` and `group_end`): each is rolled back as `group_rollback` does. Only a
         // command that succeeds keeps a group it opened (a debugger's start).
         self.rollback_if_failed(&result, first_group);
+        if result.is_ok()
+            && ((spec.undoable && id != "macro.debug") || macros::debug::touches_model(id))
+            && let Some(doc) = doc_uid
+        {
+            for group in self.groups.iter_mut().filter(|group| group.doc == doc) {
+                group.edited = true;
+            }
+        }
         if spec.journal && result.is_ok() {
             // A command that started recording is not part of the recording; one that stopped it
             // finds no recorder. A menu-style call that only opened a dialog (`file.open` with no
@@ -1080,9 +1113,13 @@ impl Session {
             {
                 // A toggle (Bold) is recorded with the state it set, as Excel records
                 // `Bold = True`: playing it back sets that state rather than flipping it again.
-                let params = match &result {
-                    Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(&params), r),
-                    _ => cmd::journal_params(&params),
+                let params = if id == "dataModel.load" {
+                    Json::Object(Default::default())
+                } else {
+                    match &result {
+                        Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(&params), r),
+                        _ => cmd::journal_params(&params),
+                    }
                 };
                 let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
                 // A script or macro run is kept with the steps it ran, so editing or deleting the
@@ -1096,7 +1133,9 @@ impl Session {
             }
             if self.journal_paused == 0 {
                 let (journal_params, requires) = self.journal_entry(id, &params);
-                self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0));
+                let output_dependency =
+                    is_external_output(id) && doc_uid.is_some_and(|doc| self.groups.iter().any(|group| group.doc == doc && group.edited));
+                self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_dependency);
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
         }
@@ -1222,6 +1261,7 @@ impl Session {
             dax: None,
             dax_revision_start: None,
             journal_start: self.journal.next_sequence(),
+            edited: false,
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
         };
@@ -1426,9 +1466,7 @@ impl Session {
             if discarded {
                 self.journal.add_requirement(index, "rollback");
                 discarded_before = true;
-            } else if discarded_before
-                && matches!(id.as_str(), "file.save" | "file.saveAs" | "file.exportCsv" | "file.exportHtml" | "file.exportPdf" | "file.print")
-            {
+            } else if is_external_output(&id) && (discarded_before || self.journal.output_dependency(index)) {
                 self.journal.add_requirement(index, "discarded");
             }
         }
