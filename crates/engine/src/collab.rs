@@ -618,7 +618,11 @@ fn set_user(s: &mut Session, p: &Json) -> Result<Json> {
 /// Why the active workbook can't be edited now (in a room while joining, as a viewer, or in a
 /// room for another app).
 pub fn read_only(s: &Session) -> Option<String> {
-    let uid = s.active()?.uid;
+    read_only_for(s, s.active()?.uid)
+}
+
+/// The read-only reason of one document (not necessarily the active one).
+pub fn read_only_for(s: &Session, uid: u64) -> Option<String> {
     let r = s.collab.room_of(uid)?;
     if let Some(why) = &r.refused {
         return Some(why.clone());

@@ -893,6 +893,21 @@ fn rebase_sheet_properties(
     merge_prop!(view_top_left);
     merge_prop!(merges);
     merge_prop!(protection);
+    merge_prop!(cond_formats);
+    merge_prop!(validations);
+    merge_prop!(tables);
+    merge_prop!(comments);
+    merge_prop!(hyperlinks);
+    merge_prop!(cell_pictures);
+    merge_prop!(charts);
+    merge_prop!(images);
+    merge_prop!(shapes);
+    merge_prop!(sparklines);
+    merge_prop!(slicers);
+    merge_prop!(controls);
+    merge_prop!(pivots);
+    merge_prop!(edit_ranges);
+    merge_prop!(autofilter);
     merge_line_map(&mut target.cols, &os.cols, &ns.cols, from, to);
     merge_line_map(&mut target.rows, &os.rows, &ns.rows, from, to);
 }
@@ -1132,6 +1147,10 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
     // Snapshots share the macro list until a change to it; a snapshot with its own list keeps it.
     if !older.macros.shares(&newer.macros) {
         bytes = bytes.saturating_add(older.macros.estimated_bytes());
+    }
+    // A ribbon is owned by each snapshot: count its serialized size when it differs.
+    if older.ribbon != newer.ribbon {
+        bytes = bytes.saturating_add(older.ribbon.as_ref().and_then(|r| serde_json::to_vec(r).ok()).map_or(0, |v| v.len()));
     }
     bytes
 }
@@ -1668,7 +1687,17 @@ impl Session {
             && let Some(spec) = find_command(id)
             && spec.undoable
             && !office_load_only
-            && let Some(why) = collab::read_only(self)
+            && let Some(why) = {
+                // Stopping a recording saves into its starting workbook, so check that
+                // workbook's room rather than whatever window is active now.
+                let stop_target = (id == "developer.recordMacro" && params.get("stop").and_then(Json::as_bool) == Some(true))
+                    .then_some(self.recording_doc)
+                    .flatten();
+                match stop_target {
+                    Some(uid) => collab::read_only_for(self, uid),
+                    None => collab::read_only(self),
+                }
+            }
         {
             return Err(EngineError::Disabled(id.to_string(), why));
         }

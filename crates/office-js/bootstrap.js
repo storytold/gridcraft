@@ -88,8 +88,23 @@
   }
   if (typeof document === "object" && typeof Element === "function" && typeof HTMLScriptElement === "function") {
     var setAttribute = Element.prototype.setAttribute;
+    // A CSP that allows the CDN but not this data: replacement makes the script fire `error`
+    // instead of `load`; a page's loader waiting for `load` must still continue.
+    var neutralised = function (node) {
+      if (!node || node.__craftNeutralised) return;
+      node.__craftNeutralised = true;
+      var onError = function (e) {
+        if (e && e.target !== node) return;
+        node.removeEventListener("error", onError, true);
+        try {
+          node.dispatchEvent(new Event("load"));
+        } catch (err) { /* never break the page */ }
+      };
+      node.addEventListener("error", onError, true);
+    };
     var neutralise = function (node) {
       if (node && node.tagName === "SCRIPT" && isOfficeJs(node.getAttribute("src"))) {
+        neutralised(node);
         setAttribute.call(node, "src", EMPTY);
       }
     };
@@ -98,7 +113,14 @@
     if (src && src.set && src.configurable) {
       Object.defineProperty(HTMLScriptElement.prototype, "src", {
         get: src.get,
-        set: function (v) { src.set.call(this, isOfficeJs(v) ? EMPTY : v); },
+        set: function (v) {
+          if (isOfficeJs(v)) {
+            neutralised(this);
+            src.set.call(this, EMPTY);
+          } else {
+            src.set.call(this, v);
+          }
+        },
         configurable: true,
         enumerable: src.enumerable
       });
