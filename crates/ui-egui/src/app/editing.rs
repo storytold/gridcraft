@@ -186,6 +186,7 @@ impl SheetApp {
             self.message = Some(("GridCraft".into(), m));
             return true;
         }
+        let literal = (fill_selection && !listed).then(|| text.clone());
         let text = match self
             .session
             .active()
@@ -234,7 +235,20 @@ impl SheetApp {
         let r = if unchanged {
             Ok(json!({}))
         } else if fill_selection {
-            self.session.run("range.fill", json!({"input": text}))
+            let mut params = json!({"input": text});
+            if let Some(literal) = literal
+                && let Some(d) = self.session.active()
+            {
+                if text == literal
+                    && let Ok(value) = formula_locale::canonical_value(&literal, ed.locale, &d.wb, ed.sheet, ed.numbers)
+                {
+                    params["input"] = json!(value);
+                }
+                if params["input"] != literal {
+                    params["textInput"] = json!(literal);
+                }
+            }
+            self.session.run("range.fill", params)
         } else {
             self.session.run("cell.set", json!({"cell": ed.cell.a1(), "input": text, "array": array}))
         };
@@ -495,6 +509,22 @@ mod protected_cell_tests {
     fn value(app: &SheetApp, a1: &str) -> Value {
         let at = CellRef::parse(a1).unwrap();
         app.session.active().and_then(|d| d.wb.sheet(0)).map(|sh| sh.value(at)).unwrap_or_default()
+    }
+
+    #[test]
+    fn spanish_formula_fill_uses_each_cells_format() {
+        for active in ["A1", "B1"] {
+            let mut session = Session::new();
+            session.new_workbook();
+            let mut app = SheetApp::new(session, Default::default());
+            app.ui.language = crate::i18n::Language::Es;
+            app.run("home.numberFormat", json!({"range": "A1", "code": "[Red]@"})).unwrap();
+            app.run("selection.set", json!({"range": "A1:B1", "active": active})).unwrap();
+            app.begin_edit(Some("=SUMA(1;2)".into()), false);
+            assert!(app.commit_edit(0, 0, false, true), "{:?}", app.message);
+            assert_eq!(value(&app, "A1"), Value::text("=SUMA(1;2)"));
+            assert_eq!(value(&app, "B1"), Value::Number(3.0));
+        }
     }
 
     fn protected_message(app: &SheetApp) -> Option<&str> {

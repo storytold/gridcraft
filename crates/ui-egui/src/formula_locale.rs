@@ -23,6 +23,17 @@ pub(crate) fn canonical(
     if wb.sheet(sheet).is_some_and(|sh| is_text_format(wb.styles.get(sh.style_id(cell)).num_fmt.as_str())) {
         return Ok(text.to_string());
     }
+    canonical_value(text, locale, wb, sheet, numbers)
+}
+
+/// Formula previews and non-Text cells in a fill are independent of the active cell's format.
+pub(crate) fn canonical_value(
+    text: &str,
+    locale: FormulaLocale,
+    wb: &Workbook,
+    sheet: usize,
+    numbers: Option<&gridcraft_engine::core::Region>,
+) -> Result<String, ParseError> {
     if let Some(region) = numbers
         && let Some(canonical) = gridcraft_engine::core::parse::canonical_typed_input(text, wb.date_system, region)
     {
@@ -44,7 +55,7 @@ pub(crate) fn canonical(
     // in this locale (`-1,5`) is a number. The apostrophe keeps the engine from reading such text
     // again in English syntax.
     if !body.starts_with('=') && !locale_number && gridcraft_engine::core::parse::starts_formula(body) {
-        return Ok(canonical(&format!("={body}"), locale, wb, sheet, cell, numbers).unwrap_or_else(|_| format!("'{body}")));
+        return Ok(canonical_value(&format!("={body}"), locale, wb, sheet, numbers).unwrap_or_else(|_| format!("'{body}")));
     }
     if body.starts_with('=') {
         let known = |name: &str| wb.name(name, sheet).is_some() || wb.table(name).is_some();

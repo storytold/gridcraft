@@ -55,7 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fill Range With Input",
             [],
             Some("Ctrl+Enter"),
-            "{range?, input}: enters the same input in every selected cell (relative formulas adjust)",
+            "{range?, input, textInput?}: fills the selection (relative formulas adjust); textInput preserves the typed spelling in Text cells",
             has_doc,
             range_fill
         ),

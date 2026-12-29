@@ -169,7 +169,7 @@ pub(crate) fn preview(app: &mut SheetApp, ctx: &egui::Context, text: &str) -> Op
     let doc = app.session.active()?;
     let sheet = doc.wb.active_sheet();
     // Function arguments have formula syntax, not the standalone cell's numeric format.
-    let formula = crate::formula_locale::canonical(text, locale, &doc.wb, sheet, cell, None).ok()?;
+    let formula = crate::formula_locale::canonical_value(text, locale, &doc.wb, sheet, None).ok()?;
     let wb = std::sync::Arc::as_ptr(&doc.wb) as usize;
     let id = egui::Id::unique("gridcraft.functionArguments.cache");
     let mut cache: Cache = ctx.data_mut(|m| m.get_temp(id)).unwrap_or_default();
@@ -348,6 +348,17 @@ mod tests {
 
     fn args(c: &Call) -> Vec<&str> {
         c.args.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn spanish_formula_preview_in_a_coloured_text_cell() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.execute("home.numberFormat", json!({"range": "A1", "code": "[Red]@"})).unwrap();
+        let mut app = SheetApp::new(session, Default::default());
+        app.begin_edit(Some("=SUMA(1;2)".into()), false);
+        app.editor.as_mut().unwrap().locale = Es;
+        assert_eq!(preview(&mut app, &egui::Context::default(), "=SUMA(1;2)").as_deref(), Some("3"));
     }
 
     #[test]

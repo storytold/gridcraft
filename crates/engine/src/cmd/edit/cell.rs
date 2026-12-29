@@ -394,7 +394,12 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
                 let base = match by_style.get(&style) {
                     Some(c) => c.clone(),
                     None => {
-                        let c = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+                        let entry = if crate::display::is_text_format(cx.wb.styles.get(style).num_fmt.as_str()) {
+                            str_param(p, "textInput").unwrap_or(&input)
+                        } else {
+                            &input
+                        };
+                        let c = input_to_cell(entry, sheet, at, &mut cx.wb)?;
                         by_style.insert(style, c.clone());
                         c
                     }
