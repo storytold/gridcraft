@@ -475,16 +475,9 @@ fn reset_literal(expr: &BoundExpr) -> Option<f64> {
     match expr {
         BoundExpr::Literal(Literal::Integer(value)) => Some(*value as f64),
         BoundExpr::Literal(Literal::Decimal(value)) => Some(*value),
-        BoundExpr::Unary { op: UnaryOp::Neg, expr } => match &**expr {
-            BoundExpr::Literal(Literal::Integer(value)) => Some(-(*value as f64)),
-            BoundExpr::Literal(Literal::Decimal(value)) => Some(-*value),
-            _ => None,
-        },
-        BoundExpr::Unary { op: UnaryOp::Plus, expr } => match &**expr {
-            BoundExpr::Literal(Literal::Integer(value)) => Some(*value as f64),
-            BoundExpr::Literal(Literal::Decimal(value)) => Some(*value),
-            _ => None,
-        },
+        // Nested signs (`-(-0)`) evaluate the same as a single signed literal.
+        BoundExpr::Unary { op: UnaryOp::Neg, expr } => reset_literal(expr).map(|value| -value),
+        BoundExpr::Unary { op: UnaryOp::Plus, expr } => reset_literal(expr),
         _ => None,
     }
 }
