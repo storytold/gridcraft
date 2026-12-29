@@ -985,14 +985,15 @@ impl ChartTile {
     /// The tile clamped to what can be rendered, or `None` when nothing is set.
     ///
     /// Non-finite offsets and scales are dropped; offsets are clamped to −100–100 percent and
-    /// scales to 0–100 percent. Empty alignment and mirror tokens are dropped.
+    /// scales to non-negative percentages (DrawingML permits values above 100%). Empty alignment
+    /// and mirror tokens are dropped.
     pub fn sanitized(self) -> Option<Self> {
         let token = |value: Option<String>| value.map(|value| value.trim().to_ascii_lowercase()).filter(|value| !value.is_empty());
         let tile = Self {
             offset_x: self.offset_x.and_then(|value| value.is_finite().then(|| value.clamp(-100.0, 100.0))),
             offset_y: self.offset_y.and_then(|value| value.is_finite().then(|| value.clamp(-100.0, 100.0))),
-            scale_x: self.scale_x.and_then(|value| value.is_finite().then(|| value.clamp(0.0, 100.0))),
-            scale_y: self.scale_y.and_then(|value| value.is_finite().then(|| value.clamp(0.0, 100.0))),
+            scale_x: self.scale_x.and_then(|value| value.is_finite().then(|| value.max(0.0))),
+            scale_y: self.scale_y.and_then(|value| value.is_finite().then(|| value.max(0.0))),
             align: token(self.align),
             mirror: token(self.mirror),
             native_offset_x: self.native_offset_x,
@@ -2499,7 +2500,7 @@ mod tests {
         let sanitized = tile.sanitized().expect("tile");
         assert_eq!(sanitized.offset_x, Some(-100.0));
         assert_eq!(sanitized.offset_y, None);
-        assert_eq!(sanitized.scale_x, Some(100.0));
+        assert_eq!(sanitized.scale_x, Some(400.0), "scales above 100% are valid DrawingML tile scales");
         assert_eq!(sanitized.scale_y, Some(25.0));
         assert_eq!(sanitized.align.as_deref(), Some("ctr"));
         assert_eq!(sanitized.mirror, None);

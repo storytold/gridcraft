@@ -112,7 +112,9 @@ pub(crate) fn area_prims(top: &[[f32; 2]], base: &[[f32; 2]], pattern: &ChartPat
     if pieces.is_empty() {
         return None;
     }
-    let mut out = vec![Prim::Polygon { pts: outline, fill: p.background, stroke: None }];
+    // The background must use the same convex split pieces as the motifs: one unsplit bow-tie
+    // background would be triangulated across the baseline crossing and paint outside the strip.
+    let mut out: Vec<Prim> = pieces.iter().map(|pts| Prim::Polygon { pts: pts.clone(), fill: p.background, stroke: None }).collect();
     motifs(&pieces, &p, &mut out);
     Some(out)
 }

@@ -12,6 +12,8 @@ use super::super::controls::act;
 
 /// Draws the group and returns the element the rest of the tab formats.
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) -> ChartElement {
+    // `series_names` resolves only the names, never the values/categories, so a closed combo
+    // repaint does not rebuild the whole chart data.
     let names = crate::chart_tools::series_names(app, chart);
     let lang = app.ui.language;
     let choices = crate::chart_tools::element_choices(chart, &names, |label| lang.tr(label).to_owned());

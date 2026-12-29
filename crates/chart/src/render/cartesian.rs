@@ -549,7 +549,7 @@ fn draw_area_run_pattern(
     // sloping baseline never spills outside the area.
     if let Some(picture) = picture
         && let Some(rect) = fill::polygon_rect(&outline)
-        && let Some(prims) = fill::picture_prims(rect, picture, Some(&outline))
+        && let Some(prims) = ctx.picture_prims(rect, picture, Some(&outline))
     {
         let shape = effects::Shape::Polygon(&outline);
         let fx = fx.filter(|e| !e.is_default());
@@ -715,6 +715,7 @@ fn draw_bar_series(
     };
     let mut sink = BarSink::new(g.bw, g.horizontal, solid, series_stroke, g.nslots, opts.slot, g.group_width, g.separation);
     let mut band_budget = MAX_GRADIENT_BAR_BANDS;
+    let mut label_fill = solid;
     for (j, sp) in row.iter().enumerate() {
         let Some((b, t)) = sp else { continue };
         let (fill, stroke) = if per_point { points::fill(chart, opts.series, Some(j), s.color, base_stroke) } else { (series_fill, series_stroke) };
@@ -751,6 +752,7 @@ fn draw_bar_series(
             } else {
                 (None, None, None, fill)
             };
+            label_fill = fill;
             let rect = if g.horizontal {
                 let y = c + g.group_width / 2.0 - g.bw - opts.slot * g.separation * g.bw;
                 Bx { x: lo, y, w: len, h: g.bw }
@@ -790,26 +792,26 @@ fn draw_bar_series(
         if g.horizontal {
             let y = c + g.group_width / 2.0 - g.bw / 2.0 - opts.slot * g.separation * g.bw;
             let (x, color, align, valign) = match label.position {
-                Some("center") => (mid, on(fill), inside.0, inside.1),
-                Some("insideEnd") => (pt + (pb - pt) * 0.15, on(fill), inside.0, inside.1),
-                Some("insideBase") => (pb + (pt - pb) * 0.15, on(fill), inside.0, inside.1),
+                Some("center") => (mid, on(label_fill), inside.0, inside.1),
+                Some("insideEnd") => (pt + (pb - pt) * 0.15, on(label_fill), inside.0, inside.1),
+                Some("insideBase") => (pb + (pt - pb) * 0.15, on(label_fill), inside.0, inside.1),
                 Some("left") => (lo - 3.0, TEXT, HAlign::Right, VAlign::Middle),
                 Some("right") => (lo + len + 3.0, TEXT, HAlign::Left, VAlign::Middle),
-                _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
+                _ if opts.stacked => (mid, on(label_fill), inside.0, inside.1),
                 // A reversed value axis puts `pt` on the left of `pb`; anchor to the value end.
                 _ if pt > pb => (pt + 3.0, TEXT, HAlign::Left, VAlign::Middle),
                 _ => (pt - 3.0, TEXT, HAlign::Right, VAlign::Middle),
             };
-            ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, fill);
+            ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, label_fill);
         } else {
             let x = c - g.group_width / 2.0 + g.bw / 2.0 + opts.slot * g.separation * g.bw;
             let (y, color, align, valign) = match label.position {
-                Some("center") => (mid, on(fill), inside.0, inside.1),
-                Some("insideEnd") => (pt + (pb - pt) * 0.15, on(fill), inside.0, inside.1),
-                Some("insideBase") => (pb + (pt - pb) * 0.15, on(fill), inside.0, inside.1),
+                Some("center") => (mid, on(label_fill), inside.0, inside.1),
+                Some("insideEnd") => (pt + (pb - pt) * 0.15, on(label_fill), inside.0, inside.1),
+                Some("insideBase") => (pb + (pt - pb) * 0.15, on(label_fill), inside.0, inside.1),
                 Some("left") => (mid, TEXT, HAlign::Right, VAlign::Middle),
                 Some("right") => (mid, TEXT, HAlign::Left, VAlign::Middle),
-                _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
+                _ if opts.stacked => (mid, on(label_fill), inside.0, inside.1),
                 // Screen-space direction from the baseline to the value end, not the value's sign.
                 _ if pt < pb => (pt - 2.0, TEXT, HAlign::Center, VAlign::Bottom),
                 _ => (pt + 2.0, TEXT, HAlign::Center, VAlign::Top),
@@ -819,7 +821,7 @@ fn draw_bar_series(
                 Some("right") => x + g.bw / 2.0 + 2.0,
                 _ => x,
             };
-            ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, fill);
+            ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, label_fill);
         }
     }
     sink.finish(ctx);
@@ -905,7 +907,10 @@ fn draw_line_series(
                     Some("right") => (p[0] + 5.0, p[1], HAlign::Left, VAlign::Middle),
                     _ => (p[0], p[1] - 5.0, HAlign::Center, VAlign::Bottom),
                 };
-                let key = points::line_color(chart, opts.series, j).unwrap_or(s.color);
+                let key = points::line_color(chart, opts.series, j)
+                    .or_else(|| spec.and_then(|s| s.line_color))
+                    .or_else(|| spec.and_then(|s| s.marker_fill))
+                    .unwrap_or(s.color);
                 ctx.data_label_point(x, y, &label, LABEL_SIZE, TEXT, align, valign, key);
             }
         }

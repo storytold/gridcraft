@@ -297,8 +297,8 @@ fn sync_point_label_edits(before: &gridcraft_engine::model::ChartFormat, format:
             }
             if old.number_format != new.number_format {
                 entry.number_format = new.number_format.clone();
-            }
-            if old.number_format_linked != new.number_format_linked {
+                entry.number_format_linked = new.number_format_linked;
+            } else if old.number_format_linked != new.number_format_linked {
                 entry.number_format_linked = new.number_format_linked;
             }
             if old.fill != new.fill {
@@ -1324,15 +1324,19 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     let colors = app.session.active().map(|d| d.wb.theme.colors).unwrap_or_else(|| gridcraft_engine::model::Theme::default().colors);
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("chart_theme_colors"), colors));
     chart_type_controls(app, ui, chart);
-    let names = app
-        .session
-        .active()
-        .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.into_iter().map(|s| s.name).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let names = crate::chart_tools::series_names(app, chart);
     let mut selected = selected_element(ui.ctx(), id);
-    let selection_response = ComboBox::new(("chart_current_selection", id), crate::widgets::tr(ui, "Current Selection"))
-        .selected_text(crate::widgets::tr(ui, selected.label()))
-        .show_ui(ui, |ui| {
+    let selected_text = match selected {
+        ChartElement::Series(i) => format!(
+            "{} {} — {}",
+            crate::widgets::tr(ui, "Chart|Series"),
+            i + 1,
+            names.get(i).map(String::as_str).or(chart.series.get(i).and_then(|s| s.name.as_deref())).unwrap_or(crate::widgets::tr(ui, "Data"))
+        ),
+        other => crate::widgets::tr(ui, other.label()).to_owned(),
+    };
+    let selection_response =
+        ComboBox::new(("chart_current_selection", id), crate::widgets::tr(ui, "Current Selection")).selected_text(selected_text).show_ui(ui, |ui| {
             for e in [
                 ChartElement::ChartArea,
                 ChartElement::PlotArea,
@@ -2617,10 +2621,10 @@ fn chart_picture_tile(ui: &mut Ui, tile: &mut Option<ChartTile>) -> bool {
         ("Scale X (%)", &mut tile.scale_x),
         ("Scale Y (%)", &mut tile.scale_y),
     ] {
-        let (min, max) = if label.starts_with("Scale") { (0.0, 100.0) } else { (-100.0, 100.0) };
         let before = *value;
         if chart_number_f32(ui, label, value) {
-            let after = value.map(|value| value.clamp(min, max));
+            let scale = label.starts_with("Scale");
+            let after = value.map(|value| if scale { value.max(0.0) } else { value.clamp(-100.0, 100.0) });
             if after != before {
                 *value = after;
                 if label == "Offset X (%)" {

@@ -16,10 +16,7 @@ impl SheetApp {
 
 /// The series names shown by the Current Selection combo, resolved from the chart's source range.
 pub(crate) fn series_names(app: &SheetApp, chart: &Chart) -> Vec<String> {
-    app.session
-        .active()
-        .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.into_iter().map(|s| s.name).collect())
-        .unwrap_or_default()
+    app.session.active().map(|d| gridcraft_chart::series_names(&d.wb, d.wb.active_sheet(), chart)).unwrap_or_default()
 }
 
 /// The chart-format text role of an element, when the element carries editable text.

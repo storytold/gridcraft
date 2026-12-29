@@ -41,32 +41,59 @@ pub(super) fn max_backward(s: &SeriesData) -> f64 {
 
 pub(super) type ClippedSegment = ((f64, f64), (f64, f64), bool, bool);
 
+/// Parameter where the coordinate `a`–`b` crosses `bound`, computed after scaling so opposite
+/// huge finite endpoints do not overflow to infinity.
+fn edge_t(a: f64, b: f64, bound: f64) -> f64 {
+    let scale = a.abs().max(b.abs()).max(bound.abs()).max(1.0);
+    ((bound / scale) - (a / scale)) / ((b / scale) - (a / scale))
+}
+
 /// Liang–Barsky: the part of segment `a`–`b` inside the unit square, with whether the start and
-/// end were cut.
+/// end were cut. Boundary intersections are solved per constrained axis up to scaling, so a
+/// very steep finite segment (e.g. ±1e20 or ±1e308) keeps distinct visible crossings instead
+/// of rounding its two parameter values together.
 pub(super) fn clip_segment(a: (f64, f64), b: (f64, f64)) -> Option<ClippedSegment> {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let axis = |a0: f64, b0: f64, is_x: bool| -> Option<(f64, (bool, f64), f64, (bool, f64))> {
+        if a0 == b0 {
+            return (0.0..=1.0).contains(&a0).then_some((f64::NEG_INFINITY, (is_x, 0.0), f64::INFINITY, (is_x, 0.0)));
+        }
+        let (t0, t1, b0, b1) =
+            if a0 < b0 { (edge_t(a0, b0, 0.0), edge_t(a0, b0, 1.0), 0.0, 1.0) } else { (edge_t(a0, b0, 1.0), edge_t(a0, b0, 0.0), 1.0, 0.0) };
+        Some((t0, (is_x, b0), t1, (is_x, b1)))
+    };
+    let (x_enter, enter_edge, x_exit, exit_edge) = axis(a.0, b.0, true)?;
+    let (y_enter, y_enter_edge, y_exit, y_exit_edge) = match axis(a.1, b.1, false) {
+        Some((e, ee, x, xe)) => (e, ee, x, xe),
+        None => return None,
+    };
     let (mut t0, mut t1) = (0.0f64, 1.0f64);
-    for (p, q) in [(-dx, a.0), (dx, 1.0 - a.0), (-dy, a.1), (dy, 1.0 - a.1)] {
-        if p == 0.0 {
-            if q < 0.0 {
-                return None;
-            }
-        } else {
-            let r = q / p;
-            if p < 0.0 {
-                if r > t1 {
-                    return None;
-                }
-                t0 = t0.max(r);
-            } else {
-                if r < t0 {
-                    return None;
-                }
-                t1 = t1.min(r);
-            }
+    let mut start_edge = None;
+    let mut end_edge = None;
+    for (t, edge) in [(x_enter, enter_edge), (y_enter, y_enter_edge)] {
+        if t > t0 {
+            t0 = t;
+            start_edge = Some(edge);
         }
     }
-    Some(((a.0 + t0 * dx, a.1 + t0 * dy), (a.0 + t1 * dx, a.1 + t1 * dy), t0 > 0.0, t1 < 1.0))
+    for (t, edge) in [(x_exit, exit_edge), (y_exit, y_exit_edge)] {
+        if t < t1 {
+            t1 = t;
+            end_edge = Some(edge);
+        }
+    }
+    if t0 > t1 || t0 > 1.0 || t1 < 0.0 {
+        return None;
+    }
+    let boundary_point = |t: f64, edge: Option<(bool, f64)>| -> (f64, f64) {
+        match edge {
+            Some((true, bound)) => (bound, a.1 * (1.0 - t) + b.1 * t),
+            Some((false, bound)) => (a.0 * (1.0 - t) + b.0 * t, bound),
+            None => (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)),
+        }
+    };
+    let p = if t0 > 0.0 { boundary_point(t0, start_edge) } else { a };
+    let q = if t1 < 1.0 { boundary_point(t1, end_edge) } else { b };
+    Some((p, q, t0 > 0.0, t1 < 1.0))
 }
 
 /// Clips a sampled polyline in plot fractions (`None` = gap) to the plot box (the unit

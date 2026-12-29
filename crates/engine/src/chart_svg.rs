@@ -432,17 +432,18 @@ fn prims_svg_within_with_prep(
             PreparedPicture::Omit => continue,
             PreparedPicture::Ready(bytes) => bytes,
         };
-        let b64_len = bytes.bytes().len().div_ceil(3).saturating_mul(4);
-        if out.len().saturating_add(defs.len()).saturating_add(b64_len).saturating_add(512) > budget {
+        let encoded = crate::io::base64_encode(bytes.bytes());
+        let prefix = format!(
+            "<symbol id=\"chart-pic-{chart_index}-{gi}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" image-rendering=\"auto\" href=\"data:{};base64,",
+            esc(bytes.mime())
+        );
+        let suffix = "/></symbol>";
+        if out.len().saturating_add(defs.len()).saturating_add(prefix.len()).saturating_add(encoded.len()).saturating_add(suffix.len()) > budget {
             return None;
         }
-        let encoded = crate::io::base64_encode(bytes.bytes());
-        let _ = write!(
-            defs,
-            "<symbol id=\"chart-pic-{chart_index}-{gi}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" image-rendering=\"auto\" href=\"data:{};base64,{}\"/></symbol>",
-            esc(bytes.mime()),
-            encoded,
-        );
+        defs.push_str(&prefix);
+        defs.push_str(&encoded);
+        defs.push_str(suffix);
         included[gi] = true;
     }
     if !defs.is_empty() {

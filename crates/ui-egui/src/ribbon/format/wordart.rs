@@ -90,7 +90,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
             if text_ok {
                 let (fill, fill_menu) = wide_split_button_h(ui, Icon::FontColor, "", "Text Fill", 60.0, ROW_H);
                 for anchor in [&fill, &fill_menu] {
-                    egui::Popup::menu(anchor).show(|ui| {
+                    egui::Popup::menu(anchor).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         let Some(hex) = crate::widgets::color_palette(ui, &colors, tr(ui, "No Fill")) else { return };
                         let color = if hex == "none" { Some([0, 0, 0, 0]) } else { hex_color(&hex) };
                         if let Some(color) = color {

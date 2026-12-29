@@ -37,9 +37,10 @@ Labels page the Point selector picks the label's point number independently of t
 selected series: a label edit applies chart-wide to that point number rather than
 only to the selected series. Point styles for treemap and waterfall series are not
 modelled.
-Chart areas, plot areas, series and text expose their supported effects controls,
-including shadow and glow; true Gaussian blur, text inner shadow, soft edge,
-reflection, and shadow align/rotate remain unsupported.
+Chart areas, plot areas, series and shape geometry expose shadow, glow and
+approximated soft edges and reflections; text supports shadow and glow, while
+true Gaussian blur, text inner shadow/soft edge/reflection, and shadow
+align/rotate remain unsupported.
 Series hit testing checks each primitive's owner from `Drawing.owners` first and
 falls back to rendered colours only for primitives without an owner; that colour
 fallback can be ambiguous for coincident colours, and line-only or filled series

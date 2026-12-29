@@ -540,6 +540,18 @@ fn is_defined_name(wb: &Workbook, sheet: usize, t: &str) -> bool {
     defined_name(wb, sheet, t).is_some()
 }
 
+/// Series names only, without evaluating values, categories, number formats or colours. The UI
+/// can call this on every repaint without rebuilding the chart's data.
+pub fn series_names(wb: &Workbook, sheet: usize, chart: &Chart) -> Vec<String> {
+    chart
+        .series
+        .iter()
+        .take(MAX_SERIES)
+        .enumerate()
+        .map(|(i, s)| s.name.as_deref().map(|n| series_name(wb, sheet, n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Series{}", i + 1)))
+        .collect()
+}
+
 /// A series name: a reference/formula or a defined name (`[0]!Title` in a file) is evaluated,
 /// a quoted or other bare literal is used as is.
 fn series_name(wb: &Workbook, sheet: usize, name: &str) -> String {

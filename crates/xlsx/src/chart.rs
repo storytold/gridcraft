@@ -1233,6 +1233,8 @@ pub(crate) fn native_number_format(num_fmt: Option<&El>) -> NativeNumberFormat<'
 struct NativePointLabel {
     label: gridcraft_model::ChartPointLabels,
     linked_number_format: bool,
+    text_effects: bool,
+    fill_effects: bool,
 }
 
 /// Reads the `c:dLbl` overrides of one `c:dLbls` block into the format's point map. A series'
@@ -1260,9 +1262,11 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, NativePointLab
             NativeNumberFormat::Linked => linked_number_format = true,
             NativeNumberFormat::Unstated => {}
         }
+        let fill_effects = d.path(&["spPr", "effectLst"]).is_some();
         merge_native_surface_with(&mut label.fill, d.child("spPr"), pictures, theme);
         label.text = text_props_from_part_with(d, pictures, theme);
-        points.insert(index, NativePointLabel { label, linked_number_format });
+        let text_effects = part_states_effects(d);
+        points.insert(index, NativePointLabel { label, linked_number_format, text_effects, fill_effects });
     }
 }
 
@@ -1874,8 +1878,14 @@ fn merge_point_labels(stored: Option<&gridcraft_model::ChartPointLabels>, native
     if native.label.fill != Default::default() {
         merged.fill = native.label.fill.clone();
     }
+    if native.fill_effects {
+        merged.fill.effects = native.label.fill.effects.clone();
+    }
     if native.label.text != Default::default() {
         merge_text_props(&mut merged.text, &native.label.text);
+    }
+    if native.text_effects {
+        merged.text.effects = native.label.text.effects.clone();
     }
     merged
 }
@@ -4163,7 +4173,12 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
 /// content flags. Empty when the series has nothing native to state.
 fn series_labels_xml(style: &gridcraft_model::ChartSeriesFormat, show_labels: bool, sink: &mut dyn PictureSink) -> String {
     let Some(labels) = style.data_labels.as_ref() else { return String::new() };
-    if labels.points.is_empty() && labels.number_format.is_none() && !labels.number_format_linked && !(show_labels && !style.data_labels_inherit) {
+    if labels.points.is_empty()
+        && labels.number_format.is_none()
+        && !labels.number_format_linked
+        && !text_has_props(&labels.text)
+        && !(show_labels && !style.data_labels_inherit)
+    {
         return String::new();
     }
     let mut body = String::new();
@@ -4183,6 +4198,9 @@ fn series_labels_xml(style: &gridcraft_model::ChartSeriesFormat, show_labels: bo
         body.push_str("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>");
     } else if let Some(number_format) = labels.number_format.as_deref().filter(|format| !format.is_empty()) {
         let _ = write!(body, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
+    }
+    if text_has_props(&labels.text) {
+        body.push_str(&text_txpr_with(Some(&labels.text), "c", sink));
     }
     // Explicit series flags override the chart group's content natively, so a reader that
     // ignores the GridCraft extension still sees them. While the chart-level Data Labels
@@ -4302,7 +4320,10 @@ fn text_rpr_at(style: &gridcraft_model::ChartTextFormat, tag: &str, location: &s
         attrs.push_str(if caps { " cap=\"all\"" } else { " cap=\"none\"" });
     }
     let mut inner = String::new();
-    if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())
+    if style.fill_choice == Some(gridcraft_model::ChartTextFill::None) {
+        // An explicit No Fill wins over any stored colour/fill fields, matching the model renderer.
+        inner.push_str("<a:noFill/>");
+    } else if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())
         && let Some(rid) = sink.embed_at(location, &picture)
     {
         inner.push_str(&blip_fill_xml(&picture, &rid));
@@ -4314,9 +4335,6 @@ fn text_rpr_at(style: &gridcraft_model::ChartTextFormat, tag: &str, location: &s
             None => {
                 if let Some(color) = style.color {
                     let _ = write!(inner, "<a:solidFill>{}</a:solidFill>", rgba_xml(color));
-                } else if style.fill_choice == Some(gridcraft_model::ChartTextFill::None) {
-                    // A choice-only No Fill (no colour stored) must still export natively.
-                    inner.push_str("<a:noFill/>");
                 }
             }
         }

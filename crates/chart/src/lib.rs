@@ -36,7 +36,7 @@ pub use render::{
     ChartLabels, Swatch, histogram_label_count, legend_entries, legend_entries_with, render, render_drawing, render_drawing_with_labels,
     render_with_labels, supports_trendline,
 };
-pub use resolve::{default_palette, has_volatile_series, resolve, series_color};
+pub use resolve::{default_palette, has_volatile_series, resolve, series_color, series_names};
 pub use sparkline::render_sparkline;
 
 /// Straight (non-premultiplied) RGBA colour.

@@ -118,25 +118,60 @@ const ELLIPSE_RIBBON: [[f32; 2]; 24] = [
     [0.125, 0.42],
 ];
 
-/// Left-right ribbon: a horizontal band pinched by a raised centre knot.
-const LEFT_RIGHT_RIBBON: [[f32; 2]; 16] = [
-    [0.0, 0.18],
-    [0.36, 0.10],
-    [0.42, 0.10],
-    [0.42, 0.02],
-    [0.58, 0.02],
-    [0.58, 0.10],
-    [0.64, 0.10],
-    [1.0, 0.18],
-    [1.0, 0.82],
-    [0.64, 0.90],
-    [0.58, 0.90],
-    [0.58, 0.98],
-    [0.42, 0.98],
-    [0.42, 0.90],
-    [0.36, 0.90],
-    [0.0, 0.82],
-];
+/// Left-right ribbon: the ECMA-376 `leftRightRibbon` default (adj1/adj2 50000, adj3 16667),
+/// with its main band, darker centre fold and stroke-only creases.
+fn left_right_ribbon(w: f32, h: f32) -> Vec<Path> {
+    let ss = w.min(h);
+    let (a1, a3) = (50000.0f32, 16667.0f32);
+    let w1 = 15.0 * w / 32.0;
+    let a2 = 50000.0f32.min(100000.0 * w1 / ss);
+    let x1 = ss * a2 / 100000.0;
+    let x4 = w - x1;
+    let dy1 = h * a1 / 200000.0;
+    let dy2 = -h * a3 / 200000.0;
+    let (vc, b) = (h / 2.0, h);
+    let (ly1, ry4) = (vc + dy2 - dy1, vc + dy1 - dy2);
+    let ly2 = ly1 + dy1;
+    let ry3 = b - ly2;
+    let ly4 = 2.0 * ly2;
+    let ry1 = b - ly4;
+    let ly3 = ly4 - ly1;
+    let ry2 = b - ly3;
+    let h_r = a3 * ss / 400000.0;
+    let (hc, wd32) = (w / 2.0, w / 32.0);
+    let (x2, x3) = (hc - wd32, hc + wd32);
+    let (y1, y2) = (ly1 + h_r, ry2 - h_r);
+    let trace = |sub: &mut Subpath| {
+        sub.line(x1, 0.0)
+            .line(x1, ly1)
+            .line(hc, ly1)
+            .arc(wd32, h_r, 270.0, 180.0)
+            .arc(wd32, h_r, 270.0, -180.0)
+            .line(x4, ry2)
+            .line(x4, ry1)
+            .line(w, ry3)
+            .line(x4, h)
+            .line(x4, ry4)
+            .line(hc, ry4)
+            .arc(wd32, h_r, 90.0, 90.0)
+            .line(x2, ly3)
+            .line(x1, ly3)
+            .line(x1, ly4);
+    };
+    let mut body = Subpath::at(0.0, ly2, PathFill::Normal);
+    trace(&mut body);
+    body.close();
+    let mut fold = Subpath::at(x3, y1, PathFill::DarkenLess);
+    fold.arc(wd32, h_r, 0.0, 90.0).arc(wd32, h_r, 270.0, -180.0).line(x3, ry2).close();
+    let mut stroke = Subpath::at(0.0, ly2, PathFill::None);
+    trace(&mut stroke);
+    stroke.close();
+    let mut crease_a = Subpath::at(x3, y1, PathFill::None);
+    crease_a.line(x3, ry2);
+    let mut crease_b = Subpath::at(x2, y2, PathFill::None);
+    crease_b.line(x2, ly3);
+    vec![body.finish(), fold.finish(), stroke.finish(), crease_a.finish(), crease_b.finish()]
+}
 
 pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
     match preset {
@@ -158,7 +193,7 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::Ribbon2 => ribbon(w, h, false, true),
         ShapePreset::EllipseRibbon => ribbon(w, h, true, false),
         ShapePreset::EllipseRibbon2 => ribbon(w, h, true, true),
-        ShapePreset::LeftRightRibbon => polygon(normalised(&LEFT_RIGHT_RIBBON, w, h, false)),
+        ShapePreset::LeftRightRibbon => left_right_ribbon(w, h),
 
         ShapePreset::VerticalScroll => vertical_scroll(w, h),
         ShapePreset::HorizontalScroll => horizontal_scroll(w, h),
@@ -554,6 +589,16 @@ mod tests {
             let paths = geometry(preset, 100.0, 100.0);
             assert!(!(paths.len() == 1 && paths[0].closed && paths[0].points == rect), "{}: still uses the rectangle fallback", preset.xml_name());
         }
+    }
+
+    #[test]
+    fn left_right_ribbon_carries_its_fold_and_creases() {
+        let paths = geometry(ShapePreset::LeftRightRibbon, 100.0, 60.0);
+        assert_eq!(paths.len(), 5, "body, fold, stroke contour and two creases");
+        assert_eq!(paths[1].fill, PathFill::DarkenLess);
+        assert_eq!(paths.iter().filter(|p| p.fill == PathFill::None).count(), 3);
+        assert!(paths[0].points.iter().any(|p| (p[0] - 30.0).abs() < 0.05 && p[1].abs() < 0.05), "top corner at x1");
+        assert!(paths[0].points.iter().any(|p| p[0].abs() < 0.05 && (p[1] - 25.0).abs() < 0.05), "left edge starts at ly2");
     }
 
     #[test]

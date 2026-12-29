@@ -114,7 +114,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
             if crate::chart_tools::fill_is_modelled(element) {
                 let (fill, fill_menu) = wide_split_button_h(ui, Icon::Fill, "Shape Fill", "Shape Fill", 164.0, ROW_H);
                 for anchor in [&fill, &fill_menu] {
-                    egui::Popup::menu(anchor).show(|ui| {
+                    egui::Popup::menu(anchor).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         let Some(hex) = crate::widgets::color_palette(ui, &colors, tr(ui, "No Fill")) else { return };
                         let color = if hex == "none" { Some([0, 0, 0, 0]) } else { hex_color(&hex) };
                         if let Some(color) = color {
@@ -134,7 +134,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
             if line_ok {
                 let (outline, outline_menu) = wide_split_button_h(ui, Icon::Borders, "Shape Outline", "Shape Outline", 176.0, ROW_H);
                 for anchor in [&outline, &outline_menu] {
-                    egui::Popup::menu(anchor).show(|ui| {
+                    egui::Popup::menu(anchor).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         let Some(hex) = crate::widgets::color_palette(ui, &colors, tr(ui, "No Outline")) else { return };
                         let mut format = chart.format.clone();
                         let applied = if hex == "none" {

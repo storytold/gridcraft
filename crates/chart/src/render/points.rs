@@ -145,9 +145,10 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, series_col
                 (Some(c), w) => Some((c, w.unwrap_or(1.0))),
                 (None, Some(w)) => Some((DARK_TEXT, w)),
                 (None, None) if spec.is_some_and(|s| s.marker_no_fill) => Some((DARK_TEXT, 1.0)),
-                (None, None) if matches!(symbol, "cross" | "plus" | "dash") => {
-                    Some((spec.map_or(series_color, |s| s.marker_fill.unwrap_or(series_color)), 0.75))
-                }
+                (None, None) if matches!(symbol, "cross" | "plus" | "dash") => Some((
+                    spec.map_or(series_color, |s| s.marker_fill.unwrap_or(series_color)),
+                    spec.and_then(|s| s.marker_border_width.or(s.border_width)).unwrap_or(1.5),
+                )),
                 (None, None) => Some((WHITE, 0.75)),
             }
         }

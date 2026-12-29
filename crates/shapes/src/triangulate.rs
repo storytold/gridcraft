@@ -83,9 +83,10 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
             ring.reverse();
         }
     }
-    for ring in rings {
+    for ri in 0..rings.len() {
+        let ring = rings[ri].clone();
         let hinge = rightmost(&points, &ring);
-        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps) else { continue };
+        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps, &rings, outer.len()) else { continue };
         let h = ring.iter().position(|&v| v == hinge).unwrap_or(0);
         let back = outline[at];
         // The ring walked from its hinge and back to it, then the slit back onto the outline vertex
@@ -102,11 +103,23 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
 
 /// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
 /// with a clear line of sight, then (when none is to the right) the nearest one anywhere.
-fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: usize, eps: f32) -> Option<usize> {
+fn bridge_target(
+    points: &[[f32; 2]],
+    outline: &[usize],
+    ring: &[usize],
+    hinge: usize,
+    eps: f32,
+    all_rings: &[Vec<usize>],
+    outer_len: usize,
+) -> Option<usize> {
     let from = points[hinge];
     let mut candidates: Vec<(u8, f32, usize)> = outline
         .iter()
         .enumerate()
+        // Only outer-contour vertices are bridge targets: a hole already stitched into the outline
+        // also carries its own vertices there, and bridging a later hole into one of those creates
+        // a slit that is not guaranteed to stay outside the earlier hole.
+        .filter(|(_, v)| **v < outer_len)
         .map(|(at, &v)| {
             let q = points[v];
             let (dx, dy) = (q[0] - from[0], q[1] - from[1]);
@@ -114,7 +127,7 @@ fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: 
         })
         .collect();
     candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    candidates.into_iter().find(|&(_, _, at)| visible(points, outline, ring, from, outline[at], eps)).map(|(_, _, at)| at)
+    candidates.into_iter().find(|&(_, _, at)| visible(points, outline, ring, from, outline[at], eps, all_rings)).map(|(_, _, at)| at)
 }
 
 /// The ring's rightmost vertex, uppermost on a tie: a slit from it to the right leaves the hole at
@@ -133,7 +146,7 @@ fn rightmost(points: &[[f32; 2]], ring: &[usize]) -> usize {
 /// Whether the slit from `from` to the outline vertex `to` stays inside the region: its midpoint
 /// lies in filled area rather than outside the outline or inside the hole, and the segment crosses
 /// neither contour. Endpoints the two share never count as a crossing (the tests are strict).
-fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2], to: usize, eps: f32) -> bool {
+fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2], to: usize, eps: f32, all_rings: &[Vec<usize>]) -> bool {
     let q = points[to];
     if (q[0] - from[0]).abs() <= eps && (q[1] - from[1]).abs() <= eps {
         return false;
@@ -156,7 +169,7 @@ fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2
             !proper(points[a], points[b])
         })
     };
-    clear(outline) && clear(ring)
+    clear(outline) && all_rings.iter().all(|r| clear(r))
 }
 
 /// Even-odd membership of `p` in the polygon `points[index]`.
@@ -515,6 +528,19 @@ mod tests {
             }
         }
         true
+    }
+
+    #[test]
+    fn a_bridge_does_not_cross_a_later_hole() {
+        let outer = [[0.0f32, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let a = [[20.0f32, 40.0], [40.0, 40.0], [40.0, 60.0], [20.0, 60.0]];
+        let b = [[60.0f32, 20.0], [80.0, 20.0], [80.0, 40.0], [60.0, 40.0]];
+        for holes in [[&a[..], &b[..]], [&b[..], &a[..]]] {
+            let points = joined(&outer, &holes);
+            let tris = region_indices(&outer, &holes);
+            let filled = area(&points, &tris);
+            assert!((filled - 9_200.0).abs() < 1e-3, "filled {filled}, expected 10000 minus two 400-area holes");
+        }
     }
 
     #[test]

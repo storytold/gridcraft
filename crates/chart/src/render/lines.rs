@@ -637,6 +637,7 @@ mod smooth_tests {
             format: &gridcraft_model::ChartFormat::default(),
             size: [0.0, 0.0],
             plot: None,
+            picture_prims_left: super::super::MAX_CHART_PICTURE_PRIMS,
             pattern_ranges: Vec::new(),
             series_ranges: Vec::new(),
         };

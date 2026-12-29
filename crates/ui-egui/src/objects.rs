@@ -197,10 +197,10 @@ impl SheetApp {
     /// Drops the selection when its object is gone from the active sheet (deleted, undone, or
     /// another sheet or workbook became active).
     pub fn prune_selected_object(&mut self) {
-        if let Some(o) = self.selected_object
-            && !self.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| sh.has_object(o))
-        {
+        let missing = self.selected_object.is_some_and(|o| !self.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| sh.has_object(o)));
+        if missing {
             self.selected_object = None;
+            self.note_selected_object();
         }
     }
 }

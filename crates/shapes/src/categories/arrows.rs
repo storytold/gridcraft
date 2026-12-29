@@ -377,7 +377,9 @@ fn swoosh_arrow(w: f32, h: f32) -> Vec<Path> {
 ///
 /// `p2` is the centre of the head's base and `head_len` the tip distance along the end tangent.
 fn curved_arrow(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], half_thickness: f32, head_len: f32, head_half: f32) -> Vec<Path> {
-    const SEGMENTS: usize = 24;
+    // Tight bends need finer boundary sampling than the centreline: 24 segments crossed in a
+    // 10x600 SwooshArrow; 96 keeps every offset contour simple while remaining small.
+    const SEGMENTS: usize = 96;
     let centre: Vec<[f32; 2]> = (0..=SEGMENTS).map(|i| quadratic(p0, p1, p2, i as f32 / SEGMENTS as f32)).collect();
     // Quadratic derivative at t, and its constant second derivative.
     let deriv = |t: f32| -> [f32; 2] {
@@ -529,6 +531,7 @@ mod tests {
         }
         // Extreme aspect ratios tighten the bend; the clamped local offsets keep the outline simple.
         for (preset, (w, h)) in [
+            (ShapePreset::SwooshArrow, (10.0, 600.0)),
             (ShapePreset::CurvedRightArrow, (100.0, 1000.0)),
             (ShapePreset::CurvedUpArrow, (600.0, 100.0)),
             (ShapePreset::CurvedLeftArrow, (100.0, 1000.0)),

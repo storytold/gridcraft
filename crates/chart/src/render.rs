@@ -259,12 +259,16 @@ fn merge_label_text(style: &mut ChartTextFormat, text: &ChartTextFormat) {
     }
 }
 
+/// Most picture-tile primitives one chart may emit across all its bars/areas/text boxes.
+const MAX_CHART_PICTURE_PRIMS: usize = 4096;
+
 struct Ctx<'a> {
     out: Vec<Prim>,
     m: &'a dyn Measure,
     format: &'a gridcraft_model::ChartFormat,
     size: [f32; 2],
     plot: Option<Bx>,
+    picture_prims_left: usize,
     /// Index ranges of the primitives a pattern fill emitted. Their colours describe the pattern,
     /// not the series, so the series recolouring pass must leave them alone.
     pattern_ranges: Vec<(usize, usize)>,
@@ -531,6 +535,17 @@ impl Ctx<'_> {
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill: Rgba, stroke: Option<(Rgba, f32)>) {
         self.out.push(Prim::Rect { x, y, w, h, fill: Some(fill), stroke, radius: 0.0 });
     }
+    /// Picture tiles bounded by the chart's shared allowance; `None` once it is spent, so the
+    /// caller falls back to the pattern/gradient/solid fill.
+    fn picture_prims(&mut self, rect: Bx, picture: &ChartPictureFill, clip: Option<&[[f32; 2]]>) -> Option<Vec<Prim>> {
+        let mut prims = fill::picture_prims(rect, picture, clip)?;
+        if prims.len() > self.picture_prims_left {
+            prims.truncate(self.picture_prims_left);
+        }
+        self.picture_prims_left -= prims.len();
+        (!prims.is_empty()).then_some(prims)
+    }
+
     /// A filled rectangle: the picture, else the pattern's motifs, else the gradient's bands,
     /// else the solid fill (which may be transparent). The border is drawn over the fill. An
     /// unrenderable picture falls through, so an empty blob keeps the solid fill.
@@ -545,7 +560,7 @@ impl Ctx<'_> {
         stroke: Option<(Rgba, f32)>,
     ) {
         if let Some(picture) = picture
-            && let Some(mut prims) = fill::picture_prims(rect, picture, None)
+            && let Some(mut prims) = self.picture_prims(rect, picture, None)
         {
             if let Some(stroke) = stroke {
                 prims.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
@@ -626,7 +641,9 @@ impl Ctx<'_> {
             VAlign::Middle => h / 2.0,
             VAlign::Bottom => h,
         };
-        self.out.extend(fill::picture_prims(Bx { x: x0, y: y0, w, h }, picture, None).unwrap_or_default());
+        if let Some(prims) = self.picture_prims(Bx { x: x0, y: y0, w, h }, picture, None) {
+            self.out.extend(prims);
+        }
     }
 
     /// Paints a text role's picture behind a rotated text box. The image primitive cannot rotate,
@@ -672,7 +689,9 @@ impl Ctx<'_> {
             corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY), |(ax, bx, ay, by), p| {
                 (ax.min(p[0]), bx.max(p[0]), ay.min(p[1]), by.max(p[1]))
             });
-        self.out.extend(fill::picture_prims(Bx { x: minx, y: miny, w: maxx - minx, h: maxy - miny }, picture, None).unwrap_or_default());
+        if let Some(prims) = self.picture_prims(Bx { x: minx, y: miny, w: maxx - minx, h: maxy - miny }, picture, None) {
+            self.out.extend(prims);
+        }
     }
     fn line(&mut self, pts: Vec<[f32; 2]>, color: Rgba, width: f32) {
         if pts.len() >= 2 && width > 0.0 {
@@ -804,7 +823,16 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         return Drawing::default();
     }
     let data = sanitized(data);
-    let mut ctx = Ctx { out: Vec::new(), m, format: &chart.format, size: [w, h], plot: None, pattern_ranges: Vec::new(), series_ranges: Vec::new() };
+    let mut ctx = Ctx {
+        out: Vec::new(),
+        m,
+        format: &chart.format,
+        size: [w, h],
+        plot: None,
+        picture_prims_left: MAX_CHART_PICTURE_PRIMS,
+        pattern_ranges: Vec::new(),
+        series_ranges: Vec::new(),
+    };
     let area_style = &chart.format.chart_area;
     let border = area_style.border_width.or(chart.format.border_width).unwrap_or(1.0);
     let chart_fill = area_style
@@ -1070,8 +1098,8 @@ fn place_group(ctx: &mut Ctx, start: usize, position: [f32; 2], plot: Bx) {
     };
     for p in ctx.out.iter().skip(start) {
         match p {
-            Prim::Text { x, y, text, size, bold, align, valign, .. } => {
-                let w = ctx.m.text_width(text, *size, *bold);
+            Prim::Text { x, y, text, size, bold, align, valign, format, .. } => {
+                let w = ctx.m.text_width_styled(text, *size, *bold, format.as_ref());
                 let h = *size * 1.3;
                 let x = *x
                     - match align {

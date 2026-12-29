@@ -716,6 +716,7 @@ fn handle_context_menu_and_keyboard(app: &mut SheetApp, input: &InteractionInput
         && let Some(p) = pos
     {
         app.selected_object = None;
+        app.note_selected_object();
         if in_cells && !sel.contains(geo.cell_at(sh, p)) {
             let _ = app.session.run("selection.set", json!({"cell": geo.cell_at(sh, p).a1()}));
         }

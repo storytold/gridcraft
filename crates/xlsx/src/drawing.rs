@@ -188,7 +188,17 @@ fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<Str
             // A damaged image part must not consume the package's whole read budget (which would
             // reject every later part, including the pivot relationships); charge it only its own
             // allowance and skip the picture.
-            let Ok(Some(bytes)) = cx.pkg.read_optional_limited(&rel.target, crate::package::MAX_PART) else { continue };
+            let bytes = match cx.pkg.read_optional_limited(&rel.target, crate::package::MAX_PART) {
+                Ok(Some(bytes)) => bytes,
+                _ => {
+                    cx.warn(format!("skipped unreadable chart picture {}", rel.target));
+                    continue;
+                }
+            };
+            if bytes.len() > gridcraft_model::MAX_CHART_PICTURE_BYTES {
+                cx.warn(format!("skipped chart picture {} larger than the chart picture limit", rel.target));
+                continue;
+            }
             let data = std::sync::Arc::new(bytes);
             cx.chart_media.insert(rel.target.clone(), std::sync::Arc::clone(&data));
             data
@@ -351,9 +361,6 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     let prst = prst_name.unwrap_or("rect");
     let ln = sp.child("ln");
     let arrow = ln.is_some_and(|l| l.child("tailEnd").or_else(|| l.child("headEnd")).is_some_and(|t| t.attr("type").is_some_and(|v| v != "none")));
-    // A legacy line/connector with a real line ending keeps the legacy Arrow kind: the preset
-    // path draws only the shaft, so assigning it would silently drop the imported arrowhead.
-    let preset = if arrow && matches!(prst_name, Some("line" | "straightConnector1")) { None } else { prst_name.and_then(preset_from_xml_name) };
     let tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).is_some_and(|c| c.flag("txBox", false));
     // WordArt: our marker, a text body with the non-warping text warp `textNoShape`, on a rectangle
     // that is a text box (as the writer saves it) or has no fill and no outline of its own (as
@@ -363,6 +370,11 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     let word_art = prst == "rect"
         && (tx_box || (sp.child("noFill").is_some() && ln.is_none_or(|l| l.child("solidFill").is_none())))
         && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
+    // A legacy line/connector with a real line ending keeps the legacy Arrow kind: the preset
+    // path draws only the shaft, so assigning it would silently drop the imported arrowhead.
+    // WordArt stays on its text-only path: assigning the rectangle preset would paint a border.
+    let preset =
+        if word_art || (arrow && matches!(prst_name, Some("line" | "straightConnector1"))) { None } else { prst_name.and_then(preset_from_xml_name) };
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,
         _ if tx_box => ShapeKind::TextBox,

@@ -162,7 +162,7 @@ impl SheetApp {
             return;
         }
         let Ok(window) = self.session.target_window(target) else { return };
-        if Some(window) != self.ui_window {
+        if Some(window) != self.session.active_window() || Some(window) != self.ui_window {
             self.enter_window(window);
         }
     }
