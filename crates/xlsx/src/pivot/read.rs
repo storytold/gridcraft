@@ -306,19 +306,26 @@ fn x14_ext<'a>(e: &'a El, uri: &str) -> Option<&'a El> {
 }
 
 /// A field's selection from its `<item h="1">` markers and GridCraft's extension. The extension wins
-/// only when it selects exactly the shown items: it then adds just the labels the field has no item
-/// for. Otherwise another app changed the filter after GridCraft wrote it, and the markers win.
+/// only when it agrees with the markers: it then adds just the labels the field has no item for.
+/// Otherwise another app changed or cleared the filter after GridCraft wrote it, and the markers win.
 fn field_selected(e: &El, items: &[&El], labels: &[String]) -> Option<Vec<String>> {
-    let saved = gc_filter_selected(e);
-    if !items.iter().any(|it| it.flag("h", false)) {
-        return saved;
-    }
+    let any_hidden = items.iter().any(|it| it.flag("h", false));
     let lab = |it: &El| it.attr_u32("x").and_then(|k| labels.get(k as usize));
     let agrees = |sel: &Vec<String>| {
         let sel: std::collections::HashSet<String> = sel.iter().map(|l| l.to_lowercase()).collect();
-        items.iter().all(|it| lab(it).is_none_or(|l| sel.contains(&l.to_lowercase()) != it.flag("h", false)))
+        let mut picked = items.iter().filter_map(|it| Some((sel.contains(&lab(it)?.to_lowercase()), it.flag("h", false))));
+        if any_hidden {
+            return picked.all(|(picked, hidden)| picked != hidden);
+        }
+        // GridCraft hides no item only when the selection holds every item or none of them.
+        let first = picked.next();
+        picked.all(|p| Some(p) == first)
     };
-    saved.filter(agrees).or_else(|| Some(items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| lab(it).cloned()).collect()))
+    let saved = gc_filter_selected(e).filter(agrees);
+    if !any_hidden {
+        return saved;
+    }
+    saved.or_else(|| Some(items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| lab(it).cloned()).collect()))
 }
 
 /// GridCraft's explicit filter selection from a `<pivotField>` extension (see [`field_selected`]).

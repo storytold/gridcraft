@@ -20,8 +20,9 @@
 //! in both GridCraft and Excel. When an explicit selection cannot be represented faithfully by
 //! standard OOXML alone (every item visible, an empty selection, or a grouped or capped field
 //! whose selection includes a missing item), it is recorded in a GridCraft `pivotField` extension
-//! ([`EXT_GC_FIELD`]) that is read back only when standard OOXML carries no filter on that field, or
-//! one that shows the same current items. `<item h="1">` still filters those for other apps.
+//! ([`EXT_GC_FIELD`]) that is read back only when it agrees with the standard OOXML filter on that field:
+//! it selects exactly the items shown, or, when no item is hidden, every current item or none of
+//! them. `<item h="1">` still filters the current items for other apps.
 //!
 //! Reading: the cache's source and field names plus the table's areas, functions, show-values-as,
 //! layout flags, grand totals and style become a model [`PivotTable`]. Anything we don't model

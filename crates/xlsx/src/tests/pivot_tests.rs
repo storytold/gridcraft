@@ -1497,6 +1497,9 @@ fn stale_gridcraft_filter_extension_yields_to_standard_ooxml_filter() {
     assert_eq!(read_sel(&page_with(" item=\"0\"", "")), Some(vec!["x".into()]));
     // Standard hidden item -> ignores stale extension.
     assert_eq!(read_sel(&page_with("", " h=\"1\"")), Some(vec!["x".into()]));
+    // Filter cleared to "(All)", with an item the extension leaves out -> stays cleared.
+    let cleared = page_with("", "").replace("<item t=\"default\"/>", "<item x=\"2\"/><item t=\"default\"/>");
+    assert_eq!(read_sel(&cleared), None);
 }
 
 #[test]
@@ -1599,4 +1602,7 @@ fn partly_missing_grouped_filter_still_hides_unselected_items_for_other_readers(
         1,
     );
     assert_eq!(read_sel(&edited), Some(vec!["2025".into()]));
+    // Another app cleared the filter to "(All)" but kept the extension: the restriction stays cleared.
+    let cleared = read_xlsx(&with_pivot(&table.replace(" h=\"1\"", ""), Some(&cache))).unwrap().0;
+    assert_eq!(cleared.sheet(0).unwrap().pivots[0].filters, vec![]);
 }
