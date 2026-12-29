@@ -13,7 +13,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "selection.stats", "Selection Statistics", [], None, "{} → count, sum, average, min, max", has_doc, sel_stats),
         cmd!(query "history.list", "Undo History", [], None, "{} → undo/redo labels, grouping (an undo group is open)", has_doc, history),
         cmd!(query "app.commands", "List Commands", [], None, "{search?} → ids, labels, params", always, list_commands),
-        cmd!(query "data.validationRules", "Inspect Data Validation Rules", [], None, "{sheet?, cell?} → stored validation rules, optionally the first rule applying to cell; protected sheets are refused", has_doc, validation_rules),
+        cmd!(query "data.validationRules", "Inspect Data Validation Rules", [], None, "{sheet?, cell?} → stored validation rules, optionally the first rule applying to cell; protected or hidden sheets are refused", has_doc, validation_rules),
     ]
 }
 
@@ -199,6 +199,9 @@ fn validation_rules(s: &mut Session, p: &Json) -> Result<Json> {
     if sh.protection.is_some() {
         return Err(bad("data.validationRules", "validation rules are unavailable for a protected sheet"));
     }
+    if sh.visibility != gridcraft_model::Visibility::Visible {
+        return Err(bad("data.validationRules", "validation rules are unavailable for a hidden sheet"));
+    }
     let cell = cell_param_on(s, p, "cell", sheet)?;
     let project = |rule: &gridcraft_model::Validation| {
         json!({
@@ -287,5 +290,30 @@ mod tests {
         s.execute("review.protectSheet", json!({})).unwrap();
         let err = s.execute("data.validationRules", json!({})).unwrap_err();
         assert!(err.to_string().contains("protected sheet"), "{err}");
+    }
+
+    #[test]
+    fn validation_rules_refuse_hidden_and_very_hidden_sheets() {
+        use gridcraft_model::Visibility;
+
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("data.validation", json!({"range":"A1", "type":"list", "formula1":"=\"red,blue\"", "inputMessage":"Choose one"})).unwrap();
+        s.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet":"Other"})).unwrap();
+        let named = json!({"sheet":"Sheet1"});
+        let filtered = json!({"sheet":0, "cell":"A1"});
+        let visible = s.execute("data.validationRules", named.clone()).unwrap();
+        assert_eq!(visible["rules"][0]["inputMessage"], json!("Choose one"));
+        assert_eq!(s.execute("data.validationRules", filtered.clone()).unwrap()["rules"], visible["rules"]);
+
+        for visibility in [Visibility::Hidden, Visibility::VeryHidden] {
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            wb.sheet_mut(0).unwrap().visibility = visibility;
+            for target in [named.clone(), filtered.clone()] {
+                let err = s.execute("data.validationRules", target).unwrap_err();
+                assert!(err.to_string().contains("hidden sheet"), "{err}");
+            }
+        }
     }
 }
