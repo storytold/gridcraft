@@ -277,6 +277,19 @@ impl SheetApp {
         self.finish_math_pending(pending, result);
     }
 
+    /// A person's Ink to Math edit must not look like an agent's change: while agent input is
+    /// queued, refresh the agent's snapshot so the edit is not attributed to the agent. An edit the
+    /// agent itself triggered keeps its attribution.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn refresh_agent_snapshot_after_human_edit(
+        &mut self,
+        agent_roots: Option<&std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    ) {
+        if agent_roots.is_none() && self.agent_input.is_some() {
+            self.agent_seen = crate::control::workbooks(self);
+        }
+    }
+
     fn finish_math_pending(&mut self, pending: crate::MathPending, result: Result<String, gridcraft_engine::ink_math::MathRecognizeError>) {
         use gridcraft_engine::ink_math::MathRecognizeError;
         match result {
@@ -297,6 +310,8 @@ impl SheetApp {
                 match applied {
                     Ok(_) => {
                         self.after_engine();
+                        #[cfg(not(target_arch = "wasm32"))]
+                        self.refresh_agent_snapshot_after_human_edit(pending.agent_roots.as_ref());
                         #[cfg(not(target_arch = "wasm32"))]
                         if let Some(roots) = pending.agent_roots.clone()
                             && let Some(doc) = self.session.active().map(|d| d.uid)
@@ -755,5 +770,35 @@ impl CommandError {
 impl From<String> for CommandError {
     fn from(message: String) -> Self {
         Self { message, math_panel: None }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_persons_ink_to_math_edit_refreshes_the_agent_snapshot() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, crate::services::Services::default());
+        let workbook = app.session.documents()[0].wb.clone();
+        let stale = 999_u64;
+        app.agent_seen = vec![(stale, workbook.clone())];
+
+        // No queued agent input: the snapshot is untouched.
+        app.refresh_agent_snapshot_after_human_edit(None);
+        assert_eq!(app.agent_seen[0].0, stale, "nothing changes without queued agent input");
+
+        // Queued agent input: a person's edit refreshes the snapshot, so it is not the agent's.
+        let roots = gridcraft_engine::file_access::AutomationRoots::none();
+        app.agent_input = Some(roots.clone());
+        app.refresh_agent_snapshot_after_human_edit(None);
+        assert!(app.agent_seen.iter().all(|(uid, _)| *uid != stale), "the person's edit is not an agent change");
+
+        // An edit the agent itself triggered keeps its attribution.
+        app.agent_seen = vec![(stale, workbook)];
+        app.refresh_agent_snapshot_after_human_edit(Some(&roots));
+        assert_eq!(app.agent_seen[0].0, stale, "an agent's own edit stays attributed");
     }
 }

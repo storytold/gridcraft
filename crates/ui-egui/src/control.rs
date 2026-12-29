@@ -629,7 +629,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
 
 /// Each open workbook by document uid, to see later which ones changed.
 #[cfg(not(target_arch = "wasm32"))]
-fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)> {
+pub(crate) fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)> {
     app.session.documents().iter().map(|d| (d.uid, d.wb.clone())).collect()
 }
 

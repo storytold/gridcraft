@@ -68,9 +68,41 @@ fn endpoint() -> String {
     std::env::var("GRIDCRAFT_VLM_ENDPOINT").ok().filter(|endpoint| !endpoint.trim().is_empty()).unwrap_or_else(|| DEFAULT_ENDPOINT.to_string())
 }
 
+/// The endpoint as diagnostics show it: without credentials and without query values, so a
+/// configured URL never leaks a secret into a log line or a model-status error.
+fn display_endpoint(endpoint: &str) -> String {
+    let trimmed = endpoint.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else { return strip_userinfo(trimmed) };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let path_end = tail.find(['?', '#']).unwrap_or(tail.len());
+    format!("{scheme}://{host}{}", &tail[..path_end])
+}
+
+/// Removes `user:password@` from every URL in a message, keeping the host visible.
+fn strip_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("://") {
+        let (head, tail) = rest.split_at(pos + 3);
+        let end = tail.find(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace()).unwrap_or(tail.len());
+        let authority = &tail[..end];
+        out.push_str(head);
+        match authority.rfind('@') {
+            Some(at) => out.push_str(&authority[at + 1..]),
+            None => out.push_str(authority),
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// An actionable reason for a stopped local runtime, named in the panel and the command error.
 fn server_problem(endpoint: &str, detail: Option<&str>) -> String {
     let detail = detail.map(|d| format!(" ({d})")).unwrap_or_default();
+    let endpoint = display_endpoint(endpoint);
     format!(
         "the local math server at {endpoint} is not running{detail}; start a compatible llama-server with both model files at that endpoint, then try again (GridCraft does not start the server)"
     )
@@ -79,6 +111,8 @@ fn server_problem(endpoint: &str, detail: Option<&str>) -> String {
 /// A request failure keeps the endpoint and transport detail without claiming the server is
 /// down: a running server can answer with an HTTP error.
 fn request_problem(endpoint: &str, detail: &str) -> String {
+    let endpoint = display_endpoint(endpoint);
+    let detail = strip_userinfo(detail);
     format!(
         "the local math server at {endpoint} could not answer ({detail}); the handwriting may have been sent to it; check that a compatible llama-server is running there with both model files (GridCraft does not start the server)"
     )
@@ -134,7 +168,9 @@ fn recognizer_for(root: Option<PathBuf>, endpoint: String) -> Option<Arc<dyn Mat
     match LocalVlm::qwen3_vl_2b(&root, endpoint.clone(), client.clone()) {
         Ok(local) => Some(Arc::new(VlmMath { local })),
         Err(error) => {
-            let problem = format!("the local math adapter could not be configured for {endpoint}: {error}");
+            let shown = display_endpoint(&endpoint);
+            let detail = strip_userinfo(&error.to_string()).replace(endpoint.trim(), &shown);
+            let problem = format!("the local math adapter could not be configured for {shown}: {detail}");
             log::warn!("Ink to Math disabled: {problem}");
             Some(Arc::new(InvalidVlm { name: "Local Qwen3-VL".into(), folder: model_dir(Some(&root)).unwrap_or(root), problem }))
         }
@@ -367,6 +403,18 @@ mod tests {
         let error = recognizer.recognize(&InkRaster { width: 8, height: 8, luma: vec![255; 64] }).unwrap_err();
         assert!(matches!(error, MathRecognizeError::ModelNotReady { .. }), "{error:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn diagnostics_redact_endpoint_credentials_and_query_values() {
+        let endpoint = "http://user:secret@127.0.0.1:8080/v1?token=abc";
+        let shown = display_endpoint(endpoint);
+        assert_eq!(shown, "http://127.0.0.1:8080/v1", "credentials and query values are dropped");
+        assert!(!shown.contains("secret") && !shown.contains("token"), "{shown}");
+        assert_eq!(strip_userinfo("the endpoint http://user:secret@127.0.0.1:8080/v1 refused"), "the endpoint http://127.0.0.1:8080/v1 refused");
+        let problem = request_problem(endpoint, "the endpoint http://user:secret@127.0.0.1:8080/v1 did not answer");
+        assert!(!problem.contains("secret") && !problem.contains("token"), "{problem}");
+        assert!(problem.contains("127.0.0.1:8080"), "the host stays visible: {problem}");
     }
 
     #[test]
