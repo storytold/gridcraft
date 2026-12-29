@@ -782,9 +782,23 @@ fn power_pivot_is_date_type(data_type: &str) -> bool {
 }
 
 fn power_pivot_is_numeric_type(data_type: &str) -> bool {
-    ["int64", "double", "decimal", "currency", "int", "integer", "number", "whole number", "fixed decimal number"]
-        .iter()
-        .any(|name| data_type.trim().eq_ignore_ascii_case(name))
+    [
+        "int64",
+        "double",
+        "decimal",
+        "currency",
+        "int",
+        "integer",
+        "number",
+        "whole number",
+        "fixed decimal number",
+        "float",
+        "real",
+        "money",
+        "decimal number",
+    ]
+    .iter()
+    .any(|name| data_type.trim().eq_ignore_ascii_case(name))
 }
 
 /// The selected column's Summarize By, from `dataModel.status` (absent = the type default).
@@ -3016,32 +3030,36 @@ fn power_pivot_create_relationship(ui: &mut egui::Ui, app: &mut SheetApp, d: &mu
     }
     let mut bidirectional = d.values.get("relBidirectional").and_then(Json::as_bool).unwrap_or(false);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(tr(ui, "From")).strong().color(t.text));
-        ui.label(egui::RichText::new(tr(ui, "To")).strong().color(t.text));
-    });
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("pp_rel_from_table").width(190.0).selected_text(from_table.clone()).show_ui(ui, |ui| {
+        let from_label = ui.label(egui::RichText::new(tr(ui, "From table")).strong().color(t.text));
+        let from_response = egui::ComboBox::from_id_salt("pp_rel_from_table").width(190.0).selected_text(from_table.clone()).show_ui(ui, |ui| {
             for table in &tables {
                 ui.selectable_value(&mut from_table, table.clone(), table);
             }
         });
-        egui::ComboBox::from_id_salt("pp_rel_to_table").width(190.0).selected_text(to_table.clone()).show_ui(ui, |ui| {
+        from_response.response.labelled_by(from_label.id);
+        let to_label = ui.label(egui::RichText::new(tr(ui, "To table")).strong().color(t.text));
+        let to_response = egui::ComboBox::from_id_salt("pp_rel_to_table").width(190.0).selected_text(to_table.clone()).show_ui(ui, |ui| {
             for table in &tables {
                 ui.selectable_value(&mut to_table, table.clone(), table);
             }
         });
+        to_response.response.labelled_by(to_label.id);
     });
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("pp_rel_from_column").width(190.0).selected_text(from_column.clone()).show_ui(ui, |ui| {
+        let from_label = ui.label(egui::RichText::new(tr(ui, "From column")).strong().color(t.text));
+        let from_response = egui::ComboBox::from_id_salt("pp_rel_from_column").width(190.0).selected_text(from_column.clone()).show_ui(ui, |ui| {
             for column in &from_columns {
                 ui.selectable_value(&mut from_column, column.clone(), column);
             }
         });
-        egui::ComboBox::from_id_salt("pp_rel_to_column").width(190.0).selected_text(to_column.clone()).show_ui(ui, |ui| {
+        from_response.response.labelled_by(from_label.id);
+        let to_label = ui.label(egui::RichText::new(tr(ui, "To column")).strong().color(t.text));
+        let to_response = egui::ComboBox::from_id_salt("pp_rel_to_column").width(190.0).selected_text(to_column.clone()).show_ui(ui, |ui| {
             for column in &to_columns {
                 ui.selectable_value(&mut to_column, column.clone(), column);
             }
         });
+        to_response.response.labelled_by(to_label.id);
     });
     ui.checkbox(&mut bidirectional, tr(ui, "Make this relationship bidirectional"));
     d.values.insert("relFromTable".into(), json!(from_table));

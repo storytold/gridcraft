@@ -998,6 +998,8 @@ impl Session {
             requires.push("debugger".to_string());
         } else if matches!(id, "macro.run" | "automate.runScript") {
             requires.push("macro".to_string());
+        } else if id == "home.insertCopiedCells" {
+            requires.push("wrapper".to_string());
         } else if id == "control.press" && self.wrapper_journal_depth == Some(self.depth + 1) {
             requires.push("control".to_string());
         }
