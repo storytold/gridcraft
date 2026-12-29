@@ -1,5 +1,15 @@
 use super::*;
 
+/// The save temporary files (`atomic_write` names them `.gridcraft-<random>.sctmp`) left in a folder.
+fn leftover_temporaries(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(".gridcraft-") && name.ends_with(".sctmp"))
+        .collect()
+}
+
 fn book(rtl: bool, cells: &[(&str, gridcraft_core::Value, gridcraft_model::HAlign)]) -> Workbook {
     let mut wb = Workbook::new();
     let ids: Vec<_> = cells.iter().map(|(_, _, h)| wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.align.h = *h)).collect();
@@ -421,12 +431,12 @@ fn failed_save_leaves_no_temporary_file() {
     let blocked = dir.join("Book1.xlsx");
     std::fs::create_dir(&blocked).unwrap();
     assert!(write_file(blocked.to_str().unwrap(), b"workbook").is_err());
-    assert!(!dir.join("Book1.xlsx.sctmp").exists(), "the temporary file is removed");
+    assert!(leftover_temporaries(&dir).is_empty(), "the temporary file is removed: {:?}", leftover_temporaries(&dir));
     // An ordinary save still works and leaves only the workbook.
     let ok = dir.join("Book2.xlsx");
     write_file(ok.to_str().unwrap(), b"workbook").unwrap();
     assert_eq!(std::fs::read(&ok).unwrap(), b"workbook");
-    assert!(!dir.join("Book2.xlsx.sctmp").exists());
+    assert!(leftover_temporaries(&dir).is_empty(), "no temporary file is left: {:?}", leftover_temporaries(&dir));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -444,7 +454,7 @@ fn save_writes_exact_bytes_and_fails_cleanly_without_a_folder() {
     let bytes: Vec<u8> = (0..=255u8).cycle().take(100_000).collect();
     write_file(dest.to_str().unwrap(), &bytes).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), bytes);
-    assert!(!dir.join("Book.xlsx.sctmp").exists());
+    assert!(leftover_temporaries(&dir).is_empty(), "no temporary file is left: {:?}", leftover_temporaries(&dir));
     let missing = dir.join("no-such-folder").join("Book.xlsx");
     assert!(write_file(missing.to_str().unwrap(), b"x").is_err());
     assert!(!dir.join("no-such-folder").exists());

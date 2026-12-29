@@ -1402,9 +1402,16 @@ fn references_measure(expr: &Expr, name: &str, model: &DataModel) -> bool {
                 model.measure_index(&reference.name.text).is_some()
             }
             ExprKind::Call(call) => {
-                // DATATABLE's odd arguments are type keywords (`INTEGER`, `TEXT`), not measure names.
+                // DATATABLE's odd arguments are type keywords (`INTEGER`, `TEXT`), not measure
+                // names, and DATEDIFF's third argument is its interval keyword (`MONTH`, `DAY`).
                 let datatable = call.name.text.eq_ignore_ascii_case("DATATABLE");
-                call.args.iter().enumerate().any(|(index, arg)| !(datatable && index % 2 == 1) && walk(arg, name, model, vars))
+                let datediff = call.name.text.eq_ignore_ascii_case("DATEDIFF");
+                call.args.iter().enumerate().any(|(index, arg)| {
+                    let bare_name = matches!(&arg.kind, ExprKind::Name(reference)
+                        if reference.table.is_none() && reference.name.style == gridcraft_dax::NameStyle::Bare);
+                    let keyword_slot = (datatable && index % 2 == 1) || (datediff && index == 2 && bare_name);
+                    !keyword_slot && walk(arg, name, model, vars)
+                })
             }
             ExprKind::Unary { expr, .. } => walk(expr, name, model, vars),
             ExprKind::Binary { left, right, .. } => walk(left, name, model, vars) || walk(right, name, model, vars),
@@ -1715,14 +1722,16 @@ fn related_sort_map(
     let by_key = related_key_column(model, table, key_column, by_index, by_key_column)?;
     let mut map = BTreeMap::new();
     let rows = &model.tables[by_index].rows;
-    for (row_index, row) in rows.iter().enumerate() {
-        let Some(key) = row.get(by_key) else { continue };
+    for row_index in 0..rows.len() {
+        // A missing trailing cell is BLANK, as storage and evaluation read it, so the join key of
+        // such a row is BLANK rather than no row at all.
+        let key = cell(rows, row_index, by_key);
         // Relationship joins refuse NaN keys, so a NaN related key is an unmatched BLANK key here.
-        if matches!(key, Scalar::Decimal(value) | Scalar::DateTime(value) if value.is_nan()) {
+        if matches!(&key, Scalar::Decimal(value) | Scalar::DateTime(value) if value.is_nan()) {
             continue;
         }
         let value = cell(rows, row_index, by_column);
-        map.insert(ScalarKey::from(key).relationship(), ScalarKey::from(&value));
+        map.insert(ScalarKey::from(&key).relationship(), ScalarKey::from(&value));
     }
     Some(map)
 }
@@ -3430,6 +3439,52 @@ mod tests {
         let error = s.execute("dataModel.updateMeasure", json!({"name":"C","formula":"[D]"})).expect_err("new cycle must be rejected");
         assert!(error.to_string().contains("cycle"), "{error}");
         s.execute("dataModel.updateMeasure", json!({"name":"A","formula":"1"})).expect("repairing the existing cycle is allowed");
+    }
+
+    /// DATEDIFF's bare interval keyword is not a measure reference; a bracketed one is.
+    #[test]
+    fn a_broken_formula_datediff_interval_does_not_block_measure_edit() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"MONTH","formula":"1","table":"Sales"},
+                {"name":"Broken","formula":"Missing[Value] + DATEDIFF(DATE(2024,1,1),DATE(2024,2,1),MONTH)","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.deleteMeasure", json!({"name":"MONTH"})).expect("the interval keyword is not a reference");
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"MONTH","formula":"1","table":"Sales"},
+                {"name":"Broken","formula":"Missing[Value] + DATEDIFF(DATE(2024,1,1),DATE(2024,2,1),[MONTH])","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let error = s.execute("dataModel.deleteMeasure", json!({"name":"MONTH"})).expect_err("bracketed reference still blocks");
+        assert!(error.to_string().contains("MONTH"), "{error}");
+    }
+
+    /// A related row whose join cell is missing joins as BLANK instead of being skipped.
+    #[test]
+    fn a_related_sort_joins_a_missing_key_cell_as_blank() {
+        let json = r#"{
+            "tables": [
+                {"name":"A","columns":[{"name":"K"}],"rows":[[null],[1]]},
+                {"name":"B","columns":[{"name":"Sort"},{"name":"K"}],"rows":[["z"],["a",1]]}
+            ],
+            "relationships": [{"from_table":"A","from_column":"K","to_table":"B","to_column":"K"}],
+            "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.sortByColumn", json!({"table":"A","by_table":"B","by_column":"Sort"})).expect("sort");
+        let view = s.execute("dataModel.view", json!({"table":"A"})).expect("view");
+        assert_eq!(view["row_numbers"], json!([1, 0]), "{view}");
     }
 
     /// A related row whose sort column cell is missing maps to BLANK instead of skipping the row.

@@ -1053,6 +1053,9 @@ struct Saved {
     trust: Trust,
     go_to_recent: Vec<String>,
     clipboard: Option<crate::Clipboard>,
+    /// The clipboard's journal provenance: which copy filled it and whether a rollback discarded
+    /// the edits it captured. A preview restores the clipboard, so it restores this too.
+    clipboard_provenance: (Option<u64>, bool),
     prefs: crate::Prefs,
     mode: crate::Mode,
     /// The journal's length: the dry run journals nothing (`Session::journal_paused`), so nothing
@@ -1092,6 +1095,7 @@ impl Saved {
             trust: d.map_or(Trust::Local, |d| d.trust),
             go_to_recent: d.map(|d| d.go_to_recent.clone()).unwrap_or_default(),
             clipboard: s.clipboard.clone(),
+            clipboard_provenance: (s.clipboard_journal, s.clipboard_discarded),
             prefs: s.prefs.clone(),
             mode: s.mode,
             journal: s.journal.len(),
@@ -1131,6 +1135,8 @@ impl Saved {
         }
         s.active = self.active.min(s.docs.len().saturating_sub(1));
         s.clipboard = self.clipboard;
+        s.clipboard_journal = self.clipboard_provenance.0;
+        s.clipboard_discarded = self.clipboard_provenance.1;
         s.prefs = self.prefs;
         s.mode = self.mode;
         s.truncate_journal(self.journal);
@@ -1731,4 +1737,30 @@ pub fn check(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
     }
     out["footprint"] = serde_json::to_value(&fp).unwrap_or(Json::Null);
     Ok(out)
+}
+
+#[cfg(test)]
+mod clipboard_provenance {
+    use super::Saved;
+    use serde_json::json;
+
+    /// A preview that clears the clipboard restores its contents and its provenance, so a later
+    /// paste of a discarded copy still knows it is not replayable.
+    #[test]
+    fn a_preview_restores_the_clipboard_provenance() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
+        let group = s.group_begin("Edit").unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        s.group_rollback(group).unwrap();
+        let doc = s.active().expect("a document").uid;
+        let saved = Saved::take(&mut s, doc);
+        s.execute("edit.clearClipboard", json!({})).unwrap();
+        assert!(s.clipboard.is_none(), "the preview cleared the clipboard");
+        saved.restore(&mut s, doc);
+        assert!(s.clipboard.is_some(), "the clipboard contents are back");
+        assert!(s.clipboard_discarded, "the discarded provenance is back too");
+    }
 }

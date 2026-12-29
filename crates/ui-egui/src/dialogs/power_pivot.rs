@@ -948,7 +948,9 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             }
             if !measure_name.is_empty() {
                 let mut input = d.values.get("formatInput").and_then(Json::as_str).unwrap_or("").to_string();
-                let response = ui.add_sized([96.0, 18.0], egui::TextEdit::singleline(&mut input).hint_text(tr(ui, "Format")));
+                let format_label = ui.label(egui::RichText::new(tr(ui, "Format")).small().color(t.text_dim));
+                let response =
+                    ui.add_sized([96.0, 18.0], egui::TextEdit::singleline(&mut input).hint_text(tr(ui, "Format"))).labelled_by(format_label.id);
                 if response.changed() {
                     d.values.insert("formatInput".into(), json!(input));
                 }
@@ -1942,8 +1944,21 @@ fn power_pivot_reconcile_measure(old: &Json, new: &Json, d: &mut Dialog) {
             d.values.insert("formatInput".into(), json!(new_format));
         }
     } else {
+        // The measure is gone: its selection and format go, but a formula the person typed
+        // themselves stays.
+        let removed = old
+            .get("measures")
+            .and_then(Json::as_array)
+            .and_then(|measures| measures.get(selected as usize))
+            .and_then(|measure| measure.get("name"))
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        let formula = d.values.get("formula").and_then(Json::as_str).unwrap_or("").to_string();
+        let generated = !removed.is_empty() && formula.eq_ignore_ascii_case(&power_pivot_measure_ref(removed));
         d.values.insert("measureIndex".into(), json!(-1));
-        d.values.insert("formula".into(), json!(""));
+        if generated || formula.trim().is_empty() {
+            d.values.insert("formula".into(), json!(""));
+        }
         d.values.insert("formatInput".into(), json!(""));
         d.values.insert("resultKind".into(), json!(""));
         d.values.insert("resultText".into(), json!(""));
@@ -2741,7 +2756,7 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
         ui.add_space(4.0);
     }
     let web = app.services.open_async.is_some();
-    ui.label(egui::RichText::new(if web { "Model JSON" } else { "Model file (JSON)" }).small().color(t.text_dim));
+    let model_label = ui.label(egui::RichText::new(if web { tr(ui, "Model JSON") } else { tr(ui, "Model file (JSON)") }).small().color(t.text_dim));
     let picked = d.values.get("modelJson").and_then(Json::as_str).map(str::to_string);
     let chosen = d.values.get("modelName").and_then(Json::as_str).unwrap_or("").to_string();
     if !chosen.is_empty() {
@@ -2751,9 +2766,9 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
     let width = ui.available_width().max(320.0);
     let changed = if web {
         // The browser has no filesystem path; pick a file below or paste its JSON here.
-        ui.add_sized([width, 90.0], egui::TextEdit::multiline(&mut path).hint_text("{\"tables\": [...]}")).changed()
+        ui.add_sized([width, 90.0], egui::TextEdit::multiline(&mut path).hint_text("{\"tables\": [...]}")).labelled_by(model_label.id).changed()
     } else {
-        ui.add_sized([width, 24.0], egui::TextEdit::singleline(&mut path).hint_text("C:\\models\\model.json")).changed()
+        ui.add_sized([width, 24.0], egui::TextEdit::singleline(&mut path).hint_text("C:\\models\\model.json")).labelled_by(model_label.id).changed()
     };
     if changed {
         // An edited box is the model source now, so the picked file name no longer describes it.
@@ -3156,8 +3171,8 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
     let columns: Vec<String> = if table_scope.is_empty() { Vec::new() } else { power_pivot_table_columns(d, &table_scope) };
     let mut run = false;
     ui.horizontal(|ui| {
-        ui.label(tr(ui, "Find what"));
-        let field = ui.add(egui::TextEdit::singleline(&mut query).desired_width(250.0));
+        let find_label = ui.label(tr(ui, "Find what"));
+        let field = ui.add(egui::TextEdit::singleline(&mut query).desired_width(250.0)).labelled_by(find_label.id);
         if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             run = true;
         }

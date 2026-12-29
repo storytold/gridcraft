@@ -877,9 +877,68 @@ impl Session {
                 }
                 None => true,
             },
-            "edit.pasteSpecial" | "range.move" => true,
+            "edit.pasteSpecial" => true,
             _ => false,
         }
+    }
+
+    /// Records a command in the macro recording buffer, when one is running.
+    fn record_command(
+        &mut self,
+        id: &str,
+        params: &Json,
+        result: &Result<Json>,
+        place: Option<(u64, usize, String, Selection)>,
+        opened_dialog: bool,
+        changed: bool,
+    ) {
+        let Some((doc, sheet, sheet_name, selection)) = place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id)) else {
+            return;
+        };
+        let Some(rec) = self.recorder.as_mut() else { return };
+        // A toggle (Bold) is recorded with the state it set, as Excel records
+        // `Bold = True`: playing it back sets that state rather than flipping it again.
+        let recorded = if id == "dataModel.load" {
+            Json::Object(Default::default())
+        } else {
+            match result {
+                Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(params), r),
+                _ => cmd::journal_params(params),
+            }
+        };
+        let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params: recorded });
+        // A script or macro run is kept with the steps it ran, so editing or deleting the
+        // script or macro before the recording stops does not change what was recorded.
+        if let Some(ran) = self.script_ran.take()
+            && kept
+            && matches!(id, "automate.runScript" | "macro.run")
+        {
+            rec.attach_ran(ran);
+        }
+    }
+
+    /// Journals a successful command and keeps the clipboard provenance in step with it.
+    fn finish_journal(&mut self, id: &str, params: &Json, doc_uid: Option<u64>, paste_uses_discarded_clipboard: bool) {
+        let (journal_params, mut requires) = self.journal_entry(id, params);
+        if paste_uses_discarded_clipboard && !requires.iter().any(|r| r == "discarded") {
+            requires.push("discarded".to_string());
+        }
+        let tracked = is_external_output(id) || matches!(id, "edit.copy" | "edit.cut");
+        let output_groups: Vec<u64> = if tracked {
+            doc_uid.map(|doc| self.groups.iter().filter(|group| group.doc == doc && group.edited).map(|group| group.id).collect()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_groups);
+        if matches!(id, "edit.copy" | "edit.cut") && self.clipboard.is_some() {
+            self.clipboard_journal = self.journal.sequences.last().copied();
+            self.clipboard_discarded = false;
+        }
+        if self.clipboard.is_none() {
+            self.clipboard_journal = None;
+            self.clipboard_discarded = false;
+        }
+        recent::note(&mut self.prefs.recent_functions, id, params);
     }
 
     /// The journaled parameters and audit requirements for a successful command.
@@ -1003,7 +1062,6 @@ impl Session {
     /// Runs a command by id. Undoable commands record a history step when the workbook changed,
     /// unless an undo group is open on the document (the group then makes the step).
     /// Panics inside commands are caught and reported; the workbook is restored.
-    #[allow(clippy::cognitive_complexity)]
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         if self.depth == 0 {
@@ -1132,52 +1190,9 @@ impl Session {
             // is a step of its own.
             let opened_dialog = self.ui_requests.get(requests_before..).is_some_and(|new| new.iter().any(|q| matches!(q, UiRequest::Dialog(..))));
             let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
-            if let Some((doc, sheet, sheet_name, selection)) = place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id))
-                && let Some(rec) = self.recorder.as_mut()
-            {
-                // A toggle (Bold) is recorded with the state it set, as Excel records
-                // `Bold = True`: playing it back sets that state rather than flipping it again.
-                let params = if id == "dataModel.load" {
-                    Json::Object(Default::default())
-                } else {
-                    match &result {
-                        Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(&params), r),
-                        _ => cmd::journal_params(&params),
-                    }
-                };
-                let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
-                // A script or macro run is kept with the steps it ran, so editing or deleting the
-                // script or macro before the recording stops does not change what was recorded.
-                if let Some(ran) = self.script_ran.take()
-                    && kept
-                    && matches!(id, "automate.runScript" | "macro.run")
-                {
-                    rec.attach_ran(ran);
-                }
-            }
+            self.record_command(id, &params, &result, place, opened_dialog, changed);
             if self.journal_paused == 0 {
-                let (journal_params, mut requires) = self.journal_entry(id, &params);
-                if paste_uses_discarded_clipboard && !requires.iter().any(|r| r == "discarded") {
-                    requires.push("discarded".to_string());
-                }
-                let tracked = is_external_output(id) || matches!(id, "edit.copy" | "edit.cut");
-                let output_groups: Vec<u64> = if tracked {
-                    doc_uid
-                        .map(|doc| self.groups.iter().filter(|group| group.doc == doc && group.edited).map(|group| group.id).collect())
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_groups);
-                if matches!(id, "edit.copy" | "edit.cut") && self.clipboard.is_some() {
-                    self.clipboard_journal = self.journal.sequences.last().copied();
-                    self.clipboard_discarded = false;
-                }
-                if self.clipboard.is_none() {
-                    self.clipboard_journal = None;
-                    self.clipboard_discarded = false;
-                }
-                recent::note(&mut self.prefs.recent_functions, id, &params);
+                self.finish_journal(id, &params, doc_uid, paste_uses_discarded_clipboard);
             }
         }
         if result.is_ok() && self.clipboard.is_none() {
