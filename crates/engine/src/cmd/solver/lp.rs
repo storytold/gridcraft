@@ -21,8 +21,9 @@ type BoundRow = (Vec<(usize, f64)>, Sense, f64);
 /// A row of an LP: coefficients, sense and right side.
 pub(super) type LpRow = (Vec<f64>, Sense, f64);
 
-/// Objective (gradient, constant) and per-row (gradient, constant).
-pub(super) type Linearized = ((Vec<f64>, f64), Vec<(Vec<f64>, f64)>);
+/// Objective (gradient, constant), per-row (gradient, constant), and the size of the cell values at
+/// the start point: per row, then the objective's (the last entry).
+pub(super) type Linearized = ((Vec<f64>, f64), Vec<(Vec<f64>, f64)>, Vec<f64>);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Sense {
@@ -229,7 +230,8 @@ pub(super) fn violates_rows(normalized: &[(Vec<f64>, Sense, f64)], y: &[f64]) ->
 }
 
 /// `scale` is per normalized row the size of the cell value its coefficients were differenced from
-/// (the right side as given and as normalized, whichever is larger).
+/// (the larger of the cell's value at the start point and the right side as given and as
+/// normalized; a bound row has only its right side).
 fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], scale: &[f64], budget: &mut u64) -> Result<(), Outcome> {
     if tableau.artificial_cols == 0 {
         return Ok(());
@@ -527,15 +529,18 @@ fn simplex(t: &mut [Vec<f64>], basis: &mut [usize], obj: &mut [f64], allowed: &[
     }
 }
 
-/// Minimises `c·x` subject to `rows` (coefficients, sense, rhs) and `lo ≤ x ≤ hi`.
-pub(super) fn solve_lp(c: &[f64], rows: &[(Vec<f64>, Sense, f64)], lo: &[f64], hi: &[f64], budget: &mut u64) -> Outcome {
-    solve_lp_tableau(c, rows, lo, hi, budget).0
+/// Minimises `c·x` subject to `rows` (coefficients, sense, rhs) and `lo ≤ x ≤ hi`. `cell_size` is
+/// per row the size of the cell value its coefficients were differenced from (see
+/// [`SimplexProgram`]); a row without one is taken to be as large as its right side.
+pub(super) fn solve_lp(c: &[f64], rows: &[(Vec<f64>, Sense, f64)], cell_size: &[f64], lo: &[f64], hi: &[f64], budget: &mut u64) -> Outcome {
+    solve_lp_tableau(c, rows, cell_size, lo, hi, budget).0
 }
 
 /// [`solve_lp`], with the final tableau when it is optimal.
 pub(super) fn solve_lp_tableau(
     c: &[f64],
     rows: &[(Vec<f64>, Sense, f64)],
+    cell_size: &[f64],
     lo: &[f64],
     hi: &[f64],
     budget: &mut u64,
@@ -555,7 +560,13 @@ pub(super) fn solve_lp_tableau(
     // Each row's starting basic column is its unit column.
     let ident = tableau.basis.clone();
     // The input rows come first in `normalized`, then the bound rows, which have no linearisation.
-    let scale: Vec<f64> = normalized.iter().enumerate().map(|(k, row)| row.2.abs().max(rows.get(k).map_or(0.0, |r| r.2.abs()))).collect();
+    let scale: Vec<f64> = normalized
+        .iter()
+        .enumerate()
+        .map(|(k, row)| {
+            row.2.abs().max(rows.get(k).map_or(0.0, |r| r.2.abs())).max(cell_size.get(k).copied().filter(|s| s.is_finite()).unwrap_or(0.0))
+        })
+        .collect();
     if let Err(outcome) = phase_one(&mut tableau, &normalized, &scale, budget) {
         return (outcome, None);
     }
@@ -631,6 +642,8 @@ pub(super) struct SimplexProgram {
     pub(super) c: Vec<f64>,
     pub(super) obj_offset: f64,
     pub(super) rows: Vec<LpRow>,
+    /// Per row, the size of the cell values its coefficients were differenced from.
+    pub(super) cell_size: Vec<f64>,
     pub(super) work: u64,
 }
 
@@ -639,15 +652,18 @@ pub(super) struct SimplexProgram {
 /// same vertex: linearising at another point changes the coefficients in their last bits, and
 /// that can break a tie between pivots the other way.
 pub(super) fn simplex_program(ev: &mut Evaluator, goal: Goal, x0: &[f64]) -> std::result::Result<SimplexProgram, &'static str> {
-    let ((cf, f_const), lin) = linearize(ev, x0)?;
+    let ((cf, f_const), lin, size) = linearize(ev, x0)?;
     let (c, rows) = linear_program(goal, &cf, f_const, &lin, &ev.rows);
+    // A `Value` goal's row is the objective cell; any bound rows come after these and have none.
+    let keep = if matches!(goal, Goal::Value(_)) { size.len() } else { lin.len() };
+    let cell_size: Vec<f64> = size.into_iter().take(keep).collect();
     let obj_offset = match goal {
         Goal::Max => -f_const,
         Goal::Min => f_const,
         Goal::Value(_) => 0.0,
     };
     let size = (rows.len() as u64 + 2 * x0.len() as u64 + 1) * (4 * x0.len() as u64 + 2 * rows.len() as u64 + 1);
-    Ok(SimplexProgram { cf, c, obj_offset, rows, work: LP_WORK.max(size) })
+    Ok(SimplexProgram { cf, c, obj_offset, rows, cell_size, work: LP_WORK.max(size) })
 }
 
 /// Linearises the model at `x0` (n + 1 evaluations) and checks it at one more point. Returns the
@@ -692,5 +708,7 @@ pub(super) fn linearize(ev: &mut Evaluator, x0: &[f64]) -> std::result::Result<L
             return Err("nonlinear");
         }
     }
-    Ok(((cf, f_const), rows))
+    let mut size = p0.size;
+    size.push(p0.f.abs());
+    Ok(((cf, f_const), rows, size))
 }

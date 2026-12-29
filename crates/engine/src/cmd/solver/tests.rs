@@ -2508,13 +2508,37 @@ fn simplex_cleanup_ignores_linearisation_rounding_beside_small_coefficients() {
 }
 
 #[test]
+fn simplex_cleanup_ignores_linearisation_rounding_of_a_large_constant() {
+    // The redundant pair with constants of 1e5 and 3e5 in the constraint cells: the LP right sides
+    // are only 8 and 24, but the cell values are about 1e5 and 3e5, so the coefficients still carry
+    // about 1e-11 of rounding. The start point satisfies both rows; A1 = 0 is optimal.
+    let mut s = s();
+    set(&mut s, &[("A1", "10"), ("A2", "10"), ("B1", "=A1*0.1+A2*0.7+100000"), ("B2", "=A1*0.3+A2*2.1+300000"), ("C1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "C1",
+                "goal": "min",
+                "variables": "A1:A2",
+                "constraints": ["B1 = 100008", "B2 = 300024"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!(n(&s, "A1").abs() < 1e-3, "{r}");
+    assert!((n(&s, "B1") - 100008.0).abs() < 1e-3, "{r}");
+}
+
+#[test]
 fn simplex_rejects_point_amplified_by_phase_one_cleanup() {
     // Phase I stops at x = 1 with small residuals that pass its row checks; cleanup then pivots
     // on the -1e-7 slack and moves x to 1.5, past x <= 1.
     let small = || (vec![1e-7], super::lp::Sense::Ge, 1.5e-7);
     let rows = vec![(vec![1.0], super::lp::Sense::Le, 1.0), small(), small(), small()];
     let mut budget = 1_000_000;
-    let out = super::lp::solve_lp(&[1.0], &rows, &[0.0], &[f64::INFINITY], &mut budget);
+    let out = super::lp::solve_lp(&[1.0], &rows, &[], &[0.0], &[f64::INFINITY], &mut budget);
     assert!(matches!(out, super::lp::Outcome::Infeasible), "{out:?}");
 }
 
@@ -2528,13 +2552,13 @@ fn simplex_cleanup_point_checked_before_unbounded_exit() {
     let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0), small(), small(), small()];
     let mut budget = 1_000_000;
     let inf = f64::INFINITY;
-    let out = super::lp::solve_lp(&[1.0, -1.0], &rows, &[0.0, 0.0], &[inf, inf], &mut budget);
+    let out = super::lp::solve_lp(&[1.0, -1.0], &rows, &[], &[0.0, 0.0], &[inf, inf], &mut budget);
     assert!(matches!(out, super::lp::Outcome::Infeasible), "{out:?}");
 
     // A feasible start keeps the unbounded verdict.
     let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0)];
     let mut budget = 1_000_000;
-    let out = super::lp::solve_lp(&[1.0, -1.0], &rows, &[0.0, 0.0], &[inf, inf], &mut budget);
+    let out = super::lp::solve_lp(&[1.0, -1.0], &rows, &[], &[0.0, 0.0], &[inf, inf], &mut budget);
     assert!(matches!(out, super::lp::Outcome::Unbounded), "{out:?}");
 }
 
@@ -2547,7 +2571,7 @@ fn simplex_equality_cleanup_keeps_a_feasible_unbounded_model_unbounded() {
     let rows = vec![(vec![1.0, 0.0, 0.0], super::lp::Sense::Le, 1.0), (vec![1e-7, 1e-10, 0.0], super::lp::Sense::Eq, 1.5e-7)];
     let mut budget = 1_000_000;
     let inf = f64::INFINITY;
-    let out = super::lp::solve_lp(&[0.0, 0.0, -1.0], &rows, &[0.0; 3], &[inf; 3], &mut budget);
+    let out = super::lp::solve_lp(&[0.0, 0.0, -1.0], &rows, &[], &[0.0; 3], &[inf; 3], &mut budget);
     assert!(matches!(out, super::lp::Outcome::Unbounded), "{out:?}");
 }
 
@@ -2560,7 +2584,7 @@ fn simplex_cleanup_keeps_a_feasible_bounded_model_feasible() {
     for sense in [super::lp::Sense::Ge, super::lp::Sense::Eq] {
         let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0), (vec![1e-7, 1e-10], sense, 1.5e-7)];
         let mut budget = 1_000_000;
-        let out = super::lp::solve_lp(&[1.0, 0.0], &rows, &[0.0; 2], &[inf; 2], &mut budget);
+        let out = super::lp::solve_lp(&[1.0, 0.0], &rows, &[], &[0.0; 2], &[inf; 2], &mut budget);
         let super::lp::Outcome::Solved(x, val, _) = out else { panic!("{sense:?}: {out:?}") };
         assert!(val.abs() < 1e-6 && x[1] > 1.0, "{sense:?}: {x:?} {val}");
     }
@@ -2576,7 +2600,7 @@ fn simplex_cleanup_closes_a_row_with_only_tiny_coefficients() {
         let tiny = || (vec![5e-10, 1e-11], sense, 1.5e-7);
         let rows = vec![(vec![1.0, 0.0], Sense::Le, cap), tiny(), tiny(), tiny()];
         let mut budget = 1_000_000;
-        let out = super::lp::solve_lp(&[1.0, 0.0], &rows, &[0.0; 2], &[f64::INFINITY; 2], &mut budget);
+        let out = super::lp::solve_lp(&[1.0, 0.0], &rows, &[], &[0.0; 2], &[f64::INFINITY; 2], &mut budget);
         let super::lp::Outcome::Solved(x, val, _) = out else { panic!("{sense:?} {cap}: {out:?}") };
         assert!(val.abs() < 1e-6 && x[1] > 1.0, "{sense:?} {cap}: {x:?} {val}");
     }
@@ -2589,6 +2613,6 @@ fn simplex_cleanup_keeps_a_feasible_unbounded_model_unbounded() {
     let rows = vec![(vec![1.0, 0.0, 0.0], super::lp::Sense::Le, 1.0), (vec![1e-7, 1e-10, 0.0], super::lp::Sense::Ge, 1.5e-7)];
     let mut budget = 1_000_000;
     let inf = f64::INFINITY;
-    let out = super::lp::solve_lp(&[0.0, 0.0, -1.0], &rows, &[0.0; 3], &[inf; 3], &mut budget);
+    let out = super::lp::solve_lp(&[0.0, 0.0, -1.0], &rows, &[], &[0.0; 3], &[inf; 3], &mut budget);
     assert!(matches!(out, super::lp::Outcome::Unbounded), "{out:?}");
 }

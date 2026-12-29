@@ -2,11 +2,13 @@ use super::lp::{Row, Sense};
 use super::model::{Model, Rel, Rhs};
 use super::{CellRef, Trial, Value};
 
-/// The values the solvers see at a point: the objective and `lhs − rhs` per row.
+/// The values the solvers see at a point: the objective and `lhs − rhs` per row, and the size of
+/// the two cell values each `lhs − rhs` is the difference of.
 #[derive(Clone, Debug)]
 pub(super) struct Point {
     pub(super) f: f64,
     pub(super) g: Vec<f64>,
+    pub(super) size: Vec<f64>,
 }
 
 pub(super) struct Evaluator {
@@ -58,12 +60,14 @@ impl Evaluator {
             None => f,
         };
         let mut g = Vec::with_capacity(self.rows.len());
+        let mut size = Vec::with_capacity(self.rows.len());
         for r in &self.rows {
             let l = it.next().unwrap_or(f64::NAN);
             let rv = if r.rhs.is_some() { it.next().unwrap_or(f64::NAN) } else { r.rhs_const };
             g.push(l - rv);
+            size.push(l.abs().max(rv.abs()));
         }
-        Some(Point { f, g })
+        Some(Point { f, g, size })
     }
 }
 
