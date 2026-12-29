@@ -47,6 +47,19 @@ impl OutCell {
     }
 }
 
+/// A report cell that names part of the PivotTable's definition, so typing into it renames that
+/// part instead of overwriting the cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderRole {
+    /// The Compact layout's row header ("Row Labels").
+    RowCaption,
+    /// The Compact layout's column header ("Column Labels").
+    ColCaption,
+    /// The caption of the PivotTable's value field `n` (its index in `values`, "Sum of Sales"),
+    /// over its data or, with Σ Values in Rows, beside it.
+    Value(usize),
+}
+
 /// A computed report: a dense grid relative to its top-left, with row kinds.
 #[derive(Clone, Debug)]
 pub struct Output {
@@ -63,6 +76,8 @@ pub struct Output {
     pub label_col: Option<u32>,
     /// Every value cell with the items that locate it (for GETPIVOTDATA).
     pub data: Vec<PivotDataCell>,
+    /// The cells (row, column) that name a header, see [`HeaderRole`].
+    pub headers: Vec<(u32, u32, HeaderRole)>,
 }
 
 impl Output {
@@ -79,6 +94,7 @@ pub(super) struct Grid {
     pub(super) rows: Vec<Vec<OutCell>>,
     pub(super) kinds: Vec<RowKind>,
     pub(super) width: usize,
+    pub(super) headers: Vec<(u32, u32, HeaderRole)>,
 }
 
 impl Grid {
@@ -93,6 +109,17 @@ impl Grid {
     pub(super) fn set(&mut self, r: usize, c: usize, value: Value, kind: CellKind, indent: u8, fmt: Option<String>) {
         if let Some(cell) = self.rows.get_mut(r).and_then(|row| row.get_mut(c)) {
             *cell = OutCell { value, kind, indent, num_fmt: fmt };
+        }
+    }
+    /// Sets a header cell that names `role`.
+    pub(super) fn set_header(&mut self, r: usize, c: usize, value: Value, kind: CellKind, role: HeaderRole) {
+        self.set(r, c, value, kind, 0, None);
+        self.mark_header(r, c, role);
+    }
+    /// Records that the cell at (`r`, `c`) names `role`.
+    pub(super) fn mark_header(&mut self, r: usize, c: usize, role: HeaderRole) {
+        if r < self.rows.len() && c < self.width {
+            self.headers.push((r as u32, c as u32, role));
         }
     }
 }
@@ -114,7 +141,12 @@ pub(super) struct Line {
     pub(super) labels: Vec<(usize, Value, u8, Option<String>)>,
     /// The value field of the line when Σ Values sits in Rows (`None`: one per data column).
     pub(super) vi: Option<usize>,
+    /// Which of `labels` is the caption of value field `vi` (Σ Values in Rows).
+    pub(super) value_caption: Option<usize>,
 }
+
+/// The labels a tabular line takes from its parents, and which of them is a value caption.
+type Inherited<'a> = (&'a [(usize, Value, u8, Option<String>)], Option<usize>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ColKind {
@@ -189,6 +221,7 @@ impl Ctx<'_> {
                 values: true,
                 labels: vec![(col, Value::text(caption(label, name)), indent, None)],
                 vi: Some(vi),
+                value_caption: None,
             });
         }
     }
@@ -200,8 +233,9 @@ impl Ctx<'_> {
         for (vi, name) in self.val_names.iter().enumerate() {
             let mut labels = repeat.clone();
             labels.push((col, Value::text(name.as_str()), indent, None));
+            let value_caption = Some(labels.len() - 1);
             let leaf = nodes.is_empty();
-            out.push(Line { kind: LineKind::Item(!leaf), leaf, path: prefix.clone(), values: leaf, labels, vi: Some(vi) });
+            out.push(Line { kind: LineKind::Item(!leaf), leaf, path: prefix.clone(), values: leaf, labels, vi: Some(vi), value_caption });
             if !leaf {
                 self.flatten(nodes, depth, Some(vi), prefix, repeat, out);
             }
@@ -239,16 +273,16 @@ impl Ctx<'_> {
             labels.push((col, v.clone(), indent, fmt.clone()));
             let pushed = !leaf && outline && field.is_some_and(|f| f.repeat_labels);
             if leaf && !values_below {
-                out.push(Line { kind: LineKind::Item(depth + 1 < n), leaf: true, path: prefix.clone(), values: true, labels, vi });
+                out.push(Line { kind: LineKind::Item(depth + 1 < n), leaf: true, path: prefix.clone(), values: true, labels, vi, value_caption: None });
             } else if leaf {
-                out.push(Line { kind: LineKind::Item(true), leaf: false, path: prefix.clone(), values: false, labels, vi });
+                out.push(Line { kind: LineKind::Item(true), leaf: false, path: prefix.clone(), values: false, labels, vi, value_caption: None });
                 // Outline gives each level its own column, so the captions go in the Values
                 // column even when the levels between are collapsed away.
                 let level = if outline { self.vpos.unwrap_or(depth + 1) } else { depth + 1 };
                 self.flatten_values(&[], level, prefix, repeat, out);
             } else if values_below {
                 // Subtotals per value field, below the group (one line can't hold them all).
-                out.push(Line { kind: LineKind::Item(true), leaf: false, path: prefix.clone(), values: false, labels, vi });
+                out.push(Line { kind: LineKind::Item(true), leaf: false, path: prefix.clone(), values: false, labels, vi, value_caption: None });
                 if pushed {
                     repeat.push((col, v, indent, fmt));
                 }
@@ -261,7 +295,7 @@ impl Ctx<'_> {
                 }
             } else {
                 let top = subtotals && self.pt.subtotals_top;
-                out.push(Line { kind: LineKind::Item(true), leaf: false, path: prefix.clone(), values: top, labels, vi });
+                out.push(Line { kind: LineKind::Item(true), leaf: false, path: prefix.clone(), values: top, labels, vi, value_caption: None });
                 if pushed {
                     repeat.push((col, v, indent, fmt));
                 }
@@ -277,6 +311,7 @@ impl Ctx<'_> {
                         values: true,
                         labels: vec![(col, Value::text(caption(&shown, "Total")), indent, None)],
                         vi,
+                        value_caption: None,
                     });
                 }
             }
@@ -297,10 +332,11 @@ impl Ctx<'_> {
         for (vi, name) in self.val_names.iter().enumerate() {
             let mut labels: Vec<Label> = if vi == 0 { pending.to_vec() } else { repeat.clone() };
             labels.push((depth, Value::text(name.as_str()), 0, None));
+            let value_caption = Some(labels.len() - 1);
             if nodes.is_empty() {
-                out.push(Line { kind: LineKind::Item(false), leaf: true, path: prefix.clone(), values: true, labels, vi: Some(vi) });
+                out.push(Line { kind: LineKind::Item(false), leaf: true, path: prefix.clone(), values: true, labels, vi: Some(vi), value_caption });
             } else {
-                self.flatten_tabular(nodes, depth, Some(vi), prefix, &labels, repeat, out);
+                self.flatten_tabular(nodes, depth, Some(vi), prefix, (&labels, value_caption), repeat, out);
             }
         }
     }
@@ -314,7 +350,7 @@ impl Ctx<'_> {
         depth: usize,
         vi: Option<usize>,
         prefix: &mut Vec<u32>,
-        pending: &[Label],
+        (pending, pending_caption): Inherited<'_>,
         repeat: &mut Vec<Label>,
         out: &mut Vec<Line>,
     ) {
@@ -330,20 +366,22 @@ impl Ctx<'_> {
             prefix.push(node.item);
             let (v, fmt, label, shown) = self.label_cell(depth, node.item);
             let mut labels: Vec<Label> = if i == 0 { pending.to_vec() } else { repeat.clone() };
+            // The parents' labels, a value caption among them, start only the first line.
+            let value_caption = if i == 0 { pending_caption } else { None };
             labels.push((col, v.clone(), 0, fmt.clone()));
             let collapsed = depth + 1 < n && field.is_some_and(|f| is_collapsed(f, &label));
             if depth + 1 >= n || collapsed || node.children.is_empty() {
                 if values_below {
                     self.flatten_tabular_values(&[], self.vpos.unwrap_or(depth + 1), prefix, &labels, repeat, out);
                 } else {
-                    out.push(Line { kind: LineKind::Item(false), leaf: true, path: prefix.clone(), values: true, labels, vi });
+                    out.push(Line { kind: LineKind::Item(false), leaf: true, path: prefix.clone(), values: true, labels, vi, value_caption });
                 }
             } else {
                 let pushed = field.is_some_and(|f| f.repeat_labels);
                 if pushed {
                     repeat.push((col, v, 0, fmt));
                 }
-                self.flatten_tabular(&node.children, depth + 1, vi, prefix, &labels, repeat, out);
+                self.flatten_tabular(&node.children, depth + 1, vi, prefix, (&labels, value_caption), repeat, out);
                 if pushed {
                     repeat.pop();
                 }
@@ -358,6 +396,7 @@ impl Ctx<'_> {
                         values: true,
                         labels: vec![(col, Value::text(caption(&shown, "Total")), 0, None)],
                         vi,
+                        value_caption: None,
                     });
                 }
             }
