@@ -100,56 +100,106 @@ pub struct Refreshed {
 }
 
 /// Maps old line positions to their new positions after remote structural edits.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineDiff {
     /// Old explicit position -> new position; `None` when the line was deleted.
     pub old_to_new: Vec<Option<u32>>,
     /// Whether every old line kept its position (cached: the rebase asks often).
     pub identity: bool,
-    /// New positions that no old line came from (inserted lines), ascending.
-    pub inserted: Vec<u32>,
-    /// How many materialized old lines were deleted.
-    pub deleted: u32,
+    /// Old implicit lines the new projection materialized: `(old position, new position)`,
+    /// sorted by old position.
+    materialized: Vec<(u32, u32)>,
+    /// The old and new materialized-prefix lengths.
+    old_len: u32,
+    new_len: u32,
+    /// The block number the old and new projections grow their implicit ids from.
+    old_next: u64,
+    new_next: u64,
+    /// The line limit (rows or columns); `0` when no projection bounded the diff.
+    limit: u32,
+}
+
+impl Default for LineDiff {
+    fn default() -> LineDiff {
+        LineDiff { old_to_new: Vec::new(), identity: true, materialized: Vec::new(), old_len: 0, new_len: 0, old_next: 0, new_next: 0, limit: 0 }
+    }
 }
 
 impl LineDiff {
     /// A diff from explicit old positions to their new positions.
     pub fn new(old_to_new: Vec<Option<u32>>) -> LineDiff {
         let identity = old_to_new.iter().enumerate().all(|(i, m)| *m == Some(i as u32));
-        let deleted = old_to_new.iter().filter(|m| m.is_none()).count() as u32;
-        let mut used: Vec<u32> = old_to_new.iter().filter_map(|m| *m).collect();
-        used.sort_unstable();
-        used.dedup();
-        let inserted: Vec<u32> = match used.last().copied() {
-            Some(max) => (0..=max).filter(|n| used.binary_search(n).is_err()).collect(),
-            None => Vec::new(),
-        };
-        LineDiff { old_to_new, identity, inserted, deleted }
+        let new_len = old_to_new.iter().filter_map(|m| *m).max().map_or(0, |m| m.saturating_add(1));
+        let old_len = old_to_new.len() as u32;
+        LineDiff { old_to_new, identity, materialized: Vec::new(), old_len, new_len, old_next: 0, new_next: 0, limit: 0 }
     }
 
-    fn between(old: &Line, new: &Line) -> LineDiff {
-        // Only materialized lines carry an identity; a position neither sheet materialized keeps
-        // its place (see [`LineDiff::map`]).
-        LineDiff::new(old.ids.iter().map(|id| new.ix.get(id).copied()).collect())
+    fn between(old: &Line, new: &Line, limit: u32) -> LineDiff {
+        // Only materialized lines carry an explicit identity; an old implicit line's identity is
+        // the block id its position would materialize as (see [`Line::id_or_block`]).
+        let mut diff = LineDiff::new(old.ids.iter().map(|id| new.ix.get(id).copied()).collect());
+        diff.old_len = old.ids.len() as u32;
+        diff.new_len = new.ids.len() as u32;
+        diff.old_next = old.next;
+        diff.new_next = new.next;
+        diff.limit = limit;
+        // Old implicit lines that the new projection materialized (their block ids moved with the
+        // sheet): remember where each landed. Newly materialized ids alone do not make a line
+        // inserted; they are the same implicit line that was already past the old prefix.
+        let mut materialized = Vec::new();
+        for (new_pos, id) in new.ids.iter().enumerate() {
+            let Some((b, i)) = block_parts(id) else { continue };
+            if b < old.next {
+                continue;
+            }
+            let Some(old_pos) = (b - old.next)
+                .checked_mul(u64::from(BLOCK))
+                .and_then(|k| k.checked_add(i))
+                .and_then(|k| u64::from(old.ids.len() as u32).checked_add(k))
+                .and_then(|p| u32::try_from(p).ok())
+                .filter(|p| *p < limit)
+            else {
+                continue;
+            };
+            materialized.push((old_pos, new_pos as u32));
+        }
+        materialized.sort_unstable_by_key(|&(old_pos, _)| old_pos);
+        diff.materialized = materialized;
+        diff
     }
 
     /// The new position of old position `p`.
     ///
     /// `None` means the line was deleted. A position neither sheet materialized keeps its
-    /// place: it is an implicit line, not a deleted one.
+    /// place unless lines were inserted, deleted or moved around it; its implicit identity is
+    /// the block id it would materialize as, which the new projection either has (moved) or
+    /// places past its materialized prefix.
     pub fn map(&self, p: u32) -> Option<u32> {
         if self.identity {
             return Some(p);
         }
-        match self.old_to_new.get(p as usize) {
-            Some(m) => *m,
-            None => {
-                // An implicit line past the materialized prefix still moves with the insertions
-                // and deletions at or before it.
-                let ins = self.inserted.iter().take_while(|i| **i <= p).count() as u32;
-                Some(p.saturating_add(ins).saturating_sub(self.deleted))
-            }
+        if let Some(m) = self.old_to_new.get(p as usize) {
+            return *m;
         }
+        if p < self.old_len {
+            return None;
+        }
+        if let Ok(i) = self.materialized.binary_search_by_key(&p, |&(old_pos, _)| old_pos) {
+            return Some(self.materialized[i].1);
+        }
+        let k = u64::from(p - self.old_len);
+        let b = self.old_next.saturating_add(k / u64::from(BLOCK));
+        let i = k % u64::from(BLOCK);
+        if b < self.new_next {
+            // That implicit line was materialized and then deleted in the new projection.
+            return None;
+        }
+        let offset = (b - self.new_next).checked_mul(u64::from(BLOCK))?.checked_add(i)?;
+        let pos = u64::from(self.new_len).checked_add(offset)?;
+        if pos > u64::from(u32::MAX) || (self.limit != 0 && pos >= u64::from(self.limit)) {
+            return None;
+        }
+        Some(pos as u32)
     }
 
     /// Whether every old line is at the same position in the new sheet.
@@ -163,8 +213,8 @@ fn line_changes_between(old_proj: &[SheetIds], proj: &[SheetIds], sheets: &[Arc<
     let mut out = Vec::new();
     for (ni, p) in proj.iter().enumerate() {
         let Some(op) = old_proj.iter().find(|o| o.id == p.id) else { continue };
-        let rows = LineDiff::between(&op.rows, &p.rows);
-        let cols = LineDiff::between(&op.cols, &p.cols);
+        let rows = LineDiff::between(&op.rows, &p.rows, MAX_ROWS);
+        let cols = LineDiff::between(&op.cols, &p.cols, MAX_COLS);
         if !rows.is_identity() || !cols.is_identity() {
             let uid = sheets.get(ni).map(|s| s.uid.get()).unwrap_or(0);
             out.push(SheetLineChange { uid, rows, cols });
@@ -2629,11 +2679,45 @@ mod line_diff_tests {
     fn line_diff_maps_shifted_rows_and_marks_inserted_positions() {
         let old = Line::from_ids([Arc::from("a"), Arc::from("b")], MAX_ROWS);
         let new = Line::from_ids([Arc::from("fresh"), Arc::from("a"), Arc::from("b")], MAX_ROWS);
-        let d = LineDiff::between(&old, &new);
+        let d = LineDiff::between(&old, &new, MAX_ROWS);
         assert_eq!(d.old_to_new, vec![Some(1), Some(2)]);
         assert!(!d.is_identity());
         assert_eq!(d.map(0), Some(1));
         assert_eq!(d.map(2), Some(3), "an implicit line after the inserted one shifts down");
-        assert!(LineDiff::between(&old, &old).is_identity());
+        assert!(LineDiff::between(&old, &old, MAX_ROWS).is_identity());
+    }
+
+    fn block_ids(block: u64, count: usize) -> Vec<Arc<str>> {
+        (0..count).map(|i| Arc::from(format!("~{block}.{i}").as_str())).collect()
+    }
+
+    #[test]
+    fn line_diff_does_not_treat_materialized_implicit_lines_as_inserted() {
+        // 64 materialized columns (block 0); moving column A to final position 64 materializes
+        // block 1 and puts ~1.0 (old implicit position 64) at position 63.
+        let old = Line::from_ids(block_ids(0, 64), MAX_COLS);
+        let mut new_ids: Vec<Arc<str>> = block_ids(0, 64)[1..].to_vec(); // old columns 1..63
+        new_ids.push(Arc::from("~1.0")); // the materialized old implicit column 64
+        new_ids.push(Arc::from("~0.0")); // moved column A
+        new_ids.extend(block_ids(1, 64).into_iter().skip(1)); // ~1.1..~1.63
+        assert_eq!(new_ids.len(), 128);
+        let new = Line::from_ids(new_ids, MAX_COLS);
+        let d = LineDiff::between(&old, &new, MAX_COLS);
+        let expected: Vec<Option<u32>> = (0..64).map(|i| Some(if i == 0 { 64 } else { i - 1 })).collect();
+        assert_eq!(d.old_to_new, expected, "old explicit columns map as the move moved them");
+        assert_eq!(d.map(64), Some(63), "the materialized implicit column moved with the lines around it");
+        assert_eq!(d.map(200), Some(200), "an implicit column beyond the move keeps its place");
+    }
+
+    #[test]
+    fn line_diff_counts_insertions_before_the_materialized_prefix() {
+        // 100 rows inserted before a 64-row materialized prefix: old implicit row 64 is row 164.
+        let old = Line::from_ids(block_ids(0, 64), MAX_ROWS);
+        let mut new_ids: Vec<Arc<str>> = (0..100).map(|i| Arc::from(format!("fresh{i}").as_str())).collect();
+        new_ids.extend(block_ids(0, 64));
+        let new = Line::from_ids(new_ids, MAX_ROWS);
+        let d = LineDiff::between(&old, &new, MAX_ROWS);
+        assert_eq!(d.map(64), Some(164), "the whole inserted prefix shifts the implicit row");
+        assert_eq!(d.map(200), Some(300), "an implicit row past the prefix shifts by the same insertions");
     }
 }

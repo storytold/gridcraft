@@ -129,12 +129,14 @@
     Element.prototype.setAttributeNS = function (ns, name, value) {
       var local = String(name).split(":").pop().toLowerCase();
       if (this instanceof HTMLScriptElement && local === "src" && isOfficeJs(value)) {
+        neutralised(this);
         value = EMPTY;
       }
       return setAttributeNS.call(this, ns, name, value);
     };
     Element.prototype.setAttribute = function (name, value) {
       if (this instanceof HTMLScriptElement && String(name).toLowerCase() === "src" && isOfficeJs(value)) {
+        neutralised(this);
         value = EMPTY;
       }
       return setAttribute.call(this, name, value);

@@ -18,17 +18,19 @@ use wasm_bindgen_test::wasm_bindgen_test;
 const BOOTSTRAP: &str = include_str!("../bootstrap.js");
 const EMPTY_PREFIX: &str = "data:text/javascript,";
 
-/// A `<script>` element: `src` (a property and an attribute) and its tag name.
+/// A `<script>` element: `src` (a property and an attribute), its tag name and its event
+/// listeners (the bootstrap's fallback listens for `error` and emits `load`).
 #[wasm_bindgen]
 pub struct FakeScript {
     src: RefCell<String>,
+    listeners: RefCell<Vec<(String, Function)>>,
 }
 
 #[wasm_bindgen]
 impl FakeScript {
     #[wasm_bindgen(constructor)]
     pub fn new() -> FakeScript {
-        FakeScript { src: RefCell::new(String::new()) }
+        FakeScript { src: RefCell::new(String::new()), listeners: RefCell::new(Vec::new()) }
     }
     #[wasm_bindgen(getter)]
     pub fn src(&self) -> String {
@@ -48,10 +50,45 @@ impl FakeScript {
             *self.src.borrow_mut() = value;
         }
     }
+    #[wasm_bindgen(js_name = setAttributeNS)]
+    pub fn set_attribute_ns(&self, _ns: JsValue, name: String, value: String) {
+        if name.split(':').next_back().is_some_and(|local| local.eq_ignore_ascii_case("src")) {
+            *self.src.borrow_mut() = value;
+        }
+    }
     #[wasm_bindgen(js_name = getAttribute)]
     pub fn get_attribute(&self, name: String) -> Option<String> {
         (name == "src").then(|| self.src.borrow().clone())
     }
+    #[wasm_bindgen(js_name = addEventListener)]
+    pub fn add_event_listener(&self, kind: String, listener: Function, _capture: JsValue) {
+        self.listeners.borrow_mut().push((kind, listener));
+    }
+    #[wasm_bindgen(js_name = removeEventListener)]
+    pub fn remove_event_listener(&self, kind: String, listener: Function, _capture: JsValue) {
+        self.listeners.borrow_mut().retain(|(k, l)| {
+            let same: bool = Object::is(l.as_ref(), listener.as_ref());
+            !(k == &kind && same)
+        });
+    }
+    #[wasm_bindgen(js_name = dispatchEvent)]
+    pub fn dispatch_event(&self, event: JsValue) -> bool {
+        let kind = Reflect::get(&event, &"type".into()).ok().and_then(|v| v.as_string()).unwrap_or_default();
+        EVENTS.with(|events| events.borrow_mut().push(kind.clone()));
+        let synthetic: JsValue = Object::new().into();
+        Reflect::set(&synthetic, &"type".into(), &kind.clone().into()).unwrap();
+        Reflect::set(&synthetic, &"target".into(), self.as_ref()).unwrap();
+        let listeners: Vec<Function> = self.listeners.borrow().iter().filter(|(k, _)| *k == kind).map(|(_, l)| l.clone()).collect();
+        for listener in listeners {
+            let _ = listener.call1(&JsValue::UNDEFINED, &synthetic);
+        }
+        true
+    }
+}
+
+thread_local! {
+    /// Event types the stand-in scripts dispatched (the bootstrap's fallback emits `load`).
+    static EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 impl Default for FakeScript {
@@ -147,6 +184,9 @@ async fn the_bootstrap_keeps_microsofts_office_js_out_and_hands_the_page_to_the_
         let s: JsValue = FakeScript::new().into();
         match how {
             "property" => assert!(Reflect::set(&s, &"src".into(), &url.into()).unwrap()),
+            "attributeNS" => {
+                call(&s, "setAttributeNS", &[JsValue::NULL, "src".into(), url.into()]);
+            }
             _ => {
                 call(&s, "setAttribute", &["src".into(), url.into()]);
             }
@@ -156,6 +196,7 @@ async fn the_bootstrap_keeps_microsofts_office_js_out_and_hands_the_page_to_the_
     assert!(made("https://appsforoffice.microsoft.com/lib/1/hosted/office.js", "property").starts_with(EMPTY_PREFIX));
     assert!(made("https://officeapis.public.onecdn.static.microsoft/1/office.js", "attribute").starts_with(EMPTY_PREFIX));
     assert!(made("https://appsforoffice.microsoft.com/lib/1/hosted/excel-win32-16.01.js", "attribute").starts_with(EMPTY_PREFIX));
+    assert!(made("https://appsforoffice.microsoft.com/lib/1/hosted/excel-win32-16.01.js", "attributeNS").starts_with(EMPTY_PREFIX));
     assert!(made("/node_modules/@microsoft/office-js/dist/office.js", "property").starts_with(EMPTY_PREFIX));
     assert!(made("https://cdn.jsdelivr.net/npm/@microsoft/office-js@1.1.95/dist/office.js", "property").starts_with(EMPTY_PREFIX));
     assert!(made("https://cdn.jsdelivr.net/npm/@microsoft/office-js/dist/office.js", "attribute").starts_with(EMPTY_PREFIX));
@@ -177,11 +218,28 @@ async fn the_bootstrap_keeps_microsofts_office_js_out_and_hands_the_page_to_the_
     // Tests read what was blocked (a copy: changing it changes nothing).
     let info = g(&global().into(), "__craftOfficeInfo");
     let blocked: Array = g(&info, "blockedScripts").dyn_into().unwrap();
-    assert_eq!(blocked.length(), 7, "six made by code, one in the HTML");
-    assert_eq!(blocked.get(6).as_string().as_deref(), Some("https://officeapis.public.onecdn.static.microsoft/1/office.js"));
+    assert_eq!(blocked.length(), 8, "seven made by code, one in the HTML");
+    assert_eq!(blocked.get(7).as_string().as_deref(), Some("https://officeapis.public.onecdn.static.microsoft/1/office.js"));
     assert_eq!(g(&info, "library"), JsValue::FALSE, "the library hasn't started yet");
     call(&blocked.into(), "push", &["https://forged.example/".into()]);
-    assert_eq!(Array::from(&g(&g(&global().into(), "__craftOfficeInfo"), "blockedScripts")).length(), 7);
+    assert_eq!(Array::from(&g(&g(&global().into(), "__craftOfficeInfo"), "blockedScripts")).length(), 8);
+    // A replaced office.js script whose data URL CSP refuses fires `error`, and the bootstrap
+    // still emits `load` so a loader waiting for it continues (through either attribute hook).
+    for how in ["property", "attribute", "attributeNS"] {
+        let s: JsValue = FakeScript::new().into();
+        match how {
+            "property" => assert!(Reflect::set(&s, &"src".into(), &"https://appsforoffice.microsoft.com/lib/1/hosted/office.js".into()).unwrap()),
+            "attributeNS" => {
+                call(&s, "setAttributeNS", &[JsValue::NULL, "src".into(), "https://appsforoffice.microsoft.com/lib/1/hosted/office.js".into()])
+            }
+            _ => call(&s, "setAttribute", &["src".into(), "https://appsforoffice.microsoft.com/lib/1/hosted/office.js".into()]),
+        }
+        EVENTS.with(|e| e.borrow_mut().clear());
+        let error = Object::new();
+        Reflect::set(&error, &"type".into(), &"error".into()).unwrap();
+        call(&s, "dispatchEvent", &[error.into()]);
+        assert!(EVENTS.with(|e| e.borrow().iter().any(|k| k == "load")), "the fallback load event fires after error through {how}");
+    }
 
     // Before the wasm starts: the page registers onReady, associates a function, and another
     // script assigns its own `Office` (with an `initialize`), which is ignored.

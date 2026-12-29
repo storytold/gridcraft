@@ -8,6 +8,7 @@
 //! (they revert only their changes). Transports only move bytes; with a room key every payload
 //! is encrypted end to end (AES-256-GCM).
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use gridcraft_collab::awareness::{self, Awareness};
@@ -143,9 +144,9 @@ pub struct Room {
     notices: Vec<String>,
     /// This person is typing in the chat (awareness `typing`).
     pub typing: bool,
-    /// A collab update or sync response the transport refused (queue full): retried when the
-    /// queue drains, without needing another edit or reconnect.
-    pending_send: Option<(String, Json)>,
+    /// Collab updates and sync responses the transport refused (queue full), oldest first:
+    /// retried in order when the queue drains, without needing another edit or reconnect.
+    pending_sends: VecDeque<(String, Json)>,
 }
 
 impl Room {
@@ -445,7 +446,7 @@ fn join_with(s: &mut Session, p: &Json, in_memory: bool) -> Result<Json> {
         in_memory,
         notices: vec![],
         typing: false,
-        pending_send: None,
+        pending_sends: VecDeque::new(),
     };
     // A transport that died can't announce the room: only clear the history once it did, so a
     // failed join leaves the person's undo and redo where they were.
@@ -531,23 +532,25 @@ fn notify(r: &Room, method: &str, params: Json) -> bool {
     }
 }
 
-/// Sends a collab message, retaining it for retry when the transport refuses it.
+/// Sends a collab message; on refusal queues it behind any earlier refused messages, in order.
 fn send_or_retain(r: &mut Room, method: &str, params: Json) -> bool {
-    if notify(r, method, params.clone()) {
-        r.pending_send = None;
-        true
-    } else {
-        r.pending_send = Some((method.to_string(), params));
-        false
+    if r.pending_sends.is_empty() && notify(r, method, params.clone()) {
+        return true;
     }
+    r.pending_sends.push_back((method.to_string(), params));
+    false
 }
 
-/// Retries a refused collab update/sync response; true once it is admitted (or there was none).
+/// Retries refused collab messages oldest first, stopping at the first refusal; true once none
+/// are pending (or there were none).
 fn retry_pending(r: &mut Room) -> bool {
-    match r.pending_send.clone() {
-        Some((method, params)) => send_or_retain(r, &method, params),
-        None => true,
+    while let Some((method, params)) = r.pending_sends.front().cloned() {
+        if !notify(r, &method, params) {
+            return false;
+        }
+        r.pending_sends.pop_front();
     }
+    true
 }
 
 fn leave(s: &mut Session, p: &Json) -> Result<Json> {
@@ -744,9 +747,9 @@ fn flush(s: &mut Session, r: &mut Room) {
     if !r.replica.is_ready() || r.refused.is_some() {
         return;
     }
-    if !retry_pending(r) {
-        return;
-    }
+    // Retry earlier refused messages first, but a full transport queue must not stop a local
+    // edit from being committed into the replica: its update queues behind them.
+    retry_pending(r);
     let Some(di) = s.docs.iter().position(|d| d.uid == r.doc) else { return };
     // Structural ops flushed while an undo group is open survive in the group: rollback must
     // publish their inverse, and rebasing composes the group's own identity shifts with the
@@ -922,7 +925,7 @@ impl Session {
             if r.refused.is_some() {
                 continue;
             }
-            if r.pending_send.is_some() && retry_pending(r) {
+            if !r.pending_sends.is_empty() && retry_pending(r) {
                 changed = true;
             }
             if r.replica.has_changes() {
@@ -1048,7 +1051,8 @@ impl Session {
         fn update(m: &Json) -> bool {
             matches!(m.get("method").and_then(Json::as_str), Some("collab/update" | "collab/sync2"))
         }
-        self.collab.answers.iter().any(update) || self.collab.rooms.iter().any(|r| r.outbox.borrow().iter().any(update))
+        self.collab.answers.iter().any(update)
+            || self.collab.rooms.iter().any(|r| !r.pending_sends.is_empty() || r.outbox.borrow().iter().any(update))
     }
 
     /// The co-editing room of the active workbook.
@@ -1556,15 +1560,62 @@ mod tests {
         room.plugin = "no-such-transport".into();
         let params = json!({"room": "r", "update": "x"});
         assert!(!send_or_retain(room, "collab/update", params.clone()), "the refused message is not sent");
-        assert_eq!(room.pending_send.as_ref().map(|(m, _)| m.as_str()), Some("collab/update"), "the refused message is kept");
+        assert_eq!(room.pending_sends.front().map(|(m, _)| m.as_str()), Some("collab/update"), "the refused message is kept");
         // A retry while the transport still refuses keeps it.
         assert!(!retry_pending(room), "the retry fails too");
-        assert!(room.pending_send.is_some(), "the message is kept across repeated failures");
+        assert!(!room.pending_sends.is_empty(), "the message is kept across repeated failures");
         // The queue drains: the retry goes out and the pending message is cleared.
         room.in_memory = true;
         assert!(retry_pending(room), "the retry is admitted");
-        assert!(room.pending_send.is_none(), "an admitted message is not kept");
+        assert!(room.pending_sends.is_empty(), "an admitted message is not kept");
         assert!(room.outbox.borrow().iter().any(|m| m["method"] == "collab/update" && m["params"] == params), "the retained message went out");
+    }
+
+    #[test]
+    fn refused_messages_queue_in_order_and_survive_later_sends() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.collab_serve_in_memory("transport-a");
+        s.execute("collab.share", json!({"plugin": "transport-a", "room": "r"})).unwrap();
+        let room = s.collab.rooms.iter_mut().find(|r| r.room == "r").unwrap();
+        room.in_memory = false;
+        room.plugin = "no-such-transport".into();
+        room.outbox.borrow_mut().clear();
+        let first = json!({"room": "r", "update": "one"});
+        let second = json!({"room": "r", "update": "two"});
+        let third = json!({"room": "r", "update": "three"});
+        assert!(!send_or_retain(room, "collab/sync2", first.clone()));
+        assert!(!send_or_retain(room, "collab/sync2", second.clone()), "a second refusal keeps the first");
+        assert!(!send_or_retain(room, "collab/update", third.clone()), "another failure adds to the queue");
+        let methods: Vec<&str> = room.pending_sends.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(methods, vec!["collab/sync2", "collab/sync2", "collab/update"]);
+        room.in_memory = true;
+        assert!(retry_pending(room), "every refused message is admitted in order");
+        let outbox = room.outbox.borrow();
+        let sent: Vec<&Json> = outbox.iter().map(|m| &m["params"]).collect();
+        assert_eq!(sent, vec![&first, &second, &third], "oldest first, none dropped or overwritten");
+        drop(outbox);
+        assert!(room.pending_sends.is_empty());
+        assert!(send_or_retain(room, "collab/update", json!({"room": "r", "update": "four"})), "a later send succeeds");
+        assert!(room.pending_sends.is_empty(), "a successful send does not clear an unrelated queue");
+    }
+
+    #[test]
+    fn local_edits_commit_into_the_replica_while_the_transport_refuses() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.collab_serve_in_memory("transport-a");
+        s.execute("collab.share", json!({"plugin": "transport-a", "room": "r"})).unwrap();
+        s.collab.rooms.iter_mut().find(|r| r.room == "r").unwrap().in_memory = false;
+        s.collab.rooms.iter_mut().find(|r| r.room == "r").unwrap().plugin = "no-such-transport".into();
+        put(&mut s, "A1", "x");
+        s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+        let room = s.collab.rooms.iter().find(|r| r.room == "r").unwrap();
+        assert!(!room.pending_sends.is_empty(), "the update is queued for the refused transport");
+        let base = room.replica.base().expect("the replica is ready");
+        let sh = base.sheets.first().expect("a sheet");
+        assert_eq!(sh.value(CellRef::new(1, 0)), Value::Text("x".into()), "the local insertion reached the replica");
+        assert!(s.collab_has_pending_update(), "the refused update still counts as pending");
     }
 
     #[test]

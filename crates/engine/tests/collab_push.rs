@@ -71,7 +71,7 @@ fn main() {
         "collab": {"transport": "relay", "label": "Live (test relay)"},
     });
     std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
-    gridcraft_engine::plugin::load(&*dir).unwrap();
+    gridcraft_engine::plugin::load(&dir).unwrap();
     two_sessions_edit_through_the_transport();
     println!("test two_sessions_edit_through_the_transport ... ok");
 }

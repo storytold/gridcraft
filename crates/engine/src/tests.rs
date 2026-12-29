@@ -8850,6 +8850,7 @@ fn rebase_composes_a_flushed_group_row_insertion_with_a_remote_insertion() {
         }
     }
     let change = SheetLineChange { uid, rows: LineDiff::new(vec![Some(1), Some(2)]), cols: LineDiff::default() };
+    let inserted = StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None };
     let mut groups = vec![OpenGroup {
         id: 1,
         doc,
@@ -8860,10 +8861,15 @@ fn rebase_composes_a_flushed_group_row_insertion_with_a_remote_insertion() {
         redo: vec![],
         recorded: None,
         struct_ops: 0,
-        local_struct: vec![StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None }],
-        rollback_struct: vec![],
+        local_struct: vec![inserted.clone()],
+        rollback_struct: vec![inserted],
     }];
     crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
+    assert_eq!(
+        groups[0].rollback_struct,
+        vec![StructOp { at: 1, count: 1, insert: true, ..groups[0].rollback_struct[0].clone() }],
+        "the group's published insert moves below the peer's and its inverse deletes the group's own line"
+    );
     let rolled = &groups[0].wb;
     let sh = rolled.active().unwrap();
     assert_eq!(sh.value(CellRef::new(0, 0)), Value::Empty, "the remote inserted row stays empty");
@@ -8890,9 +8896,7 @@ fn rebase_applies_a_remote_row_insertion_to_the_group_snapshot() {
     let mut old = (*s.doc().unwrap().wb).clone();
     {
         let sh = Arc::make_mut(&mut old.sheets[0]);
-        if let Some(info) = sh.rows.get_mut(&1) {
-            info.size = Some(20.0);
-        }
+        sh.rows.insert(1, gridcraft_model::LineInfo { size: Some(20.0), ..Default::default() });
     }
     // A peer inserts a row at the top: the edited cell and the row property move down.
     let mut new = old.clone();
@@ -8990,6 +8994,263 @@ fn rebase_rehosts_a_rules_relative_formula_with_its_range() {
     let dv = &sh.validations[0];
     assert_eq!(dv.ranges[0].start.row, 1, "the validation's range moved down with the inserted row");
     assert_eq!(dv.f1, "B2>0", "the validation's relative formula follows its range");
+}
+
+#[test]
+fn rebase_structurally_adjusts_a_rules_formula_when_the_inserted_row_is_below_its_reference() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{LineDiff, SheetLineChange};
+    use gridcraft_model::{CfOperator, CfRule, CondFormat, Style, Validation, ValidationKind};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    // The snapshot: a rule on A3:A5 whose formula reads B1 (above the peer's insertion).
+    let mut snap = (*s.doc().unwrap().wb).clone();
+    {
+        let sh = Arc::make_mut(&mut snap.sheets[0]);
+        sh.cond_formats = vec![CondFormat {
+            ranges: vec![gridcraft_core::RangeRef::parse("A3:A5").unwrap()],
+            rule: CfRule::CellIs { op: CfOperator::Greater, a: "B1>0".into(), b: None, style: Box::new(Style::default()) },
+            priority: 1,
+            stop_if_true: false,
+        }];
+        sh.validations = vec![Validation {
+            ranges: vec![gridcraft_core::RangeRef::parse("A3:A5").unwrap()],
+            kind: ValidationKind::Custom,
+            op: CfOperator::Equal,
+            f1: "B1>0".into(),
+            f2: None,
+            ..Validation::default()
+        }];
+    }
+    let old = (*s.doc().unwrap().wb).clone();
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        for r in (1..8).rev() {
+            if let Some(info) = sh.rows.remove(&r) {
+                sh.rows.insert(r + 1, info);
+            }
+        }
+    }
+    // The peer inserts a row at row 2 (0-based 1): the rule range moves A3:A5 → A4:A6, but
+    // B1 does not move, so its reference stays B1 instead of following the range's offset.
+    let change = SheetLineChange {
+        uid: old.sheets[0].uid.get(),
+        rows: LineDiff::new(vec![Some(0), Some(2), Some(3), Some(4), Some(5)]),
+        cols: LineDiff::default(),
+    };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: Arc::new(snap),
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
+    let sh = groups[0].wb.active().unwrap();
+    let cf = &sh.cond_formats[0];
+    assert_eq!(cf.ranges[0].a1(), "A4:A6", "the rule's range moved down with the inserted row");
+    assert_eq!(cf.rule.formulas()[0], "B1>0", "a reference above the inserted row does not move");
+    let dv = &sh.validations[0];
+    assert_eq!(dv.ranges[0].a1(), "A4:A6");
+    assert_eq!(dv.f1, "B1>0", "a validation reference above the inserted row does not move");
+}
+
+#[test]
+fn rebase_keeps_a_peers_later_cell_input_and_style_edits() {
+    use crate::OpenGroup;
+    use gridcraft_model::Style;
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    s.execute("cell.set", json!({"cell": "A1", "input": "20"})).unwrap();
+    let old = s.doc().unwrap().wb.clone();
+    let mut bold = Style::default();
+    bold.font.bold = true;
+    let mut new = old.clone();
+    {
+        let wb = Arc::make_mut(&mut new);
+        let style = wb.styles.intern(bold);
+        let sh = Arc::make_mut(&mut wb.sheets[0]);
+        let mut cell = sh.cells.get(CellRef::new(0, 0)).cloned().unwrap();
+        cell.value = Value::text("30");
+        cell.style = style;
+        sh.cells.set(CellRef::new(0, 0), cell);
+    }
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &old, &new, &[]);
+    let wb = &groups[0].wb;
+    let sh = wb.active().unwrap();
+    let cell = sh.cells.get(CellRef::new(0, 0)).cloned().unwrap();
+    assert_eq!(cell.value, Value::text("30"), "the peer's later input wins over the group's flushed value");
+    assert!(wb.styles.get(cell.style).font.bold, "the peer's later style is kept");
+}
+
+#[test]
+fn rebase_keeps_a_peers_formatting_when_the_snapshot_had_no_cell() {
+    use crate::OpenGroup;
+    use gridcraft_model::Style;
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let snap = s.doc().unwrap().wb.clone();
+    s.execute("cell.set", json!({"cell": "A1", "input": "20"})).unwrap();
+    let old = s.doc().unwrap().wb.clone();
+    let mut bold = Style::default();
+    bold.font.bold = true;
+    let mut new = old.clone();
+    {
+        let wb = Arc::make_mut(&mut new);
+        let style = wb.styles.intern(bold);
+        let sh = Arc::make_mut(&mut wb.sheets[0]);
+        let mut cell = sh.cells.get(CellRef::new(0, 0)).cloned().unwrap();
+        cell.style = style;
+        sh.cells.set(CellRef::new(0, 0), cell);
+    }
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &old, &new, &[]);
+    let wb = &groups[0].wb;
+    let sh = wb.active().unwrap();
+    let cell = sh.cells.get(CellRef::new(0, 0)).cloned().expect("the peer's formatting keeps a blank cell");
+    assert!(cell.value.is_empty(), "the group's input is removed by rollback");
+    assert!(wb.styles.get(cell.style).font.bold, "the peer's bold style is retained");
+}
+
+#[test]
+fn rebase_applies_remote_line_property_overwrites_to_the_snapshot() {
+    use crate::OpenGroup;
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let mut snap = (*s.doc().unwrap().wb).clone();
+    {
+        let sh = Arc::make_mut(&mut snap.sheets[0]);
+        sh.rows.insert(1, gridcraft_model::LineInfo { size: Some(10.0), ..Default::default() });
+    }
+    let mut old = snap.clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        sh.rows.insert(1, gridcraft_model::LineInfo { size: Some(20.0), ..Default::default() });
+    }
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        sh.rows.insert(1, gridcraft_model::LineInfo { size: Some(30.0), ..Default::default() });
+    }
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: Arc::new(snap),
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let rolled = &groups[0].wb;
+    assert_eq!(rolled.active().unwrap().rows.get(&1).and_then(|i| i.size), Some(30.0), "the peer's later height is kept");
+}
+
+#[test]
+fn rebase_splits_a_group_inserted_block_around_a_peer_insertion() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, LineDiff, SheetLineChange, StructOp};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    // The group inserted two rows at the top: the cell moved from row 0 to row 2.
+    let mut old = (*snap).clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        let cell = sh.cells.get(CellRef::new(0, 0)).cloned();
+        let _ = sh.cells.remove(CellRef::new(0, 0));
+        if let Some(c) = cell {
+            sh.cells.set(CellRef::new(2, 0), c);
+        }
+    }
+    // A peer inserts R between the group's two rows: new rows are [L0, R, L1, A].
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let cell = sh.cells.get(CellRef::new(2, 0)).cloned();
+        let _ = sh.cells.remove(CellRef::new(2, 0));
+        if let Some(c) = cell {
+            sh.cells.set(CellRef::new(3, 0), c);
+        }
+    }
+    let inserted = StructOp { sheet: name.clone(), sheet_uid: uid, axis: Axis::Rows, at: 0, count: 2, insert: true, move_to: None };
+    let change = SheetLineChange { uid, rows: LineDiff::new(vec![Some(0), Some(2), Some(3)]), cols: LineDiff::default() };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![inserted.clone()],
+        rollback_struct: vec![inserted],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
+    assert_eq!(
+        groups[0].rollback_struct,
+        vec![
+            StructOp { sheet: name.clone(), sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None },
+            StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 2, count: 1, insert: true, move_to: None },
+        ],
+        "the group's block splits around the peer's row so its inverse deletes only its own lines"
+    );
+    let sh = groups[0].wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Empty, "the peer's row stays at the top");
+    assert_eq!(sh.value(CellRef::new(1, 0)), Value::text("x"), "rollback keeps the peer's row and restores the cell below it");
 }
 
 #[test]

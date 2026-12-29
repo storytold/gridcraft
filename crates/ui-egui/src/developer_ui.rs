@@ -214,14 +214,13 @@ pub fn ribbon(app: &mut SheetApp, ui: &mut Ui) {
                         // editor shows that workbook, not the one that happens to be active now.
                         let doc = r.get("doc").and_then(Json::as_u64);
                         app.after_engine();
-                        if let Some(uid) = doc {
-                            let active = app.session.active().map(|d| d.uid);
-                            if active != Some(uid)
-                                && let Some(wid) = app.session.doc_window(uid)
-                            {
-                                app.session.activate_window(wid);
-                                app.after_engine();
-                            }
+                        if let Some(uid) = doc
+                            && app.session.active().map(|d| d.uid) != Some(uid)
+                            && let Some(wid) = app.session.doc_window(uid)
+                        {
+                            // Activate through the registered window command so its draft-settlement
+                            // path runs, then open the editor on the returned workbook.
+                            app.run_or_alert("window.activate", json!({"window": wid}));
                         }
                         open_editor(app, Some(&module), None);
                     }

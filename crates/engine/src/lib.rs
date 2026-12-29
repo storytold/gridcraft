@@ -270,16 +270,47 @@ fn adjust_sheet_formulas(sh: &mut gridcraft_model::Sheet, host: &str, target: &s
 /// Rebases open undo-group snapshots on remote collaboration changes so a rollback keeps the
 /// collaborators' edits while still undoing the group's local edits.
 /// Remaps every position-bearing feature of `sh` through remote row/column identity changes.
-/// Moves a conditional-format or data-validation rule's relative formulas from the old
-/// top-left of its ranges to the top-left of the mapped ranges.
-fn rehost_mapped_rule(formulas: Vec<&mut String>, before: &[RangeRef], after: &[RangeRef]) {
+/// Rehosts a conditional-format or data-validation rule's relative formulas for the mapped
+/// ranges, then applies the structural reference adjustment to them, as the native rule path
+/// does: the formula moves with the cell that becomes the surviving top-left before the
+/// edit, and then every reference moves as the inserted/deleted lines move it.
+fn rehost_mapped_rule(
+    mut formulas: Vec<&mut String>,
+    before: &[RangeRef],
+    after: &[RangeRef],
+    edits: &[gridcraft_formula::adjust::Edit],
+    sheet_name: &str,
+) {
     let (Some(from), Some(to)) = (RangeRef::top_left(before), RangeRef::top_left(after)) else {
         return;
     };
-    if from != to {
-        for f in formulas {
-            *f = crate::cmd::data::move_rule_formula(f, from, to);
+    // The pre-edit position of the cell that ends up at the new top-left (for a move-only diff
+    // there are no structural edits: the old behaviour shifts by the range's displacement).
+    let at = edits.iter().rev().fold(to, |c, e| crate::cmd::sheet::pre_image(e, c));
+    if at != from {
+        for f in formulas.iter_mut() {
+            **f = crate::cmd::data::move_rule_formula(f, from, at);
         }
+    }
+    for f in formulas {
+        adjust_rule_formula(f, sheet_name, edits);
+    }
+}
+
+/// Applies structural edits to a rule's formula text, keeping text that doesn't parse or doesn't
+/// change as written.
+fn adjust_rule_formula(f: &mut String, sheet_name: &str, edits: &[gridcraft_formula::adjust::Edit]) {
+    if edits.is_empty() {
+        return;
+    }
+    let eq = f.starts_with('=');
+    let Ok(parsed) = gridcraft_formula::parse(f.trim_start_matches('=')) else { return };
+    let mut e = parsed.clone();
+    for ed in edits {
+        e = gridcraft_formula::adjust::adjust(e, sheet_name, sheet_name, ed);
+    }
+    if e != parsed {
+        *f = format!("{}{}", if eq { "=" } else { "" }, gridcraft_formula::print(&e));
     }
 }
 
@@ -354,14 +385,14 @@ fn remap_sheet_lines(
     for cf in sh.cond_formats.iter_mut() {
         let before = std::mem::take(&mut cf.ranges);
         let after: Vec<RangeRef> = before.iter().flat_map(|r| map_ranges(*r)).collect();
-        rehost_mapped_rule(cf.rule.relative_formulas_mut(), &before, &after);
+        rehost_mapped_rule(cf.rule.relative_formulas_mut(), &before, &after, edits, sheet_name);
         cf.ranges = after;
     }
     sh.cond_formats.retain(|cf| !cf.ranges.is_empty());
     for dv in sh.validations.iter_mut() {
         let before = std::mem::take(&mut dv.ranges);
         let after: Vec<RangeRef> = before.iter().flat_map(|r| map_ranges(*r)).collect();
-        rehost_mapped_rule(dv.formulas_mut(), &before, &after);
+        rehost_mapped_rule(dv.formulas_mut(), &before, &after, edits, sheet_name);
         dv.ranges = after;
     }
     sh.validations.retain(|dv| !dv.ranges.is_empty());
@@ -534,8 +565,10 @@ fn merge_rebase_names(
     wb.names = merged;
 }
 
-/// Applies the remote delta of one cell onto the rollback snapshot cell, field by field: a
-/// remote style change does not drag the group's local input into the snapshot (and vice versa).
+/// Applies the remote delta of one cell onto the rollback snapshot cell, field by field: each
+/// field the peer changed takes the peer's value (even when the group changed the same field),
+/// and each field the peer left alone keeps the snapshot's value (so rollback removes the group's
+/// edit without undoing the peer's).
 fn merge_rebased_cell(sh: &mut gridcraft_model::Sheet, pos: CellRef, old: Option<&gridcraft_model::Cell>, new: Option<&gridcraft_model::Cell>) {
     let Some(n) = new else {
         if old.is_some() {
@@ -546,23 +579,91 @@ fn merge_rebased_cell(sh: &mut gridcraft_model::Sheet, pos: CellRef, old: Option
     match (old, sh.cells.get(pos).cloned()) {
         (Some(o), Some(t)) => {
             let mut v = t;
-            let input_changed = o.value != n.value || o.formula != n.formula || o.py != n.py;
-            let snap_has_old_input = v.value == o.value && v.formula == o.formula && v.py == o.py;
-            if input_changed && snap_has_old_input {
+            if o.value != n.value || o.formula != n.formula || o.py != n.py {
                 v.value = n.value.clone();
                 v.formula = n.formula.clone();
                 v.py = n.py.clone();
             }
-            if v.style == o.style && n.style != o.style {
+            if o.style != n.style {
                 v.style = n.style;
             }
             sh.cells.set(pos, v);
         }
-        (None, None) => {
+        (Some(o), None) => {
+            // The snapshot had no cell here (the group created one): apply only the remote
+            // delta to a blank cell, so rollback removes the group's input but keeps the
+            // peer's later content or formatting.
+            let mut v = gridcraft_model::Cell::default();
+            if o.value != n.value || o.formula != n.formula || o.py != n.py {
+                v.value = n.value.clone();
+                v.formula = n.formula.clone();
+                v.py = n.py.clone();
+            }
+            if o.style != n.style {
+                v.style = n.style;
+            }
+            if !v.is_blank() {
+                sh.cells.set(pos, v);
+            }
+        }
+        (None, snapshot) => {
+            // The peer created the cell: rollback keeps the peer's cell, not the snapshot's.
+            let _ = snapshot;
             sh.cells.set(pos, n.clone());
         }
-        _ => {}
     }
+}
+
+/// Keeps a group's published structural ops in the replica's current coordinates after a remote
+/// line change: positions move with the identities, and a peer insertion that splits the group's
+/// inserted block becomes separate inserts so the rollback inverse deletes only its own lines.
+fn rebase_rollback_struct(g: &mut OpenGroup, old_sheets: &[Arc<gridcraft_model::Sheet>], line_changes: &[gridcraft_collab::SheetLineChange]) {
+    let old_rollback = std::mem::take(&mut g.rollback_struct);
+    let mut adjusted = Vec::with_capacity(old_rollback.len());
+    for mut op in old_rollback {
+        let diff = line_changes
+            .iter()
+            .find(|c| if op.sheet_uid != 0 { c.uid == op.sheet_uid } else { old_sheets.iter().any(|s| s.name == op.sheet && s.uid.get() == c.uid) })
+            .map(|c| match op.axis {
+                gridcraft_collab::Axis::Rows => &c.rows,
+                gridcraft_collab::Axis::Cols => &c.cols,
+            });
+        let Some(diff) = diff else {
+            adjusted.push(op);
+            continue;
+        };
+        if let Some(to) = op.move_to {
+            if let Some(at) = diff.map(op.at) {
+                op.at = at;
+            }
+            if let Some(nt) = diff.map(to) {
+                op.move_to = Some(nt);
+            }
+            adjusted.push(op);
+            continue;
+        }
+        if op.insert {
+            // A peer insertion can split the block the group inserted: map each line it covered
+            // and publish one insert per surviving contiguous run.
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            for k in 0..op.count {
+                let Some(n) = op.at.checked_add(k).and_then(|p| diff.map(p)) else { continue };
+                match runs.last_mut() {
+                    Some((_, end)) if n == end.saturating_add(1) => *end = n,
+                    _ => runs.push((n, n)),
+                }
+            }
+            for (start, end) in runs {
+                adjusted.push(gridcraft_collab::StructOp { at: start, count: end - start + 1, insert: true, move_to: None, ..op.clone() });
+            }
+            continue;
+        }
+        if let Some(at) = diff.map(op.at) {
+            op.at = at;
+        }
+        adjusted.push(op);
+    }
+    g.rollback_struct = adjusted;
 }
 
 fn rebase_open_groups(
@@ -591,26 +692,7 @@ fn rebase_open_groups(
     for g in groups.iter_mut().filter(|g| g.doc == doc) {
         // Keep the group's published structural ops in the replica's current coordinates: a
         // remote line change while the group is open moves the lines its inverse must target.
-        let old_sheets = &old.sheets;
-        for op in g.rollback_struct.iter_mut() {
-            let Some(c) = line_changes.iter().find(|c| {
-                if op.sheet_uid != 0 { c.uid == op.sheet_uid } else { old_sheets.iter().any(|s| s.name == op.sheet && s.uid.get() == c.uid) }
-            }) else {
-                continue;
-            };
-            let diff = match op.axis {
-                gridcraft_collab::Axis::Rows => &c.rows,
-                gridcraft_collab::Axis::Cols => &c.cols,
-            };
-            if let Some(at) = diff.map(op.at) {
-                op.at = at;
-            }
-            if let Some(to) = op.move_to
-                && let Some(nt) = diff.map(to)
-            {
-                op.move_to = Some(nt);
-            }
-        }
+        rebase_rollback_struct(g, &old.sheets, line_changes);
         let mut wb = (*g.wb).clone();
         let interned = |wb: &mut Workbook, new: &Workbook, cell: &gridcraft_model::Cell| wb.styles.intern(new.styles.get(cell.style).clone());
         for os in &old.sheets {
@@ -822,7 +904,21 @@ fn remap_line_styles(
     }
 }
 
-/// Merges `old`→`new` line-map changes into `target` entry by entry, keeping local changes.
+fn intern_line(
+    mut info: gridcraft_model::LineInfo,
+    from: &gridcraft_model::StyleTable,
+    to: &mut gridcraft_model::StyleTable,
+) -> gridcraft_model::LineInfo {
+    if let Some(id) = info.style {
+        let st = from.get(id).clone();
+        info.style = Some(to.intern(st));
+    }
+    info
+}
+
+/// Merges `old`→`new` line-map changes into `target` entry by entry, applying each field the
+/// peer changed (even when the group changed the same field) and keeping snapshot fields the
+/// peer left alone.
 fn merge_line_map(
     target: &mut std::collections::BTreeMap<u32, gridcraft_model::LineInfo>,
     os: &std::collections::BTreeMap<u32, gridcraft_model::LineInfo>,
@@ -831,48 +927,58 @@ fn merge_line_map(
     to: &mut gridcraft_model::StyleTable,
 ) {
     for (k, nv) in ns {
-        let Some(tv) = target.get(k).copied() else {
-            if os.get(k).is_none() {
-                let mut v = *nv;
-                if let Some(id) = v.style {
-                    let st = from.get(id).clone();
-                    v.style = Some(to.intern(st));
-                }
-                target.insert(*k, v);
+        match (os.get(k), target.get(k).copied()) {
+            (None, _) => {
+                // The peer added the line's properties: apply the addition to the snapshot.
+                target.insert(*k, intern_line(*nv, from, to));
             }
-            continue;
-        };
-        let Some(ov) = os.get(k).copied() else { continue };
-        let mut v = tv;
-        if ov.size != nv.size && tv.size == ov.size {
-            v.size = nv.size;
-        }
-        if ov.hidden != nv.hidden && tv.hidden == ov.hidden {
-            v.hidden = nv.hidden;
-        }
-        if ov.outline != nv.outline && tv.outline == ov.outline {
-            v.outline = nv.outline;
-        }
-        if ov.collapsed != nv.collapsed && tv.collapsed == ov.collapsed {
-            v.collapsed = nv.collapsed;
-        }
-        if ov.custom != nv.custom && tv.custom == ov.custom {
-            v.custom = nv.custom;
-        }
-        if ov.style != nv.style && tv.style == ov.style {
-            v.style = nv.style.map(|id| {
-                let st = from.get(id).clone();
-                to.intern(st)
-            });
-        }
-        if v != tv {
-            target.insert(*k, v);
+            (Some(ov), None) => {
+                // The snapshot had no entry (the group added it): keep the peer's later value
+                // only when the peer overwrote what the group wrote.
+                if ov != nv {
+                    target.insert(*k, intern_line(*nv, from, to));
+                }
+            }
+            (Some(ov), Some(tv)) => {
+                let mut v = tv;
+                if ov.size != nv.size {
+                    v.size = nv.size;
+                }
+                if ov.hidden != nv.hidden {
+                    v.hidden = nv.hidden;
+                }
+                if ov.outline != nv.outline {
+                    v.outline = nv.outline;
+                }
+                if ov.collapsed != nv.collapsed {
+                    v.collapsed = nv.collapsed;
+                }
+                if ov.custom != nv.custom {
+                    v.custom = nv.custom;
+                }
+                if ov.style != nv.style {
+                    v.style = nv.style.map(|id| {
+                        let st = from.get(id).clone();
+                        to.intern(st)
+                    });
+                }
+                if v != tv {
+                    target.insert(*k, v);
+                }
+            }
         }
     }
-    for (k, ov) in os {
-        if !ns.contains_key(k) && target.get(k) == Some(ov) {
+    for k in os.keys() {
+        if !ns.contains_key(k) {
+            // The peer deleted the line's properties: rollback keeps that deletion.
             target.remove(k);
         }
+    }
+}
+
+fn merge_prop<T: PartialEq + Clone>(target: &mut T, old: &T, new: &T) {
+    if old != new && *target == *old {
+        *target = new.clone();
     }
 }
 
@@ -883,48 +989,41 @@ fn rebase_sheet_properties(
     from: &gridcraft_model::StyleTable,
     to: &mut gridcraft_model::StyleTable,
 ) {
-    macro_rules! merge_prop {
-        ($f:ident) => {
-            if os.$f != ns.$f && target.$f == os.$f {
-                target.$f = ns.$f.clone();
-            }
-        };
-    }
-    merge_prop!(tab_color);
-    merge_prop!(visibility);
-    merge_prop!(show_gridlines);
-    merge_prop!(show_headings);
-    merge_prop!(show_formulas);
-    merge_prop!(show_zeros);
-    merge_prop!(show_outline_symbols);
-    merge_prop!(summary_below);
-    merge_prop!(summary_right);
-    merge_prop!(right_to_left);
-    merge_prop!(zoom);
-    merge_prop!(freeze);
-    merge_prop!(default_col_width);
-    merge_prop!(default_row_height);
-    merge_prop!(print);
-    merge_prop!(view);
-    merge_prop!(view_active);
-    merge_prop!(view_top_left);
-    merge_prop!(merges);
-    merge_prop!(protection);
-    merge_prop!(cond_formats);
-    merge_prop!(validations);
-    merge_prop!(tables);
-    merge_prop!(comments);
-    merge_prop!(hyperlinks);
-    merge_prop!(cell_pictures);
-    merge_prop!(charts);
-    merge_prop!(images);
-    merge_prop!(shapes);
-    merge_prop!(sparklines);
-    merge_prop!(slicers);
-    merge_prop!(controls);
-    merge_prop!(pivots);
-    merge_prop!(edit_ranges);
-    merge_prop!(autofilter);
+    merge_prop(&mut target.tab_color, &os.tab_color, &ns.tab_color);
+    merge_prop(&mut target.visibility, &os.visibility, &ns.visibility);
+    merge_prop(&mut target.show_gridlines, &os.show_gridlines, &ns.show_gridlines);
+    merge_prop(&mut target.show_headings, &os.show_headings, &ns.show_headings);
+    merge_prop(&mut target.show_formulas, &os.show_formulas, &ns.show_formulas);
+    merge_prop(&mut target.show_zeros, &os.show_zeros, &ns.show_zeros);
+    merge_prop(&mut target.show_outline_symbols, &os.show_outline_symbols, &ns.show_outline_symbols);
+    merge_prop(&mut target.summary_below, &os.summary_below, &ns.summary_below);
+    merge_prop(&mut target.summary_right, &os.summary_right, &ns.summary_right);
+    merge_prop(&mut target.right_to_left, &os.right_to_left, &ns.right_to_left);
+    merge_prop(&mut target.zoom, &os.zoom, &ns.zoom);
+    merge_prop(&mut target.freeze, &os.freeze, &ns.freeze);
+    merge_prop(&mut target.default_col_width, &os.default_col_width, &ns.default_col_width);
+    merge_prop(&mut target.default_row_height, &os.default_row_height, &ns.default_row_height);
+    merge_prop(&mut target.print, &os.print, &ns.print);
+    merge_prop(&mut target.view, &os.view, &ns.view);
+    merge_prop(&mut target.view_active, &os.view_active, &ns.view_active);
+    merge_prop(&mut target.view_top_left, &os.view_top_left, &ns.view_top_left);
+    merge_prop(&mut target.merges, &os.merges, &ns.merges);
+    merge_prop(&mut target.protection, &os.protection, &ns.protection);
+    merge_prop(&mut target.cond_formats, &os.cond_formats, &ns.cond_formats);
+    merge_prop(&mut target.validations, &os.validations, &ns.validations);
+    merge_prop(&mut target.tables, &os.tables, &ns.tables);
+    merge_prop(&mut target.comments, &os.comments, &ns.comments);
+    merge_prop(&mut target.hyperlinks, &os.hyperlinks, &ns.hyperlinks);
+    merge_prop(&mut target.cell_pictures, &os.cell_pictures, &ns.cell_pictures);
+    merge_prop(&mut target.charts, &os.charts, &ns.charts);
+    merge_prop(&mut target.images, &os.images, &ns.images);
+    merge_prop(&mut target.shapes, &os.shapes, &ns.shapes);
+    merge_prop(&mut target.sparklines, &os.sparklines, &ns.sparklines);
+    merge_prop(&mut target.slicers, &os.slicers, &ns.slicers);
+    merge_prop(&mut target.controls, &os.controls, &ns.controls);
+    merge_prop(&mut target.pivots, &os.pivots, &ns.pivots);
+    merge_prop(&mut target.edit_ranges, &os.edit_ranges, &ns.edit_ranges);
+    merge_prop(&mut target.autofilter, &os.autofilter, &ns.autofilter);
     merge_line_map(&mut target.cols, &os.cols, &ns.cols, from, to);
     merge_line_map(&mut target.rows, &os.rows, &ns.rows, from, to);
 }

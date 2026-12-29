@@ -920,7 +920,7 @@ fn rehost_rule(formulas: Vec<&mut String>, before: &[RangeRef], moves: &[(RangeR
 }
 
 /// Where the cell that `e` puts at `c` stood before it (`c` itself when nothing moved it).
-fn pre_image(e: &Edit, c: CellRef) -> CellRef {
+pub(crate) fn pre_image(e: &Edit, c: CellRef) -> CellRef {
     let (axis, count) = match *e {
         Edit::Insert { axis, count, .. } | Edit::Delete { axis, count, .. } => (axis, count),
         Edit::InsertCells { axis, range } | Edit::DeleteCells { axis, range } => {
