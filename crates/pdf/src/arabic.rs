@@ -898,25 +898,33 @@ impl Subset {
         size: f32,
         direction: TextDirection,
         stroke: (Rgb, f32),
-        matrix: &str,
+        outer: [f64; 6],
     ) -> Result<Option<String>, Error> {
         let (color, width) = stroke;
         let layout = layout(font, text, direction)?;
         if layout.items.iter().any(|item| !matches!(item, Item::Glyph { .. })) {
             return Ok(None);
         }
-        let scale = size / 1000.0;
-        let mut out = format!("q\n{matrix} cm\n/Artifact BMC\n");
+        // The shared font-size cap, so the outline matches the filled or invisible front.
+        let size = size.min(10_000.0);
+        let scale = f64::from(size) / 1000.0;
+        let mut out = String::from("/Artifact BMC\n");
         crate::push_rgb(&mut out, color, true);
-        let _ = writeln!(out, " {} w 1 j 1 J", n(width / scale.max(1e-6)));
         for item in layout.items {
             if let Item::Glyph { script, id, x, y, source } = item {
                 let index = self.insert(font, script, id, source)?;
                 let glyph = &self.glyphs[index];
-                let _ = writeln!(out, "q {} 0 0 {} {} {} cm\n{}S\nQ", n(scale), n(scale), n(x * scale), n(y * scale), glyph.path);
+                // The glyph geometry is transformed into page space (the outer affine included),
+                // and the stroke width is set after that transform, so the outline keeps its
+                // requested page-space width whatever the camera foreshortens the text.
+                let (sx, sy) = (scale * f64::from(x), scale * f64::from(y));
+                let (a, b, c, d) = (outer[0] * scale, outer[1] * scale, outer[2] * scale, outer[3] * scale);
+                let (e, f) = (outer[0] * sx + outer[2] * sy + outer[4], outer[1] * sx + outer[3] * sy + outer[5]);
+                let _ =
+                    writeln!(out, "q {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} cm\n{:.6} w 1 j 1 J\n[] 0 d\n{}S\nQ", a, b, c, d, e, f, width, glyph.path);
             }
         }
-        out.push_str("EMC\nQ");
+        out.push_str("EMC");
         Ok(Some(out))
     }
 

@@ -397,10 +397,17 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
     f.rtl = ppr.is_some_and(|p| p.flag("rtl", false));
     f.no_wrap = body.child("bodyPr").is_some_and(|b| b.attr("wrap") == Some("none"));
     let has_visible_runs = body.kids("p").flat_map(|p| p.kids("r")).any(|r| r.kids("t").any(|t| !t.text.trim().is_empty()));
+    let has_text_runs = body.kids("p").flat_map(|p| p.kids("r")).any(|r| r.kids("t").any(|t| !t.text.is_empty()));
+    let run_rpr = body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr"));
+    let end_rpr = body.kids("p").find_map(|p| p.child("endParaRPr"));
+    // A run with real text (even whitespace) keeps its own formatting; an empty paragraph takes
+    // the paragraph-end formatting, with the run's as the fallback.
     let rpr = if has_visible_runs {
-        body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr"))
+        run_rpr
+    } else if has_text_runs {
+        run_rpr.or(end_rpr)
     } else {
-        body.kids("p").find_map(|p| p.child("endParaRPr")).or_else(|| body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr")))
+        end_rpr.or(run_rpr)
     };
     if let Some(r) = rpr {
         // `sz` is in hundredths of a point (100..=400000 in the schema).
@@ -513,7 +520,7 @@ fn read_scene3d(e: &El) -> Scene3d {
 /// Validates the parsed `a:backdrop` element itself (before canonical normalization drops or
 /// reorders children) and returns its saved child fragment.
 fn backdrop_el_xml(b: &El) -> Option<String> {
-    if b.children.iter().any(|c| !matches!(c.name.as_str(), "anchor" | "norm" | "up")) {
+    if b.children.iter().any(|c| !matches!(c.name.as_str(), "anchor" | "norm" | "up" | "extLst")) {
         return None;
     }
     for (name, attrs) in [("anchor", ["x", "y", "z"]), ("norm", ["dx", "dy", "dz"]), ("up", ["dx", "dy", "dz"])] {

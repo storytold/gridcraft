@@ -1014,10 +1014,15 @@ impl Page {
             // into an outline. Stroke the shaped glyph outlines directly as vector paths when the
             // layout is wholly glyphs: that keeps the interior transparent even with no card.
             let Affine { linear: [l00, l01, l10, l11], origin } = at;
-            if extent(size) && finite(&[origin.x, origin.y]) && [l00, l01, l10, l11].iter().all(|v| v.is_finite()) {
-                let matrix =
-                    format!("{} {} {} {} {} {}", n(l00 as f32), n(-(l10 as f32)), n(-(l01 as f32)), n(l11 as f32), n(origin.x), n(self.y(origin.y)));
-                if let Ok(Some(body)) = self.arabic.outline_paths(font, text, size, direction, (color, width), &matrix) {
+            // One `q`/`Q` per glyph: the path needs the page-space transform, and the depth
+            // guard below keeps that level inside the page's save-depth limit.
+            if extent(size)
+                && finite(&[origin.x, origin.y])
+                && [l00, l01, l10, l11].iter().all(|v| v.is_finite())
+                && self.saved.len() + 1 < MAX_SAVE_DEPTH
+            {
+                let outer = [l00, -l10, -l01, l11, f64::from(origin.x), f64::from(self.y(origin.y))];
+                if let Ok(Some(body)) = self.arabic.outline_paths(font, text, size, direction, (color, width), outer) {
                     self.text_op(&body);
                     return;
                 }
