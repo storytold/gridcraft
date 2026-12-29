@@ -954,8 +954,8 @@ fn unclosed_bracket_is_a_literal_in_both_passes() {
     assert_eq!(f("[0;0", 5.0), "[5");
     assert_eq!(f("0;[0", -5.0), "[5");
     assert_eq!(f("0;-0;[", 0.0), "[");
-    assert_eq!(parse::parse_sections("0;[Red-0").len(), 2);
-    assert_eq!(parse::parse_sections("[0;0").len(), 2);
+    assert_eq!(parse::parse_sections("0;[Red-0", parse::WeekdayLetter::A).len(), 2);
+    assert_eq!(parse::parse_sections("[0;0", parse::WeekdayLetter::A).len(), 2);
 }
 
 #[test]
@@ -964,8 +964,8 @@ fn closed_brackets_still_hold_their_semicolons() {
     assert_eq!(f("[>=100]0.0;0", 150.0), "150.0");
     assert_eq!(f("[$-409]0.00", 2.5), "2.50");
     assert_eq!(f("[$€-2] #,##0", 1234.0), "€ 1,234");
-    assert_eq!(parse::parse_sections("[Red]0;[Blue]0").len(), 2);
-    assert_eq!(parse::parse_sections("[unknown;x]0;0").len(), 2);
+    assert_eq!(parse::parse_sections("[Red]0;[Blue]0", parse::WeekdayLetter::A).len(), 2);
+    assert_eq!(parse::parse_sections("[unknown;x]0;0", parse::WeekdayLetter::A).len(), 2);
     assert_eq!(f("0\\[0", 5.0), "0[5");
     assert_eq!(f("\"[\"0;0", 5.0), "[5");
 }
@@ -1192,6 +1192,33 @@ fn aaa_and_aaaa_show_the_weekday_as_ddd_and_dddd_do() {
     // Quoted and escaped letters, and shorter runs, are text.
     for (code, shown) in [("\"aaa\"0", "aaa5"), ("\\a\\a\\a0", "aaa5"), ("0 a", "5 a"), ("0aa", "5aa")] {
         assert_eq!(f(code, 5.0), shown, "{code}");
+    }
+}
+
+/// `a` is the year letter of these regions' `TEXT` codes, so `aaaa` must not turn into a weekday there.
+#[test]
+fn text_keeps_aaa_as_text_where_a_is_the_year() {
+    // Tuesday 1 September 2026.
+    let day = Value::Number(46266.0);
+    let text = |code: &str, tag: &str| text_function_in(&day, code, S, gridcraft_core::region::lookup(tag)).unwrap();
+    for tag in ["fr-FR", "fr-CH", "it-IT", "it-CH", "pt-BR", "pt-PT", "es-ES"] {
+        for (code, shown) in [
+            ("dd/mm/aaaa", "01/09/aaaa"),
+            ("DD/MM/AAAA", "01/09/AAAA"),
+            ("aaa", "aaa"),
+            ("[$-411]aaaa", "aaaa"),
+            ("0;dd/mm/aaaa", "46266"),
+            ("dddd", "Tuesday"),
+            ("yyyy h AM/PM", "2026 12 AM"),
+            ("h aaaAM/PM", "12 aaaAM"),
+        ] {
+            assert_eq!(text(code, tag), shown, "{code} in {tag}");
+        }
+        assert_eq!(fin(tag, "aaaa", 46266.0), fin(tag, "dddd", 46266.0), "a cell's format in {tag}");
+    }
+    assert_eq!(text("jj/mm/aaaa", "fr-FR"), "jj/09/aaaa");
+    for region in gridcraft_core::region::all().iter().filter(|r| !writes_year_as_a(r)) {
+        assert_eq!(text("d aaa aaaa", region.tag), "1 Tue Tuesday", "{}", region.tag);
     }
 }
 

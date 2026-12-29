@@ -559,7 +559,9 @@ mod tests {
         for code in ["ddd", "aaa", "AAAA", "aaa h:mm"] {
             assert_eq!(super::cell_format_code(code), "D1", "{code}");
         }
-        assert_eq!(super::cell_format_code("0.00"), "F2");
+        for (code, kind) in [("0.00", "F2"), ("\"AAA\" 0.00", "F2"), ("#,##0 \"aaa\"", ",0"), ("h:mm \"aaa\"", "D9")] {
+            assert_eq!(super::cell_format_code(code), kind, "{code}");
+        }
     }
 
     #[test]

@@ -319,6 +319,13 @@ fn run_length(cs: &[char], i: usize) -> usize {
     rest.iter().take_while(|c| rest.first().is_some_and(|first| c.eq_ignore_ascii_case(first))).count()
 }
 
+/// Whether `aaa` and `aaaa` are weekday codes, as in files, or text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WeekdayLetter {
+    A,
+    None,
+}
+
 /// The run of `a` at `i` without one that starts `AM/PM` or `A/P`. From three letters on it is a
 /// weekday code of East Asian formats, which reads as `ddd` or `dddd`.
 fn weekday_run(cs: &[char], i: usize) -> usize {
@@ -328,7 +335,7 @@ fn weekday_run(cs: &[char], i: usize) -> usize {
     run - usize::from(starts_ampm)
 }
 
-fn tokenize(src: &str) -> Raw {
+fn tokenize(src: &str, weekday_letter: WeekdayLetter) -> Raw {
     let cs: Vec<char> = src.chars().collect();
     let mut raw =
         Raw { toks: Vec::new(), color: None, cond: None, currency: false, system: None, calendar: Calendar::Gregorian, prefix: None, invalid: false };
@@ -454,7 +461,7 @@ fn tokenize(src: &str) -> Raw {
                 i += 3;
                 continue;
             }
-            'A' | 'a' if weekday_run(&cs, i) >= 3 => {
+            'A' | 'a' if weekday_letter == WeekdayLetter::A && weekday_run(&cs, i) >= 3 => {
                 let n = weekday_run(&cs, i);
                 toks.push(Tok::Date(DatePart::Day(n.min(255) as u8)));
                 i += n;
@@ -788,8 +795,8 @@ fn analyze_number(mut toks: Vec<Tok>, mut sec: Section) -> Section {
 }
 
 /// Parses a whole format code into its sections.
-pub(crate) fn parse_sections(code: &str) -> Vec<Section> {
-    split_sections(code).iter().map(|s| analyze(tokenize(s))).collect()
+pub(crate) fn parse_sections(code: &str, weekday_letter: WeekdayLetter) -> Vec<Section> {
+    split_sections(code).iter().map(|s| analyze(tokenize(s, weekday_letter))).collect()
 }
 
 #[cfg(test)]
@@ -806,20 +813,20 @@ mod tests {
 
     #[test]
     fn minutes_vs_months() {
-        let s = parse_sections("h:mm");
+        let s = parse_sections("h:mm", WeekdayLetter::A);
         assert!(s[0].toks.contains(&Tok::Date(DatePart::Minute(2))));
-        let s = parse_sections("m/d");
+        let s = parse_sections("m/d", WeekdayLetter::A);
         assert!(s[0].toks.contains(&Tok::Date(DatePart::Month(1))));
-        let s = parse_sections("mm:ss");
+        let s = parse_sections("mm:ss", WeekdayLetter::A);
         assert!(s[0].toks.contains(&Tok::Date(DatePart::Minute(2))));
     }
 
     #[test]
     fn commas() {
-        let s = &parse_sections("#,##0,")[0];
+        let s = &parse_sections("#,##0,", WeekdayLetter::A)[0];
         assert!(s.thousands);
         assert_eq!(s.scale, 1);
-        let s = &parse_sections("0.0,,")[0];
+        let s = &parse_sections("0.0,,", WeekdayLetter::A)[0];
         assert!(!s.thousands);
         assert_eq!(s.scale, 2);
     }
