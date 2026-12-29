@@ -937,7 +937,7 @@ impl Session {
     ) {
         let (journal_params, mut requires) = self.journal_entry(id, params);
         let copy_captured = matches!(id, "edit.copy" | "edit.cut");
-        let output_groups: Vec<u64> = if consumes_clipboard {
+        let mut output_groups: Vec<u64> = if consumes_clipboard {
             self.clipboard_groups.clone()
         } else if copy_captured || is_external_output(id) || id == "range.move" {
             let groups: Vec<u64> = doc_uid
@@ -953,6 +953,14 @@ impl Session {
         } else {
             Vec::new()
         };
+        // A command that changed this document may have read worksheet state inherited from a
+        // discarded paste (Fill Right, arithmetic Paste Special, ...), so carry the document's
+        // inherited dependencies on every changed command.
+        if changed && let Some(doc) = doc_uid {
+            output_groups.extend(self.derived_groups.get(&doc).into_iter().flatten().copied());
+            output_groups.sort_unstable();
+            output_groups.dedup();
+        }
         let inherited_rolled_back = output_groups.iter().any(|id| self.rolled_back_groups.contains(id));
         if (paste_uses_discarded_clipboard || inherited_rolled_back) && !requires.iter().any(|r| r == "discarded") {
             requires.push("discarded".to_string());

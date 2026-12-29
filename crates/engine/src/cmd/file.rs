@@ -127,8 +127,13 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Whether two paths name one file, whatever their spelling (`./book.xlsx`, a symlink).
 fn same_file(a: &str, b: &str) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(x), Ok(y)) => x == y,
+    // The destination (`b`) was already checked against the write roots by the caller, so it is
+    // safe to canonicalize. The reserved source (`a`) may name an outside-root UNC share from a
+    // read-only open: only canonicalize it when the read roots authorize it.
+    let a_canon = crate::file_access::check_read(a).ok().and_then(|()| std::fs::canonicalize(a).ok());
+    let b_canon = std::fs::canonicalize(b).ok();
+    match (a_canon, b_canon) {
+        (Some(x), Some(y)) => x == y,
         _ => a == b,
     }
 }
