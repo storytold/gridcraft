@@ -925,6 +925,7 @@ pub(super) fn painted_bounds(
             tx1 = tx1.max(qx);
             ty1 = ty1.max(qy);
         }
+        let post_half = f64::from(post_half);
         if post_half > 0.0 {
             // The hollow stroke is applied after projection and keeps its page-space width.
             tx0 -= post_half;

@@ -413,7 +413,6 @@ fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         // The edit command accepts depths through 1584 pt; an imported extreme beyond that is
         // capped for pagination so one object cannot consume the whole page allowance.
         let depth = if card_kind { f64::from(td.format.extrusion_height.unwrap_or(6.0).clamp(0.0, 1584.0)) * f64::from(scale) / k } else { 0.0 };
-        let reach = depth * 1.1;
         let (bx0, by0, bx1, by1) = (x0, y0, x1, y1);
         let (gx, gy, gw, gh);
         // Unwrapped text paints past the anchor: the page must keep the measured box.
