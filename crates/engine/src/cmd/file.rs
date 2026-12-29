@@ -130,7 +130,8 @@ fn same_file(a: &str, b: &str) -> bool {
     // The destination (`b`) was already checked against the write roots by the caller, so it is
     // safe to canonicalize. The reserved source (`a`) may name an outside-root UNC share from a
     // read-only open: only canonicalize it when the read roots authorize it.
-    let a_canon = crate::file_access::check_read(a).ok().and_then(|()| std::fs::canonicalize(a).ok());
+    let source_allowed = crate::file_access::check_read(a).is_ok() || crate::file_access::check_write(a).is_ok();
+    let a_canon = source_allowed.then(|| std::fs::canonicalize(a).ok()).flatten();
     let b_canon = std::fs::canonicalize(b).ok();
     match (a_canon, b_canon) {
         (Some(x), Some(y)) => x == y,

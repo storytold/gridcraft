@@ -635,7 +635,8 @@ fn iso_date_serial(text: &str) -> Option<f64> {
     let month: i64 = date.get(5..7)?.parse().ok()?;
     let day: i64 = date.get(8..10)?.parse().ok()?;
     let serial = dax_serial_from_ymd(year, month, day)?;
-    let rest = text.get(10..)?.trim_start_matches(['T', ' ']);
+    let tail = text.get(10..)?;
+    let rest = if tail.is_empty() { "" } else { tail.strip_prefix(['T', ' '])?.trim_start_matches(['T', ' ']) };
     if rest.is_empty() {
         return Some(serial);
     }

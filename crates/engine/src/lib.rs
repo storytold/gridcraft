@@ -1141,6 +1141,7 @@ impl Session {
         self.check_debugger_lock(id, query)?;
         self.claim_model_group(id)?;
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
+        let dax_revision_before = self.dax_revision;
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
@@ -1233,8 +1234,10 @@ impl Session {
         // `group_begin` and `group_end`): each is rolled back as `group_rollback` does. Only a
         // command that succeeds keeps a group it opened (a debugger's start).
         self.rollback_if_failed(&result, first_group);
+        let workbook_changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
         if result.is_ok()
-            && ((spec.undoable && id != "macro.debug") || macros::debug::touches_model(id))
+            && ((spec.undoable && id != "macro.debug" && workbook_changed)
+                || (macros::debug::touches_model(id) && self.dax_revision != dax_revision_before))
             && let Some(doc) = doc_uid
         {
             for group in self.groups.iter_mut().filter(|group| group.doc == doc) {
@@ -1591,7 +1594,7 @@ impl Session {
                     || crate::find_command(&id).is_some_and(|spec| spec.undoable));
             if discarded {
                 self.journal.add_requirement(index, "rollback");
-            } else if depends && (is_external_output(&id) || matches!(id.as_str(), "edit.copy" | "edit.cut" | "edit.paste" | "edit.pasteSpecial")) {
+            } else if depends {
                 self.journal.add_requirement(index, "discarded");
             }
         }

@@ -266,7 +266,9 @@ fn power_pivot_functions_panel(ctx: &egui::Context, d: &mut Dialog) {
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(tr(ui, "Insert function")).font(theme::ui_bold(13.0)).color(t.text));
-                ui.add(egui::TextEdit::singleline(&mut search).hint_text(tr(ui, "Search functions")).desired_width(240.0));
+                let search_label = ui.label(egui::RichText::new(tr(ui, "Search functions")).small().color(t.text_dim));
+                ui.add(egui::TextEdit::singleline(&mut search).hint_text(tr(ui, "Search functions")).desired_width(240.0))
+                    .labelled_by(search_label.id);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button(tr(ui, "Close")).clicked() {
                         close = true;
@@ -1570,13 +1572,16 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                     });
                     for (index, cell) in row.as_array().into_iter().flatten().enumerate() {
                         let text = cell.as_str().map(str::to_string).unwrap_or_else(|| json_scalar_text(cell));
-                        let label = egui::Label::new(egui::RichText::new(text).color(t.cell_text)).selectable(false);
-                        let model_column = column_indexes.get(index).and_then(Json::as_u64).unwrap_or(index as u64) as i64;
-                        if highlighted && find_column >= 0 && find_column == model_column {
+                        let mark = highlighted
+                            && find_column >= 0
+                            && column_indexes.get(index).and_then(Json::as_u64).unwrap_or(index as u64) as i64 == find_column;
+                        if mark {
+                            let label = egui::Label::new(egui::RichText::new(text).color(t.text)).selectable(false);
                             egui::Frame::NONE.fill(t.accent_soft).inner_margin(egui::Margin::symmetric(2, 0)).show(ui, |ui| {
                                 ui.add(label);
                             });
                         } else {
+                            let label = egui::Label::new(egui::RichText::new(text).color(t.cell_text)).selectable(false);
                             ui.add(label);
                         }
                     }
