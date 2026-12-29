@@ -195,7 +195,7 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
             "scripts can't run `draw.inkToMath`: it sends handwriting to the host recognizer, outside the workbook".into(),
         ));
     }
-    if crate::file_access::current().is_some() && !s.math_automation_allowed() {
+    if (crate::file_access::current().is_some() || s.automation_session()) && !s.math_automation_allowed() {
         return Err(EngineError::Other(
             "automation can't run `draw.inkToMath`: the host hasn't granted inference (set GRIDCRAFT_INK_MATH_AUTOMATION=1 to allow it)".into(),
         ));
@@ -227,17 +227,104 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
             return Err(EngineError::MathModelMissing { folder, problem });
         }
     };
-    let latex = normalise_latex(&latex);
+    let model_name = recognizer.model_name();
+    commit_ink_math(s, CMD, source.id, source.anchor, source.line, &latex, &model_name, SENT)
+}
+
+/// Prepares an Ink to Math conversion without recognizing: validates the target, script and
+/// access rules, and rasterises the stroke for a UI worker.
+impl Session {
+    pub fn prepare_ink_math(&self, p: &Json) -> Result<ink_math::InkMathJob> {
+        const CMD: &str = "draw.inkToMath";
+        {
+            let d = self.doc()?;
+            let sheet = d.wb.active_sheet();
+            if d.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
+                return Err(EngineError::Other(PROTECTED.into()));
+            }
+        }
+        if self.in_script() {
+            return Err(EngineError::Other(
+                "scripts can't run `draw.inkToMath`: it sends handwriting to the host recognizer, outside the workbook".into(),
+            ));
+        }
+        if (crate::file_access::current().is_some() || self.automation_session()) && !self.math_automation_allowed() {
+            return Err(EngineError::Other(
+                "automation can't run `draw.inkToMath`: the host hasn't granted inference (set GRIDCRAFT_INK_MATH_AUTOMATION=1 to allow it)".into(),
+            ));
+        }
+        let source = ink_source(self, p, CMD)?;
+        let Some(recognizer) = self.math_recognizer() else {
+            let folder = ink_math::session_model_folder(self);
+            return Err(EngineError::MathRecognizerUnavailable { folder });
+        };
+        let raster = ink_math::rasterise(&source.points).map_err(|e| bad(CMD, e))?;
+        let d = self.doc()?;
+        let sheet = d.wb.active_sheet();
+        let sheet_name = d.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default();
+        Ok(ink_math::InkMathJob {
+            raster,
+            doc: d.uid,
+            sheet,
+            sheet_name,
+            selection: d.selection.clone(),
+            ink_id: source.id,
+            anchor: source.anchor,
+            line: source.line,
+            model_name: recognizer.model_name(),
+        })
+    }
+
+    /// Applies a recognized LaTeX result on the calling (UI) thread after rechecking the active
+    /// workbook, sheet, selection and ink stroke. The removal and insertion stay one undo step.
+    pub fn apply_ink_math(&mut self, job: &ink_math::InkMathJob, latex: &str) -> Result<Json> {
+        const CMD: &str = "draw.inkToMath";
+        let (doc, sheet, sheet_name, selection) = {
+            let d = self.doc()?;
+            let sheet = d.wb.active_sheet();
+            (d.uid, sheet, d.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default(), d.selection.clone())
+        };
+        if doc != job.doc || sheet != job.sheet || sheet_name != job.sheet_name || selection != job.selection {
+            return Err(EngineError::Other("Ink to Math was cancelled because the active workbook, sheet or selection changed".into()));
+        }
+        if let Some(ink) = job.ink_id {
+            let d = self.doc()?;
+            let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+            if !sh.shapes.iter().any(|x| x.id == ink && x.kind == ShapeKind::Ink) {
+                return Err(bad(CMD, "the ink stroke is gone"));
+            }
+        }
+        if self.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
+            return Err(EngineError::Other(PROTECTED.into()));
+        }
+        const SENT: &str = " (the handwriting was sent to the local recognizer)";
+        commit_ink_math(self, CMD, job.ink_id, job.anchor, job.line, latex, &job.model_name, SENT)
+    }
+}
+
+/// Validates the returned LaTeX and turns the source ink into an equation in one undo step.
+#[allow(clippy::too_many_arguments)]
+fn commit_ink_math(
+    s: &mut Session,
+    cmd: &str,
+    removed: Option<u32>,
+    anchor: Anchor,
+    line: Color,
+    raw_latex: &str,
+    model_name: &str,
+    sent: &str,
+) -> Result<Json> {
+    let latex = normalise_latex(raw_latex);
     if latex.is_empty() {
-        return Err(bad(CMD, format!("the handwriting math model didn't recognize an equation in the selected ink{SENT}")));
+        return Err(bad(cmd, format!("the handwriting math model didn't recognize an equation in the selected ink{sent}")));
     }
     if latex.len() > gridcraft_math::MAX_SOURCE_BYTES {
-        return Err(bad(CMD, format!("the recognized equation is longer than {} bytes{SENT}", gridcraft_math::MAX_SOURCE_BYTES)));
+        return Err(bad(cmd, format!("the recognized equation is longer than {} bytes{sent}", gridcraft_math::MAX_SOURCE_BYTES)));
     }
     // Lay it out before editing: a model (or the person's custom fake) can return anything, and
     // the workbook must stay exactly as it was when the source is not an equation.
-    let list = super::equation::lay_out(CMD, &latex).map_err(|e| match e {
-        EngineError::BadParams { cmd, msg } => EngineError::BadParams { cmd, msg: format!("{msg}{SENT}") },
+    let list = super::equation::lay_out(cmd, &latex).map_err(|e| match e {
+        EngineError::BadParams { cmd, msg } => EngineError::BadParams { cmd, msg: format!("{msg}{sent}") },
         other => other,
     })?;
     let (width, height) = super::equation::frame_for(&list, (super::equation::DEFAULT_SIZE_PT * super::equation::PX_PER_PT) as f32);
@@ -246,21 +333,19 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
     let mut equation = Shape {
         id,
         kind: ShapeKind::Equation,
-        anchor: Anchor { cell: source.anchor.cell, dx: source.anchor.dx, dy: source.anchor.dy, width, height, mode: AnchorMode::MoveOnly },
+        anchor: Anchor { cell: anchor.cell, dx: anchor.dx, dy: anchor.dy, width, height, mode: AnchorMode::MoveOnly },
         fill: Color::Auto,
-        line: source.line,
+        line,
         text: latex.clone(),
         format: Default::default(),
         math: Default::default(),
         rotation: 0.0,
     };
     equation.math.refresh(&latex);
-    let removed = source.id;
-    let model_name = recognizer.model_name();
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         if let Some(ink) = removed {
-            let idx = sh.shapes.iter().position(|x| x.id == ink && x.kind == ShapeKind::Ink).ok_or_else(|| bad(CMD, "the ink stroke is gone"))?;
+            let idx = sh.shapes.iter().position(|x| x.id == ink && x.kind == ShapeKind::Ink).ok_or_else(|| bad(cmd, "the ink stroke is gone"))?;
             sh.shapes.remove(idx);
         }
         sh.shapes.push(equation);

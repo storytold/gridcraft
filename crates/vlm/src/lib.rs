@@ -45,6 +45,9 @@ pub fn model_dir(root: Option<&Path>) -> Option<PathBuf> {
 /// model folder for the model panel. `default` is the host's `models` folder; a headless caller
 /// passes `None` so only an explicit `GRIDCRAFT_INK_MATH_MODEL_DIR` opts in to inference.
 pub fn install_default(session: &mut Session, default: Option<PathBuf>) {
+    // Headless/embedded hosts call this: mark the session as automation-driven so the inference
+    // grant still applies when file-access confinement has no roots.
+    session.set_automation_session(true);
     let from_env = model_dir_from_env().is_some();
     let root = model_root(default);
     if session.math_model_dir().is_none() {
@@ -155,14 +158,21 @@ impl VlmMath {
 }
 
 impl VlmMath {
+    // gridcraft-vlm is native-only; the web host installs no recognizer.
+    #[allow(clippy::disallowed_methods)]
     fn recognize_with_budget(&self, ink: &InkRaster, budget: Option<Duration>) -> Result<String, MathRecognizeError> {
+        let started = web_time::Instant::now();
         let status = self.verify();
         if !status.ready {
             return Err(MathRecognizeError::ModelNotReady { folder: status.folder_display(), problem: status.problem_text() });
         }
         let png = ink.to_png().map_err(|error| MathRecognizeError::Refused(error.into()))?;
         let request = VisionRequest { image: &png, media_type: "image/png", prompt: MATH_PROMPT };
-        let client: Arc<dyn HttpClient> = Arc::new(LoopbackClient { budget });
+        let remaining = budget.map(|budget| budget.saturating_sub(started.elapsed()));
+        if remaining.is_some_and(|budget| budget.is_zero()) {
+            return Err(MathRecognizeError::Refused("the macro deadline expired while preparing the handwriting; it was not sent".into()));
+        }
+        let client: Arc<dyn HttpClient> = Arc::new(LoopbackClient { budget: remaining });
         let vision = OpenAiVision::with_client(self.local.endpoint(), None, self.local.model(), client);
         map_vlm_error(self.local.endpoint(), self.local.dir(), vision.recognize(&request))
     }
@@ -354,6 +364,14 @@ mod tests {
         let local = LocalVlm::new(manifest, &root, endpoint, "Tiny", client.clone()).expect("local adapter");
         let vlm = VlmMath { local };
         assert!(vlm.status().ready, "the model starts ready");
+
+        // Preparation consumes a tiny budget: refuse with a deadline error before contacting the
+        // server rather than starting a request after the macro deadline.
+        let tiny = vlm
+            .recognize_within(&InkRaster { width: 8, height: 8, luma: vec![255; 64] }, Some(Duration::from_nanos(1)))
+            .expect_err("the tiny budget is exhausted by preparation");
+        let MathRecognizeError::Refused(message) = tiny else { panic!("{tiny:?}") };
+        assert!(message.contains("deadline"), "{message}");
 
         // Removing a file between status() and a direct recognize() must not be missed.
         std::fs::remove_file(dir.join("model.gguf")).expect("remove model file");

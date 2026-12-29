@@ -222,6 +222,93 @@ mod tests {
         &app.session.active().unwrap().wb.active().unwrap().shapes
     }
 
+    fn finish_math(app: &mut SheetApp) {
+        for _ in 0..600 {
+            app.poll_math_pending();
+            if app.math_pending.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the Ink to Math worker did not finish");
+    }
+
+    struct Blocking {
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl MathRecognizer for Blocking {
+        fn model_name(&self) -> String {
+            "Blocking".into()
+        }
+        fn status(&self) -> MathModelStatus {
+            MathModelStatus::ready("Blocking", None)
+        }
+        fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+            let _ = self.entered.send(());
+            self.release.lock().unwrap().recv().map_err(|_| MathRecognizeError::Refused("released".into()))?;
+            Ok("x + y".into())
+        }
+    }
+
+    fn blocking_services() -> (crate::Services, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let services = crate::Services {
+            math_recognizer: Some(std::sync::Arc::new(Blocking { entered: entered_tx, release: std::sync::Mutex::new(release_rx) })),
+            ..Default::default()
+        };
+        (services, entered_rx, release_tx)
+    }
+
+    #[test]
+    fn menu_ink_to_math_recognizes_off_the_ui_thread_and_applies_the_result() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let ink =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let (services, entered, release) = blocking_services();
+        let mut app = SheetApp::new(session, services);
+        app.select_object_id(Some(ink));
+
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        assert!(app.math_pending.is_some(), "recognition runs on a worker instead of blocking the UI thread");
+        assert_eq!(sheet_shapes(&app).len(), 1, "no workbook edit happens while recognition is running");
+        entered.recv_timeout(std::time::Duration::from_secs(2)).expect("worker entered recognition");
+        release.send(()).unwrap();
+        finish_math(&mut app);
+
+        let shapes = sheet_shapes(&app);
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(shapes[0].kind, ShapeKind::Equation);
+        assert_eq!(shapes[0].text, "x + y");
+    }
+
+    #[test]
+    fn menu_ink_to_math_discards_a_result_after_the_selection_changes() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let first =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let second = session.execute("draw.stroke", json!({"points": [[200.0, 20.0], [280.0, 30.0], [320.0, 50.0]]})).unwrap()["shape"]
+            .as_u64()
+            .unwrap() as u32;
+        let (services, entered, release) = blocking_services();
+        let mut app = SheetApp::new(session, services);
+        app.select_object_id(Some(first));
+
+        app.run_or_alert("draw.inkToMath", json!({"id": first}));
+        entered.recv_timeout(std::time::Duration::from_secs(2)).expect("worker entered recognition");
+        app.select_object_id(Some(second));
+        release.send(()).unwrap();
+        finish_math(&mut app);
+
+        assert!(app.message.as_ref().is_some_and(|(_, m)| m.contains("cancelled")), "{:?}", app.message);
+        let shapes = sheet_shapes(&app);
+        assert_eq!(shapes.len(), 2, "the stale result changes nothing");
+        assert!(shapes.iter().all(|s| s.kind == ShapeKind::Ink));
+    }
+
     #[test]
     fn ink_to_math_is_offered_only_for_a_selected_ink_stroke() {
         let mut session = gridcraft_engine::Session::new();

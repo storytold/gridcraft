@@ -582,6 +582,9 @@ pub struct Session {
     /// default; a host grants it explicitly (`GRIDCRAFT_INK_MATH_MODEL_DIR` for headless,
     /// `GRIDCRAFT_INK_MATH_AUTOMATION` for the desktop window).
     pub(crate) math_automation_allowed: bool,
+    /// Whether this session is driven by automation (headless/embedded MCP), so the inference
+    /// grant applies even without file-access roots.
+    pub(crate) automation_session: bool,
     /// Remaining time in the active macro step, for commands that can honour a deadline.
     pub(crate) math_deadline_ms: Option<f64>,
     /// How many stored scripts (`automate.runScript`) are currently executing; nested commands

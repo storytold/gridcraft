@@ -48,6 +48,7 @@ impl SheetApp {
             backstage: None,
             message: None,
             toast: None,
+            math_pending: None,
             notice: None,
             services,
             printing: Default::default(),
@@ -171,6 +172,10 @@ impl SheetApp {
         updates_ui::tick(self, ctx);
         // Files read asynchronously (web file picker, dropped files).
         self.poll_async_opens();
+        self.poll_math_pending();
+        if self.math_pending.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         self.autosave(ctx);
         self.update_title(ctx);
         self.request_hidden_paint(ctx);

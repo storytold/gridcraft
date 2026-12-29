@@ -81,17 +81,7 @@ impl SheetApp {
         }
         let r = match self.session.execute(id, params) {
             Ok(result) => Ok(result),
-            Err(error) => {
-                let math_panel = match &error {
-                    gridcraft_engine::EngineError::MathModelMissing { folder, problem } => Some(json!({"folder": folder, "reason": problem})),
-                    gridcraft_engine::EngineError::MathRecognizerUnavailable { folder } => Some(json!({
-                        "folder": folder,
-                        "reason": "This host has no local handwriting math recognizer installed, so Ink to Math can't convert ink here."
-                    })),
-                    _ => None,
-                };
-                Err(CommandError { message: error.to_string(), math_panel })
-            }
+            Err(error) => Err(command_error(error)),
         };
         if let Some(from) = zoom_from {
             crate::grid::Trace::keep_through_zoom(self, from);
@@ -174,6 +164,46 @@ impl SheetApp {
                 map.insert("id".into(), json!(ink));
             }
         }
+        // Desktop Ink to Math runs recognition on a worker so the window keeps repainting; the
+        // prepared target is rechecked on the UI thread when the result arrives.
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == "draw.inkToMath"
+            && params.get("id").is_some_and(|v| !v.is_null())
+            && params.get("points").is_none_or(Json::is_null)
+            && self.services.math_recognizer.is_some()
+        {
+            if self.math_pending.is_some() {
+                self.alert(self.ui.language.tr("Ink to Math is already running.").to_string());
+                return;
+            }
+            let Some(recognizer) = self.services.math_recognizer.clone() else { return };
+            match self.session.prepare_ink_math(&params) {
+                Ok(job) => {
+                    let raster = job.raster().clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let result = {
+                            let status = recognizer.status();
+                            if status.ready {
+                                recognizer.recognize_within(&raster, None)
+                            } else {
+                                Err(gridcraft_engine::ink_math::MathRecognizeError::ModelNotReady {
+                                    folder: status.folder_display(),
+                                    problem: status.problem_text(),
+                                })
+                            }
+                        };
+                        let _ = tx.send(result);
+                    });
+                    self.math_pending = Some(crate::MathPending { job, rx, selected_ink: self.selected_ink() });
+                    return;
+                }
+                Err(error) => {
+                    self.show_command_error(id, command_error(error));
+                    return;
+                }
+            }
+        }
         // Menu-style Export as PDF with no file named: ask where to save, like Save As does.
         // Programmatic callers use `run` and keep getting the PDF bytes back.
         if id == "file.exportPdf" && self.services.pick_save.is_some() && params.get("path").and_then(Json::as_str).is_none_or(str::is_empty) {
@@ -207,17 +237,65 @@ impl SheetApp {
             return;
         }
         match self.run_result(id, params) {
-            // A refused cell draft already shows its own message (with the rule's title).
-            Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e.message) => {}
-            // Only a menu-style call opens the Ink to Math model panel; programmatic `run` keeps
-            // the typed error without changing the active dialog.
-            Err(e) if id == "draw.inkToMath" && e.math_panel.is_some() => {
-                if let Some(panel) = e.math_panel {
-                    self.open_dialog("inkMathModel", panel);
+            Ok(_) => {}
+            Err(e) => self.show_command_error(id, e),
+        }
+    }
+
+    fn show_command_error(&mut self, id: &str, e: CommandError) {
+        // A refused cell draft already shows its own message (with the rule's title).
+        if self.message.as_ref().is_some_and(|(_, m)| *m == e.message) {
+            return;
+        }
+        // Only a menu-style call opens the Ink to Math model panel; programmatic `run` keeps
+        // the typed error without changing the active dialog.
+        if id == "draw.inkToMath" && e.math_panel.is_some() {
+            if let Some(panel) = e.math_panel {
+                self.open_dialog("inkMathModel", panel);
+            }
+            return;
+        }
+        self.alert(e.message);
+    }
+
+    /// Polls a background Ink to Math recognition. Completion runs on the UI thread and the
+    /// engine rechecks the prepared workbook, sheet, selection and ink target before editing.
+    pub(crate) fn poll_math_pending(&mut self) {
+        let result = match self.math_pending.as_ref().map(|pending| pending.rx.try_recv()) {
+            None => return,
+            Some(Ok(result)) => result,
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => return,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.math_pending = None;
+                self.alert(self.ui.language.tr("Ink to Math failed: the recognition worker stopped unexpectedly.").to_string());
+                return;
+            }
+        };
+        let Some(pending) = self.math_pending.take() else { return };
+        self.finish_math_pending(pending, result);
+    }
+
+    fn finish_math_pending(&mut self, pending: crate::MathPending, result: Result<String, gridcraft_engine::ink_math::MathRecognizeError>) {
+        use gridcraft_engine::ink_math::MathRecognizeError;
+        match result {
+            Ok(latex) => {
+                if pending.selected_ink.is_some() && self.selected_ink() != pending.selected_ink {
+                    self.alert("Ink to Math was cancelled because the selection changed".into());
+                    return;
+                }
+                if let Err(error) = self.session.apply_ink_math(&pending.job, &latex) {
+                    self.show_command_error("draw.inkToMath", command_error(error));
                 }
             }
-            Err(e) => self.alert(e.message),
-            Ok(_) => {}
+            Err(MathRecognizeError::ModelNotReady { folder, problem }) => {
+                self.open_dialog("inkMathModel", json!({"folder": folder, "reason": problem}));
+            }
+            Err(MathRecognizeError::Unavailable(message)) => {
+                self.alert(format!("the handwriting math recognizer is unavailable: {message}"));
+            }
+            Err(MathRecognizeError::Refused(message)) => {
+                self.alert(format!("the handwriting math model couldn't read the ink: {message}"));
+            }
         }
     }
 
@@ -625,6 +703,18 @@ impl SheetApp {
 struct CommandError {
     message: String,
     math_panel: Option<Json>,
+}
+
+fn command_error(error: gridcraft_engine::EngineError) -> CommandError {
+    let math_panel = match &error {
+        gridcraft_engine::EngineError::MathModelMissing { folder, problem } => Some(json!({"folder": folder, "reason": problem})),
+        gridcraft_engine::EngineError::MathRecognizerUnavailable { folder } => Some(json!({
+            "folder": folder,
+            "reason": "This host has no local handwriting math recognizer installed, so Ink to Math can't convert ink here."
+        })),
+        _ => None,
+    };
+    CommandError { message: error.to_string(), math_panel }
 }
 
 impl CommandError {

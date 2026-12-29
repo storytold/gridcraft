@@ -39,6 +39,28 @@ impl std::fmt::Debug for InkRaster {
     }
 }
 
+/// A prepared Ink to Math conversion: the raster for a host worker, plus the target identity
+/// that must still match when the result is applied on the UI thread.
+#[derive(Clone, Debug)]
+pub struct InkMathJob {
+    pub(crate) raster: InkRaster,
+    pub(crate) doc: u64,
+    pub(crate) sheet: usize,
+    pub(crate) sheet_name: String,
+    pub(crate) selection: crate::Selection,
+    pub(crate) ink_id: Option<u32>,
+    pub(crate) anchor: gridcraft_model::Anchor,
+    pub(crate) line: gridcraft_model::Color,
+    pub(crate) model_name: String,
+}
+
+impl InkMathJob {
+    /// The raster to recognize off the UI thread.
+    pub fn raster(&self) -> &InkRaster {
+        &self.raster
+    }
+}
+
 impl InkRaster {
     /// PNG bytes for a vision adapter. The adapter checks the magic and media type itself; this
     /// only encodes the grayscale paper-and-ink image it was given.
@@ -262,6 +284,17 @@ impl Session {
     /// Whether confined automation may run Ink to Math inference.
     pub(crate) fn math_automation_allowed(&self) -> bool {
         self.math_automation_allowed
+    }
+
+    /// Marks this session as automation-driven (for example a rootless embedded MCP session),
+    /// so Ink to Math requires the host inference grant even without file-access roots.
+    pub fn set_automation_session(&mut self, automation: bool) {
+        self.automation_session = automation;
+    }
+
+    /// Whether this session is automation-driven.
+    pub(crate) fn automation_session(&self) -> bool {
+        self.automation_session
     }
 
     /// Whether a stored script is currently executing.

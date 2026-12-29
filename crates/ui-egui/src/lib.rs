@@ -251,6 +251,13 @@ pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::Autom
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
 
+/// A background Ink to Math recognition job; its result is applied on the UI thread.
+pub(crate) struct MathPending {
+    pub(crate) job: gridcraft_engine::ink_math::InkMathJob,
+    pub(crate) rx: std::sync::mpsc::Receiver<Result<String, gridcraft_engine::ink_math::MathRecognizeError>>,
+    pub(crate) selected_ink: Option<u32>,
+}
+
 pub struct SheetApp {
     pub session: Session,
     pub ui: UiState,
@@ -266,6 +273,8 @@ pub struct SheetApp {
     pub backstage: Option<backstage::Backstage>,
     pub message: Option<(String, String)>,
     pub toast: Option<(String, f64)>,
+    /// A running Ink to Math recognition worker; completion applies on the UI thread.
+    pub(crate) math_pending: Option<MathPending>,
     /// Dismissible info bar under the ribbon (open-time notices).
     pub notice: Option<Notice>,
     pub services: Services,

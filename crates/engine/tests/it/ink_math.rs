@@ -61,6 +61,21 @@ fn draw_ink(session: &mut Session) -> u32 {
 }
 
 #[test]
+fn a_rootless_automation_session_needs_the_inference_grant() {
+    let mut session = workbook();
+    let id = draw_ink(&mut session);
+    install_fake(&mut session, "x + y");
+    session.set_automation_session(true);
+    let before = workbook_json(&session);
+    let err = session.execute("draw.inkToMath", json!({"id": id})).unwrap_err().to_string();
+    assert!(err.contains("hasn't granted inference"), "{err}");
+    assert_eq!(workbook_json(&session), before);
+    session.set_math_automation_allowed(true);
+    let r = session.execute("draw.inkToMath", json!({"id": id})).unwrap();
+    assert_eq!(r["latex"], "x + y");
+}
+
+#[test]
 fn confined_automation_needs_an_explicit_inference_grant() {
     let dir = tempfile::tempdir().unwrap();
     let roots = gridcraft_engine::file_access::AutomationRoots::new(Some(dir.path()), None).unwrap();
