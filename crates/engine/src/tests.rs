@@ -8807,7 +8807,7 @@ fn rebase_applies_a_remote_row_insertion_to_the_group_snapshot() {
             sh.rows.insert(2, info);
         }
     }
-    let change = SheetLineChange { uid: old.sheets[0].uid.get(), rows: LineDiff { old_to_new: vec![Some(1), Some(2)] }, cols: LineDiff::default() };
+    let change = SheetLineChange { uid: old.sheets[0].uid.get(), rows: LineDiff::new(vec![Some(1), Some(2)]), cols: LineDiff::default() };
     let mut groups = vec![OpenGroup {
         id: 1,
         doc,

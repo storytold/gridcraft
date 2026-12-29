@@ -104,25 +104,56 @@ pub struct Refreshed {
 pub struct LineDiff {
     /// Old explicit position -> new position; `None` when the line was deleted.
     pub old_to_new: Vec<Option<u32>>,
+    /// Whether every old line kept its position (cached: the rebase asks often).
+    pub identity: bool,
 }
 
 impl LineDiff {
-    fn between(old: &Line, new: &Line) -> LineDiff {
-        LineDiff { old_to_new: old.ids.iter().map(|id| new.ix.get(id).copied()).collect() }
+    /// A diff from explicit old positions to their new positions.
+    pub fn new(old_to_new: Vec<Option<u32>>) -> LineDiff {
+        let identity = old_to_new.iter().enumerate().all(|(i, m)| *m == Some(i as u32));
+        LineDiff { old_to_new, identity }
     }
 
-    /// The new position of old position `p`, if that line still exists.
+    fn between(old: &Line, new: &Line) -> LineDiff {
+        // Only materialized lines carry an identity; a position neither sheet materialized keeps
+        // its place (see [`LineDiff::map`]).
+        LineDiff::new(old.ids.iter().map(|id| new.ix.get(id).copied()).collect())
+    }
+
+    /// The new position of old position `p`.
+    ///
+    /// `None` means the line was deleted. A position neither sheet materialized keeps its
+    /// place: it is an implicit line, not a deleted one.
     pub fn map(&self, p: u32) -> Option<u32> {
-        if self.is_identity() {
+        if self.identity {
             return Some(p);
         }
-        self.old_to_new.get(p as usize).copied().flatten()
+        match self.old_to_new.get(p as usize) {
+            Some(m) => *m,
+            None => Some(p),
+        }
     }
 
     /// Whether every old line is at the same position in the new sheet.
     pub fn is_identity(&self) -> bool {
-        self.old_to_new.iter().enumerate().all(|(i, m)| *m == Some(i as u32))
+        self.identity
     }
+}
+
+/// The line identity changes between two projections of the same sheets.
+fn line_changes_between(old_proj: &[SheetIds], proj: &[SheetIds], sheets: &[Arc<gridcraft_model::Sheet>]) -> Vec<SheetLineChange> {
+    let mut out = Vec::new();
+    for (ni, p) in proj.iter().enumerate() {
+        let Some(op) = old_proj.iter().find(|o| o.id == p.id) else { continue };
+        let rows = LineDiff::between(&op.rows, &p.rows);
+        let cols = LineDiff::between(&op.cols, &p.cols);
+        if !rows.is_identity() || !cols.is_identity() {
+            let uid = sheets.get(ni).map(|s| s.uid.get()).unwrap_or(0);
+            out.push(SheetLineChange { uid, rows, cols });
+        }
+    }
+    out
 }
 
 /// Remote row/column changes for one sheet, keyed by the sheet's runtime uid.
@@ -1726,9 +1757,12 @@ impl Replica {
         };
         drop(txn);
         if normal_changed {
+            // The rebuild replaces the projection: keep the line identity changes it implies.
+            let old_proj = self.proj.clone();
             let wb = self.build_all(cur);
+            let line_changes = line_changes_between(&old_proj, &self.proj, &wb.sheets);
             self.base = Some(Arc::new(wb.clone()));
-            return Ok(Some(Refreshed { wb, changed: vec![], structural: true, chat: ch.chat, line_changes: vec![] }));
+            return Ok(Some(Refreshed { wb, changed: vec![], structural: true, chat: ch.chat, line_changes }));
         }
         let txn = doc.transact();
         let mut wb: Workbook = (**cur).clone();
@@ -1840,15 +1874,7 @@ impl Replica {
             }
             taken.insert(name.to_lowercase());
         }
-        let mut line_changes = Vec::new();
-        for (ni, p) in proj.iter().enumerate() {
-            let Some(op) = old_proj.iter().find(|o| o.id == p.id) else { continue };
-            let rows = LineDiff::between(&op.rows, &p.rows);
-            let cols = LineDiff::between(&op.cols, &p.cols);
-            if !rows.is_identity() || !cols.is_identity() {
-                line_changes.push(SheetLineChange { uid: sheets[ni].uid.get(), rows, cols });
-            }
-        }
+        let line_changes = line_changes_between(&old_proj, &proj, &sheets);
         let active_id = self.proj.get(cur.active_sheet.get()).map(|p| p.id.clone());
         wb.sheets = sheets;
         wb.active_sheet.set(active_id.and_then(|a| proj.iter().position(|p| p.id == a)).unwrap_or(0).min(wb.sheets.len().saturating_sub(1)));

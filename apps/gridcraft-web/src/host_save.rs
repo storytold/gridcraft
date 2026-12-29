@@ -27,7 +27,11 @@ pub fn sync_saved(saved: &[String], app: &mut SheetApp) {
     if let Some(name) = saved.iter().rev().find(|name| is_workbook(name))
         && let Some(doc) = app.session.active_mut()
     {
-        doc.saved = doc.wb.clone();
+        // The receipt names a file the host saved: only the snapshot that was exported is saved,
+        // so an edit made after the export is still unsaved.
+        let exported = doc.exported.as_ref().filter(|(n, _)| n == name).map(|(_, wb)| wb.clone());
+        doc.saved = exported.unwrap_or_else(|| doc.wb.clone());
+        doc.exported = None;
         if doc.path.is_none() {
             doc.title = name.clone();
         }

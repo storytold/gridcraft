@@ -456,16 +456,24 @@ fn download_with_callback(name: &str, bytes: &[u8], done: Option<Box<dyn FnOnce(
         let name_owned = name.to_string();
         // Anything but the user cancelling (no user gesture, a denied permission, a failed write)
         // falls back to an ordinary download, so a save never fails silently.
-        let fallback = move |bytes: &[u8]| {
+        let fallback = move |bytes: &[u8]| -> bool {
             match web_sys::window() {
                 Some(w) => match trigger_anchor_download(&w, &name_owned, bytes) {
-                    Ok(()) => log::info!("download fallback started; awaiting external confirmation"),
-                    Err(e) => log::error!("download fallback failed: {e}"),
+                    Ok(()) => {
+                        // An anchor click only starts a browser download: the person confirms that
+                        // they saved the file before the workbook counts as saved.
+                        confirm_saved(&w)
+                    }
+                    Err(e) => {
+                        log::error!("download fallback failed: {e}");
+                        false
+                    }
                 },
-                None => log::error!("download fallback failed: no window"),
+                None => {
+                    log::error!("download fallback failed: no window");
+                    false
+                }
             }
-            // An anchor click only starts a browser download; it does not confirm a saved file.
-            false
         };
         wasm_bindgen_futures::spawn_local(async move {
             let mut done = done;
@@ -501,9 +509,10 @@ fn download_with_callback(name: &str, bytes: &[u8], done: Option<Box<dyn FnOnce(
     // Fallback for browsers without showSaveFilePicker (e.g. Firefox, Safari):
     match trigger_anchor_download(&window, name, bytes) {
         Ok(()) => {
+            let confirmed = confirm_saved(&window);
             if let Some(done) = done {
-                // An anchor click only starts a browser download, it does not confirm the file.
-                done(false);
+                // An anchor click only starts a browser download: the person confirms the save.
+                done(confirmed);
             }
             Ok(())
         }
@@ -512,6 +521,17 @@ fn download_with_callback(name: &str, bytes: &[u8], done: Option<Box<dyn FnOnce(
                 done(false);
             }
             Err(e)
+        }
+    }
+}
+
+/// Asks the person to confirm that the downloaded file was saved.
+fn confirm_saved(window: &web_sys::Window) -> bool {
+    match window.confirm_with_message("The workbook was downloaded. Confirm that you saved the file.") {
+        Ok(yes) => yes,
+        Err(e) => {
+            log::error!("couldn't ask for the download confirmation: {e:?}");
+            false
         }
     }
 }

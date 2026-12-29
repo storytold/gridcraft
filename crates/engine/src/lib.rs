@@ -108,11 +108,43 @@ fn remap_sheet_lines(sh: &mut gridcraft_model::Sheet, change: &gridcraft_collab:
     let rows = &change.rows;
     let cols = &change.cols;
     let map_cell = |c: CellRef| -> Option<CellRef> { Some(CellRef::new(rows.map(c.row)?, cols.map(c.col)?)) };
-    let map_range = |r: RangeRef| -> Option<RangeRef> {
-        let a = map_cell(r.start)?;
-        let b = map_cell(r.end)?;
-        (a.row <= b.row && a.col <= b.col).then(|| RangeRef::new(a, b))
+    // The lines a range covers, mapped to their new places: a moved line can split a range into
+    // several runs, and a deleted one leaves a hole.
+    let map_runs = |diff: &gridcraft_collab::LineDiff, a: u32, b: u32| -> Vec<(u32, u32)> {
+        let mut images: Vec<u32> = Vec::new();
+        let mut i = a;
+        loop {
+            if let Some(n) = diff.map(i) {
+                images.push(n);
+            }
+            if i == b || i == u32::MAX {
+                break;
+            }
+            i += 1;
+        }
+        images.sort_unstable();
+        images.dedup();
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for n in images {
+            match runs.last_mut() {
+                Some((_, e)) if n == *e + 1 => *e = n,
+                _ => runs.push((n, n)),
+            }
+        }
+        runs
     };
+    let map_ranges = |r: RangeRef| -> Vec<RangeRef> {
+        let rr = map_runs(rows, r.start.row, r.end.row);
+        let cc = map_runs(cols, r.start.col, r.end.col);
+        let mut out = Vec::new();
+        for (r0, r1) in &rr {
+            for (c0, c1) in &cc {
+                out.push(RangeRef::new(CellRef::new(*r0, *c0), CellRef::new(*r1, *c1)));
+            }
+        }
+        out
+    };
+    let map_range = |r: RangeRef| -> Option<RangeRef> { map_ranges(r).into_iter().next() };
     // Cells.
     let cells: Vec<(CellRef, gridcraft_model::Cell)> = sh.cells.iter().map(|(p, c)| (p, c.clone())).collect();
     sh.cells = Default::default();
@@ -133,15 +165,18 @@ fn remap_sheet_lines(sh: &mut gridcraft_model::Sheet, change: &gridcraft_collab:
     // Ranges: merges, conditional formats, validations, edit ranges, auto-filter.
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m)).filter(|m| !m.is_single()).collect();
     for cf in sh.cond_formats.iter_mut() {
-        cf.ranges = cf.ranges.iter().filter_map(|r| map_range(*r)).collect();
+        let before = std::mem::take(&mut cf.ranges);
+        cf.ranges = before.iter().flat_map(|r| map_ranges(*r)).collect();
     }
     sh.cond_formats.retain(|cf| !cf.ranges.is_empty());
     for dv in sh.validations.iter_mut() {
-        dv.ranges = dv.ranges.iter().filter_map(|r| map_range(*r)).collect();
+        let before = std::mem::take(&mut dv.ranges);
+        dv.ranges = before.iter().flat_map(|r| map_ranges(*r)).collect();
     }
     sh.validations.retain(|dv| !dv.ranges.is_empty());
     for er in sh.edit_ranges.iter_mut() {
-        er.ranges = er.ranges.iter().filter_map(|r| map_range(*r)).collect();
+        let before = std::mem::take(&mut er.ranges);
+        er.ranges = before.iter().flat_map(|r| map_ranges(*r)).collect();
     }
     sh.edit_ranges.retain(|er| !er.ranges.is_empty());
     if let Some(af) = sh.autofilter.as_mut() {
@@ -202,8 +237,11 @@ fn remap_sheet_lines(sh: &mut gridcraft_model::Sheet, change: &gridcraft_collab:
     sh.comments = std::mem::take(&mut sh.comments).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
     sh.hyperlinks = std::mem::take(&mut sh.hyperlinks).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
     sh.cell_pictures = std::mem::take(&mut sh.cell_pictures).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
-    // Floating objects follow their anchor cell.
+    // Floating objects follow their anchor cell; absolute ones stay where they are.
     for a in sh.object_anchors_mut() {
+        if a.mode == gridcraft_model::AnchorMode::Absolute {
+            continue;
+        }
         a.cell = CellRef::new(rows.map(a.cell.row).unwrap_or(a.cell.row), cols.map(a.cell.col).unwrap_or(a.cell.col));
     }
     sh.sparklines.retain_mut(|sp| match map_cell(sp.cell) {
@@ -617,6 +655,9 @@ pub struct DocState {
     pub redo: Vec<HistoryEntry>,
     pub path: Option<String>,
     pub saved: Arc<Workbook>,
+    /// The workbook snapshot a file export produced (name and snapshot): a host receipt marks
+    /// that snapshot saved, so edits made after the export stay unsaved.
+    pub exported: Option<(String, Arc<Workbook>)>,
     pub revision: u64,
     /// Identifies this open workbook for the rest of the session: it never changes while the
     /// workbook is open (saving, renaming, reordering) and is never reused for another one.
@@ -787,6 +828,7 @@ impl DocState {
             sel.expand_merges(sh);
         }
         DocState {
+            exported: None,
             saved: wb.clone(),
             wb,
             calc,
