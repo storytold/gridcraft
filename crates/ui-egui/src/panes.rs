@@ -720,10 +720,11 @@ fn fresh_draft_f32(ui: &mut Ui, draft: egui::Id, stored: f32) -> Option<f32> {
     match (v, base) {
         (Some(v), Some(base)) if base == stored => Some(v),
         (Some(_), Some(_)) => {
+            // Keep any Escape cancellation: an external update during the drag must not let the
+            // release commit a newly created draft.
             ui.data_mut(|d| {
                 d.remove::<f32>(draft);
                 d.remove::<f32>(draft_base(draft));
-                d.remove_temp::<bool>(draft_cancel(draft));
             });
             None
         }
@@ -807,10 +808,11 @@ fn fresh_angle_draft_i32(ui: &mut Ui, draft: egui::Id, stored: f32) -> Option<i3
     match (v, base) {
         (Some(v), Some(base)) if base == stored => Some(v),
         (Some(_), Some(_)) => {
+            // Keep any Escape cancellation: an external update during the drag must not let the
+            // release commit a newly created draft.
             ui.data_mut(|d| {
                 d.remove::<i32>(draft);
                 d.remove::<f32>(draft_base(draft));
-                d.remove_temp::<bool>(draft_cancel(draft));
             });
             None
         }
@@ -1143,7 +1145,7 @@ mod tests {
         let drag = |angle: bool, escape: bool| -> (Option<f32>, Option<f32>) {
             let ctx = egui::Context::default();
             let draft = egui::Id::unique(("escape_drag_test", angle));
-            let frame = |events: Vec<Event>| -> Option<f32> {
+            let frame = |events: Vec<Event>, stored: f32| -> Option<f32> {
                 let raw =
                     egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 200.0))), events, ..Default::default() };
                 let mut out = None;
@@ -1151,9 +1153,9 @@ mod tests {
                     let rect = egui::Rect::from_min_size(pos2(20.0, 20.0), vec2(140.0, 24.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                         out = if angle {
-                            drag_commit_i32(ui, draft, 6.0, -90..=90, "Rotation X ".into(), "°")
+                            drag_commit_i32(ui, draft, stored, -90..=90, "Rotation X ".into(), "°")
                         } else {
-                            drag_commit_f32(ui, draft, 6.0, 0.0..=400.0, "Depth ".into(), " pt")
+                            drag_commit_f32(ui, draft, stored, 0.0..=400.0, "Depth ".into(), " pt")
                         };
                     });
                 });
@@ -1162,27 +1164,31 @@ mod tests {
             };
             let start = pos2(30.0, 32.0);
             let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-            frame(vec![]);
-            frame(vec![Event::PointerMoved(start)]);
-            frame(vec![button(start, true)]);
-            frame(vec![Event::PointerMoved(start + vec2(60.0, 0.0))]);
+            frame(vec![], 6.0);
+            frame(vec![Event::PointerMoved(start)], 6.0);
+            frame(vec![button(start, true)], 6.0);
+            frame(vec![Event::PointerMoved(start + vec2(60.0, 0.0))], 6.0);
             if escape {
-                frame(vec![Event::Key { key: Key::Escape, pressed: true, physical_key: None, repeat: false, modifiers: Modifiers::NONE }]);
-                frame(vec![Event::PointerMoved(start + vec2(70.0, 0.0))]);
+                frame(vec![Event::Key { key: Key::Escape, pressed: true, physical_key: None, repeat: false, modifiers: Modifiers::NONE }], 6.0);
+                // An external update changes the stored value while the button is still held: the
+                // pending draft is invalidated, but the Escape cancellation must survive it.
+                frame(vec![Event::PointerMoved(start + vec2(65.0, 0.0))], 7.0);
+                frame(vec![Event::PointerMoved(start + vec2(70.0, 0.0))], 7.0);
             }
-            let released = frame(vec![button(start + vec2(70.0, 0.0), false)]);
-            frame(vec![]);
+            let stored = if escape { 7.0 } else { 6.0 };
+            let released = frame(vec![button(start + vec2(70.0, 0.0), false)], stored);
+            frame(vec![], stored);
             // A later, unescaped drag commits normally.
-            frame(vec![Event::PointerMoved(start)]);
-            frame(vec![button(start, true)]);
-            frame(vec![Event::PointerMoved(start + vec2(60.0, 0.0))]);
-            let next = frame(vec![button(start + vec2(60.0, 0.0), false)]);
+            frame(vec![Event::PointerMoved(start)], stored);
+            frame(vec![button(start, true)], stored);
+            frame(vec![Event::PointerMoved(start + vec2(60.0, 0.0))], stored);
+            let next = frame(vec![button(start + vec2(60.0, 0.0), false)], stored);
             (released, next)
         };
         for angle in [false, true] {
             let (escaped, next) = drag(angle, true);
             assert_eq!(escaped, None, "Escape while the button is held cancels the release commit (angle={angle})");
-            assert!(next.is_some(), "the next drag commits normally (angle={angle})");
+            assert!(next.is_some_and(|v| v != 7.0), "the next drag commits normally (angle={angle}): {next:?}");
         }
         let (normal, _) = drag(false, false);
         assert!(normal.is_some(), "a drag without Escape commits on release");
