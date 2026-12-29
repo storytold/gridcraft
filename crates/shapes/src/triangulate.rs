@@ -121,7 +121,12 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
             stitched.push(back);
             outline.splice(at + 1..at + 1, stitched);
         }
-        ear_clip(&points, &outline, eps, true)
+        ear_clip(&points, &outline, eps, true).or_else(|| {
+            // A relaxed clip can succeed where the strict one is blocked by a hole vertex sitting
+            // on an ear edge; it is only accepted when the triangles neither cover a hole nor
+            // exceed the region's area.
+            ear_clip(&points, &outline, eps, false).filter(|tris| region_matches_holes(&points, outer.len(), &rings, tris, eps))
+        })
     };
     // Bridge order and target choice change how zero-width slits meet at shared vertices; try the
     // natural order, its reverse and rotations with both target policies before giving up.
@@ -354,6 +359,24 @@ fn fan(poly: &[usize]) -> Vec<[u32; 3]> {
         return Vec::new();
     }
     (1..poly.len() - 1).map(|i| [poly[0] as u32, poly[i] as u32, poly[i + 1] as u32]).collect()
+}
+
+/// Whether the triangles fill exactly the outline minus the holes: no triangle's centroid lies in
+/// a hole and the total area matches the region's area.
+fn region_matches_holes(points: &[[f32; 2]], outer_len: usize, rings: &[Vec<usize>], tris: &[[u32; 3]], eps: f32) -> bool {
+    let mut area = 0.0;
+    for tri in tris {
+        let (a, b, c) = (points[tri[0] as usize], points[tri[1] as usize], points[tri[2] as usize]);
+        area += cross(a, b, c).abs() * 0.5;
+        let centroid = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0];
+        if rings.iter().any(|ring| inside(points, ring, centroid)) {
+            return false;
+        }
+    }
+    let outline_area = signed_area(points, &(0..outer_len).collect::<Vec<_>>()).abs();
+    let hole_area = rings.iter().map(|ring| signed_area(points, ring).abs()).sum::<f32>();
+    let expected = (outline_area - hole_area).max(0.0);
+    (area - expected).abs() <= expected.abs() * 0.02 + eps
 }
 
 #[cfg(test)]

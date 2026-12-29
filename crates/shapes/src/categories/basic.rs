@@ -596,8 +596,6 @@ fn funnel(w: f32, h: f32) -> Vec<Path> {
     let t2 = hd4 * a8.sin();
     let da = t2.atan2(t1);
     let st1 = std::f32::consts::PI - da;
-    let sw1 = std::f32::consts::PI + 2.0 * da;
-    let sw3 = std::f32::consts::PI - 2.0 * da;
     let (rw3, rh3) = (wd2 / 4.0, hd4 / 4.0);
     let (ct1, s1) = (hd4 * st1.cos(), wd2 * st1.sin());
     let m1 = (ct1 * ct1 + s1 * s1).sqrt().max(f32::EPSILON);
@@ -614,6 +612,10 @@ fn funnel(w: f32, h: f32) -> Vec<Path> {
     // intended shared centers.
     let param1 = (wd2 * st1.sin()).atan2(hd4 * st1.cos());
     let param3 = (rw3 * da.sin()).atan2(rh3 * da.cos());
+    // Both arcs end at the mirrored parameter, so their ends sit at the same height as their
+    // starts: the mouth sweeps to `3*PI - param1` and the outlet to `PI - param3`.
+    let sw1 = 3.0 * std::f32::consts::PI - 2.0 * param1;
+    let sw3 = std::f32::consts::PI - 2.0 * param3;
     let mut outer = vec![[x1, y1]];
     arc_to(&mut outer, [x1, y1], wd2, hd4, param1.to_degrees(), sw1.to_degrees(), 20);
     outer.push([x3, y2]);
