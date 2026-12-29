@@ -1411,6 +1411,7 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
     // queries never exhausts it; repeated wide-radius queries still do.
     let work_budget = MAX_OVERLAP_WORK.saturating_add(points.len().saturating_mul(OVERLAP_WORK_PER_POINT));
     let mut kept: Vec<Vec<Scalar>> = Vec::new();
+    let mut kept_indices: Vec<usize> = Vec::new();
     for (index, x, y, radius) in &points {
         if kept.len() >= size {
             break;
@@ -1448,14 +1449,17 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
         }
         if let Some(source) = table.rows.get(*index) {
             kept.push(source.clone());
+            kept_indices.push(*index);
         }
     }
     // The sampler changes the rows, not the columns, so the input's column origins stay with the
     // result and a later filter can still map an output column back to its model column.
+    let provenance: Vec<Vec<(usize, usize)>> = kept_indices.iter().map(|&index| table.row_removals(index)).collect();
     Ok(TableValue::new(table.columns, kept)
         .with_lineage_if(table.lineage)
         .with_column_origins(table.origins)
-        .with_cleared_filters(table.cleared_filters.iter().copied()))
+        .with_cleared_filters(table.cleared_filters.iter().copied())
+        .with_row_cleared_filters(provenance))
 }
 
 fn coordinate(value: &Scalar) -> Option<f64> {

@@ -4432,6 +4432,35 @@ mod inner {
     }
 
     #[test]
+    fn group_cross_apply_uses_resolved_group_values_for_correlation_rows() {
+        let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let text = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![int("K"), text("Name")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::String("p".into())], vec![Scalar::Integer(2), Scalar::String("q".into())]],
+                },
+                ModelTable { name: "B".into(), columns: vec![int("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"GROUPCROSSAPPLY(A[Name], TREATAS(UNION(ROW("K", 1, "J", 1), ROW("K", 2, "J", 2)), A[K], B[J]), "N", COUNTROWS(B))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("the grouped label resolves its correlation rows");
+        assert_eq!(table.rows.len(), 2);
+        assert_eq!(table.rows[0][0], Scalar::String("p".into()));
+        assert_eq!(table.rows[0][1].to_number(), Some(1.0));
+        assert_eq!(table.rows[1][0], Scalar::String("q".into()));
+        assert_eq!(table.rows[1][1].to_number(), Some(1.0));
+    }
+
+    #[test]
     fn offset_accepts_set_operation_relations_with_model_origins() {
         let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
         let mut model = DataModel {

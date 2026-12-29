@@ -1851,7 +1851,8 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         return Err(EvalError::new("DEPENDON needs the table to start with the listed outer columns"));
     }
     let mut rows = Vec::new();
-    for row in &table.rows {
+    let mut kept_indices = Vec::new();
+    for (row_index, row) in table.rows.iter().enumerate() {
         let matches = needle.iter().enumerate().all(|(index, value)| {
             let needle_key = ScalarKey::from(value);
             if crate::value::is_nan_key(&needle_key) {
@@ -1864,6 +1865,7 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         });
         if matches {
             rows.push(row[width..].to_vec());
+            kept_indices.push(row_index);
         }
     }
     let origins: Vec<Option<(usize, usize)>> = effective_origins.into_iter().skip(width).collect();
@@ -1871,7 +1873,8 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     Ok(TableValue::new(table.columns[width..].to_vec(), rows)
         .with_lineage_if(lineage)
         .with_column_origins(origins)
-        .with_cleared_filters(table.cleared_filters.iter().copied()))
+        .with_cleared_filters(table.cleared_filters.iter().copied())
+        .with_projected_row_cleared_filters(&table, &kept_indices))
 }
 
 /// Splits a `GROUPCROSSAPPLY`/`FILTERCLUSTER` argument list into group-by columns, filter tables,
@@ -1985,7 +1988,8 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     let correlation_indexes: Vec<CorrelationIndex> = correlations.iter().map(|correlation| correlation.index(&split.groups)).collect();
     let mut work = 0usize;
     let mut constraints = group_tuple_constraints(&base, &split.groups);
-    constraints.extend(correlation_constraints(ev, &correlations, &split.groups, &base, name, &mut work)?);
+    let (correlation_constraints_list, correlation_matches) = correlation_constraints(ev, &correlations, &split.groups, &base, name, &mut work)?;
+    constraints.extend(correlation_constraints_list);
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false, &constraints, &mut work)?;
 
     let mut columns = group_columns;
@@ -2010,8 +2014,11 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         for ((table, column), value) in split.groups.iter().zip(group) {
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
-        for (correlation, index) in correlations.iter().zip(&correlation_indexes) {
-            let matching = correlation.matching(index, group);
+        for ((correlation, index), resolved) in correlations.iter().zip(&correlation_indexes).zip(&correlation_matches) {
+            let matching = match resolved {
+                Some(matches) => correlation.matching_resolved(matches, group),
+                None => correlation.matching(index, group),
+            };
             charge_apply_work(&mut work, matching.len(), name)?;
             correlation.restrict_matching(index, &matching, &mut filters)?;
         }
@@ -2481,8 +2488,9 @@ fn correlation_constraints(
     filters: &FilterContext,
     name: &str,
     work: &mut usize,
-) -> Result<Vec<GroupConstraint>, EvalError> {
+) -> Result<(Vec<GroupConstraint>, Vec<Option<CorrelationMatches>>), EvalError> {
     let mut constraints = Vec::with_capacity(correlations.len());
+    let mut matches: Vec<Option<CorrelationMatches>> = Vec::with_capacity(correlations.len());
     for correlation in correlations {
         let mut positions: Vec<usize> = Vec::new();
         let mut selectors: Vec<CorrelationSelector> = Vec::new();
@@ -2563,12 +2571,14 @@ fn correlation_constraints(
         // `restrict_matching` still applies the open columns or refuses when their pairing cannot
         // be preserved.
         if selectors.is_empty() {
+            matches.push(None);
             continue;
         }
         let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
         let mut tuples_bytes = 0usize;
+        let mut by_group: BTreeMap<Vec<ScalarKey>, BTreeSet<usize>> = BTreeMap::new();
         {
-            for row in &correlation.rows {
+            for (row_index, row) in correlation.rows.iter().enumerate() {
                 charge_apply_work(work, 1, name)?;
                 let mut partial: Vec<Vec<ScalarKey>> = vec![Vec::new()];
                 let mut resolvable = true;
@@ -2647,6 +2657,9 @@ fn correlation_constraints(
                         return Err(EvalError::new(format!("{name} result is too large to materialize")));
                     }
                     tuples_bytes = tuples_bytes.saturating_add(partial_bytes);
+                    for tuple in &partial {
+                        by_group.entry(tuple.clone()).or_default().insert(row_index);
+                    }
                     tuples.extend(partial);
                     if tuples.len() > MAX_APPLY_ROWS {
                         return Err(EvalError::new(format!("{name} result is too large")));
@@ -2654,9 +2667,17 @@ fn correlation_constraints(
                 }
             }
         }
-        constraints.push(GroupConstraint { positions, tuples });
+        constraints.push(GroupConstraint { positions: positions.clone(), tuples });
+        matches.push(Some(CorrelationMatches { positions, by_group }));
     }
-    Ok(constraints)
+    Ok((constraints, matches))
+}
+
+/// For one correlation, the group positions its selectors pin and the correlation rows that
+/// admit each folded group tuple at those positions.
+struct CorrelationMatches {
+    positions: Vec<usize>,
+    by_group: BTreeMap<Vec<ScalarKey>, BTreeSet<usize>>,
 }
 
 /// One selector of a correlation constraint, projected onto the group positions it constrains.
@@ -2762,7 +2783,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     let correlations = filter_correlations(ev, &filter_tables);
     let correlation_indexes: Vec<CorrelationIndex> = correlations.iter().map(|correlation| correlation.index(&split.groups)).collect();
     let mut work = 0usize;
-    let constraints = correlation_constraints(ev, &correlations, &split.groups, &base, "FILTERCLUSTER", &mut work)?;
+    let (constraints, correlation_matches) = correlation_constraints(ev, &correlations, &split.groups, &base, "FILTERCLUSTER", &mut work)?;
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &constraints, &mut work)?;
     let mut rows = Vec::new();
     for group in &groups {
@@ -2770,8 +2791,11 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         for ((table, column), value) in split.groups.iter().zip(group) {
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
-        for (correlation, index) in correlations.iter().zip(&correlation_indexes) {
-            let matching = correlation.matching(index, group);
+        for ((correlation, index), resolved) in correlations.iter().zip(&correlation_indexes).zip(&correlation_matches) {
+            let matching = match resolved {
+                Some(matches) => correlation.matching_resolved(matches, group),
+                None => correlation.matching(index, group),
+            };
             charge_apply_work(&mut work, matching.len(), "FILTERCLUSTER")?;
             correlation.restrict_matching(index, &matching, &mut filters)?;
         }
@@ -3031,6 +3055,17 @@ impl FilterCorrelation {
             key.push(folded_key(&ScalarKey::from(value)));
         }
         index.by_key.get(&key).map(|rows| rows.iter().map(|&row| &self.rows[row]).collect()).unwrap_or_default()
+    }
+
+    /// The correlation tuples whose resolved selectors admit `group`, used when the grouped label
+    /// is not itself a correlation column and resolves through its model rows.
+    fn matching_resolved<'a>(&'a self, matches: &CorrelationMatches, group: &[Scalar]) -> Vec<&'a Vec<Scalar>> {
+        let mut key = Vec::with_capacity(matches.positions.len());
+        for &position in &matches.positions {
+            let Some(value) = group.get(position) else { return Vec::new() };
+            key.push(folded_key(&ScalarKey::from(value)));
+        }
+        matches.by_group.get(&key).map(|rows| rows.iter().map(|&row| &self.rows[row]).collect()).unwrap_or_default()
     }
 
     /// Restricts the filters on columns the group does not pin to the values the matching tuples

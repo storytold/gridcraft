@@ -647,9 +647,10 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
     }
 
     let mut rows = Vec::new();
+    let mut row_cleared: Vec<Vec<(usize, usize)>> = Vec::new();
     let mut output_bytes = 0usize;
     let blank = Scalar::Blank;
-    for left_row in &left.rows {
+    for (left_index, left_row) in left.rows.iter().enumerate() {
         let key: Vec<ScalarKey> =
             common.iter().map(|(left_column, _)| left_row.get(*left_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
         let left_bytes = crate::eval::row_bytes(left_row);
@@ -670,6 +671,13 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
                     let mut row = left_row.clone();
                     row.extend(right_only.iter().map(|column| right.rows[*index].get(*column).cloned().unwrap_or(Scalar::Blank)));
                     rows.push(row);
+                    let mut removals = left.row_removals(left_index);
+                    for removal in right.row_removals(*index) {
+                        if !removals.contains(&removal) {
+                            removals.push(removal);
+                        }
+                    }
+                    row_cleared.push(removals);
                 }
             }
             None if outer => {
@@ -680,6 +688,7 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
                 let mut row = left_row.clone();
                 row.extend(vec![Scalar::Blank; right_only.len()]);
                 rows.push(row);
+                row_cleared.push(left.row_removals(left_index));
             }
             None => {}
         }
@@ -687,7 +696,10 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
             return Err(EvalError::new("natural join result is too large"));
         }
     }
-    Ok(TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(crate::eval::filter::cleared_filters_of([&left, &right])))
+    Ok(TableValue::new(columns, rows)
+        .with_column_origins(origins)
+        .with_cleared_filters(crate::eval::filter::cleared_filters_of([&left, &right]))
+        .with_row_cleared_filters(row_cleared))
 }
 
 /// `NATURALJOINUSAGE(<Table>)` only has meaning as a value filter of `SUMMARIZECOLUMNS`, where it
@@ -958,7 +970,8 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
         .with_lineage_if(table.lineage)
         .with_column_origins(table.origins.clone())
         .with_cleared_filters(table.cleared_filters.iter().copied())
-        .with_projected_row_positions(&table, &indices))
+        .with_projected_row_positions(&table, &indices)
+        .with_projected_row_cleared_filters(&table, &indices))
 }
 
 /// `SUBSTITUTEWITHINDEX(<Table>, <Name>, <SemiJoinIndexTable>, <Expression> [, <Order>] ...)`.
@@ -1047,7 +1060,8 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     columns.push(TableColumn { name });
 
     let mut rows = Vec::new();
-    for row in &table.rows {
+    let mut kept_indices = Vec::new();
+    for (row_index, row) in table.rows.iter().enumerate() {
         let key: Vec<ScalarKey> = common.iter().map(|(left_column, _)| row.get(*left_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
         let Some(position) = positions.get(&key) else { continue };
         let mut output: Vec<Scalar> = table
@@ -1059,6 +1073,10 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
             .collect();
         output.push(Scalar::Integer(*position as i64));
         rows.push(output);
+        kept_indices.push(row_index);
     }
-    Ok(TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(table.cleared_filters.iter().copied()))
+    Ok(TableValue::new(columns, rows)
+        .with_column_origins(origins)
+        .with_cleared_filters(table.cleared_filters.iter().copied())
+        .with_projected_row_cleared_filters(&table, &kept_indices))
 }

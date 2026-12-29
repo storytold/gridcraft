@@ -469,17 +469,22 @@ impl<'a> Plan<'a> {
             if field.hops.is_empty() || blank_leaves.contains_key(&key) {
                 continue;
             }
-            // The tables the field's path passes through, the field's own included: a slicer on any
-            // of them can admit orphan facts through a physical BLANK-key row on the path.
-            let path_tables: BTreeSet<usize> = field.hops.iter().map(|hop| hop.to_table).collect();
+            // The tables whose slicers can reach the field's table: every hop table plus every
+            // parent table whose filter propagates down the relationship chain (including the
+            // field's own table).
+            let propagated_tables = slicer_tables_reaching(model, field.field.table);
+            let mut path_tables: BTreeSet<usize> = field.hops.iter().map(|hop| hop.to_table).collect();
+            path_tables.insert(field.field.table);
+            path_tables.extend(propagated_tables.iter().copied());
             // A slicer on the grouped column that already selects the BLANK member needs no
-            // derived leaf only when the virtual all-BLANK row survives the complete applicable
-            // context: another slicer of the same table can still reject it.
+            // derived leaf only when the virtual all-BLANK row survives the complete propagated
+            // context: another slicer (on this table or a parent propagating into it) can reject
+            // it.
             let label_selects_blank =
                 merged_slicers.get(&key).is_some_and(|slicer| slicer.iter().any(|allowed| crate::value::folded_key(allowed) == blank));
             let virtual_row_survives = merged_slicers
                 .iter()
-                .filter(|((filter_table, _), _)| *filter_table == field.field.table)
+                .filter(|((filter_table, _), _)| propagated_tables.contains(filter_table))
                 .all(|(_, allowed)| allowed.iter().any(|member| crate::value::folded_key(member) == blank));
             if label_selects_blank && virtual_row_survives {
                 continue;
@@ -1504,6 +1509,34 @@ fn chain_ends_blank(model: &DataModel, field: &BoundField, key: &ScalarKey, look
         current_key = next_key;
     }
     true
+}
+
+/// The tables whose slicers can reach `table` through active relationships, including `table`
+/// itself: a one-to-many relationship propagates from its one (`to`) side to its many (`from`)
+/// side, and a bidirectional one also propagates back.
+fn slicer_tables_reaching(model: &DataModel, table: usize) -> BTreeSet<usize> {
+    let mut reaching: BTreeSet<usize> = BTreeSet::from([table]);
+    loop {
+        let mut added = false;
+        for relationship in &model.relationships {
+            if relationship.inactive {
+                continue;
+            }
+            let (Some(from), Some(to)) = (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) else {
+                continue;
+            };
+            if reaching.contains(&from) && reaching.insert(to) {
+                added = true;
+            }
+            if relationship.bidirectional && reaching.contains(&to) && reaching.insert(from) {
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    reaching
 }
 
 /// Builds a [`HopKeyLookups`] entry for every hop of `fields`.

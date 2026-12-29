@@ -1321,8 +1321,11 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         }
         // Without a group-by column the whole table is one group; `GROUPBY`'s extensions iterate
         // `CURRENTGROUP()`, which is the whole table here.
-        let current =
-            TableValue::new(table.columns.clone(), table.rows.clone()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone());
+        let current = TableValue::new(table.columns.clone(), table.rows.clone())
+            .with_lineage_if(table.lineage)
+            .with_column_origins(table.origins.clone())
+            .with_cleared_filters(table.cleared_filters.iter().copied())
+            .with_projected_row_cleared_filters(&table, &(0..table.rows.len()).collect::<Vec<_>>());
         let _guard = CurrentGroupGuard::push(current);
         // `GROUPBY` does not perform an implicit `CALCULATE` for its extension columns, including
         // in the no-group form: the outer filter context is what they see, and only
@@ -1353,7 +1356,9 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     for (values, group_rows) in &details {
         let current = TableValue::new(table.columns.clone(), group_rows.iter().filter_map(|index| table.rows.get(*index).cloned()).collect())
             .with_lineage_if(table.lineage)
-            .with_column_origins(table.origins.clone());
+            .with_column_origins(table.origins.clone())
+            .with_cleared_filters(table.cleared_filters.iter().copied())
+            .with_projected_row_cleared_filters(&table, group_rows);
         let mut row = values.clone();
         {
             let _guard = CurrentGroupGuard::push(current);
@@ -1523,12 +1528,9 @@ fn parse_rollup_dimension<'a>(
 /// group domain only, so it never narrows the measure context of the rows it keeps; an ordinary
 /// visual filter applies to both. The correlation is validated later, once every level filter of
 /// the selection is installed, so the argument order cannot decide whether the selection succeeds.
-fn apply_level_filter(
+fn evaluate_level_filter(
     ev: &Evaluator<'_>,
     expr: &BoundExpr,
-    selection_filters: &mut FilterContext,
-    level_filters: &mut FilterContext,
-    inherited: &FilterContext,
     domains: &mut Vec<CrossTableDomain>,
     ctx: &mut Context,
 ) -> Result<(EvaluatedFilter, bool), EvalError> {
@@ -1537,11 +1539,37 @@ fn apply_level_filter(
         domains.push(domain);
     }
     let visual = !matches!(expr, BoundExpr::Call { spec, .. } if spec.name == "NONVISUAL");
-    apply_evaluated_filter(ev, &evaluated, level_filters, inherited, false, false)?;
-    if visual {
-        apply_evaluated_filter(ev, &evaluated, selection_filters, inherited, false, false)?;
-    }
     Ok((evaluated, visual))
+}
+
+/// Whether a filter argument removes filters rather than adding them.
+fn is_removal_filter(evaluated: &EvaluatedFilter) -> bool {
+    matches!(evaluated, EvaluatedFilter::RemoveAll | EvaluatedFilter::RemoveTable(_) | EvaluatedFilter::RemoveColumns(_))
+}
+
+/// Evaluates the trailing filter arguments of `ADDMISSINGITEMS` once and installs them: the
+/// removal modifiers first, then the other filters. A removal that follows a restoration filter
+/// must not preserve the restriction the restoration created.
+fn install_trailing_filters(
+    ev: &Evaluator<'_>,
+    filters: &[&BoundExpr],
+    ctx: &mut Context,
+    domain_filters: &mut FilterContext,
+    inherited: &FilterContext,
+) -> Result<Vec<EvaluatedFilter>, EvalError> {
+    let mut applied: Vec<EvaluatedFilter> = Vec::with_capacity(filters.len());
+    for expr in filters {
+        applied.push(evaluate_filter_arg(ev, expr, ctx)?);
+    }
+    for removals_first in [true, false] {
+        for evaluated in &applied {
+            if is_removal_filter(evaluated) != removals_first {
+                continue;
+            }
+            apply_evaluated_filter(ev, evaluated, domain_filters, inherited, false, false)?;
+        }
+    }
+    Ok(applied)
 }
 
 /// One filter argument whose expressions have been evaluated once. The same value can then be
@@ -2119,11 +2147,14 @@ fn selection_level_filters(
 ) -> Result<(FilterContext, FilterContext), EvalError> {
     let mut selection_filters = base.0.clone();
     let mut level_filters = base.1.clone();
-    let mut applied: Vec<(EvaluatedFilter, bool)> = Vec::new();
+    // Every level filter of this selection is evaluated once, and the removal modifiers are
+    // installed before the other filters: a removal that follows a restoration filter must not
+    // preserve the restriction the restoration created.
+    let mut pending: Vec<(EvaluatedFilter, bool)> = Vec::new();
     for (dimension, depth) in parsed.dimensions.iter().zip(selection) {
         for expr in &dimension.grandtotal {
             if *depth == dimension.levels.len() {
-                applied.push(apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, domains, ctx)?);
+                pending.push(evaluate_level_filter(ev, expr, domains, ctx)?);
             }
         }
         for (level, expr) in &dimension.filters {
@@ -2131,10 +2162,22 @@ fn selection_level_filters(
             // start: a filter after level L applies exactly to the selection that retains L
             // as its deepest level, and never to the grand total.
             if *depth + *level + 1 == dimension.levels.len() {
-                applied.push(apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, domains, ctx)?);
+                pending.push(evaluate_level_filter(ev, expr, domains, ctx)?);
             }
         }
     }
+    for removals_first in [true, false] {
+        for (evaluated, visual) in &pending {
+            if is_removal_filter(evaluated) != removals_first {
+                continue;
+            }
+            apply_evaluated_filter(ev, evaluated, &mut level_filters, inherited, false, false)?;
+            if *visual {
+                apply_evaluated_filter(ev, evaluated, &mut selection_filters, inherited, false, false)?;
+            }
+        }
+    }
+    let applied = pending;
     // Validate the correlated level filters against the completed selection contexts.
     for (evaluated, visual) in &applied {
         validate_evaluated_filter(ev, evaluated, &level_filters, false)?;
@@ -2346,20 +2389,33 @@ fn table_tuple_candidates(per_table: &[TupleProjection], domains: &[Vec<Option<S
 }
 
 /// Crosses the per-table candidates, then the domains of the group columns no table covers.
-fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Vec<Option<Scalar>>]) -> Result<Vec<Candidate>, EvalError> {
+/// Correlated projections filter each combination as soon as all their columns are filled, so
+/// the cap counts only the combinations the correlation admits.
+fn per_table_products(
+    width: usize,
+    per_table: &[TupleProjection],
+    domains: &[Vec<Option<Scalar>>],
+    crossing: &[CrossTableProjection],
+) -> Result<Vec<Candidate>, EvalError> {
     let mut pending: Vec<usize> = (0..width).filter(|index| !per_table.iter().any(|(indices, _)| indices.contains(index))).collect();
     pending.sort_unstable();
+    let mut assigned = vec![false; width];
     let mut products: Vec<Candidate> = vec![vec![None; width]];
     let (table_candidates, staged) = table_tuple_candidates(per_table, domains)?;
-    for candidates in &table_candidates {
+    for (projection_index, candidates) in table_candidates.iter().enumerate() {
         if candidates.is_empty() || products.is_empty() {
             return Ok(Vec::new());
         }
+        let newly_assigned = &per_table[projection_index].0;
+        let checks: Vec<&CrossTableProjection> = crossing
+            .iter()
+            .filter(|projection| projection.column_indices.iter().all(|&column| assigned[column] || newly_assigned.contains(&column)))
+            .collect();
         let size = products.len().saturating_mul(candidates.len());
-        if size > MAX_GROUP_ROWS {
+        if checks.is_empty() && size > MAX_GROUP_ROWS {
             return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
         }
-        let mut next = Vec::with_capacity(size);
+        let mut next = Vec::with_capacity(if checks.is_empty() { size } else { size.min(MAX_GROUP_ROWS + 1) });
         // Each stage's own payload is charged: the previous stage's candidates are released when
         // `products` is replaced, so the counter measures the bytes still retained rather than the
         // cumulative allocation. The staged per-table candidates stay alive throughout and are
@@ -2371,6 +2427,9 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
                 for (index, value) in values {
                     combination[*index] = Some(value.clone());
                 }
+                if !checks.iter().all(|projection| projection.admits(&combination)) {
+                    continue;
+                }
                 // The combination copies the prefix's values, so its payload is charged before the
                 // next candidate is built.
                 stage = stage.saturating_add(candidate_bytes(&combination));
@@ -2380,6 +2439,12 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
                 next.push(combination);
             }
         }
+        if next.len() > MAX_GROUP_ROWS {
+            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+        }
+        for &column in newly_assigned {
+            assigned[column] = true;
+        }
         products = next;
     }
     for index in pending {
@@ -2387,11 +2452,13 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
         if domain.is_empty() || products.is_empty() {
             return Ok(Vec::new());
         }
+        let checks: Vec<&CrossTableProjection> =
+            crossing.iter().filter(|projection| projection.column_indices.iter().all(|&column| assigned[column] || column == index)).collect();
         let size = products.len().saturating_mul(domain.len());
-        if size > MAX_GROUP_ROWS {
+        if checks.is_empty() && size > MAX_GROUP_ROWS {
             return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
         }
-        let mut next = Vec::with_capacity(size);
+        let mut next = Vec::with_capacity(if checks.is_empty() { size } else { size.min(MAX_GROUP_ROWS + 1) });
         // The pending domain is one more stage: its own payload is charged, and the previous
         // stage's charge is released with it.
         let mut stage = 0usize;
@@ -2399,6 +2466,9 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
             for value in domain {
                 let mut values = prefix.clone();
                 values[index] = value.clone();
+                if !checks.iter().all(|projection| projection.admits(&values)) {
+                    continue;
+                }
                 stage = stage.saturating_add(candidate_bytes(&values));
                 if staged.saturating_add(stage) > MAX_SUMMARIZE_BYTES {
                     return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
@@ -2406,6 +2476,10 @@ fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Ve
                 next.push(values);
             }
         }
+        if next.len() > MAX_GROUP_ROWS {
+            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+        }
+        assigned[index] = true;
         products = next;
     }
     Ok(products)
@@ -2532,9 +2606,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     // Removal modifiers apply before the other filter arguments whichever order they appear in
     // (the CALCULATE contract), so a KEEPFILTERS intersection before a later REMOVEFILTERS cannot
     // leave an empty sibling filter behind. Each expression is still evaluated exactly once.
-    let is_removal = |evaluated: &EvaluatedFilter| {
-        matches!(evaluated, EvaluatedFilter::RemoveAll | EvaluatedFilter::RemoveTable(_) | EvaluatedFilter::RemoveColumns(_))
-    };
+    let is_removal = is_removal_filter;
     // A correlated table filter cannot stay a per-table projection here: the summary's crossed
     // group candidates must be restricted to the combinations the filter table lists. A selection
     // that groups two of its tables by a column the filter table does not name cannot be
@@ -2607,12 +2679,14 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         } else {
             per_table.iter().fold(1usize, |count, (_, tuples)| count.saturating_mul(tuples.len().max(1)))
         };
-        if candidate_count > MAX_GROUP_ROWS {
+        // When a correlated filter prunes combinations, the cap is enforced on the admitted
+        // candidates while the products are built instead of on the raw cross product.
+        if crossing.is_empty() && candidate_count > MAX_GROUP_ROWS {
             return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
         }
         let products = match &auto_exist {
             Some(projection) => projection_products(parsed.columns.len(), projection, &domains)?,
-            None => per_table_products(parsed.columns.len(), &per_table, &domains)?,
+            None => per_table_products(parsed.columns.len(), &per_table, &domains, &crossing)?,
         };
         // A single-table layout always checks existence, whether or not an extension decides
         // visibility.
@@ -2978,12 +3052,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         let mut inherited = domain_filters.clone();
         inherited.mark_inherited();
         domain_filters.mark_inherited();
-        let mut applied_filters: Vec<EvaluatedFilter> = Vec::with_capacity(filters.len());
-        for expr in &filters {
-            let evaluated = evaluate_filter_arg(ev, expr, ctx)?;
-            apply_evaluated_filter(ev, &evaluated, &mut domain_filters, &inherited, false, false)?;
-            applied_filters.push(evaluated);
-        }
+        let applied_filters = install_trailing_filters(ev, &filters, ctx, &mut domain_filters, &inherited)?;
         for evaluated in &applied_filters {
             validate_evaluated_filter(ev, evaluated, &domain_filters, false)?;
         }
@@ -3036,12 +3105,16 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         }
     }
     missing.sort_by(|left, right| compare_values(left, right));
+    let original_rows = table.rows.len();
     let mut rows = table.rows.clone();
     rows.extend(missing);
+    let mut provenance: Vec<Vec<(usize, usize)>> = (0..original_rows).map(|index| table.row_removals(index)).collect();
+    provenance.extend((original_rows..rows.len()).map(|_| table.cleared_filters.clone()));
     Ok(TableValue::new(table.columns.clone(), rows)
         .with_lineage_if(table.lineage)
         .with_column_origins(table.origins.clone())
-        .with_cleared_filters(table.cleared_filters.iter().copied()))
+        .with_cleared_filters(table.cleared_filters.iter().copied())
+        .with_row_cleared_filters(provenance))
 }
 
 fn number_arg(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, what: &str) -> Result<f64, EvalError> {
@@ -3220,7 +3293,8 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
         .with_lineage_if(table.lineage)
         .with_column_origins(table.origins.clone())
         .with_cleared_filters(table.cleared_filters.iter().copied())
-        .with_projected_row_positions(&table, &indices))
+        .with_projected_row_positions(&table, &indices)
+        .with_projected_row_cleared_filters(&table, &indices))
 }
 
 fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -3386,7 +3460,8 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
         .with_lineage_if(table.lineage)
         .with_column_origins(origins)
         .with_cleared_filters(table.cleared_filters.iter().copied())
-        .with_projected_row_positions(&table, &output_indices))
+        .with_projected_row_positions(&table, &output_indices)
+        .with_projected_row_cleared_filters(&table, &output_indices))
 }
 
 /// The model origin of one output column, resolved from its recorded origin or table lineage.

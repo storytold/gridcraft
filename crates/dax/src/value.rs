@@ -620,6 +620,19 @@ impl TableValue {
         self
     }
 
+    /// The effective filter-removal set of row `index`: its own list when the table records
+    /// per-row provenance, otherwise the table-wide fallback.
+    pub fn row_removals(&self, index: usize) -> Vec<(usize, usize)> {
+        self.row_cleared_filters.as_ref().and_then(|rows| rows.get(index)).cloned().unwrap_or_else(|| self.cleared_filters.clone())
+    }
+
+    /// Projects the source table's per-row removal provenance through the selected row indexes,
+    /// keeping the table-wide fallback already recorded on `self`.
+    pub fn with_projected_row_cleared_filters(mut self, source: &TableValue, indices: &[usize]) -> Self {
+        self.row_cleared_filters = Some(indices.iter().map(|&index| source.row_removals(index)).collect());
+        self
+    }
+
     /// The model column at `index` came from, when the table kept its identity.
     pub fn column_origin(&self, index: usize) -> Option<(usize, usize)> {
         self.origins.get(index).copied().flatten()

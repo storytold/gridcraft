@@ -71,6 +71,15 @@ mod inner {
     }
 
     #[test]
+    fn visual_selected_row_reads_its_own_computed_column() {
+        let table = eval_table("ADDCOLUMNS(ADDCOLUMNS(Sales, \"X\", Sales[Amount] * 2), \"P\", PREVIOUS([X]))").expect("nested addcolumns evaluates");
+        let index = table.column_index("P").expect("P column");
+        let values: Vec<Option<f64>> =
+            table.rows.iter().map(|row| row.get(index).and_then(|value| if value.is_blank() { None } else { value.to_number() })).collect();
+        assert_eq!(values, vec![None, Some(20.0), Some(40.0)]);
+    }
+
+    #[test]
     fn running_sum_accumulates_from_the_first_row() {
         assert_eq!(visual_column("RUNNINGSUM(Sales[Amount])"), vec![Some(10.0), Some(30.0), Some(60.0)]);
     }
