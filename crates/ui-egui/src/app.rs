@@ -61,6 +61,8 @@ impl SheetApp {
             #[cfg(not(target_arch = "wasm32"))]
             agent_model_pending: None,
             #[cfg(not(target_arch = "wasm32"))]
+            agent_dialog_roots: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             agent_model_seen: None,
             #[cfg(not(target_arch = "wasm32"))]
             agent_seen: Vec::new(),

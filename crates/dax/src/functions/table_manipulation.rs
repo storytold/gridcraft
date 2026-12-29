@@ -586,9 +586,9 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         ReturnType::Table,
         ITERATOR,
         "Retrieves Rows rows from a table after skipping Skip rows, ordered by the order-by \
-         expressions. It returns a fixed count rather than expanding ties; the result has no \
-         guaranteed sort order. With a non-zero skip the table has to reference physical columns \
-         that carry lineage, and context transition cannot occur.",
+         expressions, returning any rows tied with the last selected boundary row. The result \
+         has no guaranteed sort order. With a non-zero skip the table has to reference physical \
+         columns that carry lineage, and context transition cannot occur.",
         &["TOPNSKIP ( 10, 20, Sales, Sales[Amount], DESC )"],
     ),
     spec(

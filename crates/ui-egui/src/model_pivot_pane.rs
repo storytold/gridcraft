@@ -458,10 +458,14 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
 
 /// Whether the workbook's package carries PivotTable parts: the only place a model PivotTable lives.
 fn has_kept_pivots(app: &SheetApp) -> bool {
-    app.session
-        .active()
-        .and_then(|doc| doc.wb.preserved.as_ref())
-        .is_some_and(|preserved| preserved.parts.iter().any(|part| is_pivot_part(&part.name)))
+    app.session.active().is_some_and(|doc| {
+        doc.wb
+            .preserved
+            .as_deref()
+            .into_iter()
+            .chain(doc.wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_deref()))
+            .any(|preserved| preserved.parts.iter().any(|part| is_pivot_part(&part.name)))
+    })
 }
 
 /// Whether `name` is a kept PivotTable definition part (`xl/pivotTables/*.xml`).
@@ -529,23 +533,24 @@ fn kept_pivot_fingerprint(wb: &Workbook) -> u64 {
             rel.external.hash(&mut hasher);
         }
     }
-    let Some(preserved) = wb.preserved.as_deref() else { return hasher.finish() };
-    for part in preserved.parts.iter().filter(|part| is_pivot_part(&part.name)) {
-        part.name.to_ascii_lowercase().hash(&mut hasher);
-        part.data.hash(&mut hasher);
-        for rel in &part.rels {
-            rel.rel_type.hash(&mut hasher);
-            rel.target.hash(&mut hasher);
-            rel.external.hash(&mut hasher);
-        }
-        // The fields, hierarchies and measures the answer reports come from this part.
-        let cache = part
-            .rels
-            .iter()
-            .find(|rel| !rel.external && rel.rel_type.ends_with("/pivotCacheDefinition"))
-            .and_then(|rel| preserved.parts.iter().find(|kept| kept.name.eq_ignore_ascii_case(rel.target.trim_start_matches('/'))));
-        if let Some(cache) = cache {
-            cache.data.hash(&mut hasher);
+    for preserved in wb.preserved.as_deref().into_iter().chain(wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_deref())) {
+        for part in preserved.parts.iter().filter(|part| is_pivot_part(&part.name)) {
+            part.name.to_ascii_lowercase().hash(&mut hasher);
+            part.data.hash(&mut hasher);
+            for rel in &part.rels {
+                rel.rel_type.hash(&mut hasher);
+                rel.target.hash(&mut hasher);
+                rel.external.hash(&mut hasher);
+            }
+            // The fields, hierarchies and measures the answer reports come from this part.
+            let cache = part
+                .rels
+                .iter()
+                .find(|rel| !rel.external && rel.rel_type.ends_with("/pivotCacheDefinition"))
+                .and_then(|rel| preserved.parts.iter().find(|kept| kept.name.eq_ignore_ascii_case(rel.target.trim_start_matches('/'))));
+            if let Some(cache) = cache {
+                cache.data.hash(&mut hasher);
+            }
         }
     }
     hasher.finish()
@@ -1266,8 +1271,14 @@ fn place(draft: &mut Draft, drag: &FieldDrag, area: Area, index: usize, fields: 
             {
                 let reference = draft.values.remove(from_index).reference;
                 match area {
-                    Area::Rows => draft.rows.push(reference),
-                    Area::Columns => draft.columns.push(reference),
+                    Area::Rows => {
+                        let at = index.min(draft.rows.len());
+                        draft.rows.insert(at, reference);
+                    }
+                    Area::Columns => {
+                        let at = index.min(draft.columns.len());
+                        draft.columns.insert(at, reference);
+                    }
                     _ => {}
                 }
                 return DropAction::Moved;

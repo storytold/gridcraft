@@ -73,8 +73,12 @@ fn combinatoric(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, kind:
     let name = kind.name();
     let values = eval_all(ev, args, ctx)?;
     let arguments = super::super::support::args(name, &values);
-    let number = truncated_argument(arguments.number(0)?, name, 1)?;
-    let chosen = truncated_argument(arguments.number(1)?, name, 2)?;
+    let number_value = arguments.number(0)?;
+    let chosen_value = arguments.number(1)?;
+    let number =
+        if matches!(kind, Combinatoric::Combina) { rounded_argument(number_value, name, 1)? } else { truncated_argument(number_value, name, 1)? };
+    let chosen =
+        if matches!(kind, Combinatoric::Combina) { rounded_argument(chosen_value, name, 2)? } else { truncated_argument(chosen_value, name, 2)? };
     match kind {
         Combinatoric::Combin => {
             if number < 0 || chosen < 0 || number < chosen {
@@ -83,14 +87,17 @@ fn combinatoric(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, kind:
             combinations_to_integer(number, chosen, name)
         }
         Combinatoric::Combina => {
-            if number < 0 || chosen < 0 || number < chosen {
-                return Err(EvalError::new("COMBINA requires Number >= Number_chosen >= 0"));
+            if number < 0 || chosen < 0 {
+                return Err(EvalError::new("COMBINA requires Number >= 0 and Number_chosen >= 0"));
             }
-            // C(N+M-1, M); choosing nothing from nothing is the single empty selection.
-            if number == 0 && chosen == 0 {
-                return Ok(Scalar::Integer(1));
+            // C(N+M-1, M); choosing nothing from nothing is the single empty selection, while
+            // choosing items from no types has no selections.
+            if number == 0 {
+                return Ok(Scalar::Integer(i64::from(chosen == 0)));
             }
-            combinations_to_integer(number + chosen - 1, chosen, name)
+            let total =
+                number.checked_add(chosen).and_then(|value| value.checked_sub(1)).ok_or_else(|| EvalError::new("COMBINA result is too large"))?;
+            combinations_to_integer(total, chosen, name)
         }
         Combinatoric::Permut => {
             if number <= 0 || chosen < 0 || chosen > number {
@@ -119,6 +126,14 @@ fn truncated_argument(value: f64, name: &str, position: usize) -> Result<i64, Ev
     Ok(value.trunc() as i64)
 }
 
+/// Rounds to nearest like COMBINA: `COMBINA(4.6, 2)` counts C(5, 2) = 15.
+fn rounded_argument(value: f64, name: &str, position: usize) -> Result<i64, EvalError> {
+    if !value.is_finite() || value.abs() > 9.0e15 {
+        return Err(EvalError::new(format!("{name} argument {position} must be a finite number")));
+    }
+    Ok(value.round() as i64)
+}
+
 /// Exact combination count for small k, accumulated in `u128` so integer results within the
 /// `Integer` range are not rounded by floating-point arithmetic.
 fn combinations_to_integer(number: i64, chosen: i64, name: &str) -> Result<Scalar, EvalError> {
@@ -133,8 +148,13 @@ fn combinations_to_integer(number: i64, chosen: i64, name: &str) -> Result<Scala
         // C(n, k) partial products are always divisible by `index`.
         result = result.checked_mul(n - k + index).ok_or_else(|| EvalError::new(format!("{name} result is too large")))? / index;
     }
-    let value = i64::try_from(result).map_err(|_| EvalError::new(format!("{name} result is too large")))?;
-    Ok(Scalar::Integer(value))
+    match i64::try_from(result) {
+        Ok(value) => Ok(Scalar::Integer(value)),
+        Err(_) => {
+            let value = result as f64;
+            if value.is_finite() { Ok(Scalar::Decimal(value)) } else { Err(EvalError::new(format!("{name} result is too large"))) }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -146,6 +166,7 @@ fn combinations_to_integer(number: i64, chosen: i64, name: &str) -> Result<Scala
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum StatValue {
     Blank,
+    Integer(i64),
     Number(f64),
 }
 
@@ -153,6 +174,7 @@ impl StatValue {
     fn from_scalar(value: &Scalar) -> Option<Self> {
         match value {
             Scalar::Blank => Some(StatValue::Blank),
+            Scalar::Integer(number) => Some(StatValue::Integer(*number)),
             // Logical values and text are ignored by MEDIANX, PERCENTILEX and the X statistics.
             Scalar::Boolean(_) | Scalar::String(_) => None,
             _ => value.to_number().filter(|number| number.is_finite()).map(StatValue::Number),
@@ -162,7 +184,16 @@ impl StatValue {
     fn number(self) -> f64 {
         match self {
             StatValue::Blank => 0.0,
+            StatValue::Integer(number) => number as f64,
             StatValue::Number(number) => number,
+        }
+    }
+
+    fn scalar(self) -> Scalar {
+        match self {
+            StatValue::Blank => Scalar::Blank,
+            StatValue::Integer(number) => Scalar::Integer(number),
+            StatValue::Number(number) => Scalar::Decimal(number),
         }
     }
 }
@@ -172,7 +203,7 @@ fn stat_order(left: &StatValue, right: &StatValue) -> Ordering {
         (StatValue::Blank, StatValue::Blank) => Ordering::Equal,
         (StatValue::Blank, _) => Ordering::Less,
         (_, StatValue::Blank) => Ordering::Greater,
-        (StatValue::Number(a), StatValue::Number(b)) => a.total_cmp(b),
+        _ => left.scalar().compare(&right.scalar()).unwrap_or_else(|| left.number().total_cmp(&right.number())),
     }
 }
 
@@ -264,11 +295,15 @@ fn column_statistic(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, s
     // Storage supplies the same finite observations straight from the column; `numeric_values`
     // stays the fallback for models that cannot be stored faithfully (ragged or promoted
     // columns).
-    let numbers = match ev.storage_numeric_values(column, ctx) {
-        Some(numbers) => numbers,
-        None => numeric_values(&column_values(ev, column, ctx, name)?),
+    let observations: Vec<StatValue> = if matches!(statistic, Statistic::Median) {
+        column_values(ev, column, ctx, name)?.iter().filter_map(StatValue::from_scalar).collect()
+    } else {
+        let numbers = match ev.storage_numeric_values(column, ctx) {
+            Some(numbers) => numbers,
+            None => numeric_values(&column_values(ev, column, ctx, name)?),
+        };
+        numbers.into_iter().map(StatValue::Number).collect()
     };
-    let observations: Vec<StatValue> = numbers.into_iter().map(StatValue::Number).collect();
     statistic_result(statistic, observations)
 }
 
@@ -298,6 +333,7 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             let upper = observations[count / 2];
             match (lower, upper) {
                 (StatValue::Blank, StatValue::Blank) => Ok(Scalar::Blank),
+                _ if stat_order(&lower, &upper) == Ordering::Equal => Ok(lower.scalar()),
                 _ => Ok(Scalar::Decimal(lower.number() / 2.0 + upper.number() / 2.0)),
             }
         }
@@ -307,7 +343,11 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             let mut log_sum = 0.0;
             let mut count = 0usize;
             for observation in &observations {
-                let StatValue::Number(number) = *observation else { continue };
+                let number = match *observation {
+                    StatValue::Number(number) => number,
+                    StatValue::Integer(number) => number as f64,
+                    StatValue::Blank => continue,
+                };
                 if number <= 0.0 {
                     continue;
                 }
@@ -328,17 +368,19 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 .iter()
                 .filter_map(|observation| match observation {
                     StatValue::Number(number) => Some(*number),
+                    StatValue::Integer(number) => Some(*number as f64),
                     StatValue::Blank => None,
                 })
                 .collect();
             if numbers.is_empty() {
                 return Err(EvalError::new(format!("{name} requires at least one non-blank numeric value")));
             }
-            if statistic.sample() && numbers.len() < 2 {
+            if numbers.len() < 2 {
                 return Err(EvalError::new(format!("{name} requires at least two non-blank numeric values")));
             }
             let count = numbers.len() as f64;
-            let mean = numbers.iter().sum::<f64>() / count;
+            // Divide before summing so two values near f64::MAX do not overflow the mean.
+            let mean = numbers.iter().map(|number| number / count).sum::<f64>();
             let sum_squares: f64 = numbers.iter().map(|number| (number - mean) * (number - mean)).sum();
             let variance = if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count };
             let result = if statistic.standard_deviation() { variance.sqrt() } else { variance };
@@ -353,6 +395,7 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
 fn scalar_from_stat(value: &StatValue) -> Scalar {
     match value {
         StatValue::Blank => Scalar::Blank,
+        StatValue::Integer(number) => Scalar::Integer(*number),
         StatValue::Number(number) => Scalar::Decimal(*number),
     }
 }

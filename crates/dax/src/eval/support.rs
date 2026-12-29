@@ -159,7 +159,7 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
             (Scalar::Integer(a), Scalar::Integer(b)) => a.cmp(b),
             (Scalar::Currency(a), Scalar::Currency(b)) => a.cmp(b),
-            _ => number(left).total_cmp(&number(right)),
+            _ => left.compare(right).unwrap_or_else(|| number(left).total_cmp(&number(right))),
         },
         ordering => ordering,
     }

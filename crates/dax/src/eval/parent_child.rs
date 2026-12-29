@@ -87,7 +87,13 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
 
     let selected = parents
         .keys()
-        .find(|key| key.to_scalar().compare(&id) == Some(std::cmp::Ordering::Equal))
+        .find(|key| {
+            let candidate = key.to_scalar();
+            match (&candidate, &id) {
+                (Scalar::String(a), Scalar::String(b)) => a == b,
+                _ => candidate.strict_eq(&id),
+            }
+        })
         .cloned()
         .ok_or_else(|| EvalError::new(format!("{name} ID `{}` is not part of the hierarchy", id.to_text())))?;
     let mut chain = vec![selected.clone()];

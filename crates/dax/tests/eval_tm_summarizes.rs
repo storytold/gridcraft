@@ -618,9 +618,10 @@ fn topnskip_returns_exactly_the_requested_rows() {
     assert!(empty.rows.is_empty());
     assert_eq!(header(&empty), vec!["Team".to_string(), "Score".to_string()]);
 
-    // Unlike TOPN, TOPNSKIP has no ties parameter: equal keys do not expand the result.
+    // Equal keys at the selected boundary are included with the requested rows.
     let first = eval_table("TOPNSKIP(1, 0, Scores, Scores[Score], 0)").expect("first row");
-    assert_eq!(first.rows.len(), 1);
+    assert_eq!(first.rows.len(), 2);
+    assert!(first.rows.iter().all(|row| row[1] == int(10)));
 
     let skip = eval_table("TOPNSKIP(1, 2, Scores, Scores[Score], 0)").expect("skip rows");
     assert_eq!(skip.rows, vec![vec![text("C"), int(8)]]);

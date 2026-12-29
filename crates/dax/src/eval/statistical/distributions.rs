@@ -1159,11 +1159,12 @@ fn norm_inv(p: f64) -> f64 {
 /// Finds `x` in `[lo, hi]` with `f(x) = target` for a monotone `f`. `hi` is expanded up to
 /// `hi_max` while the root is not bracketed. Returns NaN when no root is bracketed.
 fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) -> f64 {
+    let same_sign = |a: f64, b: f64| !a.is_nan() && !b.is_nan() && a != 0.0 && b != 0.0 && (a > 0.0) == (b > 0.0);
     let (mut lo, mut hi) = (lo, hi);
     let mut f_lo = f(lo) - target;
     let mut f_hi = f(hi) - target;
     let mut expansions = 0;
-    while f_lo * f_hi > 0.0 && hi < hi_max && expansions < 200 {
+    while same_sign(f_lo, f_hi) && hi < hi_max && expansions < 200 {
         lo = hi;
         hi = (hi * 2.0).min(hi_max);
         f_lo = f(lo) - target;
@@ -1176,7 +1177,7 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
     if f_hi == 0.0 {
         return hi;
     }
-    if f_lo * f_hi > 0.0 || f_lo.is_nan() || f_hi.is_nan() {
+    if f_lo.is_nan() || f_hi.is_nan() || same_sign(f_lo, f_hi) {
         return f64::NAN;
     }
     let lo_negative = f_lo < 0.0;

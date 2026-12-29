@@ -583,6 +583,8 @@ pub struct Session {
     /// Revision incremented whenever `dax_model` is replaced by a command; lets the UI compare
     /// model snapshots without cloning every row.
     pub dax_model_revision: u64,
+    /// Generation of the loaded model, incremented only when a different model replaces it.
+    pub dax_model_generation: u64,
     /// The open workbook ([`DocState::uid`]) this session's model is bound to: set when its tables,
     /// columns, row data and measures are verified against the workbook's embedded model, cleared
     /// by `dataModel.load`. Only a bound model may rewrite `xl/model/item.data`'s measures; later
@@ -604,6 +606,9 @@ impl Session {
     }
     pub fn dax_model_revision(&self) -> u64 {
         self.dax_model_revision
+    }
+    pub fn dax_model_generation(&self) -> u64 {
+        self.dax_model_generation
     }
     pub fn documents(&self) -> &[DocState] {
         &self.docs

@@ -895,20 +895,58 @@ fn column_domain(ev: &Evaluator<'_>, column: &ColumnRef, filters: &FilterContext
     values
 }
 
+/// The varying columns of one rollup selection and the distinct group values they take.
+fn auto_exist_projections(columns: &[ColumnRef], rolled: &BTreeSet<usize>, table_rows: &[Vec<Scalar>]) -> (Vec<usize>, BTreeSet<Vec<ScalarKey>>) {
+    let varying: Vec<usize> = (0..columns.len()).filter(|index| !rolled.contains(index)).collect();
+    let mut projections: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+    for row in table_rows {
+        projections.insert(varying.iter().map(|&index| row.get(columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect());
+    }
+    (varying, projections)
+}
+
+/// Distinct existing tuples for one rollup selection of a single table, before the row limit.
+fn existing_tuple_products(
+    columns: &[ColumnRef],
+    rolled: &BTreeSet<usize>,
+    table_rows: &[Vec<Scalar>],
+) -> Result<Vec<Vec<Option<Scalar>>>, EvalError> {
+    let varying: Vec<usize> = (0..columns.len()).filter(|index| !rolled.contains(index)).collect();
+    let mut seen = BTreeSet::new();
+    let mut products = Vec::new();
+    for row in table_rows {
+        let key: Vec<ScalarKey> = varying.iter().map(|&index| row.get(columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
+        if !seen.insert(key) {
+            continue;
+        }
+        if products.len() >= MAX_GROUP_ROWS {
+            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+        }
+        let mut combination = vec![None; columns.len()];
+        for &index in &varying {
+            combination[index] = Some(row.get(columns[index].column).cloned().unwrap_or(Scalar::Blank));
+        }
+        products.push(combination);
+    }
+    Ok(products)
+}
+
 fn rollup_selections(dimensions: &[RollupDimension]) -> Result<Vec<Vec<usize>>, EvalError> {
     let mut selections: Vec<Vec<usize>> = vec![Vec::new()];
     for dimension in dimensions {
         let depths = dimension.levels.len() + 1;
-        let mut next = Vec::with_capacity(selections.len() * depths);
+        let total = selections
+            .len()
+            .checked_mul(depths)
+            .filter(|total| *total <= MAX_GROUP_ROWS)
+            .ok_or_else(|| EvalError::new("SUMMARIZECOLUMNS has too many rollup combinations"))?;
+        let mut next = Vec::with_capacity(total);
         for selection in &selections {
             for depth in 0..depths {
                 let mut extended = selection.clone();
                 extended.push(depth);
                 next.push(extended);
             }
-        }
-        if next.len() > MAX_GROUP_ROWS {
-            return Err(EvalError::new("SUMMARIZECOLUMNS has too many rollup combinations"));
         }
         selections = next;
     }
@@ -946,7 +984,6 @@ fn extension_only_columns(
     Ok(TableValue::new(columns, vec![row]))
 }
 
-#[allow(clippy::cognitive_complexity)] // group enumeration, rollups, autoexist and extension-only evaluation share one setup
 fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let parsed = parse_summarize_columns(ev, args)?;
     if parsed.columns.is_empty() && parsed.expressions.is_empty() {
@@ -993,7 +1030,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     };
     let auto_exist_rows = single_table.and_then(|table| {
         let width = ev.model().tables.get(table).map_or(0, |model_table| model_table.columns.len());
-        let rows = ev.table(table, &measure_filters).rows;
+        let rows = ev.table(table, &group_filters).rows;
         // The row-scan filter treats a missing trailing cell as matching every filter, which a
         // projection key cannot express; such (ragged) models keep the per-combination check.
         rows.iter().all(|row| row.len() >= width).then_some(rows)
@@ -1013,40 +1050,15 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         // per-combination check below then only looks a key up. The empty projection is the grand
         // total, which exists whenever the table has a row under the measure filters.
         let auto_exist = match (auto_exist_only, &auto_exist_rows) {
-            (true, Some(table_rows)) => {
-                let varying: Vec<usize> = (0..parsed.columns.len()).filter(|index| !rolled.contains(index)).collect();
-                let mut projections: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
-                for row in table_rows {
-                    projections.insert(
-                        varying.iter().map(|&index| row.get(parsed.columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect(),
-                    );
-                }
-                Some((varying, projections))
-            }
+            (true, Some(table_rows)) => Some(auto_exist_projections(&parsed.columns, &rolled, table_rows)),
             _ => None,
         };
-        let mut products: Vec<Vec<Option<Scalar>>> = Vec::new();
+        let mut products: Vec<Vec<Option<Scalar>>>;
         if auto_exist_only
             && single_table.is_some()
             && let Some(table_rows) = &auto_exist_rows
         {
-            let varying: Vec<usize> = (0..parsed.columns.len()).filter(|index| !rolled.contains(index)).collect();
-            let mut seen = BTreeSet::new();
-            for row in table_rows {
-                let key: Vec<ScalarKey> =
-                    varying.iter().map(|&index| row.get(parsed.columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
-                if !seen.insert(key) {
-                    continue;
-                }
-                if products.len() >= MAX_GROUP_ROWS {
-                    return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
-                }
-                let mut combination = vec![None; parsed.columns.len()];
-                for &index in &varying {
-                    combination[index] = Some(row.get(parsed.columns[index].column).cloned().unwrap_or(Scalar::Blank));
-                }
-                products.push(combination);
-            }
+            products = existing_tuple_products(&parsed.columns, &rolled, table_rows)?;
         } else {
             let mut domains: Vec<Vec<Option<Scalar>>> = Vec::with_capacity(parsed.columns.len());
             let mut combinations = 1usize;
@@ -1347,9 +1359,22 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     }
     scored.sort_by(|left, right| compare_scores(&left.0, &right.0, &keys));
 
-    // TOPNSKIP returns exactly Rows rows after Skip, in order: unlike TOPN it has no ties
-    // parameter and does not expand equal keys (Excel returns the requested count).
-    let selected: Vec<Vec<Scalar>> = scored.into_iter().skip(skip).take(rows).map(|(_, row)| row).collect();
+    // TOPNSKIP returns Rows rows after Skip, in order, and includes any further rows tied at
+    // the Nth boundary row's ordering keys.
+    let start = skip.min(scored.len());
+    let remaining = scored.len().saturating_sub(start);
+    if remaining == 0 || rows == 0 {
+        return Ok(TableValue::new(table.columns.clone(), Vec::new()).with_lineage_if(table.lineage));
+    }
+    let boundary = scored[start + rows.min(remaining) - 1].0.clone();
+    let mut selected = Vec::new();
+    for (scores, row) in scored.iter().skip(start) {
+        if selected.len() < rows || compare_scores(scores, &boundary, &keys) == Ordering::Equal {
+            selected.push(row.clone());
+        } else {
+            break;
+        }
+    }
     Ok(TableValue::new(table.columns.clone(), selected).with_lineage_if(table.lineage))
 }
 

@@ -309,7 +309,11 @@ pub struct SheetApp {
     /// Agent folders pending for a model edit made before the model was bound to any workbook;
     /// transferred to the destination document when binding occurs.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_model_pending: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    pub(crate) agent_model_pending: Option<(std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>, u64)>,
+    /// Agent folders for dialog values set by an agent; committing a model command from that
+    /// dialog keeps the agent's write confinement.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_dialog_roots: std::collections::HashMap<String, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     /// The session model revision seen for queued agent input, to attribute later queued edits.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_model_seen: Option<u64>,

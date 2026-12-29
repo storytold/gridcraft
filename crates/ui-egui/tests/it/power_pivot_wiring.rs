@@ -158,10 +158,13 @@ fn data_type_and_summarize_by_controls_edit_model_metadata() {
     assert_eq!(values(&h)["resultText"], json!("20"));
 }
 
-#[allow(clippy::cognitive_complexity)] // Walks every Data View command the test covers.
 #[test]
 fn sort_filter_find_and_hide_wire_the_data_view_to_engine_commands() {
     let mut h = open();
+    data_view_sort_filter_find(&mut h);
+    data_view_show_hidden_and_hide_columns(&mut h);
+}
+fn data_view_sort_filter_find(mut h: &mut Harness) {
     assert!(click(&mut h, "Region"), "select the Region column");
     assert!(click(&mut h, "Sort Z to A"), "the ribbon sorts the view");
     {
@@ -196,7 +199,8 @@ fn sort_filter_find_and_hide_wire_the_data_view_to_engine_commands() {
         assert_eq!(v["findRow"], json!(1));
         assert_eq!(v["findColumnIndex"], json!(0));
     }
-
+}
+fn data_view_show_hidden_and_hide_columns(mut h: &mut Harness) {
     // Show Hidden re-reads the grid with the hidden column visible.
     assert_eq!(values(&h)["tableData"]["columns"], json!(["Region", "Amount"]), "the hidden column is not in the grid");
     assert!(click(&mut h, "Show Hidden"));

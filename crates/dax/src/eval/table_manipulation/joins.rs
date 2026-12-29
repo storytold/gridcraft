@@ -72,21 +72,19 @@ fn detail_rows(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
 /// also what the engine does for `COUNTROWS(FILTERS(col))`.
 fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let arg = args.first().ok_or_else(|| EvalError::new("FILTERS needs a column reference"))?;
-    let BoundExpr::Column { table, column } = arg else {
-        return Err(EvalError::new("FILTERS needs a column reference"));
-    };
+    let (table, column) = super::other::resolve_column_reference(ev, arg, ctx, "FILTERS")?;
     let name = ev
         .model()
         .tables
-        .get(*table)
-        .and_then(|model_table| model_table.columns.get(*column))
+        .get(table)
+        .and_then(|model_table| model_table.columns.get(column))
         .map(|model_column| model_column.name.clone())
         .ok_or_else(|| EvalError::new("FILTERS column is out of range"))?;
-    let source = ev.table(*table, &FilterContext::default());
-    let direct = ctx.filters.filters.get(&(*table, *column));
+    let source = ev.table(table, &FilterContext::default());
+    let direct = ctx.filters.filters.get(&(table, column));
     let mut seen = BTreeSet::new();
     let rows = source
-        .column(*column)
+        .column(column)
         .into_iter()
         .filter(|value| {
             direct.is_none_or(|keys| {
@@ -97,7 +95,7 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
         .filter(|value| seen.insert(crate::value::distinct_key(value)))
         .map(|value| vec![value])
         .collect();
-    Ok(TableValue::new(vec![TableColumn { name }], rows).with_lineage(*table))
+    Ok(TableValue::new(vec![TableColumn { name }], rows).with_lineage(table))
 }
 
 /// `GENERATE`/`GENERATEALL`: evaluates the second table expression in the row context of every

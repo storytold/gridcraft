@@ -797,7 +797,12 @@ fn status(s: &mut Session, _: &Json) -> Result<Json> {
     }))
 }
 
+fn model_editable(s: &Session) -> Result<()> {
+    if s.macro_debug.is_some() { Err(EngineError::Other("finish or stop the macro debugger before changing the Data Model".into())) } else { Ok(()) }
+}
+
 fn load(s: &mut Session, p: &Json) -> Result<Json> {
+    model_editable(s)?;
     // Native hosts pass a path; browser hosts pass the JSON text or object from their file picker.
     // `io::read_file` applies the confined-I/O rules, and rejects paths in the browser.
     let text = if let Some(json) = p.get("json").and_then(Json::as_str) {
@@ -819,6 +824,7 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     let metadata = ModelMetadata::from_model_json(&text).map_err(|error| EngineError::Other(error.to_string()))?;
     s.dax_model = Some(model);
     s.dax_model_revision = s.dax_model_revision.wrapping_add(1);
+    s.dax_model_generation = s.dax_model_generation.wrapping_add(1);
     // A new model starts with a fresh window: old sorts and filters name tables that may be gone.
     s.dax_view = ModelView::default();
     s.dax_metadata = metadata;
@@ -936,6 +942,7 @@ fn commit(s: &mut Session, cmd: &str, model: DataModel) -> Result<Json> {
 /// [`commit`] without the status reply, for a command that also stores metadata and builds the
 /// status after both are in place.
 fn store_model(s: &mut Session, cmd: &str, mut model: DataModel) -> Result<()> {
+    model_editable(s)?;
     model.parse_formulas().map_err(|error| bad(cmd, error.to_string()))?;
     s.dax_model = Some(model);
     s.dax_model_revision = s.dax_model_revision.wrapping_add(1);

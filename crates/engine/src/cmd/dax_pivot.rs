@@ -183,6 +183,9 @@ fn create_with(
     inherited_generated: &BTreeMap<String, (String, String)>,
     package: bool,
 ) -> Result<(Json, Option<Vec<u8>>)> {
+    if s.macro_debug.is_some() {
+        return Err(other("finish or stop the macro debugger before creating a PivotTable"));
+    }
     let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
     let pivot = pivot_param(model, p, value_fields)?;
     let table = pivot.render(model).map_err(|error| other(error.to_string()))?;
@@ -519,10 +522,22 @@ fn resolve_part_target(base_part: &str, target: &str) -> String {
     parts.join("/")
 }
 
+/// Kept workbook and worksheet parts, in workbook-first order with names deduplicated.
+fn all_preserved_parts(wb: &Workbook) -> Vec<&gridcraft_model::preserved::PreservedPart> {
+    let mut parts = Vec::new();
+    for preserved in wb.preserved.as_deref().into_iter().chain(wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_deref())) {
+        for part in &preserved.parts {
+            if !parts.iter().any(|existing: &&gridcraft_model::preserved::PreservedPart| existing.name.eq_ignore_ascii_case(&part.name)) {
+                parts.push(part);
+            }
+        }
+    }
+    parts
+}
+
 /// The kept cache definition part backing the named model PivotTable.
 fn pivot_cache_part_for(wb: &Workbook, name: &str) -> Option<String> {
-    let preserved = wb.preserved.as_ref()?;
-    for part in &preserved.parts {
+    for part in all_preserved_parts(wb) {
         if !is_pivot_table_part(&part.name) {
             continue;
         }
@@ -537,6 +552,14 @@ fn pivot_cache_part_for(wb: &Workbook, name: &str) -> Option<String> {
     None
 }
 
+fn store_measure_formulas_in(preserved: &mut gridcraft_model::preserved::Preserved, cache_part: &str, measures: &[(String, String)]) -> bool {
+    let Some(part) = preserved.parts.iter_mut().find(|part| part.name.eq_ignore_ascii_case(cache_part)) else { return false };
+    let Ok(xml) = std::str::from_utf8(&part.data) else { return false };
+    let Some(rewritten) = with_measure_formulas(xml, measures) else { return false };
+    part.data = Arc::from(rewritten.into_bytes());
+    true
+}
+
 /// Stores each measure's DAX formula in the PivotTable cache definition's extension metadata.
 fn store_measure_formulas(wb: &mut Workbook, spec: &ModelPivotSpec) {
     let Some(cache_part) = pivot_cache_part_for(wb, &spec.name) else { return };
@@ -549,14 +572,16 @@ fn store_measure_formulas(wb: &mut Workbook, spec: &ModelPivotSpec) {
     if measures.is_empty() {
         return;
     }
-    let Some(preserved) = wb.preserved.as_mut() else { return };
-    let preserved = Arc::make_mut(preserved);
-    let Some(part) = preserved.parts.iter_mut().find(|part| part.name.eq_ignore_ascii_case(&cache_part)) else {
+    if let Some(preserved) = wb.preserved.as_mut()
+        && store_measure_formulas_in(Arc::make_mut(preserved), &cache_part, &measures)
+    {
         return;
-    };
-    let Ok(xml) = std::str::from_utf8(&part.data) else { return };
-    if let Some(rewritten) = with_measure_formulas(xml, &measures) {
-        part.data = Arc::from(rewritten.into_bytes());
+    }
+    for index in 0..wb.sheets.len() {
+        let Some(preserved) = wb.sheet_mut(index).and_then(|sheet| sheet.preserved.as_mut()) else { continue };
+        if store_measure_formulas_in(Arc::make_mut(preserved), &cache_part, &measures) {
+            return;
+        }
     }
 }
 
@@ -585,8 +610,7 @@ fn read_generated_measures(s: &Session, pivot: &str) -> std::collections::BTreeS
     let mut out = std::collections::BTreeSet::new();
     let Ok(d) = s.doc() else { return out };
     let Some(cache_part) = pivot_cache_part_for(&d.wb, pivot) else { return out };
-    let Some(preserved) = d.wb.preserved.as_ref() else { return out };
-    let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(&cache_part)) else { return out };
+    let Some(part) = all_preserved_parts(&d.wb).into_iter().find(|part| part.name.eq_ignore_ascii_case(&cache_part)) else { return out };
     let Ok(xml) = std::str::from_utf8(&part.data) else { return out };
     let open = format!("<ext uri=\"{GENERATED_MEASURES_EXT_URI}\"");
     let Some(start) = xml.find(&open) else { return out };
@@ -1085,7 +1109,7 @@ fn filter_value(lookup: &BTreeMap<u64, Option<Scalar>>, value: &ModelPivotScalar
 /// report's body, which the writer records as a range.
 fn kept_location_ref(s: &Session, name: &str) -> Option<RangeRef> {
     let d = s.doc().ok()?;
-    for part in &d.wb.preserved.as_deref()?.parts {
+    for part in all_preserved_parts(&d.wb) {
         if !is_pivot_table_part(&part.name) {
             continue;
         }
@@ -1332,9 +1356,10 @@ fn normalize_formula(text: &str) -> String {
     for token in &tokens {
         let part = match &token.kind {
             gridcraft_dax::TokenKind::Eof => continue,
-            gridcraft_dax::TokenKind::Ident(name) | gridcraft_dax::TokenKind::QuotedIdent(name) | gridcraft_dax::TokenKind::BracketIdent(name) => {
+            gridcraft_dax::TokenKind::Ident(name) | gridcraft_dax::TokenKind::QuotedIdent(name) => {
                 format!("id:{:?}", name.to_ascii_lowercase())
             }
+            gridcraft_dax::TokenKind::BracketIdent(name) => format!("br:{:?}", name.to_ascii_lowercase()),
             gridcraft_dax::TokenKind::String(value) => format!("str:{value:?}"),
             other => format!("{other:?}"),
         };
@@ -2091,10 +2116,8 @@ fn pivot_name(wb: &Workbook, requested: Option<&str>, replace: bool) -> Result<S
 /// The names of the PivotTables the workbook keeps in its preserved parts — the model PivotTables
 /// this command made before, whose names the model does not hold.
 fn kept_pivot_names(wb: &Workbook) -> Vec<String> {
-    let Some(preserved) = &wb.preserved else { return Vec::new() };
-    preserved
-        .parts
-        .iter()
+    all_preserved_parts(wb)
+        .into_iter()
         .filter(|part| is_pivot_table_part(&part.name))
         .filter_map(|part| std::str::from_utf8(&part.data).ok())
         .filter_map(|xml| attribute_value(xml, "name=\""))

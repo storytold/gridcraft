@@ -6,9 +6,33 @@ use super::{
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (dialog_roots, dialog_name, model_before) = (
+            self.dialog.as_ref().and_then(|dialog| self.agent_dialog_roots.get(&dialog.name).cloned()),
+            self.dialog.as_ref().map(|dialog| dialog.name.clone()),
+            self.session.dax_model_revision(),
+        );
         let r = self.run_command(id, params);
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if r.is_ok()
+                && let Some(roots) = dialog_roots
+                && self.session.dax_model_revision() != model_before
+            {
+                if let Some(uid) = self.session.dax_model_binding
+                    && self.session.documents().iter().any(|d| d.uid == uid)
+                {
+                    self.agent_changed.insert(uid, roots.clone());
+                    self.agent_model_changed.insert(uid);
+                    self.agent_model_published.remove(&uid);
+                    self.agent_model_pending = None;
+                } else {
+                    self.agent_model_pending = Some((roots, self.session.dax_model_generation()));
+                }
+                if let Some(name) = dialog_name {
+                    self.agent_dialog_roots.remove(&name);
+                }
+            }
             self.sync_model_attribution();
             if r.is_ok()
                 && id == "dataModel.createPivot"

@@ -533,6 +533,8 @@ pub const ALL: &[Icon] = &[
     Icon::EditRanges,
     Icon::Analysis,
     Icon::ZoomPercent,
+    Icon::WordArt,
+    Icon::QuickAnalysis,
 ];
 
 struct G<'a> {

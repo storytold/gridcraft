@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::value::{Scalar, ScalarKey};
+use crate::value::{Scalar, ScalarKey, relationship_key_of_value};
 
 use super::model_data::{ModelColumnData, ModelData, ModelRelationship, ModelTableData, RelationshipMultiplicity};
 use super::vertipaq::{
@@ -605,6 +605,8 @@ const MAX_MATERIALIZED_ROWS: usize = 8 * 1024 * 1024;
 
 /// Upper bound on the dense relationship index bytes built for a foreign key column.
 const MAX_RELATIONSHIP_INDEX_BYTES: usize = 64 * 1024 * 1024;
+/// Upper bound on all scalar values materialized across one model read.
+const MAX_TOTAL_MATERIALIZED_VALUES: usize = 32 * 1024 * 1024;
 
 /// Upper bound on string bytes materialized across all rows of a model.
 const MAX_MATERIALIZED_STRING_BYTES: usize = 64 * 1024 * 1024;
@@ -614,10 +616,12 @@ fn read_column_values(
     column: &ColumnMeta,
     row_count: usize,
     string_budget: &mut usize,
+    value_budget: &mut usize,
 ) -> Result<(Vec<Scalar>, Vec<u32>, usize, usize)> {
     if row_count > MAX_MATERIALIZED_ROWS {
         return Err(ModelFileError::TooLarge);
     }
+    *value_budget = value_budget.checked_sub(row_count).ok_or(ModelFileError::TooLarge)?;
     let kind = column.kind();
     let Some(idf_name) = &column.idf else {
         return Ok((vec![Scalar::Blank; row_count], Vec::new(), 0, 0));
@@ -667,7 +671,17 @@ fn read_column_values(
                 let raw_id = i64::from(*id).checked_add(*base_id).ok_or_else(|| ModelFileError::Corrupt("value-encoded id overflows".into()))?;
                 let raw = raw_id as f64 * *magnitude;
                 match kind {
-                    ColumnKind::Currency => Scalar::Currency(round_currency(raw)),
+                    ColumnKind::Currency => {
+                        let scaled_magnitude = *magnitude * 10_000.0;
+                        if scaled_magnitude.is_finite() && scaled_magnitude.fract() == 0.0 && scaled_magnitude.abs() <= 9.0e15 {
+                            let unit = scaled_magnitude as i64;
+                            let scaled =
+                                raw_id.checked_mul(unit).ok_or_else(|| ModelFileError::Corrupt("value-encoded currency overflows".into()))?;
+                            Scalar::Currency(scaled)
+                        } else {
+                            Scalar::Currency(round_currency(raw))
+                        }
+                    }
                     ColumnKind::Date => Scalar::DateTime(raw),
                     ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
                     ColumnKind::Real => Scalar::Decimal(raw),
@@ -777,6 +791,7 @@ pub fn read_model(data: &[u8]) -> Result<ModelData> {
     let order = layout.dimensions_in_order()?;
     let mut tables = Vec::new();
     let mut string_budget = MAX_MATERIALIZED_STRING_BYTES;
+    let mut value_budget = MAX_TOTAL_MATERIALIZED_VALUES;
     for dimension in &order {
         let Some(table) = layout.table(&dimension.id) else {
             return Err(ModelFileError::Corrupt(format!("cube dimension {} has no table metadata", dimension.id)));
@@ -791,7 +806,7 @@ pub fn read_model(data: &[u8]) -> Result<ModelData> {
             if column.row_number {
                 continue;
             }
-            let (values, ids, _, _) = read_column_values(&base, column, row_count, &mut string_budget)?;
+            let (values, ids, _, _) = read_column_values(&base, column, row_count, &mut string_budget, &mut value_budget)?;
             if column.stats.distinct_states > 0 {
                 let distinct: BTreeSet<u32> = ids.iter().copied().collect();
                 if distinct.len() > usize::try_from(column.stats.distinct_states).unwrap_or(usize::MAX) {
@@ -986,6 +1001,19 @@ fn check_type(column: &ColumnMeta, model_column: &ModelColumnData) -> Result<()>
 
 fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, previous: &ModelData) -> Result<WritePlan> {
     let order = layout.dimensions_in_order()?;
+    let mut string_bytes = 0usize;
+    for table in &model.tables {
+        for column in &table.columns {
+            for value in &column.values {
+                if let Scalar::String(text) = value {
+                    string_bytes = string_bytes
+                        .checked_add(text.len())
+                        .filter(|bytes| *bytes <= MAX_MATERIALIZED_STRING_BYTES)
+                        .ok_or(ModelFileError::TooLarge)?;
+                }
+            }
+        }
+    }
     for table in &model.tables {
         if !order.iter().any(|dimension| dimension.name.eq_ignore_ascii_case(&table.name)) {
             return Err(ModelFileError::InvalidModel(format!("table {} is not supported by the base container", table.name)));
@@ -1511,7 +1539,7 @@ fn build_relationship_index(from: &ColumnWrite, to: &ColumnWrite, idf_name: Stri
     let mut lookup: BTreeMap<ScalarKey, usize> = BTreeMap::new();
     for (row, value) in to.values.iter().enumerate() {
         if !matches!(value, Scalar::Blank) {
-            lookup.entry(ScalarKey::from(value)).or_insert(row);
+            lookup.entry(relationship_key_of_value(value)).or_insert(row);
         }
     }
     let maximum_id = from.ids.iter().copied().max().unwrap_or(2);
@@ -1530,7 +1558,7 @@ fn build_relationship_index(from: &ColumnWrite, to: &ColumnWrite, idf_name: Stri
         if matches!(value, Scalar::Blank) {
             continue;
         }
-        if let Some(primary_row) = lookup.get(&ScalarKey::from(value))
+        if let Some(primary_row) = lookup.get(&relationship_key_of_value(value))
             && let Some(slot) = index.get_mut(*id as usize)
         {
             *slot = i64::try_from(*primary_row).map_err(|_| ModelFileError::TooLarge)?;

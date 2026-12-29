@@ -113,6 +113,7 @@ pub fn rolled_back(wrote_files: &[String]) -> String {
 pub(crate) struct ModelSaved {
     dax_model: Option<gridcraft_dax::DataModel>,
     dax_model_revision: u64,
+    dax_model_generation: u64,
     dax_model_binding: Option<u64>,
     dax_view: crate::cmd::dax::ModelView,
     dax_metadata: gridcraft_dax::model::ModelMetadata,
@@ -123,6 +124,7 @@ impl ModelSaved {
         Self {
             dax_model: s.dax_model.clone(),
             dax_model_revision: s.dax_model_revision,
+            dax_model_generation: s.dax_model_generation,
             dax_model_binding: s.dax_model_binding,
             dax_view: s.dax_view.clone(),
             dax_metadata: s.dax_metadata.clone(),
@@ -132,6 +134,7 @@ impl ModelSaved {
     pub(crate) fn restore(self, s: &mut Session) {
         s.dax_model = self.dax_model;
         s.dax_model_revision = self.dax_model_revision;
+        s.dax_model_generation = self.dax_model_generation;
         s.dax_model_binding = self.dax_model_binding;
         s.dax_view = self.dax_view;
         s.dax_metadata = self.dax_metadata;
@@ -1099,6 +1102,7 @@ struct Saved {
     show_all_notes: bool,
     dax_model: Option<gridcraft_dax::DataModel>,
     dax_model_revision: u64,
+    dax_model_generation: u64,
     dax_model_binding: Option<u64>,
     dax_view: crate::cmd::dax::ModelView,
     dax_metadata: gridcraft_dax::model::ModelMetadata,
@@ -1132,6 +1136,7 @@ impl Saved {
             show_all_notes: s.show_all_notes,
             dax_model: s.dax_model.clone(),
             dax_model_revision: s.dax_model_revision,
+            dax_model_generation: s.dax_model_generation,
             dax_model_binding: s.dax_model_binding,
             dax_view: s.dax_view.clone(),
             dax_metadata: s.dax_metadata.clone(),
@@ -1171,6 +1176,7 @@ impl Saved {
         s.show_all_notes = self.show_all_notes;
         s.dax_model = self.dax_model;
         s.dax_model_revision = self.dax_model_revision;
+        s.dax_model_generation = self.dax_model_generation;
         s.dax_model_binding = self.dax_model_binding;
         s.dax_view = self.dax_view;
         s.dax_metadata = self.dax_metadata;

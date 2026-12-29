@@ -55,9 +55,12 @@ fn the_format_field_accepts_excel_format_codes() {
     let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": null})).expect("clear");
     assert!(measure(&status, "Total Sales")["format"].is_null());
     assert_eq!(evaluate(&mut s)["display"], json!("60"));
-    // A blank format string clears, like the measure dialog's empty Format field.
+    // A blank format string clears a nonempty format, like the measure dialog's empty Format field.
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0.0"})).expect("format again");
+    assert_eq!(evaluate(&mut s)["display"], json!("60.0"));
     let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "   "})).expect("blank clears");
     assert!(measure(&status, "Total Sales")["format"].is_null());
+    assert_eq!(evaluate(&mut s)["display"], json!("60"));
 }
 
 #[test]

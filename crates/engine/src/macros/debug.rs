@@ -172,6 +172,7 @@ pub(crate) fn end_stopped(s: &mut Session, doc: u64) -> Option<(String, Vec<Stri
         return None;
     }
     let d = s.macro_debug.take()?;
+    d.model.clone().restore(s);
     Some((d.name, d.machine.map(|m| m.wrote_files).unwrap_or_default()))
 }
 

@@ -1059,7 +1059,10 @@ fn update_calculation_property(property: &mut XmlNode, measure: &ModelMeasure) {
     if let Some(node) = property.children.iter_mut().find(|child| child.local_name() == "FormatString") {
         node.text = format_string;
     } else {
-        property.children.push(push_text_element("FormatString", &format_string));
+        let mut node = push_text_element("FormatString", &format_string);
+        let prefix = property.name.rsplit_once(':').map(|(prefix, _)| prefix.to_string());
+        qualify_namespace(&mut node, prefix.as_deref());
+        property.children.push(node);
     }
     let Some(annotations) = property.children.iter_mut().find(|child| child.local_name() == "Annotations") else {
         return;
@@ -1096,9 +1099,25 @@ fn ensure_child<'a>(parent: &'a mut XmlNode, name: &str) -> &'a mut XmlNode {
     if let Some(index) = parent.children.iter().position(|child| child.local_name() == name) {
         &mut parent.children[index]
     } else {
-        parent.children.push(XmlNode { name: name.to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() });
+        let qualified = match parent.name.rsplit_once(':') {
+            Some((prefix, _)) => format!("{prefix}:{name}"),
+            None => name.to_string(),
+        };
+        parent.children.push(XmlNode { name: qualified, attrs: Vec::new(), text: String::new(), children: Vec::new() });
         let index = parent.children.len().saturating_sub(1);
         &mut parent.children[index]
+    }
+}
+
+/// Prefixes a newly built subtree with the namespace prefix used by its parent element.
+fn qualify_namespace(node: &mut XmlNode, prefix: Option<&str>) {
+    if let Some(prefix) = prefix {
+        if !node.name.contains(':') {
+            node.name = format!("{prefix}:{}", node.name);
+        }
+        for child in &mut node.children {
+            qualify_namespace(child, Some(prefix));
+        }
     }
 }
 
@@ -1163,7 +1182,10 @@ fn apply_script_edits(root: &mut XmlNode, old_names: &[String], measures: &[Mode
                     if let Some(text) = child.children.iter_mut().find(|node| node.local_name() == "Text") {
                         text.text = leftover;
                     } else {
-                        child.children.push(push_text_element("Text", &leftover));
+                        let mut text_node = push_text_element("Text", &leftover);
+                        let prefix = child.name.rsplit_once(':').map(|(prefix, _)| prefix.to_string());
+                        qualify_namespace(&mut text_node, prefix.as_deref());
+                        child.children.push(text_node);
                     }
                     kept.push(child);
                 }
@@ -1172,13 +1194,20 @@ fn apply_script_edits(root: &mut XmlNode, old_names: &[String], measures: &[Mode
             kept.push(child);
         }
         commands.children = kept;
+        let command_prefix = commands.name.rsplit_once(':').map(|(prefix, _)| prefix.to_string());
         for measure in measures {
-            commands.children.push(measure_command(measure));
+            let mut command = measure_command(measure);
+            qualify_namespace(&mut command, command_prefix.as_deref());
+            commands.children.push(command);
         }
     }
     {
         if script.child("CalculationProperties").is_none() {
-            script.children.push(XmlNode { name: "CalculationProperties".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() });
+            let name = match script.name.rsplit_once(':') {
+                Some((prefix, _)) => format!("{prefix}:CalculationProperties"),
+                None => "CalculationProperties".to_string(),
+            };
+            script.children.push(XmlNode { name, attrs: Vec::new(), text: String::new(), children: Vec::new() });
         }
         let properties = ensure_child(&mut *script, "CalculationProperties");
         // Remove properties only for measures that disappear; retained measures keep their
@@ -1201,7 +1230,12 @@ fn apply_script_edits(root: &mut XmlNode, old_names: &[String], measures: &[Mode
             });
             match existing {
                 Some(property) => update_calculation_property(property, measure),
-                None => properties.children.push(calculation_property(measure)),
+                None => {
+                    let mut property = calculation_property(measure);
+                    let prefix = properties.name.rsplit_once(':').map(|(prefix, _)| prefix.to_string());
+                    qualify_namespace(&mut property, prefix.as_deref());
+                    properties.children.push(property);
+                }
             }
         }
     }

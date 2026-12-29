@@ -580,7 +580,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         rows.push(WindowRow { index, keys: keys?, partition: partition? });
     }
 
-    let current = current_row_index(ev, &table, relation_table, &spec.match_by, ctx)?;
+    let current = current_row_index(ev, &table, relation_table, &spec.match_by, ctx, rank)?;
 
     // Partition first, then the ordering keys; stable so equal rows keep the relation's order.
     rows.sort_by(|left, right| {
@@ -716,6 +716,7 @@ fn current_row_index(
     relation_table: usize,
     match_by: &[&BoundExpr],
     ctx: &Context,
+    allow_ties: bool,
 ) -> Result<usize, EvalError> {
     let frame = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(relation_table));
     let mut wanted: Vec<(usize, Scalar)> = Vec::new();
@@ -769,6 +770,7 @@ fn current_row_index(
     match matches.as_slice() {
         [index] => Ok(*index),
         [] => Err(EvalError::new("RANK/ROWNUMBER could not match the current row in the relation")),
+        _ if allow_ties => Ok(matches[0]),
         _ => Err(EvalError::new("RANK/ROWNUMBER could not uniquely identify the current row; add MATCHBY or a unique key")),
     }
 }

@@ -600,6 +600,11 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
         mark_agent_changes(app, &before, &roots);
         mark_model_changes(app, model_before, &roots);
+        if req.method == "ui.dialog.set"
+            && let Some(dialog) = &app.dialog
+        {
+            app.agent_dialog_roots.insert(dialog.name.clone(), roots.clone());
+        }
         app.sync_model_attribution();
         // A cell draft this request opened or changed (`ui.edit.begin`, `ui.edit.text`) is the
         // agent's, whoever commits it later. A draft the person opened stays theirs until an agent
@@ -675,8 +680,9 @@ fn mark_model_changes(app: &mut SheetApp, before_revision: u64, roots: &std::syn
         app.agent_changed.insert(uid, roots.clone());
         app.agent_model_changed.insert(uid);
         app.agent_model_published.remove(&uid);
+        app.agent_model_pending = None;
     } else {
-        app.agent_model_pending = Some(roots.clone());
+        app.agent_model_pending = Some((roots.clone(), app.session.dax_model_generation()));
     }
 }
 
@@ -684,14 +690,17 @@ fn mark_model_changes(app: &mut SheetApp, before_revision: u64, roots: &std::syn
 impl SheetApp {
     /// Transfers a pending unbound-model attribution to the document that just bound it.
     pub(crate) fn sync_model_attribution(&mut self) {
-        if let Some(roots) = self.agent_model_pending.clone()
-            && let Some(uid) = self.session.dax_model_binding
-            && self.session.documents().iter().any(|d| d.uid == uid)
-        {
-            self.agent_changed.insert(uid, roots);
-            self.agent_model_changed.insert(uid);
-            self.agent_model_published.remove(&uid);
-            self.agent_model_pending = None;
+        if let Some((roots, generation)) = self.agent_model_pending.clone() {
+            if generation != self.session.dax_model_generation() {
+                self.agent_model_pending = None;
+            } else if let Some(uid) = self.session.dax_model_binding
+                && self.session.documents().iter().any(|d| d.uid == uid)
+            {
+                self.agent_changed.insert(uid, roots);
+                self.agent_model_changed.insert(uid);
+                self.agent_model_published.remove(&uid);
+                self.agent_model_pending = None;
+            }
         }
     }
 

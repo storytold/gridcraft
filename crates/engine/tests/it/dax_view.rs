@@ -192,7 +192,7 @@ fn sort_by_column_needs_a_relationship_and_disambiguates_its_key() {
     let two_links = r#"{
         "tables": [
             {"name":"A","columns":[{"name":"K1"},{"name":"K2"}],"rows":[[1,10],[2,20]]},
-            {"name":"B","columns":[{"name":"K1"},{"name":"K2"},{"name":"Label"}],"rows":[[1,10,"a"],[2,20,"b"]]}
+            {"name":"B","columns":[{"name":"K1"},{"name":"K2"},{"name":"Label"}],"rows":[[1,20,"a"],[2,10,"b"]]}
         ],
         "relationships": [
             {"from_table":"A","from_column":"K1","to_table":"B","to_column":"K1"},
@@ -205,7 +205,7 @@ fn sort_by_column_needs_a_relationship_and_disambiguates_its_key() {
     let error = s.execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label"})).expect_err("ambiguous key");
     assert!(error.to_string().contains("more than one relationship"), "{error}");
     s.execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label", "column": "K2"})).expect("chosen key");
-    assert_eq!(row_numbers(&rows_of(&mut s, json!({"table": "A"}))), vec![0, 1]);
+    assert_eq!(row_numbers(&rows_of(&mut s, json!({"table": "A"}))), vec![1, 0]);
 }
 
 #[test]

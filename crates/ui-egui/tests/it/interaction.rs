@@ -1815,7 +1815,15 @@ fn header_footer_dialog_opens_on_the_saved_header_and_footer() {
 
 /// A two-table model: the Data View's table tabs, Table Properties and Create Relationship all
 /// need two tables to exercise.
-fn power_pivot_fixture(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+struct TempFixtureDir(std::path::PathBuf);
+
+impl Drop for TempFixtureDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn power_pivot_fixture(tag: &str) -> (TempFixtureDir, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("gridcraft-power-pivot-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1834,7 +1842,7 @@ fn power_pivot_fixture(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         }"#,
     )
     .unwrap();
-    (dir, path)
+    (TempFixtureDir(dir), path)
 }
 
 /// Clicks the last button with this label. The Power Pivot window is painted over the sheet's own
@@ -1873,14 +1881,17 @@ fn enter_formula(h: &mut egui_kittest::Harness<'static, SheetApp>, formula: &str
     h.run_steps(3);
 }
 
-#[allow(clippy::cognitive_complexity)] // One end-to-end Power Pivot walkthrough: load, measure, relationship.
 #[test]
 fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
-    let (dir, path) = power_pivot_fixture("ui");
+    let (_dir, path) = power_pivot_fixture("ui");
     let mut h = harness(blank());
     h.state_mut().open_dialog("powerPivot", json!({}));
     h.run_steps(3);
-
+    power_pivot_walkthrough_views(&mut h, &path);
+    power_pivot_walkthrough_measures(&mut h);
+    power_pivot_walkthrough_relationships(&mut h);
+}
+fn power_pivot_walkthrough_views(mut h: &mut egui_kittest::Harness<'static, SheetApp>, path: &std::path::Path) {
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("powerPivot"));
     {
         let d = h.state().dialog.as_ref().unwrap();
@@ -1994,7 +2005,8 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
         assert!(!seen(&h, "Model Diagram"));
         assert!(seen(&h, "Add Measure"));
     }
-
+}
+fn power_pivot_walkthrough_measures(mut h: &mut egui_kittest::Harness<'static, SheetApp>) {
     // Add Measure writes through dataModel.addMeasure; the Calculation Area lists the result.
     click_button(&mut h, "Add Measure");
     {
@@ -2079,7 +2091,8 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
         assert_eq!(d.values["formula"], json!(""));
     }
     assert!(!seen(&h, "Double Sales"), "the Calculation Area dropped the deleted measure");
-
+}
+fn power_pivot_walkthrough_relationships(mut h: &mut egui_kittest::Harness<'static, SheetApp>) {
     // Create Relationship writes through dataModel.addRelationship; Manage Relationships lists it.
     click_button(&mut h, "Design");
     click_button(&mut h, "Create Relationship");
@@ -2140,6 +2153,8 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
 
     // Engine errors replace the result and leave the dialog open.
     click_button(&mut h, "Home");
+    enter_formula(&mut h, "60");
+    assert!(seen(&h, "Scalar: 60"), "the valid formula displays its result first");
     enter_formula(&mut h, "SUM(Missing[Amount])");
     let error = {
         let d = h.state().dialog.as_ref().unwrap();
@@ -2152,12 +2167,11 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
     assert!(!seen(&h, "Scalar: 60"), "a failed evaluation clears the previous result");
 
     h.state_mut().dialog = None;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn power_pivot_function_library_inserts_parseable_templates() {
-    let (dir, path) = power_pivot_fixture("functions");
+    let (_dir, path) = power_pivot_fixture("functions");
     let mut session = blank();
     session.run("dataModel.load", json!({"path": path.to_string_lossy()})).unwrap();
     let mut h = harness(session);
@@ -2239,12 +2253,11 @@ fn power_pivot_function_library_inserts_parseable_templates() {
     }
 
     h.state_mut().dialog = None;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn power_pivot_open_model_browses_a_json_file() {
-    let (dir, path) = power_pivot_fixture("browse");
+    let (_dir, path) = power_pivot_fixture("browse");
     let bytes = std::fs::read(&path).unwrap();
     type Requests = std::sync::Arc<std::sync::Mutex<Vec<gridcraft_ui_egui::Inbox>>>;
     let requests: Requests = std::sync::Arc::default();
@@ -2290,12 +2303,11 @@ fn power_pivot_open_model_browses_a_json_file() {
     assert_eq!(d.values["modelName"], json!("model.json"));
     assert_eq!(d.values["tableData"]["columns"], json!(["Region", "Amount"]), "the Data View fetched the loaded table");
     h.state_mut().dialog = None;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn power_pivot_open_model_browses_a_path_on_native() {
-    let (dir, path) = power_pivot_fixture("browse-native");
+    let (_dir, path) = power_pivot_fixture("browse-native");
     let chosen = path.to_string_lossy().to_string();
     let mut h = crate::support::services_harness(
         gridcraft_ui_egui::Services { pick_open: Some(Box::new(move || Some(chosen.clone()))), ..Default::default() },
@@ -2314,5 +2326,4 @@ fn power_pivot_open_model_browses_a_path_on_native() {
     h.run_steps(3);
     assert_eq!(h.state_mut().session.run("dataModel.status", json!({})).unwrap()["loaded"], json!(true));
     h.state_mut().dialog = None;
-    let _ = std::fs::remove_dir_all(&dir);
 }

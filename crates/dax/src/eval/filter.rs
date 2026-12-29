@@ -155,9 +155,12 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     // a non-keyword in a type position is then rejected with the documented error.
     let is_relation =
         |expr: &BoundExpr| matches!(expr, BoundExpr::Table(_) | BoundExpr::Call { .. } | BoundExpr::Variable { .. } | BoundExpr::TableConstructor(_));
-    let typed = args.len() >= 3
-        && (matches!(args.get(1), Some(BoundExpr::Keyword(word)) if word.eq_ignore_ascii_case("ABS") || word.eq_ignore_ascii_case("REL"))
-            || !args.get(2).is_some_and(is_relation));
+    let is_boundary_word = |expr: &BoundExpr| match expr {
+        BoundExpr::Keyword(word) => word.eq_ignore_ascii_case("ABS") || word.eq_ignore_ascii_case("REL"),
+        BoundExpr::Literal(Literal::String(word)) => word.eq_ignore_ascii_case("ABS") || word.eq_ignore_ascii_case("REL"),
+        _ => false,
+    };
+    let typed = args.len() >= 3 && (args.get(1).is_some_and(is_boundary_word) || !args.get(2).is_some_and(is_relation));
     if typed && args.len() < 4 {
         return Err(EvalError::new("WINDOW needs an end boundary after its start type"));
     }
@@ -663,6 +666,7 @@ struct LookupValuePair {
 }
 
 struct RelatedSearch {
+    table: usize,
     row_key: usize,
     search_key: usize,
     rows: Vec<Vec<Scalar>>,
@@ -686,7 +690,7 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
             let Some((row_key, search_key)) = related_search_link(ev, result_table, table) else {
                 return Err(EvalError::new("LOOKUPVALUE search columns must belong to the result column's table or a related table"));
             };
-            Some(RelatedSearch { row_key, search_key, rows: ev.table(table, &FilterContext::default()).rows })
+            Some(RelatedSearch { table, row_key, search_key, rows: ev.table(table, &FilterContext::default()).rows })
         };
         pairs.push(LookupValuePair { column, needle, related });
         index += 2;
@@ -700,7 +704,9 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let mut related_groups: Vec<(&RelatedSearch, Vec<(usize, &Scalar)>)> = Vec::new();
     for pair in pairs.iter().filter_map(|pair| pair.related.as_ref().map(|link| (pair, link))) {
         let (pair, link) = pair;
-        if let Some((_, columns)) = related_groups.iter_mut().find(|(group, _)| group.row_key == link.row_key && group.search_key == link.search_key)
+        if let Some((_, columns)) = related_groups
+            .iter_mut()
+            .find(|(group, _)| group.table == link.table && group.row_key == link.row_key && group.search_key == link.search_key)
         {
             columns.push((pair.column, &pair.needle));
         } else {
@@ -1141,19 +1147,24 @@ fn scan_combinations(
             }
             positions.push(scan_positions);
         }
+        let scan_sets: Vec<BTreeSet<Vec<ScalarKey>>> =
+            tables.iter().map(|table| table.rows.iter().map(|row| row.iter().map(crate::value::distinct_key).collect()).collect()).collect();
         let mut seen = BTreeSet::new();
         for row in &source.rows {
             let mut combined = Vec::new();
             let mut complete = true;
-            for scan_positions in &positions {
+            for (scan_index, scan_positions) in positions.iter().enumerate() {
+                let mut scan_key = Vec::with_capacity(scan_positions.len());
                 for position in scan_positions {
                     let Some(value) = position.and_then(|index| row.get(index).cloned()) else {
                         complete = false;
                         break;
                     };
+                    scan_key.push(crate::value::distinct_key(&value));
                     combined.push(value);
                 }
-                if !complete {
+                if !complete || !scan_sets[scan_index].contains(&scan_key) {
+                    complete = false;
                     break;
                 }
             }

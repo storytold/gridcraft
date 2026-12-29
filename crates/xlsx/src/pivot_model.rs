@@ -59,7 +59,7 @@ use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml, Work
 
 use crate::IoError;
 use crate::ReadReport;
-use crate::package::{MAX_PART, Package};
+use crate::package::Package;
 use crate::write::{NS_MAIN, NS_REL, XML_DECL};
 use crate::xml::{El, esc_attr};
 
@@ -489,6 +489,11 @@ fn esc_scalar(v: &ModelPivotScalar) -> String {
 
 /// Builds the hierarchy list (every table column, then every measure) and the used cache fields.
 #[allow(clippy::type_complexity)] // Hierarchies, cache fields and the column → hierarchy index come out together.
+/// Escapes a bracket identifier for a unique member name (`]` doubles).
+fn bracket_ident(name: &str) -> String {
+    name.replace(']', "]]")
+}
+
 fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashMap<(String, String), usize>) {
     let mut hierarchies = Vec::new();
     let mut by_column: HashMap<(String, String), usize> = HashMap::new();
@@ -496,7 +501,7 @@ fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashM
         for column in &table.columns {
             by_column.insert((table.name.clone(), column.name.clone()), hierarchies.len());
             hierarchies.push(Hierarchy {
-                unique_name: format!("[{}].[{}]", table.name, column.name),
+                unique_name: format!("[{}].[{}]", bracket_ident(&table.name), bracket_ident(&column.name)),
                 caption: if column.caption.trim().is_empty() { column.name.clone() } else { column.caption.clone() },
                 table: table.name.clone(),
                 column: Some(column.name.clone()),
@@ -508,7 +513,7 @@ fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashM
     for measure in &spec.measures {
         by_measure.insert(measure.name.clone(), hierarchies.len());
         hierarchies.push(Hierarchy {
-            unique_name: format!("[Measures].[{}]", measure.name),
+            unique_name: format!("[Measures].[{}]", bracket_ident(&measure.name)),
             caption: measure.name.clone(),
             table: measure.table.clone(),
             column: None,
@@ -529,7 +534,11 @@ fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashM
             return;
         }
         let hierarchy = if measure { by_measure.get(column).copied().unwrap_or(0) } else { by_column.get(&key).copied().unwrap_or(0) };
-        let name = if measure { format!("[Measures].[{column}]") } else { format!("[{table}].[{column}].[{column}]") };
+        let name = if measure {
+            format!("[Measures].[{}]", bracket_ident(column))
+        } else {
+            format!("[{}].[{}].[{}]", bracket_ident(table), bracket_ident(column), bracket_ident(column))
+        };
         field_index.insert(key, fields.len());
         fields.push(CacheField {
             name,
@@ -937,11 +946,11 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
                     // `item` index would point into `<items>`, which a single-value filter has none of.
                     // Escape the scalar once, then the whole member for the attribute.
                     let payload = esc_scalar(v).replace(']', "]]");
-                    let member = format!("[{}].[{}].&[{}]", filter.field.table, filter.field.column, payload);
+                    let member = format!("[{}].[{}].&[{}]", bracket_ident(&filter.field.table), bracket_ident(&filter.field.column), payload);
                     let _ = write!(s, " name=\"{}\" cap=\"{}\"", esc_attr(&member), esc_attr(&v.label()));
                 }
                 None => {
-                    let member = format!("[{}].[{}].[All]", filter.field.table, filter.field.column);
+                    let member = format!("[{}].[{}].[All]", bracket_ident(&filter.field.table), bracket_ident(&filter.field.column));
                     let _ = write!(s, " name=\"{}\" cap=\"All\"", esc_attr(&member));
                 }
             }
@@ -1131,10 +1140,44 @@ fn used_connection_ids(xml: &str) -> BTreeSet<u32> {
 
 /// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
 /// (the cache must point at it).
+/// Decodes an XML part with its BOM/encoding (UTF-8, UTF-16LE or UTF-16BE) without losing it.
+fn decode_xml_part(data: &[u8]) -> Option<(String, u8)> {
+    if let Some(rest) = data.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]])).collect();
+        return (rest.len() % 2 == 0).then(|| String::from_utf16(&units).ok().map(|text| (text, 1))).flatten();
+    }
+    if let Some(rest) = data.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]])).collect();
+        return (rest.len() % 2 == 0).then(|| String::from_utf16(&units).ok().map(|text| (text, 2))).flatten();
+    }
+    let rest = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);
+    String::from_utf8(rest.to_vec()).ok().map(|text| (text, 0))
+}
+
+fn encode_xml_part(text: &str, encoding: u8) -> Vec<u8> {
+    match encoding {
+        1 => {
+            let mut out = vec![0xFF, 0xFE];
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out
+        }
+        2 => {
+            let mut out = vec![0xFE, 0xFF];
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            out
+        }
+        _ => text.as_bytes().to_vec(),
+    }
+}
+
 fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
     let wanted = connection_id.max(1);
     if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
-        let text = String::from_utf8_lossy(&part.data).into_owned();
+        let (text, encoding) = decode_xml_part(&part.data).unwrap_or_else(|| (String::from_utf8_lossy(&part.data).into_owned(), 0));
         if let Some(id) = model_connection_id(&text) {
             return id;
         }
@@ -1144,7 +1187,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
         let used = used_connection_ids(&text);
         let wanted = (wanted..=u32::MAX).chain(1..wanted).find(|id| !used.contains(id)).unwrap_or(wanted);
         if let Some(patched) = insert_model_connection(&text, &model_connection_xml(wanted)) {
-            part.data = Arc::from(patched.into_bytes());
+            part.data = Arc::from(encode_xml_part(&patched, encoding));
             return wanted;
         }
         // Unparsable connections part: replace it outright rather than point a cache at a
@@ -1446,9 +1489,9 @@ pub fn attach_model_pivot(
         return Err(IoError::Format("the PivotTable report does not fit on the sheet".into()));
     }
     if let Some(data) = model_data
-        && data.len() as u64 > MAX_PART
+        && data.len() as u64 > crate::passthrough::MAX_KEPT_PART
     {
-        return Err(IoError::TooLarge("the data model part is larger than 512 MB".into()));
+        return Err(IoError::TooLarge("the data model part is larger than the 64 MB preservation limit".into()));
     }
     // Build and validate the cache XML before any workbook cell or connection is touched, so a
     // validation failure (for example an empty hierarchy list) leaves caller content unchanged.
@@ -1820,9 +1863,11 @@ fn read_cache_xml(x: &El, part: &str, report: &mut ReadReport, connections: &Has
 }
 
 fn parse_unique_name(name: &str) -> Option<(String, String)> {
-    let inner = name.strip_prefix('[')?.strip_suffix(']')?;
-    let (table, column) = inner.split_once("].[")?;
-    Some((table.to_string(), column.to_string()))
+    let rest = name.strip_prefix('[')?;
+    let (table, rest) = bracketed_component(rest)?;
+    let rest = rest.strip_prefix(".[")?;
+    let (column, rest) = bracketed_component(rest)?;
+    rest.is_empty().then_some((table, column))
 }
 
 /// Reads a bracketed component (without its leading `[`), decoding doubled `]]` escapes.

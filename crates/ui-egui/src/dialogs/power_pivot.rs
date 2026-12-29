@@ -209,11 +209,32 @@ fn power_pivot_fill_template(model: &Json, template: &str) -> String {
         .and_then(Json::as_str)
         .unwrap_or("Total Sales")
         .to_string();
-    template
-        .replace("{table}", &power_pivot_dax_table(&table_name))
-        .replace("{numcol}", &numeric.replace(']', "]]"))
-        .replace("{textcol}", &text.replace(']', "]]"))
-        .replace("{measure}", &measure.replace(']', "]]"))
+    let table = power_pivot_dax_table(&table_name);
+    let numeric = numeric.replace(']', "]]");
+    let text = text.replace(']', "]]");
+    let measure = measure.replace(']', "]]");
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let Some(end) = rest.find('}') else {
+            out.push_str(rest);
+            rest = "";
+            break;
+        };
+        let token = &rest[..=end];
+        match token {
+            "{table}" => out.push_str(&table),
+            "{numcol}" => out.push_str(&numeric),
+            "{textcol}" => out.push_str(&text),
+            "{measure}" => out.push_str(&measure),
+            _ => out.push_str(token),
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Inserts a filled template into the formula bar (or the Add Measure dialog's formula field).
@@ -354,6 +375,7 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Dialog {
     if let Some(table_name) = table.get("name").and_then(Json::as_str) {
         dialog.values.insert("newMeasureTable".into(), json!(table_name));
     }
+    dialog.values.insert("modelGeneration".into(), json!(app.session.dax_model_generation()));
     power_pivot_select_table(app, &mut dialog, 0);
     dialog
 }
@@ -572,7 +594,32 @@ fn power_pivot_button_enabled(ui: &mut egui::Ui, icon: Icon, label: &str, enable
 
 /// Runs a `dataModel.*` command from the window and caches the status it returns. A failed
 /// command stays in the window as its error, like the other dialogs.
+fn power_pivot_edit_allowed(app: &SheetApp, d: &mut Dialog) -> bool {
+    let Some(expected) = d.values.get("modelGeneration").and_then(Json::as_u64) else { return true };
+    if expected == app.session.dax_model_generation() {
+        return true;
+    }
+    d.values.insert("error".into(), json!("The model changed outside this window. Refresh or reopen Data Model before editing."));
+    false
+}
+
+fn power_pivot_read_only(id: &str) -> bool {
+    matches!(
+        id,
+        "dataModel.status"
+            | "dataModel.view"
+            | "dataModel.evaluate"
+            | "dataModel.find"
+            | "dataModel.pivot"
+            | "dataModel.pivotFields"
+            | "dataModel.validate"
+    )
+}
+
 fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -> bool {
+    if !power_pivot_read_only(id) && !power_pivot_edit_allowed(app, d) {
+        return false;
+    }
     match app.run(id, params) {
         Ok(result) => {
             if let Some(measures) = result.get("measures").and_then(Json::as_array) {
@@ -1392,17 +1439,17 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                                 menu_opened = ui
                                     .menu_button(arrow, |ui| {
                                         ui.set_min_width(170.0);
-                                        if ui.button("Sort A to Z").clicked() {
+                                        if ui.button(power_pivot_text(ui, "Sort A to Z")).clicked() {
                                             apply_sort = Some((name.clone(), false));
                                         }
-                                        if ui.button("Sort Z to A").clicked() {
+                                        if ui.button(power_pivot_text(ui, "Sort Z to A")).clicked() {
                                             apply_sort = Some((name.clone(), true));
                                         }
                                         ui.separator();
-                                        if ui.button("All").clicked() {
+                                        if ui.button(power_pivot_text(ui, "All")).clicked() {
                                             apply_filter = Some((name.clone(), Vec::new()));
                                         }
-                                        if ui.button("Clear Filter").clicked() {
+                                        if ui.button(power_pivot_text(ui, "Clear Filter")).clicked() {
                                             apply_filter = Some((name.clone(), Vec::new()));
                                         }
                                         ui.separator();
@@ -1487,6 +1534,7 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
         d.values.insert("columnIndex".into(), json!(index));
         d.values.insert("column".into(), json!(name));
         d.values.insert("measureIndex".into(), json!(-1));
+        d.values.insert("selectedMeasureName".into(), json!(""));
         d.values.insert("implicitMeasure".into(), json!(""));
         d.values.insert("formatInput".into(), json!(""));
         d.values.insert("error".into(), json!(""));
@@ -1756,6 +1804,7 @@ fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
             d.values.insert("findMatches".into(), json!([]));
             d.values.insert("findSearched".into(), json!(false));
             d.values.insert("validateReport".into(), Json::Null);
+            d.values.insert("modelGeneration".into(), json!(app.session.dax_model_generation()));
             d.values.remove("filterChoices");
             let view = d.values.get("model").and_then(|model| model.get("view")).cloned().unwrap_or(Json::Null);
             d.values.insert("showHidden".into(), view.get("show_hidden").cloned().unwrap_or(json!(false)));
@@ -1779,6 +1828,7 @@ fn power_pivot_refresh(app: &mut SheetApp, d: &mut Dialog) {
             d.values.insert("showHidden".into(), view.get("show_hidden").cloned().unwrap_or(json!(false)));
             d.values.insert("showImplicit".into(), view.get("show_implicit_measures").cloned().unwrap_or(json!(false)));
             d.values.remove("filterChoices");
+            d.values.insert("modelGeneration".into(), json!(app.session.dax_model_generation()));
             let measures = model.get("measures").and_then(Json::as_array).cloned().unwrap_or_default();
             let previous_name = d.values.get("selectedMeasureName").and_then(Json::as_str).unwrap_or("").to_string();
             let selected = if previous_name.is_empty() {
@@ -2117,6 +2167,7 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
         d.values.insert("columnIndex".into(), json!(index));
         d.values.insert("column".into(), json!(name));
         d.values.insert("measureIndex".into(), json!(-1));
+        d.values.insert("selectedMeasureName".into(), json!(""));
         d.values.insert("implicitMeasure".into(), json!(""));
         d.values.insert("formatInput".into(), json!(""));
         d.values.insert("formula".into(), json!(""));
@@ -2838,8 +2889,6 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
         }
         if let Some((table, column, row)) = chosen {
             let index = tables.iter().position(|name| name.eq_ignore_ascii_case(&table)).unwrap_or(0);
-            d.values.insert("tableIndex".into(), json!(index));
-            d.values.insert("column".into(), json!(column));
             power_pivot_select_table(app, d, index);
             let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
             let row_visible =
@@ -2859,6 +2908,11 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
                 };
                 d.values.insert("error".into(), json!(reason));
             } else {
+                d.values.insert("columnIndex".into(), json!(power_pivot_column_index(d, &table, &column).unwrap_or(-1)));
+                d.values.insert("column".into(), json!(column));
+                d.values.insert("measureIndex".into(), json!(-1));
+                d.values.insert("selectedMeasureName".into(), json!(""));
+                d.values.insert("implicitMeasure".into(), json!(""));
                 d.values.insert("error".into(), json!(""));
                 d.values.insert("findRow".into(), json!(row));
                 d.values.insert("findColumnIndex".into(), json!(power_pivot_column_index(d, &table, &column).unwrap_or(-1)));
@@ -3024,7 +3078,7 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
             *close = true;
         }
     });
-    if submit {
+    if submit && power_pivot_edit_allowed(app, d) {
         let outcome = if update {
             let selected = power_pivot_selected_measure(d);
             match selected {
