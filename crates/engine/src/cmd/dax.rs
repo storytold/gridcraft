@@ -1245,10 +1245,34 @@ fn unbindable_measures(model: &DataModel) -> BTreeSet<String> {
         .filter(|measure| measure.expr.as_ref().is_none_or(|expr| binder.bind_expression(expr).is_err()))
         .map(|measure| measure.name.to_ascii_lowercase())
         .collect();
-    if binder.dependency_cycles().is_err() {
-        broken.insert("*cycle*".to_string());
+    let graph: BTreeMap<String, BTreeSet<String>> =
+        model.measures.iter().filter_map(|measure| binder.bind_measure(&measure.name).ok().map(|bound| (bound.name, bound.dependencies))).collect();
+    for member in cycle_members(&graph) {
+        broken.insert(format!("*cycle:{}*", member.to_ascii_lowercase()));
     }
     broken
+}
+
+/// The measures that can reach themselves through the dependency graph.
+fn cycle_members(graph: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
+    let mut members = BTreeSet::new();
+    for start in graph.keys() {
+        let mut stack: Vec<&String> = graph.get(start).into_iter().flatten().collect();
+        let mut seen: BTreeSet<&String> = BTreeSet::new();
+        while let Some(next) = stack.pop() {
+            if next == start {
+                members.insert(start.clone());
+                break;
+            }
+            if !seen.insert(next) {
+                continue;
+            }
+            if let Some(edges) = graph.get(next) {
+                stack.extend(edges.iter());
+            }
+        }
+    }
+    members
 }
 
 /// Rejects an edit that introduces a broken formula, but allows repairing one broken measure in a
@@ -1259,7 +1283,7 @@ fn validate_evaluable(before: &BTreeSet<String>, after: &DataModel, cmd: &str, n
         return Ok(());
     }
     let added = broken.difference(before).next().map_or("model", String::as_str);
-    if added == "*cycle*" {
+    if added.starts_with("*cycle:") {
         Err(bad(cmd, format!("measure `{name}` would make the model unevaluable: its measures would depend on each other in a cycle")))
     } else {
         Err(bad(cmd, format!("measure `{name}` would make the model unevaluable: `{added}` does not bind")))
@@ -3386,6 +3410,26 @@ mod tests {
         let status = s.execute("dataModel.status", json!({})).unwrap();
         let a = status["measures"].as_array().unwrap().iter().find(|m| m["name"] == json!("A")).unwrap();
         assert_eq!(a["formula"], json!("1"), "the rejected cycle left the model untouched");
+    }
+
+    /// A new cycle is rejected even when another cycle already exists, and repairing one is allowed.
+    #[test]
+    fn a_new_cycle_is_rejected_while_an_existing_cycle_remains() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"A","formula":"[B]","table":"Sales"},
+                {"name":"B","formula":"[A]","table":"Sales"},
+                {"name":"C","formula":"1","table":"Sales"},
+                {"name":"D","formula":"[C]","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let error = s.execute("dataModel.updateMeasure", json!({"name":"C","formula":"[D]"})).expect_err("new cycle must be rejected");
+        assert!(error.to_string().contains("cycle"), "{error}");
+        s.execute("dataModel.updateMeasure", json!({"name":"A","formula":"1"})).expect("repairing the existing cycle is allowed");
     }
 
     /// A related row whose sort column cell is missing maps to BLANK instead of skipping the row.

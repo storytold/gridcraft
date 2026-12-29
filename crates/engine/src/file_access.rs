@@ -287,11 +287,16 @@ pub(crate) fn write_parent(path: &str, roots: Option<&AutomationRoots>) -> Resul
             if !inside(&parent, &root.resolved) {
                 return Err(format!("automation path rejected: outside the write root {}: {path}", root.shown.display()));
             }
+            #[cfg(windows)]
+            let resolved_parent = relative
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map_or_else(|| root.resolved.clone(), |parent| root.resolved.join(parent));
             parent_in(&root.dir, &relative).map(|(dir, name)| WriteParent {
                 dir,
                 name,
                 #[cfg(windows)]
-                ambient: parent,
+                ambient: resolved_parent,
             })
         }
         None => {

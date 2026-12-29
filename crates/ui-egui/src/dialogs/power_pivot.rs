@@ -998,9 +998,9 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         let table = power_pivot_current_table(d);
         let column = d.values.get("column").and_then(Json::as_str).unwrap_or("").to_string();
         let has_column = !table.is_empty() && !column.is_empty() && d.values.get("columnIndex").and_then(Json::as_i64).unwrap_or(-1) >= 0;
-        let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
-        let has_sort = data.get("sort").is_some_and(|sort| !sort.is_null());
-        let has_filters = data.get("filters").and_then(Json::as_array).is_some_and(|filters| !filters.is_empty());
+        let has_sort = d.values.get("tableData").and_then(|data| data.get("sort")).is_some_and(|sort| !sort.is_null());
+        let has_filters =
+            d.values.get("tableData").and_then(|data| data.get("filters")).and_then(Json::as_array).is_some_and(|filters| !filters.is_empty());
         let connected = !table.is_empty() && !power_pivot_connected_tables(d, &table).is_empty();
         ui.vertical(|ui| {
             if power_pivot_small_enabled(ui, Icon::SortAsc, has_column, "Sort A to Z", "Sort the table's view by the selected column, ascending")
@@ -2154,7 +2154,8 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize) {
     }
     match app.session.run("dataModel.view", params) {
         Ok(data) => {
-            if !measure_selected && let Some((column, column_index)) = power_pivot_visible_column(&data, &current) {
+            let assigned = d.values.get("column").and_then(Json::as_str).unwrap_or("").to_string();
+            if !measure_selected && let Some((column, column_index)) = power_pivot_visible_column(&data, &assigned) {
                 d.values.insert("column".into(), json!(column));
                 d.values.insert("columnIndex".into(), json!(column_index));
             }
@@ -3272,6 +3273,8 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
                 d.values.insert("error".into(), json!(tr(ui, "The matched table is not available in the current model.")));
                 return;
             };
+            let old_model = d.values.get("model").cloned().unwrap_or(Json::Null);
+            power_pivot_reconcile_measure(&old_model, &status, d);
             d.values.insert("model".into(), status);
             d.values.insert("tableIndex".into(), json!(index));
             let generated_formula = d.values.get("implicitMeasure").and_then(Json::as_str).filter(|name| !name.is_empty()).is_some_and(|name| {

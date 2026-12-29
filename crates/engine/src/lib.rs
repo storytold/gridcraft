@@ -656,6 +656,10 @@ pub struct Session {
     /// Window activation counter (most recently used order).
     activation: u64,
     pub clipboard: Option<Clipboard>,
+    /// Journal sequence of the copy or cut that filled `clipboard`.
+    clipboard_journal: Option<u64>,
+    /// Whether a rollback discarded edits captured by the current clipboard.
+    clipboard_discarded: bool,
     pub prefs: Prefs,
     pub mode: Mode,
     /// Commands run so far, without their passwords ([`cmd::journal_params`]); each entry keeps
@@ -861,6 +865,23 @@ impl Session {
         self.add_document(DocState::new(wb, None, format!("Book{n}"), Trust::Local))
     }
 
+    /// Whether this paste consumes the live clipboard and that clipboard captured discarded edits.
+    fn paste_uses_discarded_clipboard(&self, id: &str, params: &Json) -> bool {
+        if !self.clipboard_discarded || self.clipboard.is_none() {
+            return false;
+        }
+        match id {
+            "edit.paste" => match params.get("text").and_then(Json::as_str) {
+                Some(text) => {
+                    self.clipboard.as_ref().is_some_and(|clip| clip.text.trim_end_matches(['\r', '\n']) == text.trim_end_matches(['\r', '\n']))
+                }
+                None => true,
+            },
+            "edit.pasteSpecial" | "range.move" => true,
+            _ => false,
+        }
+    }
+
     /// The journaled parameters and audit requirements for a successful command.
     fn journal_entry(&self, id: &str, params: &Json) -> (Json, Vec<String>) {
         let (journal_params, mut requires) = if id == "dataModel.load" {
@@ -982,6 +1003,7 @@ impl Session {
     /// Runs a command by id. Undoable commands record a history step when the workbook changed,
     /// unless an undo group is open on the document (the group then makes the step).
     /// Panics inside commands are caught and reported; the workbook is restored.
+    #[allow(clippy::cognitive_complexity)]
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         if self.depth == 0 {
@@ -1005,6 +1027,7 @@ impl Session {
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
         let params = normalized_params(params);
+        let paste_uses_discarded_clipboard = self.paste_uses_discarded_clipboard(id, &params);
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
@@ -1133,8 +1156,12 @@ impl Session {
                 }
             }
             if self.journal_paused == 0 {
-                let (journal_params, requires) = self.journal_entry(id, &params);
-                let output_groups: Vec<u64> = if is_external_output(id) {
+                let (journal_params, mut requires) = self.journal_entry(id, &params);
+                if paste_uses_discarded_clipboard && !requires.iter().any(|r| r == "discarded") {
+                    requires.push("discarded".to_string());
+                }
+                let tracked = is_external_output(id) || matches!(id, "edit.copy" | "edit.cut");
+                let output_groups: Vec<u64> = if tracked {
                     doc_uid
                         .map(|doc| self.groups.iter().filter(|group| group.doc == doc && group.edited).map(|group| group.id).collect())
                         .unwrap_or_default()
@@ -1142,8 +1169,20 @@ impl Session {
                     Vec::new()
                 };
                 self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_groups);
+                if matches!(id, "edit.copy" | "edit.cut") && self.clipboard.is_some() {
+                    self.clipboard_journal = self.journal.sequences.last().copied();
+                    self.clipboard_discarded = false;
+                }
+                if self.clipboard.is_none() {
+                    self.clipboard_journal = None;
+                    self.clipboard_discarded = false;
+                }
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
+        }
+        if result.is_ok() && self.clipboard.is_none() {
+            self.clipboard_journal = None;
+            self.clipboard_discarded = false;
         }
         if id == "control.press" && self.wrapper_journal_depth == Some(self.depth + 1) {
             self.wrapper_journal_depth = None;
@@ -1465,13 +1504,21 @@ impl Session {
                 continue;
             }
             let id = self.journal.get(index).map(|(id, _)| id.clone()).unwrap_or_default();
+            let sequence = self.journal.sequence(index);
+            let copy_captured = matches!(id.as_str(), "edit.copy" | "edit.cut");
             let discarded = macros::debug::touches_model(&id)
                 || matches!(id.as_str(), "macro.debug" | "macro.run" | "automate.runScript" | "control.press")
                 || crate::find_command(&id).is_some_and(|spec| spec.undoable);
             if discarded {
                 self.journal.add_requirement(index, "rollback");
-            } else if is_external_output(&id) && self.journal.output_groups(index).iter().any(|id| group_ids.contains(id)) {
+                if copy_captured && sequence.is_some() && sequence == self.clipboard_journal {
+                    self.clipboard_discarded = true;
+                }
+            } else if (is_external_output(&id) || copy_captured) && self.journal.output_groups(index).iter().any(|id| group_ids.contains(id)) {
                 self.journal.add_requirement(index, "discarded");
+                if copy_captured && sequence.is_some() && sequence == self.clipboard_journal {
+                    self.clipboard_discarded = true;
+                }
             }
         }
     }
@@ -1538,6 +1585,20 @@ impl Session {
             self.mark_revision_guarded_since(g.journal_start);
         }
         self.mark_rolled_back_journal(g.journal_start, g.doc, std::slice::from_ref(&g.id));
+        // An inner rollback can revert every edit an enclosing group had accumulated, while the
+        // outer group's `edited` flag was set whenever any nested command succeeded. Recompute
+        // each remaining group's dependency from its own snapshot so later exports only depend on
+        // edits that are still present.
+        let doc_id = g.doc;
+        if let Some(d) = self.docs.iter().find(|d| d.uid == doc_id) {
+            for outer in self.groups.iter_mut().filter(|outer| outer.doc == doc_id) {
+                let workbook_changed = !Arc::ptr_eq(&d.wb, &outer.wb);
+                let model_changed = outer.dax.as_ref().is_some_and(|snapshot| {
+                    snapshot.view != self.dax_view || snapshot.metadata != self.dax_metadata || !same_model_snapshot(&snapshot.model, &self.dax_model)
+                });
+                outer.edited = workbook_changed || model_changed;
+            }
+        }
         self.release_redundant_dax_snapshots();
         Ok(())
     }

@@ -2876,6 +2876,60 @@ fn an_inner_rollback_does_not_discard_an_outer_groups_export() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A reverted inner edit does not make an enclosing group an export dependency.
+#[test]
+fn a_reverted_inner_edit_does_not_make_an_outer_export_discarded() {
+    let dir = std::env::temp_dir().join(format!("gc-export-reverted-inner-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    let outer = s.group_begin("Outer").unwrap();
+    let inner = s.group_begin("Inner").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.group_rollback(inner).unwrap();
+    s.journal.clear();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    s.group_rollback(outer).unwrap();
+    let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert!(
+        !record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "the export captured the restored state: {record}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A copy that captured a discarded edit makes a later paste non-replayable, while an independent
+/// copy remains replayable.
+#[test]
+fn a_copy_of_a_discarded_edit_marks_a_later_paste_non_replayable() {
+    let mut session = s();
+    session.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
+    let group = session.group_begin("Edit").unwrap();
+    session.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    session.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    session.group_rollback(group).unwrap();
+    session.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    assert_eq!(session.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"], json!("temporary"), "the live clipboard is unchanged");
+    let records = session.journal_records();
+    let copy = records.iter().find(|r| r["command"] == "edit.copy").expect("copy record");
+    assert_eq!(copy["replayable"], json!(false), "the copy captured discarded edits: {copy}");
+    assert!(copy.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))), "{copy}");
+    let paste = records.iter().find(|r| r["command"] == "edit.paste").expect("paste record");
+    assert_eq!(paste["replayable"], json!(false), "the paste consumed that copy: {paste}");
+    assert!(paste.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))), "{paste}");
+
+    let mut independent = s();
+    independent.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
+    independent.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    independent.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    let records = independent.journal_records();
+    for command in ["edit.copy", "edit.paste"] {
+        let record = records.iter().find(|r| r["command"] == command).expect("record");
+        assert_eq!(record["replayable"], json!(true), "an independent copy stays replayable: {record}");
+    }
+}
+
 /// A model load recorded in a macro recording is omitted with an ID-only marker so the stop
 /// report names it as skipped while the saved macro retains no model rows.
 #[test]
