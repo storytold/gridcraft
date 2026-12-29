@@ -13,7 +13,7 @@ pub use gridcraft_core::quote_sheet;
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text, split_sheet};
 use gridcraft_model::{
     BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter,
-    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
+    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Sheet, Style, StyleId, Workbook,
 };
 
 use crate::pivot_calc::CalcSet;
@@ -65,8 +65,17 @@ pub struct Source {
 }
 
 impl Source {
+    /// The column named `name`: the exact header (case-insensitive) first, then, when exactly one
+    /// header matches it without its leading and trailing spaces, that one (so `Region` finds
+    /// `Region `).
     pub fn col(&self, name: &str) -> Option<usize> {
-        self.headers.iter().position(|h| h.eq_ignore_ascii_case(name))
+        self.headers.iter().position(|h| h.eq_ignore_ascii_case(name)).or_else(|| {
+            let mut found = self.headers.iter().enumerate().filter(|(_, h)| h.trim().to_lowercase() == name.trim().to_lowercase());
+            match (found.next(), found.next()) {
+                (Some((i, _)), None) => Some(i),
+                _ => None,
+            }
+        })
     }
     /// Per record: the column's cell is a number whose own format is a date (Excel caches such
     /// a number as `<d>` and sorts it after errors), and no cell of the column holds that number
@@ -177,6 +186,13 @@ fn resolve_inner(
 const FIELD_NAME_ERR: &str =
     "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns.";
 
+/// The text of a source header. A refresh names the fields by it and the XLSX writer matches the
+/// cached names by it, so both must read the same: the value as the cell shows it, also while the
+/// sheet shows formulas. Excel names the field by the header as it is, spaces included.
+pub fn header_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
+    crate::display::value_text_as(wb, &sheet.value(c), wb.styles.get(sheet.style_id(c)).num_fmt.as_str())
+}
+
 /// Reads the source list.
 pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<Source, String> {
     let (si, r) = resolve_source(wb, text, default_sheet)?;
@@ -191,8 +207,8 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
     let mut next_suffix: HashMap<String, usize> = HashMap::new();
     let mut formats = Vec::new();
     for c in r.start.col..=r.end.col {
-        let h = crate::display::cell_text(wb, sh, CellRef::new(r.start.row, c)).trim().to_string();
-        if h.is_empty() {
+        let h = header_text(wb, sh, CellRef::new(r.start.row, c));
+        if h.trim().is_empty() {
             return Err(FIELD_NAME_ERR.into());
         }
         let key = h.to_ascii_lowercase();
@@ -256,7 +272,14 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
 /// holds other data. Returns the written area.
 pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Result<RangeRef, String> {
     let pt = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).cloned().ok_or("There's no such PivotTable.")?;
-    let out = compute(wb, &pt, sheet)?;
+    let src = read_source(wb, &pt.source, sheet)?;
+    let out = compute_from(wb, &pt, &src, None)?;
+    // The headers as read, a repeated one not numbered, so a save can tell a numbered copy from a
+    // header that ends in a number.
+    let header_texts: Vec<String> = wb
+        .sheet(src.sheet)
+        .map(|sh| (src.range.start.col..=src.range.end.col).map(|c| header_text(wb, sh, CellRef::new(src.range.start.row, c))).collect())
+        .unwrap_or_else(|| src.headers.clone());
     let h = out.height().max(1);
     let w = out.width.max(1);
     let k = out.body_offset;
@@ -371,6 +394,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     }
     if let Some(p) = shm.pivots.get_mut(idx) {
         p.last_range = Some(area);
+        p.cache_fields = header_texts;
     }
     let sheet_name = shm.name.clone();
     rebind_charts(wb, &sheet_name, &pt.name, origin, &out);
@@ -421,5 +445,33 @@ mod fit_tests {
         assert!(!data_cols_exceed_sheet(64, false, 256));
         assert!(!data_cols_exceed_sheet(16_384, false, 0));
         assert!(data_cols_exceed_sheet(16_385, false, 0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(headers: &[&str]) -> Source {
+        Source {
+            sheet: 0,
+            range: RangeRef::parse("A1:C2").unwrap(),
+            headers: headers.iter().map(|h| h.to_string()).collect(),
+            formats: vec![],
+            numeric: vec![],
+            dates: vec![],
+            rows: vec![],
+            record_rows: vec![],
+        }
+    }
+
+    #[test]
+    fn column_lookup_trims_and_compares_case_for_every_script() {
+        let s = source(&["RÉGION ", "Sales", "Qty"]);
+        assert_eq!(s.col("RÉGION "), Some(0));
+        assert_eq!(s.col("région"), Some(0), "non-ASCII case differs and the header has a trailing space");
+        assert_eq!(s.col("sales"), Some(1));
+        // Two headers that match once trimmed are ambiguous: neither is picked.
+        assert_eq!(source(&["Region ", " Region"]).col("Region"), None);
     }
 }

@@ -17,6 +17,7 @@ mod chartex;
 mod controls;
 mod crypto;
 mod csv;
+mod document_properties;
 mod drawing;
 mod extlist;
 mod feature_bags;
@@ -26,12 +27,14 @@ mod omml;
 mod package;
 mod passthrough;
 mod pivot;
+mod pivot_model;
 mod python_part;
 mod read;
 mod richdata;
 mod sheet_read;
 mod sheet_write;
 mod styles;
+mod table_styles;
 mod tables;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
@@ -44,14 +47,20 @@ mod xml;
 #[cfg(test)]
 mod tests;
 
-use gridcraft_core::DateSystem;
-use gridcraft_model::Workbook;
+use gridcraft_core::{CellRef, DateSystem};
+use gridcraft_model::{CalcSettings, Sheet, Workbook};
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns, write_tsv};
+pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use ods::read_ods;
 pub use package::MAX_PART;
-pub use passthrough::rebase_links;
+pub use passthrough::{native_chart_sheet_omissions, native_workbook, rebase_links};
+pub use pivot_model::{
+    ModelPivotColumn, ModelPivotDataType, ModelPivotFieldRef, ModelPivotFilter, ModelPivotLayout, ModelPivotMeasure, ModelPivotPartInfo,
+    ModelPivotRelationship, ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_kept_model_pivots,
+    read_model_pivots, write_model_pivot,
+};
 pub use xls::{read_xls, read_xls_with};
 pub use xlsb::read_xlsb;
 
@@ -66,6 +75,17 @@ pub enum IoError {
     Format(String),
     #[error("the file is too large: {0}")]
     TooLarge(String),
+    /// Saving would silently lose a part the reader could not keep.
+    ///
+    /// The keep budgets are fixed and every save path refuses the same way, so no recovery
+    /// option is offered: reopening the file and saving again, or saving from the engine,
+    /// reaches this same refusal rather than a workaround.
+    #[error(
+        "the workbook's data model {} could not be kept ({}), so saving is refused: it would lose the model the PivotTables built on it need",
+        part,
+        reason
+    )]
+    DroppedPart { part: String, reason: String },
 }
 
 /// What a lenient read skipped or repaired.
@@ -82,17 +102,48 @@ pub struct ReadReport {
 }
 
 impl ReadReport {
+    const WARNING_LIMIT: usize = 1000;
+
     pub(crate) fn warn(&mut self, msg: impl Into<String>) {
         let m = msg.into();
-        if self.warnings.len() < 1000 && !self.warnings.contains(&m) {
+        if self.warnings.len() < Self::WARNING_LIMIT && !self.warnings.contains(&m) {
             self.warnings.push(m);
+        }
+    }
+
+    pub(crate) fn warn_first(&mut self, message: String) {
+        if let Some(index) = self.warnings.iter().position(|warning| *warning == message) {
+            self.warnings[..=index].rotate_right(1);
+        } else {
+            self.warnings.insert(0, message);
+            self.warnings.truncate(Self::WARNING_LIMIT);
         }
     }
 }
 
-/// What reading and writing formulas needs to know about worksheet functions. The function
-/// library sits beside this crate (format crates depend only on core, formula and model), so the
-/// caller supplies its answers; the engine passes the library's.
+/// Apply the workbook model's iteration limits and report changes to parsed numeric inputs.
+fn import_iteration_limits(calc: &mut CalcSettings, iterations: Option<u32>, change: Option<f64>, report: &mut ReadReport) {
+    if let Some(iterations) = iterations {
+        calc.set_max_iterations(iterations);
+        if calc.max_iterations != iterations {
+            report.warn(format!("Maximum Iterations changed from {iterations} to {} on import.", calc.max_iterations));
+        }
+    }
+    if let Some(change) = change.filter(|value| value.is_finite()) {
+        calc.set_max_change(change);
+        if calc.max_change != change {
+            report.warn(format!("Maximum Change changed from {change} to {} on import.", calc.max_change));
+        }
+    }
+}
+
+/// The text a cell shows, number format applied.
+pub type CellText = fn(&Workbook, &Sheet, CellRef) -> String;
+
+/// What reading and writing formulas needs to know about worksheet functions, and how a cell's
+/// value is shown. The function library and number formats sit beside this crate (format crates
+/// depend only on core, formula and model), so the caller supplies their answers; the engine
+/// passes the libraries'.
 ///
 /// It decides how legacy formulas (saved without dynamic-array metadata) are read with Excel's
 /// implicit `@`, and which formulas are saved with dynamic-array metadata.
@@ -104,13 +155,19 @@ pub struct FunctionInfo {
     /// Whether parameter `i` of the built-in function `name` takes a single value, as opposed to
     /// a reference or array taken as a whole.
     pub is_scalar_arg: fn(&str, usize) -> bool,
+    /// The text of a PivotTable source header, as a refresh reads it: saved cache names are matched
+    /// by it.
+    pub cell_text: CellText,
 }
 
 impl Default for FunctionInfo {
     /// Without the function library: every name counts as built in, and this crate's table of
-    /// reference- and array-taking parameters alone decides parameter types.
+    /// reference- and array-taking parameters alone decides parameter types. Without number
+    /// formats, a cell's text is its value in the General format: a PivotTable whose source has
+    /// number headers in another format needs the caller's `cell_text` to keep its cached names on
+    /// the right columns when they were moved since the last refresh.
     fn default() -> Self {
-        FunctionInfo { is_builtin: |_| true, is_scalar_arg: |_, _| true }
+        FunctionInfo { is_builtin: |_| true, is_scalar_arg: |_, _| true, cell_text: |_, sh, c| sh.value(c).scalar().display() }
     }
 }
 
@@ -202,13 +259,14 @@ impl XlsxKind {
 }
 
 /// Writes a workbook as an `.xlsx` package, or as an `.xlsm` one when it holds a VBA project,
-/// with the default [`FunctionInfo`].
+/// with the default [`FunctionInfo`] (see its `default` for what that means for PivotTables).
 pub fn write_xlsx(wb: &Workbook) -> Result<Vec<u8>, IoError> {
     let kind = if wb.vba_project.is_some() { XlsxKind::MacroWorkbook } else { XlsxKind::Workbook };
     write::write_xlsx(wb, kind, FunctionInfo::default())
 }
 
-/// Writes a workbook as the given member of the `.xlsx` family, with the default [`FunctionInfo`].
+/// Writes a workbook as the given member of the `.xlsx` family, with the default [`FunctionInfo`]
+/// (see its `default` for what that means for PivotTables).
 pub fn write_xlsx_as(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
     write::write_xlsx(wb, kind, FunctionInfo::default())
 }
@@ -219,7 +277,8 @@ pub fn write_xlsx_with(wb: &Workbook, kind: XlsxKind, functions: FunctionInfo) -
 }
 
 /// Writes a workbook as the given member of the `.xlsx` family for the file `book_name` (a bare
-/// file name, used for the workbook in a PivotChart's link to its PivotTable).
+/// file name, used for the workbook in a PivotChart's link to its PivotTable), with the default
+/// [`FunctionInfo`] (see its `default` for what that means for PivotTables).
 pub fn write_xlsx_named(wb: &Workbook, kind: XlsxKind, book_name: &str) -> Result<Vec<u8>, IoError> {
     write::write_xlsx_named(wb, kind, Some(book_name))
 }
