@@ -1457,6 +1457,12 @@ impl Session {
     /// native focus move; the window navigation itself is omitted from the saved script, so replay
     /// restores the destination context.
     pub fn journal_recording_context(&mut self) {
+        // A top-level window command calls this with nesting 1; a command nested inside
+        // another journaled command (a debugger step) is not part of the recording and must not
+        // append synthetic context entries that a discarded debugger run would leave behind.
+        if self.journal_nesting > 1 {
+            return;
+        }
         if self.recording.is_some() && self.journal_paused == 0 {
             let Some((sheet, range, active)) = self.active().map(|d| (d.wb.active_sheet(), d.selection.a1(), d.selection.active.a1())) else {
                 return;

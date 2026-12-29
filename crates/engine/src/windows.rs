@@ -102,6 +102,9 @@ impl Target {
 pub struct TargetGuard {
     id: u64,
     back: Option<u64>,
+    /// Journal length when the envelope began; restoration context is only recorded if the
+    /// targeted call appended entries retained by the active recording.
+    journal_start: usize,
 }
 
 impl Session {
@@ -331,18 +334,26 @@ impl Session {
         }
         let id = self.target_window(t)?;
         let back = self.active_window;
+        let journal_start = self.journal.len();
         self.target_nesting = self.target_nesting.saturating_add(1);
         self.activate_window(id);
-        Ok(Some(TargetGuard { id, back }))
+        Ok(Some(TargetGuard { id, back, journal_start }))
     }
 
     pub fn leave_target(&mut self, guard: Option<TargetGuard>) {
-        let Some(TargetGuard { id, back }) = guard else { return };
+        let Some(TargetGuard { id, back, journal_start }) = guard else { return };
         self.target_nesting = self.target_nesting.saturating_sub(1);
         let Some(back) = back else { return };
         if self.active_window == Some(id) && back != id && self.window(back).is_some() {
             self.activate_window(back);
-            if self.journal_nesting == 0 {
+            let retained = self.recording_doc.is_some_and(|rec| {
+                self.journal
+                    .iter()
+                    .skip(journal_start)
+                    .zip(self.journal_docs.iter().skip(journal_start))
+                    .any(|((id, _), doc)| crate::record::script_step_eligible(id, *doc, Some(rec)))
+            });
+            if retained && self.journal_nesting == 0 {
                 self.journal_recording_context();
             }
         }

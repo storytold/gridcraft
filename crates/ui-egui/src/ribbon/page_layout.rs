@@ -1,5 +1,4 @@
 use super::controls::{act, anchor_keytip, checkbox_on, control_keytip, invoke, keytip, menu_items, popup_command, sep};
-use super::home::FONTS;
 use super::{Color32, Icon, Sense, SheetApp, Tokens, Ui, big_button, big_split_button, json, keytip_table, small_button, vec2};
 
 /// Whether the Scale box reads "Automatic": a fit pair only counts when one dimension is positive.
@@ -39,17 +38,12 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
                 }
             }
         });
-        let fonts = small_button(ui, Icon::FontColor, "Fonts", "Theme fonts", true);
+        // Theme-linked cells keep their stored font name, so changing the workbook's theme font
+        // would not change the grid: show the control unavailable with the reason instead.
+        let fonts = ui
+            .add_enabled(false, egui::Button::new(app.ui.language.tr("Fonts")))
+            .on_disabled_hover_text(app.ui.language.tr("Theme fonts are not available yet"));
         control_keytip(app, ui, &fonts, "pageLayout.themeFonts");
-        let forced = invoke(app, "pageLayout.themeFonts");
-        egui::Popup::menu(&fonts).open_memory(popup_command(forced, fonts.clicked())).show(|ui| {
-            for f in FONTS {
-                if ui.button(*f).clicked() {
-                    act(app, "pageLayout.themeFonts", json!({"major": f, "minor": f}));
-                    ui.close();
-                }
-            }
-        });
         // `pageLayout.themeEffects` records a preset name but no chart style follows it yet: the
         // control is shown unavailable with the reason instead of pretending to work (AGENTS.md:
         // no placeholder behaviour presented as supported).

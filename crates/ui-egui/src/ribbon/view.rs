@@ -206,7 +206,9 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
     let mb = big_button(ui, Icon::Script, "Macros", "Macros and scripts", true);
     // WM is the menu's own badge (WMR Record Macro, WMV View Macros), so it is shown on the
     // button rather than looking up a badge for `view.macros`, which no sequence targets.
-    anchor_keytip(app, ui, &mb, &["recordMacro", "dialog:macros"]);
+    // The anchor paints one finishing letter when both items match; put Record Macro first so
+    // its R badge wins the tie (the two are equal in score).
+    anchor_keytip(app, ui, &mb, &["dialog:recordMacro", "dialog:macros"]);
     egui::Popup::menu(&mb).show(|ui| {
         if ui.button(lang.tr("View Macros…")).clicked() {
             app.open_dialog("macros", json!({}));

@@ -6327,6 +6327,28 @@ fn replacing_a_background_retires_a_retained_picture() {
     );
 }
 
+/// Clear Background also retires an imported picture retained in passthrough, in one undoable edit.
+#[test]
+fn clearing_a_background_retires_a_retained_picture() {
+    let mut s = s();
+    let d = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut d.wb);
+    let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+    sh.preserved = Some(std::sync::Arc::new(gridcraft_model::Preserved {
+        elements: vec![
+            gridcraft_model::PreservedXml { slot: "picture".into(), xml: r#"<picture r:id="rId1"/>"#.into() },
+            gridcraft_model::PreservedXml { slot: "oleObjects".into(), xml: "<oleObjects/>".into() },
+        ],
+        ..Default::default()
+    }));
+    s.execute("pageLayout.background", json!({"clear": true})).unwrap();
+    let els = &s.doc().unwrap().wb.active().unwrap().preserved.as_ref().unwrap().elements;
+    assert!(!els.iter().any(|e| e.slot == "picture"), "clear removes the retained picture: {els:?}");
+    assert!(els.iter().any(|e| e.slot == "oleObjects"), "unrelated retained content stays");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().preserved.as_ref().unwrap().elements.iter().any(|e| e.slot == "picture"));
+}
+
 /// A background picture the grid cannot decode is refused before it replaces the working one.
 #[test]
 fn an_unreadable_background_keeps_the_previous_one() {
@@ -9835,6 +9857,11 @@ fn targeted_window_activation_restores_recording_window_context() {
     s.execute("window.activate", json!({"window": first})).unwrap();
     s.execute("automate.recordActions", json!({})).unwrap();
     s.execute_in(crate::Target::Window(second), "window.activate", json!({"window": second})).unwrap();
+    let before_reads = s.journal.len();
+    for _ in 0..20 {
+        s.execute_in(crate::Target::Window(second), "cell.get", json!({"cell": "A1"})).unwrap();
+    }
+    assert_eq!(s.journal.len(), before_reads, "read-only targeted calls add no restoration context");
     s.execute("edit.clearContents", json!({})).unwrap();
     s.execute("automate.recordActions", json!({"stop": true, "name": "Targeted restore"})).unwrap();
     // Replaying from the recording window's A1 must clear A1, not the temporary B2 selection.
@@ -9844,6 +9871,66 @@ fn targeted_window_activation_restores_recording_window_context() {
     s.execute("automate.runScript", json!({"name": "Targeted restore"})).unwrap();
     assert_eq!(v(&s, "A1"), Value::Empty, "replay clears the recording window's A1");
     assert_eq!(v(&s, "B2"), Value::text("two"), "the temporary B2 is untouched");
+}
+
+/// A debugger step that switches windows must not leave synthetic recording context behind when
+/// the run is discarded; recording then continues at the original selection.
+#[test]
+fn discarded_debugger_window_switch_leaves_no_recording_context() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "one"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "two"})).unwrap();
+    let first = s.active_window().unwrap();
+    let second = s.execute("view.newWindow", json!({})).unwrap()["window"].as_u64().unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute(
+        "macro.save",
+        json!({"name": "Switch", "steps": [
+        {"command": "view.switchWindows", "params": {"window": second}},
+        {"command": "cell.get", "params": {"cell": "A1"}}
+    ], "output": {"onConflict": "overwrite"}}),
+    )
+    .unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    let start = s.journal.len();
+    s.execute("macro.debug", json!({"name": "Switch"})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    let stopped = s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
+    assert_eq!(stopped["kept"], false);
+    assert!(
+        !s.journal.iter().skip(start).any(|(id, p)| id == "selection.set" && p["range"] == "B2"),
+        "a discarded step leaves no B2 context: {:?}",
+        &s.journal[start..]
+    );
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("edit.clearContents", json!({})).unwrap();
+    s.execute("automate.recordActions", json!({"stop": true, "name": "After debug"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "again"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "After debug"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Empty, "replay clears A1");
+    assert_eq!(v(&s, "B2"), Value::text("two"), "B2 stays");
+}
+
+/// Synthetic window context from a command nested inside another journaled command (such as a
+/// debugger step) is not added to the recording journal.
+#[test]
+fn nested_journal_context_is_not_appended_while_recording() {
+    let mut s = s();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    let before = s.journal.len();
+    s.journal_nesting = 2;
+    s.journal_recording_context();
+    s.journal_nesting = 0;
+    assert_eq!(s.journal.len(), before, "nested context is not journaled");
+    s.journal_recording_context();
+    assert!(s.journal.len() > before, "top-level context is journaled");
+    s.execute("automate.recordActions", json!({"stop": true, "name": "Context"})).unwrap();
 }
 
 /// Same-workbook window activation stays available during Record Actions; the saved script drops

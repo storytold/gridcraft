@@ -97,6 +97,11 @@ pub(super) fn background(s: &mut Session, p: &Json) -> Result<Json> {
             // whatever description it has, even one that reads "Sheet background".
             let previous = sh.background.take();
             sh.images.retain(|i| Some(i.id) != previous);
+            // An imported background GridCraft could not model stays in passthrough; Clear must
+            // retire that retained picture too, as replacement does.
+            if let Some(preserved) = sh.preserved.as_mut() {
+                std::sync::Arc::make_mut(preserved).elements.retain(|e| e.slot != "picture");
+            }
             Ok(Json::Null)
         });
     }

@@ -163,7 +163,7 @@ pub(super) fn outline_extent(shp: &gridcraft_model::Shape) -> f64 {
 }
 
 /// Printed bounds of a shape in sheet pixels: its rotated frame expanded by the centred outline.
-pub(super) fn shape_bounds(shp: &gridcraft_model::Shape, frame: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+pub(super) fn shape_bounds(shp: &gridcraft_model::Shape, frame: (f64, f64, f64, f64), rtl: bool) -> (f64, f64, f64, f64) {
     if shp.kind == ShapeKind::Equation {
         return frame;
     }
@@ -193,6 +193,12 @@ pub(super) fn shape_bounds(shp: &gridcraft_model::Shape, frame: (f64, f64, f64, 
             y1 = y1.max(v[1]);
         }
         bounds = (x0, y0, x1 - x0, y1 - y0);
+    }
+    if rtl {
+        // The frame is mirrored by the sheet's right-to-left page placement; its asymmetric
+        // arrowhead extension must be reflected around the frame's centre in sheet coordinates.
+        let centre = frame.0 + frame.2 / 2.0;
+        bounds.0 = 2.0 * centre - (bounds.0 + bounds.2);
     }
     bounds
 }
@@ -265,7 +271,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         let r = anchor_rect(sh, &shp.anchor);
         // A turned shape covers the box its rotation sweeps out, plus its centred outline: keep it
         // when any of that meets the page, and draw it in its frame.
-        let bounds = shape_bounds(shp, r);
+        let bounds = shape_bounds(shp, r, sh.right_to_left);
         if !visible(bounds) {
             continue;
         }

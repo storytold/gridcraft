@@ -332,32 +332,32 @@ fn worksheet_child_at(xml: &str, names: &[&str]) -> Option<usize> {
 /// Start of a `<picture` element however its namespace is prefixed: a kept sheet writes the prefix
 /// it was read with.
 fn find_picture(xml: &str) -> Option<usize> {
+    let bytes = xml.as_bytes();
     let mut at = 0;
-    let mut comment = xml.find("<!--");
-    while let Some(p) = xml[at..].find("picture") {
-        let i = at + p;
-        // Advance past comments that closed before the candidate; when a comment is still open at
-        // the candidate, skip to its end instead of rescanning closed comments.
-        while let Some(c) = comment.filter(|c| *c < i) {
-            if let Some(end) = xml[c + 4..i].find("-->").map(|e| c + 4 + e + 3) {
-                comment = xml[end..].find("<!--").map(|e| end + e);
-            } else {
-                let end = xml[c + 4..].find("-->").map(|e| c + 4 + e + 3).unwrap_or(xml.len());
-                at = end;
-                comment = xml[at..].find("<!--").map(|e| at + e);
-                break;
-            }
-        }
-        if at > i {
+    while let Some(off) = xml[at..].find('<') {
+        let p = at + off;
+        if xml[p..].starts_with("<!--") {
+            at = xml[p + 4..].find("-->").map_or(xml.len(), |e| p + 4 + e + 3);
             continue;
         }
-        if let Some(lt) = xml[..i].rfind('<') {
-            let name = &xml[lt + 1..i];
-            if xml[i..].starts_with("picture") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-') {
-                return Some(lt);
-            }
+        if xml[p..].starts_with("<![CDATA[") {
+            at = xml[p + 9..].find("]]>").map_or(xml.len(), |e| p + 9 + e + 3);
+            continue;
         }
-        at = i + "picture".len();
+        if xml[p..].starts_with("<?") || xml[p..].starts_with("<!") {
+            at = xml[p..].find('>').map_or(xml.len(), |e| p + e + 1);
+            continue;
+        }
+        let name_start = p + 1;
+        let mut q = name_start;
+        while q < bytes.len() && !bytes[q].is_ascii_whitespace() && !matches!(bytes[q], b'/' | b'>' | b'<') {
+            q += 1;
+        }
+        let name = &xml[name_start..q];
+        if !name.is_empty() && name.rsplit(':').next().unwrap_or(name) == "picture" {
+            return Some(p);
+        }
+        at = q.max(p + 1);
     }
     None
 }
@@ -1061,6 +1061,12 @@ mod tests {
         assert_eq!(
             strip_picture(xml),
             r#"<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><!-- first --><!-- -<picture r:id="rId1"/>- --></worksheet>"#
+        );
+        let ole = r#"<worksheet><oleObjects><oleObject progId="picture picture picture"/><picture r:id="rId1"/></oleObjects></worksheet>"#;
+        assert_eq!(
+            strip_picture(ole),
+            r#"<worksheet><oleObjects><oleObject progId="picture picture picture"/></oleObjects></worksheet>"#,
+            "attribute text is not a picture element"
         );
     }
 }
