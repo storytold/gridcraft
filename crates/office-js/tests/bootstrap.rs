@@ -234,9 +234,11 @@ async fn the_bootstrap_keeps_microsofts_office_js_out_and_hands_the_page_to_the_
         match how {
             "property" => assert!(Reflect::set(&s, &"src".into(), &"https://appsforoffice.microsoft.com/lib/1/hosted/office.js".into()).unwrap()),
             "attributeNS" => {
-                call(&s, "setAttributeNS", &[JsValue::NULL, "src".into(), "https://appsforoffice.microsoft.com/lib/1/hosted/office.js".into()])
+                call(&s, "setAttributeNS", &[JsValue::NULL, "src".into(), "https://appsforoffice.microsoft.com/lib/1/hosted/office.js".into()]);
             }
-            _ => call(&s, "setAttribute", &["src".into(), "https://appsforoffice.microsoft.com/lib/1/hosted/office.js".into()]),
+            _ => {
+                call(&s, "setAttribute", &["src".into(), "https://appsforoffice.microsoft.com/lib/1/hosted/office.js".into()]);
+            }
         }
         EVENTS.with(|e| e.borrow_mut().clear());
         let error = Object::new();

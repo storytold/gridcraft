@@ -107,6 +107,8 @@ impl GroupToken {
 struct AxisRemap<'a> {
     diff: Option<&'a gridcraft_collab::LineDiff>,
     local: &'a [gridcraft_collab::StructOp],
+    /// The rebased forward ops whose inverse rollback publishes on the new replica lines.
+    rollback: &'a [gridcraft_collab::StructOp],
     uid: u64,
     sheet: &'a str,
     axis: gridcraft_collab::Axis,
@@ -143,7 +145,7 @@ impl AxisRemap<'_> {
             Some(d) => d.map(q)?,
             None => q,
         };
-        apply_local_struct(self.local, self.uid, self.sheet, self.axis, q, true).or(Some(q))
+        apply_local_struct(self.rollback, self.uid, self.sheet, self.axis, q, true).or(Some(q))
     }
 }
 
@@ -622,20 +624,184 @@ fn merge_rebased_cell(
                 sh.cells.set(pos, v);
             }
         }
-        (None, _) => {
-            // The peer created the cell: rollback keeps the peer's cell, not the snapshot's.
-            sh.cells.set(pos, n.clone());
+        (None, Some(t)) => {
+            // The old workbook had no cell (the group cleared it): treat it as a default cell
+            // and apply only the peer's changed fields to the snapshot cell.
+            let mut v = t;
+            if cell_input_changed(&gridcraft_model::Cell::default(), n) {
+                v.value = n.value.clone();
+                v.formula = n.formula.clone();
+                v.py = n.py.clone();
+            }
+            if style_changed {
+                v.style = n.style;
+            }
+            sh.cells.set(pos, v);
+        }
+        (None, None) => {
+            // The peer created a cell with no snapshot cell before it: apply only the peer's
+            // delta from a default cell.
+            let mut v = gridcraft_model::Cell::default();
+            if cell_input_changed(&gridcraft_model::Cell::default(), n) {
+                v.value = n.value.clone();
+                v.formula = n.formula.clone();
+                v.py = n.py.clone();
+            }
+            if style_changed {
+                v.style = n.style;
+            }
+            if !v.is_blank() {
+                sh.cells.set(pos, v);
+            }
         }
     }
 }
 
+#[derive(Clone, Copy)]
+struct LineSeg {
+    len: u32,
+    group: bool,
+}
+
+fn split_segs(segs: &mut Vec<LineSeg>, at: u32) -> usize {
+    let mut pos = 0u32;
+    for i in 0..segs.len() {
+        let len = segs[i].len;
+        if at == pos {
+            return i;
+        }
+        if at > pos && at < pos.saturating_add(len) {
+            let group = segs[i].group;
+            segs[i].len = at - pos;
+            segs.insert(i + 1, LineSeg { len: pos.saturating_add(len) - at, group });
+            return i + 1;
+        }
+        pos = pos.saturating_add(len);
+    }
+    segs.len()
+}
+
+fn normalize_segs(segs: &mut Vec<LineSeg>) {
+    let mut out: Vec<LineSeg> = Vec::with_capacity(segs.len());
+    for seg in segs.drain(..) {
+        if seg.len == 0 {
+            continue;
+        }
+        if let Some(last) = out.last_mut()
+            && last.group == seg.group
+        {
+            last.len = last.len.saturating_add(seg.len);
+        } else {
+            out.push(seg);
+        }
+    }
+    *segs = out;
+}
+
+fn segs_insert(segs: &mut Vec<LineSeg>, at: u32, count: u32, group: bool, limit: u32) {
+    let i = split_segs(segs, at);
+    segs.insert(i, LineSeg { len: count, group });
+    normalize_segs(segs);
+    let mut pos = 0u32;
+    for seg in segs.iter_mut() {
+        if pos >= limit {
+            seg.len = 0;
+        } else if pos.saturating_add(seg.len) > limit {
+            seg.len = limit - pos;
+        }
+        pos = pos.saturating_add(seg.len);
+    }
+    normalize_segs(segs);
+}
+
+fn segs_delete(segs: &mut Vec<LineSeg>, at: u32, count: u32) -> bool {
+    let start = split_segs(segs, at);
+    let end = split_segs(segs, at.saturating_add(count));
+    let removed_snapshot = segs[start..end].iter().any(|s| !s.group);
+    segs.drain(start..end);
+    normalize_segs(segs);
+    removed_snapshot
+}
+
+fn segs_move(segs: &mut Vec<LineSeg>, at: u32, count: u32, to: u32) {
+    let start = split_segs(segs, at);
+    let end = split_segs(segs, at.saturating_add(count));
+    let block: Vec<LineSeg> = segs.drain(start..end).collect();
+    let len: u32 = segs.iter().map(|s| s.len).sum();
+    let i = split_segs(segs, to.min(len));
+    for (k, seg) in block.into_iter().enumerate() {
+        segs.insert(i + k, seg);
+    }
+    normalize_segs(segs);
+}
+
+fn group_insert_runs(
+    segs: &[LineSeg],
+    diff: Option<&gridcraft_collab::LineDiff>,
+    template: &gridcraft_collab::StructOp,
+) -> Vec<gridcraft_collab::StructOp> {
+    let Some(diff) = diff else { return Vec::new() };
+    let mut positions = Vec::new();
+    let mut pos = 0u32;
+    for seg in segs {
+        if seg.group {
+            for k in 0..seg.len {
+                if let Some(n) = pos.checked_add(k).and_then(|p| diff.map(p)) {
+                    positions.push(n);
+                }
+            }
+        }
+        pos = pos.saturating_add(seg.len);
+    }
+    positions.sort_unstable();
+    positions.dedup();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < positions.len() {
+        let start = positions[i];
+        let mut end = start;
+        i += 1;
+        while i < positions.len() && positions[i] == end.saturating_add(1) {
+            end = positions[i];
+            i += 1;
+        }
+        out.push(gridcraft_collab::StructOp { at: start, count: end - start + 1, insert: true, move_to: None, ..template.clone() });
+    }
+    out
+}
+
 /// Keeps a group's published structural ops in the replica's current coordinates after a remote
-/// line change: positions move with the identities, and a peer insertion that splits the group's
-/// inserted block becomes separate inserts so the rollback inverse deletes only its own lines.
+/// line change. The group's historical ops are replayed symbolically so later local edits are
+/// composed before the remote mapping; surviving inserted lines become forward inserts per
+/// contiguous new-coordinate run (their inverses delete only the group's own lines), and deletes
+/// of snapshot lines keep their inverse. Deletes of the group's own inserted lines are dropped.
 fn rebase_rollback_struct(g: &mut OpenGroup, old_sheets: &[Arc<gridcraft_model::Sheet>], line_changes: &[gridcraft_collab::SheetLineChange]) {
     let old_rollback = std::mem::take(&mut g.rollback_struct);
-    let mut adjusted = Vec::with_capacity(old_rollback.len());
-    for mut op in old_rollback {
+    let mut row_segs = vec![LineSeg { len: gridcraft_core::MAX_ROWS, group: false }];
+    let mut col_segs = vec![LineSeg { len: gridcraft_core::MAX_COLS, group: false }];
+    let mut kept = Vec::new();
+    for op in &old_rollback {
+        let is_rows = op.axis == gridcraft_collab::Axis::Rows;
+        let limit = if is_rows { gridcraft_core::MAX_ROWS } else { gridcraft_core::MAX_COLS };
+        let segs = if is_rows { &mut row_segs } else { &mut col_segs };
+        if let Some(to) = op.move_to {
+            segs_move(segs, op.at, op.count, to);
+            kept.push(op.clone());
+            continue;
+        }
+        if op.insert {
+            segs_insert(segs, op.at, op.count, true, limit);
+            continue;
+        }
+        if !segs_delete(segs, op.at, op.count) {
+            // The group deleted its own inserted line(s): their removal is already reflected in
+            // the surviving inserted runs below.
+            continue;
+        }
+        kept.push(op.clone());
+    }
+    let mut adjusted = Vec::new();
+    for mut op in kept {
         let diff = line_changes
             .iter()
             .find(|c| if op.sheet_uid != 0 { c.uid == op.sheet_uid } else { old_sheets.iter().any(|s| s.name == op.sheet && s.uid.get() == c.uid) })
@@ -643,40 +809,35 @@ fn rebase_rollback_struct(g: &mut OpenGroup, old_sheets: &[Arc<gridcraft_model::
                 gridcraft_collab::Axis::Rows => &c.rows,
                 gridcraft_collab::Axis::Cols => &c.cols,
             });
-        let Some(diff) = diff else {
-            adjusted.push(op);
-            continue;
-        };
-        if let Some(to) = op.move_to {
-            if let Some(at) = diff.map(op.at) {
+        if let Some(diff) = diff {
+            if let Some(to) = op.move_to {
+                if let Some(at) = diff.map(op.at) {
+                    op.at = at;
+                }
+                if let Some(nt) = diff.map(to) {
+                    op.move_to = Some(nt);
+                }
+            } else if let Some(at) = diff.map(op.at) {
                 op.at = at;
             }
-            if let Some(nt) = diff.map(to) {
-                op.move_to = Some(nt);
-            }
-            adjusted.push(op);
-            continue;
-        }
-        if op.insert {
-            // A peer insertion can split the block the group inserted: map each line it covered
-            // and publish one insert per surviving contiguous run.
-            let mut runs: Vec<(u32, u32)> = Vec::new();
-            for k in 0..op.count {
-                let Some(n) = op.at.checked_add(k).and_then(|p| diff.map(p)) else { continue };
-                match runs.last_mut() {
-                    Some((_, end)) if n == end.saturating_add(1) => *end = n,
-                    _ => runs.push((n, n)),
-                }
-            }
-            for (start, end) in runs {
-                adjusted.push(gridcraft_collab::StructOp { at: start, count: end - start + 1, insert: true, move_to: None, ..op.clone() });
-            }
-            continue;
-        }
-        if let Some(at) = diff.map(op.at) {
-            op.at = at;
         }
         adjusted.push(op);
+    }
+    for is_rows in [true, false] {
+        let axis = if is_rows { gridcraft_collab::Axis::Rows } else { gridcraft_collab::Axis::Cols };
+        let Some(template) = old_rollback.iter().find(|o| o.axis == axis) else { continue };
+        let segs = if is_rows { &row_segs } else { &col_segs };
+        let diff = line_changes
+            .iter()
+            .find(|c| {
+                if template.sheet_uid != 0 {
+                    c.uid == template.sheet_uid
+                } else {
+                    old_sheets.iter().any(|s| s.name == template.sheet && s.uid.get() == c.uid)
+                }
+            })
+            .map(|c| if is_rows { &c.rows } else { &c.cols });
+        adjusted.extend(group_insert_runs(segs, diff, template));
     }
     g.rollback_struct = adjusted;
 }
@@ -738,6 +899,7 @@ fn rebase_open_groups(
                     let r = AxisRemap {
                         diff: Some(&c.rows),
                         local: &[],
+                        rollback: &[],
                         uid: c.uid,
                         sheet: &os.name,
                         axis: gridcraft_collab::Axis::Rows,
@@ -746,6 +908,7 @@ fn rebase_open_groups(
                     let cl = AxisRemap {
                         diff: Some(&c.cols),
                         local: &[],
+                        rollback: &[],
                         uid: c.uid,
                         sheet: &os.name,
                         axis: gridcraft_collab::Axis::Cols,
@@ -772,7 +935,7 @@ fn rebase_open_groups(
                     let (before, after) = (os_eff.cells.get(c), ns.cells.get(c));
                     let style_changed = match (before, after) {
                         (Some(o), Some(n)) => old.styles.get(o.style) != new.styles.get(n.style),
-                        (None, Some(_)) => true,
+                        (None, Some(n)) => old.styles.get(gridcraft_model::StyleId::DEFAULT) != new.styles.get(n.style),
                         _ => false,
                     };
                     let same = match (before, after) {
@@ -790,14 +953,16 @@ fn rebase_open_groups(
                 })
                 .collect();
             let local_struct = g.local_struct.clone();
+            let rollback_struct = g.rollback_struct.clone();
             let (sheets, styles) = (&mut wb.sheets, &mut wb.styles);
             let target = Arc::make_mut(&mut sheets[ti]);
             if let Some(c) = change {
-                // The snapshot predates the group's own flushed structural ops: compose
-                // `L⁻¹ ∘ R ∘ L` so remote changes land at the rolled-back coordinates.
+                // The snapshot predates the group's own flushed structural ops: map it through
+                // the local ops, the remote change, then the inverse of the rebased rollback ops.
                 let r = AxisRemap {
                     diff: Some(&c.rows),
                     local: &local_struct,
+                    rollback: &rollback_struct,
                     uid: c.uid,
                     sheet: &os.name,
                     axis: gridcraft_collab::Axis::Rows,
@@ -806,6 +971,7 @@ fn rebase_open_groups(
                 let cl = AxisRemap {
                     diff: Some(&c.cols),
                     local: &local_struct,
+                    rollback: &rollback_struct,
                     uid: c.uid,
                     sheet: &os.name,
                     axis: gridcraft_collab::Axis::Cols,
@@ -1009,7 +1175,7 @@ fn merge_line_map(
 }
 
 fn merge_prop<T: PartialEq + Clone>(target: &mut T, old: &T, new: &T) {
-    if old != new && *target == *old {
+    if old != new {
         *target = new.clone();
     }
 }
@@ -2237,11 +2403,11 @@ impl Session {
         d.redo = g.redo;
         // The structural ops the group's edits logged go with the edits: a kept op would make
         // the replica insert a line the workbook no longer has. Ops already published during the
-        // group live in `local_struct`: append their inverse so the next flush reverts them on
-        // the replica and on peers too.
+        // group live in `rollback_struct` (rebased against remote changes): append their inverse
+        // so the next flush reverts them on the replica and on peers too. An empty rebased list
+        // means remote changes already removed every effect (never fall back to the un-rebased).
         d.struct_log.truncate(g.struct_ops);
-        let published = if g.rollback_struct.is_empty() { &g.local_struct } else { &g.rollback_struct };
-        for op in published.iter().rev() {
+        for op in g.rollback_struct.iter().rev() {
             let inv = if let Some(to) = op.move_to {
                 gridcraft_collab::StructOp { at: to, count: op.count, insert: true, move_to: Some(op.at), ..op.clone() }
             } else {

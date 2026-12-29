@@ -9402,6 +9402,208 @@ fn rebase_missing_line_property_entry_keeps_only_the_peers_change() {
 }
 
 #[test]
+fn rebase_keeps_snapshot_value_when_a_peer_formats_a_cleared_cell() {
+    use crate::OpenGroup;
+    use gridcraft_model::{Cell, Style};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    let mut old = (*snap).clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        let _ = sh.cells.remove(CellRef::new(0, 0));
+    }
+    let mut bold = Style::default();
+    bold.font.bold = true;
+    let mut new = old.clone();
+    {
+        let wb = &mut new;
+        let style = wb.styles.intern(bold);
+        let sh = Arc::make_mut(&mut wb.sheets[0]);
+        let cell = Cell { style, ..Default::default() };
+        sh.cells.set(CellRef::new(0, 0), cell);
+    }
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let wb = &groups[0].wb;
+    let cell = wb.active().unwrap().cells.get(CellRef::new(0, 0)).cloned().unwrap();
+    assert_eq!(cell.value, Value::Number(10.0), "the snapshot value is preserved, not replaced by the peer's empty cell");
+    assert!(wb.styles.get(cell.style).font.bold, "the peer's bold formatting is applied");
+}
+
+#[test]
+fn rebase_applies_a_peer_sheet_property_overwrite_when_the_group_changed_it() {
+    use crate::OpenGroup;
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let mut snap = (*s.doc().unwrap().wb).clone();
+    {
+        let sh = Arc::make_mut(&mut snap.sheets[0]);
+        sh.zoom = 100;
+    }
+    let mut old = snap.clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        sh.zoom = 150;
+    }
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        sh.zoom = 120;
+    }
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: Arc::new(snap),
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    assert_eq!(groups[0].wb.active().unwrap().zoom, 120, "the peer's later property value is kept over the group's edit");
+}
+
+#[test]
+fn rebase_drops_a_group_insert_the_peer_already_deleted() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, LineDiff, SheetLineChange, StructOp};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let mut old = (*snap).clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        let cell = sh.cells.get(CellRef::new(0, 0)).cloned();
+        let _ = sh.cells.remove(CellRef::new(0, 0));
+        if let Some(c) = cell {
+            sh.cells.set(CellRef::new(1, 0), c);
+        }
+    }
+    let new = (*snap).clone();
+    let inserted = StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None };
+    let change = SheetLineChange { uid, rows: LineDiff::new(vec![None, Some(0)]), cols: LineDiff::default() };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![inserted.clone()],
+        rollback_struct: vec![inserted],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
+    assert!(groups[0].rollback_struct.is_empty(), "the peer already removed the group's inserted line, so no inverse is owed");
+    assert_eq!(groups[0].wb.active().unwrap().value(CellRef::new(0, 0)), Value::text("x"), "rollback keeps the row the peer moved into place");
+}
+
+#[test]
+fn rebase_composes_later_local_edits_before_mapping_group_inserts() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, LineDiff, SheetLineChange, StructOp};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let mut old = (*snap).clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        let cell = sh.cells.get(CellRef::new(0, 0)).cloned();
+        let _ = sh.cells.remove(CellRef::new(0, 0));
+        if let Some(c) = cell {
+            sh.cells.set(CellRef::new(1, 0), c);
+        }
+    }
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let cell = sh.cells.get(CellRef::new(1, 0)).cloned();
+        let _ = sh.cells.remove(CellRef::new(1, 0));
+        if let Some(c) = cell {
+            sh.cells.set(CellRef::new(2, 0), c);
+        }
+    }
+    let ins = StructOp { sheet: name.clone(), sheet_uid: uid, axis: Axis::Rows, at: 0, count: 2, insert: true, move_to: None };
+    let del = StructOp { sheet: name.clone(), sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: false, move_to: None };
+    let change = SheetLineChange { uid, rows: LineDiff::new(vec![Some(0), Some(2)]), cols: LineDiff::default() };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![ins.clone(), del.clone()],
+        rollback_struct: vec![ins, del],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
+    assert_eq!(
+        groups[0].rollback_struct,
+        vec![StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None }],
+        "insert(0,2) then delete(0,1) composes to one surviving inserted line in the peer's coordinates"
+    );
+    let sh = groups[0].wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Empty, "the peer's empty row stays at the top");
+    assert_eq!(sh.value(CellRef::new(1, 0)), Value::text("x"), "rollback keeps the peer row and restores content below it");
+}
+
+#[test]
+fn group_rollback_does_not_fall_back_to_unrebased_local_ops() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let name = s.doc().unwrap().wb.sheets[0].name.clone();
+    let uid = s.doc().unwrap().wb.sheets[0].uid.get();
+    let token = s.group_begin("G").unwrap();
+    let op =
+        gridcraft_collab::StructOp { sheet: name, sheet_uid: uid, axis: gridcraft_collab::Axis::Rows, at: 0, count: 1, insert: true, move_to: None };
+    {
+        let g = s.groups.iter_mut().find(|g| g.doc == doc).unwrap();
+        g.local_struct.push(op);
+        g.rollback_struct.clear();
+    }
+    s.group_rollback(token).unwrap();
+    assert!(s.doc().unwrap().struct_log.is_empty(), "an empty rebased rollback list publishes no inverse op");
+}
+
+#[test]
 fn rebase_keeps_remote_cell_changes_without_restoring_the_groups_formula() {
     use crate::OpenGroup;
     let mut s = Session::new();

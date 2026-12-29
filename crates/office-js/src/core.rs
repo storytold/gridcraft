@@ -634,7 +634,7 @@ impl Ctx {
 
     /// Moves cached worksheet properties from `old` to `new` when the host resolves a rename the
     /// client did not move speculatively.
-    fn move_sheet_cache(&mut self, old: &str, new: &str, active: bool, renaming_proxy: Option<u64>) {
+    fn move_sheet_cache(&mut self, old: &str, new: &str, active: bool, renaming_proxy: Option<u64>, rename_id: u64) {
         let new_lower = new.to_ascii_lowercase();
         let rewrite = |k: &str| -> Option<String> {
             let mut path: Vec<Json> = serde_json::from_str(k).ok()?;
@@ -646,21 +646,21 @@ impl Ctx {
                 match path[i].get("m").and_then(Json::as_str) {
                     Some("getActiveWorksheet") if active => {
                         // The proxy that renamed this worksheet, a proxy bound to its old name,
-                        // and an unresolved active proxy follow the active worksheet's rename.
-                        // A proxy bound to another worksheet's name does not.
+                        // and an unresolved active proxy created at or before this rename follow
+                        // it; a proxy bound to another worksheet or created after the rename keeps
+                        // its per-proxy cache under the active path.
                         let owner = path[i].get("proxy").and_then(Json::as_u64);
                         let follows = match owner {
                             None => true,
-                            Some(owner) => {
-                                Some(owner) == renaming_proxy
-                                    || self.active_proxy_names.get(&owner).is_none_or(|(known, _)| known.eq_ignore_ascii_case(old))
-                            }
+                            Some(owner) if Some(owner) == renaming_proxy => true,
+                            Some(owner) => match self.active_proxy_names.get(&owner) {
+                                Some((known, captured)) => known.eq_ignore_ascii_case(old) && rename_id >= *captured,
+                                None => rename_id >= path[i].get("epoch").and_then(Json::as_u64).unwrap_or(0),
+                            },
                         };
                         if !follows {
                             continue;
                         }
-                        // Unresolved proxies follow the renamed active sheet, so their cached
-                        // values (kept per proxy until resolution) stay reachable under its name.
                         path[i] = method("getItem", vec![json!(new_lower)]);
                         changed = true;
                     }
@@ -1032,11 +1032,8 @@ impl Ctx {
                     continue;
                 } else {
                     // No name resolved yet: the host resolves the active worksheet itself. Keep
-                    // the proxy id on the in-memory path (per-proxy cache ownership); wire_path
-                    // strips it before the request reaches the host.
-                    if let Some(obj) = p[i].as_object_mut() {
-                        obj.remove("epoch");
-                    }
+                    // the proxy id and epoch on the in-memory path (per-proxy cache ownership and
+                    // rename boundary); wire_path strips both before the request reaches the host.
                     continue;
                 }
             }
@@ -1305,25 +1302,26 @@ impl Ctx {
         for pair in list {
             if let (Some(old), Some(new)) = (pair.get("old").and_then(Json::as_str), pair.get("new").and_then(Json::as_str)) {
                 let is_active = pair.get("active").and_then(Json::as_bool) == Some(true);
-                let id = if let Some((_, _, id)) = self.sheet_renames.iter().find(|(f, t, id)| {
-                    pending_sheet_renames.contains(id) && !matched.contains(id) && f.eq_ignore_ascii_case(old) && t.eq_ignore_ascii_case(new)
-                }) {
-                    *id
-                } else if is_active && let Some(pos) = pending_active.iter().position(|(_, _, n)| n.eq_ignore_ascii_case(new)) {
+                let id = if is_active && let Some(pos) = pending_active.iter().position(|(_, _, n)| n.eq_ignore_ascii_case(new)) {
                     // An active-worksheet rename queued without an old name keeps its queue-time
-                    // id (the epoch boundary later proxies compare against) and resolves here.
+                    // id (the epoch boundary later proxies compare against) and resolves here,
+                    // before a same-named speculative operation can claim it.
                     let (id, proxy, _) = pending_active.remove(pos);
                     self.sheet_renames.push((old.to_string(), new.to_string(), id));
-                    self.move_sheet_cache(old, new, true, proxy);
+                    self.move_sheet_cache(old, new, true, proxy, id);
                     if let Some(p) = proxy {
                         self.active_proxy_names.insert(p, (new.to_string(), id));
                     }
                     id
+                } else if let Some((_, _, id)) = self.sheet_renames.iter().find(|(f, t, id)| {
+                    pending_sheet_renames.contains(id) && !matched.contains(id) && f.eq_ignore_ascii_case(old) && t.eq_ignore_ascii_case(new)
+                }) {
+                    *id
                 } else {
                     let id = self.next_rename_id;
                     self.next_rename_id = self.next_rename_id.wrapping_add(1);
                     self.sheet_renames.push((old.to_string(), new.to_string(), id));
-                    self.move_sheet_cache(old, new, is_active, None);
+                    self.move_sheet_cache(old, new, is_active, None, id);
                     id
                 };
                 matched.push(id);
@@ -2376,5 +2374,64 @@ fn each_host_rename_consumes_a_distinct_pending_operation() {
         c.with_current_names(&named_a),
         child(&sheets, method("getItem", vec![json!("B")])),
         "the pre-batch named proxy replays A -> B -> A -> B to the host's final name"
+    );
+}
+
+#[test]
+fn active_replies_claim_their_own_pending_rename_before_named_pairs() {
+    let mut c = Ctx::new();
+    let sheets = vec![prop("workbook"), prop("worksheets")];
+    let active = child(&sheets, method("getActiveWorksheet", vec![]));
+    c.set(&active, "name", json!("B"));
+    let mut epoch1_step = method("getItem", vec![json!("A")]);
+    epoch1_step["epoch"] = json!(c.rename_epoch());
+    let epoch1 = child(&sheets, epoch1_step);
+    let b = child(&sheets, method("getItem", vec![json!("B")]));
+    c.set(&b, "name", json!("A"));
+    c.set(&epoch1, "name", json!("B"));
+    let (_, pending) = c.take();
+    c.apply(
+        pending,
+        &json!({
+            "results": [null, null, null],
+            "renames": [
+                {"old": "A", "new": "B", "active": true},
+                {"old": "B", "new": "A", "active": false},
+                {"old": "A", "new": "B", "active": false}
+            ]
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        c.sheet_renames,
+        vec![("A".to_string(), "B".to_string(), 0), ("B".to_string(), "A".to_string(), 1), ("A".to_string(), "B".to_string(), 2)],
+        "host renames keep their queue-time ids in host order"
+    );
+    assert_eq!(
+        c.with_current_names(&epoch1),
+        child(&sheets, method("getItem", vec![json!("B")])),
+        "the epoch-1 proxy follows the later A -> B rename and targets the host's B"
+    );
+}
+
+#[test]
+fn cache_movement_respects_the_proxy_rename_epoch() {
+    let mut c = Ctx::new();
+    let sheets = vec![prop("workbook"), prop("worksheets")];
+    let active1 = child(&sheets, method("getActiveWorksheet", vec![]));
+    c.set(&active1, "name", json!("Archive"));
+    // A proxy created after that rename was queued has epoch 1 and ignores rename id 0.
+    let mut p2_step = method("getActiveWorksheet", vec![]);
+    p2_step["epoch"] = json!(c.rename_epoch());
+    p2_step["proxy"] = json!(c.allocate_sheet_proxy());
+    let p2 = child(&sheets, p2_step);
+    let range2 = child(&p2, method("getRange", vec![json!("A1")]));
+    c.set(&range2, "values", json!([[1]]));
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [null, null], "renames": [{"old": "Sheet1", "new": "Archive", "active": true}]})).unwrap();
+    assert_eq!(
+        c.get(&c.with_current_names(&range2), "values"),
+        Some(&json!([[1]])),
+        "a proxy created after the rename keeps its per-proxy cached values on the active path"
     );
 }
