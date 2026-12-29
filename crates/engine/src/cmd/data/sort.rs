@@ -304,14 +304,17 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, keys: Vec<SortKey>, optio
         shm.cell_pictures.extend(pictures);
         for (i, h) in heights.into_iter().enumerate() {
             let row = body.start.row + i as u32;
+            // Visibility stays on the worksheet row. Other metadata follows the sorted record.
+            let hidden = shm.rows.get(&row).is_some_and(|info| info.hidden);
             match h {
                 Some(info) => {
-                    shm.rows.insert(row, LineInfo { hidden: shm.rows.get(&row).is_some_and(|x| x.hidden), ..info });
+                    shm.rows.insert(row, LineInfo { hidden, ..info });
+                }
+                None if hidden => {
+                    shm.rows.insert(row, LineInfo { hidden, ..Default::default() });
                 }
                 None => {
-                    if let Some(e) = shm.rows.get_mut(&row) {
-                        e.size = None;
-                    }
+                    shm.rows.remove(&row);
                 }
             }
         }
@@ -394,6 +397,36 @@ pub(super) fn sort_key(v: &Value) -> (u8, i64, String) {
 #[cfg(test)]
 mod tests {
     use super::{Arc, CellRef, EngineError, LineInfo, Session, Value, json};
+
+    #[test]
+    fn whole_row_sort_moves_metadata_once_and_keeps_visibility_in_place() {
+        use gridcraft_model::style::{Font, Style};
+
+        for hidden in [false, true] {
+            let mut s = Session::new();
+            s.new_workbook();
+            let values = json!([["Key", "Payload"], ["b", "second"], ["a", "first"]]);
+            s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+            let wb = Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            let style = wb.styles.intern(Style { font: Font { bold: true, ..Default::default() }, ..Default::default() });
+            let metadata = LineInfo { size: Some(36.0), hidden, outline: 1, collapsed: true, style: Some(style), custom: true, ..Default::default() };
+            let sheet = wb.sheet_mut(0).unwrap();
+            sheet.rows.insert(1, metadata);
+            assert!(!sheet.rows.contains_key(&2));
+
+            s.execute("data.sort", json!({"range": "A1:B3", "header": true, "wholeRows": true, "keys": [{"column": "A"}]})).unwrap();
+            let sheet = s.doc().unwrap().wb.active().unwrap();
+            assert_eq!(sheet.value(CellRef::new(1, 1)), Value::text("first"));
+            assert_eq!(sheet.value(CellRef::new(2, 1)), Value::text("second"));
+            assert_eq!(sheet.rows.get(&1).copied(), hidden.then_some(LineInfo { hidden, ..Default::default() }));
+            assert_eq!(sheet.rows.get(&2), Some(&LineInfo { hidden: false, ..metadata }));
+
+            s.execute("edit.undo", json!({})).unwrap();
+            let sheet = s.doc().unwrap().wb.active().unwrap();
+            assert_eq!(sheet.rows.get(&1), Some(&metadata));
+            assert!(!sheet.rows.contains_key(&2));
+        }
+    }
 
     #[test]
     fn whole_row_sort_requires_both_edges_of_the_used_columns() {
