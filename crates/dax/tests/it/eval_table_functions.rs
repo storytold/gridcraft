@@ -1828,3 +1828,95 @@ fn reachable_cross_table_projection_survives_an_unreachable_target() {
         assert_eq!(count.to_number(), Some(2.0), "{source}");
     }
 }
+
+#[test]
+fn multi_chain_candidates_are_matched_without_cartesian_expansion() {
+    // Two independent duplicate-key one-side chains each contribute N candidates for one fact
+    // row; a Cartesian candidate expansion would visit N^2 combinations per row. The indexed
+    // matcher intersects accepted-tuple indexes instead, so the row is rejected in O(N) work.
+    let n: i64 = 2000;
+    let build = |short: bool| {
+        let side_rows = || {
+            let mut rows = vec![vec![Scalar::Integer(2), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]];
+            for value in 3..(n + 3) {
+                rows.push(vec![Scalar::Integer(1), Scalar::Integer(value)]);
+            }
+            rows
+        };
+        let mut t_rows = vec![vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(10)]];
+        if short {
+            t_rows.push(vec![Scalar::Integer(2)]);
+        }
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: side_rows(),
+                },
+                ModelTable {
+                    name: "C".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "W".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: side_rows(),
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(10)]],
+                },
+                ModelTable {
+                    name: "T".into(),
+                    columns: vec![
+                        ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "CId".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: t_rows,
+                },
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "AId".into(),
+                    to_table: "A".into(),
+                    to_column: "Id".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "CId".into(),
+                    to_table: "C".into(),
+                    to_column: "Id".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "BId".into(),
+                    to_table: "B".into(),
+                    to_column: "Z".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+            ],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for short in [false, true] {
+        let count = eval_scalar_in(
+            &build(short),
+            r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "w", INTEGER, "z", INTEGER, {{1, 1, 10}, {2, 2, 10}}), A[X], C[W], B[Z]))"#,
+        )
+        .unwrap_or_else(|error| panic!("short={short}: {error}"));
+        assert_eq!(count.to_number(), Some(0.0), "short={short}");
+    }
+}

@@ -244,8 +244,8 @@ type TupleLookup = Option<ValueLookup>;
 
 /// One source's candidate values for a row of the filtered table.
 enum RowCandidate<'a> {
-    Own { position: usize, value: ScalarKey },
-    Chain { positions: &'a [usize], values: &'a BTreeSet<Vec<ScalarKey>> },
+    Own { value: ScalarKey },
+    Chain { values: &'a BTreeSet<Vec<ScalarKey>> },
 }
 
 /// Builds one row's candidate values for every proof source. `own` reads a folded value from the
@@ -259,65 +259,96 @@ fn row_tuple_candidates<'a>(
     let mut candidates = Vec::with_capacity(sources.len());
     for (source, lookup) in sources.iter().zip(lookups) {
         match source {
-            CrossTupleSource::Own { position, column } => {
-                candidates.push(RowCandidate::Own { position: *position, value: own(*column)? });
+            CrossTupleSource::Own { column, .. } => {
+                candidates.push(RowCandidate::Own { value: own(*column)? });
             }
-            CrossTupleSource::Chain { positions, hops, .. } => {
+            CrossTupleSource::Chain { hops, .. } => {
                 let key = relationship_key_of(&foreign(hops[0].0)?);
                 let values = lookup.as_ref()?.get(&key)?;
-                candidates.push(RowCandidate::Chain { positions, values });
+                candidates.push(RowCandidate::Chain { values });
             }
         }
     }
     Some(candidates)
 }
 
-/// Whether a row's candidate values match an accepted tuple. Single-valued sources fill the
-/// tuple directly; multi-valued chain sources (a duplicate one-side key) expand depth-first and
-/// check each complete related-row tuple with the indexed accepted set, so per-row work is
-/// bounded by the candidate tuples instead of the accepted tuple count.
-fn tuple_proof_allows(allowed: &BTreeSet<Vec<ScalarKey>>, width: usize, candidates: &[RowCandidate<'_>]) -> bool {
-    let mut tuple = vec![ScalarKey::Blank; width];
-    let mut multiple: Vec<(&[usize], &BTreeSet<Vec<ScalarKey>>)> = Vec::new();
-    for candidate in candidates {
-        match candidate {
-            RowCandidate::Own { position, value } => tuple[*position] = value.clone(),
-            RowCandidate::Chain { positions, values } => {
-                let mut iter = values.iter();
-                let Some(first) = iter.next() else { return false };
-                if values.len() == 1 {
-                    for (position, value) in positions.iter().zip(first) {
-                        tuple[*position] = value.clone();
-                    }
-                } else {
-                    multiple.push((positions, values));
-                }
-            }
-        }
-    }
-    if multiple.is_empty() {
-        return allowed.contains(&tuple);
-    }
-    fill_candidates(allowed, &mut tuple, &multiple, 0)
+/// One source's accepted-tuple index: each projection value maps to the indices of the accepted
+/// tuples with that projection.
+enum IndexedSource {
+    Own(BTreeMap<ScalarKey, Vec<usize>>),
+    Chain(BTreeMap<Vec<ScalarKey>, Vec<usize>>),
 }
 
-/// Depth-first expansion of a row's multi-valued chain sources against the accepted tuple set.
-fn fill_candidates<'a>(
-    allowed: &BTreeSet<Vec<ScalarKey>>,
-    tuple: &mut [ScalarKey],
-    multiple: &[(&'a [usize], &'a BTreeSet<Vec<ScalarKey>>)],
-    index: usize,
-) -> bool {
-    let Some((positions, values)) = multiple.get(index) else { return allowed.contains(tuple) };
-    for option in *values {
-        for (position, value) in positions.iter().zip(option) {
-            tuple[*position] = value.clone();
-        }
-        if fill_candidates(allowed, tuple, multiple, index + 1) {
-            return true;
-        }
+/// Indexed matcher for one enforced tuple proof against rows of one table. Built once per proof
+/// and table: each row intersects the accepted tuples its candidate values reach, so duplicate
+/// one-side keys on several independent chains cannot multiply candidates into a Cartesian
+/// product.
+struct TupleProofMatcher {
+    sources: Vec<IndexedSource>,
+}
+
+impl TupleProofMatcher {
+    fn new(sources: &[CrossTupleSource], allowed: &BTreeSet<Vec<ScalarKey>>) -> Self {
+        let sources = sources
+            .iter()
+            .map(|source| match source {
+                CrossTupleSource::Own { position, .. } => {
+                    let mut index: BTreeMap<ScalarKey, Vec<usize>> = BTreeMap::new();
+                    for (tuple_index, tuple) in allowed.iter().enumerate() {
+                        if let Some(value) = tuple.get(*position) {
+                            index.entry(value.clone()).or_default().push(tuple_index);
+                        }
+                    }
+                    IndexedSource::Own(index)
+                }
+                CrossTupleSource::Chain { positions, .. } => {
+                    let mut index: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
+                    for (tuple_index, tuple) in allowed.iter().enumerate() {
+                        if positions.iter().all(|position| *position < tuple.len()) {
+                            let projection: Vec<ScalarKey> = positions.iter().map(|position| tuple[*position].clone()).collect();
+                            index.entry(projection).or_default().push(tuple_index);
+                        }
+                    }
+                    IndexedSource::Chain(index)
+                }
+            })
+            .collect();
+        Self { sources }
     }
-    false
+
+    /// Whether some accepted tuple matches every source's row candidates. Each source yields the
+    /// set of accepted-tuple indices its candidates reach; a row matches when their intersection
+    /// is non-empty.
+    fn matches(&self, candidates: &[RowCandidate<'_>]) -> bool {
+        let mut reachable: Vec<BTreeSet<usize>> = Vec::with_capacity(self.sources.len());
+        for (source, candidate) in self.sources.iter().zip(candidates) {
+            let mut indices: BTreeSet<usize> = BTreeSet::new();
+            match (source, candidate) {
+                (IndexedSource::Own(index), RowCandidate::Own { value, .. }) => {
+                    let Some(matched) = index.get(value) else { return false };
+                    indices.extend(matched.iter().copied());
+                }
+                (IndexedSource::Chain(index), RowCandidate::Chain { values, .. }) => {
+                    for candidate in *values {
+                        if let Some(matched) = index.get(candidate) {
+                            indices.extend(matched.iter().copied());
+                        }
+                    }
+                    if indices.is_empty() {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+            reachable.push(indices);
+        }
+        let Some((smallest_position, smallest)) = reachable.iter().enumerate().min_by_key(|(_, set)| set.len()) else {
+            return true;
+        };
+        smallest
+            .iter()
+            .any(|tuple_index| reachable.iter().enumerate().all(|(position, set)| position == smallest_position || set.contains(tuple_index)))
+    }
 }
 
 /// A set of column-value filters. A column with several keys is an OR; different columns are
@@ -1115,7 +1146,7 @@ impl<'a> Evaluator<'a> {
                     CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &row_count, &read),
                 })
                 .collect();
-            let width = coordinates.len();
+            let matcher = TupleProofMatcher::new(&sources, &allowed);
             let mut retained = Vec::with_capacity(rows.len());
             for &row in &rows {
                 let candidates = row_tuple_candidates(
@@ -1124,7 +1155,7 @@ impl<'a> Evaluator<'a> {
                     |column| read(table, column, row).map(|value| folded_key(&ScalarKey::from(&value))),
                     |column| read(table, column, row).map(|value| ScalarKey::from(&value)),
                 );
-                if candidates.is_some_and(|candidates| tuple_proof_allows(&allowed, width, &candidates)) {
+                if candidates.is_some_and(|candidates| matcher.matches(&candidates)) {
                     retained.push(row);
                 }
             }
@@ -1435,7 +1466,7 @@ impl<'a> Evaluator<'a> {
                     CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &row_count, &read),
                 })
                 .collect();
-            let width = coordinates.len();
+            let matcher = TupleProofMatcher::new(&sources, &allowed);
             let mut retained = Vec::with_capacity(rows.len());
             for row in &rows {
                 let candidates = row_tuple_candidates(
@@ -1444,7 +1475,7 @@ impl<'a> Evaluator<'a> {
                     |column| row.get(column).map(|value| folded_key(&ScalarKey::from(value))),
                     |column| row.get(column).map(ScalarKey::from),
                 );
-                if candidates.is_some_and(|candidates| tuple_proof_allows(&allowed, width, &candidates)) {
+                if candidates.is_some_and(|candidates| matcher.matches(&candidates)) {
                     retained.push(row.clone());
                 }
             }
