@@ -154,10 +154,15 @@ fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2
     // A bridge continuing a hole edge's line would leave a collinear hinge that ear clipping drops,
     // destroying the zero-width slit along that edge.
     let hpos = ring.iter().position(|&v| points[v] == from).unwrap_or(0);
-    let next = points[ring[(hpos + 1) % ring.len()]];
-    let previous = points[ring[(hpos + ring.len() - 1) % ring.len()]];
-    let distinct = |p: [f32; 2]| (p[0] - from[0]).abs() > eps || (p[1] - from[1]).abs() > eps;
-    if (distinct(next) && side(from, q, next).abs() <= 1e-6) || (distinct(previous) && side(from, q, previous).abs() <= 1e-6) {
+    // Walk past repeated closing points to the next distinct vertex in each direction.
+    let neighbor = |step: isize| -> Option<[f32; 2]> {
+        (1..ring.len()).find_map(|k| {
+            let idx = (hpos as isize + step * k as isize).rem_euclid(ring.len() as isize) as usize;
+            let p = points[ring[idx]];
+            ((p[0] - from[0]).abs() > eps || (p[1] - from[1]).abs() > eps).then_some(p)
+        })
+    };
+    if [neighbor(1), neighbor(-1)].into_iter().flatten().any(|n| side(from, q, n).abs() <= 1e-6) {
         return false;
     }
     let clear = |contour: &[usize]| {
@@ -549,6 +554,17 @@ mod tests {
         let tris = region_indices(&outer, &holes);
         let filled = area(&points, &tris);
         assert!((filled - 7_500.0).abs() < 1e-3, "filled {filled}, expected 10000 minus the 50x50 hole");
+    }
+
+    #[test]
+    fn a_repeated_closing_point_still_checks_the_next_distinct_hinge_neighbor() {
+        let outer = [[0.0f32, 0.0], [75.0, 0.0], [75.0, -20.0], [100.0, -20.0], [100.0, 100.0], [0.0, 100.0]];
+        let hole = [[75.0f32, 25.0], [75.0, 75.0], [25.0, 75.0], [25.0, 25.0], [75.0, 25.0]];
+        let holes = [&hole[..]];
+        let points = joined(&outer, &holes);
+        let tris = region_indices(&outer, &holes);
+        let filled = area(&points, &tris);
+        assert!((filled - 8_000.0).abs() < 1e-3, "filled {filled}, expected 10500 minus the 2500 hole");
     }
 
     #[test]
