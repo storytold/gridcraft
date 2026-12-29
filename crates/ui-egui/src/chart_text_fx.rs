@@ -327,34 +327,60 @@ fn reflection_layer(
     if size <= 0.0 || processed.h <= border * 2 || processed.w == 0 {
         return None;
     }
-    let glyph_h = (processed.h - border * 2) as f32;
-    let content_h = (glyph_h * size).round() as usize;
+    let (w, h) = (processed.w, processed.h);
+    let content_h = (h as f32 * size).round() as usize;
     if content_h == 0 {
         return None;
     }
-    // The transparent margin keeps its unscaled size so the reflection blur always has room, even
-    // when the mirrored content is compressed.
+    // Mirror the complete processed mask (its padding may carry visible blur coverage), area-
+    // resampling vertically when the content is compressed, then keep an unscaled transparent
+    // margin for the reflection-specific blur.
+    let out_w = w + border * 2;
     let out_h = content_h + border * 2;
+    let glyph_h = (h - border * 2) as f32;
+    let glyph_scale = content_h as f32 / h as f32;
+    let glyph_bottom_pos = border as f32 * glyph_scale;
+    let glyph_span = (glyph_h * glyph_scale).max(1e-6);
     let span = (end_pos - start_pos).max(1e-6);
-    let mut alpha = vec![0.0f32; processed.w * out_h];
+    let src_span = h as f32 / content_h as f32;
+    let mut alpha = vec![0.0f32; out_w * out_h];
     for row in 0..content_h {
-        let t = (row as f32 + 0.5) / content_h as f32;
+        let t = ((row as f32 + 0.5 - glyph_bottom_pos) / glyph_span).clamp(0.0, 1.0);
         let fade = start + (end - start) * ((t - start_pos) / span).clamp(0.0, 1.0);
-        let last = (content_h - 1) as f32;
-        let src_rel = if last <= 0.0 { glyph_h - 1.0 } else { (glyph_h - 1.0) * (1.0 - row as f32 / last) };
-        let sy = (border as f32 + src_rel).round().clamp(0.0, processed.h as f32 - 1.0) as usize;
-        for col in 0..processed.w {
-            alpha[(row + border) * processed.w + col] = processed.alpha[sy * processed.w + col] * fade;
+        // Mirrored source rows covered by this content row, measured up from the mask's bottom.
+        let y_lo = h as f32 - (row as f32 + 1.0) * src_span;
+        let y_hi = h as f32 - row as f32 * src_span;
+        let first = y_lo.floor().max(0.0) as usize;
+        let last = (y_hi.ceil().min(h as f32) as usize).max(first + 1).min(h);
+        let mut weight_total = 0.0f32;
+        for sy in first..last {
+            let overlap = ((sy as f32 + 1.0).min(y_hi) - (sy as f32).max(y_lo)).max(0.0);
+            weight_total += overlap;
+            if overlap <= 0.0 {
+                continue;
+            }
+            let base = sy * w;
+            let dst = (border + row) * out_w + border;
+            for col in 0..w {
+                alpha[dst + col] += processed.alpha[base + col] * overlap * fade;
+            }
+        }
+        if weight_total > 0.0 {
+            let dst = (border + row) * out_w + border;
+            for col in 0..w {
+                alpha[dst + col] /= weight_total;
+            }
         }
     }
-    let mut mirrored = Mask { w: processed.w, h: out_h, alpha };
+    let mut mirrored = Mask { w: out_w, h: out_h, alpha };
     if let Some(blur) = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0) {
         mirrored = mirrored.blurred(blur * 0.5 * zoom * scale);
     }
-    // The glyph's bottom row is `glyph_bottom` pixels below the mirrored image's top edge; place
-    // it at the reflection start `text_rect.bottom() + distance`.
+    // The glyph's bottom edge sits at content coordinate `glyph_bottom_pos`; place it at the
+    // reflection start `text_rect.bottom() + distance`.
+    let glyph_bottom_row = border as f32 + glyph_bottom_pos;
     let rect = Rect::from_min_size(
-        pos2(layer_origin.x, text_rect.bottom() + distance - border as f32 / scale),
+        pos2(layer_origin.x - border as f32 / scale, text_rect.bottom() + distance - glyph_bottom_row / scale),
         vec2(mirrored.w as f32 / scale, mirrored.h as f32 / scale),
     );
     Some(Layer { rect, image: mirrored.rgba(color, None) })
@@ -590,12 +616,17 @@ fn effect_work(effects: &ChartEffects, glyph_w: usize, glyph_h: usize, border: u
     }
     if let Some(reflection) = &effects.reflection {
         let size = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
-        let content_h = (glyph_h as f32 * size).round() as usize;
-        // The mirrored content is scaled in y; the transparent margin keeps its unscaled size.
-        let mirror_h = content_h.saturating_add(grow);
-        if mirror_h > 0 {
+        let content_h = (h as f32 * size).round() as usize;
+        // Same empty-content guard as `reflection_layer`: nothing is reflected when the content
+        // scales to zero rows, so the padded reflection is free.
+        if content_h > 0 {
+            let out_w = w.saturating_add(grow);
+            let out_h = content_h.saturating_add(grow);
             let sigma = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0).map_or(0.0, |b| b * 0.5 * zoom * scale);
-            work = work.saturating_add((w as u64).saturating_mul(mirror_h as u64)).saturating_add(blur_work(w, mirror_h, sigma));
+            work = work
+                .saturating_add((w as u64).saturating_mul(content_h as u64))
+                .saturating_add((out_w as u64).saturating_mul(out_h as u64))
+                .saturating_add(blur_work(out_w, out_h, sigma));
         }
     }
     work
@@ -956,18 +987,60 @@ mod tests {
     #[test]
     fn reflection_reuses_the_processed_padding_and_keeps_glyph_bounds() {
         // border = 10, scale = zoom = 1, size_y = 100%: the processed mask already carries the
-        // border, so the reflection must not add it again or move the glyph right/down.
+        // border; the reflection adds only the unscaled margin for its own blur and keeps the
+        // glyph bottom at text_rect.bottom() + distance.
         let processed = Mask { w: 30, h: 40, alpha: vec![1.0; 30 * 40] };
         let reflection = ChartReflection { size_y: Some(100.0), distance: Some(10.0), ..Default::default() };
         let layer_origin = pos2(0.0, 0.0);
         let glyph_origin = pos2(10.0, 10.0);
         let text_rect = Rect::from_min_size(glyph_origin, vec2(10.0, 20.0));
         let layer = reflection_layer(&processed, layer_origin, text_rect, &reflection, Color32::WHITE, 1.0, 1.0, 10).expect("reflection layer");
-        assert_eq!(layer.rect.left(), layer_origin.x, "reflection keeps the padded left edge");
-        assert_eq!(layer.rect.width(), 30.0, "width includes the border once");
-        assert_eq!(layer.rect.height(), 40.0, "height mirrors the processed mask without a second border");
-        let mapped_glyph_bottom = layer.rect.top() + 10.0;
+        assert_eq!(layer.rect.left(), layer_origin.x - 10.0, "content keeps the padded left edge");
+        assert_eq!(layer.rect.width(), 50.0, "processed width plus one unscaled blur margin");
+        assert_eq!(layer.rect.height(), 60.0, "processed height plus the unscaled blur margins");
+        let mapped_glyph_bottom = layer.rect.top() + 20.0;
         assert!((mapped_glyph_bottom - (text_rect.bottom() + 10.0)).abs() < 1e-3, "glyph bottom maps to the reflection start: {mapped_glyph_bottom}");
+    }
+
+    #[test]
+    fn reflection_keeps_processed_blur_coverage_in_the_padding() {
+        // Visible coverage lives only in the bottom padding rows of the processed mask (a text
+        // blur reaching outside the glyph); mirrored to the top of the reflection where the fade
+        // is still at its start alpha, the 100% reflection keeps it instead of clearing margins.
+        let mut alpha = vec![0.0f32; 10 * 20];
+        for row in 15..20 {
+            for col in 0..10 {
+                alpha[row * 10 + col] = 1.0;
+            }
+        }
+        let processed = Mask { w: 10, h: 20, alpha };
+        let reflection = ChartReflection { size_y: Some(100.0), ..Default::default() };
+        let text_rect = Rect::from_min_size(pos2(5.0, 5.0), vec2(0.0, 10.0));
+        let layer = reflection_layer(&processed, pos2(0.0, 0.0), text_rect, &reflection, Color32::WHITE, 1.0, 1.0, 5).expect("reflection layer");
+        assert!(layer.image.pixels.iter().any(|pixel| pixel.a() > 0), "reflected blur padding keeps visible coverage");
+    }
+
+    #[test]
+    fn reflection_downsampling_keeps_glyph_interior_coverage() {
+        // A 12-row glyph mask padded by 10 rows: at 20% only six content rows remain, and the one
+        // visible interior row must still contribute instead of being skipped by point sampling.
+        let mut alpha = vec![0.0f32; 12 * 32];
+        for col in 0..12 {
+            alpha[16 * 12 + col] = 1.0;
+        }
+        let processed = Mask { w: 12, h: 32, alpha };
+        let reflection = ChartReflection { size_y: Some(20.0), ..Default::default() };
+        let text_rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(12.0, 12.0));
+        let layer = reflection_layer(&processed, pos2(0.0, 0.0), text_rect, &reflection, Color32::WHITE, 1.0, 1.0, 10).expect("reflection layer");
+        assert!(layer.image.pixels.iter().any(|pixel| pixel.a() > 0), "area sampling preserves the glyph interior");
+    }
+
+    #[test]
+    fn zero_height_reflection_charges_no_work() {
+        let baseline = effect_work(&ChartEffects::default(), 8, 10, 10, 1.0, 1.0);
+        let flat =
+            ChartEffects { reflection: Some(ChartReflection { size_y: Some(0.0), blur: Some(90.0), ..Default::default() }), ..Default::default() };
+        assert_eq!(effect_work(&flat, 8, 10, 10, 1.0, 1.0), baseline, "a zero-height reflection costs nothing");
     }
 
     #[test]
@@ -980,10 +1053,11 @@ mod tests {
         let glyph_origin = pos2(10.0, 10.0);
         let text_rect = Rect::from_min_size(glyph_origin, vec2(10.0, 20.0));
         let layer = reflection_layer(&processed, layer_origin, text_rect, &reflection, Color32::WHITE, 1.0, 1.0, 10).expect("reflection layer");
-        assert_eq!(layer.rect.height(), 25.0, "five content rows plus the unscaled ten-row margin");
+        // 40 processed rows at 25% is 10 content rows; the margin stays 10 rows on each side.
+        assert_eq!(layer.rect.height(), 30.0, "ten content rows plus the unscaled ten-row margins");
         assert!(
-            (layer.rect.top() + 10.0 - (text_rect.bottom() + 10.0)).abs() < 1e-3,
-            "the content starts at the reflection start: {}",
+            (layer.rect.top() + 12.5 - (text_rect.bottom() + 10.0)).abs() < 1e-3,
+            "the glyph bottom lands at the reflection start: {}",
             layer.rect.top()
         );
     }
