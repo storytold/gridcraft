@@ -39,8 +39,31 @@ fn main() {
         // This suite has no ignored cases; an ignored-only run must not execute it.
         return;
     }
-    let dir = std::env::temp_dir().join(format!("gridcraft-engine-relay-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    /// A temporary directory removed on drop (including during unwinding).
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(prefix: &str, tag: &str) -> TempDir {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let dir = std::env::temp_dir().join(format!("{prefix}-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+    impl std::ops::Deref for TempDir {
+        type Target = std::path::Path;
+        fn deref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = TempDir::new("gridcraft-engine-relay", "main");
     let exe = std::env::current_exe().unwrap();
     let manifest = json!({
         "id": PLUGIN, "name": "Relay", "run": {"command": exe.display().to_string(), "args": ["--serve-transport"]},
@@ -48,10 +71,9 @@ fn main() {
         "collab": {"transport": "relay", "label": "Live (test relay)"},
     });
     std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
-    gridcraft_engine::plugin::load(&dir).unwrap();
+    gridcraft_engine::plugin::load(&*dir).unwrap();
     two_sessions_edit_through_the_transport();
     println!("test two_sessions_edit_through_the_transport ... ok");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------- the transport

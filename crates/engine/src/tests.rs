@@ -8931,6 +8931,68 @@ fn rebase_applies_a_remote_row_insertion_to_the_group_snapshot() {
 }
 
 #[test]
+fn rebase_rehosts_a_rules_relative_formula_with_its_range() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{LineDiff, SheetLineChange};
+    use gridcraft_model::{CfOperator, CfRule, CondFormat, Style, Validation, ValidationKind};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    // The snapshot: a rule on A1:A3 whose formula reads the cell to its right.
+    let mut snap = (*s.doc().unwrap().wb).clone();
+    {
+        let sh = Arc::make_mut(&mut snap.sheets[0]);
+        sh.cond_formats = vec![CondFormat {
+            ranges: vec![gridcraft_core::RangeRef::parse("A1:A3").unwrap()],
+            rule: CfRule::CellIs { op: CfOperator::Greater, a: "B1>0".into(), b: None, style: Box::new(Style::default()) },
+            priority: 1,
+            stop_if_true: false,
+        }];
+        sh.validations = vec![Validation {
+            ranges: vec![gridcraft_core::RangeRef::parse("A1:A3").unwrap()],
+            kind: ValidationKind::Custom,
+            op: CfOperator::Equal,
+            f1: "B1>0".into(),
+            f2: None,
+            ..Validation::default()
+        }];
+    }
+    let old = (*s.doc().unwrap().wb).clone();
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let info = sh.rows.remove(&0);
+        if let Some(info) = info {
+            sh.rows.insert(1, info);
+        }
+    }
+    // A peer inserts a row at the top: the rule's range moves down one row.
+    let change = SheetLineChange { uid: old.sheets[0].uid.get(), rows: LineDiff::new(vec![Some(1)]), cols: LineDiff::default() };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: Arc::new(snap),
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
+    let sh = groups[0].wb.active().unwrap();
+    let cf = &sh.cond_formats[0];
+    assert_eq!(cf.ranges[0].start.row, 1, "the rule's range moved down with the inserted row");
+    assert_eq!(cf.rule.formulas()[0], "B2>0", "the rule's relative formula follows its range");
+    let dv = &sh.validations[0];
+    assert_eq!(dv.ranges[0].start.row, 1, "the validation's range moved down with the inserted row");
+    assert_eq!(dv.f1, "B2>0", "the validation's relative formula follows its range");
+}
+
+#[test]
 fn rebase_keeps_remote_cell_changes_without_restoring_the_groups_formula() {
     use crate::OpenGroup;
     let mut s = Session::new();

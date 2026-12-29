@@ -50,7 +50,6 @@ fn main() {
         t(&dir);
         println!("test {name} ... ok");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------- the plugin
@@ -140,10 +139,33 @@ fn serve() {
 
 // ---------------------------------------------------------------- helpers
 
+/// A temporary directory removed on drop (including during unwinding).
+struct TempDir(std::path::PathBuf);
+impl TempDir {
+    fn new(prefix: &str, tag: &str) -> TempDir {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+impl std::ops::Deref for TempDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Loads the plugin twice: `PLUGIN` declares the three events, `QUIET` none.
-fn setup() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("gridcraft-engine-protocol-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn setup() -> TempDir {
+    let dir = TempDir::new("gridcraft-engine-protocol", "setup");
     let exe = std::env::current_exe().unwrap();
     let commands = json!([{"id": "hello", "label": "Hello"}, {"id": "openFile", "label": "Open"}, {"id": "dialog", "label": "Dialog"}]);
     for (id, events) in [(PLUGIN, json!(["documentOpened", "documentSaved", "documentClosed"])), (QUIET, json!([]))] {

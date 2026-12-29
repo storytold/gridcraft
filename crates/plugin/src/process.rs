@@ -104,7 +104,7 @@ mod web {
 mod native {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
     use std::time::Instant;
 
@@ -125,6 +125,35 @@ mod native {
     /// Host requests waiting while one request is being answered. A caller that never drains
     /// them (a plugin that keeps asking) must not grow the app's memory without bound.
     const INBOX_QUEUE: usize = 1_024;
+    /// The active-request inbox's byte budget: queued `host/…` requests cannot hold more than
+    /// this, however many small queue slots remain.
+    const INBOX_MAX_BYTES: usize = 64 << 20;
+
+    /// The active-request inbox with a running byte total: every admitted message adds its
+    /// serialized line length, the request loop subtracts it as it consumes the message.
+    struct Inbox {
+        tx: SyncSender<(usize, Result<Json, String>)>,
+        bytes: Arc<AtomicUsize>,
+        /// The byte budget the queued messages must stay within.
+        budget: usize,
+    }
+
+    impl Inbox {
+        fn send(&self, len: usize, msg: Result<Json, String>) -> bool {
+            let before = self.bytes.fetch_add(len, Ordering::SeqCst);
+            if before.saturating_add(len) > self.budget {
+                self.bytes.fetch_sub(len, Ordering::SeqCst);
+                return false;
+            }
+            match self.tx.try_send((len, msg)) {
+                Ok(()) => true,
+                Err(_) => {
+                    self.bytes.fetch_sub(len, Ordering::SeqCst);
+                    false
+                }
+            }
+        }
+    }
 
     pub struct Connection {
         id: String,
@@ -135,7 +164,8 @@ mod native {
         stderr_tail: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         child: Child,
         to_plugin: SyncSender<Vec<u8>>,
-        from_plugin: Receiver<Result<Json, String>>,
+        from_plugin: Receiver<(usize, Result<Json, String>)>,
+        inbox_bytes: Arc<AtomicUsize>,
         next_id: u64,
         /// A request of the app's is waiting for its answer: the plugin's own requests go to it
         /// (protocol 1.1 `host/…`), not to the push queue.
@@ -183,7 +213,9 @@ mod native {
                 }
             });
 
-            let (inbox, from_plugin) = sync_channel::<Result<Json, String>>(INBOX_QUEUE);
+            let (inbox_tx, from_plugin) = sync_channel::<(usize, Result<Json, String>)>(INBOX_QUEUE);
+            let inbox_bytes: Arc<AtomicUsize> = Default::default();
+            let inbox = Inbox { tx: inbox_tx, bytes: inbox_bytes.clone(), budget: INBOX_MAX_BYTES };
             let rid = id.clone();
             let in_request: std::sync::Arc<AtomicBool> = Default::default();
             let busy = in_request.clone();
@@ -200,12 +232,12 @@ mod native {
                     match out.by_ref().take(MAX_LINE).read_until(b'\n', &mut line) {
                         Ok(0) => {
                             push::push(&rid, Incoming::Exited { why: "the plugin exited".into(), generation }, generation);
-                            let _ = inbox.try_send(Err("the plugin exited".into()));
+                            let _ = inbox.send(0, Err("the plugin exited".into()));
                             break;
                         }
                         Ok(_) if !line.ends_with(b"\n") && line.len() as u64 >= MAX_LINE => {
                             push::push(&rid, Incoming::Exited { why: "the plugin sent a message larger than 64 MiB".into(), generation }, generation);
-                            let _ = inbox.try_send(Err("the plugin sent a message larger than 64 MiB".into()));
+                            let _ = inbox.send(0, Err("the plugin sent a message larger than 64 MiB".into()));
                             break;
                         }
                         Ok(_) => match serde_json::from_slice::<Json>(&line) {
@@ -283,7 +315,7 @@ mod native {
                                         continue;
                                     }
                                     push::push(&rid, Incoming::Message(msg), generation);
-                                } else if inbox.try_send(Ok(msg)).is_err() {
+                                } else if !inbox.send(line.len(), Ok(msg)) {
                                     let why = "the plugin sent too many requests while the host was busy".to_string();
                                     push::push(&rid, Incoming::Exited { why: why.clone(), generation }, generation);
                                     reader_cancel.store(true, Ordering::Relaxed);
@@ -300,7 +332,7 @@ mod native {
                         },
                         Err(e) => {
                             push::push(&rid, Incoming::Exited { why: format!("reading from the plugin: {e}"), generation }, generation);
-                            let _ = inbox.try_send(Err(format!("reading from the plugin: {e}")));
+                            let _ = inbox.send(0, Err(format!("reading from the plugin: {e}")));
                             break;
                         }
                     }
@@ -340,7 +372,7 @@ mod native {
                 let _ = child.wait();
                 return Err("can't start the plugin's I/O threads".into());
             }
-            Ok(Connection { id, generation, stderr_tail, child, to_plugin, from_plugin, next_id: 1, in_request, cancel })
+            Ok(Connection { id, generation, stderr_tail, child, to_plugin, from_plugin, inbox_bytes, next_id: 1, in_request, cancel })
         }
 
         pub fn request(&mut self, method: &str, params: Json, timeout: Duration) -> Result<Json, RequestError> {
@@ -402,7 +434,8 @@ mod native {
                 // Wait in short slices, so a stop is noticed without waiting for the timeout.
                 let wait = left.min(Duration::from_millis(25));
                 let msg = match self.from_plugin.recv_timeout(wait) {
-                    Ok(Ok(msg)) => {
+                    Ok((len, Ok(msg))) => {
+                        self.inbox_bytes.fetch_sub(len, Ordering::SeqCst);
                         if self.cancel.load(Ordering::Relaxed) {
                             return Err(RequestError::fatal("the plugin was stopped"));
                         }
@@ -411,7 +444,10 @@ mod native {
                         }
                         msg
                     }
-                    Ok(Err(e)) => return Err(RequestError::fatal(self.with_stderr(e))),
+                    Ok((len, Err(e))) => {
+                        self.inbox_bytes.fetch_sub(len, Ordering::SeqCst);
+                        return Err(RequestError::fatal(self.with_stderr(e)));
+                    }
                     Err(RecvTimeoutError::Timeout) if self.cancel.load(Ordering::Relaxed) => {
                         return Err(RequestError::fatal("the plugin was stopped"));
                     }
@@ -482,6 +518,29 @@ mod native {
                 let _ = self.child.kill();
             }
             let _ = self.child.wait();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The active-request inbox holds messages by count and by bytes: a plugin that asks
+        /// many big questions cannot fill the app's memory.
+        #[test]
+        fn the_active_request_inbox_is_bounded_by_bytes() {
+            let (tx, rx) = sync_channel::<(usize, Result<Json, String>)>(16);
+            let bytes = Arc::new(AtomicUsize::new(0));
+            let inbox = Inbox { tx, bytes: bytes.clone(), budget: 100 };
+            assert!(inbox.send(60, Ok(Json::Null)), "a message within the budget is queued");
+            assert_eq!(bytes.load(Ordering::SeqCst), 60, "the queued bytes are counted");
+            assert!(!inbox.send(60, Ok(Json::Null)), "a message past the byte budget is refused");
+            assert_eq!(bytes.load(Ordering::SeqCst), 60, "a refused message leaves no bytes behind");
+            // Consuming a message frees its bytes again.
+            let (len, _) = rx.try_recv().unwrap();
+            bytes.fetch_sub(len, Ordering::SeqCst);
+            assert!(inbox.send(60, Ok(Json::Null)), "the freed bytes take the next message");
+            assert_eq!(bytes.load(Ordering::SeqCst), 60);
         }
     }
 }

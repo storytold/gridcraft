@@ -87,6 +87,22 @@ fn serve() {
 
 /// Removes the plugin directory when the test ends, including on panic.
 struct PluginDir(std::path::PathBuf);
+impl PluginDir {
+    fn new() -> PluginDir {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!("gridcraft-engine-plugin-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        PluginDir(dir)
+    }
+}
+impl std::ops::Deref for PluginDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
 impl Drop for PluginDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -94,8 +110,7 @@ impl Drop for PluginDir {
 }
 
 fn load(s: &mut Session) -> PluginDir {
-    let dir = std::env::temp_dir().join(format!("gridcraft-engine-plugin-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = PluginDir::new();
     let exe = std::env::current_exe().unwrap();
     let manifest = json!({
         "id": PLUGIN, "name": "Engine test", "homepage": "https://example.org/docs", "run": {"command": exe, "args": ["--serve-plugin"]},
@@ -105,9 +120,9 @@ fn load(s: &mut Session) -> PluginDir {
             {"id": "activate", "label": "Activate"}, {"id": "badopen", "label": "Bad open"}],
     });
     std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
-    let info = s.execute("plugins.load", json!({"path": dir})).unwrap();
+    let info = s.execute("plugins.load", json!({"path": &*dir})).unwrap();
     assert_eq!(info["id"], PLUGIN);
-    PluginDir(dir)
+    dir
 }
 
 fn value(s: &Session, a: &str) -> Value {

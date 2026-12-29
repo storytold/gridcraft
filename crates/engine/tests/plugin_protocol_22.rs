@@ -50,7 +50,6 @@ fn main() {
         t(&dir);
         println!("test {name} ... ok");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------- the plugin
@@ -172,8 +171,32 @@ fn serve() {
 
 // ---------------------------------------------------------------- helpers
 
-fn setup() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("gridcraft-engine-protocol-22-{}", std::process::id()));
+/// A temporary directory removed on drop (including during unwinding).
+struct TempDir(std::path::PathBuf);
+impl TempDir {
+    fn new(prefix: &str, tag: &str) -> TempDir {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+impl std::ops::Deref for TempDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn setup() -> TempDir {
+    let dir = TempDir::new("gridcraft-engine-protocol-22", "setup");
     let pdir = dir.join(PLUGIN);
     std::fs::create_dir_all(&pdir).unwrap();
     let exe = std::env::current_exe().unwrap();
@@ -326,7 +349,7 @@ fn multiline_fields_are_validated_and_returned(_dir: &std::path::Path) {
     assert!(f[3].get("multiline").is_none());
 }
 
-fn invalidated_functions_are_recalculated(_dir: &std::path::Path) {
+fn invalidated_functions_are_recalculated(dir: &std::path::Path) {
     let mut s = session();
     set(&mut s, "A1", "=T.COUNT()");
     let first = value(&s, "A1");
@@ -336,7 +359,7 @@ fn invalidated_functions_are_recalculated(_dir: &std::path::Path) {
     assert_eq!(value(&s, "A1"), Value::Number(n), "kept: not called again");
 
     // During a command: the plugin's own names only; recalculated after the step.
-    s.run("file.save", json!({"path": std::env::temp_dir().join(format!("gc-inv-{}.xlsx", std::process::id())).display().to_string()})).unwrap();
+    s.run("file.save", json!({"path": dir.join(format!("gc-inv-{}.xlsx", std::process::id())).display().to_string()})).unwrap();
     let r = run(&mut s, "invalidate", json!({})).unwrap();
     assert_eq!(r["result"]["result"], json!({"functions": ["T.COUNT"]}));
     assert_eq!(value(&s, "A1"), Value::Number(n + 1.0), "recalculated after the command");
@@ -350,5 +373,4 @@ fn invalidated_functions_are_recalculated(_dir: &std::path::Path) {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(value(&s, "A1"), Value::Number(n + 2.0), "recalculated after the push-channel request");
-    let _ = std::fs::remove_file(std::env::temp_dir().join(format!("gc-inv-{}.xlsx", std::process::id())));
 }

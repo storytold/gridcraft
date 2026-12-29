@@ -143,6 +143,9 @@ pub struct Room {
     notices: Vec<String>,
     /// This person is typing in the chat (awareness `typing`).
     pub typing: bool,
+    /// A collab update or sync response the transport refused (queue full): retried when the
+    /// queue drains, without needing another edit or reconnect.
+    pending_send: Option<(String, Json)>,
 }
 
 impl Room {
@@ -442,6 +445,7 @@ fn join_with(s: &mut Session, p: &Json, in_memory: bool) -> Result<Json> {
         in_memory,
         notices: vec![],
         typing: false,
+        pending_send: None,
     };
     // A transport that died can't announce the room: only clear the history once it did, so a
     // failed join leaves the person's undo and redo where they were.
@@ -510,15 +514,39 @@ fn unseal(r: &mut Room, method: &str, text: &str) -> std::result::Result<Vec<u8>
     }
 }
 
-fn notify(r: &Room, method: &str, params: Json) {
+fn notify(r: &Room, method: &str, params: Json) -> bool {
     if r.in_memory {
         r.outbox.borrow_mut().push(json!({"jsonrpc": "2.0", "method": method, "params": params}));
-        return;
+        return true;
     }
-    if let Some(p) = gridcraft_plugin::get(&r.plugin)
-        && let Err(e) = p.notify(method, params)
-    {
-        log::warn!("collab {}: {method}: {e}", r.room);
+    match gridcraft_plugin::get(&r.plugin) {
+        Some(p) => match p.notify(method, params) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("collab {}: {method}: {e}", r.room);
+                false
+            }
+        },
+        None => false,
+    }
+}
+
+/// Sends a collab message, retaining it for retry when the transport refuses it.
+fn send_or_retain(r: &mut Room, method: &str, params: Json) -> bool {
+    if notify(r, method, params.clone()) {
+        r.pending_send = None;
+        true
+    } else {
+        r.pending_send = Some((method.to_string(), params));
+        false
+    }
+}
+
+/// Retries a refused collab update/sync response; true once it is admitted (or there was none).
+fn retry_pending(r: &mut Room) -> bool {
+    match r.pending_send.clone() {
+        Some((method, params)) => send_or_retain(r, &method, params),
+        None => true,
     }
 }
 
@@ -661,7 +689,7 @@ pub(crate) fn intercept(s: &mut Session, id: &str, p: &Json) -> Option<Result<Js
         match step {
             Ok(Some(update)) => {
                 did += 1;
-                send_update(&r, "collab/update", &update);
+                send_update(&mut r, "collab/update", &update);
             }
             Ok(None) => break,
             Err(e) => {
@@ -695,14 +723,18 @@ pub fn room_undo(s: &Session, redo: bool) -> Option<bool> {
     Some(r.replica.is_ready() && if redo { r.replica.can_redo() } else { r.replica.can_undo() })
 }
 
-fn send_update(r: &Room, method: &str, update: &[u8]) {
+fn send_update(r: &mut Room, method: &str, update: &[u8]) {
     if update.len() > gridcraft_collab::MAX_UPDATE {
         log::warn!("collab {}: an update of {} bytes is larger than 16 MiB; peers will fetch it with a sync", r.room, update.len());
-        notify(r, "collab/sync1", json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())}));
+        let params = json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())});
+        send_or_retain(r, "collab/sync1", params);
         return;
     }
     match seal(r, method, update) {
-        Ok(u) => notify(r, method, json!({"room": r.room, "update": u})),
+        Ok(u) => {
+            let params = json!({"room": r.room, "update": u});
+            send_or_retain(r, method, params);
+        }
         Err(e) => log::warn!("collab {}: {e}", r.room),
     }
 }
@@ -710,6 +742,9 @@ fn send_update(r: &Room, method: &str, update: &[u8]) {
 /// Sends the change since the last sync of `r`'s workbook, if any.
 fn flush(s: &mut Session, r: &mut Room) {
     if !r.replica.is_ready() || r.refused.is_some() {
+        return;
+    }
+    if !retry_pending(r) {
         return;
     }
     let Some(di) = s.docs.iter().position(|d| d.uid == r.doc) else { return };
@@ -886,6 +921,9 @@ impl Session {
         for r in rooms.iter_mut() {
             if r.refused.is_some() {
                 continue;
+            }
+            if r.pending_send.is_some() && retry_pending(r) {
+                changed = true;
             }
             if r.replica.has_changes() {
                 flush(self, r);
@@ -1321,14 +1359,15 @@ fn handle(s: &mut Session, p: Pushed) -> bool {
                                 if let Some(to) = params.get("from").or_else(|| params.get("clientId")).filter(|c| c.is_u64()) {
                                     out["to"] = to.clone();
                                 }
-                                notify(r, "collab/sync2", out);
+                                send_or_retain(r, "collab/sync2", out);
                             }
                             Err(e) => log::warn!("collab {room}: {e}"),
                         }
                     }
                     // The asker has changes we lack: ask back.
                     if r.replica.lacks(&sv) {
-                        notify(r, "collab/sync1", json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())}));
+                        let params = json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())});
+                        send_or_retain(r, "collab/sync1", params);
                     }
                 }
                 Err(e) => log::warn!("collab {room}: sync1: {e}"),
@@ -1503,6 +1542,29 @@ mod tests {
 
     fn text(s: &Session, cell: &str) -> Value {
         s.active().unwrap().wb.sheet(0).unwrap().value(CellRef::parse(cell).unwrap())
+    }
+
+    #[test]
+    fn a_refused_update_is_retained_until_the_transport_takes_it() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.collab_serve_in_memory("transport-a");
+        s.execute("collab.share", json!({"plugin": "transport-a", "room": "r"})).unwrap();
+        let room = s.collab.rooms.iter_mut().find(|r| r.room == "r").unwrap();
+        // The transport refuses the message (its queue is full).
+        room.in_memory = false;
+        room.plugin = "no-such-transport".into();
+        let params = json!({"room": "r", "update": "x"});
+        assert!(!send_or_retain(room, "collab/update", params.clone()), "the refused message is not sent");
+        assert_eq!(room.pending_send.as_ref().map(|(m, _)| m.as_str()), Some("collab/update"), "the refused message is kept");
+        // A retry while the transport still refuses keeps it.
+        assert!(!retry_pending(room), "the retry fails too");
+        assert!(room.pending_send.is_some(), "the message is kept across repeated failures");
+        // The queue drains: the retry goes out and the pending message is cleared.
+        room.in_memory = true;
+        assert!(retry_pending(room), "the retry is admitted");
+        assert!(room.pending_send.is_none(), "an admitted message is not kept");
+        assert!(room.outbox.borrow().iter().any(|m| m["method"] == "collab/update" && m["params"] == params), "the retained message went out");
     }
 
     #[test]

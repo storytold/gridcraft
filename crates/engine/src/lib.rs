@@ -270,6 +270,19 @@ fn adjust_sheet_formulas(sh: &mut gridcraft_model::Sheet, host: &str, target: &s
 /// Rebases open undo-group snapshots on remote collaboration changes so a rollback keeps the
 /// collaborators' edits while still undoing the group's local edits.
 /// Remaps every position-bearing feature of `sh` through remote row/column identity changes.
+/// Moves a conditional-format or data-validation rule's relative formulas from the old
+/// top-left of its ranges to the top-left of the mapped ranges.
+fn rehost_mapped_rule(formulas: Vec<&mut String>, before: &[RangeRef], after: &[RangeRef]) {
+    let (Some(from), Some(to)) = (RangeRef::top_left(before), RangeRef::top_left(after)) else {
+        return;
+    };
+    if from != to {
+        for f in formulas {
+            *f = crate::cmd::data::move_rule_formula(f, from, to);
+        }
+    }
+}
+
 fn remap_sheet_lines(
     sh: &mut gridcraft_model::Sheet,
     rows: &AxisRemap<'_>,
@@ -340,12 +353,16 @@ fn remap_sheet_lines(
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m)).filter(|m| !m.is_single()).collect();
     for cf in sh.cond_formats.iter_mut() {
         let before = std::mem::take(&mut cf.ranges);
-        cf.ranges = before.iter().flat_map(|r| map_ranges(*r)).collect();
+        let after: Vec<RangeRef> = before.iter().flat_map(|r| map_ranges(*r)).collect();
+        rehost_mapped_rule(cf.rule.relative_formulas_mut(), &before, &after);
+        cf.ranges = after;
     }
     sh.cond_formats.retain(|cf| !cf.ranges.is_empty());
     for dv in sh.validations.iter_mut() {
         let before = std::mem::take(&mut dv.ranges);
-        dv.ranges = before.iter().flat_map(|r| map_ranges(*r)).collect();
+        let after: Vec<RangeRef> = before.iter().flat_map(|r| map_ranges(*r)).collect();
+        rehost_mapped_rule(dv.formulas_mut(), &before, &after);
+        dv.ranges = after;
     }
     sh.validations.retain(|dv| !dv.ranges.is_empty());
     for er in sh.edit_ranges.iter_mut() {

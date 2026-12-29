@@ -66,11 +66,32 @@ fn serve(log: Option<PathBuf>, id: String) {
     }
 }
 
-fn temp(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("gridcraft-requires-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A temporary directory removed on drop (including during unwinding).
+struct TempDir(std::path::PathBuf);
+impl TempDir {
+    fn new(prefix: &str, tag: &str) -> TempDir {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+impl std::ops::Deref for TempDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp(tag: &str) -> TempDir {
+    TempDir::new("gridcraft-requires", tag)
 }
 
 /// A manifest for this binary as plugin `id`, logging to `log`.
@@ -130,7 +151,6 @@ fn required_add_ins_start_first_and_initialize_lists_add_ins() {
     assert!(!addins.iter().any(|a| a["id"] == "t.order.extra"), "only installed add-ins");
     s.execute("plugins.unload", json!({"id": "t.order.top"})).unwrap();
     s.execute("plugins.unload", json!({"id": "t.order.base"})).unwrap();
-    let _ = std::fs::remove_dir_all(root);
 }
 
 fn commands_report_and_change_requirements() {
@@ -176,7 +196,6 @@ fn commands_report_and_change_requirements() {
     assert_eq!((r["satisfied"].as_bool(), r["tree"][0]["state"].as_str()), (Some(false), Some("missing")));
     assert_eq!(r["blockedBy"][0]["message"], "Needs lib, which isn't installed");
     s.execute("plugins.unload", json!({"id": "t.cmd.app"})).unwrap();
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// A zip holding `manifest` in a folder, as a GitHub source zip does.
@@ -252,7 +271,6 @@ fn missing_add_ins_install_from_releases_in_range() {
     for id in ["t.miss.app", "t.miss.helper"] {
         s.execute("plugins.unload", json!({"id": id})).unwrap();
     }
-    let _ = std::fs::remove_dir_all(root);
 }
 
 fn installing_out_of_a_dependents_range_needs_force() {
@@ -292,5 +310,4 @@ fn installing_out_of_a_dependents_range_needs_force() {
     for id in ["t.force.app", "t.force.lib"] {
         s.execute("plugins.unload", json!({"id": id})).unwrap();
     }
-    let _ = std::fs::remove_dir_all(root);
 }

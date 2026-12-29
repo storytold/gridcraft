@@ -29,13 +29,14 @@ fn main() {
         // This suite has no ignored cases; an ignored-only run must not execute it.
         return;
     }
-    let tests: [(&str, fn()); 7] = [
+    let tests: [(&str, fn()); 8] = [
         ("macros_run_as_one_undo_step_and_call_the_host", macros_run_as_one_undo_step_and_call_the_host),
         ("a_failing_macro_changes_nothing", a_failing_macro_changes_nothing),
         ("macro_security_gates_running", macro_security_gates_running),
         ("modules_live_in_the_workbooks_vba_project", modules_live_in_the_workbooks_vba_project),
         ("ribbon_buttons_run_their_macro_and_are_saved", ribbon_buttons_run_their_macro_and_are_saved),
         ("ribbon_buttons_keep_their_add_in_plugin", ribbon_buttons_keep_their_add_in_plugin),
+        ("a_recording_saved_in_another_workbook_names_that_workbook", a_recording_saved_in_another_workbook_names_that_workbook),
         ("a_failed_macro_rolls_back_host_sync_settings", a_failed_macro_rolls_back_host_sync_settings),
     ];
     for (name, t) in tests {
@@ -158,32 +159,74 @@ fn serve() {
     }
 }
 
-fn session() -> Session {
+/// A temporary directory removed on drop (including during unwinding).
+struct TempDir(std::path::PathBuf);
+impl TempDir {
+    fn new(prefix: &str, tag: &str) -> TempDir {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+impl std::ops::Deref for TempDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A session whose plugin directories stay alive until the fixture drops (after the test's
+/// plugin unloads).
+struct Fixture {
+    s: Session,
+    _dirs: Vec<TempDir>,
+}
+impl std::ops::Deref for Fixture {
+    type Target = Session;
+    fn deref(&self) -> &Session {
+        &self.s
+    }
+}
+impl std::ops::DerefMut for Fixture {
+    fn deref_mut(&mut self) -> &mut Session {
+        &mut self.s
+    }
+}
+
+fn session() -> Fixture {
     let mut s = Session::new();
     s.new_workbook();
-    let dir = std::env::temp_dir().join(format!("gridcraft-engine-macros-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("gridcraft-engine-macros", "main");
     let exe = std::env::current_exe().unwrap();
     let manifest =
         json!({"id": PLUGIN, "name": "Test macros", "macros": {"language": "TestBasic"}, "run": {"command": exe, "args": ["--serve-macros"]}});
     std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
-    s.execute("plugins.load", json!({"path": dir})).unwrap();
-    s
+    s.execute("plugins.load", json!({"path": &*dir})).unwrap();
+    Fixture { s, _dirs: vec![dir] }
 }
 
-fn session_with_second() -> Session {
+fn session_with_second() -> Fixture {
     let mut s = Session::new();
     s.new_workbook();
     let exe = std::env::current_exe().unwrap();
+    let mut dirs = Vec::new();
     for (tag, id, args) in [("a", PLUGIN, json!(["--serve-macros"])), ("b", PLUGIN2, json!(["--serve-macros", "--second"]))] {
-        let dir = std::env::temp_dir().join(format!("gridcraft-engine-macros-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("gridcraft-engine-macros", tag);
         let manifest =
             json!({"id": id, "name": format!("Test macros {tag}"), "macros": {"language": "TestBasic"}, "run": {"command": exe, "args": args}});
         std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
-        s.execute("plugins.load", json!({"path": dir})).unwrap();
+        s.execute("plugins.load", json!({"path": &*dir})).unwrap();
+        dirs.push(dir);
     }
-    s
+    Fixture { s, _dirs: dirs }
 }
 
 fn value(s: &Session, a: &str) -> Value {
@@ -244,8 +287,7 @@ fn modules_live_in_the_workbooks_vba_project() {
     assert!(s.active().unwrap().wb.vba_project.is_none());
     s.execute("edit.redo", json!({})).unwrap();
     // A workbook with macros saves as .xlsm, never as an .xlsx that would lose them.
-    let dir = std::env::temp_dir().join(format!("gridcraft-engine-macros-save-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("gridcraft-engine-macros", "save");
     let asked = dir.join("Budget.xlsx");
     let r = s.execute("file.save", json!({"path": asked})).unwrap();
     let saved = dir.join("Budget.xlsm");
@@ -256,9 +298,26 @@ fn modules_live_in_the_workbooks_vba_project() {
     assert_eq!(s.active().unwrap().path.as_deref(), Some(saved.to_string_lossy().as_ref()), "the document is the .xlsm now");
     let (back, _) = gridcraft_xlsx::read_xlsx(&std::fs::read(&saved).unwrap()).unwrap();
     assert!(back.vba_project.is_some());
-    let _ = std::fs::remove_dir_all(&dir);
     let code = s.execute("developer.recordToCode", json!({"steps": [{"command": "cell.set", "params": {"cell": "A1", "input": "5"}}]})).unwrap();
     assert!(code["source"].as_str().unwrap().contains("1 steps"));
+    assert!(gridcraft_engine::plugin::unload(PLUGIN));
+}
+
+fn a_recording_saved_in_another_workbook_names_that_workbook() {
+    let mut s = session();
+    let first = s.active().unwrap().uid;
+    // Record in the first workbook, then work in another one.
+    s.execute("developer.recordMacro", json!({})).unwrap();
+    s.execute("file.new", json!({})).unwrap();
+    let second = s.active().unwrap().uid;
+    assert_ne!(first, second, "the second workbook is active");
+    let r = s.execute("developer.recordMacro", json!({"stop": true})).unwrap();
+    assert_eq!(r["doc"], json!(first), "the recording names the workbook it was saved into");
+    // The module is in the recording's workbook, not in the one that was active.
+    let first_wb = s.documents().iter().find(|d| d.uid == first).unwrap().wb.clone();
+    assert!(first_wb.vba_project.is_some(), "the module was saved into the recording's workbook");
+    let second_wb = s.documents().iter().find(|d| d.uid == second).unwrap().wb.clone();
+    assert!(second_wb.vba_project.is_none(), "the other workbook has no module");
     assert!(gridcraft_engine::plugin::unload(PLUGIN));
 }
 

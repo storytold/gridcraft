@@ -600,7 +600,7 @@ fn record_macro(s: &mut Session, p: &Json) -> Result<Json> {
             .map(|t| format!("{}\r\n\r\n", t.trim_end()))
             .unwrap_or_default();
         call(s, ID, &plugin, "macros/saveModule", json!({"name": module, "source": format!("{before}{source}")}))?;
-        Ok(json!({"recording": false, "module": module, "source": source, "steps": steps.len()}))
+        Ok(json!({"recording": false, "module": module, "source": source, "steps": steps.len(), "doc": s.recording_doc}))
     })();
     if result.is_ok()
         && let (Some(uid), Some((wb_before, sel_before))) = (s.recording_doc, before_target)

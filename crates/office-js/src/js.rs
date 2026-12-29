@@ -185,9 +185,16 @@ struct P {
 impl P {
     fn to(&self, mut step: Json) -> P {
         let on_worksheets = self.path.last().and_then(|s| s.get("p")).and_then(Json::as_str) == Some("worksheets");
-        if on_worksheets && matches!(step.get("m").and_then(Json::as_str), Some("getItem" | "getActiveWorksheet")) {
-            let epoch = self.ctx.borrow().rename_epoch();
-            step["epoch"] = serde_json::json!(epoch);
+        let method_name = step.get("m").and_then(Json::as_str).map(str::to_string);
+        if on_worksheets
+            && let Some(m) = method_name
+            && matches!(m.as_str(), "getItem" | "getActiveWorksheet")
+        {
+            let mut ctx = self.ctx.borrow_mut();
+            step["epoch"] = serde_json::json!(ctx.rename_epoch());
+            if m == "getActiveWorksheet" {
+                step["proxy"] = serde_json::json!(ctx.allocate_sheet_proxy());
+            }
         }
         P { ctx: self.ctx.clone(), path: child(&self.path, step) }
     }

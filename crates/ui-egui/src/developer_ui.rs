@@ -210,7 +210,19 @@ pub fn ribbon(app: &mut SheetApp, ui: &mut Ui) {
                 match app.session.run("developer.recordMacro", json!({"stop": recording})) {
                     Ok(r) if recording => {
                         let module = r.get("module").and_then(Json::as_str).unwrap_or("Module1").to_string();
+                        // The module was saved into the workbook where the recording started; the
+                        // editor shows that workbook, not the one that happens to be active now.
+                        let doc = r.get("doc").and_then(Json::as_u64);
                         app.after_engine();
+                        if let Some(uid) = doc {
+                            let active = app.session.active().map(|d| d.uid);
+                            if active != Some(uid)
+                                && let Some(wid) = app.session.doc_window(uid)
+                            {
+                                app.session.activate_window(wid);
+                                app.after_engine();
+                            }
+                        }
                         open_editor(app, Some(&module), None);
                     }
                     Ok(_) => app.after_engine(),

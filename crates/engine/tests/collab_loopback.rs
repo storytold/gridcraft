@@ -44,8 +44,31 @@ fn main() {
         println!("test loopback_end_to_end ... ok");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("gridcraft-loopback-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    /// A temporary directory removed on drop (including during unwinding).
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(prefix: &str, tag: &str) -> TempDir {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let dir = std::env::temp_dir().join(format!("{prefix}-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+    impl std::ops::Deref for TempDir {
+        type Target = std::path::Path;
+        fn deref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = TempDir::new("gridcraft-loopback", "main");
     // A relative executable path must be resolved before the launcher runs it in the plugin dir;
     // bare command names stay as written for PATH lookup.
     let exe = std::path::PathBuf::from(&exe);
@@ -69,7 +92,6 @@ fn main() {
     std::thread::sleep(Duration::from_millis(800));
     let mut b = spawn("join");
     let (ra, rb) = (a.wait().unwrap(), b.wait().unwrap());
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(ra.success() && rb.success(), "the peers failed: share {ra}, join {rb}");
     println!("test loopback_end_to_end ... ok");
 }

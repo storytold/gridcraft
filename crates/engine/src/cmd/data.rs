@@ -34,12 +34,13 @@ use sort::{quick_sort, sort};
 #[cfg(test)]
 use tools::split_delimited;
 use tools::{remove_duplicates, text_to_columns};
+pub(crate) use validation::move_rule_formula;
 pub use validation::{
     LIST_MATCH_CAP, LIST_SOURCE_BUDGET, ListSource, check_validation, filter_list_items, list_items, list_search_source, search_fold, search_matches,
     search_term,
 };
 use validation::{circle_invalid, validate_cmd, validation, validation_list_cmd};
-pub(super) use validation::{move_rule_formula, moved_rule_parts, remove_rule_cells, remove_validation_cells};
+pub(super) use validation::{moved_rule_parts, remove_rule_cells, remove_validation_cells};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![

@@ -566,7 +566,7 @@ fn formula_at(f: &str, first: CellRef, at: CellRef) -> String {
 
 /// Moves the relative references of a rule formula written for `first` so it reads the same cells from `to`
 /// (pasting a rule); text without relative references (constants, literal lists) stays as typed.
-pub(in super::super) fn move_rule_formula(f: &str, first: CellRef, to: CellRef) -> String {
+pub(crate) fn move_rule_formula(f: &str, first: CellRef, to: CellRef) -> String {
     if first == to {
         return f.to_string();
     }
