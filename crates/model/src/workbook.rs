@@ -904,6 +904,8 @@ impl Workbook {
     pub fn sheet_mut(&mut self, i: usize) -> Option<&mut Sheet> {
         self.sheets.get_mut(i).map(Arc::make_mut)
     }
+    /// Finds a sheet by ASCII case-insensitive name, returning the first match.
+    /// Its indexed twin is `SheetIndex::find` in the calc crate, which must find the same sheet.
     pub fn sheet_index(&self, name: &str) -> Option<usize> {
         self.sheets.iter().position(|s| s.name.eq_ignore_ascii_case(name))
     }

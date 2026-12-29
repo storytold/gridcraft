@@ -330,7 +330,7 @@ impl<'h> Evaluator<'h> {
                 Ev::V(Value::number(sheets.len() as f64))
             }
             Ev::V(Value::Text(name)) if is_sheet => {
-                self.host.workbook().sheet_index(&name).map_or(err(CellError::NA), |index| Ev::V(Value::number(index as f64 + 1.0)))
+                self.host.sheet_index(&name).map_or(err(CellError::NA), |index| Ev::V(Value::number(index as f64 + 1.0)))
             }
             _ => err(CellError::NA),
         }
