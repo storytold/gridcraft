@@ -1164,6 +1164,37 @@ fn b2_prefix_renders_hijri_date() {
     assert_eq!(f("B2d/m/yyyy;@", 46314.0), "8/5/1448");
 }
 
+/// #4164: `aaa` and `aaaa` are the weekday codes of East Asian formats.
+#[test]
+fn aaa_and_aaaa_show_the_weekday_as_ddd_and_dddd_do() {
+    // Friday 25 September 2026.
+    let day = 46290.0;
+    assert_eq!(fin("ja-JP", "yyyy/m/d(aaa)", day), "2026/9/25(金)");
+    assert_eq!(fin("ja-JP", "m\"月\"d\"日\" aaaa", day), "9月25日 金曜日");
+    assert_eq!(fin("ko-KR", "yyyy-mm-dd aaa", day), "2026-09-25 금");
+    assert_eq!(f("[$-411]aaa;@", day), f("[$-411]ddd;@", day));
+    assert_eq!(f("AAA AAAA", day), "Fri Friday");
+    assert_eq!(f(&"a".repeat(300), day), f(&"d".repeat(300), day));
+    // `mm` beside a weekday is still a month, and beside an hour still minutes.
+    assert_eq!(f("aaa mm hh:mm", day + 0.5), "Fri 09 12:00");
+    assert_eq!(f("aaa h:mm AM/PM", day + 0.75), "Fri 6:00 PM");
+    assert_eq!(f("aaa h a/p", day + 0.75), "Fri 6 p");
+    for ampm in ["AM/PM", "a/p"] {
+        assert_eq!(f(&format!("h aaa{ampm}"), day), f(&format!("h ddd{ampm}"), day));
+        assert_eq!(f(&format!("h aa{ampm}"), day), f(&format!("h \"aa\"{ampm}"), day));
+    }
+    assert_eq!(f("B2aaa", 46314.0), f("B2ddd", 46314.0));
+    assert_eq!(text_function(&Value::Number(day), "aaaa", S), Ok("Friday".into()));
+
+    assert!(NumberFormat::parse("aaa").is_date());
+    assert_eq!(NumberFormat::parse("aaa").kind(), NumberFormat::parse("ddd").kind());
+
+    // Quoted and escaped letters, and shorter runs, are text.
+    for (code, shown) in [("\"aaa\"0", "aaa5"), ("\\a\\a\\a0", "aaa5"), ("0 a", "5 a"), ("0aa", "5aa")] {
+        assert_eq!(f(code, 5.0), shown, "{code}");
+    }
+}
+
 /// Under `B2`, Excel shows Arabic weekday names, the full name for `ddd` as well as `dddd`.
 #[test]
 fn b2_prefix_names_weekdays_in_arabic() {

@@ -17,7 +17,7 @@ pub(super) fn cell_format_code(code: &str) -> String {
     if c.contains('$') {
         return format!("C{}", decimals(&c));
     }
-    if c.contains('y') || c.contains('d') {
+    if c.contains('y') || c.contains('d') || c.contains("aaa") {
         return "D1".into();
     }
     if c.contains('h') {

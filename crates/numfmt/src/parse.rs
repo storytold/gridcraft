@@ -313,6 +313,21 @@ fn after_leading_brackets(cs: &[char]) -> (usize, bool) {
     (i, locale)
 }
 
+/// How many times the letter at `i` repeats from there, in either case.
+fn run_length(cs: &[char], i: usize) -> usize {
+    let rest = cs.get(i..).unwrap_or(&[]);
+    rest.iter().take_while(|c| rest.first().is_some_and(|first| c.eq_ignore_ascii_case(first))).count()
+}
+
+/// The run of `a` at `i` without one that starts `AM/PM` or `A/P`. From three letters on it is a
+/// weekday code of East Asian formats, which reads as `ddd` or `dddd`.
+fn weekday_run(cs: &[char], i: usize) -> usize {
+    let run = run_length(cs, i);
+    let last = (i + run).saturating_sub(1);
+    let starts_ampm = starts_with_ci(cs, last, "am/pm") || starts_with_ci(cs, last, "a/p");
+    run - usize::from(starts_ampm)
+}
+
 fn tokenize(src: &str) -> Raw {
     let cs: Vec<char> = src.chars().collect();
     let mut raw =
@@ -439,12 +454,15 @@ fn tokenize(src: &str) -> Raw {
                 i += 3;
                 continue;
             }
+            'A' | 'a' if weekday_run(&cs, i) >= 3 => {
+                let n = weekday_run(&cs, i);
+                toks.push(Tok::Date(DatePart::Day(n.min(255) as u8)));
+                i += n;
+                continue;
+            }
             'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' | 'e' | 'E' => {
                 let lc = c.to_ascii_lowercase();
-                let mut n = 0usize;
-                while cs.get(i + n).is_some_and(|d| d.to_ascii_lowercase() == lc) {
-                    n += 1;
-                }
+                let n = run_length(&cs, i);
                 let n8 = n.min(255) as u8;
                 toks.push(Tok::Date(match lc {
                     'y' => DatePart::Year(n8),
