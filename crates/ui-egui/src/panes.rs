@@ -27,6 +27,17 @@ fn draft_base(id: egui::Id) -> egui::Id {
     id.with("stored_base")
 }
 
+/// The id holding a drag's Escape cancellation until the interaction ends.
+fn draft_cancel(id: egui::Id) -> egui::Id {
+    id.with("drag_cancelled")
+}
+
+/// Whether the interaction end was cancelled: Escape on the release frame, or recorded during an
+/// earlier frame of the same drag. Clears the recorded flag for the next edit.
+fn take_drag_cancel(ui: &mut Ui, draft: egui::Id, escape: bool) -> bool {
+    ui.data_mut(|d| d.remove_temp::<bool>(draft_cancel(draft))).unwrap_or(false) || escape
+}
+
 /// Drops a bevel side's width and height drafts without touching the other side.
 fn clear_bevel_drafts(ui: &mut Ui, target: DraftTarget, side: &'static str) {
     ui.data_mut(|d| {
@@ -34,6 +45,7 @@ fn clear_bevel_drafts(ui: &mut Ui, target: DraftTarget, side: &'static str) {
             let id = wordart_draft(tag, target, Some(side));
             d.remove::<f32>(id);
             d.remove::<f32>(draft_base(id));
+            d.remove_temp::<bool>(draft_cancel(id));
         }
     });
 }
@@ -47,10 +59,12 @@ fn clear_wordart_drafts(ui: &mut Ui, target: DraftTarget) {
         let depth = wordart_draft("wordart_3d_depth", target, None);
         d.remove::<f32>(depth);
         d.remove::<f32>(draft_base(depth));
+        d.remove_temp::<bool>(draft_cancel(depth));
         for key in ["wordart_3d_rx", "wordart_3d_ry", "wordart_3d_rz"] {
             let id = wordart_draft(key, target, None);
             d.remove::<i32>(id);
             d.remove::<f32>(draft_base(id));
+            d.remove_temp::<bool>(draft_cancel(id));
         }
     });
 }
@@ -709,6 +723,7 @@ fn fresh_draft_f32(ui: &mut Ui, draft: egui::Id, stored: f32) -> Option<f32> {
             ui.data_mut(|d| {
                 d.remove::<f32>(draft);
                 d.remove::<f32>(draft_base(draft));
+                d.remove_temp::<bool>(draft_cancel(draft));
             });
             None
         }
@@ -724,24 +739,34 @@ fn drag_commit_f32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::R
             ui.add(egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).prefix(prefix).suffix(suffix))
         })
         .inner;
+    let escape = crate::framework::escape_pressed(ui.ctx());
     if resp.lost_focus() || resp.drag_stopped() {
         ui.data_mut(|d| {
             d.remove::<f32>(draft);
             d.remove::<f32>(draft_base(draft));
         });
-        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_f32(v, stored, &range) }
+        if take_drag_cancel(ui, draft, escape) { None } else { commit_f32(v, stored, &range) }
     } else if resp.changed() && !resp.has_focus() && !resp.dragged() {
         // An accessibility value change arrives without focus; commit it immediately.
         ui.data_mut(|d| {
             d.remove::<f32>(draft);
             d.remove::<f32>(draft_base(draft));
         });
-        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_f32(v, stored, &range) }
+        if take_drag_cancel(ui, draft, escape) { None } else { commit_f32(v, stored, &range) }
     } else {
         if resp.has_focus() || resp.dragged() {
+            // Escape during a drag cancels it: remember it until the button is released, when
+            // escape_pressed is no longer true.
             ui.data_mut(|d| {
+                if escape {
+                    d.insert_temp(draft_cancel(draft), true);
+                }
                 d.insert_temp(draft, v);
                 d.insert_temp(draft_base(draft), stored);
+            });
+        } else {
+            ui.data_mut(|d| {
+                d.remove_temp::<bool>(draft_cancel(draft));
             });
         }
         None
@@ -785,6 +810,7 @@ fn fresh_angle_draft_i32(ui: &mut Ui, draft: egui::Id, stored: f32) -> Option<i3
             ui.data_mut(|d| {
                 d.remove::<i32>(draft);
                 d.remove::<f32>(draft_base(draft));
+                d.remove_temp::<bool>(draft_cancel(draft));
             });
             None
         }
@@ -804,24 +830,34 @@ fn drag_commit_i32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::R
             ui.add(egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).prefix(prefix).suffix(suffix))
         })
         .inner;
+    let escape = crate::framework::escape_pressed(ui.ctx());
     if resp.lost_focus() || resp.drag_stopped() {
         ui.data_mut(|d| {
             d.remove::<i32>(draft);
             d.remove::<f32>(draft_base(draft));
         });
-        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_i32(v, shown, &range).map(|v| v as f32) }
+        if take_drag_cancel(ui, draft, escape) { None } else { commit_i32(v, shown, &range).map(|v| v as f32) }
     } else if resp.changed() && !resp.has_focus() && !resp.dragged() {
         // An accessibility value change arrives without focus; commit it immediately.
         ui.data_mut(|d| {
             d.remove::<i32>(draft);
             d.remove::<f32>(draft_base(draft));
         });
-        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_i32(v, shown, &range).map(|v| v as f32) }
+        if take_drag_cancel(ui, draft, escape) { None } else { commit_i32(v, shown, &range).map(|v| v as f32) }
     } else {
         if resp.has_focus() || resp.dragged() {
+            // Escape during a drag cancels it: remember it until the button is released, when
+            // escape_pressed is no longer true.
             ui.data_mut(|d| {
+                if escape {
+                    d.insert_temp(draft_cancel(draft), true);
+                }
                 d.insert_temp(draft, v);
                 d.insert_temp(draft_base(draft), stored);
+            });
+        } else {
+            ui.data_mut(|d| {
+                d.remove_temp::<bool>(draft_cancel(draft));
             });
         }
         None
@@ -840,8 +876,21 @@ fn bevel_controls(
     use gridcraft_engine::model::BevelPreset;
     let mut changed = false;
     let mut on = slot.is_some();
-    ui.horizontal(|ui| {
-        if ui.checkbox(&mut on, format!("{} {label}", lang.tr("Bevel"))).changed() {
+    // The shared extruder renders a top bevel's size only; the bevel preset and the bottom bevel
+    // are saved for Excel.
+    let save_only = side == "bottom";
+    let row = ui.horizontal(|ui| {
+        let label = if save_only {
+            format!("{} {label} ({})", lang.tr("Bevel"), lang.tr("saved for Excel"))
+        } else {
+            format!("{} {label}", lang.tr("Bevel"))
+        };
+        let checkbox = ui.checkbox(&mut on, label.as_str());
+        let toggled = checkbox.changed();
+        if save_only {
+            checkbox.on_hover_text(lang.tr("Saved for Excel. GridCraft does not preview the bottom bevel."));
+        }
+        if toggled {
             *slot = on.then(Bevel3d::default);
             changed = true;
         }
@@ -881,6 +930,7 @@ fn bevel_controls(
                     }
                 })
                 .response
+                .on_hover_text(lang.tr("Saved for Excel. GridCraft previews the bevel size, not its preset."))
                 .labelled_by(preset_label.id);
         } else {
             // An absent side (cleared here or by an external command) drops its drafts so
@@ -888,6 +938,9 @@ fn bevel_controls(
             clear_bevel_drafts(ui, target, side);
         }
     });
+    if save_only {
+        row.response.on_hover_text(lang.tr("Saved for Excel. GridCraft does not preview the bottom bevel."));
+    }
     changed
 }
 
@@ -1082,5 +1135,82 @@ mod tests {
             assert_eq!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_bevel_h", target, Some("bottom")))), Some(4.0));
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn escape_during_a_drag_suppresses_the_release_commit() {
+        use egui::{Event, Key, Modifiers, PointerButton, pos2, vec2};
+        let drag = |angle: bool, escape: bool| -> (Option<f32>, Option<f32>) {
+            let ctx = egui::Context::default();
+            let draft = egui::Id::unique(("escape_drag_test", angle));
+            let frame = |events: Vec<Event>| -> Option<f32> {
+                let raw =
+                    egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 200.0))), events, ..Default::default() };
+                let mut out = None;
+                let mut pass = ctx.run_ui(raw, |ui| {
+                    let rect = egui::Rect::from_min_size(pos2(20.0, 20.0), vec2(140.0, 24.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                        out = if angle {
+                            drag_commit_i32(ui, draft, 6.0, -90..=90, "Rotation X ".into(), "°")
+                        } else {
+                            drag_commit_f32(ui, draft, 6.0, 0.0..=400.0, "Depth ".into(), " pt")
+                        };
+                    });
+                });
+                pass.textures_delta.clear();
+                out
+            };
+            let start = pos2(30.0, 32.0);
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            frame(vec![]);
+            frame(vec![Event::PointerMoved(start)]);
+            frame(vec![button(start, true)]);
+            frame(vec![Event::PointerMoved(start + vec2(60.0, 0.0))]);
+            if escape {
+                frame(vec![Event::Key { key: Key::Escape, pressed: true, physical_key: None, repeat: false, modifiers: Modifiers::NONE }]);
+                frame(vec![Event::PointerMoved(start + vec2(70.0, 0.0))]);
+            }
+            let released = frame(vec![button(start + vec2(70.0, 0.0), false)]);
+            frame(vec![]);
+            // A later, unescaped drag commits normally.
+            frame(vec![Event::PointerMoved(start)]);
+            frame(vec![button(start, true)]);
+            frame(vec![Event::PointerMoved(start + vec2(60.0, 0.0))]);
+            let next = frame(vec![button(start + vec2(60.0, 0.0), false)]);
+            (released, next)
+        };
+        for angle in [false, true] {
+            let (escaped, next) = drag(angle, true);
+            assert_eq!(escaped, None, "Escape while the button is held cancels the release commit (angle={angle})");
+            assert!(next.is_some(), "the next drag commits normally (angle={angle})");
+        }
+        let (normal, _) = drag(false, false);
+        assert!(normal.is_some(), "a drag without Escape commits on release");
+    }
+
+    #[test]
+    fn the_bottom_bevel_and_preset_are_marked_saved_for_excel() {
+        let text = |side: &'static str| {
+            let ctx = egui::Context::default();
+            let raw =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let mut slot = Some(Bevel3d::default());
+                bevel_controls(ui, crate::i18n::Language::En, side, "Bottom", (0, 10, 20, 1), &mut slot);
+            });
+            let text: String = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.textures_delta.clear();
+            text
+        };
+        assert!(text("bottom").contains("saved for Excel"), "the bottom bevel says it is saved for Excel");
+        assert!(!text("top").contains("saved for Excel"), "the top bevel size previews, so it is not labeled save-only");
     }
 }
