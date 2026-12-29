@@ -1,3 +1,5 @@
+use gridcraft_formula::{BinOp, Expr, RefKind, Reference, UnOp};
+
 use super::{
     Cell, CellRef, CfOperator, EngineError, ErrorStyle, Json, RangeRef, Result, Session, Validation, ValidationKind, Value, Workbook, bad,
     bool_param, cell_param, edit, json, ok, str_param, target_ranges, target_sheet,
@@ -176,8 +178,14 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         // An unknown type used to give an "any value" rule, saved as `type="none"`: no validation.
         other => return Err(bad("data.validation", format!("unknown type `{other}` (any, whole, decimal, list, date, time, textLength, custom)"))),
     };
-    if kind == ValidationKind::List && str_param(p, "formula1").is_none_or(|f| f.trim().trim_start_matches('=').is_empty()) {
-        return Err(bad("data.validation", "a list validation needs `formula1`"));
+    if kind == ValidationKind::List {
+        let source = str_param(p, "formula1").unwrap_or("").trim();
+        if source.trim_start_matches('=').is_empty() {
+            return Err(bad("data.validation", "a list validation needs `formula1`"));
+        }
+        if has_incomplete_list_range(source) {
+            return Err(bad("data.validation", "the list source range needs a complete cell reference at both ends"));
+        }
     }
     const OPERATORS: [&str; 12] = [
         "between",
@@ -228,20 +236,52 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// A single cell paired with an absolute row or column alone (such as `$A$2:$A`) isn't a range.
+/// The parser can represent that endpoint as a name, but `$` cannot start a defined name.
+fn has_incomplete_list_range(source: &str) -> bool {
+    if !source.contains(':') || !source.contains('$') {
+        return false;
+    }
+    let Ok(Expr::Binary(BinOp::Range, left, right)) = gridcraft_formula::parse(source) else { return false };
+    let cell = |expr: &Expr| matches!(expr, Expr::Ref(Reference { kind: RefKind::Cell(_), .. }));
+    let incomplete = |expr: &Expr| {
+        let Expr::Name(name) = expr else { return false };
+        let (_, endpoint) = name.rsplit_once('!').unwrap_or(("", name));
+        let Some(endpoint) = endpoint.strip_prefix('$') else { return false };
+        let column = endpoint.strip_suffix('$').unwrap_or(endpoint);
+        gridcraft_core::letters_to_col(column).is_some() || endpoint.parse::<u32>().is_ok_and(|row| (1..=gridcraft_core::MAX_ROWS).contains(&row))
+    };
+    (cell(&left) && incomplete(&right)) || (incomplete(&left) && cell(&right))
+}
+
 /// Whether a list rule's source is a literal list (`"a,b"`, or `a,b` typed without quotes) rather
 /// than a reference or a name to evaluate.
 fn is_literal_list(f: &str) -> bool {
     f.starts_with('"')
         || (!f.contains('!')
-            && gridcraft_formula::parse(f).map(|e| !matches!(e, gridcraft_formula::Expr::Ref(_) | gridcraft_formula::Expr::Name(_))).unwrap_or(true))
+            && gridcraft_formula::parse(f).map(|e| !matches!(e, Expr::Ref(_) | Expr::Name(_) | Expr::Unary(UnOp::Spill, _))).unwrap_or(true))
 }
 
-/// A list rule's source as a file stores it. A literal list typed without quotes, as in Excel's
+fn spill_list_source(f: &str) -> Option<String> {
+    let t = f.trim();
+    let reference = t.strip_prefix('=').unwrap_or(t).trim_start();
+    matches!(gridcraft_formula::parse(reference), Ok(Expr::Unary(UnOp::Spill, _))).then(|| format!("={reference}"))
+}
+
+/// The Source text for a spill list, including when a workbook stored it without the leading '='.
+pub fn display_validation_list_source(f: &str) -> String {
+    spill_list_source(f).unwrap_or_else(|| f.to_owned())
+}
+
+/// The workbook model's source for a list rule. A literal list typed without quotes, as in Excel's
 /// Source box (`Open,In progress,Closed`), becomes the quoted string Excel saves
 /// (`"Open,In progress,Closed"`, inner quotes doubled); unquoted, the file would read it as a
 /// formula. A formula (`=…`), a reference, a name or an already quoted list is kept as before.
 fn list_source(f: &str) -> String {
     let t = f.trim();
+    if let Some(source) = spill_list_source(t) {
+        return source;
+    }
     if t.is_empty() || t.starts_with('=') || t.starts_with('"') || !is_literal_list(t) {
         return f.trim_start_matches('=').to_string();
     }
