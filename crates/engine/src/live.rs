@@ -463,7 +463,7 @@ pub struct LiveClient {
     next_download: u64,
     recovery_request: Option<u64>,
     /// The workbook snapshot exported for the pending confirmation: (doc uid, revision, wb).
-    recovery_export: Option<(u64, u64, Arc<gridcraft_model::Workbook>)>,
+    recovery_export: Option<(u64, u64, std::sync::Arc<gridcraft_model::Workbook>)>,
     /// The local workbook has edits the room has not received.
     local_dirty: bool,
     /// The person (or Nextcloud) asked for a save: report its outcome to the shell.
@@ -531,6 +531,7 @@ impl LiveClient {
             recovered_revision: None,
             next_download: 1,
             recovery_request: None,
+            recovery_export: None,
             local_dirty: false,
             save_asked: false,
             uploading: false,
@@ -1229,11 +1230,14 @@ impl LiveClient {
             let name = self.cfg.name.clone();
             let format = self.cfg.format.clone();
             let wb = d.wb.clone();
+            let export_uid = d.uid;
+            let export_revision = d.revision;
             match crate::io::live_file_bytes(&wb, &name, &format) {
                 Ok((filename, _written, bytes)) => {
                     let request = self.next_download;
                     self.next_download = self.next_download.wrapping_add(1).max(1);
                     self.recovery_request = Some(request);
+                    self.recovery_export = Some((export_uid, export_revision, wb.clone()));
                     self.actions.push(Action::Download { name: filename, bytes, request });
                     self.notice("info", "Choose where to save a local copy of your changes");
                 }
@@ -1264,12 +1268,14 @@ impl LiveClient {
             return;
         }
         self.recovery_request = None;
+        let export = self.recovery_export.take();
         if saved {
-            if let Some(uid) = self.doc
+            if let Some((uid, revision, wb)) = export
                 && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
             {
-                d.saved = d.wb.clone();
-                self.recovered_revision = Some(d.revision);
+                // Mark only the exported snapshot as saved: edits made after the export stay dirty.
+                d.saved = wb;
+                self.recovered_revision = Some(revision);
             }
             self.notice("warning", "The editing session ended: your changes were downloaded locally instead of saved to Nextcloud");
         } else {
