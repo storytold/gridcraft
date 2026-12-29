@@ -2614,6 +2614,27 @@ fn advance_products(
     Ok(next)
 }
 
+/// Orders the per-table projections so each table is crossed next to one whose columns it shares a
+/// correlation projection with; tables with no correlation connection keep model order. The crossed
+/// set is unchanged, only intermediate prefixes shrink.
+fn correlated_staging_order(per_table: &[TupleProjection], crossing: &[CrossTableProjection]) -> Vec<usize> {
+    let mut remaining: Vec<usize> = (0..per_table.len()).collect();
+    let mut order: Vec<usize> = Vec::with_capacity(per_table.len());
+    while !remaining.is_empty() {
+        let connected = remaining.iter().position(|&candidate| {
+            order.iter().any(|&chosen| {
+                crossing.iter().any(|projection| {
+                    per_table[chosen].0.iter().any(|column| projection.column_indices.contains(column))
+                        && per_table[candidate].0.iter().any(|column| projection.column_indices.contains(column))
+                })
+            })
+        });
+        let pick = connected.unwrap_or(0);
+        order.push(remaining.remove(pick));
+    }
+    order
+}
+
 /// Crosses the per-table candidates, then the domains of the group columns no table covers.
 /// Correlated projections prune each stage by the assigned prefix of their allowed tuples and
 /// index the newly assigned columns, so the cap counts only admitted candidates.
@@ -2628,7 +2649,11 @@ fn per_table_products(
     let mut assigned = vec![false; width];
     let mut products: Vec<Candidate> = vec![vec![None; width]];
     let (table_candidates, staged) = table_tuple_candidates(per_table, domains)?;
-    for (projection_index, candidates) in table_candidates.iter().enumerate() {
+    // Stage correlated tables next to the tables they share a correlation with: a diagonal filter
+    // can only prune a prefix once all its columns are assigned, so model order (A x B before the
+    // shared C) would materialize the full prefix product before C reduces it.
+    for projection_index in correlated_staging_order(per_table, crossing) {
+        let candidates = &table_candidates[projection_index];
         if candidates.is_empty() || products.is_empty() {
             return Ok(Vec::new());
         }
