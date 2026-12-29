@@ -917,7 +917,9 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.drag = Drag::None;
         app.grid.resize_base = None;
     }
-    if resp.dragged()
+    // egui can report the last move and the release together, without dragged().
+    let releasing_preview = resp.drag_stopped() && matches!(app.grid.drag, Drag::ResizeCol { to: Some(_), .. } | Drag::ResizeRow { to: Some(_), .. });
+    if (resp.dragged() || releasing_preview)
         && let Some(p) = pos
     {
         let auto = drag_auto_scroll(geo, p, &app.grid.drag);

@@ -426,6 +426,15 @@ fn escaping_a_resize_drag_keeps_a_pending_copy_and_format_painter() {
 
 #[test]
 fn a_rejected_size_after_a_preview_is_reported_on_release() {
+    release_after_rejected_preview(false);
+}
+
+#[test]
+fn a_valid_release_supersedes_a_rejected_resize() {
+    release_after_rejected_preview(true);
+}
+
+fn release_after_rejected_preview(return_to_valid: bool) {
     for rows in [false, true] {
         let mut h = harness(if rows { "2:2" } else { "B:B" });
         let before = sizes(&h, rows);
@@ -442,10 +451,14 @@ fn a_rejected_size_after_a_preview_is_reported_on_release() {
         h.input_mut().events.push(Event::PointerMoved(end));
         h.step();
         assert!(h.state().message.is_none());
-        button(&mut h, end, false);
+        button(&mut h, if return_to_valid { start + axis * 60.0 } else { end }, false);
         h.run_steps(2);
-        assert!(h.state().message.is_some(), "rows={rows}");
-        assert_eq!(sizes(&h, rows), preview);
+        assert_eq!(h.state().message.is_some(), !return_to_valid, "rows={rows}");
+        if return_to_valid {
+            assert_eq!(sizes(&h, rows)[1], (before[1] + 60.0).round());
+        } else {
+            assert_eq!(sizes(&h, rows), preview);
+        }
         assert_eq!(h.state().session.active().unwrap().undo.len(), 1);
     }
 }
