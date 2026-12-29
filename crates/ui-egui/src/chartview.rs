@@ -756,7 +756,10 @@ fn clip_polygon_rect(points: &[[f32; 2]], rect: Rect) -> Vec<[f32; 2]> {
 fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, wb: &Workbook, r: Rect, z: f32) -> Rect {
     let camera = camera_rotation(sp);
     let font_px = sp.format.font_size.map_or(14.0, |pt| pt * 96.0 / 72.0).clamp(1.0, 2000.0) * z;
-    let slack = if sp.text.is_empty() { 0.0 } else { (sp.text.chars().count() as f32 * font_px * 1.2).max(font_px) };
+    // Only camera projection or an object rotation lets text paint outside its frame; ordinary
+    // unrotated shapes clip their label to the frame, so they need no text-overflow slack.
+    let may_overflow = camera.is_some() || sp.rotation != 0.0;
+    let slack = if sp.text.is_empty() || !may_overflow { 0.0 } else { (sp.text.chars().count() as f32 * font_px * 1.2).max(font_px) };
     let depth = f64::from(sp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
     let reach = if sp.format.three_d.is_some() && depth.is_finite() { depth.abs() as f32 * 1.35 } else { 0.0 };
     // The outline/frame stroke is centered on its path and painted after projection.

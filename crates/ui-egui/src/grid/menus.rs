@@ -459,7 +459,7 @@ pub(super) fn fill_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
 pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     let Some((at, kind, id)) = app.grid.object_menu else { return };
     let mut close = false;
-    let menu_id = egui::Id::unique("object_context_focus");
+    let menu_id = egui::Id::unique(("object_context_focus", app.ui_window().unwrap_or(0)));
     let first_frame = ui.data_mut(|d| d.get_temp::<bool>(menu_id).unwrap_or(true));
     let mut focused_first = false;
     let resp = egui::Area::new(egui::Id::unique("object_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
@@ -498,8 +498,12 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     close = true;
                     match action {
                         "ui:selectData" => app.open_dialog("selectData", json!({"chart": id})),
-                        "ui:formatChart" => app.grid.pane = Some("formatChart".into()),
-                        "ui:formatShape" => app.grid.pane = Some("formatChart".into()),
+                        "ui:formatChart" | "ui:formatShape" => {
+                            app.grid.pane = Some("formatChart".into());
+                            ui.data_mut(|d| {
+                                d.insert_temp(egui::Id::unique(("pane_focus", app.ui_window().unwrap_or(0))), true);
+                            });
+                        }
                         "ui:editText" => app.open_dialog("formatControl", json!({"id": id, "textOnly": true})),
                         "ui:assignAction" => app.open_dialog("assignAction", json!({"id": id})),
                         "ui:formatControl" => app.open_dialog("formatControl", json!({"id": id})),

@@ -130,12 +130,19 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             });
         });
         ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| match pane.as_str() {
-            "comments" => comments(app, ui),
-            "watch" => watch(app, ui),
-            "selection" => selection(app, ui),
-            "formatChart" => format_chart(app, ui),
-            _ => {}
+        let take_focus = ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(("pane_focus", app.ui_window().unwrap_or(0))))).unwrap_or(false);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if take_focus {
+                let focus = ui.allocate_response(egui::Vec2::ZERO, egui::Sense::focusable_noninteractive());
+                focus.request_focus();
+            }
+            match pane.as_str() {
+                "comments" => comments(app, ui),
+                "watch" => watch(app, ui),
+                "selection" => selection(app, ui),
+                "formatChart" => format_chart(app, ui),
+                _ => {}
+            }
         });
     });
 }
