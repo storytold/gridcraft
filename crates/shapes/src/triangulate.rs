@@ -108,7 +108,7 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
             let ring = &rings[ri];
             let hinge = rightmost(&points, ring);
             let avoid: &[usize] = if prefer_unused { &used_targets } else { &[] };
-            let Some(at) = bridge_target(&points, &outline, ring, hinge, eps, len_eps, avoid) else { continue };
+            let Some(at) = bridge_target(&points, &outline, ring, hinge, len_eps, avoid) else { continue };
             used_targets.push(outline[at]);
             let h = ring.iter().position(|&v| v == hinge).unwrap_or(0);
             let back = outline[at];
@@ -152,7 +152,7 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
 
 /// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
 /// with a clear line of sight, then (when none is to the right) the nearest one anywhere.
-fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: usize, eps: f32, len_eps: f32, used: &[usize]) -> Option<usize> {
+fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: usize, len_eps: f32, used: &[usize]) -> Option<usize> {
     let from = points[hinge];
     let mut candidates: Vec<(u8, f32, usize)> = outline
         .iter()
@@ -170,7 +170,7 @@ fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: 
         candidates
             .iter()
             .copied()
-            .find(|&(_, _, at)| (!skip_used || !used.contains(&outline[at])) && visible(points, outline, ring, from, outline[at], eps, len_eps))
+            .find(|&(_, _, at)| (!skip_used || !used.contains(&outline[at])) && visible(points, outline, ring, from, outline[at], len_eps))
             .map(|(_, _, at)| at)
     };
     pick(&candidates, true).or_else(|| pick(&candidates, false))
@@ -192,7 +192,7 @@ fn rightmost(points: &[[f32; 2]], ring: &[usize]) -> usize {
 /// Whether the slit from `from` to the outline vertex `to` stays inside the region: its midpoint
 /// lies in filled area rather than outside the outline or inside the hole, and the segment crosses
 /// neither contour. Endpoints the two share never count as a crossing (the tests are strict).
-fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2], to: usize, eps: f32, len_eps: f32) -> bool {
+fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2], to: usize, len_eps: f32) -> bool {
     let q = points[to];
     if (q[0] - from[0]).abs() <= len_eps && (q[1] - from[1]).abs() <= len_eps {
         return false;
@@ -205,7 +205,9 @@ fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2
         contour.iter().enumerate().all(|(i, &a)| {
             let b = contour[(i + 1) % contour.len()];
             let (a, b) = (points[a], points[b]);
-            !(cross(a, b, from) * cross(a, b, q) < -eps && cross(from, q, a) * cross(from, q, b) < -eps)
+            // Strict crossing: a large global area epsilon misses real crossings in very thin
+            // regions, which would stitch a self-intersecting outline.
+            !(cross(a, b, from) * cross(a, b, q) < 0.0 && cross(from, q, a) * cross(from, q, b) < 0.0)
         })
     };
     clear(outline) && clear(ring)
@@ -600,30 +602,32 @@ fn wide_no_smoking_region_keeps_both_holes() {
 
 #[test]
 fn a_thin_no_smoking_region_still_fills() {
-    let paths = crate::geometry(crate::ShapePreset::NoSmoking, 1.5, 1000.0);
-    let outer = &paths[0].points;
-    let holes: Vec<&[[f32; 2]]> = paths.iter().skip(1).filter(|p| p.hole).map(|p| p.points.as_slice()).collect();
-    let tris = region_indices(outer, &holes);
-    assert!(!tris.is_empty(), "the thin region still triangulates");
-    let mut points = outer.clone();
-    let mut hole_indices = Vec::new();
-    for hole in &holes {
-        let start = points.len();
-        points.extend_from_slice(hole);
-        hole_indices.push((start..points.len()).collect::<Vec<_>>());
-    }
-    let identity = |n: usize| (0..n).collect::<Vec<_>>();
-    let expected = signed_area(outer, &identity(outer.len())).abs() - holes.iter().map(|h| signed_area(h, &identity(h.len())).abs()).sum::<f32>();
-    let mut area = 0.0;
-    for tri in &tris {
-        let p = [points[tri[0] as usize], points[tri[1] as usize], points[tri[2] as usize]];
-        area += cross(p[0], p[1], p[2]).abs() * 0.5;
-        let centroid = [(p[0][0] + p[1][0] + p[2][0]) / 3.0, (p[0][1] + p[1][1] + p[2][1]) / 3.0];
-        for hi in &hole_indices {
-            assert!(!inside(&points, hi, centroid), "triangle {p:?} covers a hole at {centroid:?}");
+    for (w, h) in [(1.5f32, 1000.0f32), (100.0, 0.01)] {
+        let paths = crate::geometry(crate::ShapePreset::NoSmoking, w, h);
+        let outer = &paths[0].points;
+        let holes: Vec<&[[f32; 2]]> = paths.iter().skip(1).filter(|p| p.hole).map(|p| p.points.as_slice()).collect();
+        let tris = region_indices(outer, &holes);
+        assert!(!tris.is_empty(), "the thin region still triangulates at {w}x{h}");
+        let mut points = outer.clone();
+        let mut hole_indices = Vec::new();
+        for hole in &holes {
+            let start = points.len();
+            points.extend_from_slice(hole);
+            hole_indices.push((start..points.len()).collect::<Vec<_>>());
         }
+        let identity = |n: usize| (0..n).collect::<Vec<_>>();
+        let expected = signed_area(outer, &identity(outer.len())).abs() - holes.iter().map(|h| signed_area(h, &identity(h.len())).abs()).sum::<f32>();
+        let mut area = 0.0;
+        for tri in &tris {
+            let p = [points[tri[0] as usize], points[tri[1] as usize], points[tri[2] as usize]];
+            area += cross(p[0], p[1], p[2]).abs() * 0.5;
+            let centroid = [(p[0][0] + p[1][0] + p[2][0]) / 3.0, (p[0][1] + p[1][1] + p[2][1]) / 3.0];
+            for hi in &hole_indices {
+                assert!(!inside(&points, hi, centroid), "triangle {p:?} covers a hole at {centroid:?}");
+            }
+        }
+        assert!((area - expected).abs() < expected.abs() * 0.02 + 0.5, "area {area} should be {expected} at {w}x{h}");
     }
-    assert!((area - expected).abs() < expected.abs() * 0.02 + 0.5, "area {area} should be {expected}");
 }
 
 #[test]

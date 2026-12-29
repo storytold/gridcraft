@@ -173,6 +173,27 @@ struct Cache {
     entries: HashMap<u64, CacheEntry>,
     frame: u64,
     spent: u64,
+    /// Work of labels drawn this frame without a cache entry; their budget is reserved for them
+    /// on the next frame so they keep their effect.
+    pending: HashMap<u64, u64>,
+    /// Work reserved this frame for labels drawn last frame without a cache entry.
+    reserved: HashMap<u64, u64>,
+}
+
+impl Cache {
+    fn advance(&mut self, frame: u64) {
+        if self.frame == frame {
+            return;
+        }
+        if frame == self.frame + 1 {
+            self.reserved = std::mem::take(&mut self.pending);
+        } else {
+            self.pending.clear();
+            self.reserved.clear();
+        }
+        self.frame = frame;
+        self.spent = 0;
+    }
 }
 
 /// Paints the mask-based effects for one text primitive. Returns `true` when it painted the text
@@ -217,7 +238,7 @@ pub(crate) fn paint(
     let Some((scale, border, work)) = fit_effect_scale(effects, ink_w, ink_h, pad, zoom, base_scale) else {
         return false;
     };
-    if !spend_frame_budget(p, frame, work) {
+    if !spend_frame_budget(p, frame, cache_key, work) {
         return false;
     }
     // `top_left` cancels out of the mask; with the origin at zero the returned origin is
@@ -279,7 +300,7 @@ pub(crate) fn paint(
             texture: p.ctx().load_texture(format!("chart-text-fx-{cache_key}-{i}"), layer.image, TextureOptions::LINEAR),
         })
         .collect();
-    store_cached_layers(p, cache_key, layers.clone(), pixels, frame);
+    store_cached_layers(p, cache_key, layers.clone(), pixels, work, frame);
     draw_cached_layers(p, &layers, top_left, pivot, rotation);
     true
 }
@@ -297,11 +318,40 @@ fn effect_padding(effects: &ChartEffects) -> f32 {
         pad = pad.max(shadow.blur.unwrap_or(0.0) + shadow.distance.unwrap_or(0.0));
     }
     if let Some(reflection) = &effects.reflection {
-        pad = pad.max(reflection.distance.unwrap_or(0.0) + reflection.blur.unwrap_or(0.0));
+        // Same size normalization as `reflection_layer`: a missing or non-finite `size_y` renders
+        // at 100%; a zero-sized reflection paints nothing and must not widen the mask padding.
+        if reflection_scale(reflection) > 0.0 {
+            pad = pad.max(reflection.distance.unwrap_or(0.0) + reflection.blur.unwrap_or(0.0));
+        }
     }
     // Keep the full Gaussian support; `fit_effect_scale` lowers the sampling density until the
     // padded mask fits the pixel and work budgets instead of clipping the padding here.
     (pad * 2.0 + 2.0).max(0.0)
+}
+
+/// Normalized vertical reflection scale; missing or non-finite `size_y` renders at 100%.
+fn reflection_scale(reflection: &ChartReflection) -> f32 {
+    reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 })
+}
+
+/// `(content_w, content_h, out_w, out_h)` of the reflection layer for a processed mask made of
+/// `glyph + 2*border`, or `None` when the reflection paints no content.
+fn reflection_dims(glyph_w: usize, glyph_h: usize, border: usize, effects: &ChartEffects) -> Option<(usize, usize, usize, usize)> {
+    let reflection = effects.reflection.as_ref()?;
+    let size = reflection_scale(reflection);
+    if size <= 0.0 {
+        return None;
+    }
+    let grow = border.checked_mul(2)?;
+    let w = glyph_w.checked_add(grow)?;
+    let h = glyph_h.checked_add(grow)?;
+    let content_h = (h as f32 * size).round() as usize;
+    if content_h == 0 {
+        return None;
+    }
+    let out_w = w.checked_add(grow)?;
+    let out_h = content_h.checked_add(grow)?;
+    Some((w, content_h, out_w, out_h))
 }
 
 /// The mirrored reflection image below the text: the processed mask (`base`, already padded by
@@ -318,7 +368,7 @@ fn reflection_layer(
     zoom: f32,
     border: usize,
 ) -> Option<Layer> {
-    let size = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
+    let size = reflection_scale(reflection);
     let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
     let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
     let start_pos = reflection.start_pos.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0;
@@ -430,25 +480,27 @@ pub(crate) fn invalidate_cache(ctx: &egui::Context) {
 fn cached_layers(p: &Painter, key: u64, frame: u64) -> Option<Vec<CachedLayer>> {
     let id = cache_id(p);
     p.ctx().data_mut(|data| {
-        let mut cache = data.get_persisted::<Cache>(id)?;
-        let entry = cache.entries.get_mut(&key)?;
-        let layers = entry.layers.clone();
-        if entry.last_frame != frame {
+        let mut cache = data.get_persisted::<Cache>(id).unwrap_or_default();
+        cache.advance(frame);
+        // A cached hit needs no convolution budget this frame, so release any reservation.
+        cache.reserved.remove(&key);
+        let layers = cache.entries.get_mut(&key).map(|entry| {
             entry.last_frame = frame;
-            data.insert_persisted(id, cache);
-        }
-        Some(layers)
+            entry.layers.clone()
+        });
+        data.insert_persisted(id, cache);
+        layers
     })
 }
 
-fn store_cached_layers(p: &Painter, key: u64, layers: Vec<CachedLayer>, pixels: usize, frame: u64) {
+fn store_cached_layers(p: &Painter, key: u64, layers: Vec<CachedLayer>, pixels: usize, work: u64, frame: u64) {
     let id = cache_id(p);
     let mut cache = p.ctx().data_mut(|data| data.get_persisted::<Cache>(id)).unwrap_or_default();
-    if cache.frame != frame {
-        cache.frame = frame;
-        cache.spent = 0;
-    }
+    cache.advance(frame);
+    cache.reserved.remove(&key);
     if pixels > MAX_CACHE_PIXELS {
+        cache.pending.insert(key, work);
+        p.ctx().data_mut(|data| data.insert_persisted(id, cache));
         return;
     }
     let replacing = cache.entries.contains_key(&key);
@@ -478,6 +530,11 @@ fn store_cached_layers(p: &Painter, key: u64, layers: Vec<CachedLayer>, pixels: 
     }
     if fits(count, total) {
         cache.entries.insert(key, CacheEntry { layers, pixels, last_frame: frame });
+        cache.pending.remove(&key);
+    } else {
+        // Drawn but not stored: reserve its budget next frame so an earlier miss cannot push it
+        // out of the effect set on an identical repaint.
+        cache.pending.insert(key, work);
     }
     p.ctx().data_mut(|data| data.insert_persisted(id, cache));
 }
@@ -557,9 +614,22 @@ fn fit_effect_scale(effects: &ChartEffects, glyph_w_pt: f32, glyph_h_pt: f32, pa
         let glyph_w = (glyph_w_pt * scale).ceil() as usize + 2;
         let glyph_h = (glyph_h_pt * scale).ceil() as usize + 2;
         if within_mask_budget(glyph_w, glyph_h, border) {
-            let work = effect_work(effects, glyph_w, glyph_h, border, scale, zoom);
-            if work <= MAX_FRAME_WORK {
-                return Some((scale, border, work));
+            // The reflection layer is a second texture: check its final dimensions against the
+            // per-mask pixel budget and the combined footprint against the cache budget before
+            // allocating anything.
+            let grow = border.saturating_mul(2);
+            let base_pixels = glyph_w.saturating_add(grow).saturating_mul(glyph_h.saturating_add(grow));
+            let reflection_fits = match reflection_dims(glyph_w, glyph_h, border, effects) {
+                Some((_, _, out_w, out_h)) => out_w
+                    .checked_mul(out_h)
+                    .is_some_and(|pixels| pixels <= MAX_PIXELS && base_pixels.checked_add(pixels).is_some_and(|total| total <= MAX_CACHE_PIXELS)),
+                None => true,
+            };
+            if reflection_fits {
+                let work = effect_work(effects, glyph_w, glyph_h, border, scale, zoom);
+                if work <= MAX_FRAME_WORK {
+                    return Some((scale, border, work));
+                }
             }
         }
         if scale <= MIN_SCALE {
@@ -569,18 +639,20 @@ fn fit_effect_scale(effects: &ChartEffects, glyph_w_pt: f32, glyph_h_pt: f32, pa
     }
 }
 
+#[cfg(test)]
 fn fits_frame_budget(spent: u64, work: u64) -> bool {
     spent.checked_add(work).is_some_and(|total| total <= MAX_FRAME_WORK)
 }
 
-fn spend_frame_budget(p: &Painter, frame: u64, work: u64) -> bool {
+fn spend_frame_budget(p: &Painter, frame: u64, key: u64, work: u64) -> bool {
     let id = cache_id(p);
     let mut cache = p.ctx().data_mut(|data| data.get_persisted::<Cache>(id)).unwrap_or_default();
-    if cache.frame != frame {
-        cache.frame = frame;
-        cache.spent = 0;
-    }
-    let allowed = fits_frame_budget(cache.spent, work);
+    cache.advance(frame);
+    // The label's own reservation is for this key; other pending labels keep theirs so an earlier
+    // miss cannot spend the budget they need on an identical frame.
+    cache.reserved.remove(&key);
+    let reserved_other = cache.reserved.values().copied().fold(0u64, u64::saturating_add);
+    let allowed = cache.spent.checked_add(work).and_then(|total| total.checked_add(reserved_other)).is_some_and(|total| total <= MAX_FRAME_WORK);
     if allowed {
         cache.spent += work;
     }
@@ -615,13 +687,9 @@ fn effect_work(effects: &ChartEffects, glyph_w: usize, glyph_h: usize, border: u
         work = work.saturating_add(pixels).saturating_add(blur_work(w, h, sigma));
     }
     if let Some(reflection) = &effects.reflection {
-        let size = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
-        let content_h = (h as f32 * size).round() as usize;
         // Same empty-content guard as `reflection_layer`: nothing is reflected when the content
         // scales to zero rows, so the padded reflection is free.
-        if content_h > 0 {
-            let out_w = w.saturating_add(grow);
-            let out_h = content_h.saturating_add(grow);
+        if let Some((w, content_h, out_w, out_h)) = reflection_dims(glyph_w, glyph_h, border, effects) {
             let sigma = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0).map_or(0.0, |b| b * 0.5 * zoom * scale);
             work = work
                 .saturating_add((w as u64).saturating_mul(content_h as u64))
@@ -893,8 +961,8 @@ mod tests {
                     let key = 0x5a00 + i;
                     if cached_layers(&p, key, frame).is_some() {
                         drawn.push(true);
-                    } else if spend_frame_budget(&p, frame, 2_070_000) {
-                        store_cached_layers(&p, key, Vec::new(), 0, frame);
+                    } else if spend_frame_budget(&p, frame, key, 2_070_000) {
+                        store_cached_layers(&p, key, Vec::new(), 0, 2_070_000, frame);
                         drawn.push(true);
                     } else {
                         drawn.push(false);
@@ -920,7 +988,7 @@ mod tests {
             let p = ui.painter().clone();
             let frame = p.ctx().cumulative_frame_nr();
             for key in 0..CACHE_SIZE as u64 {
-                store_cached_layers(&p, key, Vec::new(), 0, frame);
+                store_cached_layers(&p, key, Vec::new(), 0, 0, frame);
             }
         });
         out.textures_delta.clear();
@@ -928,7 +996,7 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
             let frame = p.ctx().cumulative_frame_nr();
-            store_cached_layers(&p, 100, Vec::new(), 0, frame);
+            store_cached_layers(&p, 100, Vec::new(), 0, 0, frame);
             assert!(
                 (0..CACHE_SIZE as u64).all(|key| cached_layers(&p, key, frame).is_some()),
                 "last frame's layers stay cached for the rest of this frame"
@@ -940,14 +1008,14 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
             let frame = p.ctx().cumulative_frame_nr();
-            store_cached_layers(&p, 100, Vec::new(), 0, frame);
+            store_cached_layers(&p, 100, Vec::new(), 0, 0, frame);
         });
         out.textures_delta.clear();
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
             let frame = p.ctx().cumulative_frame_nr();
-            store_cached_layers(&p, 100, Vec::new(), 0, frame);
+            store_cached_layers(&p, 100, Vec::new(), 0, 0, frame);
             assert!(cached_layers(&p, 100, frame).is_some(), "a layer untouched for a full frame is reclaimable");
         });
         out.textures_delta.clear();
@@ -968,8 +1036,8 @@ mod tests {
                 for (key, work) in &specs {
                     if cached_layers(&p, *key, frame).is_some() {
                         drawn.push(true);
-                    } else if spend_frame_budget(&p, frame, *work) {
-                        store_cached_layers(&p, *key, Vec::new(), 0, frame);
+                    } else if spend_frame_budget(&p, frame, *key, *work) {
+                        store_cached_layers(&p, *key, Vec::new(), 0, *work, frame);
                         drawn.push(true);
                     } else {
                         drawn.push(false);
@@ -982,6 +1050,76 @@ mod tests {
         assert!(frames[1].iter().all(|drawn| *drawn), "every mixed-cost label draws with its effect once the cache warmed: {:?}", frames[1]);
         assert_eq!(frames[1], frames[2], "admitted large labels do not evict a cheaper label before it is visited");
         assert_eq!(frames[2], frames[3], "identical mixed-cost frames draw the same labels");
+    }
+
+    #[test]
+    fn mixed_cost_label_drawn_without_a_cache_slot_keeps_its_effect() {
+        // A (2M), E (63M), 31 cheap labels (0.1M) fill the cache, then L (1.5M) draws without a
+        // slot. L's budget must stay reserved on the next frame so E (rejected before) cannot
+        // crowd it out.
+        let ctx = egui::Context::default();
+        let mut specs: Vec<(u64, u64)> = vec![(0x6c01, 2_000_000), (0x6c02, 63_000_000)];
+        specs.extend((0..31).map(|i| (0x6c10 + i, 100_000)));
+        specs.push((0x6c03, 1_500_000));
+        let l_index = specs.len() - 1;
+        let e_index = 1;
+        let mut frames: Vec<Vec<bool>> = Vec::new();
+        for _ in 0..4 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let p = ui.painter().clone();
+                let frame = p.ctx().cumulative_frame_nr();
+                let mut drawn = Vec::new();
+                for (key, work) in &specs {
+                    if cached_layers(&p, *key, frame).is_some() {
+                        drawn.push(true);
+                    } else if spend_frame_budget(&p, frame, *key, *work) {
+                        store_cached_layers(&p, *key, Vec::new(), 0, *work, frame);
+                        drawn.push(true);
+                    } else {
+                        drawn.push(false);
+                    }
+                }
+                frames.push(drawn);
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(frames[0], frames[1], "the label drawn without a cache slot keeps its effect on the next frame");
+        assert_eq!(frames[1], frames[2], "identical frames draw the same label set");
+        assert_eq!(frames[2], frames[3], "identical frames draw the same label set");
+        assert!(frames.iter().all(|frame| frame[l_index]), "L keeps its effect");
+        assert!(frames.iter().all(|frame| !frame[e_index]), "E stays rejected while L is reserved");
+    }
+
+    #[test]
+    fn fit_effect_scale_accounts_for_the_enlarged_reflection() {
+        let effects = ChartEffects {
+            reflection: Some(ChartReflection { size_y: Some(100.0), distance: Some(100.0), ..Default::default() }),
+            ..Default::default()
+        };
+        let pad = effect_padding(&effects);
+        let (scale, border, _) = fit_effect_scale(&effects, 40.0, 40.0, pad, 4.0, 4.0).expect("a bounded density exists");
+        assert!(scale < 4.0, "the density drops so the enlarged reflection fits: {scale}");
+        let glyph_w = (40.0 * scale).ceil() as usize + 2;
+        let glyph_h = (40.0 * scale).ceil() as usize + 2;
+        let (w, _, out_w, out_h) = reflection_dims(glyph_w, glyph_h, border, &effects).expect("reflection dims");
+        assert!(out_w * out_h <= MAX_PIXELS, "the reflection mask fits the mask pixel budget");
+        let base_pixels = w * (glyph_h + border * 2);
+        assert!(base_pixels + out_w * out_h <= MAX_CACHE_PIXELS, "base plus reflection fit the cache budget");
+    }
+
+    #[test]
+    fn zero_height_reflection_contributes_no_padding() {
+        let flat = ChartEffects {
+            reflection: Some(ChartReflection { size_y: Some(0.0), blur: Some(90.0), distance: Some(100.0), ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(effect_padding(&flat), effect_padding(&ChartEffects::default()), "a zero-height reflection adds no mask padding");
+        let default_size = ChartEffects {
+            reflection: Some(ChartReflection { blur: Some(90.0), distance: Some(100.0), ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(effect_padding(&default_size), 2.0 * 190.0 + 2.0, "missing size_y renders at 100% and keeps its padding");
     }
 
     #[test]

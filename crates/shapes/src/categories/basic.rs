@@ -455,11 +455,20 @@ fn no_smoking(w: f32, h: f32) -> Vec<Path> {
         (p1[0] * p2[1] - p1[1] * p2[0]).abs() / len
     };
     let min_separation = 0.05 * w.min(h);
-    for _ in 0..200 {
-        if chord_separation(sweep) >= min_separation {
-            break;
+    if chord_separation(sweep) < min_separation {
+        // Find the largest sweep magnitude whose chords stay `min_separation` apart: a coarse
+        // multiplicative step overshoots badly on very wide boxes, shrinking the holes to slivers.
+        let native = -sweep;
+        let (mut lo, mut hi) = (1e-4f32.min(native), native);
+        for _ in 0..48 {
+            let mid = (lo + hi) * 0.5;
+            if chord_separation(-mid) >= min_separation {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
-        sweep *= 0.97;
+        sweep = -lo;
     }
     let st2 = st1 - std::f32::consts::PI;
     let start = |a: f32| [cx + rw * a.cos(), cy + rh * a.sin()];
