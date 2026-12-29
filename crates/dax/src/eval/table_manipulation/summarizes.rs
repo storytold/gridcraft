@@ -946,6 +946,7 @@ fn extension_only_columns(
     Ok(TableValue::new(columns, vec![row]))
 }
 
+#[allow(clippy::cognitive_complexity)] // group enumeration, rollups, autoexist and extension-only evaluation share one setup
 fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let parsed = parse_summarize_columns(ev, args)?;
     if parsed.columns.is_empty() && parsed.expressions.is_empty() {

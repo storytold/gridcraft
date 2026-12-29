@@ -2767,7 +2767,18 @@ mod tests {
     #[test]
     fn relationship_mismatch_is_detected() {
         let mut model = DataModel {
-            tables: Vec::new(),
+            tables: vec![
+                gridcraft_dax::model::ModelTable {
+                    name: "Sales".into(),
+                    columns: vec![gridcraft_dax::model::ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                    rows: Vec::new(),
+                },
+                gridcraft_dax::model::ModelTable {
+                    name: "Products".into(),
+                    columns: vec![gridcraft_dax::model::ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                    rows: Vec::new(),
+                },
+            ],
             relationships: vec![gridcraft_dax::model::Relationship {
                 from_table: "Sales".into(),
                 from_column: "Key".into(),

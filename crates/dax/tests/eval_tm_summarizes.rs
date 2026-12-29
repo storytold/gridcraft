@@ -573,8 +573,8 @@ fn addmissingitems_marks_rollup_subtotal_columns() {
             vec![text("East"), Scalar::Boolean(false), money(15.0)],
             vec![text("West"), Scalar::Boolean(false), money(20.0)],
             vec![Scalar::Blank, Scalar::Boolean(true), money(35.0)],
-            vec![Scalar::Blank, Scalar::Boolean(false), Scalar::Blank],
             vec![text("North"), Scalar::Boolean(false), Scalar::Blank],
+            vec![Scalar::Blank, Scalar::Boolean(false), Scalar::Blank],
         ]
     );
 }
