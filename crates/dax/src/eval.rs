@@ -935,20 +935,28 @@ impl<'a> Evaluator<'a> {
     /// contributes a filter for each mapped column.
     pub(crate) fn transitioned_filters(&self, ctx: &Context) -> FilterContext {
         let mut filters = ctx.filters.clone();
+        // An inner frame replaces an outer frame's value on the same mapped column, so resolve
+        // the innermost value per column before restricting tuple proofs; applying the outer
+        // value to a proof first would leave a stale projection after the inner frame replaces
+        // the column it was projected from.
+        let mut resolved: BTreeMap<(usize, usize), ScalarKey> = BTreeMap::new();
         for frame in &ctx.rows {
             for (index, mapped) in frame.model_columns.iter().enumerate() {
                 if let (Some((table, column)), Some(value)) = (mapped, frame.values.get(index))
                     && self.model.tables.get(*table).is_some()
                 {
-                    filters.set(*table, *column, [ScalarKey::from(value)]);
-                    // A row replacement keeps the inherited proofs that still agree with the row
-                    // value, projecting away the replaced coordinate. Only a proof whose final
-                    // coordinate this transition removed is retired; a pre-existing zero-coordinate
-                    // proof owned by another filter stays for validation.
-                    let keys = BTreeSet::from([ScalarKey::from(value)]);
-                    let _ = filters.restrict_tuple_proofs(*table, *column, &keys, false, true);
+                    resolved.insert((*table, *column), ScalarKey::from(value));
                 }
             }
+        }
+        for ((table, column), key) in resolved {
+            filters.set(table, column, [key.clone()]);
+            // A row replacement keeps the inherited proofs that still agree with the resolved row
+            // value, projecting away the replaced coordinate. Only a proof whose final coordinate
+            // this transition removed is retired; a pre-existing zero-coordinate proof owned by
+            // another filter stays for validation.
+            let keys = BTreeSet::from([key]);
+            let _ = filters.restrict_tuple_proofs(table, column, &keys, false, true);
         }
         filters
     }
@@ -1358,6 +1366,16 @@ impl<'a> Evaluator<'a> {
         Some(acc)
     }
 
+    /// Whether an enforced tuple proof directly constrains `table` (including through a
+    /// many-to-one chain) without relying on its per-column keys.
+    fn has_enforced_tuple_filter(&self, table: usize, filters: &FilterContext) -> bool {
+        filters
+            .tuple_filters
+            .iter()
+            .filter(|proof| proof.enforced)
+            .any(|proof| matches!(self.cross_tuple_sources(proof, table, filters), Ok(Some(_)) | Err(_)))
+    }
+
     /// Tables touched by an enforced proof or connected to one over an active relationship. The
     /// proof fixed point only materializes row ids inside this closure, so an unrelated table is
     /// never scanned or cloned on every filtered read.
@@ -1506,7 +1524,7 @@ impl<'a> Evaluator<'a> {
                             continue;
                         }
                         let mut probe = BTreeSet::from([table]);
-                        if !self.table_has_filter(related, filters, &mut probe) {
+                        if !self.table_has_filter(related, filters, &mut probe) && !self.has_enforced_tuple_filter(related, filters) {
                             continue;
                         }
                         let (Some(self_col), Some(other_col)) =

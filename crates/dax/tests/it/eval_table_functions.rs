@@ -2693,3 +2693,156 @@ fn proof_filtered_rows_propagate_over_bidirectional_reverse_flow() {
         assert_eq!(count.to_number(), Some(2.0), "padded={padded}");
     }
 }
+
+#[test]
+fn context_transition_resolves_overlapping_frame_values_before_proof_projection() {
+    // A[X]={1,2}, B[Y]={2,3}, T(AKey,BKey)={(1,2),(2,3)} with TREATAS pairs (1,2),(2,3)
+    // inherited. Both row frames map A[X]; the inner A[X]=2 must replace the outer A[X]=1 before
+    // the proof is projected, so B[Y]=3 survives and the (2,3) row counts as 1 instead of BLANK.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "AKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "BKey".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(2)], vec![Scalar::Integer(2), Scalar::Integer(3)]],
+            },
+            ModelTable {
+                name: "A".into(),
+                columns: vec![ModelColumn { name: "X".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "AKey".into(),
+                to_table: "A".into(),
+                to_column: "X".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "BKey".into(),
+                to_table: "B".into(),
+                to_column: "Y".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![Measure { name: "N".into(), formula: "COUNTROWS(T)".into(), table: Some("T".into()), format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(SUMX(TREATAS({1}, A[X]), SUMX(TREATAS({2}, A[X]), [N])), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}, {2, 3}}), A[X], B[Y]))"#,
+    )
+    .expect("overlapping row frames");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
+fn proof_only_filter_context_propagates_over_bidirectional_reverse_flow() {
+    // A public FilterContext can carry an enforced A[X,Y]={(1,1),(2,2)} proof without per-column
+    // keys. The fixed point still filters A and F, and F counts as a filter source so the
+    // bidirectional F <-> D edge propagates the surviving keys: COUNTROWS(D)=2 in both paths.
+    let build = |padded: bool| {
+        let d_rows = if padded {
+            vec![vec![Scalar::Integer(1), Scalar::Blank], vec![Scalar::Integer(2), Scalar::Blank], vec![Scalar::Integer(3), Scalar::Blank]]
+        } else {
+            vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]]
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(2)],
+                        vec![Scalar::Integer(3), Scalar::Integer(1), Scalar::Integer(2)],
+                    ],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+                },
+                ModelTable {
+                    name: "F".into(),
+                    columns: vec![
+                        ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "DId".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(1)],
+                        vec![Scalar::Integer(2), Scalar::Integer(2)],
+                        vec![Scalar::Integer(3), Scalar::Integer(3)],
+                    ],
+                },
+                ModelTable {
+                    name: "D".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Pad".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: d_rows,
+                },
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "F".into(),
+                    from_column: "AId".into(),
+                    to_table: "A".into(),
+                    to_column: "Id".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "F".into(),
+                    from_column: "DId".into(),
+                    to_table: "D".into(),
+                    to_column: "Id".into(),
+                    bidirectional: true,
+                    inactive: false,
+                },
+            ],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for padded in [false, true] {
+        let model = build(padded);
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("COUNTROWS(D)").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let mut filters = FilterContext::default();
+        filters.tuple_filters.push(TupleFilter {
+            targets: vec![(0, 1), (0, 2)],
+            table: 0,
+            enforced: true,
+            tuples: [
+                vec![ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(1))],
+                vec![ScalarKey::from(&Scalar::Integer(2)), ScalarKey::from(&Scalar::Integer(2))],
+            ]
+            .into_iter()
+            .collect(),
+            scope: 0,
+        });
+        let count = evaluator.evaluate_with(&bound, filters).expect("proof-only context");
+        assert_eq!(count.to_number(), Some(2.0), "padded={padded}");
+    }
+}
