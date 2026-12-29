@@ -184,7 +184,7 @@ fn power_pivot_fill_template(model: &Json, template: &str) -> String {
         .iter()
         .find(|column| {
             let data_type = column.get("type").and_then(Json::as_str).unwrap_or("");
-            power_pivot_type_matches(data_type, &["int", "double", "decimal", "number", "currency", "real", "float"])
+            power_pivot_is_numeric_type(data_type)
         })
         .or_else(|| columns.first())
         .map(column_name)
@@ -655,6 +655,11 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                 d.values.insert("validateReport".into(), Json::Null);
                 d.values.insert("model".into(), result);
                 if revision_changed {
+                    // The replacement's rows differ: a Find hit from the old model no longer
+                    // points at the same cell.
+                    d.values.insert("findRow".into(), json!(-1));
+                    d.values.insert("findColumnIndex".into(), json!(-1));
+                    d.values.insert("findScroll".into(), json!(false));
                     // A replacement model owns different rows: re-read the grid before an edit
                     // can pass the new revision's precondition against the old rows. Keep a
                     // measure-only (or implicit-measure) selection: re-reading must not turn it

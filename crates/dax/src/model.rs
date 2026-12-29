@@ -206,7 +206,17 @@ pub struct DataModel {
 /// Whether two scalar cells hold the same state, treating NaN cells of one variant as equal.
 fn scalar_state_eq(left: &Scalar, right: &Scalar) -> bool {
     match (left, right) {
-        (Scalar::Decimal(a), Scalar::Decimal(b)) | (Scalar::DateTime(a), Scalar::DateTime(b)) => a == b || (a.is_nan() && b.is_nan()),
+        (Scalar::Decimal(a), Scalar::Decimal(b)) | (Scalar::DateTime(a), Scalar::DateTime(b)) => {
+            if a.is_nan() || b.is_nan() {
+                a.is_nan() && b.is_nan()
+            } else if *a == 0.0 && *b == 0.0 {
+                // `-0.0` and `0.0` are different values: their sign shows in the text and decides
+                // comparisons.
+                a.is_sign_negative() == b.is_sign_negative()
+            } else {
+                a == b
+            }
+        }
         _ => left == right,
     }
 }

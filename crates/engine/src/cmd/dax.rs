@@ -117,7 +117,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Find in Data Model",
             ["Data", "Data Model"],
             None,
-            "{query, table?, column?, case?} → {matches: [{table, column, row, value}]}",
+            "{query, table?, column? (needs `table`), case?} → {matches: [{table, column, row, value}]}",
             has_model,
             find
         ),

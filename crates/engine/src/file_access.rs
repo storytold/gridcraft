@@ -149,6 +149,11 @@ impl AutomationRoots {
                 Access::Write => Err(format!("automation filesystem access is not granted: write authority is absent: {path}")),
             };
         };
+        // A UNC path names a remote share: resolving it would reach the network before the root
+        // check could refuse it.
+        if cfg!(windows) && is_unc_path(path) {
+            return Err(format!("automation path rejected: UNC paths are not allowed: {path}"));
+        }
         let resolved = resolve(path)?;
         if inside(&resolved, &root.resolved) {
             return resolved
@@ -371,6 +376,12 @@ fn resolve(path: &str) -> Result<PathBuf, String> {
 ///
 /// Compare canonical spellings exactly. Manual Unicode case folding can conflate distinct
 /// directories on case-sensitive Windows volumes; a mismatch must fail closed.
+/// Whether a path names a Windows UNC share (`\\server\share`, `\\?\UNC\server\share`).
+fn is_unc_path(path: &str) -> bool {
+    let text = path.trim_start();
+    text.starts_with(r"\\?\UNC\") || (text.starts_with(r"\\") && !text.starts_with(r"\\?\") && !text.starts_with(r"\\.\"))
+}
+
 fn inside(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }

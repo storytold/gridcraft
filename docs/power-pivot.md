@@ -177,10 +177,10 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
 | `dataModel.addRelationship` | `{from_table, from_column, to_table, to_column, bidirectional?, inactive?, revision?}` | status |
 | `dataModel.deleteRelationship` | `{from_table, from_column, to_table, to_column, revision?}` | status |
 | `dataModel.view` | `{table, show_hidden?, row?}` | `{columns, column_indexes, rows, text_rows, row_numbers, hidden, sort, filters, filter_values, truncated}` (view state; at most 5,000 rows; `row` pages around a model row; `truncated` also covers leading rows omitted by that page; `filter_values` lists each shown column's distinct values over all model rows, capped at the first 1,000 distinct values per column — later values are omitted with no candidate-truncation flag) |
-| `dataModel.find` | `{query, table?, column?, case?}` | `{matches: [{table, column, row, value}], truncated}` (at most 500 matches; `truncated` says more exist) |
+| `dataModel.find` | `{query, table?, column? (needs `table`), case?}` | `{matches: [{table, column, row, value}], truncated}` (at most 500 matches; `truncated` says more exist) |
 | `dataModel.sortTable` | `{table, column, descending?}` | view state (session only) |
 | `dataModel.clearSort` | `{table}` | view state (session only) |
-| `dataModel.setFilter` | `{table, column, values: [text]}` (empty clears) | view state (session only) |
+| `dataModel.setFilter` | `{table, column, values: [text]}` (empty clears; at most 1,000 values) | view state (session only) |
 | `dataModel.clearFilters` | `{table}` | view state (session only) |
 | `dataModel.sortByColumn` | `{table, by_table, by_column, column?, descending?}` | view state (session only) |
 | `dataModel.setShowHidden` | `{show}` | status |
