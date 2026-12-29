@@ -769,10 +769,9 @@ fn a_joint_model_restore_keeps_a_dependent_measure_with_its_prerequisite() {
     let mut s = Session::new();
     s.new_workbook();
     load(&mut s, base);
+    s.execute("dataModel.addMeasure", json!({"name": "Derived", "formula": "[M]", "table": "T"})).expect("permanent Derived measure");
     let g = s.group_begin("G").expect("group G");
     load(&mut s, removed);
-    s.new_workbook();
-    s.execute("dataModel.addMeasure", json!({"name": "Derived", "formula": "[M]", "table": "T"})).expect("permanent Derived measure");
     s.group_rollback(g).expect("roll back G");
     let state = status(&mut s);
     assert_eq!(measure(&state, "M")["formula"], json!("1"), "the prerequisite came back: {state}");

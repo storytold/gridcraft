@@ -52,6 +52,37 @@ fn the_journal_does_not_retain_inline_model_rows() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// Measure formula edits that the binder cannot resolve are rejected before commit, while
+/// format-only edits and repairing an imported invalid model still work (CodeRabbit, #3412).
+#[test]
+fn measure_formula_edits_reject_binding_errors_and_can_repair_imported_models() {
+    let valid = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[{"name":"Good","formula":"1","table":"T"}]}"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("dataModel.load", json!({"json": valid})).expect("load valid model");
+    assert!(
+        s.execute("dataModel.addMeasure", json!({"name": "Bad", "formula": "NOPE(1)", "table": "T"})).is_err(),
+        "an unknown function is rejected on add"
+    );
+    assert!(s.execute("dataModel.evaluate", json!({"measure": "Good"})).is_ok(), "the rejected add left Good evaluable");
+    assert!(
+        s.execute("dataModel.updateMeasure", json!({"name": "Good", "formula": "NOPE(1)"})).is_err(),
+        "an unknown function is rejected on update"
+    );
+    assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Good"})).expect("evaluate after rejected update")["value"], json!(1));
+    // An imported model whose formula the binder rejects can still be edited and repaired.
+    let imported = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[{"name":"Good","formula":"1","table":"T"},{"name":"Bad","formula":"NOPE(1)","table":"T"}]}"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("dataModel.load", json!({"json": imported})).expect("load imported model");
+    s.execute("dataModel.updateMeasure", json!({"name": "Good", "format": "0.0"})).expect("format-only edit of a valid measure");
+    s.execute("dataModel.updateMeasure", json!({"name": "Bad", "format": "0.0"})).expect("format-only edit of an invalid measure");
+    s.execute("dataModel.updateMeasure", json!({"name": "Bad", "formula": "2"})).expect("repair the invalid formula");
+    let state = s.execute("dataModel.status", json!({})).expect("status");
+    assert_eq!(state["measures"].as_array().expect("measures").iter().find(|m| m["name"] == "Bad").expect("Bad")["formula"], json!("2"));
+    assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Bad"})).expect("evaluate repaired")["value"], json!(2));
+}
+
 /// A recorded inline model load loses its payload in the journal filter; it must not become a
 /// macro step that fails on playback (CodeRabbit, #3412).
 #[test]

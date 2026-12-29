@@ -1493,6 +1493,12 @@ fn dangling_reference_error(cmd: &str, action: &str, target: &str, dependent: &B
     bad(cmd, format!("cannot {action} measure `{target}`: referenced by {}", names.join(", ")))
 }
 
+/// Binds a measure's stored formula against the candidate model, rejecting a formula the binder
+/// cannot resolve (unknown function, column or measure) before the edit commits.
+fn bind_measure_or_error(model: &DataModel, cmd: &str, name: &str) -> Result<()> {
+    Binder::new(model).bind_measure(name).map(|_| ()).map_err(|error| bad(cmd, format!("measure `{name}`: {error}")))
+}
+
 /// Relationship identity: the four endpoint names, compared the way the model compares names.
 fn same_ends(r: &Relationship, from_table: &str, from_column: &str, to_table: &str, to_column: &str) -> bool {
     r.from_table.eq_ignore_ascii_case(from_table)
@@ -1520,6 +1526,7 @@ fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
     if introduces_measure_cycle(&model, name) {
         return Err(bad(CMD, format!("measure `{name}` has a circular dependency through its formula")));
     }
+    bind_measure_or_error(&model, CMD, name)?;
     commit(s, CMD, model)
 }
 
@@ -1557,6 +1564,9 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
     let renamed = !final_name.eq_ignore_ascii_case(&old_name);
     if (p.get("formula").is_some() || renamed) && introduces_measure_cycle(&model, &final_name) {
         return Err(bad(CMD, format!("measure `{final_name}` has a circular dependency through its formula")));
+    }
+    if p.get("formula").is_some() {
+        bind_measure_or_error(&model, CMD, &final_name)?;
     }
     let mut explicit = Vec::new();
     if p.get("new_name").is_some() {

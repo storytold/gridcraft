@@ -498,7 +498,7 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
         if !filtered.insert((f.field.table.as_str(), f.field.column.as_str())) {
             return Err(IoError::Format(format!("the model PivotTable has more than one page filter on {}[{}]", f.field.table, f.field.column)));
         }
-        if spec.row_fields.contains(&f.field) || spec.column_fields.contains(&f.field) {
+        if seen.contains(&(&f.field.table, &f.field.column)) {
             return Err(IoError::Format(format!(
                 "the model PivotTable uses {}[{}] both as a page filter and on an axis",
                 f.field.table, f.field.column
@@ -1507,13 +1507,18 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
     if names.is_empty() {
         return spec.clone();
     }
+    let mut by_suffix: HashMap<String, String> = HashMap::new();
+    for name in &names {
+        if let Some((_, suffix)) = name.rsplit_once('!') {
+            by_suffix.entry(suffix.to_string()).or_insert_with(|| name.clone());
+        }
+    }
     let mut out = spec.clone();
     for table in &mut out.tables {
         if !table.connection.trim().is_empty() {
             continue;
         }
-        let suffix = format!("!{}", table.name);
-        if let Some(name) = names.iter().find(|name| name.ends_with(&suffix)) {
+        if let Some(name) = by_suffix.get(&table.name) {
             // The parser returns the XML-decoded name; `data_model_ext` escapes it once when it
             // writes the model-table attribute (CodeRabbit, #3412).
             table.connection = name.clone();
@@ -2364,7 +2369,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
             let table_rels = pkg.rels(&rel.target).unwrap_or_default();
             let cache_part = table_rels
                 .iter()
-                .find(|r| r.kind == REL_PIVOT_CACHE)
+                .find(|r| r.kind == REL_PIVOT_CACHE && !r.external)
                 .map(|r| r.target.clone())
                 .or_else(|| table_xml.attr_u32("cacheId").and_then(|id| cache_by_id.get(&id).cloned()));
             let Some(cache_part) = cache_part else {
@@ -2720,6 +2725,15 @@ fn kept_model_extension(wb: &Workbook) -> (Vec<ModelPivotTable>, Vec<ModelPivotR
     (tables, relationships, saw_model)
 }
 
+/// First custom format code for each ID, matching the first entry a linear scan found.
+fn custom_format_codes(fmts: &[(u32, String)]) -> HashMap<u32, &str> {
+    let mut codes = HashMap::new();
+    for (id, code) in fmts {
+        codes.entry(*id).or_insert(code.as_str());
+    }
+    codes
+}
+
 fn read_table(
     x: &El,
     cache: &CacheRead,
@@ -2975,6 +2989,7 @@ fn read_table(
             });
         }
     }
+    let fmt_codes = custom_format_codes(fmts);
     if let Some(data) = x.child("dataFields") {
         for f in data.kids("dataField") {
             let Some(idx) = f.attr_u32("fld").map(|i| i as usize) else { continue };
@@ -2987,9 +3002,9 @@ fn read_table(
             // The data field's own `name` is its caption; two values over one measure keep their
             // separate captions this way (CodeRabbit, #3412).
             let caption = f.attr("name").filter(|caption| !caption.trim().is_empty()).map(str::to_string).unwrap_or_else(|| cf.caption.clone());
-            let number_format = f.attr_u32("numFmtId").and_then(|id| {
-                builtin_num_fmt_code(id).map(str::to_string).or_else(|| fmts.iter().find(|(known, _)| *known == id).map(|(_, code)| code.clone()))
-            });
+            let number_format = f
+                .attr_u32("numFmtId")
+                .and_then(|id| builtin_num_fmt_code(id).map(str::to_string).or_else(|| fmt_codes.get(&id).map(|code| (*code).to_string())));
             spec.values.push(ModelPivotValue { measure: name, caption, number_format });
         }
     }

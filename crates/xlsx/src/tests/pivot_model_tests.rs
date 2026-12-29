@@ -483,6 +483,75 @@ fn an_existing_model_connection_id_wins() {
 }
 
 #[test]
+fn both_readers_ignore_an_external_cache_relationship_for_the_registered_cache() {
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="P" cacheId="7"><location ref="A3"/></pivotTableDefinition>"#;
+    let parts = [
+        ("xl/pivotTables/pivotTable1.xml", table),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", cache),
+        (
+            "xl/pivotTables/_rels/pivotTable1.xml.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="https://example.test/pivotCacheDefinition.xml" TargetMode="External"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#,
+        ),
+    ];
+    let wb_rels = r#"<Relationship Id="rIdCache" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="pivotCache/pivotCacheDefinition1.xml"/>"#;
+    let wb_extra = r#"<pivotCaches><pivotCache cacheId="7" r:id="rIdCache"/></pivotCaches>"#;
+    let bytes = minimal("", &parts, wb_rels, wb_extra);
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "package reader skipped the registered cache: {:?}", report.warnings);
+    assert_eq!(pivots[0].spec.cache_id, 7);
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+            content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+            data: Arc::from(cache.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        rels: vec![PreservedRel {
+            id: "rIdCache".into(),
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition".into(),
+            target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+            external: false,
+        }],
+        elements: vec![PreservedXml {
+            slot: "pivotCache".into(),
+            xml: r#"<pivotCache xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" cacheId="7" r:id="rIdCache"/>"#.into(),
+        }],
+        ..Default::default()
+    }));
+    wb.sheet_mut(1).expect("Pivot sheet").preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/pivotTables/pivotTable1.xml".into(),
+            content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+            data: Arc::from(table.as_bytes().to_vec()),
+            rels: vec![PreservedRel {
+                id: "rId1".into(),
+                rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition".into(),
+                target: "https://example.test/pivotCacheDefinition.xml".into(),
+                external: true,
+            }],
+            ..Default::default()
+        }],
+        rels: vec![PreservedRel {
+            id: "rId2".into(),
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable".into(),
+            target: "xl/pivotTables/pivotTable1.xml".into(),
+            external: false,
+        }],
+        ..Default::default()
+    }));
+    let (kept, kept_report) = read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(kept.len(), 1, "kept reader skipped the registered cache: {:?}", kept_report.warnings);
+    assert_eq!(kept[0].spec.cache_id, 7);
+    assert_eq!(kept[0].spec.tables, pivots[0].spec.tables);
+}
+
+#[test]
 fn only_an_internal_pivot_table_relationship_owns_the_report() {
     let rel = |kind: &str, external: bool| PreservedRel {
         id: "rId1".into(),
