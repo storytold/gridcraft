@@ -1222,11 +1222,15 @@ pub fn write_file_expecting(path: &str, bytes: &[u8], expected: Option<&std::pat
         return Err(invalid());
     }
     let destination = resolve_destination(path).ok_or_else(invalid)?;
-    if let Some(then) = expected {
-        let dangling = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) && resolve_path(path).is_none();
-        if dangling || destination != then {
-            return Err(EngineError::Other(format!("{path}: it no longer points to {}; use Save As to choose where to write", then.display())));
-        }
+    // Checked with or without `expected`: writing there would replace the link with a file.
+    let dangling = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) && resolve_path(path).is_none();
+    if let Some(then) = expected
+        && (dangling || destination != then)
+    {
+        return Err(EngineError::Other(format!("{path}: it no longer points to {}; use Save As to choose where to write", then.display())));
+    }
+    if dangling {
+        return Err(EngineError::Other(format!("{path}: it is a link to a file that isn't there; choose another name")));
     }
     // The check and the write use the same resolved path, so a link retargeted in between cannot
     // redirect this save. Names stay `OsStr`: a link may point at a file whose name isn't UTF-8.
