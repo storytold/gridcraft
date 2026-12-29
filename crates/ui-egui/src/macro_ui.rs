@@ -796,4 +796,78 @@ mod tests {
         let data = d.wb.sheet(d.wb.sheet_index("Data").unwrap()).unwrap();
         assert_ne!(data.value(CellRef::parse("A6").unwrap()).display(), "keep");
     }
+
+    #[test]
+    fn overwrite_retry_binds_sheet_when_range_is_unqualified() {
+        use gridcraft_engine::Session;
+        use gridcraft_engine::core::CellRef;
+        let mut session = Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        let long = "The quick brown fox jumps over the lazy dog and keeps running far away";
+        app.run("home.insertSheet", json!({"name": "Data"})).unwrap();
+        app.run("cell.set", json!({"sheet": "Data", "cell": "A1", "input": long})).unwrap();
+        app.run("cell.set", json!({"sheet": "Data", "cell": "A6", "input": "data keep"})).unwrap();
+        app.run("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        app.run("cell.set", json!({"sheet": "Sheet1", "cell": "A1", "input": long})).unwrap();
+        app.run("cell.set", json!({"sheet": "Sheet1", "cell": "A6", "input": "sheet1 keep"})).unwrap();
+
+        app.run_or_alert("edit.fillJustify", json!({"range": "A1"}));
+        let q = app.macros.question.clone().expect("Fill Justify asks before overwriting Sheet1!A6");
+        assert_eq!(q.params["sheet"], "Sheet1");
+        assert_eq!(q.params["range"], "A1");
+        app.run("sheet.activate", json!({"sheet": "Data"})).unwrap();
+        resolve_answer(&mut app, &q, Some(json!({"overwrite": true})));
+
+        let d = app.session.active().unwrap();
+        let sheet1 = d.wb.sheet(d.wb.sheet_index("Sheet1").unwrap()).unwrap();
+        let data = d.wb.sheet(d.wb.sheet_index("Data").unwrap()).unwrap();
+        assert_ne!(sheet1.value(CellRef::parse("A6").unwrap()).display(), "sheet1 keep");
+        assert_eq!(data.value(CellRef::parse("A6").unwrap()).display(), "data keep");
+    }
+
+    #[test]
+    fn overwrite_retry_preserves_cell_target_and_sheet_prefix() {
+        use gridcraft_engine::Session;
+        use gridcraft_engine::core::CellRef;
+        let mut session = Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        let long = "The quick brown fox jumps over the lazy dog and keeps running far away";
+        app.run("home.insertSheet", json!({"name": "Data"})).unwrap();
+        app.run("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        app.run("cell.set", json!({"cell": "A1", "input": long})).unwrap();
+        app.run("cell.set", json!({"cell": "A6", "input": "a6 keep"})).unwrap();
+        app.run("cell.set", json!({"cell": "D1", "input": long})).unwrap();
+        app.run("cell.set", json!({"cell": "D6", "input": "d6 keep"})).unwrap();
+        app.run("selection.set", json!({"range": "D1"})).unwrap();
+
+        // Unqualified `cell` keeps `cell` (no `range` added) and binds active sheet.
+        app.run_or_alert("edit.fillJustify", json!({"cell": "A1"}));
+        let q = app.macros.question.clone().expect("Fill Justify asks before overwriting Sheet1!A6");
+        assert_eq!(q.params["sheet"], "Sheet1");
+        assert_eq!(q.params["cell"], "A1");
+        assert!(q.params.get("range").is_none());
+        app.run("sheet.activate", json!({"sheet": "Data"})).unwrap();
+        resolve_answer(&mut app, &q, Some(json!({"overwrite": true})));
+        let d = app.session.active().unwrap();
+        let sheet1 = d.wb.sheet(d.wb.sheet_index("Sheet1").unwrap()).unwrap();
+        assert_ne!(sheet1.value(CellRef::parse("A6").unwrap()).display(), "a6 keep");
+        assert_eq!(sheet1.value(CellRef::parse("D6").unwrap()).display(), "d6 keep");
+
+        // Sheet-qualified `cell` preserves its prefix without capturing the active sheet or selection.
+        app.run("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        app.run("selection.set", json!({"range": "D1"})).unwrap();
+        app.run("cell.set", json!({"sheet": "Data", "cell": "A1", "input": long})).unwrap();
+        app.run("cell.set", json!({"sheet": "Data", "cell": "A6", "input": "data keep"})).unwrap();
+        app.run_or_alert("edit.fillJustify", json!({"cell": "Data!A1"}));
+        let q = app.macros.question.clone().expect("Fill Justify asks before overwriting Data!A6");
+        assert_eq!(q.params["cell"], "Data!A1");
+        assert!(q.params.get("sheet").is_none());
+        assert!(q.params.get("range").is_none());
+        resolve_answer(&mut app, &q, Some(json!({"overwrite": true})));
+        let d = app.session.active().unwrap();
+        let data = d.wb.sheet(d.wb.sheet_index("Data").unwrap()).unwrap();
+        assert_ne!(data.value(CellRef::parse("A6").unwrap()).display(), "data keep");
+    }
 }

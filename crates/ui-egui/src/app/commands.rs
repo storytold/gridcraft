@@ -230,20 +230,25 @@ impl SheetApp {
         }
     }
 
-    /// `params` with the active sheet and selection named, when they name no range: the command
-    /// they run again later then acts where it was asked about. A caller-supplied `sheet` is kept.
+    /// `params` with the active sheet and selection bound when they are left implicit, matching
+    /// `target_sheet` and `target_ranges`: the command run again later then acts where it was asked
+    /// about. Caller-supplied `sheet`, `range`, `cell`, and sheet prefixes are kept.
     fn bound_to_selection(&self, params: &Json) -> Json {
         let mut bound = params.clone();
         if let (Some(m), Some(d)) = (bound.as_object_mut(), self.session.active())
-            && !m.contains_key("range")
             && let Some(sh) = d.wb.active()
         {
-            if m.get("sheet").is_none_or(Json::is_null) {
+            let target = m.get("range").and_then(Json::as_str).or_else(|| m.get("cell").and_then(Json::as_str));
+            let has_target = target.is_some();
+            let target_has_sheet = target.and_then(|r| gridcraft_engine::core::split_sheet(r).0).is_some();
+            if m.get("sheet").is_none_or(Json::is_null) && !target_has_sheet {
                 m.insert("sheet".into(), json!(sh.name));
             }
-            // The area a command takes from the selection (`target_range`): its first.
-            let area = d.selection.ranges.first().copied().unwrap_or_else(|| d.selection.current());
-            m.insert("range".into(), json!(area.a1()));
+            if !has_target {
+                // The area a command takes from the selection (`target_range`): its first.
+                let area = d.selection.ranges.first().copied().unwrap_or_else(|| d.selection.current());
+                m.insert("range".into(), json!(area.a1()));
+            }
         }
         bound
     }
