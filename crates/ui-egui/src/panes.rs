@@ -752,8 +752,11 @@ fn chart_size_field(ui: &mut Ui, label: &str, value: &mut f32, current: f32, ran
         let points = text.parse::<f64>().ok()? * POINTS_PER_INCH;
         Some(if (points - f64::from(current)).abs() < 0.005 * POINTS_PER_INCH { f64::from(current) } else { points })
     };
+    // Resolve the translation before touching the AccessKit node: the builder holds the context
+    // lock, so a nested `tr(ui, …)` lookup of the per-frame language would deadlock.
+    let label_text = crate::widgets::tr(ui, label);
     ui.horizontal(|ui| {
-        ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, label)));
+        ui.add_sized(vec2(90.0, 20.0), egui::Label::new(label_text));
         let response = ui.add(
             egui::DragValue::new(value)
                 .speed(f64::from(STEP_POINTS))
@@ -762,7 +765,7 @@ fn chart_size_field(ui: &mut Ui, label: &str, value: &mut f32, current: f32, ran
                 .custom_formatter(formatter)
                 .custom_parser(parser),
         );
-        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(crate::widgets::tr(ui, label)));
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label_text));
         response
     })
     .inner
