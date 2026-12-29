@@ -141,6 +141,9 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
             return ok();
         }
     };
+    // Check the write roots before any canonicalize below: a confined Windows session must not
+    // resolve an unauthorized remote destination while comparing reserved-file names.
+    crate::file_access::check_write(&path).map_err(EngineError::Other)?;
     if s.active().and_then(|d| d.read_only_source.as_deref()).is_some_and(|src| same_file(src, &path)) {
         return Err(bad("file.save", "is reserved by its author and open read-only. Save As to another file."));
     }

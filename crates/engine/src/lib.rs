@@ -939,7 +939,7 @@ impl Session {
         let copy_captured = matches!(id, "edit.copy" | "edit.cut");
         let output_groups: Vec<u64> = if consumes_clipboard {
             self.clipboard_groups.clone()
-        } else if copy_captured || is_external_output(id) {
+        } else if copy_captured || is_external_output(id) || id == "range.move" {
             let groups: Vec<u64> = doc_uid
                 .map(|doc| {
                     let mut groups: Vec<u64> = self.derived_groups.get(&doc).cloned().unwrap_or_default();
