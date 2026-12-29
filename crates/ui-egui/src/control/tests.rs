@@ -1331,6 +1331,32 @@ mod agents {
     }
 
     #[test]
+    fn ui_dialog_set_attributes_only_successful_value_changes() {
+        let dir = temp("dialog-set");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        app.open_dialog("powerPivot", json!({}));
+        let dialog_id = app.dialog.as_ref().unwrap().id;
+        // A rejected request (no field) changes no dialog value and records no ownership.
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.dialog.set", json!({}))]);
+        assert!(replies[0].is_err(), "{:?}", replies[0]);
+        assert!(!app.agent_dialog_roots.contains_key(&dialog_id), "a rejected dialog.set must not attribute the dialog");
+        // A successful change attributes the dialog to the agent.
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.dialog.set", json!({"field": "probe", "value": 1}))]);
+        assert!(replies[0].is_ok(), "{:?}", replies[0]);
+        assert!(app.agent_dialog_roots.contains_key(&dialog_id), "a changed dialog value keeps the agent's roots");
+        // Setting the same value again leaves the values unchanged and adds no ownership.
+        app.agent_dialog_roots.clear();
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.dialog.set", json!({"field": "probe", "value": 1}))]);
+        assert!(replies[0].is_ok(), "{:?}", replies[0]);
+        assert!(!app.agent_dialog_roots.contains_key(&dialog_id), "an unchanged dialog.set must not attribute the dialog");
+    }
+
+    #[test]
     fn agent_requests_stay_in_the_agent_folders() {
         let dir = temp("folders");
         let folder = dir.join("agents");
@@ -1377,8 +1403,224 @@ mod agents {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod agent_autosave {
+    use super::agent_writes::harness_frame;
     use super::agents_support::*;
     use super::*;
+    use gridcraft_engine::file_access::AutomationRoots;
+
+    fn model_with_extra() -> String {
+        r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10],["West",20]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"},
+                {"name":"Extra","formula":"SUM(Sales[Amount]) * 2","table":"Sales"}
+            ]
+        }"#
+        .to_string()
+    }
+
+    /// A second PivotTable (and history churn past the undo limit) keeps the agent publication's
+    /// confinement while the workbook still carries the agent's published measure.
+    #[test]
+    fn a_later_pivot_and_history_eviction_keep_the_agent_publication_confined() {
+        let dir = temp("reloaded-pivot");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = dir.join("person.xlsx");
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session
+            .execute(
+                "dataModel.load",
+                json!({"json": r#"{
+                    "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10],["West",20]]}],
+                    "relationships": [],
+                    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+                }"#}),
+            )
+            .unwrap();
+        let uid = session.active().unwrap().uid;
+        session.dax_model_binding = Some(uid);
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.run("file.saveAs", json!({"path": outside.to_string_lossy()})).unwrap();
+        let baseline = std::fs::read(&outside).unwrap();
+        let before = app.session.dax_model_revision();
+        app.session.run("dataModel.addMeasure", json!({"name":"Extra","formula":"SUM(Sales[Amount]) * 2","table":"Sales"})).unwrap();
+        super::super::mark_model_changes(&mut app, before, &roots);
+        app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"]})).unwrap();
+        assert!(app.agent_model_published.contains_key(&uid));
+        // The person reloads a matching model and builds a second PivotTable.
+        app.run("dataModel.load", json!({"json": model_with_extra()})).unwrap();
+        assert!(!app.agent_model_changed.contains_key(&uid), "unpublished attribution is replaced with the model");
+        app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"],"at":"D3"})).unwrap();
+        // More than the undo limit of later edits evicts the first publication's history state.
+        for row in 1..=110u32 {
+            app.run("cell.set", json!({"cell": format!("Z{row}"), "input": "x"})).unwrap();
+        }
+        assert!(app.agent_model_published.contains_key(&uid), "the second pivot keeps the published content's marker");
+        assert!(app.agent_model_roots.contains_key(&uid), "the publication keeps its write roots");
+        app.ui.autosave = true;
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&egui::Context::default());
+        assert_eq!(std::fs::read(&outside).unwrap(), baseline, "AutoSave wrote the published measure outside the agent write root");
+        assert!(app.session.active().unwrap().is_dirty());
+    }
+
+    /// Saving the workbook that carries an earlier publication releases only the model edits that
+    /// publication covered; a later unpublished agent model edit keeps its ownership and roots.
+    #[test]
+    fn saving_an_earlier_publication_keeps_later_unpublished_model_edits_confined() {
+        let dir = temp("older-publication");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = dir.join("person.xlsx");
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session
+            .execute(
+                "dataModel.load",
+                json!({"json": r#"{
+                    "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10],["West",20]]}],
+                    "relationships": [],
+                    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+                }"#}),
+            )
+            .unwrap();
+        let uid = session.active().unwrap().uid;
+        session.dax_model_binding = Some(uid);
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.run("file.saveAs", json!({"path": outside.to_string_lossy()})).unwrap();
+        let before = app.session.dax_model_revision();
+        app.session.run("dataModel.addMeasure", json!({"name":"Extra","formula":"SUM(Sales[Amount]) * 2","table":"Sales"})).unwrap();
+        super::super::mark_model_changes(&mut app, before, &roots);
+        app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"]})).unwrap();
+        // A later agent model edit is not in the saved publication.
+        let before_later = app.session.dax_model_revision();
+        app.session.run("dataModel.addMeasure", json!({"name":"Later","formula":"SUM(Sales[Amount]) * 3","table":"Sales"})).unwrap();
+        super::super::mark_model_changes(&mut app, before_later, &roots);
+        app.run("file.save", json!({})).unwrap();
+        assert!(!app.agent_model_published.contains_key(&uid), "saving the publication consumes its marker");
+        assert!(app.agent_model_changed.contains_key(&uid), "the later unpublished model edit stays attributed");
+        assert!(app.agent_model_roots.contains_key(&uid), "the later edit keeps the agent's write roots");
+    }
+
+    /// A workbook carrying both a direct agent edit and a model publication from differing folder
+    /// grants holds AutoSave rather than writing outside either agent's write root.
+    #[test]
+    fn conflicting_agent_root_scopes_hold_autosave() {
+        let dir = temp("conflicting-scopes");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let roots_first = AutomationRoots::new(Some(&first), Some(&first)).unwrap().unwrap();
+        let roots_second = AutomationRoots::new(Some(&second), Some(&second)).unwrap().unwrap();
+        let mut app = test_app();
+        let workbook = first.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": workbook.to_string_lossy()})).unwrap();
+        let baseline = std::fs::read(&workbook).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        app.run("cell.set", json!({"cell": "A1", "input": "agent"})).unwrap();
+        app.agent_changed.insert(uid, roots_first.clone());
+        app.agent_model_roots.insert(uid, roots_second);
+        let generation = app.session.dax_model_generation();
+        let revision = app.session.dax_model_revision();
+        app.agent_model_changed.insert(uid, crate::AgentModelEdit { generation, revision });
+        app.ui.autosave = true;
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&egui::Context::default());
+        assert_eq!(std::fs::read(&workbook).unwrap(), baseline, "AutoSave wrote while the agent scopes differed");
+        assert!(app.session.active().unwrap().is_dirty());
+        // Once both scopes agree, AutoSave saves inside them again.
+        app.agent_model_roots.insert(uid, roots_first);
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&egui::Context::default());
+        assert_ne!(std::fs::read(&workbook).unwrap(), baseline, "the converged scope saves normally");
+    }
+
+    /// Agent input that sets PivotTable pane placements attributes the later Apply to the agent
+    /// and keeps AutoSave inside the agent's write root.
+    #[test]
+    fn pivot_pane_placements_set_by_agent_input_keep_its_roots_through_apply() {
+        use egui_kittest::kittest::Queryable as _;
+        let dir = temp("pane-agent");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session
+            .run(
+                "dataModel.load",
+                json!({"json": r#"{
+                    "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10]]}],
+                    "relationships": [],
+                    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+                }"#}),
+            )
+            .unwrap();
+        let uid = session.active().unwrap().uid;
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.use_prepared_fonts();
+        app.agents = Some(agents(&dir, true, &folder));
+        let workbook = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": workbook.to_string_lossy()})).unwrap();
+        app.ui.autosave = true;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1200.0, 800.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                ctx.set_fonts(crate::theme::pinned_font_definitions());
+                crate::theme::apply(ctx, false);
+            })
+            .build_ui_state(
+                |ui, app: &mut SheetApp| {
+                    let ctx = ui.ctx().clone();
+                    app.with_agent_input(|app| app.logic(&ctx));
+                    app.with_agent_input(|app| app.ui(ui));
+                },
+                app,
+            );
+        harness_frame(&mut h);
+        harness_frame(&mut h);
+        h.get_by_label("Show PivotTable Fields").click();
+        harness_frame(&mut h);
+        harness_frame(&mut h);
+        // The agent's queued moves keep its input frame alive while its click ticks Region.
+        let token = crate::model_pivot_pane::draft_token(&h.ctx);
+        {
+            let app = h.state_mut();
+            app.agent_input = Some(roots.clone());
+            app.agent_pane_seen = Some(token);
+            super::push_move(app, egui::pos2(10.0, 10.0)).unwrap();
+            super::push_move(app, egui::pos2(12.0, 12.0)).unwrap();
+        }
+        h.get_by_label("Region").click();
+        for _ in 0..4 {
+            harness_frame(&mut h);
+        }
+        assert!(h.query_by_label("Region ▾").is_some(), "the agent's click placed Region in Rows");
+        h.state_mut().agent_input = None;
+        h.state_mut().agent_pane_seen = None;
+        // The person's Apply commits the placement the agent made.
+        let saved = std::fs::read(&workbook).unwrap();
+        h.get_by_label("Apply").click();
+        for _ in 0..3 {
+            harness_frame(&mut h);
+        }
+        {
+            let app = h.state();
+            assert!(app.agent_model_published.contains_key(&uid), "Apply committed the agent's placement under its roots");
+            assert!(app.agent_model_roots.contains_key(&uid), "the commit keeps the agent's write roots");
+            assert!(app.session.active().unwrap().is_dirty());
+        }
+        h.state_mut().grid.last_autosave = f64::MIN;
+        harness_frame(&mut h);
+        assert_eq!(std::fs::read(&workbook).unwrap(), saved, "AutoSave wrote agent-set placements outside the agent write root");
+    }
 
     #[test]
     fn autosave_keeps_an_agents_change_inside_the_agent_folders() {
@@ -1470,7 +1712,7 @@ mod agent_writes {
 
     /// One real desktop-style frame for the kittest harness: the agent's queued input is offered
     /// through `raw_input_hook`, then `logic` and `ui` run confined to the agent's folders.
-    fn harness_frame(h: &mut egui_kittest::Harness<'static, SheetApp>) {
+    pub(super) fn harness_frame(h: &mut egui_kittest::Harness<'static, SheetApp>) {
         let ctx = h.ctx.clone();
         let mut raw = h.input().clone();
         if raw.screen_rect.is_none() {
@@ -1770,7 +2012,7 @@ mod agent_writes {
         super::super::mark_model_changes(&mut app, before, &roots);
         assert!(app.agent_model_roots.contains_key(&uid));
         assert!(!app.agent_changed.contains_key(&uid), "model-only edits do not claim direct workbook roots");
-        assert_eq!(app.agent_model_changed.get(&uid), Some(&app.session.dax_model_generation()));
+        assert_eq!(app.agent_model_changed.get(&uid).map(|edit| edit.generation), Some(app.session.dax_model_generation()));
 
         app.run("dataModel.load", json!({"json": r#"{"tables":[],"relationships":[],"measures":[]}"#})).unwrap();
         assert!(!app.agent_model_changed.contains_key(&uid), "a replaced model drops model-only attribution");
@@ -1831,7 +2073,7 @@ mod agent_writes {
 
         app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"]})).unwrap();
         let expected = super::super::workbook_preserved_fingerprint(&app.session.active().unwrap().wb);
-        assert_eq!(app.agent_model_published.get(&uid).copied(), Some(expected));
+        assert_eq!(app.agent_model_published.get(&uid).map(|publication| publication.fingerprint), Some(expected));
         assert!(app.session.active().unwrap().is_dirty());
         app.ui.autosave = true;
         app.grid.last_autosave = f64::MIN;

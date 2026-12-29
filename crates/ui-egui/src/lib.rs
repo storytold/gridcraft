@@ -263,6 +263,33 @@ pub(crate) struct AttributionState {
     pub(crate) generation: u64,
 }
 
+/// An unpublished session-model edit an agent made: its model generation and the revision it
+/// produced. A later publication releases only edits at or before the revision it covered.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AgentModelEdit {
+    pub(crate) generation: u64,
+    pub(crate) revision: u64,
+}
+
+/// A published agent model state: the kept-part fingerprint carrying it and the model revision
+/// that publication covered.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AgentModelPublication {
+    pub(crate) fingerprint: u64,
+    pub(crate) revision: u64,
+}
+
+/// A model edit an agent made before the model was bound to any workbook.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(crate) struct AgentModelPending {
+    pub(crate) roots: std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
+    pub(crate) generation: u64,
+    pub(crate) revision: u64,
+}
+
 pub struct SheetApp {
     pub session: Session,
     pub ui: UiState,
@@ -314,20 +341,20 @@ pub struct SheetApp {
     /// releasing unreachable model attribution does not remove direct workbook confinement.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_model_roots: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
-    /// Documents whose bound session data model an agent changed, by the model generation that
-    /// was edited. Their workbook may not be dirty yet, so `agent_model_roots` keeps the
-    /// provenance until a later Apply publishes the model.
+    /// Documents whose bound session data model an agent changed, by the model generation and
+    /// revision that was edited. Their workbook may not be dirty yet, so `agent_model_roots`
+    /// keeps the provenance until a later Apply publishes the model.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_model_changed: std::collections::HashMap<u64, u64>,
+    pub(crate) agent_model_changed: std::collections::HashMap<u64, AgentModelEdit>,
     /// Documents whose agent model edits have been published into the workbook by Apply, with a
-    /// fingerprint of the kept parts that carry that published state, until the person's Save
-    /// saves that state cleanly.
+    /// fingerprint of the kept parts that carry that published state and the model revision the
+    /// publication covered, until the person's Save saves that state cleanly.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_model_published: std::collections::HashMap<u64, u64>,
+    pub(crate) agent_model_published: std::collections::HashMap<u64, AgentModelPublication>,
     /// Agent folders pending for a model edit made before the model was bound to any workbook;
     /// transferred to the destination document when binding occurs.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_model_pending: Option<(std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>, u64)>,
+    pub(crate) agent_model_pending: Option<AgentModelPending>,
     /// Document revision, history lengths and model generation when publication attribution was
     /// last revalidated, so unchanged frames do not rehash preserved workbook parts.
     #[cfg(not(target_arch = "wasm32"))]
@@ -359,6 +386,10 @@ pub struct SheetApp {
     /// so only a draft that input opens or changes becomes the agent's.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_seen_draft: Option<String>,
+    /// The model PivotTable pane draft's token when the agent's queued input last started a frame,
+    /// so only placements that input changes become the agent's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_pane_seen: Option<u64>,
     pub grid: grid::GridState,
     pub perf: Perf,
     pub fonts_ready: bool,

@@ -23,7 +23,7 @@ use crate::capture::CaptureSlot;
 use gridcraft_engine::core::CellRef;
 use serde_json::{Value as Json, json};
 
-use crate::SheetApp;
+use crate::{SheetApp, model_pivot_pane};
 
 mod screenshots;
 mod synthetic;
@@ -603,6 +603,13 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         } else {
             app.agent_dialog_seen = None;
         }
+        // Placements the input changed in the model PivotTable pane are the agent's too: the
+        // person's later Apply commits them and must stay confined to the agent's write roots.
+        let pane = model_pivot_pane::draft_token(ctx);
+        if app.agent_pane_seen.is_some_and(|seen| seen != pane) {
+            model_pivot_pane::mark_draft_agent_roots(ctx, roots.clone());
+        }
+        app.agent_pane_seen = Some(pane);
         // Only a draft the input opened or changed is the agent's; a pointer move over the person's
         // open draft leaves it theirs.
         let draft = app.editor.as_ref().map(|e| e.text.clone());
@@ -626,6 +633,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         app.agent_model_seen = None;
         app.agent_seen_draft = None;
         app.agent_dialog_seen = None;
+        app.agent_pane_seen = None;
     }
     while let Some((req, roots)) = app.agents.as_mut().and_then(crate::agents::Agents::next_request) {
         if req.method == crate::agents::FOLDERS_METHOD {
@@ -636,10 +644,19 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         let before = workbooks(app);
         let model_before = app.session.dax_model_revision();
         let draft_before = app.editor.as_ref().map(|e| e.text.clone());
+        let dialog_before = app.dialog.as_ref().map(|dialog| (dialog.id, dialog.values.clone()));
         let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
         mark_agent_changes(app, &before, &roots);
         mark_model_changes(app, model_before, &roots);
+        // Ownership follows a request that actually changed the open dialog's values: a refused
+        // request (or one leaving them as they were) changed nothing the person could commit.
+        let dialog_changed = matches!(&outcome, Outcome::Done(v) if v.get("ok").and_then(Json::as_bool) == Some(true))
+            && app
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog_before.as_ref().is_some_and(|(id, values)| *id == dialog.id && *values != dialog.values));
         if req.method == "ui.dialog.set"
+            && dialog_changed
             && let Some(dialog) = &app.dialog
         {
             app.agent_dialog_roots.insert(dialog.id, roots.clone());
@@ -658,6 +675,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         if app.synthetic.len() > queued {
             if app.agent_input.is_none() {
                 app.agent_seen_draft = app.editor.as_ref().map(|e| e.text.clone());
+                app.agent_pane_seen = Some(model_pivot_pane::draft_token(ctx));
             }
             if app.agent_dialog_seen.is_none() {
                 app.agent_dialog_seen = app.dialog.as_ref().map(|dialog| (dialog.id, dialog.values.clone()));
@@ -713,7 +731,8 @@ fn mark_agent_changes(
 /// the workbook itself is unchanged until a later PivotTable Apply publishes those measures.
 #[cfg(not(target_arch = "wasm32"))]
 fn mark_model_changes(app: &mut SheetApp, before_revision: u64, roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>) {
-    if app.session.dax_model_revision() == before_revision {
+    let revision = app.session.dax_model_revision();
+    if revision == before_revision {
         return;
     }
     let generation = app.session.dax_model_generation();
@@ -721,10 +740,10 @@ fn mark_model_changes(app: &mut SheetApp, before_revision: u64, roots: &std::syn
         && app.session.documents().iter().any(|d| d.uid == uid)
     {
         app.agent_model_roots.insert(uid, roots.clone());
-        app.agent_model_changed.insert(uid, generation);
+        app.agent_model_changed.insert(uid, crate::AgentModelEdit { generation, revision });
         app.agent_model_pending = None;
     } else {
-        app.agent_model_pending = Some((roots.clone(), generation));
+        app.agent_model_pending = Some(crate::AgentModelPending { roots: roots.clone(), generation, revision });
     }
 }
 
@@ -785,18 +804,19 @@ impl SheetApp {
     /// belong to unsaved workbook changes.
     pub(crate) fn sync_model_attribution(&mut self) {
         let generation = self.session.dax_model_generation();
-        if let Some((roots, pending_generation)) = self.agent_model_pending.clone() {
-            if pending_generation != generation {
+        if let Some(pending) = self.agent_model_pending.clone() {
+            if pending.generation != generation {
                 self.agent_model_pending = None;
             } else if let Some(uid) = self.session.dax_model_binding
                 && self.session.documents().iter().any(|d| d.uid == uid)
             {
-                self.agent_model_roots.insert(uid, roots);
-                self.agent_model_changed.insert(uid, generation);
+                self.agent_model_roots.insert(uid, pending.roots);
+                self.agent_model_changed.insert(uid, crate::AgentModelEdit { generation, revision: pending.revision });
                 self.agent_model_pending = None;
             }
         }
-        let stale: Vec<u64> = self.agent_model_changed.iter().filter_map(|(&uid, &edited)| (edited != generation).then_some(uid)).collect();
+        let stale: Vec<u64> =
+            self.agent_model_changed.iter().filter_map(|(&uid, &edited)| (edited.generation != generation).then_some(uid)).collect();
         for uid in stale {
             self.agent_model_changed.remove(&uid);
         }
@@ -828,9 +848,13 @@ impl SheetApp {
         let stale: Vec<u64> = self
             .agent_model_published
             .iter()
-            .filter_map(|(&uid, &fingerprint)| {
-                let restorable =
-                    self.session.documents().iter().find(|d| d.uid == uid).is_some_and(|doc| workbook_can_restore_fingerprint(doc, fingerprint));
+            .filter_map(|(&uid, &publication)| {
+                let restorable = self
+                    .session
+                    .documents()
+                    .iter()
+                    .find(|d| d.uid == uid)
+                    .is_some_and(|doc| workbook_can_restore_fingerprint(doc, publication.fingerprint));
                 (!restorable).then_some(uid)
             })
             .collect();
@@ -846,20 +870,27 @@ impl SheetApp {
     }
 
     /// Releases agent ownership once the saved workbook actually contains the published model
-    /// edits, rather than merely being clean after a Save that followed an Undo.
+    /// edits, rather than merely being clean after a Save that followed an Undo. Only model edits
+    /// the publication's revision covers are released: a later unpublished agent edit keeps its
+    /// ownership and write roots.
     pub(crate) fn release_saved_model_attribution(&mut self) {
-        let saved: Vec<u64> = self
+        let saved: Vec<(u64, u64)> = self
             .agent_model_published
             .iter()
-            .filter_map(|(&uid, &published)| {
+            .filter_map(|(&uid, &publication)| {
                 let doc = self.session.documents().iter().find(|d| d.uid == uid)?;
-                (!doc.is_dirty() && workbook_preserved_fingerprint(&doc.wb) == published).then_some(uid)
+                (!doc.is_dirty() && workbook_preserved_fingerprint(&doc.wb) == publication.fingerprint).then_some((uid, publication.revision))
             })
             .collect();
-        for uid in saved {
+        let generation = self.session.dax_model_generation();
+        for (uid, published_revision) in saved {
             self.agent_model_published.remove(&uid);
-            self.agent_model_changed.remove(&uid);
-            self.agent_model_roots.remove(&uid);
+            let later_unpublished =
+                self.agent_model_changed.get(&uid).is_some_and(|edit| edit.generation == generation && edit.revision > published_revision);
+            if !later_unpublished {
+                self.agent_model_changed.remove(&uid);
+                self.agent_model_roots.remove(&uid);
+            }
             self.agent_changed.remove(&uid);
         }
         self.revalidate_model_attribution();

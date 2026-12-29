@@ -78,6 +78,8 @@ impl SheetApp {
             agent_draft: None,
             #[cfg(not(target_arch = "wasm32"))]
             agent_seen_draft: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_pane_seen: None,
             grid: grid::GridState {
                 last_border: "bottom".into(),
                 last_fill: "#FFFF00".into(),

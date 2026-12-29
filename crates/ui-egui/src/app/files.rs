@@ -143,17 +143,32 @@ impl SheetApp {
             self.end_autosave_hold();
             self.store_view_state();
             // Changes an agent made are saved only inside its folders (an agent's edit to a workbook
-            // the person opened elsewhere waits for the person's own Save).
+            // the person opened elsewhere waits for the person's own Save). A workbook carrying
+            // both a direct workbook edit and a model publication from differing agent folder
+            // grants cannot be confined to both at once: hold AutoSave until one scope covers the
+            // save or the person saves it themselves, so a save never writes outside either root.
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let roots =
-                    self.session.active().and_then(|d| self.agent_changed.get(&d.uid).or_else(|| self.agent_model_roots.get(&d.uid)).cloned());
-                let saved = {
-                    let session = &mut self.session;
-                    gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})))
-                };
-                if saved.is_ok() {
-                    self.release_saved_model_attribution();
+                let (roots, conflicting) = self.session.active().map_or((None, false), |d| {
+                    let direct = self.agent_changed.get(&d.uid);
+                    let model = self.agent_model_roots.get(&d.uid);
+                    match (direct, model) {
+                        (Some(direct), Some(model)) if !Self::same_scope(direct, model) => (None, true),
+                        (Some(direct), _) => (Some(direct.clone()), false),
+                        (None, Some(model)) => (Some(model.clone()), false),
+                        (None, None) => (None, false),
+                    }
+                });
+                if conflicting {
+                    ctx.request_repaint_after(std::time::Duration::from_secs(2));
+                } else {
+                    let saved = {
+                        let session = &mut self.session;
+                        gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})))
+                    };
+                    if saved.is_ok() {
+                        self.release_saved_model_attribution();
+                    }
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -162,6 +177,12 @@ impl SheetApp {
             // Keep checking even when no input arrives while the window is hidden.
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }
+    }
+
+    /// Whether two agent folder grants confine writes (and reads) identically.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn same_scope(a: &gridcraft_engine::file_access::AutomationRoots, b: &gridcraft_engine::file_access::AutomationRoots) -> bool {
+        a.read_root() == b.read_root() && a.write_root() == b.write_root()
     }
 
     /// AutoSave's hold on the active workbook lasts while AutoSave is on and the workbook has

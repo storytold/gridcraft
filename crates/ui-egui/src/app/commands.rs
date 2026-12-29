@@ -17,10 +17,22 @@ impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
         #[cfg(not(target_arch = "wasm32"))]
-        let (dialog_roots, dialog_id, model_before) = {
-            let id = self.rendered_dialog.or_else(|| self.dialog.as_ref().map(|dialog| dialog.id));
-            let roots = id.and_then(|id| self.agent_dialog_roots.get(&id).cloned());
-            (roots, id, self.session.dax_model_revision())
+        let (dialog_roots, dialog_id, model_before, published_before) = {
+            let dialog_id = self.rendered_dialog.or_else(|| self.dialog.as_ref().map(|dialog| dialog.id));
+            let roots = dialog_id.and_then(|id| self.agent_dialog_roots.get(&id).cloned());
+            // A later PivotTable on a workbook whose earlier agent publication is still in the
+            // current state keeps that publication's confinement: the new report carries the
+            // agent-published model content forward (its measures stay in the workbook).
+            let published_before = if id == "dataModel.createPivot" {
+                self.session.active().and_then(|d| {
+                    let uid = d.uid;
+                    let publication = self.agent_model_published.get(&uid)?;
+                    (crate::control::workbook_preserved_fingerprint(&d.wb) == publication.fingerprint).then_some(uid)
+                })
+            } else {
+                None
+            };
+            (roots, dialog_id, self.session.dax_model_revision(), published_before)
         };
         let r = self.run_command(id, params);
         #[cfg(not(target_arch = "wasm32"))]
@@ -29,28 +41,34 @@ impl SheetApp {
                 && let Some(roots) = dialog_roots
                 && self.session.dax_model_revision() != model_before
             {
+                let generation = self.session.dax_model_generation();
+                let revision = self.session.dax_model_revision();
                 if let Some(uid) = self.session.dax_model_binding
                     && self.session.documents().iter().any(|d| d.uid == uid)
                 {
                     self.agent_model_roots.insert(uid, roots.clone());
-                    self.agent_model_changed.insert(uid, self.session.dax_model_generation());
+                    self.agent_model_changed.insert(uid, crate::AgentModelEdit { generation, revision });
                     self.agent_model_pending = None;
                 } else {
-                    self.agent_model_pending = Some((roots, self.session.dax_model_generation()));
+                    self.agent_model_pending = Some(crate::AgentModelPending { roots, generation, revision });
                 }
                 if let Some(id) = dialog_id {
                     self.agent_dialog_roots.remove(&id);
                 }
             }
-            self.sync_model_attribution();
             if r.is_ok()
                 && id == "dataModel.createPivot"
                 && let Some(uid) = self.session.active().map(|d| d.uid)
-                && self.agent_model_changed.contains_key(&uid)
             {
-                let fingerprint = self.session.active().map(|d| crate::control::workbook_preserved_fingerprint(&d.wb)).unwrap_or(0);
-                self.agent_model_published.insert(uid, fingerprint);
+                let generation = self.session.dax_model_generation();
+                let revision = self.session.dax_model_revision();
+                let agent_owns = self.agent_model_changed.get(&uid).is_some_and(|edit| edit.generation == generation);
+                if agent_owns || published_before == Some(uid) {
+                    let fingerprint = self.session.active().map(|d| crate::control::workbook_preserved_fingerprint(&d.wb)).unwrap_or(0);
+                    self.agent_model_published.insert(uid, crate::AgentModelPublication { fingerprint, revision });
+                }
             }
+            self.sync_model_attribution();
             if r.is_ok() && matches!(id, "file.save" | "file.saveAs" | "file.saveBytes") {
                 self.release_saved_model_attribution();
             }

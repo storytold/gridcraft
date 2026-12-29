@@ -197,13 +197,24 @@ struct Draft {
     filters: Vec<Json>,
     /// A measure name or a summarized column, as `dataModel.createPivot` takes them.
     values: Vec<ValueField>,
+    /// The grouping source measure the saved report was built with; `None` for a new report,
+    /// which infers it from the first Values entry (an empty string groups by that column's table).
+    grouping: Option<String>,
     layout: String,
     grand_totals: bool,
 }
 
 impl Default for Draft {
     fn default() -> Self {
-        Self { rows: Vec::new(), columns: Vec::new(), filters: Vec::new(), values: Vec::new(), layout: "compact".into(), grand_totals: false }
+        Self {
+            rows: Vec::new(),
+            columns: Vec::new(),
+            filters: Vec::new(),
+            values: Vec::new(),
+            grouping: None,
+            layout: "compact".into(),
+            grand_totals: false,
+        }
     }
 }
 
@@ -218,11 +229,13 @@ impl Draft {
             .map(|items| items.iter().filter(|item| item["field"].as_str().is_some()).cloned().collect())
             .unwrap_or_default();
         let values = selected["values"].as_array().map(|items| items.iter().filter_map(value_from_json).collect()).unwrap_or_default();
+        let grouping = selected.get("measure").or_else(|| selected.get("source")).and_then(Json::as_str).map(str::to_string);
         Self {
             rows: list("row_fields"),
             columns: list("column_fields"),
             filters,
             values,
+            grouping,
             layout: selected["layout"].as_str().filter(|layout| !layout.is_empty()).unwrap_or("compact").to_string(),
             grand_totals: selected["grand_totals"].as_bool().unwrap_or(false),
         }
@@ -306,11 +319,16 @@ struct State {
     bound_uid: Option<u64>,
     /// The PivotTable the draft belongs to; a different report starts from its own fields.
     bound: Option<String>,
-    /// The PivotTable this pane wrote last. It keeps the pane on that report for the frame after
-    /// Apply, when the selection has not moved into it yet; opening the pane outside every report
-    /// does not use it, so it starts a new report instead of rewriting the last one.
-    written: Option<String>,
+    /// The PivotTable this pane wrote last, with the workbook it belongs to. It keeps the pane on
+    /// that report for the frame after Apply, when the selection has not moved into it yet;
+    /// opening the pane outside every report does not use it, so it starts a new report instead of
+    /// rewriting the last one, and another workbook's report of the same name never binds to it.
+    written: Option<(u64, String)>,
     draft: Option<Draft>,
+    /// Agent folders that set placements in the current draft, until Apply commits them or the
+    /// draft is replaced.
+    #[cfg(not(target_arch = "wasm32"))]
+    draft_roots: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     /// The last command error, shown in the pane (no toast).
     error: Option<String>,
     /// The user reopened the pane from its tab.
@@ -342,6 +360,13 @@ struct SlicerCard {
 }
 
 impl State {
+    /// The report this pane just wrote, when it belongs to the active workbook and still exists:
+    /// another workbook's report of the same name must never bind to it.
+    fn written_report(&self, uid: u64, pivots: &[Json]) -> Option<String> {
+        let (written_uid, written) = self.written.as_ref()?;
+        (*written_uid == uid && pivots.iter().any(|pivot| pivot["name"].as_str() == Some(written.as_str()))).then(|| written.clone())
+    }
+
     fn cached_all(&self, key: CacheKey) -> Option<Result<Json, String>> {
         self.all.as_ref().filter(|(cached, _)| *cached == key).map(|(_, answer)| answer.clone())
     }
@@ -411,11 +436,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         }
         // Bound to the active report, or to the one this pane just wrote; outside every report the
         // pane starts a new one (a `pivots.first()` fallback would silently rewrite that report).
-        let name = active
-            .as_ref()
-            .and_then(|pivot| pivot["name"].as_str())
-            .map(str::to_string)
-            .or_else(|| state.written.clone().filter(|written| pivots.iter().any(|pivot| pivot["name"].as_str() == Some(written))));
+        let name = active.as_ref().and_then(|pivot| pivot["name"].as_str()).map(str::to_string).or_else(|| state.written_report(uid, &pivots));
         // A pending draft belongs to one report in one workbook: the same report name in another
         // workbook is another report, and its placements must not be applied to this one. The
         // workbook is kept even when no report is selected (a draft outside every report).
@@ -423,9 +444,17 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             // Another report: its own fields, a fresh error, and the pane follows it again. The
             // open request survives the rebind: outside every report `wanted` below depends on
             // `opened`, so clearing it here would drop the tab click that asked for the pane.
+            if state.bound_uid != Some(uid) {
+                // The report this pane wrote is the other workbook's: never bind it here.
+                state.written = None;
+            }
             state.bound_uid = Some(uid);
             state.bound = name.clone();
             state.draft = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                state.draft_roots = None;
+            }
             state.error = None;
             state.members = None;
             state.slicers.clear();
@@ -715,6 +744,50 @@ fn store(ctx: &egui::Context, state: &State) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique(PANE), state.clone()));
 }
 
+/// The pane draft's identity for agent attribution: changes when the bound report or its pending
+/// placements change, not when the field search or an error message changes.
+#[cfg(not(target_arch = "wasm32"))]
+fn draft_token_of(state: &State) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    state.bound_uid.hash(&mut hasher);
+    state.bound.hash(&mut hasher);
+    match &state.draft {
+        Some(draft) => {
+            1u8.hash(&mut hasher);
+            draft.rows.hash(&mut hasher);
+            draft.columns.hash(&mut hasher);
+            for filter in &draft.filters {
+                filter.to_string().hash(&mut hasher);
+            }
+            for value in &draft.values {
+                value.reference.hash(&mut hasher);
+                value.aggregate.hash(&mut hasher);
+            }
+            draft.grouping.hash(&mut hasher);
+            draft.layout.hash(&mut hasher);
+            draft.grand_totals.hash(&mut hasher);
+        }
+        None => 0u8.hash(&mut hasher),
+    }
+    hasher.finish()
+}
+
+/// The pane draft's identity, for `control::poll_agents` to see which queued agent input changed it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn draft_token(ctx: &egui::Context) -> u64 {
+    draft_token_of(&load(ctx))
+}
+
+/// Records that agent input changed the pane draft: a later commit of those placements keeps the
+/// agent's write roots until Apply (or a rebind) replaces the draft.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn mark_draft_agent_roots(ctx: &egui::Context, roots: std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>) {
+    let mut state = load(ctx);
+    state.draft_roots = Some(roots);
+    store(ctx, &state);
+}
+
 /// The field search box's stable id, so a control request or a test can focus it.
 pub fn search_id() -> egui::Id {
     egui::Id::unique(PANE).with("search")
@@ -813,6 +886,11 @@ fn reopen_tab(ui: &mut Ui, state: &mut State) {
             state.written = None;
             state.bound = None;
             state.bound_uid = None;
+            state.draft = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                state.draft_roots = None;
+            }
         }
     });
 }
@@ -827,7 +905,7 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
     let mut apply = false;
     let mut refresh = false;
     let mut close = false;
-    let mut place_filter: Option<String> = None;
+    let mut place_filter: Option<(String, usize)> = None;
     let mut add_slicer: Option<String> = None;
 
     egui::Panel::right(PANE).default_size(300.0).resizable(true).frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(10)).show(ui, |ui| {
@@ -921,12 +999,13 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
             }
         }
     }
-    if let Some(reference) = place_filter {
+    if let Some((reference, index)) = place_filter {
         // A field moved to Filters starts as Excel's `(All)`: the page field names the column and
         // keeps every value. Sending the member list instead would drop the rows whose value is
         // blank or past the command's cap before the user has selected anything.
         draft.remove(&reference);
-        draft.filters.push(json!({"field": reference}));
+        let at = index.min(draft.filters.len());
+        draft.filters.insert(at, json!({"field": reference}));
         changed = true;
     }
     if let Some(reference) = add_slicer {
@@ -941,7 +1020,42 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
     }
     let mut written = false;
     if apply {
-        match app.run("dataModel.createPivot", apply_params(view, &draft)) {
+        // Placements an agent set keep its write roots through the commit: a later Apply by the
+        // person publishes them into the workbook under that agent's confinement.
+        #[cfg(not(target_arch = "wasm32"))]
+        let committed_roots = state.draft_roots.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let previous = committed_roots.as_ref().and_then(|roots| {
+            let uid = app.session.active().map(|doc| doc.uid)?;
+            let generation = app.session.dax_model_generation();
+            let revision = app.session.dax_model_revision();
+            let old_roots = app.agent_model_roots.insert(uid, roots.clone());
+            let old_edit = app.agent_model_changed.insert(uid, crate::AgentModelEdit { generation, revision });
+            Some((uid, old_roots, old_edit))
+        });
+        let result = app.run("dataModel.createPivot", apply_params(view, &draft));
+        #[cfg(not(target_arch = "wasm32"))]
+        if result.is_err()
+            && let Some((uid, old_roots, old_edit)) = previous
+        {
+            match old_roots {
+                Some(roots) => {
+                    app.agent_model_roots.insert(uid, roots);
+                }
+                None => {
+                    app.agent_model_roots.remove(&uid);
+                }
+            }
+            match old_edit {
+                Some(edit) => {
+                    app.agent_model_changed.insert(uid, edit);
+                }
+                None => {
+                    app.agent_model_changed.remove(&uid);
+                }
+            }
+        }
+        match result {
             Ok(reply) => {
                 // The workbook carries the report now: the next frame reads it back.
                 written = true;
@@ -956,7 +1070,7 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
                 state.bound_uid = Some(key.uid);
                 if let Some(name) = reply["name"].as_str() {
                     state.bound = Some(name.to_string());
-                    state.written = Some(name.to_string());
+                    state.written = Some((key.uid, name.to_string()));
                 }
             }
             Err(message) => error = Some(crate::clean_error(&message)),
@@ -964,6 +1078,10 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
     }
     if written {
         state.draft = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            state.draft_roots = None;
+        }
     } else if changed {
         state.draft = Some(draft);
     }
@@ -1043,8 +1161,9 @@ fn tick(ui: &mut Ui, field: &Field, icon: Icon, draft: &mut Draft) -> bool {
 /// What the area lists asked for.
 struct Outcome {
     changed: bool,
-    /// A field moved to Filters: it becomes the page field's `(All)` filter.
-    place_filter: Option<String>,
+    /// A field moved to Filters, with the gap it lands in: it becomes the page field's `(All)`
+    /// filter (menu moves use `usize::MAX` to append).
+    place_filter: Option<(String, usize)>,
     /// A filter field asked for a slicer: the pane adds a card that drives its page filter.
     add_slicer: Option<String>,
 }
@@ -1055,8 +1174,9 @@ enum DropAction {
     Nothing,
     /// The draft changed.
     Moved,
-    /// The field moved to Filters: the caller adds the `(All)` filter outside the frame.
-    Filter(String),
+    /// The field moved to Filters, at the gap it was dropped in: the caller adds the `(All)`
+    /// filter outside the frame.
+    Filter(String, usize),
 }
 
 /// The four area lists: each placed field has the existing pane's move/remove menu, and fields
@@ -1125,7 +1245,7 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                             }
                             if ui.button(lang.tr(target.moving())).clicked() {
                                 if matches!(target, Area::Filters) {
-                                    outcome.place_filter = Some(reference.clone());
+                                    outcome.place_filter = Some((reference.clone(), usize::MAX));
                                 } else {
                                     move_placed(draft, area, at, reference, target, fields);
                                     outcome.changed = true;
@@ -1168,7 +1288,7 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                 Some((area, index)) if accepts(carry, area, fields) => match place(draft, carry, area, index, fields) {
                     DropAction::Nothing => {}
                     DropAction::Moved => outcome.changed = true,
-                    DropAction::Filter(reference) => outcome.place_filter = Some(reference),
+                    DropAction::Filter(reference, index) => outcome.place_filter = Some((reference, index)),
                 },
                 Some(_) => {}
                 // Released away from every area: a placed field leaves the report, as dragging a
@@ -1255,7 +1375,7 @@ fn place(draft: &mut Draft, drag: &FieldDrag, area: Area, index: usize, fields: 
                 // where rebuilding it would silently reset the selection to `(All)`.
                 return if reorder(draft, area, &drag.reference, index) { DropAction::Moved } else { DropAction::Nothing };
             }
-            DropAction::Filter(drag.reference.clone())
+            DropAction::Filter(drag.reference.clone(), index)
         }
         Area::Rows | Area::Columns | Area::Values => {
             if matches!(drag.from, Some((from, _)) if from == area) {
@@ -1505,24 +1625,27 @@ fn apply_params(view: &View<'_>, draft: &Draft) -> Json {
     // lets the command take the first column's table (an empty `measure` is that request).
     // Falling back to the model's first measure would group from another table whenever the
     // values area holds only summarized columns.
-    let measure = match draft.values.first() {
-        // The first Σ Values entry supplies the grouping table: a later entry from an unrelated
-        // table would make the engine refuse row fields that never changed. A summarized column is
-        // not a measure name — an empty `measure` asks the command to take that column's table.
-        Some(first) => first.measure_name().map(str::to_string).unwrap_or_default(),
-        // With no value field at all the report still needs a measure to group by.
-        None => view
-            .selected
-            .and_then(|selected| selected["measure"].as_str().or(selected["source"].as_str()))
+    let selected_measure = || view.selected.and_then(|selected| selected["measure"].as_str().or(selected["source"].as_str())).map(str::to_string);
+    let model_measure = || {
+        view.model["measures"]
+            .as_array()
+            .and_then(|measures| measures.first())
+            .and_then(|measure| measure["name"].as_str())
             .map(str::to_string)
-            .or_else(|| {
-                view.model["measures"]
-                    .as_array()
-                    .and_then(|measures| measures.first())
-                    .and_then(|measure| measure["name"].as_str())
-                    .map(str::to_string)
-            })
-            .unwrap_or_default(),
+            .unwrap_or_default()
+    };
+    let from_first_value = || draft.values.first().map(|first| first.measure_name().map(str::to_string).unwrap_or_default());
+    let measure = if view.name.is_some() {
+        // An existing report keeps the grouping source it was created with (the engine reports it
+        // in `selected`): a later Apply must not switch the grouping table to the first Values
+        // entry's table and break unchanged axis fields.
+        draft.grouping.clone().or_else(selected_measure).or_else(from_first_value).unwrap_or_else(model_measure)
+    } else {
+        // A new report infers the grouping from the first Σ Values entry: a later entry from an
+        // unrelated table would make the engine refuse row fields that never changed. A summarized
+        // column is not a measure name — an empty `measure` asks the command to take that column's
+        // table. With no value field at all the report still needs a measure to group by.
+        from_first_value().or_else(selected_measure).unwrap_or_else(model_measure)
     };
     let mut params = json!({
         "measure": measure,
@@ -1740,6 +1863,7 @@ mod tests {
             columns: Vec::new(),
             filters: Vec::new(),
             values: vec![ValueField { reference: "Sales[Amount]".to_string(), aggregate: Some("Sum") }, ValueField::measure("Product Count")],
+            grouping: None,
             layout: "compact".to_string(),
             grand_totals: false,
         }
@@ -1761,12 +1885,68 @@ mod tests {
     }
 
     #[test]
+    fn applying_an_existing_report_keeps_its_grouping_source() {
+        let model = json!({"measures": [{"name": "Product Count", "table": "Products"}, {"name": "Constant", "table": "Targets"}]});
+        let fields: Vec<TableFields> = Vec::new();
+        let selected = json!({"measure": "Product Count", "values": ["Constant"]});
+        let view = View {
+            name: Some("PivotTable1"),
+            selected: Some(&selected),
+            model: &model,
+            fields: &fields,
+            read_error: None,
+            sheet: "Sheet1",
+            at: "A3",
+        };
+        let draft = Draft::from_selected(&selected);
+        assert_eq!(apply_params(&view, &draft)["measure"], json!("Product Count"), "the report keeps its own grouping source");
+        // A new report still infers the grouping from the first Values entry.
+        let fresh = View { name: None, selected: None, model: &model, fields: &fields, read_error: None, sheet: "Sheet1", at: "A3" };
+        let mut draft = Draft::default();
+        draft.values.push(ValueField::measure("Constant"));
+        assert_eq!(apply_params(&fresh, &draft)["measure"], json!("Constant"));
+    }
+
+    #[test]
+    fn a_written_report_binds_only_in_its_own_workbook() {
+        let state = State { written: Some((1, "PivotTable1".to_string())), ..Default::default() };
+        let pivots = vec![json!({"name": "PivotTable1"})];
+        assert_eq!(state.written_report(2, &pivots), None, "another workbook's report of the same name is not bound");
+        assert_eq!(state.written_report(1, &pivots), Some("PivotTable1".to_string()));
+        assert_eq!(state.written_report(1, &[json!({"name": "PivotTable2"})]), None);
+    }
+
+    #[test]
+    fn adding_a_filter_keeps_its_dropped_index() {
+        let mut draft = Draft {
+            rows: Vec::new(),
+            columns: Vec::new(),
+            filters: vec![json!({"field": "Sales[Region]"}), json!({"field": "Sales[Category]"})],
+            values: Vec::new(),
+            grouping: None,
+            layout: "compact".to_string(),
+            grand_totals: false,
+        };
+        let drag = FieldDrag { reference: "Sales[Amount]".to_string(), caption: "Amount".to_string(), from: None };
+        let DropAction::Filter(reference, index) = place(&mut draft, &drag, Area::Filters, 1, &[]) else {
+            panic!("dropping a column above existing filters adds it");
+        };
+        draft.filters.insert(index.min(draft.filters.len()), json!({"field": reference}));
+        assert_eq!(
+            draft.filters.iter().filter_map(|filter| filter["field"].as_str()).collect::<Vec<_>>(),
+            ["Sales[Region]", "Sales[Amount]", "Sales[Category]"],
+            "the new filter lands in the dropped gap, not appended",
+        );
+    }
+
+    #[test]
     fn reordering_a_filter_keeps_its_selection() {
         let mut draft = Draft {
             rows: Vec::new(),
             columns: Vec::new(),
             filters: vec![json!({"field": "Sales[Region]"}), json!({"field": "Sales[Category]", "allowed": ["A"]})],
             values: Vec::new(),
+            grouping: None,
             layout: "compact".to_string(),
             grand_totals: false,
         };
