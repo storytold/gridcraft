@@ -586,6 +586,7 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
 /// cut, moves) the clipboard there, as one undo step.
 fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
+    let provenance = (s.clipboard_groups.clone(), s.clipboard_discarded);
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(d.selection.current().start);
@@ -615,7 +616,7 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let before = (d.wb.clone(), d.selection.clone());
     // Inside an undo group the nested steps add no undo entries of their own.
     let nested_entries = !s.in_group(d.uid);
-    let result = insert_copied_steps(s, &clip, sheet, at, shift, cut);
+    let result = insert_copied_steps(s, &clip, sheet, at, shift, cut, &provenance);
     let d = s.doc_mut()?;
     // The nested steps collapse into this command's single undo step.
     if nested_entries {
@@ -635,12 +636,22 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
             d.selection = before.1;
             d.calc.rebuild(&d.wb);
             s.clipboard = Some(clip);
+            s.clipboard_groups = provenance.0;
+            s.clipboard_discarded = provenance.1;
             Err(e)
         }
     }
 }
 
-fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, at: CellRef, shift: &str, cut: bool) -> Result<(RangeRef, Json)> {
+fn insert_copied_steps(
+    s: &mut Session,
+    clip: &crate::Clipboard,
+    sheet: usize,
+    at: CellRef,
+    shift: &str,
+    cut: bool,
+    provenance: &(Vec<u64>, bool),
+) -> Result<(RangeRef, Json)> {
     let sel = clip.selected;
     let rows = sel.is_full_rows();
     let cols = sel.is_full_cols();
@@ -681,6 +692,10 @@ fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, a
     }
     let source_lines = clip.selected;
     s.clipboard = Some(clip.clone());
+    // Inserting cells ended copy mode and cleared the provenance; the paste still consumes the
+    // saved copy, so restore its source groups and discarded flag.
+    s.clipboard_groups = provenance.0.clone();
+    s.clipboard_discarded = provenance.1;
     let out = s.execute("edit.pasteSpecial", json!({"what": "all", "at": paste_at.a1(), "sheet": sheet}))?;
     if !cut {
         return Ok((inserted, out));

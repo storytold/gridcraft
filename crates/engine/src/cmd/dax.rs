@@ -1402,15 +1402,34 @@ fn references_measure(expr: &Expr, name: &str, model: &DataModel) -> bool {
                 model.measure_index(&reference.name.text).is_some()
             }
             ExprKind::Call(call) => {
-                // DATATABLE's odd arguments are type keywords (`INTEGER`, `TEXT`), not measure
-                // names, and DATEDIFF's third argument is its interval keyword (`MONTH`, `DAY`).
-                let datatable = call.name.text.eq_ignore_ascii_case("DATATABLE");
-                let datediff = call.name.text.eq_ignore_ascii_case("DATEDIFF");
-                let convert = call.name.text.eq_ignore_ascii_case("CONVERT");
+                // Keyword slots accept bare names (`DATATABLE` types, `CONVERT` types, `DATEDIFF`
+                // intervals and the order/enum words) even when a measure shares the spelling.
+                let function = call.name.text.to_ascii_uppercase();
                 call.args.iter().enumerate().any(|(index, arg)| {
-                    let bare_name = matches!(&arg.kind, ExprKind::Name(reference)
+                    let bare = matches!(&arg.kind, ExprKind::Name(reference)
                         if reference.table.is_none() && reference.name.style == gridcraft_dax::NameStyle::Bare);
-                    let keyword_slot = (datatable && index % 2 == 1) || ((datediff && index == 2) || (convert && index == 1)) && bare_name;
+                    let keyword_slot = if function == "DATATABLE" {
+                        index % 2 == 1
+                    } else {
+                        bare && match function.as_str() {
+                            "CONVERT" => index == 1,
+                            "DATEDIFF" => index == 2,
+                            "RANKX" => index == 3 || index == 4,
+                            "TOPN" => index >= 3 && index % 2 == 1,
+                            "CROSSFILTER" => index == 2,
+                            "RANK" => index == 6,
+                            "RANK.EQ" => index == 2,
+                            "TOPNSKIP" => index >= 4 && (index - 4) % 2 == 0,
+                            "SAMPLE" => index >= 3 && (index - 3) % 2 == 0,
+                            "CONCATENATEX" => index >= 4 && (index - 4) % 2 == 0,
+                            "ROWNUMBER" => index == 5,
+                            "ORDERBY" => index % 2 == 1,
+                            "INDEX" | "OFFSET" => index >= 2,
+                            "WINDOW" => index >= 1,
+                            "PATHITEM" | "PATHITEMREVERSE" => index == 2,
+                            _ => false,
+                        }
+                    };
                     !keyword_slot && walk(arg, name, model, vars)
                 })
             }
@@ -3485,6 +3504,22 @@ mod tests {
         s.execute("dataModel.load", json!({"json": bracketed})).expect("load");
         let error = s.execute("dataModel.deleteMeasure", json!({"name":"INTEGER"})).expect_err("bracketed CONVERT type still blocks");
         assert!(error.to_string().contains("INTEGER"), "{error}");
+        let order = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"DESC","formula":"1","table":"Sales"},
+                {"name":"Broken","formula":"Missing[Value] + COUNTROWS(TOPN(1, Sales, Sales[Amount], DESC))","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": order})).expect("load");
+        s.execute("dataModel.deleteMeasure", json!({"name":"DESC"})).expect("order keyword is not a reference");
+        let bracketed = order.replace(", DESC)", ", [DESC])");
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": bracketed})).expect("load");
+        let error = s.execute("dataModel.deleteMeasure", json!({"name":"DESC"})).expect_err("bracketed order reference still blocks");
+        assert!(error.to_string().contains("DESC"), "{error}");
     }
 
     /// A related row whose join cell is missing joins as BLANK instead of being skipped.

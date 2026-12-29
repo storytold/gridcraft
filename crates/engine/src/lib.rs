@@ -122,6 +122,8 @@ struct OpenGroup {
     edited: bool,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
+    /// The document's inherited paste dependencies when the group began.
+    derived_groups: Vec<u64>,
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
@@ -662,6 +664,8 @@ pub struct Session {
     clipboard_discarded: bool,
     /// Per document, group ids whose state arrived through pasted content.
     derived_groups: std::collections::BTreeMap<u64, Vec<u64>>,
+    /// Group ids that have already rolled back (ids are never reused).
+    rolled_back_groups: std::collections::BTreeSet<u64>,
     pub prefs: Prefs,
     pub mode: Mode,
     /// Commands run so far, without their passwords ([`cmd::journal_params`]); each entry keeps
@@ -922,9 +926,6 @@ impl Session {
     /// Journals a successful command and keeps the clipboard provenance in step with it.
     fn finish_journal(&mut self, id: &str, params: &Json, doc_uid: Option<u64>, consumes_clipboard: bool, paste_uses_discarded_clipboard: bool) {
         let (journal_params, mut requires) = self.journal_entry(id, params);
-        if paste_uses_discarded_clipboard && !requires.iter().any(|r| r == "discarded") {
-            requires.push("discarded".to_string());
-        }
         let copy_captured = matches!(id, "edit.copy" | "edit.cut");
         let output_groups: Vec<u64> = if consumes_clipboard {
             self.clipboard_groups.clone()
@@ -938,16 +939,20 @@ impl Session {
                     groups
                 })
                 .unwrap_or_default();
-            if copy_captured {
-                // The live clipboard keeps its source groups even if this journal entry is later
-                // cleared or evicted; a rollback checks them directly.
-                self.clipboard_groups = groups.clone();
-                self.clipboard_discarded = false;
-            }
             groups
         } else {
             Vec::new()
         };
+        let inherited_rolled_back = output_groups.iter().any(|id| self.rolled_back_groups.contains(id));
+        if (paste_uses_discarded_clipboard || inherited_rolled_back) && !requires.iter().any(|r| r == "discarded") {
+            requires.push("discarded".to_string());
+        }
+        if copy_captured {
+            // The live clipboard keeps its source groups even if this journal entry is later
+            // cleared or evicted; a rollback checks them directly.
+            self.clipboard_groups = output_groups.clone();
+            self.clipboard_discarded = inherited_rolled_back;
+        }
         self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_groups);
         if consumes_clipboard
             && !self.clipboard_groups.is_empty()
@@ -1338,6 +1343,7 @@ impl Session {
     pub fn group_begin(&mut self, label: &str) -> Result<GroupToken> {
         let d = self.doc()?;
         let g = OpenGroup {
+            derived_groups: self.derived_groups.get(&d.uid).cloned().unwrap_or_default(),
             id: self.next_group,
             doc: d.uid,
             label: label.trim_end_matches('…').to_string(),
@@ -1539,6 +1545,7 @@ impl Session {
     /// recorded after discarded edits is not itself undone, but replaying it against the restored
     /// workbook would replace the artifact with different contents, so it is audit-only too.
     fn mark_rolled_back_journal(&mut self, start: u64, doc: u64, group_ids: &[u64]) {
+        self.rolled_back_groups.extend(group_ids.iter().copied());
         if self.clipboard_groups.iter().any(|id| group_ids.contains(id)) {
             self.clipboard_discarded = true;
         }
@@ -1620,6 +1627,7 @@ impl Session {
             self.mark_revision_guarded_since(g.journal_start);
         }
         self.mark_rolled_back_journal(g.journal_start, g.doc, std::slice::from_ref(&g.id));
+        self.derived_groups.insert(g.doc, g.derived_groups);
         // An inner rollback can revert every edit an enclosing group had accumulated, while the
         // outer group's `edited` flag was set whenever any nested command succeeded. Recompute
         // each remaining group's dependency from its own snapshot so later exports only depend on

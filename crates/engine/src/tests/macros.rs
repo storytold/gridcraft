@@ -3019,6 +3019,49 @@ fn a_paste_dependency_is_inherited_by_later_exports_and_is_pending() {
         paste.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
         "the paste dependency was discarded: {paste}"
     );
+    let later = dir.join("out2.csv");
+    s.execute("file.exportCsv", json!({"path": later.to_string_lossy(), "values": true})).unwrap();
+    let records = s.journal_records();
+    let export = records
+        .iter()
+        .rev()
+        .find(|r| r["command"] == "file.exportCsv" && r["params"]["path"] == json!(later.to_string_lossy()))
+        .expect("later export");
+    assert!(
+        export.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "an export after the rollback still depends on the rolled-back group: {export}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Rolling back the destination group restores its inherited dependencies, so an unscopable export
+/// does not stay tied to the source group.
+#[test]
+fn rolling_back_a_paste_group_restores_inherited_dependencies() {
+    let dir = std::env::temp_dir().join(format!("gc-export-derived-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    let source = s.group_begin("Source").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.new_workbook();
+    let dest = s.group_begin("Paste").unwrap();
+    s.execute("edit.paste", json!({"at": "A1"})).unwrap();
+    s.group_rollback(dest).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert!(
+        !record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("pending"))),
+        "the destination rollback removed the pasted dependency: {record}"
+    );
+    s.group_rollback(source).unwrap();
+    let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert!(
+        !record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "the export no longer depends on the source group: {record}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
