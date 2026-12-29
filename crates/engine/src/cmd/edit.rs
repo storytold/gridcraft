@@ -421,12 +421,14 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                 });
                 if unmerged {
                     // An empty merge can block a spill without storing any cells in this range.
-                    // As in Unmerge, retry blocked formula anchors that could reach the freed area.
+                    // As in Unmerge, retry blocked formula and Python anchors that could reach it.
                     let reach = RangeRef::new(CellRef::new(0, 0), whole.end);
                     let blocked: Vec<_> = sh
                         .cells
                         .iter_range(reach)
-                        .filter(|(_, cell)| cell.formula.is_some() && cell.value == Value::Error(gridcraft_core::CellError::Spill))
+                        .filter(|(_, cell)| {
+                            (cell.formula.is_some() || cell.py.is_some()) && cell.value == Value::Error(gridcraft_core::CellError::Spill)
+                        })
                         .map(|(c, _)| (sheet, c))
                         .collect();
                     cx.changed.extend(blocked);
