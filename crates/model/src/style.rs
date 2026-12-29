@@ -165,14 +165,20 @@ const SERIES_CYCLE_TINTS: [f64; 6] = [0.0, 0.4, -0.25, 0.6, -0.5, 0.2];
 pub const SERIES_PALETTE_CYCLE: usize = 6 * SERIES_CYCLE_TINTS.len();
 
 impl Theme {
+    /// Theme colour slot (`4..=9`, Accent 1–6) and HSL luminance tint for the `i`-th automatic
+    /// series colour.
+    pub fn series_accent(&self, i: usize) -> (u8, f64) {
+        let accent = i % 6;
+        let cycle = (i / 6) % SERIES_CYCLE_TINTS.len();
+        (4 + accent as u8, SERIES_CYCLE_TINTS.get(cycle).copied().unwrap_or(0.0))
+    }
+
     /// Colour of the `i`-th automatically coloured series: theme accents 1–6, then tinted
     /// variations of them.
     pub fn series_color(&self, i: usize) -> [u8; 4] {
-        let accent = i % 6;
-        let cycle = (i / 6) % SERIES_CYCLE_TINTS.len();
-        let base = self.colors.get(4 + accent).copied().unwrap_or(0x156082);
+        let (slot, tint) = self.series_accent(i);
+        let base = self.colors.get(slot as usize).copied().unwrap_or(0x156082);
         let rgb = [(base >> 16) as u8, (base >> 8) as u8, base as u8];
-        let tint = SERIES_CYCLE_TINTS.get(cycle).copied().unwrap_or(0.0);
         let [r, g, b] = apply_tint(rgb, tint);
         [r, g, b, 255]
     }

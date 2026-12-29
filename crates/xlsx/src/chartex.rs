@@ -75,7 +75,6 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         _ => return None,
     };
     let default_quartiles = if dc.inclusive_quartiles { QuartileMethod::Inclusive } else { QuartileMethod::Exclusive };
-    let theme = crate::chart::read_theme();
     let mut data = HashMap::new();
     if let Some(chart_data) = root.and_then(|r| r.child("chartData")) {
         for d in chart_data.kids("data") {
@@ -109,7 +108,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     _ => None,
                 })
                 .or_else(|| sel.and_then(|el| el.path(&["spPr", "solidFill"])).and_then(crate::drawing::dml_color))
-                .filter(|c| !is_automatic_series_color(&theme, idx, *c));
+                .filter(|c| *c != gridcraft_model::Color::Theme(4 + (idx % 6) as u8, 0));
             let quartiles = sel
                 .and_then(|el| el.path(&["layoutPr", "statistics"]))
                 .and_then(|st| st.attr("quartileMethod"))
@@ -139,7 +138,10 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 .and_then(|st| st.attr("quartileMethod"))
                 .map(|m| if m == "inclusive" { QuartileMethod::Inclusive } else { QuartileMethod::Exclusive })
                 .unwrap_or(default_quartiles);
-            let color = sel.path(&["spPr", "solidFill"]).and_then(crate::drawing::dml_color).filter(|c| !is_automatic_series_color(&theme, idx, *c));
+            let color = sel
+                .path(&["spPr", "solidFill"])
+                .and_then(crate::drawing::dml_color)
+                .filter(|c| *c != gridcraft_model::Color::Theme(4 + (idx % 6) as u8, 0));
             series.push(Series {
                 quartiles,
                 name: sel.child("tx").and_then(chartex_text),
@@ -223,13 +225,27 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             let horizontal_stored = format.horizontal_gridline.clone();
             format.vertical_gridline = grid_stroke(role_axis(false), &vertical_stored);
             format.horizontal_gridline = grid_stroke(role_axis(true), &horizontal_stored);
-            let native_series: Vec<&El> = plot
-                .path(&["plotAreaRegion"])
-                .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine")).collect())
-                .unwrap_or_default();
+            // Pair native fills with the same series order the model uses: visible series, then
+            // hidden Pareto columns. Other hidden series are omitted by the chart parser too.
+            let mut native_series: Vec<&El> = series_els.clone();
+            if kind == ChartKind::Pareto {
+                native_series.extend(
+                    plot.path(&["plotAreaRegion"])
+                        .into_iter()
+                        .flat_map(|region| region.kids("series"))
+                        .filter(|s| s.attr("layoutId") != Some("paretoLine") && hidden_true(s)),
+                );
+            }
             for (i, native_series) in native_series.into_iter().enumerate() {
                 let Some(sp) = native_series.child("spPr") else { continue };
                 let surface = crate::chart::read_surface(Some(sp));
+                if sp.child("effectLst").is_some() {
+                    let stored_effects = format.series.get(&i).map(|style| style.effects.clone()).unwrap_or_default();
+                    let fallback = surface.fill.or(surface.border);
+                    if !crate::chart::effects_equivalent(&stored_effects, &surface.effects, fallback) {
+                        format.series.entry(i).or_default().effects = surface.effects.clone();
+                    }
+                }
                 if sp.path(&["solidFill"]).is_none() && sp.child("noFill").is_none() && surface.gradient.is_none() && surface.pattern.is_none() {
                     continue;
                 }
@@ -246,9 +262,9 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 }
                 let fill = surface.fill;
                 let series_color = series.get(i).and_then(|series| series.color.as_ref());
-                let stored_override = stored.is_some_and(|style| style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some());
-                let same_as_series = !stored_override
-                    && same_series_color(&theme, i, native_color.as_ref(), series_color)
+                let automatic_accent = gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0);
+                let same_as_series = base_color.is_none()
+                    && (native_color.as_ref() == series_color || (series_color.is_none() && native_color.as_ref() == Some(&automatic_accent)))
                     && fill.is_none_or(|fill| fill[3] == 255)
                     && surface.gradient.is_none()
                     && surface.pattern.is_none();
@@ -263,7 +279,6 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 if same_as_series {
                     let remove = if let Some(style) = format.series.get_mut(&i) {
                         style.fill_color = None;
-                        style.base_fill_color = None;
                         *style == gridcraft_model::ChartSeriesFormat::default()
                     } else {
                         false
@@ -517,48 +532,35 @@ fn accent(i: usize) -> String {
     format!("<a:schemeClr val=\"accent{}\"/>", i % 6 + 1)
 }
 
-/// Whether a native series colour is the automatic palette colour for series `idx`: the legacy
-/// theme accent slot or the tinted RGB the writer emits for it.
-fn is_automatic_series_color(theme: &gridcraft_model::Theme, idx: usize, color: gridcraft_model::Color) -> bool {
-    if color == gridcraft_model::Color::Theme(4 + (idx % 6) as u8, 0) {
-        return true;
+/// An automatic series fill: a theme accent reference, with the cycle luminance transforms
+/// matching `Theme::series_color`.
+fn automatic_fill_xml(theme: &gridcraft_model::Theme, i: usize) -> String {
+    let (slot, tint) = theme.series_accent(i);
+    let accent = slot - 3;
+    if tint == 0.0 {
+        return format!("<a:schemeClr val=\"accent{accent}\"/>");
     }
-    let [r, g, b, _] = theme.series_color(idx);
-    color == gridcraft_model::Color::Rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b))
-}
-
-/// Whether the native series fill reproduces the series' own colour (explicit by value, or an
-/// automatic palette colour when the series has none).
-fn same_series_color(
-    theme: &gridcraft_model::Theme,
-    idx: usize,
-    native: Option<&gridcraft_model::Color>,
-    series: Option<&gridcraft_model::Color>,
-) -> bool {
-    match (native, series) {
-        (Some(native), Some(series)) => native == series || (native.resolve(theme).is_some() && native.resolve(theme) == series.resolve(theme)),
-        (Some(native), None) => is_automatic_series_color(theme, idx, *native),
-        _ => false,
-    }
+    let (lum_mod, lum_off) = if tint > 0.0 {
+        (((1.0 - tint) * 100_000.0).round() as i64, (tint * 100_000.0).round() as i64)
+    } else {
+        (((1.0 + tint) * 100_000.0).round() as i64, 0)
+    };
+    format!("<a:schemeClr val=\"accent{accent}\"><a:lumMod val=\"{lum_mod}\"/><a:lumOff val=\"{lum_off}\"/></a:schemeClr>")
 }
 
 /// Records the series' own colour alongside every fill override, so a later import can tell the
-/// native override apart from the base series colour. A series with no override but an explicit
-/// colour that matches the automatic palette keeps a base marker so reopen does not drop it.
-fn stored_format(ch: &Chart, theme: &gridcraft_model::Theme) -> gridcraft_model::ChartFormat {
+/// native override apart from the base series colour.
+fn stored_format(ch: &Chart) -> gridcraft_model::ChartFormat {
     let mut format = ch.format.clone();
     for (i, ser) in ch.series.iter().enumerate() {
-        let marker = ser.color.filter(|color| *color != gridcraft_model::Color::Auto && is_automatic_series_color(theme, i, *color));
         if let Some(style) = format.series.get_mut(&i) {
             if style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some() {
                 style.base_fill_color = Some(ser.color.unwrap_or_default());
             } else {
-                // A cleared override must not leave the stale override marker behind; only an
-                // explicit colour that looks automatic keeps a marker.
-                style.base_fill_color = marker;
+                // A cleared override must not leave the stale marker behind: the next import
+                // would otherwise treat the base fill as an override.
+                style.base_fill_color = None;
             }
-        } else if let Some(color) = marker {
-            format.series.insert(i, gridcraft_model::ChartSeriesFormat { base_fill_color: Some(color), ..Default::default() });
         }
     }
     format
@@ -581,11 +583,7 @@ fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pare
     // Fills are written out: they don't come from the style part. Waterfall decreases and
     // treemap/sunburst boxes get their own colours.
     let automatic = wb.theme.series_color(i);
-    let color = ser
-        .color
-        .as_ref()
-        .and_then(|c| srgb(c, &wb.theme))
-        .unwrap_or_else(|| format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"/>", automatic[0], automatic[1], automatic[2]));
+    let color = ser.color.as_ref().and_then(|c| srgb(c, &wb.theme)).unwrap_or_else(|| automatic_fill_xml(&wb.theme, i));
     let custom_style = ch.format.series.get(&i);
     let custom_has_fill = custom_style.is_some_and(|style| style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some());
     let custom_effects = custom_style.is_some_and(|style| !style.effects.is_default());
@@ -798,7 +796,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         }
         s.push_str(&crate::chart::surface_xml(&chart_area, "cx"));
     }
-    s.push_str(&crate::chart::format_extension(&stored_format(ch, &wb.theme), "cx"));
+    s.push_str(&crate::chart::format_extension(&stored_format(ch), "cx"));
     s.push_str("</cx:chartSpace>");
     s
 }
@@ -1226,14 +1224,60 @@ mod quartile_tests {
         let rgb = wb.theme.series_color(6);
         let expected = format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"/>", rgb[0], rgb[1], rgb[2]);
         let series = xml.split("<cx:series").nth(7).expect("series index 6");
-        let fill = format!("<a:solidFill>{expected}</a:solidFill>");
-        assert!(series.contains(&fill), "series index 6 fill uses the tinted palette: {series}");
+        assert!(
+            series.contains(r#"<a:solidFill><a:schemeClr val="accent1"><a:lumMod val="60000"/><a:lumOff val="40000"/></a:schemeClr></a:solidFill>"#),
+            "series index 6 fill uses the theme accent with the cycle luminance transform: {series}"
+        );
         let glow = series.split("<a:glow").nth(1).and_then(|rest| rest.split("</a:glow>").next()).expect("glow");
         assert!(glow.contains(&expected), "series index 6 glow uses the tinted accent: {glow}");
         let round = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
         assert_eq!(round.series.len(), 7);
         assert!(round.series[6].color.is_none(), "the tinted automatic fill stays automatic on reopen");
         assert!(round.format.series.get(&6).and_then(|style| style.fill_color).is_none(), "no spurious fill override on reopen");
+    }
+
+    #[test]
+    fn chartex_explicit_tinted_theme_colour_matching_palette_survives_reopen() {
+        let wb = Workbook::default();
+        let palette = wb.theme.series_color(6);
+        let expected = gridcraft_model::Color::Rgb((u32::from(palette[0]) << 16) | (u32::from(palette[1]) << 8) | u32::from(palette[2]));
+        let mut chart = box_whisker_chart();
+        chart.series = (0..7).map(|_| Series { values: "{1,2,3}".into(), ..Default::default() }).collect();
+        chart.series[6].color = Some(gridcraft_model::Color::Theme(4, 400));
+        let xml = write_chartex(&wb, 0, &chart, &mut Vec::new());
+        let round = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(round.series[6].color, Some(expected), "the explicit tinted theme colour stays explicit: {xml}");
+        assert!(round.format.series.get(&6).and_then(|style| style.fill_color).is_none(), "no fill override on reopen");
+    }
+
+    #[test]
+    fn chartex_native_series_effect_edits_are_imported() {
+        let wb = Workbook::default();
+        let mut chart = box_whisker_chart();
+        chart.format.series.insert(
+            0,
+            gridcraft_model::ChartSeriesFormat {
+                effects: gridcraft_model::ChartEffects { blur: Some(gridcraft_model::ChartBlur { radius: 2.0 }), ..Default::default() },
+                ..Default::default()
+            },
+        );
+        let xml = write_chartex(&wb, 0, &chart, &mut Vec::new());
+        assert!(xml.contains(r#"<a:blur rad="25400"/>"#), "{xml}");
+        let edited = xml.replace(r#"<a:blur rad="25400"/>"#, r#"<a:blur rad="50800"/>"#);
+        let round = read_chartex(&crate::xml::parse(edited.as_bytes()).unwrap()).unwrap();
+        assert_eq!(round.format.series[&0].effects.blur.as_ref().map(|blur| blur.radius), Some(4.0), "native effect edit imports");
+        let cleared = xml.replace(r#"<a:blur rad="25400"/>"#, "");
+        let round = read_chartex(&crate::xml::parse(cleared.as_bytes()).unwrap()).unwrap();
+        assert!(round.format.series.get(&0).is_none_or(|style| style.effects.is_default()), "an empty native effect list clears the stored effect");
+    }
+
+    #[test]
+    fn chartex_hidden_series_before_visible_does_not_shift_native_fills() {
+        let xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:numDim type="val"><cx:f>Sheet1!$A$1:$A$2</cx:f></cx:numDim></cx:data><cx:data id="1"><cx:numDim type="val"><cx:f>Sheet1!$B$1:$B$2</cx:f></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker" hidden="1"><cx:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></cx:spPr><cx:dataId val="0"/></cx:series><cx:series layoutId="boxWhisker"><cx:spPr><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></cx:spPr><cx:dataId val="1"/></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#;
+        let chart = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).expect("chartex chart");
+        assert_eq!(chart.series.len(), 1, "the hidden series is dropped from the model");
+        assert_eq!(chart.series[0].color, Some(gridcraft_model::Color::Rgb(0x0000FF)), "the visible series keeps its own fill");
+        assert!(chart.format.series.values().all(|style| style.fill_color.is_none()), "the hidden fill is not paired with the visible series");
     }
 
     #[test]

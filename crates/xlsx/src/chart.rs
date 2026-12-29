@@ -2541,7 +2541,7 @@ fn reflection_xml(reflection: &ChartReflection) -> String {
 /// Whether two effect lists state the same native result: omitted colours take the writer's
 /// fallback/default, full opacity may arrive either as an absent `a:alpha` or as 100%, and
 /// fractional values round to the writer's DrawingML units.
-fn effects_equivalent(a: &gridcraft_model::ChartEffects, b: &gridcraft_model::ChartEffects, fallback: Option<[u8; 4]>) -> bool {
+pub(crate) fn effects_equivalent(a: &gridcraft_model::ChartEffects, b: &gridcraft_model::ChartEffects, fallback: Option<[u8; 4]>) -> bool {
     effects_xml(&comparable_effects(a, fallback), fallback) == effects_xml(&comparable_effects(b, fallback), fallback)
 }
 
