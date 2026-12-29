@@ -21,7 +21,10 @@ pub(super) fn selection_set(s: &mut Session, p: &Json) -> Result<Json> {
         if range_param.is_none() && sheet != d.wb.active_sheet() { d.remembered_sheet_selection(sheet).ranges } else { target_ranges(s, p)? };
     let active = cell_param_on(s, p, "active", sheet)?;
     let active = active.or_else(|| ranges.last().map(|r| r.start)).unwrap_or_default();
-    let mut sel = crate::Selection { active, anchor: ranges.last().map(|r| r.start).unwrap_or(active), ranges };
+    // A recorded/synthetic context carries the anchor explicitly so a later Shift-extension
+    // starts from the same corner; callers that only name a range keep the range start.
+    let anchor = cell_param_on(s, p, "anchor", sheet)?.unwrap_or_else(|| ranges.last().map(|r| r.start).unwrap_or(active));
+    let mut sel = crate::Selection { active, anchor, ranges };
     if let Some(sh) = d.wb.sheet(sheet) {
         sel.expand_merges(sh);
         if !cell_selectable(&d.wb, sh, sel.active) {

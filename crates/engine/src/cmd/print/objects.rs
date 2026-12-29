@@ -159,12 +159,16 @@ pub(super) fn outline_extent(shp: &gridcraft_model::Shape, scale: f32) -> f64 {
         return 0.0;
     }
     let scale = if scale.is_finite() && scale > 0.0 { f64::from(scale) } else { 1.0 };
+    let k = f64::from(super::PX_TO_PT) * scale;
     let width_px = if strokes_auto {
-        let k = f64::from(super::PX_TO_PT) * scale;
         let page_width = shp.format.stroke_width_pt().map_or(k, |pt| pt * scale).max(0.3);
         page_width / k
     } else {
-        shp.format.stroke_width_pt().map_or(0.75, |pt| pt / f64::from(super::PX_TO_PT))
+        // Fill shapes draw their outline through the polygon path with a 0.25-point renderer
+        // minimum (draw_shape's `.max(0.25)`): at a small fit scale that is more sheet pixels
+        // than the unscaled stroke.
+        let page_width = shp.format.stroke_width_pt().map_or(0.75 * k, |pt| pt * scale).max(0.25);
+        page_width / k
     };
     width_px / 2.0
 }

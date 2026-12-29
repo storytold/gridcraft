@@ -342,6 +342,24 @@ fn fit_to_page_keeps_the_fitted_shape_stroke_in_the_automatic_print_range() {
     assert_eq!(explicit.area, RangeRef::parse("B1:B1000").unwrap(), "an explicit print area is preserved");
 }
 
+/// The same fit-to-page geometry with a Rectangle: the shape renderer's 0.25-point minimum
+/// outline at 10% reaches into column A, so the automatic range must include it too.
+#[test]
+fn fit_to_page_keeps_the_fitted_rectangle_outline_in_the_automatic_print_range() {
+    let mut s = s();
+    s.execute("home.columnWidth", json!({"cols": "A:B", "width": 64})).unwrap();
+    let id = s.execute("insert.shape", json!({"kind": "rectangle", "at": "A51", "width": 130.5, "height": 1, "line": "#0000FF"})).unwrap()["shape"]
+        .as_u64()
+        .unwrap();
+    s.execute("object.move", json!({"kind": "shape", "id": id, "at": "A51", "rotation": 90})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1000", "input": "tall"})).unwrap();
+    let opts = |fit| PrintOptions { fit_to_page: fit, ..Default::default() };
+    let no_fit = layout_sheet(&s.doc().unwrap().wb, 0, &opts(Some(false)), None).unwrap();
+    assert_eq!(no_fit.area.start.col, 1, "without fitting the stored-scale outline starts in column B: {:?}", no_fit.area);
+    let fitted = layout_sheet(&s.doc().unwrap().wb, 0, &opts(Some(true)), None).unwrap();
+    assert_eq!(fitted.area.start.col, 0, "the 0.25pt minimum outline at 10% reaches column A: {:?}", fitted.area);
+}
+
 #[test]
 fn pdf_export_rotates_a_shape_outline_and_its_text() {
     let make_page = |rotation| {

@@ -9975,6 +9975,41 @@ fn targeted_window_context_survives_a_journal_trim() {
     assert_eq!(v(&s, "B2"), Value::text("two"), "the temporary B2 is untouched after the trim");
 }
 
+/// The synthetic context of a window activation keeps the selection's anchor: a replayed
+/// Shift-extension then moves the same edge as the live recording instead of growing the area.
+#[test]
+fn recording_context_preserves_the_selection_anchor() {
+    let mut s = s();
+    for (cell, input) in [("A2", "a"), ("B2", "b"), ("C2", "c")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let first = s.active_window().unwrap();
+    let second = s.execute("view.newWindow", json!({})).unwrap()["window"].as_u64().unwrap();
+    // In the second window select B2 and extend left: A2:B2 with B2 as the anchor.
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    s.execute("selection.move", json!({"dc": -1, "extend": true})).unwrap();
+    let extended = s.doc().unwrap().selection.clone();
+    assert_eq!((extended.a1().as_str(), extended.anchor.a1().as_str()), ("A2:B2", "B2"));
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("selection.set", json!({"cell": "D4"})).unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    // From anchor B2, extending right shrinks the selection to B2; clearing removes only B2.
+    s.execute("selection.move", json!({"dc": 1, "extend": true})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.a1(), "B2");
+    s.execute("edit.clearContents", json!({})).unwrap();
+    s.execute("automate.recordActions", json!({"stop": true, "name": "Anchor"})).unwrap();
+    for (cell, input) in [("A2", "a"), ("B2", "b"), ("C2", "c")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Anchor"})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::text("a"), "replay keeps A2");
+    assert_eq!(v(&s, "B2"), Value::Empty, "replay clears B2");
+    assert_eq!(v(&s, "C2"), Value::text("c"), "replay keeps C2");
+}
+
 /// A debugger step that switches windows must not leave synthetic recording context behind when
 /// the run is discarded; recording then continues at the original selection.
 #[test]

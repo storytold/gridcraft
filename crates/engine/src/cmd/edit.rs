@@ -59,7 +59,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             range_fill
         ),
-        cmd!(noundo "selection.set", "Select", [], None, "{range: \"A1:B2,D4\" | cell, active?: \"A1\", sheet?}", has_doc, selection_set),
+        cmd!(
+            noundo "selection.set",
+            "Select",
+            [],
+            None,
+            "{range: \"A1:B2,D4\" | cell, active?: \"A1\", anchor?: \"A1\" (Shift-extension anchor, defaults to the range start), sheet?}",
+            has_doc,
+            selection_set
+        ),
         cmd!(noundo "selection.move", "Move Selection", [], None, "{dr, dc, extend?: bool, jump?: bool (Ctrl+arrow), page?: bool}", has_doc, selection_move),
         cmd!(noundo "selection.next", "Next Cell in Selection", [], None, "{forward?: true, byRow?: false} (Enter/Tab inside a selection)", has_doc, selection_next),
         cmd!(

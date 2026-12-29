@@ -1468,11 +1468,13 @@ impl Session {
             return;
         }
         if self.recording.is_some() && self.journal_paused == 0 {
-            let Some((sheet, range, active)) = self.active().map(|d| (d.wb.active_sheet(), d.selection.a1(), d.selection.active.a1())) else {
+            let Some((sheet, range, active, anchor)) =
+                self.active().map(|d| (d.wb.active_sheet(), d.selection.a1(), d.selection.active.a1(), d.selection.anchor.a1()))
+            else {
                 return;
             };
             self.push_journal("sheet.activate", serde_json::json!({"sheet": sheet}));
-            self.push_journal("selection.set", serde_json::json!({"range": range, "active": active}));
+            self.push_journal("selection.set", serde_json::json!({"range": range, "active": active, "anchor": anchor}));
         }
     }
 
