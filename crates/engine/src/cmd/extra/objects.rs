@@ -172,7 +172,10 @@ pub(super) fn align(s: &mut Session, p: &Json) -> Result<Json> {
             let mut order: Vec<(u32, f64, f64)> =
                 geo.iter().map(|g| if horizontal { (g.0, g.1, f64::from(g.3)) } else { (g.0, g.2, f64::from(g.4)) }).collect();
             order.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let (start, end) = if horizontal { (left, right) } else { (top, bottom) };
+            // From the first object's leading edge to the last one's trailing edge: those two stay
+            // put, even when another object reaches further.
+            let (Some(first), Some(last)) = (order.first(), order.last()) else { return Vec::new() };
+            let (start, end) = (first.1, last.1 + last.2);
             let used: f64 = order.iter().map(|o| o.2).sum();
             let gap = (end - start - used) / (order.len().saturating_sub(1).max(1)) as f64;
             let mut at = start;

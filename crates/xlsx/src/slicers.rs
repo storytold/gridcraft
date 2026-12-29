@@ -215,7 +215,12 @@ pub(crate) fn plan<'a>(wb: &Workbook, sheet: &'a Sheet, out: &mut Out) -> Vec<Pl
         let table: Option<&Table> = wb.sheets.iter().flat_map(|s| &s.tables).find(|t| t.name.eq_ignore_ascii_case(&slicer.table));
         let Some((table, index)) = table.and_then(|t| Some((t, t.column_index(&slicer.column)?))) else { continue };
         let column_id = index + 1;
-        let existing = out.slicers.caches.iter().find(|c| c.table.eq_ignore_ascii_case(&table.name) && c.column_id == column_id);
+        // The sort order is the cache's, so slicers that sort differently need one each.
+        let existing = out
+            .slicers
+            .caches
+            .iter()
+            .find(|c| c.table.eq_ignore_ascii_case(&table.name) && c.column_id == column_id && c.descending == slicer.descending);
         let cache = match existing {
             Some(c) => c.name.clone(),
             None => {

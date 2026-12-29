@@ -129,3 +129,109 @@ fn several_slicers_take_one_size_and_line_up() {
     assert!((lefts[1] - lefts[0] - (lefts[2] - lefts[1])).abs() < 0.5, "equal gaps: {lefts:?}");
     assert!(tops.iter().all(|t| (t - tops[0]).abs() < 0.5), "{tops:?}");
 }
+
+#[test]
+fn a_slicer_on_another_sheet_filters_its_tables_sheet() {
+    let mut s = sales();
+    let made = ids(&s.execute("insert.slicer", json!({"fields": ["Region"]})).unwrap());
+    // As a file can have it: the slicer is drawn on a second sheet.
+    let doc = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut doc.wb);
+    let slicer = wb.sheet_mut(0).unwrap().slicers.remove(0);
+    s.execute("home.insertSheet", json!({"name": "Panel"})).unwrap();
+    let doc = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut doc.wb);
+    let other = wb.sheet_index("Panel").unwrap();
+    wb.sheet_mut(other).unwrap().slicers.push(slicer);
+    s.execute("sheet.activate", json!({"sheet": "Panel"})).unwrap();
+
+    s.execute("slicer.toggle", json!({"slicer": made[0], "value": "East"})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let rows: Vec<u32> = (1..=4).filter(|row| wb.sheets[0].is_row_hidden(*row)).collect();
+    assert_eq!(rows, [2, 4]);
+    assert_eq!(selection(wb, other, &wb.sheets[other].slicers[0]), Some(vec!["East".to_string()]));
+    assert_eq!(items(wb, other, &wb.sheets[other].slicers[0]).len(), 3);
+}
+
+#[test]
+fn a_header_filter_that_starts_right_of_the_table_is_the_one_the_slicer_changes() {
+    let mut s = sales();
+    s.execute("insert.slicer", json!({"fields": ["Product"]})).unwrap();
+    let doc = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut doc.wb);
+    wb.sheet_mut(0).unwrap().autofilter =
+        Some(gridcraft_engine::model::AutoFilter { range: gridcraft_engine::core::RangeRef::parse("B1:C5").unwrap(), criteria: vec![] });
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Pen"]})).unwrap();
+    s.execute("slicer.toggle", json!({"value": "Ink"})).unwrap();
+    assert_eq!(hidden(&s), [1, 4], "Ink replaces Pen instead of adding a second filter");
+    s.execute("slicer.clear", json!({})).unwrap();
+    assert!(hidden(&s).is_empty());
+}
+
+#[test]
+fn a_table_without_a_header_row_counts_its_first_row() {
+    let mut s = sales();
+    s.execute("insert.slicer", json!({"fields": ["Region"]})).unwrap();
+    let doc = s.doc_mut().unwrap();
+    let table = &mut std::sync::Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap().tables[0];
+    table.header_row = false;
+    table.range = gridcraft_engine::core::RangeRef::parse("A2:C5").unwrap();
+    // North is only in the last row, West only in the second; East is in the first.
+    let wb = &s.doc().unwrap().wb;
+    let buttons = items(wb, 0, &wb.sheets[0].slicers[0]);
+    assert!(buttons.iter().all(|i| i.has_data), "{buttons:?}");
+}
+
+#[test]
+fn one_button_width_suits_each_slicers_columns() {
+    let mut s = sales();
+    let made = ids(&s.execute("insert.slicer", json!({"fields": ["Region", "Product"]})).unwrap());
+    s.execute("slicer.set", json!({"slicer": made[1], "columns": 2})).unwrap();
+    s.execute("slicer.set", json!({"ids": made, "buttonWidth": 50.0})).unwrap();
+    let slicers = &s.doc().unwrap().wb.active().unwrap().slicers;
+    assert!(slicers.iter().all(|x| (x.button_width() - 50.0).abs() < 0.01));
+}
+
+#[test]
+fn slicers_that_sort_differently_keep_their_order_when_saved() {
+    let mut s = sales();
+    s.execute("insert.slicer", json!({"fields": ["Region"]})).unwrap();
+    let second = ids(&s.execute("insert.slicer", json!({"fields": ["Region"]})).unwrap());
+    s.execute("slicer.set", json!({"slicer": second[0], "descending": true})).unwrap();
+    let (back, _) = reopened(&s);
+    let order: Vec<bool> = back.doc().unwrap().wb.active().unwrap().slicers.iter().map(|x| x.descending).collect();
+    assert_eq!(order, [false, true]);
+}
+
+#[test]
+fn distributing_keeps_the_first_and_last_objects_in_place() {
+    let mut s = sales();
+    let made = ids(&s.execute("insert.slicer", json!({"fields": ["Region", "Product", "Qty"]})).unwrap());
+    // The first one reaches further right than the last.
+    s.execute("slicer.set", json!({"slicer": made[0], "width": 400.0})).unwrap();
+    let lefts = |s: &Session| {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        sh.slicers.iter().map(|x| sh.col_left(x.anchor.cell.col) + f64::from(x.anchor.dx)).collect::<Vec<_>>()
+    };
+    let before = lefts(&s);
+    s.execute("arrange.align", json!({"kind": "slicer", "ids": made, "align": "distributeH"})).unwrap();
+    let after = lefts(&s);
+    assert!((before[0] - after[0]).abs() < 0.5 && (before[2] - after[2]).abs() < 0.5, "{before:?} {after:?}");
+}
+
+#[test]
+fn a_percentage_button_is_on_when_the_header_filter_names_its_result() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Share"], ["=1/2"], ["=1/4"]]})).unwrap();
+    let doc = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut doc.wb);
+    wb.sheet_mut(0).unwrap().show_formulas = true;
+    s.execute("insert.table", json!({"range": "A1:A3", "name": "Parts"})).unwrap();
+    s.execute("insert.slicer", json!({"table": "Parts", "fields": ["Share"]})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:A3"})).ok();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["0.5"]})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let on: Vec<String> = items(wb, 0, &wb.sheets[0].slicers[0]).into_iter().filter(|i| i.selected).map(|i| i.value).collect();
+    assert_eq!(on.len(), 1, "{on:?}");
+}

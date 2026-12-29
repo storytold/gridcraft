@@ -19,8 +19,8 @@ use crate::widgets::small_button;
 /// Scroll offsets of slicers whose buttons don't all fit, in sheet pixels, by slicer id.
 pub(crate) type Scrolls = HashMap<u32, f32>;
 
-const PAD: f32 = 6.0;
-const GAP: f32 = 3.0;
+const PAD: f32 = Slicer::PADDING;
+const GAP: f32 = Slicer::BUTTON_GAP;
 const HEADER: f32 = 26.0;
 const PX_PER_CM: f32 = 96.0 / 2.54;
 
@@ -300,8 +300,8 @@ pub(crate) fn field_picker(ui: &mut egui::Ui, d: &mut Dialog) {
 pub(crate) fn selected_ids(app: &SheetApp) -> Vec<u32> {
     let Some(sl) = selected(app) else { return Vec::new() };
     let mut ids = vec![sl.id];
-    // A group left over from an earlier selection doesn't hold the selected slicer, so is ignored.
-    if app.grid.slicer_group.contains(&sl.id)
+    // A group left over from an earlier selection doesn't start with the selected slicer, so is ignored.
+    if app.grid.slicer_group.first() == Some(&sl.id)
         && let Some(sh) = app.session.active().and_then(|d| d.wb.active())
     {
         ids.extend(app.grid.slicer_group.iter().copied().filter(|id| *id != sl.id && sh.slicers.iter().any(|s| s.id == *id)));
@@ -319,20 +319,6 @@ pub(crate) fn toggle_in_group(app: &mut SheetApp, id: u32) {
     }
     app.selected_object = ids.first().map(|id| ObjRef::new(ObjKind::Slicer, *id));
     app.grid.slicer_group = ids;
-}
-
-/// Width of one button of a slicer, in sheet pixels.
-fn button_width(sl: &Slicer) -> f32 {
-    let columns = sl.columns.clamp(1, 20) as f32;
-    let reserve = if sl.show_header { 0.0 } else { 16.0 + GAP };
-    ((sl.anchor.width - 2.0 * PAD - reserve - (columns - 1.0) * GAP) / columns).max(1.0)
-}
-
-/// The slicer width that makes its buttons `button` pixels wide.
-fn width_for_buttons(sl: &Slicer, button: f32) -> f32 {
-    let columns = sl.columns.clamp(1, 20) as f32;
-    let reserve = if sl.show_header { 0.0 } else { 16.0 + GAP };
-    button * columns + (columns - 1.0) * GAP + 2.0 * PAD + reserve
 }
 
 /// The up and down arrows of a spin box: `Some(1.0)` or `Some(-1.0)` when one was clicked.
@@ -443,8 +429,8 @@ pub(crate) fn ribbon_tab(app: &mut SheetApp, ui: &mut egui::Ui) {
         if let Some(v) = length(app, ui, sl.id, "Button Height:", "Button Height:", sl.button_height) {
             set_all(app, &ids, "buttonHeight", json!(v));
         }
-        if let Some(v) = length(app, ui, sl.id, "Button Width:", "Button Width:", button_width(&sl)) {
-            set_all(app, &ids, "width", json!(width_for_buttons(&sl, v)));
+        if let Some(v) = length(app, ui, sl.id, "Button Width:", "Button Width:", sl.button_width()) {
+            set_all(app, &ids, "buttonWidth", json!(v));
         }
     });
     ui.separator();

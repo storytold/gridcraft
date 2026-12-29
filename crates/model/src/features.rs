@@ -1498,6 +1498,29 @@ fn slicer_button_height() -> f32 {
 
 impl Slicer {
     pub const BUTTON_HEIGHT: f32 = 22.0;
+    /// Space between the slicer's edge and its buttons, in sheet pixels.
+    pub const PADDING: f32 = 6.0;
+    /// Space between two buttons.
+    pub const BUTTON_GAP: f32 = 3.0;
+    /// Width of the clear-filter button, which sits beside the buttons when there is no header.
+    pub const CLEAR_WIDTH: f32 = 16.0;
+
+    /// The width the buttons can't use: the padding, the gaps and any clear-filter button.
+    fn margins(&self) -> f32 {
+        let gaps = (self.columns.clamp(1, 20) - 1) as f32 * Slicer::BUTTON_GAP;
+        let clear = if self.show_header { 0.0 } else { Slicer::CLEAR_WIDTH + Slicer::BUTTON_GAP };
+        2.0 * Slicer::PADDING + gaps + clear
+    }
+
+    /// Width of one of this slicer's buttons.
+    pub fn button_width(&self) -> f32 {
+        ((self.anchor.width - self.margins()) / self.columns.clamp(1, 20) as f32).max(1.0)
+    }
+
+    /// The slicer width that makes its buttons `button` pixels wide.
+    pub fn width_for_buttons(&self, button: f32) -> f32 {
+        button * self.columns.clamp(1, 20) as f32 + self.margins()
+    }
 
     /// A slicer on `column` of `table` with the default look and nothing filtered.
     pub fn new(id: u32, table: String, column: String, anchor: Anchor) -> Slicer {

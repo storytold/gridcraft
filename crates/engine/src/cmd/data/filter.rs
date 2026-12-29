@@ -680,12 +680,21 @@ fn collect_sheet_filters(sh: &Sheet) -> Vec<(RangeRef, Vec<(u32, FilterCriterion
     out
 }
 
+/// The data rows of the filter over `range` that pass `criterion`, whatever its other columns say.
+pub(crate) fn rows_passing_criterion(wb: &Workbook, sh: &Sheet, range: RangeRef, criterion: &(u32, FilterCriterion)) -> Vec<u32> {
+    let one = std::slice::from_ref(criterion);
+    let prepared = PreparedFilter::new(wb, sh, range, one);
+    (range.start.row.saturating_add(1)..=range.end.row.min(gridcraft_core::MAX_ROWS - 1))
+        .filter(|&row| prepared.row_passes(wb, sh, row, false))
+        .collect()
+}
+
 /// The data rows of `range` that pass every active filter except the one on column offset `column`:
 /// the rows whose values a slicer on that column still has something to show for.
-pub(crate) fn rows_passing_other_columns(wb: &Workbook, sh: &Sheet, range: RangeRef, column: u32) -> Vec<u32> {
+pub(crate) fn rows_passing_other_columns(wb: &Workbook, sh: &Sheet, range: RangeRef, first_row: u32, column: u32) -> Vec<u32> {
     let filters = collect_sheet_filters(sh);
     let prepared: Vec<_> = filters.iter().map(|(r, c)| (r.start.col, PreparedFilter::new(wb, sh, *r, c))).collect();
-    (range.start.row.saturating_add(1)..=range.end.row.min(gridcraft_core::MAX_ROWS - 1))
+    (first_row..=range.end.row.min(gridcraft_core::MAX_ROWS - 1))
         .filter(|&row| {
             prepared.iter().all(|(start, p)| {
                 if row <= p.range.start.row || row > p.range.end.row {

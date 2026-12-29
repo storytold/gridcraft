@@ -605,7 +605,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             };
             let text = d.text.trim();
             let lname = name.to_ascii_lowercase();
-            if cx.slicers.is_regenerated_name(&lname, text) {
+            if cx.slicers.is_regenerated_name(&name.to_lowercase(), text) {
                 continue;
             }
             if lname.starts_with("_xlchart.") {

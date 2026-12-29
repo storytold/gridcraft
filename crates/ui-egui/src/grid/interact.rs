@@ -146,6 +146,7 @@ pub(super) fn interact(
         && let Some((id, act)) = crate::slicer_ui::click(geo, sh, wb, wb.active_sheet(), p, &app.grid.slicer_scroll)
     {
         app.selected_object = Some(ObjRef::new(ObjKind::Slicer, id));
+        app.grid.slicer_group.clear();
         match act {
             crate::chartview::SlicerAction::Toggle(value) => {
                 let _ = app.run("slicer.toggle", json!({"slicer": id, "value": value, "multi": mods.command || mods.ctrl}));
@@ -182,6 +183,7 @@ pub(super) fn interact(
                 return;
             }
             app.selected_object = Some(obj);
+            app.grid.slicer_group.clear();
             if resp.double_clicked() && app.open_object(obj) != crate::objects::OpenAction::Select {
                 return;
             }
@@ -209,6 +211,7 @@ pub(super) fn interact(
             return;
         }
         app.selected_object = None;
+        app.grid.slicer_group.clear();
     }
     // A right-click on a chart, picture, shape, slicer or form control opens the object's menu, not
     // the cell's under it; a right press that wobbles into a drag counts too (#2067). On a form

@@ -284,14 +284,31 @@ impl Snap {
             }
             Some(h) => {
                 let (sx, sy) = h.sides();
-                let snapped = |v: f32, to: Option<f32>, other: f32| to.filter(|t| (t - other).abs() >= SNAP_REACH).unwrap_or(v);
+                // `side` is -1 for a left or top edge: a target must stay on that side of the
+                // opposite edge, or the object would turn inside out.
+                let snapped = |v: f32, to: Option<f32>, other: f32, side: f32| to.filter(|t| (t - other) * side >= SNAP_REACH).unwrap_or(v);
                 [
-                    if sx < 0 { snapped(x0, x(x0), x1) } else { x0 },
-                    if sy < 0 { snapped(y0, y(y0), y1) } else { y0 },
-                    if sx > 0 { snapped(x1, x(x1), x0) } else { x1 },
-                    if sy > 0 { snapped(y1, y(y1), y0) } else { y1 },
+                    if sx < 0 { snapped(x0, x(x0), x1, -1.0) } else { x0 },
+                    if sy < 0 { snapped(y0, y(y0), y1, -1.0) } else { y0 },
+                    if sx > 0 { snapped(x1, x(x1), x0, 1.0) } else { x1 },
+                    if sy > 0 { snapped(y1, y(y1), y0, 1.0) } else { y1 },
                 ]
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod snap_tests {
+    use super::*;
+
+    #[test]
+    fn a_snapped_resize_never_crosses_the_opposite_edge() {
+        let sh = Sheet::new("Sheet1");
+        let right = sh.col_left(1) as f32 - 8.0;
+        let rect = [right - 8.0, 0.0, right, 100.0];
+        let snap = Snap { grid: true, shapes: false };
+        let out = snap.apply(&sh, ObjRef::new(ObjKind::Slicer, 1), rect, Some(Handle::Left));
+        assert!(out[0] < out[2], "{out:?}");
     }
 }

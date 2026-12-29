@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Slicer Settings",
             [],
             None,
-            "{slicer?: id, ids?: [..] (apply to several slicers), caption?, showHeader?: bool, descending?: bool, columns?: 1..20, buttonHeight?: px, width?: px, height?: px, style?: \"SlicerStyleDark2\"}",
+            "{slicer?: id, ids?: [..] (apply to several slicers), caption?, showHeader?: bool, descending?: bool, columns?: 1..20, buttonHeight?: px, buttonWidth?: px, width?: px, height?: px, style?: \"SlicerStyleDark2\"}",
             has_doc,
             slicer_set
         ),
@@ -52,9 +52,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// Distinct, non-blank display values of a table column, in first-seen order. Used to populate a
 /// slicer's tiles and to detect "everything selected".
-pub fn column_values(wb: &Workbook, sheet: usize, table: &str, column: &str) -> Vec<String> {
-    let Some(sh) = wb.sheet(sheet) else { return vec![] };
-    let Some(t) = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(table)) else { return vec![] };
+pub fn column_values(wb: &Workbook, _sheet: usize, table: &str, column: &str) -> Vec<String> {
+    let Some((_, sh, t)) = find_table(wb, table) else { return vec![] };
     let Some(ci) = t.column_index(column) else { return vec![] };
     let Some(dr) = t.data_range() else { return vec![] };
     let col = dr.start.col + ci as u32;
@@ -71,8 +70,10 @@ pub fn column_values(wb: &Workbook, sheet: usize, table: &str, column: &str) -> 
     out
 }
 
-fn find_table<'a>(wb: &'a Workbook, sheet: usize, name: &str) -> Option<&'a Table> {
-    wb.sheet(sheet)?.tables.iter().find(|t| t.name.eq_ignore_ascii_case(name))
+/// A slicer's table and the sheet that holds it, which need not be the slicer's own: a file can
+/// put a slicer on any sheet.
+fn find_table<'a>(wb: &'a Workbook, name: &str) -> Option<(usize, &'a Sheet, &'a Table)> {
+    wb.sheets.iter().enumerate().find_map(|(i, sh)| Some((i, &**sh, sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(name))?)))
 }
 
 /// The filtered column of a slicer, as an offset within its table.
@@ -81,27 +82,29 @@ fn column_offset(t: &Table, column: &str) -> Option<u32> {
 }
 
 /// Where a table column's criterion lives: whether in the sheet's filter (else in the table's own),
-/// and at which column offset. The sheet filter holds it when it covers the table's rows and the
-/// table has no criteria of its own, as a loaded file may.
+/// and at which column offset. The sheet filter holds it when it covers the column, or starts at or
+/// left of the table, and either already filters that column or the table has no criteria of its
+/// own, as a loaded file may.
 fn criterion_slot(sh: &Sheet, t: &Table, column: &str) -> Option<(bool, u32)> {
     let off = column_offset(t, column)?;
+    let col = t.range.start.col.saturating_add(off);
     let sheet_filter = sh.autofilter.as_ref().filter(|af| {
-        t.filter.is_empty()
-            && af.range.start.row == t.range.start.row
-            && af.range.start.col <= t.range.start.col
+        af.range.start.row == t.range.start.row
+            && af.range.start.col <= col
+            && (col <= af.range.end.col || af.range.start.col <= t.range.start.col)
             && t.data_range().is_some_and(|d| af.range.end.row >= d.end.row)
+            && (t.filter.is_empty() || af.criteria.iter().any(|(o, _)| *o == col - af.range.start.col))
     });
     Some(match sheet_filter {
-        Some(af) => (true, t.range.start.col.saturating_add(off) - af.range.start.col),
+        Some(af) => (true, col - af.range.start.col),
         None => (sh.autofilter.is_none() && t.filter.is_empty(), off),
     })
 }
 
 /// The values the table's filter currently lets through for the slicer's column; `None` when the
 /// column is not filtered by values.
-pub fn selection(wb: &Workbook, sheet: usize, sl: &Slicer) -> Option<Vec<String>> {
-    let sh = wb.sheet(sheet)?;
-    let t = find_table(wb, sheet, &sl.table)?;
+pub fn selection(wb: &Workbook, _sheet: usize, sl: &Slicer) -> Option<Vec<String>> {
+    let (_, sh, t) = find_table(wb, &sl.table)?;
     let (on_sheet, off) = criterion_slot(sh, t, &sl.column)?;
     let criteria = if on_sheet { &sh.autofilter.as_ref()?.criteria } else { &t.filter };
     match criteria.iter().find(|(o, _)| *o == off) {
@@ -137,12 +140,16 @@ pub fn items(wb: &Workbook, sheet: usize, sl: &Slicer) -> Vec<SlicerItem> {
         values.reverse();
     }
     let chosen: Option<std::collections::HashSet<String>> = selection(wb, sheet, sl).map(|s| s.iter().map(|v| key(v)).collect());
-    let present = present_values(wb, sheet, sl);
+    // A header filter can name a value differently from its button (Show Formulas keeps the result,
+    // the button its formatted text), so a button whose rows pass the filter is selected as well.
+    let passing = passing_values(wb, sl);
+    let present = present_values(wb, sl);
     let mut out: Vec<SlicerItem> = values
         .into_iter()
         .map(|value| {
             let k = key(&value);
-            SlicerItem { selected: chosen.as_ref().is_none_or(|c| c.contains(&k)), has_data: present.as_ref().is_none_or(|p| p.contains(&k)), value }
+            let selected = chosen.as_ref().is_none_or(|c| c.contains(&k) || passing.contains(&k));
+            SlicerItem { selected, has_data: present.as_ref().is_none_or(|p| p.contains(&k)), value }
         })
         .collect();
     out.sort_by_key(|i| !i.has_data);
@@ -155,16 +162,40 @@ fn total_order_key(n: f64) -> i64 {
     bits ^ (((bits >> 63) as u64) >> 1) as i64
 }
 
+/// The buttons with a row that passes the slicer column's own value filter.
+fn passing_values(wb: &Workbook, sl: &Slicer) -> std::collections::HashSet<String> {
+    let found = find_table(wb, &sl.table).and_then(|(_, sh, t)| {
+        let (on_sheet, off) = criterion_slot(sh, t, &sl.column)?;
+        let (range, criteria) = if on_sheet {
+            let af = sh.autofilter.as_ref()?;
+            (af.range, &af.criteria)
+        } else {
+            (RangeRef::new(t.range.start, CellRef::new(t.data_range()?.end.row, t.range.end.col)), &t.filter)
+        };
+        let criterion = criteria.iter().find(|(o, c)| *o == off && matches!(c, FilterCriterion::Values { .. }))?;
+        let col = range.start.col.saturating_add(off);
+        Some(
+            super::data::rows_passing_criterion(wb, sh, range, criterion)
+                .into_iter()
+                .filter_map(|row| super::data::slicer_tile_text(wb, sh, CellRef::new(row, col)))
+                .map(|v| key(&v))
+                .collect(),
+        )
+    });
+    found.unwrap_or_default()
+}
+
 /// The values that still have a row once every other column's filter applies.
-fn present_values(wb: &Workbook, sheet: usize, sl: &Slicer) -> Option<std::collections::HashSet<String>> {
-    let sh = wb.sheet(sheet)?;
-    let t = find_table(wb, sheet, &sl.table)?;
+fn present_values(wb: &Workbook, sl: &Slicer) -> Option<std::collections::HashSet<String>> {
+    let (_, sh, t) = find_table(wb, &sl.table)?;
     let off = column_offset(t, &sl.column)?;
     let dr = t.data_range()?;
     let range = RangeRef::new(t.range.start, CellRef::new(dr.end.row, t.range.end.col));
     let col = t.range.start.col.saturating_add(off);
+    // Without a header row the range starts on data, which counts too.
+    let first = if t.header_row { range.start.row.saturating_add(1) } else { range.start.row };
     Some(
-        super::data::rows_passing_other_columns(wb, sh, range, off)
+        super::data::rows_passing_other_columns(wb, sh, range, first, off)
             .into_iter()
             .filter_map(|row| super::data::slicer_tile_text(wb, sh, CellRef::new(row, col)))
             .map(|v| key(&v))
@@ -178,36 +209,44 @@ pub fn slicer_items(wb: &Workbook, sheet: usize, sl: &Slicer) -> Vec<(String, bo
 }
 
 /// Writes `selected` as the filter of the slicer's column, shares it with the other slicers on that
-/// column, and re-applies the filters. `None` removes the column's filter.
-fn set_selection(wb: &mut Workbook, sheet: usize, id: u32, selected: Option<Vec<String>>) {
-    let info = wb.sheet(sheet).and_then(|sh| {
-        let sl = sh.slicers.iter().find(|s| s.id == id)?;
-        let t = find_table(wb, sheet, &sl.table)?;
+/// column, and re-applies the filters. `None` removes the column's filter. The filter and the rows
+/// are those of the table's sheet, wherever the slicer is.
+fn set_selection(wb: &mut Workbook, sheet: usize, id: u32, selected: Option<Vec<String>>) -> Result<()> {
+    let info = wb.sheet(sheet).and_then(|shown_on| {
+        let sl = shown_on.slicers.iter().find(|s| s.id == id)?;
+        let (home, sh, t) = find_table(wb, &sl.table)?;
         let (on_sheet, off) = criterion_slot(sh, t, &sl.column)?;
-        Some((t.name.clone(), sl.column.clone(), t.data_range()?.end.row, t.range, off, on_sheet))
+        Some((home, t.name.clone(), sl.column.clone(), t.data_range()?.end.row, t.range, off, on_sheet))
     });
-    let Some((table, column, last_row, table_range, off, on_sheet)) = info else { return };
+    let Some((home, table, column, last_row, table_range, off, on_sheet)) = info else {
+        return Err(bad("slicer", "the slicer's table or column no longer exists"));
+    };
     let range = RangeRef::new(table_range.start, CellRef::new(last_row, table_range.end.col));
-    {
-        let Some(sh) = wb.sheet_mut(sheet) else { return };
-        for sl in &mut sh.slicers {
-            if sl.table.eq_ignore_ascii_case(&table) && sl.column.eq_ignore_ascii_case(&column) {
-                sl.selected = selected.clone();
+    let shared = |sl: &Slicer| sl.table.eq_ignore_ascii_case(&table) && sl.column.eq_ignore_ascii_case(&column);
+    for i in 0..wb.sheets.len() {
+        // Only the sheets that show such a slicer are written to.
+        if wb.sheet(i).is_some_and(|sh| sh.slicers.iter().any(shared))
+            && let Some(sh) = wb.sheet_mut(i)
+        {
+            for sl in sh.slicers.iter_mut().filter(|sl| shared(sl)) {
+                sl.selected.clone_from(&selected);
             }
         }
-        let criteria = if on_sheet {
-            &mut sh.autofilter.get_or_insert_with(|| AutoFilter { range: table_range, criteria: vec![] }).criteria
-        } else {
-            let Some(t) = sh.tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&table)) else { return };
-            &mut t.filter
-        };
-        criteria.retain(|(o, _)| *o != off);
-        if let Some(values) = selected {
-            let identities = values.iter().map(|v| super::data::slicer_identity_token(v)).collect();
-            criteria.push((off, FilterCriterion::Values { values, blanks: false, identities }));
-        }
     }
-    super::data::apply_all_filters_in(wb, sheet, range);
+    let Some(sh) = wb.sheet_mut(home) else { return Ok(()) };
+    let criteria = if on_sheet {
+        &mut sh.autofilter.get_or_insert_with(|| AutoFilter { range: table_range, criteria: vec![] }).criteria
+    } else {
+        let Some(t) = sh.tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&table)) else { return Ok(()) };
+        &mut t.filter
+    };
+    criteria.retain(|(o, _)| *o != off);
+    if let Some(values) = selected {
+        let identities = values.iter().map(|v| super::data::slicer_identity_token(v)).collect();
+        criteria.push((off, FilterCriterion::Values { values, blanks: false, identities }));
+    }
+    super::data::apply_all_filters_in(wb, home, range);
+    Ok(())
 }
 
 fn insert_slicer(s: &mut Session, p: &Json) -> Result<Json> {
@@ -315,7 +354,10 @@ fn slicer_toggle(s: &mut Session, p: &Json) -> Result<Json> {
     let (table, column, current) = {
         let d = s.doc()?;
         let sl = d.wb.active().and_then(|sh| sh.slicers.get(idx)).ok_or_else(|| bad("slicer.toggle", "no slicer"))?;
-        (sl.table.clone(), sl.column.clone(), selection(&d.wb, sheet, sl))
+        // The buttons that are on, by their own text: what Ctrl+click adds to or takes from.
+        let current = selection(&d.wb, sheet, sl)
+            .map(|stored| if multi { items(&d.wb, sheet, sl).into_iter().filter(|i| i.selected).map(|i| i.value).collect() } else { stored });
+        (sl.table.clone(), sl.column.clone(), current)
     };
     let all = column_values(&s.doc()?.wb, sheet, &table, &column);
     let trimmed_val = value.trim();
@@ -355,7 +397,7 @@ fn slicer_toggle(s: &mut Session, p: &Json) -> Result<Json> {
         }
     };
     edit(s, |cx| {
-        set_selection(&mut cx.wb, sheet, id, new_selected);
+        set_selection(&mut cx.wb, sheet, id, new_selected)?;
         cx.structural = true;
         Ok(Json::Null)
     })
@@ -365,7 +407,7 @@ fn slicer_select_all(s: &mut Session, p: &Json) -> Result<Json> {
     let (_, id) = find_slicer(s, p)?;
     let sheet = s.doc()?.wb.active_sheet();
     edit(s, |cx| {
-        set_selection(&mut cx.wb, sheet, id, None);
+        set_selection(&mut cx.wb, sheet, id, None)?;
         cx.structural = true;
         Ok(Json::Null)
     })
@@ -395,6 +437,7 @@ fn slicer_set(s: &mut Session, p: &Json) -> Result<Json> {
     let caption = str_param(p, "caption").map(|c| c.chars().take(255).collect::<String>());
     let size = |k: &str, lo: f64, hi: f64| f64_param(p, k).filter(|v| v.is_finite()).map(|v| v.clamp(lo, hi) as f32);
     let (width, height, button_height) = (size("width", 60.0, 10000.0), size("height", 40.0, 10000.0), size("buttonHeight", 12.0, 200.0));
+    let button_width = size("buttonWidth", 1.0, 2000.0);
     let columns = u32_param(p, "columns").map(|c| c.clamp(1, 20));
     let (show_header, descending) = (bool_param(p, "showHeader"), bool_param(p, "descending"));
     edit(s, |cx| {
@@ -415,6 +458,10 @@ fn slicer_set(s: &mut Session, p: &Json) -> Result<Json> {
             sl.columns = columns.unwrap_or(sl.columns);
             sl.show_header = show_header.unwrap_or(sl.show_header);
             sl.descending = descending.unwrap_or(sl.descending);
+            // Last, as it depends on the columns and the header of each slicer.
+            if let Some(button) = button_width {
+                sl.anchor.width = sl.width_for_buttons(button).clamp(60.0, 10000.0);
+            }
         }
         Ok(Json::Null)
     })
@@ -424,13 +471,21 @@ fn slicer_delete(s: &mut Session, p: &Json) -> Result<Json> {
     let (_, id) = find_slicer(s, p)?;
     let sheet = s.doc()?.wb.active_sheet();
     edit(s, |cx| {
-        let slicers = &cx.sheet_mut(sheet)?.slicers;
-        let shared = slicers.iter().find(|x| x.id == id).is_some_and(|x| {
-            slicers.iter().any(|o| o.id != id && o.table.eq_ignore_ascii_case(&x.table) && o.column.eq_ignore_ascii_case(&x.column))
+        let shared = cx.wb.sheet(sheet).and_then(|sh| sh.slicers.iter().find(|x| x.id == id)).is_some_and(|x| {
+            cx.wb
+                .sheets
+                .iter()
+                .flat_map(|sh| &sh.slicers)
+                .any(|o| o.id != id && o.table.eq_ignore_ascii_case(&x.table) && o.column.eq_ignore_ascii_case(&x.column))
         });
         // The last slicer on a column takes its filter with it.
-        if !shared {
-            set_selection(&mut cx.wb, sheet, id, None);
+        let connected = cx
+            .wb
+            .sheet(sheet)
+            .and_then(|sh| sh.slicers.iter().find(|x| x.id == id))
+            .is_some_and(|x| find_table(&cx.wb, &x.table).is_some_and(|(_, _, t)| t.column_index(&x.column).is_some()));
+        if !shared && connected {
+            set_selection(&mut cx.wb, sheet, id, None)?;
         }
         cx.sheet_mut(sheet)?.slicers.retain(|x| x.id != id);
         cx.structural = true;
