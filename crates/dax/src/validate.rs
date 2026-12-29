@@ -176,6 +176,8 @@ fn is_zero_literal(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Literal(crate::ast::Literal::Integer(0)) => true,
         ExprKind::Literal(crate::ast::Literal::Decimal(value)) => *value == 0.0,
+        // The evaluator accepts `+0` and `-0` as the same zero reset.
+        ExprKind::Unary { op: crate::ast::UnaryOp::Plus | crate::ast::UnaryOp::Neg, expr } => is_zero_literal(expr),
         _ => false,
     }
 }

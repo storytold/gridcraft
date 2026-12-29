@@ -527,6 +527,9 @@ fn direction_of(expr: &BoundExpr) -> Option<bool> {
         BoundExpr::Literal(Literal::Boolean(value)) => Some(!*value),
         BoundExpr::Literal(Literal::Integer(value)) => Some(*value == 0),
         BoundExpr::Literal(Literal::Decimal(value)) => Some(*value == 0.0),
+        // A zero-argument `TRUE()`/`FALSE()` call is the same direction flag as the literal.
+        BoundExpr::Call { spec, args } if args.is_empty() && spec.name.eq_ignore_ascii_case("TRUE") => Some(false),
+        BoundExpr::Call { spec, args } if args.is_empty() && spec.name.eq_ignore_ascii_case("FALSE") => Some(true),
         _ => None,
     }
 }

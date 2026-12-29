@@ -656,7 +656,7 @@ fn poisson_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
             // Poisson deviance form: `x ln(mean/x) + (x - mean) = -x(δ - ln(1+δ))` with
             // `δ = (mean - x)/x`, avoiding the rounding amplification of `mean / x`.
             let delta = (mean - x) / x;
-            let deviance = x * (delta - delta.ln_1p());
+            let deviance = -x * ln1p_minus_x(delta);
             let log_pmf = -deviance - 0.5 * ((2.0 * PI).ln() + x.ln()) - 1.0 / (12.0 * x) + 1.0 / (360.0 * x * x * x);
             log_pmf.exp()
         } else {

@@ -1455,11 +1455,20 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
     // The sampler changes the rows, not the columns, so the input's column origins stay with the
     // result and a later filter can still map an output column back to its model column.
     let provenance: Vec<Vec<(usize, usize)>> = kept_indices.iter().map(|&index| table.row_removals(index)).collect();
-    Ok(TableValue::new(table.columns, kept)
+    // Kept rows keep their source-axis identity too, so a later visual call resolves the aligned
+    // computed column of the sampled row instead of the caller's row.
+    let positioned = table.row_positions.as_ref().zip(table.row_position_axis).and_then(|(positions, axis)| {
+        kept_indices.iter().map(|&index| positions.get(index).copied()).collect::<Option<Vec<_>>>().map(|projected| (projected, axis))
+    });
+    let mut sampled = TableValue::new(table.columns, kept)
         .with_lineage_if(table.lineage)
         .with_column_origins(table.origins)
         .with_cleared_filters(table.cleared_filters.iter().copied())
-        .with_row_cleared_filters(provenance))
+        .with_row_cleared_filters(provenance);
+    if let Some((positions, (fingerprint, rows))) = positioned {
+        sampled = sampled.with_row_positions(positions, fingerprint, rows);
+    }
+    Ok(sampled)
 }
 
 fn coordinate(value: &Scalar) -> Option<f64> {
