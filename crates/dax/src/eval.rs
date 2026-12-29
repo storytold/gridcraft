@@ -184,6 +184,11 @@ pub struct TupleFilter {
     /// CALCULATE/CALCULATETABLE scope that installed the proof; inherited proofs are retired by
     /// a replacement, sibling proofs from the same scope are not.
     pub scope: usize,
+    /// Whether this is the projection of one table inside a filter that spans several tables. A
+    /// projection is enforced while filtering that table's rows instead of being validated
+    /// afterwards, so it never rejects a selection the complete cross-table filter already
+    /// handles.
+    pub projection: bool,
 }
 
 impl TupleFilter {
@@ -995,6 +1000,13 @@ impl<'a> Evaluator<'a> {
     /// key. `None` when the proof does not constrain this table (a single-table proof, or a target
     /// column no relationship from this table reaches).
     fn cross_tuple_sources(&self, proof: &TupleFilter, table: usize, filters: &FilterContext) -> Option<Vec<CrossTupleSource>> {
+        if proof.projection {
+            // A per-table projection constrains the rows of its own table.
+            if proof.table != table {
+                return None;
+            }
+            return Some(proof.targets.iter().map(|(_, column)| CrossTupleSource::Own(*column)).collect());
+        }
         if proof.single_table().is_some() {
             return None;
         }
@@ -2187,6 +2199,7 @@ impl<'a> Evaluator<'a> {
         for target in targets {
             grouped.entry(target.1).or_default().push(target);
         }
+        let mixed = grouped.len() > 1;
         for (table, columns) in &grouped {
             if columns.len() <= 1 {
                 continue;
@@ -2198,6 +2211,10 @@ impl<'a> Evaluator<'a> {
                     table: *table,
                     tuples,
                     scope: filters.tuple_scope,
+                    // Inside a filter that spans several tables the per-table projection is
+                    // enforced while filtering rows; the complete cross-table filter is the
+                    // authority, so the projection must not reject a selection on its own.
+                    projection: mixed,
                 });
             }
         }
@@ -2212,6 +2229,7 @@ impl<'a> Evaluator<'a> {
                     table: targets[0].1,
                     tuples,
                     scope: filters.tuple_scope,
+                    projection: false,
                 });
             }
         }
@@ -2221,8 +2239,11 @@ impl<'a> Evaluator<'a> {
     /// by the per-column sets but absent from the projection means the filter widened.
     fn validate_tuple_filters(&self, filters: &FilterContext) -> Result<(), EvalError> {
         for tuple_filter in &filters.tuple_filters {
-            // A cross-table proof is enforced while filtering rows (it has no single table whose
-            // rows could be checked here).
+            // A cross-table proof and a per-table projection are enforced while filtering rows
+            // (they have no single table whose rows could be checked here).
+            if tuple_filter.projection {
+                continue;
+            }
             let Some(table) = tuple_filter.single_table() else { continue };
             let allowed: BTreeSet<Vec<ScalarKey>> = tuple_filter.tuples.iter().map(|tuple| tuple.iter().map(folded_key).collect()).collect();
             // Prefer the filtered row-id set: it applies relationship propagation without

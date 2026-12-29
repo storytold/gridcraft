@@ -371,6 +371,7 @@ fn caller_set_tuple_constraints_are_validated_on_entry() {
     filters.tuple_filters.push(TupleFilter {
         targets: vec![(0, 0), (0, 1)],
         table: 0,
+        projection: false,
         tuples: [
             vec![ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(10))],
             vec![ScalarKey::from(&Scalar::Integer(2)), ScalarKey::from(&Scalar::Integer(20))],
@@ -892,12 +893,79 @@ fn mixed_table_projection_keeps_each_table_projection() {
         measures: vec![],
     };
     model.parse_formulas().expect("model parses");
-    let error = eval_scalar_in(
+    let count = eval_scalar_in(
         &model,
         r#"CALCULATE(COUNTROWS(A), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, "z", INTEGER, {{1, 1, 10}, {2, 2, 20}}), A[X], A[Y], B[Z]))"#,
     )
-    .expect_err("the A projection proof rejects the unselected pair");
-    assert!(error.contains("tuple membership"), "{error}");
+    .expect("the A projection keeps its own correlation");
+    assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn cross_table_projection_counts_the_mapped_pairs() {
+    // The complete cross-table filter is enforceable on T (T reaches A and B), so the per-table
+    // projection of A must not reject the query: only the rows that map to an accepted pair
+    // count.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(2)],
+                    vec![Scalar::Integer(3), Scalar::Integer(1), Scalar::Integer(2)],
+                ],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20)],
+                    vec![Scalar::Integer(3), Scalar::Integer(20)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "AId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "BId".into(),
+                to_table: "B".into(),
+                to_column: "Z".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, "z", INTEGER, {{1, 1, 10}, {2, 2, 20}}), A[X], A[Y], B[Z]))"#,
+    )
+    .expect("the cross-table filter is enforceable on T");
+    assert_eq!(count.to_number(), Some(2.0));
 }
 
 #[test]
