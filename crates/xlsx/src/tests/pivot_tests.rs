@@ -9,6 +9,7 @@ use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::*;
 
 use super::minimal;
+use crate::pivot::cached_names;
 use crate::xml;
 use crate::{read_xlsx, write_xlsx};
 
@@ -65,7 +66,15 @@ fn workbook() -> Workbook {
         totals_row: false,
         columns: headers
             .iter()
-            .map(|h| TableColumn { name: (*h).into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None })
+            .map(|h| TableColumn {
+                name: (*h).into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            })
             .collect(),
         style: "TableStyleMedium2".into(),
         banded_rows: true,
@@ -76,8 +85,15 @@ fn workbook() -> Workbook {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
-    wb.names.push(DefinedName { name: "SalesData".into(), scope: None, formula: "Data!$A$1:$F$9".into(), comment: String::new(), hidden: false });
+    wb.names_mut().push(DefinedName {
+        name: "SalesData".into(),
+        scope: None,
+        formula: "Data!$A$1:$F$9".into(),
+        comment: String::new(),
+        hidden: false,
+    });
 
     let mut report = Sheet::new("Report");
     // Pivot 1: tabular, page filter, custom and built-in value formats, collapsed item, Enable
@@ -87,8 +103,20 @@ fn workbook() -> Workbook {
         name: "Sales by Region".into(),
         source: "Data!$A$1:$F$9".into(),
         anchor: at("A4"),
-        rows: vec![PivotField { source_col: "Region".into(), sort: PivotSort::Asc, collapsed_items: vec!["East".into()], ..PivotField::default() }],
-        columns: vec![PivotField { sort: PivotSort::None, ..field("Product") }],
+        rows: vec![PivotField {
+            source_col: "Region".into(),
+            sort: PivotSort::Desc,
+            collapsed_items: vec!["East".into()],
+            caption: Some("Area".into()),
+            sort_by: Some("Sum of Sales".into()),
+            sort_scope: vec![PivotScopeItem { source_col: "Product".into(), item: "B".into(), ..PivotScopeItem::default() }],
+            item_captions: vec![("West".into(), "**West".into())],
+            subtotal: Some(true),
+            repeat_labels: true,
+            number_format: Some("0.0".into()),
+            ..PivotField::default()
+        }],
+        columns: vec![PivotField { sort: PivotSort::None, item_order: vec!["C".into(), "A".into(), "B".into()], ..field("Product") }],
         values: vec![
             PivotValue {
                 source_col: "Sales".into(),
@@ -115,10 +143,18 @@ fn workbook() -> Workbook {
         style: "PivotStyleMedium9".into(),
         show_headers: false,
         last_range: Some(rr("A2:H12")),
+        row_header_caption: Some("Vehicle".into()),
+        col_header_caption: Some("Type".into()),
+        data_caption: Some("Data".into()),
+        grand_total_caption: Some("Days".into()),
+        empty_caption: Some("0".into()),
+        show_values_row: false,
+        classic_layout: true,
         calculated_fields: vec![],
         data_index: Default::default(),
         values_on_rows: false,
         values_position: None,
+        cache_fields: vec![],
     };
     // Pivot 2: table source, date grouping on two levels, show-values-as, multi-select page
     // filter and a hidden-items filter on a column field.
@@ -128,8 +164,14 @@ fn workbook() -> Workbook {
         source: "SalesTbl".into(),
         anchor: at("K4"),
         rows: vec![
-            PivotField { source_col: "Date".into(), date_group: PivotDateGroup::Years, sort: PivotSort::None, collapsed_items: vec!["2024".into()] },
-            PivotField { source_col: "Date".into(), date_group: PivotDateGroup::Months, sort: PivotSort::Asc, collapsed_items: vec![] },
+            PivotField {
+                source_col: "Date".into(),
+                date_group: PivotDateGroup::Years,
+                sort: PivotSort::None,
+                collapsed_items: vec!["2024".into()],
+                ..PivotField::default()
+            },
+            PivotField { source_col: "Date".into(), date_group: PivotDateGroup::Months, sort: PivotSort::Asc, ..PivotField::default() },
         ],
         columns: vec![PivotField { sort: PivotSort::Desc, ..field("Product") }],
         values: vec![
@@ -176,10 +218,7 @@ fn workbook() -> Workbook {
         style: "PivotStyleDark3".into(),
         show_headers: true,
         last_range: Some(rr("K2:Z30")),
-        calculated_fields: vec![],
-        data_index: Default::default(),
-        values_on_rows: false,
-        values_position: None,
+        ..PivotTable::default()
     };
     // Pivot 3: defaults, defined-name source, compact.
     let p3 = PivotTable {
@@ -210,7 +249,7 @@ fn unzip(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
         let mut f = z.by_index(i).unwrap();
         let mut b = Vec::new();
         f.read_to_end(&mut b).unwrap();
-        m.insert(f.name().to_string(), b);
+        m.insert(f.name().unwrap().to_string(), b);
     }
     m
 }
@@ -362,6 +401,11 @@ fn pivot_xml_details() {
         "{t1}"
     );
     assert!(t1.contains("<field x=\"-2\"/>"));
+    // Sort by the values in the "B" column: Product's item B sits third in its `<items>`.
+    assert!(
+        t1.contains("<references count=\"2\"><reference field=\"4294967294\" count=\"1\" selected=\"0\"><x v=\"0\"/></reference><reference field=\"1\" count=\"1\" selected=\"0\"><x v=\"2\"/></reference></references>"),
+        "{t1}"
+    );
     assert!(t1.contains("subtotal=\"count\""));
     assert!(t1.contains("numFmtId=\"4\""));
     assert!(t1.contains("axis=\"axisPage\""));
@@ -775,6 +819,57 @@ fn data_on_rows_with_one_value_field_reads_without_warning() {
     assert!(back.sheet(0).unwrap().pivots[0].values_on_rows);
 }
 
+#[test]
+fn manual_order_in_cache_order_is_kept() {
+    // Not auto-sorted, items written in cache order: the order is still the file's, so a
+    // refresh over reordered source rows keeps it.
+    let mut wb = workbook();
+    wb.sheet_mut(1).unwrap().pivots[0].columns[0].item_order.clear();
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.sheet(1).unwrap().pivots[0].columns[0].item_order, ["A", "B", "C"]);
+}
+
+#[test]
+fn early_dates_in_caches_count_real_days() {
+    // Excel writes serial 1 as 1899-12-31 (ISO dates count days from 1899-12-30), not as the
+    // 1900 calendar's 1900-01-01, which it reads as serial 2.
+    let mut wb = workbook();
+    let date_style = wb.sheet(0).unwrap().cells.get(at("C2")).unwrap().style;
+    wb.sheet_mut(0).unwrap().cells.set(at("C2"), Cell { value: Value::number(1.5), formula: None, style: date_style, py: None });
+    let parts = unzip(&write_xlsx(&wb).unwrap());
+    let caches: String =
+        parts.iter().filter(|(k, _)| k.contains("pivotCacheDefinition")).map(|(_, v)| String::from_utf8_lossy(v).into_owned()).collect();
+    assert!(caches.contains("minDate=\"1899-12-31T12:00:00\"") && caches.contains("startDate=\"1899-12-31T00:00:00\""), "{caches}");
+    assert!(!caches.contains("1900-01-01T"), "{caches}");
+}
+
+#[test]
+fn location_without_field_headers_has_no_values_row() {
+    let mut wb = workbook();
+    {
+        let p = &mut wb.sheet_mut(1).unwrap().pivots[2];
+        p.values.push(PivotValue { source_col: "Sales".into(), name: "Sum of Sales".into(), ..PivotValue::default() });
+        p.layout = PivotLayout::Outline;
+        p.show_headers = false;
+    }
+    let parts = unzip(&write_xlsx(&wb).unwrap());
+    let t3 = String::from_utf8(parts.get("xl/pivotTables/pivotTable3.xml").unwrap().clone()).unwrap();
+    assert!(t3.contains("firstHeaderRow=\"1\" firstDataRow=\"1\""), "{t3}");
+    wb.sheet_mut(1).unwrap().pivots[2].show_headers = true;
+    let parts = unzip(&write_xlsx(&wb).unwrap());
+    let t3 = String::from_utf8(parts.get("xl/pivotTables/pivotTable3.xml").unwrap().clone()).unwrap();
+    assert!(t3.contains("firstHeaderRow=\"1\" firstDataRow=\"2\""), "{t3}");
+    {
+        let p = &mut wb.sheet_mut(1).unwrap().pivots[2];
+        p.values.push(PivotValue { source_col: "Sales".into(), name: "Sum of Sales".into(), ..PivotValue::default() });
+        p.show_values_row = false;
+    }
+    let parts = unzip(&write_xlsx(&wb).unwrap());
+    let t3 = String::from_utf8(parts.get("xl/pivotTables/pivotTable3.xml").unwrap().clone()).unwrap();
+    assert!(t3.contains("firstHeaderRow=\"0\""), "{t3}");
+    assert!(t3.contains("<x14:pivotTableDefinition hideValuesRow=\"1\"/>"), "{t3}");
+}
+
 const SIMPLE_TABLE: &str = r#"<pivotTableDefinition name="Sales"><location ref="C1:D4"/><pivotFields><pivotField axis="axisRow"><items><item x="0"/><item t="default"/></items></pivotField><pivotField dataField="1"/></pivotFields><rowFields><field x="0"/></rowFields><dataFields><dataField name="Total" fld="1"/></dataFields></pivotTableDefinition>"#;
 const CACHE_PART: &str = "xl/pivotCache/pivotCacheDefinition1.xml";
 
@@ -860,7 +955,7 @@ fn two_value_fields_without_columns_hide_the_values_row() {
     });
     let t = &two["xl/pivotTables/pivotTable1.xml"];
     assert!(t.contains("firstHeaderRow=\"0\" firstDataRow=\"1\""), "{t}");
-    assert!(t.contains("<x14:pivotTableDefinition hideValuesRow=\"1\"/>"), "{t}");
+    assert!(!t.contains("hideValuesRow"), "{t}");
     let one = small_pivot(&cols, |p| {
         p.rows = vec![field("Region")];
         p.values = vec![value("Sales")];
@@ -868,4 +963,332 @@ fn two_value_fields_without_columns_hide_the_values_row() {
     let t = &one["xl/pivotTables/pivotTable1.xml"];
     assert!(t.contains("firstHeaderRow=\"1\""), "{t}");
     assert!(!t.contains("hideValuesRow"), "{t}");
+
+    let mut wb = workbook();
+    let p = &mut wb.sheet_mut(1).unwrap().pivots[2];
+    p.filters.clear();
+    p.layout = PivotLayout::Outline;
+    p.show_headers = true;
+    p.show_values_row = true;
+    p.values.push(value("Sales"));
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert!(back.sheet(1).unwrap().pivots[2].show_values_row);
+}
+
+/// The "Trend" pivot of [`workbook`] with `values` as its value fields, written; returns the file
+/// and its PivotTable and cache parts.
+fn trend_with(values: impl FnOnce(&PivotValue) -> Vec<PivotValue>) -> (Vec<u8>, String, String) {
+    let mut wb = workbook();
+    let pivot = wb.sheet_mut(1).unwrap().pivots.iter_mut().find(|p| p.name == "Trend").unwrap();
+    pivot.values = values(&pivot.values[0]);
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = unzip(&bytes);
+    let (path, table) = parts
+        .iter()
+        .filter(|(path, _)| path.starts_with("xl/pivotTables/pivotTable"))
+        .map(|(path, xml)| (path.clone(), String::from_utf8_lossy(xml).into_owned()))
+        .find(|(_, xml)| xml.contains("name=\"Trend\""))
+        .unwrap();
+    let n = path.trim_start_matches("xl/pivotTables/pivotTable").trim_end_matches(".xml");
+    let cache_part = format!("xl/pivotCache/pivotCacheDefinition{n}.xml");
+    let rels = String::from_utf8_lossy(&parts[&format!("xl/pivotTables/_rels/pivotTable{n}.xml.rels")]).into_owned();
+    assert!(rels.contains(&format!("../pivotCache/pivotCacheDefinition{n}.xml")), "{rels}");
+    let cache = String::from_utf8_lossy(&parts[&cache_part]).into_owned();
+    (bytes, table, cache)
+}
+
+fn trend_values(bytes: &[u8]) -> Vec<PivotValue> {
+    let (back, report) = read_xlsx(bytes).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.to_lowercase().contains("pivot")), "{:?}", report.warnings);
+    back.sheet(1).unwrap().pivots.iter().find(|p| p.name == "Trend").unwrap().values.clone()
+}
+
+const GC_DISTINCT: &str = "<ext uri=\"{80B1AD42-0C9F-45FF-B109-D57FB0F4F0B4}\" xmlns:gc=\"https://github.com/storytold/gridcraft/ns/pivot/2026\"><gc:summary func=\"distinctCount\"/></ext>";
+
+#[test]
+fn distinct_count_round_trips_through_a_gridcraft_extension() {
+    // The file format's subtotal list has no distinct count: the field is written as Count, which
+    // other readers use, with a GridCraft marker that brings Distinct Count back on open.
+    let (bytes, table, cache) =
+        trend_with(|v| vec![PivotValue { func: PivotFunc::DistinctCount, name: "Distinct Count of Sales".into(), ..v.clone() }]);
+    assert!(table.contains("<dataField name=\"Distinct Count of Sales\" fld=\"4\" subtotal=\"count\""), "{table}");
+    assert!(table.contains(&format!("<extLst>{GC_DISTINCT}</extLst></dataField>")), "{table}");
+    // A refresh on open would recompute it as Count in Excel, over the values on the sheet.
+    assert!(!cache.contains("refreshOnLoad"), "{cache}");
+    let values = trend_values(&bytes);
+    assert_eq!((values[0].func, values[0].name.as_str()), (PivotFunc::DistinctCount, "Distinct Count of Sales"));
+}
+
+#[test]
+fn rank_and_distinct_count_write_one_extension_each() {
+    let (bytes, table, _) = trend_with(|v| {
+        vec![PivotValue { func: PivotFunc::DistinctCount, show_as: PivotShowAs::Rank, name: "Rank of Distinct Sales".into(), ..v.clone() }]
+    });
+    let rank = "<ext uri=\"{E15A36E0-9728-4e99-A89B-3F7291B0FE68}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:dataField pivotShowAs=\"rankDescending\"/></ext>";
+    assert!(table.contains(&format!("<extLst>{rank}{GC_DISTINCT}</extLst></dataField>")), "{table}");
+    let values = trend_values(&bytes);
+    assert_eq!((values[0].func, values[0].show_as), (PivotFunc::DistinctCount, PivotShowAs::Rank));
+}
+
+#[test]
+fn count_without_the_gridcraft_extension_reads_as_count() {
+    // Plain `subtotal="count"`, as Excel writes it, stays Count; so does a stale marker on a field
+    // whose function was changed to something else.
+    let (bytes, table, cache) = trend_with(|v| vec![PivotValue { func: PivotFunc::Count, name: "Count of Sales".into(), ..v.clone() }]);
+    assert!(!table.contains("extLst"), "{table}");
+    assert!(cache.contains("refreshOnLoad=\"1\""), "{cache}");
+    assert_eq!(trend_values(&bytes)[0].func, PivotFunc::Count);
+    let marked = |subtotal: &str| {
+        format!(
+            r#"<pivotTableDefinition name="P" cacheId="1"><location ref="C1:D4"/><pivotFields><pivotField/><pivotField dataField="1"/></pivotFields><dataFields><dataField name="V" fld="1"{subtotal}><extLst>{GC_DISTINCT}</extLst></dataField></dataFields></pivotTableDefinition>"#
+        )
+    };
+    let func = |table: &str| read_xlsx(&with_pivot(table, Some(GOOD_CACHE))).unwrap().0.sheet(0).unwrap().pivots[0].values[0].func;
+    assert_eq!(func(&marked(" subtotal=\"count\"")), PivotFunc::DistinctCount);
+    assert_eq!(func(&marked("")), PivotFunc::Sum);
+    assert_eq!(func(&marked(" subtotal=\"max\"")), PivotFunc::Max);
+}
+
+#[test]
+fn trimmed_pivot_field_finds_its_header_with_spaces() {
+    // The report names `Region`; the source header is `Region ` (#1447). The field stays an axis.
+    let axes = |wb: &Workbook| {
+        let parts = unzip(&write_xlsx(wb).unwrap());
+        let t1 = String::from_utf8(parts.get("xl/pivotTables/pivotTable1.xml").unwrap().clone()).unwrap();
+        (axis_xs(&t1, "rowFields"), axis_xs(&t1, "colFields"))
+    };
+    let plain = workbook();
+    let mut spaced = workbook();
+    spaced.sheet_mut(0).unwrap().cells.set(at("A1"), Cell::value(Value::text("Region ")));
+    let want = axes(&plain);
+    assert!(!want.0.is_empty(), "the first PivotTable has row fields");
+    assert_eq!(axes(&spaced), want);
+
+    // The same goes for a value field and a report filter: `Sales` finds the header `Sales `.
+    let table = |wb: &Workbook| {
+        let parts = unzip(&write_xlsx(wb).unwrap());
+        String::from_utf8(parts.get("xl/pivotTables/pivotTable1.xml").unwrap().clone()).unwrap()
+    };
+    let headers = ["Region", "Product", "Date", "Units", "Sales", "Channel"];
+    let mut padded = workbook();
+    for (c, h) in headers.iter().enumerate() {
+        padded.sheet_mut(0).unwrap().cells.set(CellRef::new(0, c as u32), Cell::value(Value::text(format!("{h} "))));
+    }
+    assert_eq!(table(&padded), table(&plain));
+}
+
+/// A pivot (rows Region filtered to East, sum of Amount) whose stored cache names are `cached`
+/// over source `columns`.
+fn workbook_with_cached_names(columns: &[(&str, Vec<Value>)], cached: &[&str]) -> Workbook {
+    let mut wb = Workbook::new();
+    let data = wb.sheet_mut(0).unwrap();
+    data.name = "Data".into();
+    for (c, (h, vals)) in columns.iter().enumerate() {
+        data.cells.set(CellRef::new(0, c as u32), Cell::value(Value::text(*h)));
+        for (r, v) in vals.iter().enumerate() {
+            data.cells.set(CellRef::new(r as u32 + 1, c as u32), Cell::value(v.clone()));
+        }
+    }
+    let last = gridcraft_core::col_to_letters(columns.len() as u32 - 1);
+    let mut report = Sheet::new("Report");
+    report.pivots = vec![PivotTable {
+        id: 1,
+        name: "PT".into(),
+        source: format!("Data!$A$1:${last}$3"),
+        anchor: at("A1"),
+        rows: vec![field("Region")],
+        values: vec![PivotValue { source_col: "Amount".into(), func: PivotFunc::Sum, name: "Sum of Amount".into(), ..PivotValue::default() }],
+        filters: vec![PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into()]) }],
+        last_range: Some(rr("A1:B3")),
+        cache_fields: cached.iter().map(|s| (*s).to_string()).collect(),
+        ..PivotTable::default()
+    }];
+    wb.sheets.push(Arc::new(report));
+    wb
+}
+
+/// Saves [`workbook_with_cached_names`] without a refresh and reads the pivot back.
+fn reopen_with_cached_names(columns: &[(&str, Vec<Value>)], cached: &[&str]) -> PivotTable {
+    let (back, _) = read_xlsx(&write_xlsx(&workbook_with_cached_names(columns, cached)).unwrap()).unwrap();
+    back.sheet(1).unwrap().pivots[0].clone()
+}
+
+fn region_values() -> Vec<Value> {
+    vec![Value::text("East"), Value::text("West")]
+}
+fn amount_values() -> Vec<Value> {
+    vec![Value::number(10.0), Value::number(20.0)]
+}
+fn note_values() -> Vec<Value> {
+    vec![Value::text("a"), Value::text("b")]
+}
+
+/// #3739: stored cache names follow each column by header, and keep a renamed header's old name.
+#[test]
+fn saving_before_refresh_matches_cached_names_by_header() {
+    let east = Some(vec!["East".to_string()]);
+    // Loaded names are the cache fields.
+    let pt = reopen_with_cached_names(&[("Region", region_values()), ("Amount", amount_values())], &[]);
+    assert_eq!(pt.cache_fields, ["Region", "Amount"]);
+    // A renamed header keeps its cached name, so the value field survives.
+    let pt = reopen_with_cached_names(&[("Region", region_values()), ("Net", amount_values())], &["Region", "Amount"]);
+    assert_eq!(pt.cache_fields, ["Region", "Amount"]);
+    assert_eq!(pt.values.len(), 1);
+    assert_eq!(pt.values[0].source_col, "Amount");
+    // Swapped columns keep their own names: the filter and value field stay bound.
+    let pt = reopen_with_cached_names(&[("Amount", amount_values()), ("Region", region_values())], &["Region", "Amount"]);
+    assert_eq!(pt.cache_fields, ["Amount", "Region"]);
+    assert_eq!(pt.filters.len(), 1, "{:?}", pt.filters);
+    assert_eq!(pt.filters[0].selected, east);
+    assert_eq!(pt.values[0].source_col, "Amount");
+    // A deleted column and a new one at the right, same width: the new header is used.
+    let pt =
+        reopen_with_cached_names(&[("Region", region_values()), ("Amount", amount_values()), ("Note", note_values())], &["ID", "Region", "Amount"]);
+    assert_eq!(pt.cache_fields, ["Region", "Amount", "Note"]);
+    assert_eq!(pt.filters.len(), 1, "{:?}", pt.filters);
+    assert_eq!(pt.filters[0].selected, east);
+    // A different width: the current headers are used.
+    let pt = reopen_with_cached_names(&[("Region", region_values()), ("Net", amount_values()), ("Note", note_values())], &["Region", "Amount"]);
+    assert_eq!(pt.cache_fields, ["Region", "Net", "Note"]);
+}
+
+/// Two columns renamed to the same header: the value field survives every save, not just the first.
+#[test]
+fn cached_names_are_stable_over_repeated_saves_with_equal_headers() {
+    let mut wb =
+        workbook_with_cached_names(&[("Net", amount_values()), ("Net", note_values()), ("Region", region_values())], &["Amount", "Region", "Region"]);
+    for save in 1..=3 {
+        wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        let pt = &wb.sheet(1).unwrap().pivots[0];
+        assert_eq!(pt.values.len(), 1, "save {save}: {:?}", pt.cache_fields);
+        assert_eq!(pt.values[0].source_col, "Amount", "save {save}");
+    }
+    assert_eq!(cached_names(&wb.sheet(1).unwrap().pivots[0].cache_fields), ["Amount", "Region", "Region2"]);
+    // Equal headers next to one that looks like a numbered copy keep the names a refresh gives.
+    let names = ["Region", "Region2", "Region22", "Amount"];
+    let columns = [("Region", region_values()), ("Region", note_values()), ("Region2", note_values()), ("Amount", amount_values())];
+    let pt = reopen_with_cached_names(&columns, &["Region", "Region", "Region2", "Amount"]);
+    assert_eq!(cached_names(&pt.cache_fields), names);
+    // A file may repeat a cache name: it reads as a repeated header, and only one column takes it.
+    let pt = reopen_with_cached_names(&[("Net", amount_values()), ("Note", note_values())], &["Amount", "Amount"]);
+    assert_eq!(cached_names(&pt.cache_fields), ["Amount", "Amount2"]);
+}
+
+/// The cache field names a save writes for source columns headed `headers`, and the header texts
+/// read back.
+fn saved(headers: &[&str], cached: &[&str]) -> (Vec<String>, Vec<String>) {
+    let columns: Vec<_> = headers.iter().map(|h| (*h, amount_values())).collect();
+    let texts = reopen_with_cached_names(&columns, cached).cache_fields;
+    (cached_names(&texts), texts)
+}
+
+/// The cache field names a save writes for source columns headed `headers`.
+fn saved_names(headers: &[&str], cached: &[&str]) -> Vec<String> {
+    saved(headers, cached).0
+}
+
+/// A header that really ends in a number is no numbered copy: with `Amount2` renamed and `Amount`
+/// moved into its place, `Amount` stays on its own column and `Amount2` goes with the renamed one,
+/// while a real copy of a repeated `Amount` keeps its number.
+#[test]
+fn a_header_ending_in_a_number_is_not_taken_for_a_numbered_copy() {
+    let headers = ["Net", "Amount", "Region"];
+    assert_eq!(saved_names(&headers, &["Amount", "Amount2", "Region"]), ["Amount2", "Amount", "Region"]);
+    assert_eq!(saved_names(&headers, &["Amount", "Amount", "Region"]), ["Amount", "Amount2", "Region"]);
+    // Read back, a copy is still known for one, also over the next save.
+    let (names, texts) = saved(&headers, &["Amount", "Amount", "Region"]);
+    assert_eq!(texts, ["Amount", "Amount", "Region"]);
+    assert_eq!(saved_names(&headers, &texts.iter().map(String::as_str).collect::<Vec<_>>()), names);
+}
+
+/// A header is matched itself, never by a number added to tell equal headers apart: two headers
+/// renamed to `Net` beside a real `Net2` leave every value field on its own column.
+#[test]
+fn a_numbered_copy_does_not_take_another_columns_cached_name() {
+    let columns = [("Net", amount_values()), ("Net", amount_values()), ("Net2", amount_values()), ("Region", region_values())];
+    let names = ["Amount", "Note", "Net2", "Region"];
+    let mut wb = workbook_with_cached_names(&columns, &names);
+    let value = |c: &str| PivotValue { source_col: c.into(), name: format!("Sum of {c}"), ..PivotValue::default() };
+    Arc::make_mut(&mut wb.sheets[1]).pivots[0].values = vec![value("Note"), value("Net2")];
+    for save in 1..=3 {
+        wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        let pt = &wb.sheet(1).unwrap().pivots[0];
+        assert_eq!(pt.cache_fields, names, "save {save}");
+        assert_eq!(pt.values.iter().map(|v| v.source_col.as_str()).collect::<Vec<_>>(), ["Note", "Net2"], "save {save}");
+    }
+}
+
+/// A copy whose lower-numbered sibling is gone (`B3` with no `B2`) reads back as a header that
+/// really ends in a number, since the file can't tell them apart. The save after that still gives
+/// every cached name a column, so neither value field is dropped.
+#[test]
+fn a_numbered_copy_without_its_sibling_keeps_its_value_field_over_saves() {
+    let other = vec![Value::number(300.0), Value::number(400.0)];
+    let columns = [("Y", note_values()), ("X", amount_values()), ("A", region_values()), ("B", other)];
+    let mut wb = workbook_with_cached_names(&columns, &["A", "B", "B", "B"]);
+    let value = |c: &str| PivotValue { source_col: c.into(), name: format!("Sum of {c}"), ..PivotValue::default() };
+    Arc::make_mut(&mut wb.sheets[1]).pivots[0].values = vec![value("B"), value("B3")];
+    for save in 1..=3 {
+        wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        let pt = &wb.sheet(1).unwrap().pivots[0];
+        let mut fields: Vec<&str> = pt.values.iter().map(|v| v.source_col.as_str()).collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["B", "B3"], "save {save}: {:?}", pt.cache_fields);
+        let names = cached_names(&pt.cache_fields);
+        assert!(fields.iter().all(|f| names.iter().any(|n| n == f)), "save {save}: {names:?}");
+    }
+}
+
+/// Two `Net3` columns, the first renamed to `Net`: read back, the second is still known as a
+/// numbered copy, so the next save leaves both value fields on their own columns.
+#[test]
+fn a_numbered_copy_stays_one_after_a_renamed_header_is_read_back() {
+    let other = vec![Value::number(300.0), Value::number(400.0)];
+    let columns = [("Net", note_values()), ("Net", amount_values()), ("Net3", other), ("Region", region_values())];
+    let mut wb = workbook_with_cached_names(&columns, &["Net", "Net3", "Net3", "Region"]);
+    let value = |c: &str| PivotValue { source_col: c.into(), name: format!("Sum of {c}"), ..PivotValue::default() };
+    Arc::make_mut(&mut wb.sheets[1]).pivots[0].values = vec![value("Net3"), value("Net32")];
+    for save in 1..=3 {
+        wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        let pt = &wb.sheet(1).unwrap().pivots[0];
+        assert_eq!(cached_names(&pt.cache_fields), ["Net", "Net3", "Net32", "Region"], "save {save}");
+        assert_eq!(pt.values.iter().map(|v| v.source_col.as_str()).collect::<Vec<_>>(), ["Net3", "Net32"], "save {save}");
+    }
+}
+
+#[test]
+fn cached_names_stay_with_their_columns_among_equal_headers() {
+    // (headers now, cached header texts, names saved)
+    let cases: [(&[&str], &[&str], &[&str]); 11] = [
+        // Renamed: the first of three equal headers, one to its neighbour's header, one to a copy's.
+        (&["Gross", "Net", "Net"], &["Net", "Net", "Net"], &["Net", "Net2", "Net3"]),
+        (&["Net", "Net", "Region"], &["Amount", "Net", "Region"], &["Amount", "Net", "Region"]),
+        (&["Net", "Net", "Region"], &["Net2", "Net", "Region"], &["Net2", "Net", "Region"]),
+        // Moved, with equal headers and with a real header that looks like a copy.
+        (&["Region", "Net", "Net"], &["Net", "Net", "Region"], &["Region", "Net", "Net2"]),
+        (&["Net2", "Net"], &["Net", "Net2"], &["Net2", "Net"]),
+        (&["Region", "Net", "Net", "Net2"], &["Net", "Net", "Net2", "Region"], &["Region", "Net", "Net2", "Net22"]),
+        // A column added: a new name is never a cached one, which a field may still use.
+        (&["New", "Net", "Net", "Region"], &["Net", "Net", "Region"], &["New", "Net", "Net2", "Region"]),
+        (&["Net", "Net", "Region", "New"], &["Amount", "Note", "Net2"], &["Net", "Net3", "Region", "New"]),
+        // Spaces around a header, on either side, and two headers that differ only in them.
+        (&["Amount", "Region "], &["Region", "Amount"], &["Amount", "Region"]),
+        (&["Amount", "Region"], &["Region ", "Amount"], &["Amount", "Region "]),
+        (&["Net", "Net "], &["Net ", "Net"], &["Net", "Net "]),
+    ];
+    for (headers, cached, names) in cases {
+        let (first, texts) = saved(headers, cached);
+        assert_eq!(first, names, "{headers:?} over {cached:?}");
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        assert_eq!(saved_names(headers, &texts), names, "saved again: {headers:?} over {cached:?}");
+    }
+}
+
+/// A blank header has no name of its own: the column keeps the cached name at its position, and
+/// doesn't take one that belongs to a column elsewhere.
+#[test]
+fn a_blank_header_keeps_the_cached_name_at_its_position() {
+    assert_eq!(saved_names(&["Region", ""], &["Region", "Amount"]), ["Region", "Amount"]);
+    assert_eq!(saved_names(&["Net", ""], &["Column2", "Region"]), ["Column2", "Region"]);
+    assert_eq!(saved_names(&["Region", "", "New"], &["Region", "Column2"]), ["Region", "Column2", "New"]);
 }

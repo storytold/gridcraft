@@ -194,9 +194,13 @@ first", also when another command runs it (stopping Record Actions saves a scrip
 `macro.check`, whose dry run runs the macro's steps. Other
 workbooks stay editable. The person may look around between steps: before the next step runs, the
 debugger puts the active sheet and the selection back where the run left them, so the run goes on
-as `macro.run` would run it. A zoom change made meanwhile is part of the run, and is undone with
-it. Stop Action rolls the run back and ends it, and its answer names the macro. The debugger runs
-on its own, never as a step of a script or macro, and is never recorded.
+as `macro.run` would run it. A sheet zoom change made meanwhile is part of the run, and is undone
+with it. The default zoom for new workbooks (`view.defaultZoom`) is an application preference, not
+part of the workbook: when the run is discarded (stopped without keeping it, failed, rolled back
+or ended by closing its workbook), the preference goes back to what it was before the run, except
+that a value the person chose while the run was paused, even the same one, stays. Stop Action
+rolls the run back and ends it, and its answer names the macro. The debugger runs on its own,
+never as a step of a script or macro, and is never recorded.
 
 ## Recording
 
