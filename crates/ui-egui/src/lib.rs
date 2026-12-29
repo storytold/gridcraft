@@ -294,13 +294,18 @@ pub struct SheetApp {
     /// (`control::poll_agents`).
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_input: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
-    /// Workbooks an agent changed since they were last saved, with that agent's folders: AutoSave
-    /// writes them only inside those folders (`autosave`).
+    /// Workbooks an agent changed directly since they were last saved, with that agent's folders:
+    /// AutoSave writes them only inside those folders (`autosave`).
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_changed: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    /// Documents whose data model an agent changed (including a model published into the
+    /// workbook), with that agent's folders, kept separately from direct workbook changes so
+    /// releasing unreachable model attribution does not remove direct workbook confinement.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_model_roots: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     /// Documents whose bound session data model an agent changed, by the model generation that
-    /// was edited. Their workbook may not be dirty yet, so `agent_changed` keeps the provenance
-    /// until a later Apply publishes the model.
+    /// was edited. Their workbook may not be dirty yet, so `agent_model_roots` keeps the
+    /// provenance until a later Apply publishes the model.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_model_changed: std::collections::HashMap<u64, u64>,
     /// Documents whose agent model edits have been published into the workbook by Apply, with a

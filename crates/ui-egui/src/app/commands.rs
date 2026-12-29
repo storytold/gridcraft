@@ -32,7 +32,7 @@ impl SheetApp {
                 if let Some(uid) = self.session.dax_model_binding
                     && self.session.documents().iter().any(|d| d.uid == uid)
                 {
-                    self.agent_changed.insert(uid, roots.clone());
+                    self.agent_model_roots.insert(uid, roots.clone());
                     self.agent_model_changed.insert(uid, self.session.dax_model_generation());
                     self.agent_model_published.remove(&uid);
                     self.agent_model_pending = None;

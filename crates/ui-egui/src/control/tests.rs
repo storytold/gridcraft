@@ -1570,7 +1570,7 @@ mod agent_writes {
         }
         {
             let app = h.state();
-            assert!(app.agent_changed.contains_key(&uid), "the rendered Add keeps the agent's write confinement");
+            assert!(app.agent_model_roots.contains_key(&uid), "the rendered Add keeps the agent's write confinement");
             assert!(app.agent_model_changed.contains_key(&uid), "the model change is attributed to the agent");
             assert!(!app.agent_dialog_roots.contains_key(&dialog_id), "the committed dialog's roots are consumed");
         }
@@ -1645,7 +1645,10 @@ mod agent_writes {
         app.run("dataModel.load", json!({"json": r#"{"tables":[],"relationships":[],"measures":[]}"#})).unwrap();
         assert!(!app.agent_model_changed.contains_key(&uid), "unpublished attribution for the replaced model is dropped");
         assert!(app.agent_model_published.contains_key(&uid), "the publication restorable from redo keeps its marker");
-        assert!(app.agent_changed.contains_key(&uid), "the publication restorable from redo keeps its write roots");
+        assert!(app.agent_model_roots.contains_key(&uid), "the publication restorable from redo keeps its write roots");
+        app.logic(&egui::Context::default());
+        assert!(app.agent_model_published.contains_key(&uid), "a logic frame keeps the restorable publication marker");
+        assert!(app.agent_model_roots.contains_key(&uid), "a logic frame keeps the restorable publication's write roots");
         app.run("edit.redo", json!({})).unwrap();
         assert!(app.session.active().unwrap().is_dirty(), "Redo restores the unsaved published workbook");
         app.ui.autosave = true;
@@ -1653,6 +1656,50 @@ mod agent_writes {
         app.logic(&egui::Context::default());
         assert_eq!(std::fs::read(&outside).unwrap(), baseline, "AutoSave wrote a redo-restored publication outside the agent write root");
         assert!(app.session.active().unwrap().is_dirty());
+    }
+
+    #[test]
+    fn apply_undo_replacement_user_edit_releases_unreachable_publication() {
+        let dir = temp("redo-cleared");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = dir.join("person.xlsx");
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session
+            .execute(
+                "dataModel.load",
+                json!({"json": r#"{
+                    "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10],["West",20]]}],
+                    "relationships": [],
+                    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+                }"#}),
+            )
+            .unwrap();
+        let uid = session.active().unwrap().uid;
+        session.dax_model_binding = Some(uid);
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.run("file.saveAs", json!({"path": outside.to_string_lossy()})).unwrap();
+        let baseline = std::fs::read(&outside).unwrap();
+        let before = app.session.dax_model_revision();
+        app.session.run("dataModel.addMeasure", json!({"name":"Extra","formula":"SUM(Sales[Amount]) * 2","table":"Sales"})).unwrap();
+        super::super::mark_model_changes(&mut app, before, &roots);
+        app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"]})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("dataModel.load", json!({"json": r#"{"tables":[],"relationships":[],"measures":[]}"#})).unwrap();
+        assert!(app.agent_model_published.contains_key(&uid));
+        assert!(app.agent_model_roots.contains_key(&uid));
+        app.run("cell.set", json!({"cell":"A1","input":"mine"})).unwrap();
+        assert!(app.session.active().unwrap().is_dirty());
+        assert!(!app.agent_model_published.contains_key(&uid), "the user's edit cleared the only restorable publication");
+        assert!(!app.agent_model_roots.contains_key(&uid), "the unreachable publication's model roots are released");
+        assert!(app.agent_changed.is_empty(), "no direct agent workbook roots remain");
+        app.ui.autosave = true;
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&egui::Context::default());
+        assert_ne!(std::fs::read(&outside).unwrap(), baseline, "the person's outside-root workbook saves successfully");
+        assert!(!app.session.active().unwrap().is_dirty());
     }
 
     #[test]
@@ -1675,12 +1722,13 @@ mod agent_writes {
         let before = app.session.dax_model_revision();
         app.session.run("dataModel.addMeasure", json!({"name":"Extra","formula":"MAX(Sales[Amount])","table":"Sales"})).unwrap();
         super::super::mark_model_changes(&mut app, before, &roots);
-        assert!(app.agent_changed.contains_key(&uid));
+        assert!(app.agent_model_roots.contains_key(&uid));
+        assert!(!app.agent_changed.contains_key(&uid), "model-only edits do not claim direct workbook roots");
         assert_eq!(app.agent_model_changed.get(&uid), Some(&app.session.dax_model_generation()));
 
         app.run("dataModel.load", json!({"json": r#"{"tables":[],"relationships":[],"measures":[]}"#})).unwrap();
         assert!(!app.agent_model_changed.contains_key(&uid), "a replaced model drops model-only attribution");
-        assert!(!app.agent_changed.contains_key(&uid), "a clean workbook drops the model-only roots");
+        assert!(!app.agent_model_roots.contains_key(&uid), "a clean workbook drops the model-only roots");
 
         app.run("dataModel.load", json!({"json": model})).unwrap();
         app.session.dax_model_binding = Some(uid);
@@ -1689,9 +1737,11 @@ mod agent_writes {
         super::super::mark_model_changes(&mut app, before, &roots);
         app.run("cell.set", json!({"cell":"A1","input":"dirty"})).unwrap();
         assert!(app.session.active().unwrap().is_dirty());
+        app.agent_changed.insert(uid, roots.clone());
         app.run("dataModel.load", json!({"json": r#"{"tables":[],"relationships":[],"measures":[]}"#})).unwrap();
         assert!(!app.agent_model_changed.contains_key(&uid), "a replaced model drops model-only attribution");
-        assert!(app.agent_changed.contains_key(&uid), "a dirty workbook retains its unsaved-change roots");
+        assert!(!app.agent_model_roots.contains_key(&uid), "model-only roots drop independently of direct workbook roots");
+        assert!(app.agent_changed.contains_key(&uid), "a dirty workbook retains its direct unsaved-change roots");
     }
 
     #[test]
@@ -1724,12 +1774,13 @@ mod agent_writes {
         app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"]})).unwrap();
         assert!(app.session.active().unwrap().is_dirty());
         assert!(app.agent_model_published.contains_key(&uid));
+        assert!(app.agent_model_roots.contains_key(&uid));
 
         app.run("edit.undo", json!({})).unwrap();
         assert!(!app.session.active().unwrap().is_dirty(), "Undo restores the saved workbook");
         app.run("file.save", json!({})).unwrap();
         assert!(app.agent_model_changed.contains_key(&uid), "saving the reverted workbook must not release model attribution");
-        assert!(app.agent_changed.contains_key(&uid));
+        assert!(app.agent_model_roots.contains_key(&uid));
         assert!(app.agent_model_published.contains_key(&uid));
 
         app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"]})).unwrap();

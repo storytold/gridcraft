@@ -720,7 +720,7 @@ fn mark_model_changes(app: &mut SheetApp, before_revision: u64, roots: &std::syn
     if let Some(uid) = app.session.dax_model_binding
         && app.session.documents().iter().any(|d| d.uid == uid)
     {
-        app.agent_changed.insert(uid, roots.clone());
+        app.agent_model_roots.insert(uid, roots.clone());
         app.agent_model_changed.insert(uid, generation);
         app.agent_model_published.remove(&uid);
         app.agent_model_pending = None;
@@ -792,7 +792,7 @@ impl SheetApp {
             } else if let Some(uid) = self.session.dax_model_binding
                 && self.session.documents().iter().any(|d| d.uid == uid)
             {
-                self.agent_changed.insert(uid, roots);
+                self.agent_model_roots.insert(uid, roots);
                 self.agent_model_changed.insert(uid, generation);
                 self.agent_model_published.remove(&uid);
                 self.agent_model_pending = None;
@@ -801,20 +801,34 @@ impl SheetApp {
         let stale: Vec<u64> = self.agent_model_changed.iter().filter_map(|(&uid, &edited)| (edited != generation).then_some(uid)).collect();
         for uid in stale {
             self.agent_model_changed.remove(&uid);
-            // A published model state that Undo left in history can still be restored by Redo;
-            // keep its write roots while it is restorable, independently of unpublished edits to
-            // the replaced model.
-            let published = self.agent_model_published.get(&uid).copied().filter(|&fingerprint| {
-                self.session.documents().iter().find(|d| d.uid == uid).is_some_and(|doc| workbook_can_restore_fingerprint(doc, fingerprint))
-            });
-            if published.is_none() {
-                self.agent_model_published.remove(&uid);
-            }
-            let dirty = self.session.documents().iter().any(|d| d.uid == uid && d.is_dirty());
-            if !dirty && published.is_none() {
-                self.agent_changed.remove(&uid);
-            }
         }
+        // A published model state that Undo left in history can still be restored by Redo; keep
+        // its write roots while it is restorable, independently of unpublished edits to the
+        // replaced model, and release them once history can no longer reach it.
+        self.revalidate_model_attribution();
+    }
+
+    /// Drops published-model markers once their published workbook is no longer the current
+    /// state or restorable from undo/redo history, and keeps `agent_model_roots` only while a
+    /// model attribution remains. Direct workbook confinement in `agent_changed` is untouched.
+    pub(crate) fn revalidate_model_attribution(&mut self) {
+        let stale: Vec<u64> = self
+            .agent_model_published
+            .iter()
+            .filter_map(|(&uid, &fingerprint)| {
+                let restorable =
+                    self.session.documents().iter().find(|d| d.uid == uid).is_some_and(|doc| workbook_can_restore_fingerprint(doc, fingerprint));
+                (!restorable).then_some(uid)
+            })
+            .collect();
+        for uid in stale {
+            self.agent_model_published.remove(&uid);
+        }
+        let session = &self.session;
+        let model_changed = &self.agent_model_changed;
+        let published = &self.agent_model_published;
+        self.agent_model_roots
+            .retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid) && (model_changed.contains_key(uid) || published.contains_key(uid)));
     }
 
     /// Releases agent ownership once the saved workbook actually contains the published model
@@ -831,12 +845,12 @@ impl SheetApp {
         for uid in saved {
             self.agent_model_published.remove(&uid);
             self.agent_model_changed.remove(&uid);
+            self.agent_model_roots.remove(&uid);
             self.agent_changed.remove(&uid);
         }
+        self.revalidate_model_attribution();
         let session = &self.session;
-        self.agent_model_published.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid));
-        let model_changed = &self.agent_model_changed;
-        self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && (d.is_dirty() || model_changed.contains_key(uid))));
+        self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && d.is_dirty()));
     }
 }
 

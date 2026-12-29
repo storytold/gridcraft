@@ -116,10 +116,9 @@ impl SheetApp {
         // A workbook saved since an agent changed it is the person's again.
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.revalidate_model_attribution();
             let session = &self.session;
-            let model_changed = &self.agent_model_changed;
-            self.agent_changed
-                .retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && (d.is_dirty() || model_changed.contains_key(uid))));
+            self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && d.is_dirty()));
             self.agent_model_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid));
         }
         if !(self.ui.autosave && dirty_xlsx) {
@@ -147,7 +146,8 @@ impl SheetApp {
             // the person opened elsewhere waits for the person's own Save).
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let roots = self.session.active().and_then(|d| self.agent_changed.get(&d.uid).cloned());
+                let roots =
+                    self.session.active().and_then(|d| self.agent_changed.get(&d.uid).or_else(|| self.agent_model_roots.get(&d.uid)).cloned());
                 let saved = {
                     let session = &mut self.session;
                     gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})))

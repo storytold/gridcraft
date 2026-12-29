@@ -297,6 +297,21 @@ fn variance_handles_alternating_large_and_tiny_residuals() {
                 columns: vec![column("Value", "Double")],
                 rows: vec![vec![Scalar::Decimal(0.0)], vec![Scalar::Decimal(3e-162)]],
             },
+            ModelTable {
+                name: "Huge".into(),
+                columns: vec![column("Value", "Double")],
+                rows: vec![vec![Scalar::Decimal(0.0)], vec![Scalar::Decimal(1e200)]],
+            },
+            ModelTable {
+                name: "Opposite".into(),
+                columns: vec![column("Value", "Double")],
+                rows: vec![vec![Scalar::Decimal(-1e308)], vec![Scalar::Decimal(1e308)]],
+            },
+            ModelTable {
+                name: "Extreme".into(),
+                columns: vec![column("Value", "Double")],
+                rows: vec![vec![Scalar::Decimal(-1.7e308)], vec![Scalar::Decimal(1.7e308)]],
+            },
         ],
         relationships: vec![],
         measures: vec![],
@@ -312,14 +327,42 @@ fn variance_handles_alternating_large_and_tiny_residuals() {
         }
     }
     let tiny_variance = Scalar::Decimal(5e-324_f64);
-    let tiny_stddev = Scalar::Decimal((5e-324_f64).sqrt());
-    for (expression, expected) in [
-        ("VAR.S(Tiny[Value])", &tiny_variance),
-        ("VARX.S(Tiny, Tiny[Value])", &tiny_variance),
-        ("STDEV.S(Tiny[Value])", &tiny_stddev),
-        ("STDEVX.S(Tiny, Tiny[Value])", &tiny_stddev),
-    ] {
-        assert_eq!(&eval_in_model(&model, expression).expect(expression), expected, "{expression}");
+    for expression in ["VAR.S(Tiny[Value])", "VARX.S(Tiny, Tiny[Value])"] {
+        assert_eq!(eval_in_model(&model, expression).expect(expression), tiny_variance, "{expression}");
+    }
+    let assert_relative =
+        |expression: &str, expected: f64| match eval_in_model(&model, expression).unwrap_or_else(|error| panic!("{expression}: {error}")) {
+            Scalar::Decimal(value) => {
+                assert!(value.is_finite(), "{expression}: {value}");
+                assert!((value - expected).abs() <= expected.abs() * 1e-12, "{expression}: {value} should match {expected}");
+            }
+            other => panic!("{expression}: expected a decimal, got {other:?}"),
+        };
+    let tiny_stddev = 2f64.sqrt() * 1.5e-162;
+    assert_relative("STDEV.S(Tiny[Value])", tiny_stddev);
+    assert_relative("STDEVX.S(Tiny, Tiny[Value])", tiny_stddev);
+    // [0, 1e200]: the variance (2.5e399) is not representable, but STDEV.P (5e199) is.
+    for expression in ["VAR.P(Huge[Value])", "VARX.P(Huge, Huge[Value])"] {
+        assert!(eval_in_model(&model, expression).is_err(), "{expression} should reject an unrepresentable variance");
+    }
+    assert_relative("STDEV.P(Huge[Value])", 5e199);
+    assert_relative("STDEVX.P(Huge, Huge[Value])", 5e199);
+    assert_relative("STDEV.S(Huge[Value])", 2f64.sqrt() * 5e199);
+    assert_relative("STDEVX.S(Huge, Huge[Value])", 2f64.sqrt() * 5e199);
+    // Opposite near-maximum observations overflow a direct subtraction; both standard deviations
+    // of [-1e308, 1e308] are representable.
+    for expression in ["VAR.P(Opposite[Value])", "VARX.P(Opposite, Opposite[Value])"] {
+        assert!(eval_in_model(&model, expression).is_err(), "{expression} should reject an unrepresentable variance");
+    }
+    assert_relative("STDEV.P(Opposite[Value])", 1e308);
+    assert_relative("STDEVX.P(Opposite, Opposite[Value])", 1e308);
+    assert_relative("STDEV.S(Opposite[Value])", 2f64.sqrt() * 1e308);
+    assert_relative("STDEVX.S(Opposite, Opposite[Value])", 2f64.sqrt() * 1e308);
+    for expression in ["STDEV.P(Extreme[Value])", "STDEVX.P(Extreme, Extreme[Value])"] {
+        assert_relative(expression, 1.7e308);
+    }
+    for expression in ["STDEV.S(Extreme[Value])", "STDEVX.S(Extreme, Extreme[Value])", "VAR.P(Extreme[Value])", "VARX.P(Extreme, Extreme[Value])"] {
+        assert!(eval_in_model(&model, expression).is_err(), "{expression} should reject an unrepresentable result");
     }
 }
 

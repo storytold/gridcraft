@@ -55,6 +55,8 @@ impl SheetApp {
             #[cfg(not(target_arch = "wasm32"))]
             agent_changed: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            agent_model_roots: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             agent_model_changed: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             agent_model_published: Default::default(),

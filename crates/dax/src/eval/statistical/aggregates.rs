@@ -383,33 +383,76 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 return Err(EvalError::new(format!("{name} requires at least two non-blank numeric values")));
             }
             let count = numbers.len() as f64;
-            // Center before scaling: subtracting close large observations is exact (Sterbenz),
-            // while dividing them first loses the low bits that carry their difference.
-            let reference = numbers[0];
-            let mean = numbers.iter().map(|number| (number - reference) / count).sum::<f64>();
-            let residual = |number: &f64| (*number - reference) - mean;
-            let scale = numbers
-                .iter()
-                .map(|number| residual(number).abs())
-                .reduce(|left, right| if left.is_nan() || right.is_nan() { f64::NAN } else { left.max(right) })
-                .unwrap_or(0.0);
-            // Normalize the centered residuals before squaring so both the overflow boundary and
-            // tiny residuals keep their result; multiply by the scale in two steps to avoid an
-            // intermediate underflow.
-            let variance = if scale == 0.0 {
-                0.0
-            } else {
-                let sum_squares: f64 = numbers
+            let max_abs = |values: &[f64], map: &dyn Fn(&f64) -> f64| {
+                values
                     .iter()
-                    .map(|number| {
-                        let scaled = residual(number) / scale;
-                        scaled * scaled
-                    })
-                    .sum();
-                let normalized = if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count };
-                if normalized == 0.0 { 0.0 } else { normalized * scale * scale }
+                    .map(|value| map(value).abs())
+                    .reduce(|left, right| if left.is_nan() || right.is_nan() { f64::NAN } else { left.max(right) })
+                    .unwrap_or(0.0)
             };
-            let result = if statistic.standard_deviation() { variance.sqrt() } else { variance };
+            // Center before scaling: subtracting close large observations is exact (Sterbenz),
+            // while dividing them first loses the low bits that carry their difference. Opposite
+            // near-maximum observations cannot be subtracted, so those fall back to an exact
+            // power-of-two scale in which the centered residuals remain finite.
+            let reference = numbers[0];
+            let centered_diff = |number: &f64| *number - reference;
+            let centered = numbers.iter().all(|number| centered_diff(number).is_finite());
+            let (normalized, residual_scale, unit) = if centered {
+                let mean = numbers.iter().map(|number| centered_diff(number) / count).sum::<f64>();
+                let residual = |number: &f64| centered_diff(number) - mean;
+                let scale = max_abs(&numbers, &|number| residual(number));
+                if scale == 0.0 {
+                    (0.0, scale, 1.0)
+                } else if scale.is_nan() {
+                    (f64::NAN, scale, 1.0)
+                } else {
+                    let sum_squares: f64 = numbers
+                        .iter()
+                        .map(|number| {
+                            let scaled = residual(number) / scale;
+                            scaled * scaled
+                        })
+                        .sum();
+                    let normalized = if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count };
+                    (normalized, scale, 1.0)
+                }
+            } else {
+                let magnitude = max_abs(&numbers, &|number| *number);
+                if !magnitude.is_finite() || magnitude == 0.0 {
+                    return Err(EvalError::new(format!("{name} result is not a finite number")));
+                }
+                // A power of two divides every binary64 value exactly.
+                let unit = 2f64.powi(magnitude.log2().floor() as i32);
+                let scaled_mean = numbers.iter().map(|number| (number / unit) / count).sum::<f64>();
+                let residual = |number: &f64| (number / unit) - scaled_mean;
+                let scale = max_abs(&numbers, &|number| residual(number));
+                if scale == 0.0 {
+                    (0.0, scale, unit)
+                } else if scale.is_nan() {
+                    (f64::NAN, scale, unit)
+                } else {
+                    let sum_squares: f64 = numbers
+                        .iter()
+                        .map(|number| {
+                            let scaled = residual(number) / scale;
+                            scaled * scaled
+                        })
+                        .sum();
+                    let normalized = if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count };
+                    (normalized, scale, unit)
+                }
+            };
+            let result = if normalized.is_nan() || residual_scale.is_nan() {
+                f64::NAN
+            } else if normalized == 0.0 || residual_scale == 0.0 {
+                0.0
+            } else if statistic.standard_deviation() {
+                // Take the square root before scaling so a representable standard deviation does
+                // not overflow through an unrepresentable variance.
+                (normalized.sqrt() * residual_scale) * unit
+            } else {
+                ((normalized * residual_scale) * residual_scale) * unit * unit
+            };
             if !result.is_finite() {
                 return Err(EvalError::new(format!("{name} result is not a finite number")));
             }
