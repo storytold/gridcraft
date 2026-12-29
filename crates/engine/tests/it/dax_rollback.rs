@@ -760,22 +760,25 @@ fn a_joint_model_restore_keeps_a_later_permanent_measure() {
     }
 }
 
-/// A joint model restore keeps a dependent measure and restores its missing prerequisite
+/// A rollback snapshot does not drop a dependent measure another document added permanently
 /// (CodeRabbit, #3412).
 #[test]
 fn a_joint_model_restore_keeps_a_dependent_measure_with_its_prerequisite() {
     let base = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[{"name":"M","formula":"1","table":"T"}]}"#;
-    let removed = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[["bad"]]}],"relationships":[],"measures":[]}"#;
+    let changed = r#"{"tables":[{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[["bad"]]}],"relationships":[],"measures":[{"name":"M","formula":"1","table":"T"}]}"#;
     let mut s = Session::new();
     s.new_workbook();
     load(&mut s, base);
-    s.execute("dataModel.addMeasure", json!({"name": "Derived", "formula": "[M]", "table": "T"})).expect("permanent Derived measure");
     let g = s.group_begin("G").expect("group G");
-    load(&mut s, removed);
+    load(&mut s, changed);
+    s.new_workbook();
+    s.execute("dataModel.addMeasure", json!({"name": "Derived", "formula": "[M]", "table": "T"})).expect("permanent Derived measure");
+    assert_eq!(measure(&status(&mut s), "Derived")["formula"], json!("[M]"), "Derived exists before rollback");
     s.group_rollback(g).expect("roll back G");
     let state = status(&mut s);
-    assert_eq!(measure(&state, "M")["formula"], json!("1"), "the prerequisite came back: {state}");
+    assert_eq!(measure(&state, "M")["formula"], json!("1"), "the prerequisite stayed: {state}");
     assert_eq!(measure(&state, "Derived")["formula"], json!("[M]"), "the dependent measure stayed: {state}");
+    assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Derived"})).expect("evaluate Derived")["value"], json!(1));
 }
 
 /// A cycle-restored formula that already referenced an absent name in the accepted snapshot is

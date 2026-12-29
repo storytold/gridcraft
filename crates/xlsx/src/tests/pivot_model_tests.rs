@@ -1073,6 +1073,39 @@ fn connection_names_are_resolved_from_the_kept_connections_part() {
     assert!(!wb_xml.contains("connection=\"\""), "{wb_xml}");
 }
 
+#[test]
+fn a_connection_is_resolved_for_a_table_name_containing_a_bang() {
+    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\" type=\"5\"/><connection id=\"2\" name=\"WorksheetConnection_book.xlsx!Sales!2024\" type=\"102\"/></connections>";
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
+        parts: vec![gridcraft_model::PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut spec = spec();
+    spec.tables = vec![ModelPivotTable {
+        name: "Sales!2024".into(),
+        connection: String::new(),
+        columns: vec![column("Region", "Region", ModelPivotDataType::Text)],
+    }];
+    spec.relationships.clear();
+    spec.measures.clear();
+    spec.values.clear();
+    spec.filters.clear();
+    spec.row_fields = vec![field("Sales!2024", "Region")];
+    spec.row_members.clear();
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let wb_xml = text(&parts, "xl/workbook.xml");
+    assert!(wb_xml.contains("connection=\"WorksheetConnection_book.xlsx!Sales!2024\""), "{wb_xml}");
+}
+
 /// The workbook relationship of the model database.
 const MODEL_REL: &str =
     r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData" Target="model/item.data"/>"#;

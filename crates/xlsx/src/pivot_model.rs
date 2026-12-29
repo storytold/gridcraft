@@ -1518,7 +1518,15 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
         if !table.connection.trim().is_empty() {
             continue;
         }
-        if let Some(name) = by_suffix.get(&table.name) {
+        // A table name with `!` cannot be keyed by its last segment alone; keep the full-suffix
+        // lookup (and its first-match order) for those names.
+        let matched = if table.name.contains('!') {
+            let suffix = format!("!{}", table.name);
+            names.iter().find(|name| name.ends_with(&suffix))
+        } else {
+            by_suffix.get(&table.name)
+        };
+        if let Some(name) = matched {
             // The parser returns the XML-decoded name; `data_model_ext` escapes it once when it
             // writes the model-table attribute (CodeRabbit, #3412).
             table.connection = name.clone();
