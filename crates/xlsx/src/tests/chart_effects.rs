@@ -449,6 +449,64 @@ fn an_externally_restated_opacity_keeps_the_point_overlay_partial() {
 }
 
 #[test]
+fn a_fractionally_rounded_shadow_radius_keeps_the_point_overlay_partial() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    let labels = gridcraft_model::ChartDataLabels {
+        fill: ChartSurface {
+            effects: ChartEffects {
+                glow: Some(ChartGlow { color: Some([10, 20, 30, 255]), radius: Some(4.0), ..Default::default() }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        points: [(
+            0,
+            gridcraft_model::ChartPointLabels {
+                fill: ChartSurface {
+                    effects: ChartEffects { outer_shadow: Some(ChartShadow { blur: Some(1.2345), ..Default::default() }), ..Default::default() },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    ch.format.data_label_options = Some(labels);
+    let xml = write(&ch);
+    // 1.2345 pt is written as 15678 EMU (about 1.2344881 pt) and read back rounded.
+    assert!(xml.contains(r#"<a:outerShdw blurRad="15678">"#), "{xml}");
+    let back = read(&xml);
+    let options = back.format.data_label_options.as_ref().expect("label options");
+    assert!(options.fill.effects.glow.is_some(), "the chart-wide label glow survives: {xml}");
+    let label = options.points.get(&0).expect("point 0");
+    assert!(!label.fill.effects_explicit, "the rounded shadow keeps the partial overlay: {xml}");
+}
+
+#[test]
+fn an_option_owned_automatic_glow_keeps_its_colourless_ownership() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.data_label_options = Some(gridcraft_model::ChartDataLabels {
+        text: ChartTextFormat {
+            color: Some([10, 20, 30, 255]),
+            effects: ChartEffects { glow: Some(ChartGlow { radius: Some(4.0), ..Default::default() }), ..Default::default() },
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let xml = write(&ch);
+    let back = read(&xml);
+    let options = back.format.data_label_options.as_ref().expect("label options");
+    let glow = options.text.effects.glow.as_ref().expect("the option glow stays on the options");
+    assert_eq!(glow.radius, Some(4.0));
+    assert_eq!(glow.color, None, "the option glow keeps its automatic colour: {xml}");
+    assert!(back.format.text.get("data_labels").is_none_or(|role| role.effects.is_default()), "the role does not take the option glow: {xml}");
+}
+
+#[test]
 fn an_option_owned_effect_clear_keeps_the_underlying_role() {
     let mut ch = chart();
     ch.data_labels = true;

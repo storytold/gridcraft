@@ -1706,6 +1706,11 @@ pub(crate) fn with_pattern_theme<R>(theme: &gridcraft_model::Theme, f: impl FnOn
     out
 }
 
+/// The workbook theme active while reading charts (drawing import sets it).
+pub(crate) fn read_theme() -> gridcraft_model::Theme {
+    PATTERN_THEME.with(|slot| slot.borrow().clone())
+}
+
 /// Resolve a DrawingML colour and apply its luminance transforms against `theme`.
 fn resolved_dml_rgb(holder: &El, theme: &gridcraft_model::Theme) -> Option<[u8; 3]> {
     let rgb = dml_color(holder)?.resolve(theme)?;
@@ -2145,7 +2150,7 @@ pub(crate) fn reconcile_label_role(
         }
     }
     if !native.effects.is_default() {
-        if effective.effects != native.effects {
+        if !effects_equivalent(&effective.effects, &native.effects, effective.color) {
             role.effects = native.effects.clone();
             if let Some(options) = &mut options {
                 options.effects = gridcraft_model::ChartEffects::default();
@@ -2532,9 +2537,10 @@ fn reflection_xml(reflection: &ChartReflection) -> String {
 }
 
 /// Whether two effect lists state the same native result: omitted colours take the writer's
-/// fallback/default and full opacity may arrive either as an absent `a:alpha` or as 100%.
+/// fallback/default, full opacity may arrive either as an absent `a:alpha` or as 100%, and
+/// fractional values round to the writer's DrawingML units.
 fn effects_equivalent(a: &gridcraft_model::ChartEffects, b: &gridcraft_model::ChartEffects, fallback: Option<[u8; 4]>) -> bool {
-    comparable_effects(a, fallback) == comparable_effects(b, fallback)
+    effects_xml(&comparable_effects(a, fallback), fallback) == effects_xml(&comparable_effects(b, fallback), fallback)
 }
 
 /// Normalizes effect values that DrawingML can state in more than one visually equal way.

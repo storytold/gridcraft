@@ -108,7 +108,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     _ => None,
                 })
                 .or_else(|| sel.and_then(|el| el.path(&["spPr", "solidFill"])).and_then(crate::drawing::dml_color))
-                .filter(|c| *c != gridcraft_model::Color::Theme(4 + (idx % 6) as u8, 0));
+                .filter(|c| !is_automatic_series_color(idx, *c));
             let quartiles = sel
                 .and_then(|el| el.path(&["layoutPr", "statistics"]))
                 .and_then(|st| st.attr("quartileMethod"))
@@ -138,10 +138,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 .and_then(|st| st.attr("quartileMethod"))
                 .map(|m| if m == "inclusive" { QuartileMethod::Inclusive } else { QuartileMethod::Exclusive })
                 .unwrap_or(default_quartiles);
-            let color = sel
-                .path(&["spPr", "solidFill"])
-                .and_then(crate::drawing::dml_color)
-                .filter(|c| *c != gridcraft_model::Color::Theme(4 + (idx % 6) as u8, 0));
+            let color = sel.path(&["spPr", "solidFill"]).and_then(crate::drawing::dml_color).filter(|c| !is_automatic_series_color(idx, *c));
             series.push(Series {
                 quartiles,
                 name: sel.child("tx").and_then(chartex_text),
@@ -248,9 +245,9 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 }
                 let fill = surface.fill;
                 let series_color = series.get(i).and_then(|series| series.color.as_ref());
-                let automatic_accent = gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0);
                 let same_as_series = base_color.is_none()
-                    && (native_color.as_ref() == series_color || (series_color.is_none() && native_color.as_ref() == Some(&automatic_accent)))
+                    && (native_color.as_ref() == series_color
+                        || (series_color.is_none() && native_color.is_some_and(|color| is_automatic_series_color(i, color))))
                     && fill.is_none_or(|fill| fill[3] == 255)
                     && surface.gradient.is_none()
                     && surface.pattern.is_none();
@@ -518,6 +515,16 @@ fn accent(i: usize) -> String {
     format!("<a:schemeClr val=\"accent{}\"/>", i % 6 + 1)
 }
 
+/// Whether a native series colour is the automatic palette colour for series `idx`: the legacy
+/// theme accent slot or the tinted RGB the writer emits for it.
+fn is_automatic_series_color(idx: usize, color: gridcraft_model::Color) -> bool {
+    if color == gridcraft_model::Color::Theme(4 + (idx % 6) as u8, 0) {
+        return true;
+    }
+    let [r, g, b, _] = crate::chart::read_theme().series_color(idx);
+    color == gridcraft_model::Color::Rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b))
+}
+
 /// Records the series' own colour alongside every fill override, so a later import can tell the
 /// native override apart from the base series colour.
 fn stored_format(ch: &Chart) -> gridcraft_model::ChartFormat {
@@ -552,7 +559,12 @@ fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pare
     }
     // Fills are written out: they don't come from the style part. Waterfall decreases and
     // treemap/sunburst boxes get their own colours.
-    let color = ser.color.as_ref().and_then(|c| srgb(c, &wb.theme)).unwrap_or_else(|| accent(i));
+    let automatic = wb.theme.series_color(i);
+    let color = ser
+        .color
+        .as_ref()
+        .and_then(|c| srgb(c, &wb.theme))
+        .unwrap_or_else(|| format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"/>", automatic[0], automatic[1], automatic[2]));
     let custom_style = ch.format.series.get(&i);
     let custom_has_fill = custom_style.is_some_and(|style| style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some());
     let custom_effects = custom_style.is_some_and(|style| !style.effects.is_default());
@@ -582,8 +594,8 @@ fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pare
         if let Some(style) = custom_style {
             let mut xml = fill_xml(&color, ch.kind == ChartKind::BoxWhisker);
             // The glow and shadow follow the series' own colour when they do not name one;
-            // `Color::Auto` resolves to no colour, so it uses the renderer's series palette.
-            let fallback = ser.color.and_then(|c| c.resolve(&wb.theme)).map_or_else(|| wb.theme.series_color(i), |c| [c[0], c[1], c[2], 255]);
+            // `Color::Auto` resolves to no colour, so it shares the series fill's palette colour.
+            let fallback = ser.color.and_then(|c| c.resolve(&wb.theme)).map_or(automatic, |c| [c[0], c[1], c[2], 255]);
             let fx = crate::chart::effects_xml(&style.effects, Some(fallback));
             if !fx.is_empty() {
                 xml = xml.replace("</cx:spPr>", &format!("{fx}</cx:spPr>"));
@@ -1193,8 +1205,14 @@ mod quartile_tests {
         let rgb = wb.theme.series_color(6);
         let expected = format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"/>", rgb[0], rgb[1], rgb[2]);
         let series = xml.split("<cx:series").nth(7).expect("series index 6");
+        let fill = format!("<a:solidFill>{expected}</a:solidFill>");
+        assert!(series.contains(&fill), "series index 6 fill uses the tinted palette: {series}");
         let glow = series.split("<a:glow").nth(1).and_then(|rest| rest.split("</a:glow>").next()).expect("glow");
         assert!(glow.contains(&expected), "series index 6 glow uses the tinted accent: {glow}");
+        let round = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(round.series.len(), 7);
+        assert!(round.series[6].color.is_none(), "the tinted automatic fill stays automatic on reopen");
+        assert!(round.format.series.get(&6).and_then(|style| style.fill_color).is_none(), "no spurious fill override on reopen");
     }
 
     #[test]

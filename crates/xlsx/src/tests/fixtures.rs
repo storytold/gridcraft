@@ -628,7 +628,9 @@ fn chartex_parts_as_excel_expects_them() {
     let cx = part("xl/charts/chartEx1.xml");
     assert!(cx.contains("<cx:f>_xlchart.v1.2</cx:f>") && !cx.contains("Data!"), "{cx}");
     // Fills are spelled out, not left to the style part.
-    assert!(cx.contains(r#"<cx:spPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></cx:spPr>"#), "{cx}");
+    let [r, g, b, _] = wb.theme.series_color(0);
+    let automatic = format!("{r:02X}{g:02X}{b:02X}");
+    assert!(cx.contains(&format!(r#"<cx:spPr><a:solidFill><a:srgbClr val="{automatic}"/></a:solidFill></cx:spPr>"#)), "{cx}");
     assert!(cx.contains(r#"</cx:chart><cx:spPr><a:solidFill><a:schemeClr val="bg1"/>"#), "{cx}");
     let book = part("xl/workbook.xml");
     assert!(book.contains(r#"<definedName name="_xlchart.v1.1" hidden="1">Data!$B$2:$B$5</definedName>"#), "{book}");
