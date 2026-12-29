@@ -494,7 +494,10 @@ fn bracket_ident(name: &str) -> String {
     name.replace(']', "]]")
 }
 
-fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashMap<(String, String), usize>) {
+type FieldLocations = HashMap<(String, String), usize>;
+type PlannedFields = (Vec<Hierarchy>, Vec<CacheField>, FieldLocations);
+
+fn plan_fields(spec: &ModelPivotSpec) -> PlannedFields {
     let mut hierarchies = Vec::new();
     let mut by_column: HashMap<(String, String), usize> = HashMap::new();
     for table in &spec.tables {
@@ -1143,11 +1146,11 @@ fn used_connection_ids(xml: &str) -> BTreeSet<u32> {
 /// Decodes an XML part with its BOM/encoding (UTF-8, UTF-16LE or UTF-16BE) without losing it.
 fn decode_xml_part(data: &[u8]) -> Option<(String, u8)> {
     if let Some(rest) = data.strip_prefix(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = rest.chunks_exact(2).map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]])).collect();
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|chunk| u16::from_le_bytes(*chunk)).collect();
         return (rest.len() % 2 == 0).then(|| String::from_utf16(&units).ok().map(|text| (text, 1))).flatten();
     }
     if let Some(rest) = data.strip_prefix(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = rest.chunks_exact(2).map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]])).collect();
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|chunk| u16::from_be_bytes(*chunk)).collect();
         return (rest.len() % 2 == 0).then(|| String::from_utf16(&units).ok().map(|text| (text, 2))).flatten();
     }
     let rest = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);

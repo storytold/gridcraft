@@ -296,7 +296,11 @@ fn column_statistic(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, s
     // stays the fallback for models that cannot be stored faithfully (ragged or promoted
     // columns).
     let observations: Vec<StatValue> = if matches!(statistic, Statistic::Median) {
-        column_values(ev, column, ctx, name)?.iter().filter_map(StatValue::from_scalar).collect()
+        column_values(ev, column, ctx, name)?
+            .iter()
+            .filter(|value| !matches!(value, Scalar::Blank | Scalar::Boolean(_) | Scalar::String(_)))
+            .filter_map(StatValue::from_scalar)
+            .collect()
     } else {
         let numbers = match ev.storage_numeric_values(column, ctx) {
             Some(numbers) => numbers,
@@ -454,7 +458,10 @@ fn percentile_result(observations: &mut [StatValue], k: f64, exclusive: bool, na
     let upper_index = position.ceil() as usize;
     let lower = observations[lower_index];
     if lower_index == upper_index {
-        return Ok(scalar_from_stat(&lower));
+        return Ok(match lower {
+            StatValue::Blank => Scalar::Blank,
+            _ => Scalar::Decimal(lower.number()),
+        });
     }
     let upper = observations[upper_index.min(count - 1)];
     let fraction = position - position.floor();
