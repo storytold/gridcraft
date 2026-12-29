@@ -198,6 +198,8 @@ mod tests {
         assert_eq!(hidden_source["charts"][0]["series"][0]["preview"]["values"]["status"], json!("unavailable_sheet"));
         s.execute("sheet.unhide", json!({"sheet":"Other"})).unwrap();
         s.execute("sheet.activate", json!({"sheet":"Other"})).unwrap();
+        s.execute("cell.set", json!({"cell":"C2","input":"3"})).unwrap();
+        s.execute("cell.set", json!({"cell":"B2","input":"=C2*10"})).unwrap();
         s.execute("review.protectSheet", json!({})).unwrap();
         s.execute("sheet.activate", json!({"sheet":"Sheet1"})).unwrap();
         let protected_source = s.execute("chart.inspect", json!({"sheet":0,"id":17,"preview":true})).unwrap();
@@ -210,6 +212,31 @@ mod tests {
         assert_eq!(result["charts"][0]["title"], json!("Sales"));
         assert_eq!(result["charts"][0]["kind"], json!("ColumnClustered"));
         assert_eq!(result["charts"][0]["series"][0]["values"], json!("Other!$B$2:$B$3"));
+
+        // The reopened series still holds March's old result until we explicitly calculate.
+        reopened.execute("sheet.activate", json!({"sheet":"Other"})).unwrap();
+        reopened.execute("review.unprotectSheet", json!({})).unwrap();
+        reopened.execute("formulas.calculationOptions", json!({"mode":"manual"})).unwrap();
+        reopened.execute("cell.set", json!({"cell":"C2","input":"7"})).unwrap();
+        let march = gridcraft_core::CellRef::parse("B2").unwrap();
+        let wb = std::sync::Arc::clone(&reopened.doc().unwrap().wb);
+        assert_eq!(wb.active().unwrap().value(march), gridcraft_core::Value::Number(30.0));
+        let selection = reopened.doc().unwrap().selection.clone();
+        let history = reopened.execute("history.list", json!({})).unwrap();
+        let request = json!({"sheet":"Sheet1","id":result["charts"][0]["id"],"preview":true});
+        let preview = reopened.execute("chart.inspect", request.clone()).unwrap();
+        assert_eq!(preview["charts"][0]["series"][0]["preview"]["values"]["values"], json!([30.0, 40.0]));
+        let doc = reopened.doc().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&doc.wb, &wb));
+        assert_eq!(doc.wb.calc.mode, gridcraft_model::CalcMode::Manual);
+        assert_eq!(doc.wb.active().unwrap().value(march), gridcraft_core::Value::Number(30.0));
+        assert_eq!(doc.selection, selection);
+        assert_eq!(reopened.execute("history.list", json!({})).unwrap(), history);
+
+        reopened.execute("formulas.calculateNow", json!({})).unwrap();
+        assert_eq!(reopened.doc().unwrap().wb.active().unwrap().value(march), gridcraft_core::Value::Number(70.0));
+        let refreshed = reopened.execute("chart.inspect", request).unwrap();
+        assert_eq!(refreshed["charts"][0]["series"][0]["preview"]["values"]["values"], json!([70.0, 40.0]));
     }
 
     #[test]
