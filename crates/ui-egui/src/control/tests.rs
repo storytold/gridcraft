@@ -1613,6 +1613,49 @@ mod agent_writes {
     }
 
     #[test]
+    fn apply_undo_model_replacement_redo_and_autosave_stays_confined() {
+        let dir = temp("redo-autosave");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = dir.join("person.xlsx");
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session
+            .execute(
+                "dataModel.load",
+                json!({"json": r#"{
+                    "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10],["West",20]]}],
+                    "relationships": [],
+                    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+                }"#}),
+            )
+            .unwrap();
+        let uid = session.active().unwrap().uid;
+        session.dax_model_binding = Some(uid);
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.run("file.saveAs", json!({"path": outside.to_string_lossy()})).unwrap();
+        let baseline = std::fs::read(&outside).unwrap();
+        let before = app.session.dax_model_revision();
+        app.session.run("dataModel.addMeasure", json!({"name":"Extra","formula":"SUM(Sales[Amount]) * 2","table":"Sales"})).unwrap();
+        super::super::mark_model_changes(&mut app, before, &roots);
+        app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"]})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(!app.session.active().unwrap().is_dirty());
+        app.run("dataModel.load", json!({"json": r#"{"tables":[],"relationships":[],"measures":[]}"#})).unwrap();
+        assert!(!app.agent_model_changed.contains_key(&uid), "unpublished attribution for the replaced model is dropped");
+        assert!(app.agent_model_published.contains_key(&uid), "the publication restorable from redo keeps its marker");
+        assert!(app.agent_changed.contains_key(&uid), "the publication restorable from redo keeps its write roots");
+        app.run("edit.redo", json!({})).unwrap();
+        assert!(app.session.active().unwrap().is_dirty(), "Redo restores the unsaved published workbook");
+        app.ui.autosave = true;
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&egui::Context::default());
+        assert_eq!(std::fs::read(&outside).unwrap(), baseline, "AutoSave wrote a redo-restored publication outside the agent write root");
+        assert!(app.session.active().unwrap().is_dirty());
+    }
+
+    #[test]
     fn replacing_the_model_discards_bound_model_only_attribution() {
         let dir = temp("model-generation");
         let folder = dir.join("agents");

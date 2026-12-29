@@ -734,6 +734,12 @@ fn mark_model_changes(app: &mut SheetApp, before_revision: u64, roots: &std::syn
 /// published state: Undo restores earlier kept parts, and a Save of that reverted workbook must
 /// not discard attribution for the still-unsaved model content.
 #[cfg(not(target_arch = "wasm32"))]
+fn workbook_can_restore_fingerprint(doc: &gridcraft_engine::DocState, fingerprint: u64) -> bool {
+    workbook_preserved_fingerprint(&doc.wb) == fingerprint
+        || doc.undo.iter().chain(doc.redo.iter()).any(|entry| workbook_preserved_fingerprint(&entry.wb) == fingerprint)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn workbook_preserved_fingerprint(wb: &gridcraft_engine::model::Workbook) -> u64 {
     use std::hash::{Hash, Hasher};
     fn hash_rels(rels: &[gridcraft_engine::model::PreservedRel], hasher: &mut impl Hasher) {
@@ -795,9 +801,17 @@ impl SheetApp {
         let stale: Vec<u64> = self.agent_model_changed.iter().filter_map(|(&uid, &edited)| (edited != generation).then_some(uid)).collect();
         for uid in stale {
             self.agent_model_changed.remove(&uid);
-            self.agent_model_published.remove(&uid);
+            // A published model state that Undo left in history can still be restored by Redo;
+            // keep its write roots while it is restorable, independently of unpublished edits to
+            // the replaced model.
+            let published = self.agent_model_published.get(&uid).copied().filter(|&fingerprint| {
+                self.session.documents().iter().find(|d| d.uid == uid).is_some_and(|doc| workbook_can_restore_fingerprint(doc, fingerprint))
+            });
+            if published.is_none() {
+                self.agent_model_published.remove(&uid);
+            }
             let dirty = self.session.documents().iter().any(|d| d.uid == uid && d.is_dirty());
-            if !dirty {
+            if !dirty && published.is_none() {
                 self.agent_changed.remove(&uid);
             }
         }

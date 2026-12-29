@@ -393,17 +393,11 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 .map(|number| residual(number).abs())
                 .reduce(|left, right| if left.is_nan() || right.is_nan() { f64::NAN } else { left.max(right) })
                 .unwrap_or(0.0);
+            // Normalize the centered residuals before squaring so both the overflow boundary and
+            // tiny residuals keep their result; multiply by the scale in two steps to avoid an
+            // intermediate underflow.
             let variance = if scale == 0.0 {
                 0.0
-            } else if scale <= (f64::MAX / count).sqrt() {
-                let sum_squares: f64 = numbers
-                    .iter()
-                    .map(|number| {
-                        let value = residual(number);
-                        value * value
-                    })
-                    .sum();
-                if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count }
             } else {
                 let sum_squares: f64 = numbers
                     .iter()

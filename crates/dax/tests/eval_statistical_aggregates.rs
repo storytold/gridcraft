@@ -286,6 +286,44 @@ fn variance_preserves_small_differences_between_large_observations() {
 }
 
 #[test]
+fn variance_handles_alternating_large_and_tiny_residuals() {
+    let a = 2.998_076_996_061_238_4e153_f64;
+    let alternating: Vec<Vec<Scalar>> = (0..20).map(|index| vec![Scalar::Decimal(if index % 2 == 0 { -a } else { a })]).collect();
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable { name: "Alt".into(), columns: vec![column("Value", "Double")], rows: alternating },
+            ModelTable {
+                name: "Tiny".into(),
+                columns: vec![column("Value", "Double")],
+                rows: vec![vec![Scalar::Decimal(0.0)], vec![Scalar::Decimal(3e-162)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    for expression in ["VAR.P(Alt[Value])", "VARX.P(Alt, Alt[Value])"] {
+        match eval_in_model(&model, expression).expect(expression) {
+            Scalar::Decimal(value) => {
+                assert!(value.is_finite(), "{expression}: {value}");
+                assert!((value - a * a).abs() <= a * a * 1e-12, "{expression}: {value} should match {}", a * a);
+            }
+            other => panic!("{expression}: expected a decimal, got {other:?}"),
+        }
+    }
+    let tiny_variance = Scalar::Decimal(5e-324_f64);
+    let tiny_stddev = Scalar::Decimal((5e-324_f64).sqrt());
+    for (expression, expected) in [
+        ("VAR.S(Tiny[Value])", &tiny_variance),
+        ("VARX.S(Tiny, Tiny[Value])", &tiny_variance),
+        ("STDEV.S(Tiny[Value])", &tiny_stddev),
+        ("STDEVX.S(Tiny, Tiny[Value])", &tiny_stddev),
+    ] {
+        assert_eq!(&eval_in_model(&model, expression).expect(expression), expected, "{expression}");
+    }
+}
+
+#[test]
 fn variance_keeps_identical_huge_observations_at_zero() {
     let mut model = DataModel {
         tables: vec![
