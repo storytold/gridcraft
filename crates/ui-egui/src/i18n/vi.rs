@@ -1373,9 +1373,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formula" => "Công thức",
         "More Rules…" => "Thêm quy tắc…",
         // Conditional formatting: the formatting presets the rule editor offers.
-        "This preview was cut short by the page limit; later pages are not shown." => {
-            "Bản xem trước này đã bị cắt do giới hạn trang; các trang sau không được hiển thị."
-        }
         _ => return None,
     })
 }

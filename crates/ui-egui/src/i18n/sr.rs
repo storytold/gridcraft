@@ -667,9 +667,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Svetlo crvena ispuna",
         "Red Text" => "Crveni tekst",
         "Red Border" => "Crveni okvir",
-        "This preview was cut short by the page limit; later pages are not shown." => {
-            "Ovaj pregled je skraćen zbog ograničenja broja stranica; kasnije stranice nisu prikazane."
-        }
         _ => return None,
     })
 }

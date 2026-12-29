@@ -720,9 +720,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Relleno rojo claro",
         "Red Text" => "Texto rojo",
         "Red Border" => "Borde rojo",
-        "This preview was cut short by the page limit; later pages are not shown." => {
-            "Esta vista previa se truncó por el límite de páginas; no se muestran las páginas posteriores."
-        }
         _ => return None,
     })
 }

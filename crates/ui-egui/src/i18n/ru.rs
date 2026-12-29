@@ -1242,9 +1242,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formula" => "Формула",
         "More Rules…" => "Другие правила…",
         // Conditional formatting: the formatting presets the rule editor offers.
-        "This preview was cut short by the page limit; later pages are not shown." => {
-            "Этот предпросмотр обрезан из-за ограничения числа страниц; последующие страницы не показаны."
-        }
         _ => return None,
     })
 }

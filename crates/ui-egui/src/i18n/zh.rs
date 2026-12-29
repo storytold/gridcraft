@@ -658,7 +658,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "浅红色填充",
         "Red Text" => "红色文本",
         "Red Border" => "红色边框",
-        "This preview was cut short by the page limit; later pages are not shown." => "此预览因页面限制而被截断；后续页面未显示。",
         _ => return None,
     })
 }

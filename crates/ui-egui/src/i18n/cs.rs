@@ -783,9 +783,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Světle červená výplň",
         "Red Text" => "Červený text",
         "Red Border" => "Červený rámeček",
-        "This preview was cut short by the page limit; later pages are not shown." => {
-            "Tento náhled byl zkrácen limitem stránek; další stránky nejsou zobrazeny."
-        }
         _ => return None,
     })
 }

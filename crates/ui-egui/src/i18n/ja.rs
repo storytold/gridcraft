@@ -1179,10 +1179,6 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
 /// Portuguese catalog has no entry for them either). Kept apart so the two catalogs above keep the
 /// same key set; it never overlaps them.
 pub(super) const EXTRA: &[(&str, &str)] = &[
-    (
-        "This preview was cut short by the page limit; later pages are not shown.",
-        "このプレビューはページ数の上限により途中で省略されました。以降のページは表示されていません。",
-    ),
     ("Linear Trend", "線形近似"),
     ("Growth Trend", "乗算近似"),
     ("Cut (⌘X)", "切り取り (⌘X)"),

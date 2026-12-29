@@ -789,6 +789,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_out_of_range_stored_drag_value_survives_a_render_and_focus_cycle() {
+        let ctx = egui::Context::default();
+        let mut value = 600.0f32;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let r = ui.add(egui::DragValue::new(&mut value).range(0.0..=400.0).clamp_existing_to_range(false));
+                assert!(!r.changed(), "rendering an untouched out-of-range value must not change it");
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(value, 600.0, "the imported stored value is not clamped by focus or blur");
+    }
+
+    #[test]
     fn turning_off_one_bevel_clears_only_that_sides_drafts() {
         let target = (0, 10, 20, 1);
         let ctx = egui::Context::default();

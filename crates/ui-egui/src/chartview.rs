@@ -6,7 +6,7 @@ use std::sync::Arc;
 use egui::epaint::{PathShape, PathStroke};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use gridcraft_chart::{ChartLabels, HAlign, Prim, VAlign};
-use gridcraft_engine::model::{Anchor, Color, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
+use gridcraft_engine::model::{Anchor, Color, ObjKind, ObjRef, Rotation3d, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
 use crate::grid::Geo;
@@ -248,22 +248,27 @@ fn shape_text_layout(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::S
 /// its glyph outlines extruded instead, so no gray card appears where Excel shows only letters.
 /// Returns the glyph-path bevel rim strokes to paint after the text pass — the rim sits on the
 /// letter faces, which that pass draws.
-fn paint_wordart_extrusion(
-    p: &Painter,
-    wb: &Workbook,
+fn effective_rotation(rot: &Rotation3d) -> bool {
+    [rot.x, rot.y, rot.z].into_iter().any(|v| v.is_finite() && v.rem_euclid(360.0) != 0.0)
+}
+
+/// The nonzero camera rotation a WordArt/TextBox paints its card and text with, if any.
+fn camera_rotation(sp: &gridcraft_engine::model::Shape) -> Option<&Rotation3d> {
+    if !matches!(sp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
+        return None;
+    }
+    sp.format.three_d.as_ref()?.scene.as_ref()?.camera.rotation.as_ref().filter(|rot| effective_rotation(rot))
+}
+
+/// The shared extruder's shape and scene configuration for a shape's 3-D format.
+fn card_3d_model(
     sp: &gridcraft_engine::model::Shape,
-    r: Rect,
     z: f32,
-    fill: Color32,
-    paint_glyphs: bool,
-) -> Vec<egui::Shape> {
-    use craft_drawingml::chart3d::render;
-    let Some(td) = &sp.format.three_d else { return Vec::new() };
-    // The extruder works in the outline's units (screen pixels here), so model-point bevel
-    // dimensions scale with the zoom like the outline and depth do.
+) -> Option<(craft_drawingml::chart3d::Shape3D, Option<craft_drawingml::chart3d::Scene3D>)> {
+    let td = sp.format.three_d.as_ref()?;
     let bevel = |b: &gridcraft_engine::model::Bevel3d| craft_drawingml::chart3d::Bevel {
-        width: f64::from(b.width) * (96.0 / 72.0) * f64::from(z),
-        height: f64::from(b.height) * (96.0 / 72.0) * f64::from(z),
+        width: f64::from(b.width) * 96.0 / 72.0 * f64::from(z),
+        height: f64::from(b.height) * 96.0 / 72.0 * f64::from(z),
         preset: b.preset.xml().to_string(),
     };
     let shape = craft_drawingml::chart3d::Shape3D {
@@ -296,9 +301,32 @@ fn paint_wordart_extrusion(
         },
         backdrop: scene.backdrop.clone(),
     });
+    Some((shape, scene))
+}
+
+/// The card front colour the shared extruder paints, used for hollow letter interiors too.
+fn shaded_card_front(sp: &gridcraft_engine::model::Shape, base: Color32, z: f32) -> Color32 {
+    let Some((shape, scene)) = card_3d_model(sp, z) else { return base };
+    let c = craft_drawingml::chart3d::render::Shading::new(Some(&shape), scene.as_ref())
+        .color([base.r(), base.g(), base.b(), 255], craft_drawingml::chart3d::render::FaceKind::Front);
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], base.a())
+}
+
+fn paint_wordart_extrusion(
+    p: &Painter,
+    wb: &Workbook,
+    sp: &gridcraft_engine::model::Shape,
+    r: Rect,
+    z: f32,
+    fill: Color32,
+    paint_glyphs: bool,
+) -> Vec<egui::Shape> {
+    use craft_drawingml::chart3d::render;
+    let Some(td) = &sp.format.three_d else { return Vec::new() };
+    let Some((shape, scene)) = card_3d_model(sp, z) else { return Vec::new() };
     // The depth the file says and the renderers draw: the 6 pt default when none is stored.
     let depth = f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
-    let rotation = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).filter(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+    let rotation = camera_rotation(sp);
     // The same effective-frame rule as export: an absent txBox is true for text shapes, so a
     // save/reopen cannot switch a card to glyph extrusion. Only Some(false) forces a frame.
     let text_box_frame = sp.format.text_box_frame(sp.kind);
@@ -431,16 +459,7 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     let text = shape_text_layout(p, wb, sp, r, z);
     let (g, color, size) = (text.galley, text.color, text.font.size);
     // Only WordArt and text boxes paint a projected card; other kinds keep a flat label.
-    let rot = if matches!(sp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
-        f.three_d
-            .as_ref()
-            .and_then(|td| td.scene.as_ref())
-            .and_then(|s| s.camera.rotation.as_ref())
-            .map(|r| (r.x, r.y, r.z))
-            .filter(|(x, y, z)| *x != 0.0 || *y != 0.0 || *z != 0.0)
-    } else {
-        None
-    };
+    let rot = camera_rotation(sp).map(|r| (r.x, r.y, r.z));
     let local_clip = p.with_clip_rect(r.intersect(p.clip_rect()));
     let sheet_clip = p.with_clip_rect(p.clip_rect());
     let draw = |pos: Pos2, g: std::sync::Arc<egui::Galley>, color: Color32| {
@@ -488,12 +507,15 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                 })
                 .collect();
             let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
-            let Some(mut paths) = crate::wordart_glyphs::outlines_bounded(&definitions, &text.font.family, &glyphs) else {
-                // The label exceeds the outline work budget: fall back to painting the text
-                // normally instead of extracting every glyph's contours.
-                draw(text.pos, g.clone(), color);
-                return;
-            };
+            let (mut paths, complete) = crate::wordart_glyphs::outlines_label(&definitions, &text.font.family, &glyphs);
+            if !complete {
+                // Keep the successfully extracted hollow contours and cover the remaining glyphs
+                // with a bounded outline-only fallback (eight outline copies, no filled front).
+                let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
+                for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                    draw(text.pos + vec2(dx * d, dy * d), g.clone(), oc);
+                }
+            }
             if let Some(rot) = rot {
                 crate::wordart_glyphs::rotate(&mut paths, r.center(), rot);
             }
@@ -518,7 +540,8 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     let fill = match hollow {
         Some(true) => {
             // Artwork drawn on the sheet keeps its light values whatever the UI theme.
-            sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Tokens::light().wordart_card)
+            let base = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Tokens::light().wordart_card);
+            if sp.format.three_d.is_some() { shaded_card_front(sp, base, z) } else { base }
         }
         Some(false) => Color32::TRANSPARENT,
         None => color,
@@ -543,17 +566,14 @@ fn paint_box_shape(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sha
     let BoxPaint { fill, line, stroke_w, .. } = paint;
     // A rotated 3-D TextBox's front is painted by the projected card; painting the original
     // rectangle too leaves its flat fill and border beside the solid.
-    let projected_card = sp.kind == ShapeKind::TextBox
-        && sp
-            .format
-            .three_d
-            .as_ref()
-            .and_then(|td| td.scene.as_ref())
-            .and_then(|s| s.camera.rotation.as_ref())
-            .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+    let projected_card = sp.kind == ShapeKind::TextBox && camera_rotation(sp).is_some();
+    let fill_less_frame =
+        sp.kind == ShapeKind::TextBox && sp.format.three_d.is_some() && fill == Color32::TRANSPARENT && sp.format.text_box_frame(sp.kind);
     if !projected_card {
         p.rect_filled(r, 0.0, fill);
-        p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
+        if !fill_less_frame {
+            p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
+        }
     }
     if sp.kind == ShapeKind::TextBox && sp.format.three_d.is_some() { paint_textbox_3d(p, wb, sp, r, z, paint) } else { Vec::new() }
 }
@@ -666,16 +686,7 @@ fn clip_polygon_rect(points: &[[f32; 2]], rect: Rect) -> Vec<[f32; 2]> {
 /// Conservative bounds a shape can paint into: anchor, projected/rotated corners, text overflow and
 /// extrusion reach. Used to cull shapes off the viewport without rendering distant rotated ones.
 fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, wb: &Workbook, r: Rect, z: f32) -> Rect {
-    let camera = if matches!(sp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
-        sp.format
-            .three_d
-            .as_ref()
-            .and_then(|td| td.scene.as_ref())
-            .and_then(|s| s.camera.rotation.as_ref())
-            .filter(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0)
-    } else {
-        None
-    };
+    let camera = camera_rotation(sp);
     let font_px = sp.format.font_size.map_or(14.0, |pt| pt * 96.0 / 72.0).clamp(1.0, 2000.0) * z;
     let slack = if sp.text.is_empty() { 0.0 } else { (sp.text.chars().count() as f32 * font_px * 1.2).max(font_px) };
     let depth = f64::from(sp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
@@ -1401,6 +1412,13 @@ pub(crate) mod tests {
         }
         assert_eq!(disabled, 0, "editing a fill-less text box emits no glyph extrusion geometry");
         assert!(enabled > 0, "the same text emits side faces when not editing");
+    }
+
+    #[test]
+    fn a_360_degree_camera_rotation_is_effectively_zero() {
+        assert!(!effective_rotation(&Rotation3d { x: 0.0, y: 0.0, z: 360.0 }));
+        assert!(!effective_rotation(&Rotation3d { x: -360.0, y: 0.0, z: 0.0 }));
+        assert!(effective_rotation(&Rotation3d { x: 0.0, y: 0.0, z: 90.0 }));
     }
 
     #[test]

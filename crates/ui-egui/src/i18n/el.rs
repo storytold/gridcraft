@@ -1183,9 +1183,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "Εκατοστημόριο",
         "Formula" => "Τύπος",
         "More Rules…" => "Περισσότεροι κανόνες…",
-        "This preview was cut short by the page limit; later pages are not shown." => {
-            "Αυτή η προεπισκόπηση διακόπηκε από το όριο σελίδων· οι επόμενες σελίδες δεν εμφανίζονται."
-        }
         _ => return None,
     })
 }

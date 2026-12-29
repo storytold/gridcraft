@@ -396,6 +396,12 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // A projected zero-depth card paints its own face: the flat fill would double it.
     let pre_frame = shp.format.text_box_frame(shp.kind);
     let pre_card = shp.format.three_d.is_some() && (fill.is_some() || !pre_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
+    let pre_card_front = if pre_card {
+        let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
+        shp.format.three_d.as_ref().map(|td| card_front_color(td, base, b.scale))
+    } else {
+        None
+    };
     let pre_camera = shp
         .format
         .three_d
@@ -443,7 +449,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         _ => {
             if !replaces_flat {
                 let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(turn);
-                pg.polygon(&pts, fill, line);
+                pg.polygon(&pts, pre_card_front.or(fill), line);
             }
         }
     }
@@ -460,8 +466,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     let mut card_front = None;
     if let Some(td) = card {
         let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
-        // The card's face exists at every depth, an explicit 0 included.
-        card_front = Some(base);
+        // The card's face exists at every depth, an explicit 0 included. Its rendered front may
+        // be shaded by the scene light, and hollow letter interiors use the same colour.
+        card_front = Some(pre_card_front.unwrap_or_else(|| card_front_color(td, base, b.scale)));
         let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).max(0.0);
         let (rx, ry, rz) = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).map_or((0.0, 0.0, 0.0), |r| (r.x, r.y, r.z));
         let mut outline = vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
@@ -643,6 +650,14 @@ struct CardPaint<'a> {
     turn: &'a dyn Fn([f32; 2]) -> [f32; 2],
 }
 
+/// Front-face colour the shared extruder emits for `base` under `td`'s material/lighting.
+fn card_front_color(td: &gridcraft_model::Shape3d, base: [u8; 3], units_per_pt: f32) -> [u8; 3] {
+    let (shape, scene) = drawing_3d(td, units_per_pt);
+    let c = craft_drawingml::chart3d::render::Shading::new(Some(&shape), scene.as_ref())
+        .color([base[0], base[1], base[2], 255], craft_drawingml::chart3d::render::FaceKind::Front);
+    [c[0], c[1], c[2]]
+}
+
 fn draw_card_3d(pg: &mut Page, card: CardPaint<'_>) {
     let CardPaint { td, base, depth, rotated, outline, scale, flat_face_painted, turn } = card;
     let (shape, scene) = drawing_3d(td, scale);
@@ -705,7 +720,9 @@ fn prim_room(p: &gridcraft_chart::Prim) -> usize {
 /// Upper bound on the content-stream bytes a text run can add: every character may start its own
 /// font run (font selection, text matrix, string and `Tj`), plus the fill colour and `BT`/`ET`.
 pub(super) fn text_room(text: &str) -> usize {
-    text.chars().count().saturating_mul(48).saturating_add(256)
+    // Mixed-script shaping emits a Tf/Tm/Tj run plus ActualText per item; CID items can cost
+    // about 51 bytes each, so 96 bytes per source character plus wrappers is conservative.
+    text.chars().count().saturating_mul(96).saturating_add(512)
 }
 
 /// Runs one wrapped line needs: the front text, its shadow and its outline copies. A classic 3-D
@@ -878,6 +895,7 @@ pub(super) fn painted_bounds(
         // hollow 3-D WordArt strokes the letters, reaching half its clamped width.
         let outline_half =
             outline.map_or(0.0, |(_, w)| if hollow { (w * scale).clamp(0.25, 20.0) / 2.0 / k } else { (w * scale / 2.0).clamp(0.25, 20.0) / k });
+        let (pre_half, post_half) = if hollow { (0.0, outline_half) } else { (outline_half, 0.0) };
         let pad = 2.0;
         let text_box = shp.kind == ShapeKind::TextBox;
         let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
@@ -895,19 +913,29 @@ pub(super) fn painted_bounds(
             ShapeTextAnchor::Bottom => y + h - pad - f64::from(height),
         };
         // A right-to-left sheet mirrors the shadow's +x offset onto the sheet-left edge.
-        let (left, top) = (left - f64::from(outline_half) - if rtl { f64::from(shadow) } else { 0.0 }, top - f64::from(outline_half));
-        let (widest, height) = (
-            f64::from(widest) + f64::from(outline_half) * 2.0 + f64::from(shadow),
-            f64::from(height) + f64::from(outline_half) * 2.0 + f64::from(shadow),
-        );
+        let (left, top) = (left - f64::from(pre_half) - if rtl { f64::from(shadow) } else { 0.0 }, top - f64::from(pre_half));
+        let (widest, height) =
+            (f64::from(widest) + f64::from(pre_half) * 2.0 + f64::from(shadow), f64::from(height) + f64::from(pre_half) * 2.0 + f64::from(shadow));
         let corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]];
+        let (mut tx0, mut ty0, mut tx1, mut ty1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
         for p in corners {
             let [qx, qy] = project(p);
-            x0 = x0.min(qx);
-            y0 = y0.min(qy);
-            x1 = x1.max(qx);
-            y1 = y1.max(qy);
+            tx0 = tx0.min(qx);
+            ty0 = ty0.min(qy);
+            tx1 = tx1.max(qx);
+            ty1 = ty1.max(qy);
         }
+        if post_half > 0.0 {
+            // The hollow stroke is applied after projection and keeps its page-space width.
+            tx0 -= post_half;
+            ty0 -= post_half;
+            tx1 += post_half;
+            ty1 += post_half;
+        }
+        x0 = x0.min(tx0);
+        y0 = y0.min(ty0);
+        x1 = x1.max(tx1);
+        y1 = y1.max(ty1);
     }
     if shp.format.three_d.is_some() {
         // Depth reaches around the painted text too, not only the anchor; a fill-less glyph
@@ -1027,6 +1055,24 @@ fn drawing_3d(td: &gridcraft_model::Shape3d, units_per_pt: f32) -> (craft_drawin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_room_covers_a_long_shaped_mixed_run() {
+        let text = "abc العربية 123".repeat(40);
+        let mut doc = gridcraft_pdf::PdfDoc::new();
+        let page = doc.add_page(200.0, 200.0);
+        let before = page.content_room();
+        page.text_transformed_artifact(
+            Affine { linear: [1.0, 0.0, 0.0, 1.0], origin: Point::new(10.0, 100.0) },
+            12.0,
+            Font::Helvetica,
+            [0, 0, 0],
+            &text,
+            TextDirection::Auto,
+        );
+        let used = before - page.content_room();
+        assert!(used <= text_room(&text), "shaped mixed-run reservation covers encoded size: {used} <= {}", text_room(&text));
+    }
 
     #[test]
     fn text_room_covers_a_font_run_per_character() {

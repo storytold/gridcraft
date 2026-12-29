@@ -433,6 +433,7 @@ fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             });
             let hollow = s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some() && outline.is_some();
             let outline_half = outline.map_or(0.0, |(_, w)| outline_half_sheet(w, hollow, k, fit_to_page));
+            let (pre_half, post_half) = if hollow { (0.0, outline_half) } else { (outline_half, 0.0) };
             let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
             let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
             let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
@@ -450,30 +451,46 @@ fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
                 gridcraft_model::ShapeTextAnchor::Bottom => y + h - pad - f64::from(height),
             };
             // A right-to-left sheet mirrors the shadow's +x offset: it paints the sheet-left side.
-            let (left, top) = (left - outline_half - if sh.right_to_left { shadow } else { 0.0 }, top - outline_half);
-            let (widest, height) = (f64::from(widest) + outline_half * 2.0 + shadow, f64::from(height) + outline_half * 2.0 + shadow);
+            let (left, top) = (left - pre_half - if sh.right_to_left { shadow } else { 0.0 }, top - pre_half);
+            let (widest, height) = (f64::from(widest) + pre_half * 2.0 + shadow, f64::from(height) + pre_half * 2.0 + shadow);
             let corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]];
+            let (mut tx0, mut ty0, mut tx1, mut ty1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
             for p in corners {
                 let [qx, qy] = project(p);
-                x0 = x0.min(qx);
-                y0 = y0.min(qy);
-                x1 = x1.max(qx);
-                y1 = y1.max(qy);
+                tx0 = tx0.min(qx);
+                ty0 = ty0.min(qy);
+                tx1 = tx1.max(qx);
+                ty1 = ty1.max(qy);
             }
+            if post_half > 0.0 {
+                // PDF text matrices do not scale a graphics-state line width: the hollow stroke
+                // keeps its page-space radius after projection.
+                tx0 -= post_half;
+                ty0 -= post_half;
+                tx1 += post_half;
+                ty1 += post_half;
+            }
+            x0 = x0.min(tx0);
+            y0 = y0.min(ty0);
+            x1 = x1.max(tx1);
+            y1 = y1.max(ty1);
         }
-        // A card extrudes symmetrically. A fill-less glyph stack paints copies offset down and
-        // right in the shape's frame, plus a top-bevel rim offset up and left: rotate both
-        // offsets with the shape and widen each side by its component.
+        // The shared extruder offsets the back face by (0.35 * depth, depth) in page space, then
+        // the shape's own rotation and right-to-left mirror apply. A top bevel rim is inset.
+        let rotate = |dx: f64, dy: f64| -> (f64, f64) { (dx * cs - dy * sn, dx * sn + dy * cs) };
         if card {
             // The card extrudes; overflowing text does not, so only the card bounds expand.
-            gx = (bx0 - reach).min(x0);
-            gy = (by0 - reach).min(y0);
-            gw = (bx1 + reach).max(x1) - gx;
-            gh = (by1 + reach).max(y1) - gy;
+            let (pgx, pgy) = rotate(depth * 0.35, depth);
+            let (gdx, gdy) = if rtl { (-pgx, pgy) } else { (pgx, pgy) };
+            let (cx0, cy0) = (bx0.min(bx0 + gdx), by0.min(by0 + gdy));
+            let (cx1, cy1) = (bx1.max(bx1 + gdx), by1.max(by1 + gdy));
+            gx = cx0.min(x0);
+            gy = cy0.min(y0);
+            gw = cx1.max(x1) - gx;
+            gh = cy1.max(y1) - gy;
         } else if card_kind && !s.text.is_empty() && (depth > 0.0 || td.format.bevel_top.is_some()) {
             // Offsets paint in page coordinates and mirror with the sheet: rotate by the
             // renderer's angle first, then reflect the x component.
-            let rotate = |dx: f64, dy: f64| (dx * cs - dy * sn, dx * sn + dy * cs);
             let (pgx, pgy) = rotate(depth * 0.35, depth);
             let (gdx, gdy) = if rtl { (-pgx, pgy) } else { (pgx, pgy) };
             // Fit-to-page can shrink the render scale to 10%, where a 4 pt rim covers the most

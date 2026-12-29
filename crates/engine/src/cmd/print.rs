@@ -191,9 +191,14 @@ fn render_pdf_with_image_budget(
         let (aw, ah) = lay.avail();
         // Painted bounds depend only on the shape, effective print scale and right-to-left setting,
         // so measure each shape once per sheet layout and reuse the bounds across all its pages
-        // (reservation and drawing) instead of re-wrapping text on every page.
-        let shape_bounds: Vec<(f64, f64, f64, f64)> =
-            sh.shapes.iter().map(|shp| objects::painted_bounds(shp, objects::anchor_rect(sh, &shp.anchor), lay.scale, k, sh.right_to_left)).collect();
+        // (reservation and drawing) instead of re-wrapping text on every page. Draft output paints
+        // no shapes, and layouts with no selected page need no bounds at all.
+        let renders_pages = lay.pages.iter().enumerate().any(|(pi, _)| pages.contains(&(page_no + pi + 1)));
+        let shape_bounds: Vec<(f64, f64, f64, f64)> = if lay.settings.draft || !renders_pages {
+            Vec::new()
+        } else {
+            sh.shapes.iter().map(|shp| objects::painted_bounds(shp, objects::anchor_rect(sh, &shp.anchor), lay.scale, k, sh.right_to_left)).collect()
+        };
         for (pi, (ri, ci)) in lay.pages.iter().enumerate() {
             page_no += 1;
             if !pages.contains(&page_no) {

@@ -133,26 +133,33 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
         }
         if !mapped || (!produced && !glyph.ch.is_whitespace()) {
             // A non-whitespace character that maps but yields no outline (bitmap-only face,
-            // failed path or a limit) needs the ordinary text fallback rather than vanishing.
+            // failed path or a limit) needs the ordinary text fallback rather than vanishing,
+            // while later supported glyphs keep their extrusion within the same budget.
             budget.incomplete = true;
-            break 'glyphs;
         }
     }
     out
 }
 
-/// Extracts outlines for a whole label through one shared budget. Returns `None` when the budget
-/// was spent before every glyph was processed, so the caller can fall back to cheaper rendering.
-pub(crate) fn outlines_bounded(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> Option<Vec<GlyphShape>> {
+/// Extracts a label's outlines through one shared budget, returning the successfully extracted
+/// shapes even when the budget was spent or a glyph had no drawable outline.
+pub(crate) fn outlines_label(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> (Vec<GlyphShape>, bool) {
     let mut budget = OutlineBudget::default();
     let mut out = Vec::new();
     for chunk in glyphs.chunks(64) {
         out.extend(outlines_with_budget(defs, family, chunk, &mut budget));
         if budget.truncated() || budget.incomplete {
-            return None;
+            return (out, false);
         }
     }
-    Some(out)
+    (out, true)
+}
+
+/// Extracts outlines for a whole label through one shared budget. Returns `None` when the budget
+/// was spent before every glyph was processed, so the caller can use its bounded fallback.
+pub(crate) fn outlines_bounded(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> Option<Vec<GlyphShape>> {
+    let (out, complete) = outlines_label(defs, family, glyphs);
+    complete.then_some(out)
 }
 
 impl GlyphShape {
@@ -356,6 +363,30 @@ mod tests {
             assert!(outlines(&defs, &family, &[glyph]).is_empty(), "{glyph:?}");
         }
         assert!(outlines(&defs, &FontFamily::Name("not-a-family".into()), &[Glyph { ch: 'A', origin: Pos2::ZERO, size: 20.0 }]).is_empty());
+    }
+
+    #[test]
+    fn an_unmapped_glyph_keeps_later_extrusion_but_fails_bounded_fallback() {
+        let defs = defs();
+        let family = FontFamily::Name(theme::CELL.into());
+        let glyphs =
+            [Glyph { ch: '\u{10FFFF}', origin: Pos2::new(10.0, 40.0), size: 44.0 }, Glyph { ch: 'A', origin: Pos2::new(40.0, 40.0), size: 44.0 }];
+        let (shapes, complete) = outlines_label(&defs, &family, &glyphs);
+        assert!(!complete, "the unmapped glyph marks the label incomplete");
+        assert!(!shapes.is_empty(), "later supported glyphs still extrude");
+        assert!(outlines_bounded(&defs, &family, &glyphs).is_none(), "the hollow fallback is used");
+    }
+
+    #[test]
+    fn a_truncated_glyph_marks_the_pen_incomplete() {
+        let mut pen = ContourPen::new(Pos2::new(10.0, 40.0));
+        pen.move_to(0.0, 0.0);
+        for i in 0..=MAX_CONTOUR_POINTS {
+            pen.line_to(i as f32, (i % 7) as f32);
+        }
+        let (contours, full) = pen.into_contours();
+        assert!(full, "the point cap is reported, not just shortened");
+        assert!(!contours.is_empty());
     }
 
     #[test]
