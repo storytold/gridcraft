@@ -42,6 +42,9 @@ const REPAIR_MS: u64 = 1_000;
 const MAX_REMOTE_EDITS: usize = 2_000;
 /// Rooms per transport (protocol 2, section 7).
 const MAX_ROOMS_PER_TRANSPORT: usize = 16;
+/// Most serialized bytes retained in [`Room::pending_sends`]: sustained transport backpressure
+/// cannot turn refused messages into unbounded host memory.
+const PENDING_SEND_MAX_BYTES: usize = 64 << 20;
 
 /// A person in a room.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,7 +149,21 @@ pub struct Room {
     pub typing: bool,
     /// Collab updates and sync responses the transport refused (queue full), oldest first:
     /// retried in order when the queue drains, without needing another edit or reconnect.
-    pending_sends: VecDeque<(String, Json)>,
+    pending_sends: VecDeque<PendingSend>,
+    /// Serialized bytes currently retained in `pending_sends`.
+    pending_bytes: usize,
+    /// Byte budget for `pending_sends` (normally [`PENDING_SEND_MAX_BYTES`]).
+    pending_budget: usize,
+    /// Messages were dropped past the byte budget: once the transport accepts again, announce
+    /// our state with one `sync1` so peers pull what was not delivered.
+    pending_resync: bool,
+}
+
+/// One outbound collab message waiting for the transport, with the bytes it retains.
+struct PendingSend {
+    method: String,
+    params: Json,
+    bytes: usize,
 }
 
 impl Room {
@@ -447,6 +464,9 @@ fn join_with(s: &mut Session, p: &Json, in_memory: bool) -> Result<Json> {
         notices: vec![],
         typing: false,
         pending_sends: VecDeque::new(),
+        pending_bytes: 0,
+        pending_budget: PENDING_SEND_MAX_BYTES,
+        pending_resync: false,
     };
     // A transport that died can't announce the room: only clear the history once it did, so a
     // failed join leaves the person's undo and redo where they were.
@@ -532,23 +552,56 @@ fn notify(r: &Room, method: &str, params: Json) -> bool {
     }
 }
 
+/// Serialized size of one outbound notification, counted without building a JSON string.
+fn message_bytes(method: &str, params: &Json) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(method.len());
+    let _ = serde_json::to_writer(&mut counter, params);
+    counter.0
+}
+
 /// Sends a collab message; on refusal queues it behind any earlier refused messages, in order.
+/// Past the byte budget the serialized message is dropped and a bounded resync obligation kept.
 fn send_or_retain(r: &mut Room, method: &str, params: Json) -> bool {
     if r.pending_sends.is_empty() && notify(r, method, params.clone()) {
         return true;
     }
-    r.pending_sends.push_back((method.to_string(), params));
+    let bytes = message_bytes(method, &params);
+    if r.pending_bytes.saturating_add(bytes) > r.pending_budget {
+        r.pending_resync = true;
+        return false;
+    }
+    r.pending_bytes = r.pending_bytes.saturating_add(bytes);
+    r.pending_sends.push_back(PendingSend { method: method.to_string(), params, bytes });
     false
 }
 
-/// Retries refused collab messages oldest first, stopping at the first refusal; true once none
-/// are pending (or there were none).
+/// Retries refused collab messages oldest first, stopping at the first refusal; once the queue
+/// drains, announces our state with one `sync1` if messages had to be dropped; true once
+/// nothing is pending (or there was none).
 fn retry_pending(r: &mut Room) -> bool {
-    while let Some((method, params)) = r.pending_sends.front().cloned() {
-        if !notify(r, &method, params) {
+    while let Some(send) = r.pending_sends.pop_front() {
+        if !notify(r, &send.method, send.params.clone()) {
+            r.pending_sends.push_front(send);
             return false;
         }
-        r.pending_sends.pop_front();
+        r.pending_bytes = r.pending_bytes.saturating_sub(send.bytes);
+    }
+    if r.pending_resync {
+        let params = json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())});
+        if !notify(r, "collab/sync1", params) {
+            return false;
+        }
+        r.pending_resync = false;
     }
     true
 }
@@ -925,7 +978,7 @@ impl Session {
             if r.refused.is_some() {
                 continue;
             }
-            if !r.pending_sends.is_empty() && retry_pending(r) {
+            if (!r.pending_sends.is_empty() || r.pending_resync) && retry_pending(r) {
                 changed = true;
             }
             if r.replica.has_changes() {
@@ -1052,7 +1105,7 @@ impl Session {
             matches!(m.get("method").and_then(Json::as_str), Some("collab/update" | "collab/sync2"))
         }
         self.collab.answers.iter().any(update)
-            || self.collab.rooms.iter().any(|r| !r.pending_sends.is_empty() || r.outbox.borrow().iter().any(update))
+            || self.collab.rooms.iter().any(|r| !r.pending_sends.is_empty() || r.pending_resync || r.outbox.borrow().iter().any(update))
     }
 
     /// The co-editing room of the active workbook.
@@ -1560,7 +1613,7 @@ mod tests {
         room.plugin = "no-such-transport".into();
         let params = json!({"room": "r", "update": "x"});
         assert!(!send_or_retain(room, "collab/update", params.clone()), "the refused message is not sent");
-        assert_eq!(room.pending_sends.front().map(|(m, _)| m.as_str()), Some("collab/update"), "the refused message is kept");
+        assert_eq!(room.pending_sends.front().map(|m| m.method.as_str()), Some("collab/update"), "the refused message is kept");
         // A retry while the transport still refuses keeps it.
         assert!(!retry_pending(room), "the retry fails too");
         assert!(!room.pending_sends.is_empty(), "the message is kept across repeated failures");
@@ -1568,6 +1621,7 @@ mod tests {
         room.in_memory = true;
         assert!(retry_pending(room), "the retry is admitted");
         assert!(room.pending_sends.is_empty(), "an admitted message is not kept");
+        assert_eq!(room.pending_bytes, 0, "admitted messages release their byte count");
         assert!(room.outbox.borrow().iter().any(|m| m["method"] == "collab/update" && m["params"] == params), "the retained message went out");
     }
 
@@ -1587,7 +1641,7 @@ mod tests {
         assert!(!send_or_retain(room, "collab/sync2", first.clone()));
         assert!(!send_or_retain(room, "collab/sync2", second.clone()), "a second refusal keeps the first");
         assert!(!send_or_retain(room, "collab/update", third.clone()), "another failure adds to the queue");
-        let methods: Vec<&str> = room.pending_sends.iter().map(|(m, _)| m.as_str()).collect();
+        let methods: Vec<&str> = room.pending_sends.iter().map(|m| m.method.as_str()).collect();
         assert_eq!(methods, vec!["collab/sync2", "collab/sync2", "collab/update"]);
         room.in_memory = true;
         assert!(retry_pending(room), "every refused message is admitted in order");
@@ -1598,6 +1652,43 @@ mod tests {
         assert!(room.pending_sends.is_empty());
         assert!(send_or_retain(room, "collab/update", json!({"room": "r", "update": "four"})), "a later send succeeds");
         assert!(room.pending_sends.is_empty(), "a successful send does not clear an unrelated queue");
+    }
+
+    #[test]
+    fn pending_sends_are_bounded_by_bytes_and_keep_a_resync_obligation() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.collab_serve_in_memory("transport-a");
+        s.execute("collab.share", json!({"plugin": "transport-a", "room": "r"})).unwrap();
+        let room = s.collab.rooms.iter_mut().find(|r| r.room == "r").unwrap();
+        room.in_memory = false;
+        room.plugin = "no-such-transport".into();
+        room.outbox.borrow_mut().clear();
+        room.pending_budget = 200;
+        let first = json!({"room": "r", "update": "a".repeat(40)});
+        let second = json!({"room": "r", "update": "b".repeat(40)});
+        assert!(!send_or_retain(room, "collab/sync2", first.clone()), "the first message is queued");
+        assert!(!send_or_retain(room, "collab/sync2", second.clone()), "the second message is queued");
+        assert_eq!(room.pending_sends.len(), 2, "both messages fit the budget");
+        assert!(room.pending_bytes <= room.pending_budget);
+        assert!(!room.pending_resync, "no message was dropped yet");
+        let third = json!({"room": "r", "update": "c".repeat(80)});
+        assert!(!send_or_retain(room, "collab/sync2", third), "a message past the budget is dropped");
+        assert_eq!(room.pending_sends.len(), 2, "the queue stays at its budget");
+        assert!(room.pending_resync, "dropping a message leaves a bounded resync obligation");
+        // Once the transport accepts again, the queued message goes out and one sync1 announces
+        // our state so peers pull what was not delivered.
+        room.in_memory = true;
+        assert!(retry_pending(room), "the retry drains the queue and sends the obligation");
+        assert!(room.pending_sends.is_empty());
+        assert_eq!(room.pending_bytes, 0);
+        assert!(!room.pending_resync, "the resync obligation is cleared once announced");
+        let outbox = room.outbox.borrow();
+        assert!(outbox.iter().any(|m| m["method"] == "collab/sync2" && m["params"] == first));
+        assert!(
+            outbox.iter().any(|m| m["method"] == "collab/sync1" && m["params"].get("stateVector").is_some()),
+            "the dropped message is replaced by one sync1"
+        );
     }
 
     #[test]

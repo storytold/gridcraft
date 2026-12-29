@@ -214,15 +214,36 @@ pub fn ribbon(app: &mut SheetApp, ui: &mut Ui) {
                         // editor shows that workbook, not the one that happens to be active now.
                         let doc = r.get("doc").and_then(Json::as_u64);
                         app.after_engine();
-                        if let Some(uid) = doc
-                            && app.session.active().map(|d| d.uid) != Some(uid)
-                            && let Some(wid) = app.session.doc_window(uid)
-                        {
-                            // Activate through the registered window command so its draft-settlement
-                            // path runs, then open the editor on the returned workbook.
-                            app.run_or_alert("window.activate", json!({"window": wid}));
+                        let mut failure = None;
+                        let ready = match doc {
+                            Some(uid) => {
+                                if app.session.active().map(|d| d.uid) != Some(uid) {
+                                    if let Some(wid) = app.session.doc_window(uid) {
+                                        // Dispatch through the registered window command so its
+                                        // draft-settlement path runs; only open the editor if the
+                                        // recording workbook is active afterwards.
+                                        if let Err(e) = app.run("window.activate", json!({"window": wid})) {
+                                            failure =
+                                                Some(format!("The macro was saved in another workbook, but its window couldn't be activated: {e}"));
+                                        }
+                                    } else {
+                                        failure = Some("The macro was saved in another workbook that has no open window.".into());
+                                    }
+                                }
+                                let active = app.session.active().map(|d| d.uid) == Some(uid);
+                                if !active && failure.is_none() {
+                                    failure = Some("The macro was saved in another workbook, but its window could not be activated.".into());
+                                }
+                                active
+                            }
+                            None => true,
+                        };
+                        if let Some(message) = failure {
+                            app.message = Some(("Record Macro".into(), message));
                         }
-                        open_editor(app, Some(&module), None);
+                        if ready {
+                            open_editor(app, Some(&module), None);
+                        }
                     }
                     Ok(_) => app.after_engine(),
                     Err(e) => app.message = Some(("Record Macro".into(), e)),

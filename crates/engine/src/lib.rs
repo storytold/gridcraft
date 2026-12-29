@@ -565,11 +565,27 @@ fn merge_rebase_names(
     wb.names = merged;
 }
 
+/// Whether a peer changed the cell's input. A formula's or Python cell's cached result is not
+/// input: only a constant cell's value change counts.
+fn cell_input_changed(old: &gridcraft_model::Cell, new: &gridcraft_model::Cell) -> bool {
+    if old.formula != new.formula || old.py != new.py {
+        return true;
+    }
+    old.formula.is_none() && old.py.is_none() && new.formula.is_none() && new.py.is_none() && old.value != new.value
+}
+
 /// Applies the remote delta of one cell onto the rollback snapshot cell, field by field: each
 /// field the peer changed takes the peer's value (even when the group changed the same field),
 /// and each field the peer left alone keeps the snapshot's value (so rollback removes the group's
-/// edit without undoing the peer's).
-fn merge_rebased_cell(sh: &mut gridcraft_model::Sheet, pos: CellRef, old: Option<&gridcraft_model::Cell>, new: Option<&gridcraft_model::Cell>) {
+/// edit without undoing the peer's). `style_changed` was decided before the new style id was
+/// interned into the snapshot's table.
+fn merge_rebased_cell(
+    sh: &mut gridcraft_model::Sheet,
+    pos: CellRef,
+    old: Option<&gridcraft_model::Cell>,
+    new: Option<&gridcraft_model::Cell>,
+    style_changed: bool,
+) {
     let Some(n) = new else {
         if old.is_some() {
             let _ = sh.cells.remove(pos);
@@ -579,12 +595,12 @@ fn merge_rebased_cell(sh: &mut gridcraft_model::Sheet, pos: CellRef, old: Option
     match (old, sh.cells.get(pos).cloned()) {
         (Some(o), Some(t)) => {
             let mut v = t;
-            if o.value != n.value || o.formula != n.formula || o.py != n.py {
+            if cell_input_changed(o, n) {
                 v.value = n.value.clone();
                 v.formula = n.formula.clone();
                 v.py = n.py.clone();
             }
-            if o.style != n.style {
+            if style_changed {
                 v.style = n.style;
             }
             sh.cells.set(pos, v);
@@ -594,21 +610,20 @@ fn merge_rebased_cell(sh: &mut gridcraft_model::Sheet, pos: CellRef, old: Option
             // delta to a blank cell, so rollback removes the group's input but keeps the
             // peer's later content or formatting.
             let mut v = gridcraft_model::Cell::default();
-            if o.value != n.value || o.formula != n.formula || o.py != n.py {
+            if cell_input_changed(o, n) {
                 v.value = n.value.clone();
                 v.formula = n.formula.clone();
                 v.py = n.py.clone();
             }
-            if o.style != n.style {
+            if style_changed {
                 v.style = n.style;
             }
             if !v.is_blank() {
                 sh.cells.set(pos, v);
             }
         }
-        (None, snapshot) => {
+        (None, _) => {
             // The peer created the cell: rollback keeps the peer's cell, not the snapshot's.
-            let _ = snapshot;
             sh.cells.set(pos, n.clone());
         }
     }
@@ -747,20 +762,21 @@ fn rebase_open_groups(
             };
             let os_eff = os_mapped.as_ref().unwrap_or(os.as_ref());
             // A formula's cached result is not content the group owns: comparing cells without it
-            // avoids copying the group's own formula back into the rollback snapshot.
-            let changes: Vec<(CellRef, Option<gridcraft_model::Cell>)> = os_eff
+            // avoids copying the group's own formula back into the rollback snapshot. Styles are
+            // compared by their contents through the old and new tables before interning.
+            let changes: Vec<(CellRef, Option<gridcraft_model::Cell>, bool)> = os_eff
                 .cells
                 .diff(&ns.cells)
                 .into_iter()
                 .filter_map(|c| {
                     let (before, after) = (os_eff.cells.get(c), ns.cells.get(c));
+                    let style_changed = match (before, after) {
+                        (Some(o), Some(n)) => old.styles.get(o.style) != new.styles.get(n.style),
+                        (None, Some(_)) => true,
+                        _ => false,
+                    };
                     let same = match (before, after) {
-                        (Some(o), Some(n)) => {
-                            o.style == n.style
-                                && o.formula == n.formula
-                                && o.py == n.py
-                                && (o.formula.is_some() || o.py.is_some() || o.value == n.value)
-                        }
+                        (Some(o), Some(n)) => !cell_input_changed(o, n) && !style_changed,
                         (None, None) => true,
                         _ => false,
                     };
@@ -769,7 +785,7 @@ fn rebase_open_groups(
                             cell.style = interned(&mut wb, new, &cell);
                             cell
                         });
-                        (c, cell)
+                        (c, cell, style_changed)
                     })
                 })
                 .collect();
@@ -800,10 +816,10 @@ fn rebase_open_groups(
             for (target_sheet, ed) in &foreign {
                 adjust_sheet_formulas(target, &os.name, target_sheet, ed);
             }
-            rebase_sheet_properties(target, os_eff, ns, &new.styles, styles);
+            rebase_sheet_properties(target, os_eff, ns, &old.styles, &new.styles, styles);
             target.name = ns.name.clone();
-            for (c, ns_cell) in changes {
-                merge_rebased_cell(target, c, os_eff.cells.get(c), ns_cell.as_ref());
+            for (c, ns_cell, style_changed) in changes {
+                merge_rebased_cell(target, c, os_eff.cells.get(c), ns_cell.as_ref(), style_changed);
             }
         }
         // Capture the snapshot's defined names and the sheet uid each scope points at before any
@@ -904,16 +920,43 @@ fn remap_line_styles(
     }
 }
 
-fn intern_line(
-    mut info: gridcraft_model::LineInfo,
-    from: &gridcraft_model::StyleTable,
+/// Applies the fields that changed between `ov` and `nv` to `base`, comparing styles by their
+/// contents through the old and new style tables and interning an actually changed style into
+/// the snapshot's table.
+fn merge_line_delta(
+    base: &mut gridcraft_model::LineInfo,
+    ov: &gridcraft_model::LineInfo,
+    nv: &gridcraft_model::LineInfo,
+    old_styles: &gridcraft_model::StyleTable,
+    new_styles: &gridcraft_model::StyleTable,
     to: &mut gridcraft_model::StyleTable,
-) -> gridcraft_model::LineInfo {
-    if let Some(id) = info.style {
-        let st = from.get(id).clone();
-        info.style = Some(to.intern(st));
+) {
+    if ov.size != nv.size {
+        base.size = nv.size;
     }
-    info
+    if ov.hidden != nv.hidden {
+        base.hidden = nv.hidden;
+    }
+    if ov.outline != nv.outline {
+        base.outline = nv.outline;
+    }
+    if ov.collapsed != nv.collapsed {
+        base.collapsed = nv.collapsed;
+    }
+    if ov.custom != nv.custom {
+        base.custom = nv.custom;
+    }
+    let style_changed = match (ov.style, nv.style) {
+        (None, None) => false,
+        (Some(o), Some(n)) => old_styles.get(o) != new_styles.get(n),
+        _ => true,
+    };
+    if style_changed {
+        base.style = nv.style.map(|id| {
+            let st = new_styles.get(id).clone();
+            to.intern(st)
+        });
+    }
 }
 
 /// Merges `old`→`new` line-map changes into `target` entry by entry, applying each field the
@@ -923,45 +966,34 @@ fn merge_line_map(
     target: &mut std::collections::BTreeMap<u32, gridcraft_model::LineInfo>,
     os: &std::collections::BTreeMap<u32, gridcraft_model::LineInfo>,
     ns: &std::collections::BTreeMap<u32, gridcraft_model::LineInfo>,
-    from: &gridcraft_model::StyleTable,
+    old_styles: &gridcraft_model::StyleTable,
+    new_styles: &gridcraft_model::StyleTable,
     to: &mut gridcraft_model::StyleTable,
 ) {
     for (k, nv) in ns {
         match (os.get(k), target.get(k).copied()) {
             (None, _) => {
                 // The peer added the line's properties: apply the addition to the snapshot.
-                target.insert(*k, intern_line(*nv, from, to));
+                let mut v = *nv;
+                v.style = nv.style.map(|id| {
+                    let st = new_styles.get(id).clone();
+                    to.intern(st)
+                });
+                target.insert(*k, v);
             }
             (Some(ov), None) => {
-                // The snapshot had no entry (the group added it): keep the peer's later value
-                // only when the peer overwrote what the group wrote.
-                if ov != nv {
-                    target.insert(*k, intern_line(*nv, from, to));
+                // The snapshot had no entry (the group added it): start from default properties
+                // and apply only what the peer changed, so rollback removes the group's own
+                // height/custom changes while keeping e.g. the peer's hidden state.
+                let mut v = gridcraft_model::LineInfo::default();
+                merge_line_delta(&mut v, ov, nv, old_styles, new_styles, to);
+                if v != gridcraft_model::LineInfo::default() {
+                    target.insert(*k, v);
                 }
             }
             (Some(ov), Some(tv)) => {
                 let mut v = tv;
-                if ov.size != nv.size {
-                    v.size = nv.size;
-                }
-                if ov.hidden != nv.hidden {
-                    v.hidden = nv.hidden;
-                }
-                if ov.outline != nv.outline {
-                    v.outline = nv.outline;
-                }
-                if ov.collapsed != nv.collapsed {
-                    v.collapsed = nv.collapsed;
-                }
-                if ov.custom != nv.custom {
-                    v.custom = nv.custom;
-                }
-                if ov.style != nv.style {
-                    v.style = nv.style.map(|id| {
-                        let st = from.get(id).clone();
-                        to.intern(st)
-                    });
-                }
+                merge_line_delta(&mut v, ov, nv, old_styles, new_styles, to);
                 if v != tv {
                     target.insert(*k, v);
                 }
@@ -986,7 +1018,8 @@ fn rebase_sheet_properties(
     target: &mut gridcraft_model::Sheet,
     os: &gridcraft_model::Sheet,
     ns: &gridcraft_model::Sheet,
-    from: &gridcraft_model::StyleTable,
+    old_styles: &gridcraft_model::StyleTable,
+    new_styles: &gridcraft_model::StyleTable,
     to: &mut gridcraft_model::StyleTable,
 ) {
     merge_prop(&mut target.tab_color, &os.tab_color, &ns.tab_color);
@@ -1024,8 +1057,8 @@ fn rebase_sheet_properties(
     merge_prop(&mut target.pivots, &os.pivots, &ns.pivots);
     merge_prop(&mut target.edit_ranges, &os.edit_ranges, &ns.edit_ranges);
     merge_prop(&mut target.autofilter, &os.autofilter, &ns.autofilter);
-    merge_line_map(&mut target.cols, &os.cols, &ns.cols, from, to);
-    merge_line_map(&mut target.rows, &os.rows, &ns.rows, from, to);
+    merge_line_map(&mut target.cols, &os.cols, &ns.cols, old_styles, new_styles, to);
+    merge_line_map(&mut target.rows, &os.rows, &ns.rows, old_styles, new_styles, to);
 }
 
 /// Applies only the remote chat changes between `old` and `new` to a rollback snapshot, preserving

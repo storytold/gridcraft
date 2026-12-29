@@ -9254,6 +9254,154 @@ fn rebase_splits_a_group_inserted_block_around_a_peer_insertion() {
 }
 
 #[test]
+fn rebase_ignores_a_formulas_recalculated_result_when_merging_cells() {
+    use crate::OpenGroup;
+    use gridcraft_model::Style;
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    // The group writes B1 = =A1 (cached result 10).
+    s.execute("cell.set", json!({"cell": "B1", "input": "=A1"})).unwrap();
+    let old = s.doc().unwrap().wb.clone();
+    // The peer changes A1 to 30 and makes B1 bold: the refreshed cached result of B1 changes
+    // to 30, but its formula did not change.
+    let mut bold = Style::default();
+    bold.font.bold = true;
+    let mut new = old.clone();
+    {
+        let wb = Arc::make_mut(&mut new);
+        let style = wb.styles.intern(bold);
+        let sh = Arc::make_mut(&mut wb.sheets[0]);
+        let mut a1 = sh.cells.get(CellRef::new(0, 0)).cloned().unwrap();
+        a1.value = Value::Number(30.0);
+        sh.cells.set(CellRef::new(0, 0), a1);
+        let mut b1 = sh.cells.get(CellRef::new(0, 1)).cloned().unwrap();
+        b1.value = Value::Number(30.0);
+        b1.style = style;
+        sh.cells.set(CellRef::new(0, 1), b1);
+    }
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &old, &new, &[]);
+    let wb = &groups[0].wb;
+    let sh = wb.active().unwrap();
+    let b1 = sh.cells.get(CellRef::new(0, 1)).cloned().expect("peer formatting keeps a blank cell");
+    assert!(b1.value.is_empty() && b1.formula.is_none(), "the group's formula is not copied back into the snapshot");
+    assert!(wb.styles.get(b1.style).font.bold, "the peer's bold style is kept");
+}
+
+#[test]
+fn rebase_compares_cell_styles_by_content_across_style_tables() {
+    use crate::OpenGroup;
+    use gridcraft_model::Style;
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    let base = s.doc().unwrap().wb.clone();
+    let mut italic = Style::default();
+    italic.font.italic = true;
+    let mut bold = Style::default();
+    bold.font.bold = true;
+    // The snapshot's style table has italic at id 1 (interning bold there yields id 2).
+    let mut snap = (*base).clone();
+    snap.styles.intern(italic);
+    // Old and new tables have bold at id 1; the group set bold, the peer only changed the value.
+    let mut old = (*base).clone();
+    let bold_id = old.styles.intern(bold);
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        let mut c = sh.cells.get(CellRef::new(0, 0)).cloned().unwrap();
+        c.value = Value::Number(20.0);
+        c.style = bold_id;
+        sh.cells.set(CellRef::new(0, 0), c);
+    }
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let mut c = sh.cells.get(CellRef::new(0, 0)).cloned().unwrap();
+        c.value = Value::Number(30.0);
+        sh.cells.set(CellRef::new(0, 0), c);
+    }
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: Arc::new(snap),
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let wb = &groups[0].wb;
+    let c = wb.active().unwrap().cells.get(CellRef::new(0, 0)).cloned().unwrap();
+    assert_eq!(c.value, Value::Number(30.0), "the peer's value is applied");
+    assert_eq!(c.style, gridcraft_model::StyleId::DEFAULT, "the group's unchanged bold formatting is rolled back");
+}
+
+#[test]
+fn rebase_missing_line_property_entry_keeps_only_the_peers_change() {
+    use crate::OpenGroup;
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let snap = (*s.doc().unwrap().wb).clone();
+    // The group added row 1's height and custom flag; the peer hid the row.
+    let mut old = snap.clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        sh.rows.insert(1, gridcraft_model::LineInfo { size: Some(20.0), custom: true, ..Default::default() });
+    }
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let mut info = sh.rows.remove(&1).unwrap();
+        info.hidden = true;
+        sh.rows.insert(1, info);
+    }
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: Arc::new(snap),
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let rolled = &groups[0].wb;
+    assert_eq!(
+        rolled.active().unwrap().rows.get(&1).copied(),
+        Some(gridcraft_model::LineInfo { hidden: true, ..Default::default() }),
+        "only the peer's hidden change is kept, not the group's height/custom"
+    );
+}
+
+#[test]
 fn rebase_keeps_remote_cell_changes_without_restoring_the_groups_formula() {
     use crate::OpenGroup;
     let mut s = Session::new();

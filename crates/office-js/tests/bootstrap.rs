@@ -72,12 +72,16 @@ impl FakeScript {
         });
     }
     #[wasm_bindgen(js_name = dispatchEvent)]
-    pub fn dispatch_event(&self, event: JsValue) -> bool {
+    pub fn dispatch_event(&self, event: JsValue, target: JsValue) -> bool {
         let kind = Reflect::get(&event, &"type".into()).ok().and_then(|v| v.as_string()).unwrap_or_default();
         EVENTS.with(|events| events.borrow_mut().push(kind.clone()));
         let synthetic: JsValue = Object::new().into();
         Reflect::set(&synthetic, &"type".into(), &kind.clone().into()).unwrap();
-        Reflect::set(&synthetic, &"target".into(), self.as_ref()).unwrap();
+        // The JavaScript receiver is passed in explicitly (a Rust exported struct cannot be
+        // converted to its JS object); it must be the same object the bootstrap holds as `node`.
+        if !target.is_undefined() {
+            Reflect::set(&synthetic, &"target".into(), &target).unwrap();
+        }
         let listeners: Vec<Function> = self.listeners.borrow().iter().filter(|(k, _)| *k == kind).map(|(_, l)| l.clone()).collect();
         for listener in listeners {
             let _ = listener.call1(&JsValue::UNDEFINED, &synthetic);
@@ -237,7 +241,7 @@ async fn the_bootstrap_keeps_microsofts_office_js_out_and_hands_the_page_to_the_
         EVENTS.with(|e| e.borrow_mut().clear());
         let error = Object::new();
         Reflect::set(&error, &"type".into(), &"error".into()).unwrap();
-        call(&s, "dispatchEvent", &[error.into()]);
+        call(&s, "dispatchEvent", &[error.into(), s.clone()]);
         assert!(EVENTS.with(|e| e.borrow().iter().any(|k| k == "load")), "the fallback load event fires after error through {how}");
     }
 
