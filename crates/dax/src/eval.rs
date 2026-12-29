@@ -256,6 +256,22 @@ fn projection_is_cartesian_complete(tuples: &BTreeSet<Vec<ScalarKey>>, positions
     product > 0 && projections.len() >= product
 }
 
+/// A model row's cell within the declared schema, treating a missing cell of a ragged row as
+/// BLANK; `None` when the column is not declared.
+fn padded_cell(model_table: &crate::model::ModelTable, row: &[Scalar], column: usize) -> Option<Scalar> {
+    if column >= model_table.columns.len() {
+        return None;
+    }
+    Some(row.get(column).cloned().unwrap_or(Scalar::Blank))
+}
+
+/// A copy of `filters` without tuple proofs, retaining column filters and relationship overrides.
+fn without_tuple_proofs(filters: &FilterContext) -> FilterContext {
+    let mut without = filters.clone();
+    without.tuple_filters.clear();
+    without
+}
+
 /// Result of searching for the shortest active many-to-one chain between two tables.
 enum ChainSearch {
     Unreachable,
@@ -1158,69 +1174,19 @@ impl<'a> Evaluator<'a> {
             }
             rows = retained;
         }
-        // A mixed-table tuple proof restricts the rows of a table that reaches the proof's
-        // target columns (its own column or a many-to-one relationship's target column),
-        // preserving the projected correlation of every reachable target.
-        for proof in &filters.tuple_filters {
-            let projected = match self.cross_tuple_sources(proof, table, filters) {
-                Ok(Some(projected)) => projected,
-                Ok(None) => continue,
-                // Validation rejects an ambiguous chain before rows are filtered; if one is
-                // reached anyway, drop every row rather than widening the filter.
-                Err(_) => {
-                    rows.clear();
-                    continue;
-                }
-            };
-            let CrossTupleSources { sources, coordinates } = projected;
-            let allowed: BTreeSet<Vec<ScalarKey>> = proof
-                .tuples
-                .iter()
-                .map(|tuple| coordinates.iter().map(|position| tuple.get(*position).map(folded_key).unwrap_or(ScalarKey::Blank)).collect())
-                .collect();
-            if allowed.is_empty() {
-                rows.clear();
-                continue;
-            }
-            if sources.is_empty() {
-                // Every coordinate was projected away and the accepted empty tuple remains, so
-                // the proof is satisfied and keeps every row.
-                continue;
-            }
+        // Mixed-table tuple proofs restrict the rows of a table that reaches the proof's target
+        // columns, preserving the projected correlation of every reachable target. The fixed
+        // point applies every enforced proof to every table so a chain lookup cannot read a row
+        // another proof excluded.
+        if filters.tuple_filters.iter().any(|proof| proof.enforced) {
+            let chain_filters = without_tuple_proofs(filters);
+            let base_rows = |table: usize| self.filtered_row_ids(table, &chain_filters).unwrap_or_default();
             let read = |table: usize, column: usize, row: usize| storage.value(table, column, row);
-            let chain_filters = {
-                let mut without_proofs = filters.clone();
-                without_proofs.tuple_filters.clear();
-                without_proofs
-            };
-            let chain_rows = |table: usize| -> Vec<Vec<Scalar>> {
-                let Some(model_table) = self.model.tables.get(table) else { return Vec::new() };
-                let Some(ids) = self.filtered_row_ids(table, &chain_filters) else { return Vec::new() };
-                ids.iter()
-                    .map(|row| (0..model_table.columns.len()).map(|column| storage.value(table, column, *row).unwrap_or(Scalar::Blank)).collect())
-                    .collect()
-            };
-            let lookups: Vec<TupleLookup> = sources
-                .iter()
-                .map(|source| match source {
-                    CrossTupleSource::Own { .. } => None,
-                    CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &chain_rows),
-                })
-                .collect();
-            let matcher = TupleProofMatcher::new(&sources, &allowed, coordinates.len());
-            let mut retained = Vec::with_capacity(rows.len());
-            for &row in &rows {
-                let candidates = row_tuple_candidates(
-                    &sources,
-                    &lookups,
-                    |column| read(table, column, row).map(|value| folded_key(&ScalarKey::from(&value))),
-                    |column| read(table, column, row).map(|value| ScalarKey::from(&value)),
-                );
-                if candidates.is_some_and(|candidates| matcher.matches(&candidates)) {
-                    retained.push(row);
-                }
+            let retained = self.proof_retained_rows(filters, &base_rows, &read);
+            if let Some(keep) = retained.get(table) {
+                let keep: BTreeSet<usize> = keep.iter().copied().collect();
+                rows.retain(|row| keep.contains(row));
             }
-            rows = retained;
         }
         Some(rows)
     }
@@ -1354,34 +1320,187 @@ impl<'a> Evaluator<'a> {
     /// Maps each join key of the first hop to the complete target-value tuples reachable through
     /// `hops` from the related rows retained by the filter context. Coordinates grouped in one
     /// source come from the same retained row, so a duplicate one-side key yields separate tuples
-    /// instead of a coordinate-wise union, and an excluded row cannot satisfy a tuple proof.
-    fn chain_lookup(hops: &[ChainHop], value_columns: &[usize], rows: &dyn Fn(usize) -> Vec<Vec<Scalar>>) -> Option<ValueLookup> {
+    /// instead of a coordinate-wise union, and an excluded row cannot satisfy a tuple proof. Only
+    /// the needed cells are read from each retained row.
+    fn chain_lookup(
+        hops: &[ChainHop],
+        value_columns: &[usize],
+        rows: &[Vec<usize>],
+        read: &dyn Fn(usize, usize, usize) -> Option<Scalar>,
+    ) -> Option<ValueLookup> {
         let last = *hops.last()?;
         let mut acc: ValueLookup = BTreeMap::new();
-        for row in rows(last.1) {
-            let Some(key) = row.get(last.2) else { continue };
+        for &row in rows.get(last.1)? {
+            let Some(key) = read(last.1, last.2, row) else { continue };
             let values: Option<Vec<ScalarKey>> =
-                value_columns.iter().map(|column| row.get(*column).map(|value| folded_key(&ScalarKey::from(value)))).collect();
+                value_columns.iter().map(|column| read(last.1, *column, row).map(|value| folded_key(&ScalarKey::from(&value)))).collect();
             let Some(values) = values else { continue };
             // Relationship join keys stay case-sensitive; only the tuple values are folded.
-            acc.entry(relationship_key_of(&ScalarKey::from(key))).or_default().insert(values);
+            acc.entry(relationship_key_of(&ScalarKey::from(&key))).or_default().insert(values);
         }
         for index in (1..hops.len()).rev() {
             let table = hops[index - 1].1;
             let key_column = hops[index - 1].2;
             let foreign_column = hops[index].0;
             let mut next: ValueLookup = BTreeMap::new();
-            for row in rows(table) {
-                let (Some(key), Some(foreign)) = (row.get(key_column), row.get(foreign_column)) else {
+            for &row in rows.get(table)? {
+                let (Some(key), Some(foreign)) = (read(table, key_column, row), read(table, foreign_column, row)) else {
                     continue;
                 };
-                if let Some(values) = acc.get(&relationship_key_of(&ScalarKey::from(foreign))) {
-                    next.entry(relationship_key_of(&ScalarKey::from(key))).or_default().extend(values.iter().cloned());
+                if let Some(values) = acc.get(&relationship_key_of(&ScalarKey::from(&foreign))) {
+                    next.entry(relationship_key_of(&ScalarKey::from(&key))).or_default().extend(values.iter().cloned());
                 }
             }
             acc = next;
         }
         Some(acc)
+    }
+
+    /// Row ids retained per table after applying every enforced tuple proof to a fixed point over
+    /// the base (column/relationship) row sets. Chain lookups inside a proof read this map, so a
+    /// row excluded by another proof cannot supply a lookup value.
+    fn proof_retained_rows(
+        &self,
+        filters: &FilterContext,
+        base_rows: &dyn Fn(usize) -> Vec<usize>,
+        read: &dyn Fn(usize, usize, usize) -> Option<Scalar>,
+    ) -> Vec<Vec<usize>> {
+        let table_count = self.model.tables.len();
+        let mut rows: Vec<Vec<usize>> = (0..table_count).map(base_rows).collect();
+        let proofs: Vec<&TupleFilter> = filters.tuple_filters.iter().filter(|proof| proof.enforced).collect();
+        loop {
+            let mut changed = false;
+            for table in 0..table_count {
+                for proof in &proofs {
+                    let current = rows[table].clone();
+                    if current.is_empty() {
+                        continue;
+                    }
+                    let projected = match self.cross_tuple_sources(proof, table, filters) {
+                        Ok(Some(projected)) => projected,
+                        Ok(None) => continue,
+                        Err(_) => {
+                            rows[table].clear();
+                            changed = true;
+                            continue;
+                        }
+                    };
+                    let CrossTupleSources { sources, coordinates } = projected;
+                    let allowed: BTreeSet<Vec<ScalarKey>> = proof
+                        .tuples
+                        .iter()
+                        .map(|tuple| coordinates.iter().map(|position| tuple.get(*position).map(folded_key).unwrap_or(ScalarKey::Blank)).collect())
+                        .collect();
+                    if allowed.is_empty() {
+                        rows[table].clear();
+                        changed = true;
+                        continue;
+                    }
+                    if sources.is_empty() {
+                        continue;
+                    }
+                    let matcher = TupleProofMatcher::new(&sources, &allowed, coordinates.len());
+                    let lookups: Vec<TupleLookup> = sources
+                        .iter()
+                        .map(|source| match source {
+                            CrossTupleSource::Own { .. } => None,
+                            CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &rows, read),
+                        })
+                        .collect();
+                    let retained: Vec<usize> = current
+                        .iter()
+                        .copied()
+                        .filter(|&row| {
+                            let candidates = row_tuple_candidates(
+                                &sources,
+                                &lookups,
+                                |column| read(table, column, row).map(|value| folded_key(&ScalarKey::from(&value))),
+                                |column| read(table, column, row).map(|value| ScalarKey::from(&value)),
+                            );
+                            candidates.is_some_and(|candidates| matcher.matches(&candidates))
+                        })
+                        .collect();
+                    if retained.len() != current.len() {
+                        rows[table] = retained;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        rows
+    }
+
+    /// Row ids of `table` retained by the column filters and relationship propagation (without
+    /// tuple proofs), mirroring the scan path's padding of ragged rows. The visited set keeps
+    /// cycles bounded.
+    fn scan_filtered_row_ids(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> Vec<usize> {
+        let Some(model_table) = self.model.tables.get(table) else { return Vec::new() };
+        if !visited.insert(table) {
+            return Vec::new();
+        }
+        let mut ids: Vec<usize> = model_table
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                model_table.columns.iter().enumerate().all(|(column, _)| match padded_cell(model_table, row, column) {
+                    Some(value) => filters.matches(table, column, &value),
+                    None => true,
+                })
+            })
+            .map(|(row, _)| row)
+            .collect();
+        for (index, relationship) in self.model.relationships.iter().enumerate() {
+            let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) else {
+                continue;
+            };
+            let flow = filters
+                .relationships
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+            let (other, self_column, other_column) = if from == table {
+                if !flow.one_to_many {
+                    continue;
+                }
+                (to, &relationship.from_column, &relationship.to_column)
+            } else if to == table {
+                if !flow.many_to_one {
+                    continue;
+                }
+                (from, &relationship.to_column, &relationship.from_column)
+            } else {
+                continue;
+            };
+            let mut probe = visited.clone();
+            if visited.contains(&other) || !self.table_has_filter(other, filters, &mut probe) {
+                continue;
+            }
+            let (Some(self_col), Some(other_col)) = (self.model.column_index(table, self_column), self.model.column_index(other, other_column))
+            else {
+                continue;
+            };
+            let Some(other_table) = self.model.tables.get(other) else { continue };
+            let keys: BTreeSet<ScalarKey> = self
+                .scan_filtered_row_ids(other, filters, visited)
+                .into_iter()
+                .filter_map(|row| other_table.rows.get(row).and_then(|cells| padded_cell(other_table, cells, other_col)))
+                .map(|value| relationship_key_of(&ScalarKey::from(&value)))
+                .filter(|key| !crate::value::is_nan_key(key))
+                .collect();
+            ids.retain(|&row| {
+                let Some(value) = model_table.rows.get(row).and_then(|cells| padded_cell(model_table, cells, self_col)) else {
+                    return false;
+                };
+                let key = ScalarKey::from(&value);
+                key != ScalarKey::Blank && !crate::value::is_nan_key(&key) && keys.contains(&relationship_key_of(&key))
+            });
+        }
+        visited.remove(&table);
+        ids
     }
 
     pub(crate) fn table(&self, table: usize, filters: &FilterContext) -> TableValue {
@@ -1405,143 +1524,29 @@ impl<'a> Evaluator<'a> {
             return TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), rows)
                 .with_lineage(table);
         }
-        // A relationship chain can lead back to a table already being filtered (bidirectional
-        // pairs, or a cycle of single-direction relationships). Stop at the cycle: the direct
-        // filters on the other table still apply to it, but re-entering here adds nothing.
-        if !visited.insert(table) {
-            return TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), Vec::new())
-                .with_lineage(table);
+        // Row ids keep the scan path's padding and filtering consistent with the storage path;
+        // the proof fixed point intersects with the rows retained by every enforced proof.
+        let mut ids = self.scan_filtered_row_ids(table, filters, visited);
+        if filters.tuple_filters.iter().any(|proof| proof.enforced) {
+            let chain_filters = without_tuple_proofs(filters);
+            let base_rows = |table: usize| self.scan_filtered_row_ids(table, &chain_filters, &mut BTreeSet::new());
+            let read = |table: usize, column: usize, row: usize| -> Option<Scalar> {
+                let model_table = self.model.tables.get(table)?;
+                padded_cell(model_table, model_table.rows.get(row)?, column)
+            };
+            let retained = self.proof_retained_rows(filters, &base_rows, &read);
+            if let Some(keep) = retained.get(table) {
+                let keep: BTreeSet<usize> = keep.iter().copied().collect();
+                ids.retain(|row| keep.contains(row));
+            }
         }
-        let mut rows: Vec<Vec<Scalar>> = model_table
-            .rows
+        let rows: Vec<Vec<Scalar>> = ids
             .iter()
-            // A caller-built row can be shorter than the declared columns. Pad it first, so the
-            // filter and every later column read see the missing cells as BLANK — the storage
-            // path and the integrity check already treat them that way.
-            .map(|row| {
-                let mut padded = row.clone();
-                if padded.len() < model_table.columns.len() {
-                    padded.resize(model_table.columns.len(), Scalar::Blank);
-                }
-                padded
-            })
-            .filter(|row| {
-                model_table.columns.iter().enumerate().all(|(column, _)| row.get(column).is_none_or(|value| filters.matches(table, column, value)))
+            .map(|&row| {
+                let cells = model_table.rows.get(row).map(Vec::as_slice).unwrap_or(&[]);
+                (0..model_table.columns.len()).map(|column| padded_cell(model_table, cells, column).unwrap_or(Scalar::Blank)).collect()
             })
             .collect();
-
-        // Propagate filters across active relationships: a filtered related table restricts this
-        // table to rows whose key appears in the related table. Only tables that are actually
-        // filtered can restrict this one, and a table already on the current propagation path is
-        // skipped.
-        for (index, relationship) in self.model.relationships.iter().enumerate() {
-            let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) else {
-                continue;
-            };
-            let flow = filters
-                .relationships
-                .get(&index)
-                .copied()
-                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-            let (other, self_column, other_column) = if from == table {
-                if !flow.one_to_many {
-                    continue;
-                }
-                (to, &relationship.from_column, &relationship.to_column)
-            } else if to == table {
-                if !flow.many_to_one {
-                    continue;
-                }
-                (from, &relationship.to_column, &relationship.from_column)
-            } else {
-                continue;
-            };
-            // Recurse when the related table is filtered directly or through a further
-            // relationship; the visited set keeps cycles bounded. Seed the reachability probe
-            // with the current path so a bidirectional link cannot treat this table's own filter
-            // as a filter on the related table (that would drop orphan keys).
-            let mut probe = visited.clone();
-            if visited.contains(&other) || !self.table_has_filter(other, filters, &mut probe) {
-                continue;
-            }
-            let (Some(self_col), Some(other_col)) = (self.model.column_index(table, self_column), self.model.column_index(other, other_column))
-            else {
-                continue;
-            };
-            let keys: BTreeSet<ScalarKey> = self
-                .table_inner(other, filters, visited)
-                .rows
-                .iter()
-                .filter_map(|row| row.get(other_col))
-                .map(|value| relationship_key_of(&ScalarKey::from(value)))
-                .filter(|key| !crate::value::is_nan_key(key))
-                .collect();
-            rows.retain(|row| {
-                let Some(value) = row.get(self_col) else { return false };
-                let key = ScalarKey::from(value);
-                // A BLANK foreign key never joins, so it is never in the related key set.
-                key != ScalarKey::Blank && !crate::value::is_nan_key(&key) && keys.contains(&relationship_key_of(&key))
-            });
-        }
-        // Mixed-table tuple proofs restrict the fallback row scan the same way as the storage
-        // path: a row must match one accepted tuple across its own columns and related rows,
-        // preserving the projected correlation of every reachable target.
-        for proof in &filters.tuple_filters {
-            let projected = match self.cross_tuple_sources(proof, table, filters) {
-                Ok(Some(projected)) => projected,
-                Ok(None) => continue,
-                // Validation rejects an ambiguous chain before rows are filtered; if one is
-                // reached anyway, drop every row rather than widening the filter.
-                Err(_) => {
-                    rows.clear();
-                    continue;
-                }
-            };
-            let CrossTupleSources { sources, coordinates } = projected;
-            let allowed: BTreeSet<Vec<ScalarKey>> = proof
-                .tuples
-                .iter()
-                .map(|tuple| coordinates.iter().map(|position| tuple.get(*position).map(folded_key).unwrap_or(ScalarKey::Blank)).collect())
-                .collect();
-            if allowed.is_empty() {
-                rows.clear();
-                continue;
-            }
-            if sources.is_empty() {
-                // Every coordinate was projected away and the accepted empty tuple remains, so
-                // the proof is satisfied and keeps every row.
-                continue;
-            }
-            let chain_filters = {
-                let mut without_proofs = filters.clone();
-                without_proofs.tuple_filters.clear();
-                without_proofs
-            };
-            let chain_rows = |table: usize| -> Vec<Vec<Scalar>> { self.table(table, &chain_filters).rows };
-            let lookups: Vec<TupleLookup> = sources
-                .iter()
-                .map(|source| match source {
-                    CrossTupleSource::Own { .. } => None,
-                    CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &chain_rows),
-                })
-                .collect();
-            let matcher = TupleProofMatcher::new(&sources, &allowed, coordinates.len());
-            let mut retained = Vec::with_capacity(rows.len());
-            for row in &rows {
-                let candidates = row_tuple_candidates(
-                    &sources,
-                    &lookups,
-                    |column| row.get(column).map(|value| folded_key(&ScalarKey::from(value))),
-                    |column| row.get(column).map(ScalarKey::from),
-                );
-                if candidates.is_some_and(|candidates| matcher.matches(&candidates)) {
-                    retained.push(row.clone());
-                }
-            }
-            rows = retained;
-        }
-
-        visited.remove(&table);
         TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), rows).with_lineage(table)
     }
 

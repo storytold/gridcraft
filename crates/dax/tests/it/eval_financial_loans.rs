@@ -96,6 +96,10 @@ fn pr3410_pmt_keeps_extreme_zero_rate_and_tiny_rate_results() {
     assert_relative_close(number("PMT(0, 10, 1e-200)"), -1e-201, "PMT zero-rate tiny control");
     // A tiny rate and principal must divide by the annuity ratio before underflowing the product.
     assert_relative_close(number("PMT(1e-200, 10, 1e-200)"), -1e-201, "PMT tiny rate underflow");
+    // Opposite principals cancel before division in both branches; only same-sign sums need the
+    // scaled fallback.
+    assert_close(number("PMT(0, 0.5, 1e308, -1e308)"), 0.0, "PMT zero-rate cancellation");
+    assert_relative_close(number("PMT(-0.5, 1, 1e308, -1e308, 1)"), 1e308, "PMT negative-rate cancellation");
 }
 
 #[test]

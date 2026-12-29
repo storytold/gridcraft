@@ -2386,3 +2386,87 @@ fn chain_lookup_uses_rows_retained_by_the_filter_context() {
         }
     }
 }
+
+#[test]
+fn tuple_proof_chain_lookup_respects_other_enforced_proofs() {
+    // A(Id,X,Y,V) = (1,1,1,1),(1,1,2,2),(1,2,1,2); B(Y) = 1,2; C(Z) = 10,20; T(AId,BId) = (1,1).
+    // The first TREATAS enforces A(X,Y) = {(1,2),(2,1)}, excluding A's first row. The second
+    // proof's chain lookup for A[V] must not read V = 1 from that excluded row, so T is empty,
+    // matching the model with A's first row physically removed. Covered in the storage and scan
+    // paths, both argument orders, and the physically reduced model.
+    let build = |short: bool, reduced: bool| {
+        let mut a_rows = Vec::new();
+        if !reduced {
+            a_rows.push(vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)]);
+        }
+        a_rows.push(vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(2)]);
+        a_rows.push(vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(2)]);
+        if short {
+            a_rows.push(vec![Scalar::Integer(9)]);
+        }
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: a_rows,
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "C".into(),
+                    columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+                },
+                ModelTable {
+                    name: "T".into(),
+                    columns: vec![
+                        ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)]],
+                },
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "AId".into(),
+                    to_table: "A".into(),
+                    to_column: "Id".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "BId".into(),
+                    to_table: "B".into(),
+                    to_column: "Y".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+            ],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    let first = r#"TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, "z", INTEGER, {{1, 2, 10}, {2, 1, 20}}), A[X], A[Y], C[Z])"#;
+    let second = r#"TREATAS(DATATABLE("v", INTEGER, "y", INTEGER, {{1, 1}, {2, 2}}), A[V], B[Y])"#;
+    for short in [false, true] {
+        for reduced in [false, true] {
+            let model = build(short, reduced);
+            for source in [format!("CALCULATE(COUNTROWS(T), {first}, {second})"), format!("CALCULATE(COUNTROWS(T), {second}, {first})")] {
+                let count = eval_scalar_in(&model, &source).unwrap_or_else(|error| panic!("short={short} reduced={reduced} {source}: {error}"));
+                assert_eq!(count.to_number(), Some(0.0), "short={short} reduced={reduced} {source}");
+            }
+        }
+    }
+}
