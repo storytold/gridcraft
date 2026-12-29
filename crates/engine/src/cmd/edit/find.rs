@@ -134,11 +134,8 @@ pub(super) fn find(s: &mut Session, p: &Json) -> Result<Json> {
             .iter()
             .filter(|(c, _)| !in_selection || d.selection.contains(*c))
             .filter_map(|(c, cell)| {
-                let text = if values || cell.formula.is_none() || crate::display::formula_hidden(&d.wb, sh, c) {
-                    crate::display::cell_text(&d.wb, sh, c)
-                } else {
-                    cell.input_text()
-                };
+                let hidden = (cell.formula.is_some() || cell.py.is_some()) && crate::display::formula_hidden(&d.wb, sh, c);
+                let text = if values || hidden { crate::display::cell_text(&d.wb, sh, c) } else { replace_text(&d.wb, sh, c, cell) };
                 matches(&text, &what, case, whole).then_some((c, text))
             })
             .collect();
@@ -189,7 +186,7 @@ fn is_date_constant(wb: &Workbook, cell: &Cell) -> bool {
         && crate::display::parsed(wb.styles.get(cell.style).num_fmt.as_str()).is_date()
 }
 
-/// The text Replace works on: a cell's input, and for a date the date the formula bar shows. Its
+/// The text Find looks at in formulas and Replace works on: a cell's input, and for a date the date the formula bar shows. Its
 /// input is a day count, whose digits aren't the ones the user sees.
 fn replace_text(wb: &Workbook, sh: &Sheet, c: CellRef, cell: &Cell) -> String {
     if is_date_constant(wb, cell) { crate::display::edit_text(wb, sh, c) } else { sh.input_text(c) }

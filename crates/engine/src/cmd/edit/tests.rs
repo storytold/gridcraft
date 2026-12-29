@@ -1402,6 +1402,25 @@ fn paste_special_tiled_merges_pasted_twice_replace_only_what_they_meet() {
     assert_eq!(get(&mut s, "H1"), json!("G1:H1"));
 }
 
+/// Find in formulas lists the cells Replace changes: a number has no currency or separators there.
+#[test]
+fn find_in_formulas_lists_what_replace_changes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:A3", "values": [[1290.5], ["2026-01-05"], ["x 1290"]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "$#,##0.00"})).unwrap();
+    let found = |s: &mut Session, what: &str, look: &str| {
+        let r = s.execute("edit.find", json!({"what": what, "lookIn": look, "all": true}));
+        r.map_or(vec![], |r| r["results"].as_array().unwrap().iter().map(|x| x["cell"].as_str().unwrap().to_string()).collect::<Vec<_>>())
+    };
+    assert_eq!(found(&mut s, "1290", "formulas"), ["A1", "A3"]);
+    assert_eq!(found(&mut s, "1290", "values"), ["A3"]);
+    for what in ["$", "1,290", "0.50", "46027", "2026", "1290"] {
+        let listed = found(&mut s, what, "formulas").len();
+        assert_eq!(s.execute("edit.replace", json!({"what": what, "with": "7"})).unwrap()["replaced"], listed, "{what}");
+    }
+}
+
 #[test]
 fn paste_all_clears_destination_note_and_hyperlink_when_source_has_none() {
     let setup = || {
