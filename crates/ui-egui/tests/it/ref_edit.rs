@@ -2932,3 +2932,14 @@ fn f4_and_the_collapse_button_work_in_the_validation_source_from_the_keyboard() 
     key(&mut h, Key::F4, Modifiers::NONE);
     assert_eq!(field(&h, "formula1"), "$A1:$A3");
 }
+
+#[test]
+fn validation_does_not_spread_to_a_merge_across_the_opening_range() {
+    let mut h = open_validation();
+    type_text(&mut h, "Yes,No");
+    h.state_mut().run("home.mergeCells", json!({"range": "F4:G4"})).unwrap();
+    h.state_mut().run("selection.set", json!({"range": "H1"})).unwrap();
+    press_ok(&mut h);
+    assert_eq!(list_rules(&h), []);
+    assert!(h.state().message.is_some() && h.state().dialog.is_some());
+}

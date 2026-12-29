@@ -390,6 +390,10 @@ pub(super) fn end_pick(app: &mut SheetApp, d: &mut Dialog) -> Result<(), String>
         }
         if acts_on_it {
             restored?;
+            // A merge across the opening range can expand even a successful selection.
+            if app.session.active().and_then(|doc| home_selection(doc, home)) != home.selection {
+                return Err(app.ui.language.tr("The selection changed. Select the cells again before applying validation.").to_string());
+            }
         }
     }
     Ok(())
