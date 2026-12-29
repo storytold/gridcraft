@@ -159,7 +159,7 @@ fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
 pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(d) = app.dialog.take() else { return };
     #[cfg(not(target_arch = "wasm32"))]
-    let previous = app.rendered_dialog.replace(d.name.clone());
+    let previous = app.rendered_dialog.replace(d.id);
     show_dialog(app, ctx, d);
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -554,8 +554,17 @@ fn show_dialog(app: &mut SheetApp, ctx: &egui::Context, mut d: Dialog) {
     }
     if open {
         app.dialog = Some(d);
-    } else if let Some(back) = d.back.take() {
-        app.dialog = Some(*back);
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.agent_dialog_roots.remove(&d.id);
+            if app.agent_dialog_seen.as_ref().is_some_and(|(id, _)| *id == d.id) {
+                app.agent_dialog_seen = None;
+            }
+        }
+        if let Some(back) = d.back.take() {
+            app.dialog = Some(*back);
+        }
     }
 }
 

@@ -4,11 +4,11 @@ use super::{
 };
 
 impl SheetApp {
-    /// Runs `f` with `name` as the dialog whose provenance commands belong to, while the dialog
+    /// Runs `f` with `id` as the dialog whose provenance commands belong to, while the dialog
     /// itself is taken out of `self.dialog`.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn with_rendered_dialog<T>(&mut self, name: &str, f: impl FnOnce(&mut Self) -> T) -> T {
-        let previous = self.rendered_dialog.replace(name.to_string());
+    pub(crate) fn with_rendered_dialog<T>(&mut self, id: u64, f: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = self.rendered_dialog.replace(id);
         let out = f(self);
         self.rendered_dialog = previous;
         out
@@ -17,10 +17,10 @@ impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
         #[cfg(not(target_arch = "wasm32"))]
-        let (dialog_roots, dialog_name, model_before) = {
-            let name = self.rendered_dialog.clone().or_else(|| self.dialog.as_ref().map(|dialog| dialog.name.clone()));
-            let roots = name.as_ref().and_then(|name| self.agent_dialog_roots.get(name).cloned());
-            (roots, name, self.session.dax_model_revision())
+        let (dialog_roots, dialog_id, model_before) = {
+            let id = self.rendered_dialog.or_else(|| self.dialog.as_ref().map(|dialog| dialog.id));
+            let roots = id.and_then(|id| self.agent_dialog_roots.get(&id).cloned());
+            (roots, id, self.session.dax_model_revision())
         };
         let r = self.run_command(id, params);
         #[cfg(not(target_arch = "wasm32"))]
@@ -33,23 +33,24 @@ impl SheetApp {
                     && self.session.documents().iter().any(|d| d.uid == uid)
                 {
                     self.agent_changed.insert(uid, roots.clone());
-                    self.agent_model_changed.insert(uid);
+                    self.agent_model_changed.insert(uid, self.session.dax_model_generation());
                     self.agent_model_published.remove(&uid);
                     self.agent_model_pending = None;
                 } else {
                     self.agent_model_pending = Some((roots, self.session.dax_model_generation()));
                 }
-                if let Some(name) = dialog_name {
-                    self.agent_dialog_roots.remove(&name);
+                if let Some(id) = dialog_id {
+                    self.agent_dialog_roots.remove(&id);
                 }
             }
             self.sync_model_attribution();
             if r.is_ok()
                 && id == "dataModel.createPivot"
                 && let Some(uid) = self.session.active().map(|d| d.uid)
-                && self.agent_model_changed.contains(&uid)
+                && self.agent_model_changed.contains_key(&uid)
             {
-                self.agent_model_published.insert(uid);
+                let fingerprint = self.session.active().map(|d| crate::control::workbook_preserved_fingerprint(&d.wb)).unwrap_or(0);
+                self.agent_model_published.insert(uid, fingerprint);
             }
             if r.is_ok() && matches!(id, "file.save" | "file.saveAs" | "file.saveBytes") {
                 self.release_saved_model_attribution();
@@ -569,6 +570,8 @@ impl SheetApp {
         if let Some(mut old) = self.dialog.take() {
             // The draft was committed by the caller, so the sheet can be shown again.
             let _ = old.end_pick(self);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.agent_dialog_roots.remove(&old.id);
         }
         self.dialog = make(self);
     }

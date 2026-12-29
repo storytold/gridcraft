@@ -65,6 +65,8 @@ impl SheetApp {
             #[cfg(not(target_arch = "wasm32"))]
             rendered_dialog: None,
             #[cfg(not(target_arch = "wasm32"))]
+            agent_dialog_seen: None,
+            #[cfg(not(target_arch = "wasm32"))]
             agent_model_seen: None,
             #[cfg(not(target_arch = "wasm32"))]
             agent_seen: Vec::new(),

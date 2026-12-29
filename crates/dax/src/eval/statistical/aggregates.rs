@@ -383,21 +383,32 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 return Err(EvalError::new(format!("{name} requires at least two non-blank numeric values")));
             }
             let count = numbers.len() as f64;
-            // Scale by the largest magnitude so neither the mean nor a squared residual overflows
-            // for observations near f64::MAX, and identical large values keep zero variance.
+            // Center before scaling: subtracting close large observations is exact (Sterbenz),
+            // while dividing them first loses the low bits that carry their difference.
+            let reference = numbers[0];
+            let mean = numbers.iter().map(|number| (number - reference) / count).sum::<f64>();
+            let residual = |number: &f64| (*number - reference) - mean;
             let scale = numbers
                 .iter()
-                .map(|number| number.abs())
+                .map(|number| residual(number).abs())
                 .reduce(|left, right| if left.is_nan() || right.is_nan() { f64::NAN } else { left.max(right) })
                 .unwrap_or(0.0);
             let variance = if scale == 0.0 {
                 0.0
-            } else {
-                let mean = numbers.iter().map(|number| number / scale).sum::<f64>() / count;
+            } else if scale <= (f64::MAX / count).sqrt() {
                 let sum_squares: f64 = numbers
                     .iter()
                     .map(|number| {
-                        let scaled = number / scale - mean;
+                        let value = residual(number);
+                        value * value
+                    })
+                    .sum();
+                if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count }
+            } else {
+                let sum_squares: f64 = numbers
+                    .iter()
+                    .map(|number| {
+                        let scaled = residual(number) / scale;
                         scaled * scaled
                     })
                     .sum();

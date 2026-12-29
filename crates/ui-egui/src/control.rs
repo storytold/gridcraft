@@ -204,6 +204,13 @@ fn dialog_cancel(app: &mut SheetApp) -> Outcome {
             app.dialog = Some(d);
             return err(e);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.agent_dialog_roots.remove(&d.id);
+            if app.agent_dialog_seen.as_ref().is_some_and(|(id, _)| *id == d.id) {
+                app.agent_dialog_seen = None;
+            }
+        }
     }
     ok(if deleted { json!({"sheetDeleted": true}) } else { Json::Null })
 }
@@ -379,11 +386,19 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                     let params = crate::dialogs::build_params(&d);
                     let home = app.ui_window();
                     #[cfg(not(target_arch = "wasm32"))]
-                    let r = app.with_rendered_dialog(&d.name, |app| app.run(cmd, params));
+                    let r = app.with_rendered_dialog(d.id, |app| app.run(cmd, params));
                     #[cfg(target_arch = "wasm32")]
                     let r = app.run(cmd, params);
                     if r.is_err() {
                         app.return_dialog(home, d);
+                    } else {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            app.agent_dialog_roots.remove(&d.id);
+                            if app.agent_dialog_seen.as_ref().is_some_and(|(id, _)| *id == d.id) {
+                                app.agent_dialog_seen = None;
+                            }
+                        }
                     }
                     wrap(r)
                 }
@@ -568,6 +583,26 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
             mark_model_changes(app, model_before, &roots);
             app.agent_model_seen = Some(app.session.dax_model_revision());
         }
+        // Text the agent typed can change the open dialog's fields (an overlay's formula) without
+        // touching the workbook or model revision; that dialog's commit is still the agent's.
+        if let Some((id, values)) = app.dialog.as_ref().map(|dialog| (dialog.id, dialog.values.clone())) {
+            let changed = match &mut app.agent_dialog_seen {
+                Some((seen_id, seen_values)) if *seen_id == id => {
+                    let changed = *seen_values != values;
+                    *seen_values = values;
+                    changed
+                }
+                _ => {
+                    app.agent_dialog_seen = Some((id, values));
+                    false
+                }
+            };
+            if changed {
+                app.agent_dialog_roots.insert(id, roots.clone());
+            }
+        } else {
+            app.agent_dialog_seen = None;
+        }
         // Only a draft the input opened or changed is the agent's; a pointer move over the person's
         // open draft leaves it theirs.
         let draft = app.editor.as_ref().map(|e| e.text.clone());
@@ -590,6 +625,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         app.agent_seen.clear();
         app.agent_model_seen = None;
         app.agent_seen_draft = None;
+        app.agent_dialog_seen = None;
     }
     while let Some((req, roots)) = app.agents.as_mut().and_then(crate::agents::Agents::next_request) {
         if req.method == crate::agents::FOLDERS_METHOD {
@@ -606,7 +642,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         if req.method == "ui.dialog.set"
             && let Some(dialog) = &app.dialog
         {
-            app.agent_dialog_roots.insert(dialog.name.clone(), roots.clone());
+            app.agent_dialog_roots.insert(dialog.id, roots.clone());
         }
         app.sync_model_attribution();
         // A cell draft this request opened or changed (`ui.edit.begin`, `ui.edit.text`) is the
@@ -622,6 +658,9 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         if app.synthetic.len() > queued {
             if app.agent_input.is_none() {
                 app.agent_seen_draft = app.editor.as_ref().map(|e| e.text.clone());
+            }
+            if app.agent_dialog_seen.is_none() {
+                app.agent_dialog_seen = app.dialog.as_ref().map(|dialog| (dialog.id, dialog.values.clone()));
             }
             app.agent_input = Some(roots.clone());
             app.agent_seen = workbooks(app);
@@ -677,43 +716,103 @@ fn mark_model_changes(app: &mut SheetApp, before_revision: u64, roots: &std::syn
     if app.session.dax_model_revision() == before_revision {
         return;
     }
+    let generation = app.session.dax_model_generation();
     if let Some(uid) = app.session.dax_model_binding
         && app.session.documents().iter().any(|d| d.uid == uid)
     {
         app.agent_changed.insert(uid, roots.clone());
-        app.agent_model_changed.insert(uid);
+        app.agent_model_changed.insert(uid, generation);
         app.agent_model_published.remove(&uid);
         app.agent_model_pending = None;
     } else {
-        app.agent_model_pending = Some((roots.clone(), app.session.dax_model_generation()));
+        app.agent_model_pending = Some((roots.clone(), generation));
     }
+}
+
+/// Fingerprint of the workbook's kept parts, which carry published model and PivotTable content.
+/// A clean workbook releases model attribution only when its fingerprint still contains the
+/// published state: Undo restores earlier kept parts, and a Save of that reverted workbook must
+/// not discard attribution for the still-unsaved model content.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn workbook_preserved_fingerprint(wb: &gridcraft_engine::model::Workbook) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn hash_rels(rels: &[gridcraft_engine::model::PreservedRel], hasher: &mut impl Hasher) {
+        for rel in rels {
+            rel.id.hash(hasher);
+            rel.rel_type.hash(hasher);
+            rel.target.hash(hasher);
+            rel.external.hash(hasher);
+        }
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for preserved in wb.preserved.as_deref().into_iter().chain(wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_deref())) {
+        hash_rels(&preserved.package_rels, &mut hasher);
+        hash_rels(&preserved.rels, &mut hasher);
+        for part in &preserved.parts {
+            part.name.to_ascii_lowercase().hash(&mut hasher);
+            part.content_type.hash(&mut hasher);
+            part.data.hash(&mut hasher);
+            hash_rels(&part.rels, &mut hasher);
+        }
+        for element in &preserved.elements {
+            element.slot.hash(&mut hasher);
+            element.xml.hash(&mut hasher);
+        }
+        if let Some(vml) = &preserved.vml {
+            vml.name.to_ascii_lowercase().hash(&mut hasher);
+            vml.data.hash(&mut hasher);
+            hash_rels(&vml.rels, &mut hasher);
+        }
+        for sheet in &preserved.sheets {
+            sheet.name.hash(&mut hasher);
+            sheet.rel_id.hash(&mut hasher);
+            sheet.before.hash(&mut hasher);
+            sheet.sheet_id.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SheetApp {
-    /// Transfers a pending unbound-model attribution to the document that just bound it.
+    /// Transfers a pending unbound-model attribution to the document that just bound it and drops
+    /// bound attribution whose model generation was replaced, keeping workbook roots that still
+    /// belong to unsaved workbook changes.
     pub(crate) fn sync_model_attribution(&mut self) {
-        if let Some((roots, generation)) = self.agent_model_pending.clone() {
-            if generation != self.session.dax_model_generation() {
+        let generation = self.session.dax_model_generation();
+        if let Some((roots, pending_generation)) = self.agent_model_pending.clone() {
+            if pending_generation != generation {
                 self.agent_model_pending = None;
             } else if let Some(uid) = self.session.dax_model_binding
                 && self.session.documents().iter().any(|d| d.uid == uid)
             {
                 self.agent_changed.insert(uid, roots);
-                self.agent_model_changed.insert(uid);
+                self.agent_model_changed.insert(uid, generation);
                 self.agent_model_published.remove(&uid);
                 self.agent_model_pending = None;
             }
         }
+        let stale: Vec<u64> = self.agent_model_changed.iter().filter_map(|(&uid, &edited)| (edited != generation).then_some(uid)).collect();
+        for uid in stale {
+            self.agent_model_changed.remove(&uid);
+            self.agent_model_published.remove(&uid);
+            let dirty = self.session.documents().iter().any(|d| d.uid == uid && d.is_dirty());
+            if !dirty {
+                self.agent_changed.remove(&uid);
+            }
+        }
     }
 
-    /// Releases agent ownership once the published model edits have been saved cleanly.
+    /// Releases agent ownership once the saved workbook actually contains the published model
+    /// edits, rather than merely being clean after a Save that followed an Undo.
     pub(crate) fn release_saved_model_attribution(&mut self) {
         let saved: Vec<u64> = self
             .agent_model_published
             .iter()
-            .copied()
-            .filter(|uid| self.session.documents().iter().any(|d| d.uid == *uid && !d.is_dirty()))
+            .filter_map(|(&uid, &published)| {
+                let doc = self.session.documents().iter().find(|d| d.uid == uid)?;
+                (!doc.is_dirty() && workbook_preserved_fingerprint(&doc.wb) == published).then_some(uid)
+            })
             .collect();
         for uid in saved {
             self.agent_model_published.remove(&uid);
@@ -721,7 +820,9 @@ impl SheetApp {
             self.agent_changed.remove(&uid);
         }
         let session = &self.session;
-        self.agent_model_published.retain(|uid| session.documents().iter().any(|d| d.uid == *uid));
+        self.agent_model_published.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid));
+        let model_changed = &self.agent_model_changed;
+        self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && (d.is_dirty() || model_changed.contains_key(uid))));
     }
 }
 

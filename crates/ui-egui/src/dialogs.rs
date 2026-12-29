@@ -59,6 +59,9 @@ pub enum Field {
 
 #[derive(Clone, Debug)]
 pub struct Dialog {
+    /// Unique identity for this open dialog instance, so per-instance state (such as an agent's
+    /// write root) is not inherited by a later dialog with the same name.
+    pub(crate) id: u64,
     pub name: String,
     pub title: String,
     pub fields: Vec<Field>,
@@ -114,6 +117,11 @@ struct RefPick {
     /// The selection the rule applies to, fixed when the dialog opened as Excel's "Applies to":
     /// pointing on another sheet must not move the rule there.
     applies_to: String,
+}
+
+fn next_dialog_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Dialog {
@@ -239,6 +247,7 @@ impl Dialog {
     /// Creates a command-backed form with its initial field values.
     fn form(name: &str, title: &str, command: &'static str, fields: Vec<Field>, defaults: Json) -> Dialog {
         Dialog {
+            id: next_dialog_id(),
             name: name.into(),
             title: title.into(),
             fields,
@@ -267,6 +276,7 @@ impl Dialog {
     /// Creates a dialog whose body handles its own controls instead of a standard form.
     pub(crate) fn custom(name: &str, title: &str, defaults: Json) -> Dialog {
         Dialog {
+            id: next_dialog_id(),
             name: name.into(),
             title: title.into(),
             fields: vec![],

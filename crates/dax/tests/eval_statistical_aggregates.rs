@@ -268,6 +268,24 @@ fn variance_and_deviation_forms_need_two_observations() {
 }
 
 #[test]
+fn variance_preserves_small_differences_between_large_observations() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Unequal".into(),
+            columns: vec![column("Value", "Double")],
+            rows: vec![vec![Scalar::Decimal(10_000_000_000_000_000.0)], vec![Scalar::Decimal(10_000_000_000_000_004.0)]],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    assert_close_to(&eval_in_model(&model, "VAR.P(Unequal[Value])").expect("VAR.P"), 4.0, "VAR.P");
+    assert_close_to(&eval_in_model(&model, "STDEV.P(Unequal[Value])").expect("STDEV.P"), 2.0, "STDEV.P");
+    assert_close_to(&eval_in_model(&model, "VAR.S(Unequal[Value])").expect("VAR.S"), 8.0, "VAR.S");
+    assert_close_to(&eval_in_model(&model, "VARX.P(Unequal, Unequal[Value])").expect("VARX.P"), 4.0, "VARX.P");
+}
+
+#[test]
 fn variance_keeps_identical_huge_observations_at_zero() {
     let mut model = DataModel {
         tables: vec![

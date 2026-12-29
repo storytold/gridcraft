@@ -298,26 +298,32 @@ pub struct SheetApp {
     /// writes them only inside those folders (`autosave`).
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_changed: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
-    /// Documents whose bound session data model an agent changed. Their workbook may not be dirty
-    /// yet, so `agent_changed` keeps the provenance until a later Apply publishes the model.
+    /// Documents whose bound session data model an agent changed, by the model generation that
+    /// was edited. Their workbook may not be dirty yet, so `agent_changed` keeps the provenance
+    /// until a later Apply publishes the model.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_model_changed: std::collections::HashSet<u64>,
-    /// Documents whose agent model edits have been published into the workbook by Apply and are
-    /// waiting for the person's Save to release their ownership.
+    pub(crate) agent_model_changed: std::collections::HashMap<u64, u64>,
+    /// Documents whose agent model edits have been published into the workbook by Apply, with a
+    /// fingerprint of the kept parts that carry that published state, until the person's Save
+    /// saves that state cleanly.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_model_published: std::collections::HashSet<u64>,
+    pub(crate) agent_model_published: std::collections::HashMap<u64, u64>,
     /// Agent folders pending for a model edit made before the model was bound to any workbook;
     /// transferred to the destination document when binding occurs.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_model_pending: Option<(std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>, u64)>,
-    /// Agent folders for dialog values set by an agent; committing a model command from that
-    /// dialog keeps the agent's write confinement.
+    /// Agent folders for dialog values set by an agent, keyed by the dialog instance's identity;
+    /// committing a model command from that dialog keeps the agent's write confinement.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_dialog_roots: std::collections::HashMap<String, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    pub(crate) agent_dialog_roots: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     /// The dialog whose body is running while `dialog` is taken out for rendering or confirmation,
     /// so commands it runs still see that dialog's agent provenance.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) rendered_dialog: Option<String>,
+    pub(crate) rendered_dialog: Option<u64>,
+    /// The open dialog's identity and values when an agent's queued input started applying, to
+    /// detect and attribute text that changes a dialog field without changing the model revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_dialog_seen: Option<(u64, serde_json::Map<String, Json>)>,
     /// The session model revision seen for queued agent input, to attribute later queued edits.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_model_seen: Option<u64>,

@@ -1468,22 +1468,35 @@ mod agent_writes {
         }
     }
 
-    /// A rendered Add in the Power Pivot window keeps the provenance stored for the dialog even
-    /// though `dialogs::show` has taken the dialog out of `SheetApp::dialog`.
+    /// One real desktop-style frame for the kittest harness: the agent's queued input is offered
+    /// through `raw_input_hook`, then `logic` and `ui` run confined to the agent's folders.
+    fn harness_frame(h: &mut egui_kittest::Harness<'static, SheetApp>) {
+        let ctx = h.ctx.clone();
+        let mut raw = h.input().clone();
+        if raw.screen_rect.is_none() {
+            raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        }
+        h.state_mut().raw_input_hook(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+    }
+
+    /// A rendered Add in the Power Pivot window keeps the agent's provenance when queued
+    /// `ui.text` changed the Formula field during the render pass.
     #[test]
     fn a_rendered_power_pivot_add_keeps_the_agents_dialog_provenance() {
+        use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable as _;
         let dir = temp("dialog-add");
         let folder = dir.join("agents");
         std::fs::create_dir_all(&folder).unwrap();
-        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
         session
             .execute(
                 "dataModel.load",
                 json!({"json": r#"{
-                    "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+                    "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10]]}],
                     "relationships": [],
                     "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
                 }"#}),
@@ -1493,6 +1506,7 @@ mod agent_writes {
         session.dax_model_binding = Some(uid);
         let mut app = SheetApp::new(session, crate::Services::default());
         app.use_prepared_fonts();
+        app.agents = Some(agents(&dir, true, &folder));
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1200.0, 800.0))
             .with_context_setup(|ctx| {
@@ -1500,30 +1514,190 @@ mod agent_writes {
                 ctx.set_fonts(crate::theme::pinned_font_definitions());
                 crate::theme::apply(ctx, false);
             })
-            .build_ui_state(|ui, app: &mut SheetApp| crate::dialogs::show(app, ui.ctx()), app);
+            .build_ui_state(
+                |ui, app: &mut SheetApp| {
+                    let ctx = ui.ctx().clone();
+                    app.with_agent_input(|app| app.logic(&ctx));
+                    app.with_agent_input(|app| app.ui(ui));
+                },
+                app,
+            );
+        harness_frame(&mut h);
+        harness_frame(&mut h);
         h.state_mut().open_dialog("powerPivot", json!({}));
-        h.state_mut().agent_dialog_roots.insert("powerPivot".into(), roots);
         {
             let d = h.state_mut().dialog.as_mut().expect("Power Pivot is open");
             d.values.insert("overlay".into(), json!("addMeasure"));
             d.values.insert("measureDialogMode".into(), json!("Add"));
             d.values.insert("newMeasureName".into(), json!("Double Sales"));
             d.values.insert("newMeasureTable".into(), json!("Sales"));
-            d.values.insert("newMeasureFormula".into(), json!("SUM(Sales[Amount]) * 2"));
+            d.values.insert("newMeasureFormula".into(), json!(""));
         }
-        h.run_steps(4);
-        let add = h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Add").last().expect("the measure dialog has an Add button");
+        let dialog_id = h.state().dialog.as_ref().unwrap().id;
+        harness_frame(&mut h);
+        harness_frame(&mut h);
+        h.get_all_by_role(Role::MultilineTextInput).next().expect("the measure dialog has a Formula field").focus();
+        harness_frame(&mut h);
+        let connection = craft_control::agents::read_connection(&dir).unwrap().expect("the agent connection is published");
+        let token = std::fs::read_to_string(&connection.token_file).unwrap().trim().to_owned();
+        let addr: std::net::SocketAddr = connection.addr().parse().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut c = craft_automation::client::ControlClient::connect(addr, &token).unwrap();
+            c.call("ui.text", json!({"text": "SUM(Sales[Amount]) * 2"}))
+        });
+        for _ in 0..100 {
+            if client.is_finished() {
+                break;
+            }
+            harness_frame(&mut h);
+        }
+        let reply = client.join().unwrap();
+        assert!(reply.is_ok(), "{reply:?}");
+        for _ in 0..10 {
+            harness_frame(&mut h);
+        }
+        {
+            let app = h.state();
+            let d = app.dialog.as_ref().expect("Power Pivot stays open");
+            assert_eq!(d.values.get("newMeasureFormula"), Some(&json!("SUM(Sales[Amount]) * 2")), "the queued text reached the Formula field");
+            assert!(app.agent_dialog_roots.contains_key(&dialog_id), "queued text changing the dialog records the agent's roots");
+            assert!(app.agent_input.is_none(), "the queued input drained");
+        }
+        let add = h.get_all_by_role_and_label(Role::Button, "Add").last().expect("the measure dialog has an Add button");
         add.click_accesskit();
-        h.run_steps(3);
-        let app = h.state();
-        assert!(app.agent_changed.contains_key(&uid), "the rendered Add keeps the agent's write confinement");
-        assert!(app.agent_model_changed.contains(&uid), "the model change is attributed to the agent");
-        assert!(!app.agent_dialog_roots.contains_key("powerPivot"), "the committed dialog's roots are consumed");
+        for _ in 0..4 {
+            harness_frame(&mut h);
+        }
+        {
+            let app = h.state();
+            assert!(app.agent_changed.contains_key(&uid), "the rendered Add keeps the agent's write confinement");
+            assert!(app.agent_model_changed.contains_key(&uid), "the model change is attributed to the agent");
+            assert!(!app.agent_dialog_roots.contains_key(&dialog_id), "the committed dialog's roots are consumed");
+        }
         let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
         assert!(
             status["measures"].as_array().is_some_and(|measures| measures.iter().any(|measure| measure["name"] == json!("Double Sales"))),
             "{status}"
         );
+    }
+
+    #[test]
+    fn cancelling_a_dialog_discards_its_agent_roots_but_a_failed_confirm_keeps_them() {
+        let dir = temp("dialog-cancel");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.open_dialog("powerPivot", json!({}));
+        let first = app.dialog.as_ref().unwrap().id;
+        app.agent_dialog_roots.insert(first, roots);
+        let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &egui::Context::default(), "ui.dialog.confirm", &json!({}))
+        else {
+            panic!("confirm replies");
+        };
+        assert_eq!(reply["ok"], json!(false), "Power Pivot has no OK command: {reply}");
+        assert_eq!(app.dialog.as_ref().map(|d| d.id), Some(first), "a failed confirm keeps the dialog");
+        assert!(app.agent_dialog_roots.contains_key(&first), "a failed confirm keeps its roots");
+        let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &egui::Context::default(), "ui.dialog.cancel", &json!({})) else {
+            panic!("cancel replies");
+        };
+        assert_eq!(reply["ok"], json!(true), "{reply}");
+        assert!(app.dialog.is_none());
+        assert!(!app.agent_dialog_roots.contains_key(&first), "cancelling drops the dialog's roots");
+        app.open_dialog("powerPivot", json!({}));
+        let second = app.dialog.as_ref().unwrap().id;
+        assert_ne!(first, second, "a reopened dialog is a new instance");
+        assert!(app.agent_dialog_roots.is_empty(), "a reopened dialog does not inherit discarded roots");
+    }
+
+    #[test]
+    fn replacing_the_model_discards_bound_model_only_attribution() {
+        let dir = temp("model-generation");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let model = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+        }"#;
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.execute("dataModel.load", json!({"json": model})).unwrap();
+        let uid = session.active().unwrap().uid;
+        session.dax_model_binding = Some(uid);
+        let mut app = SheetApp::new(session, crate::Services::default());
+        let before = app.session.dax_model_revision();
+        app.session.run("dataModel.addMeasure", json!({"name":"Extra","formula":"MAX(Sales[Amount])","table":"Sales"})).unwrap();
+        super::super::mark_model_changes(&mut app, before, &roots);
+        assert!(app.agent_changed.contains_key(&uid));
+        assert_eq!(app.agent_model_changed.get(&uid), Some(&app.session.dax_model_generation()));
+
+        app.run("dataModel.load", json!({"json": r#"{"tables":[],"relationships":[],"measures":[]}"#})).unwrap();
+        assert!(!app.agent_model_changed.contains_key(&uid), "a replaced model drops model-only attribution");
+        assert!(!app.agent_changed.contains_key(&uid), "a clean workbook drops the model-only roots");
+
+        app.run("dataModel.load", json!({"json": model})).unwrap();
+        app.session.dax_model_binding = Some(uid);
+        let before = app.session.dax_model_revision();
+        app.session.run("dataModel.addMeasure", json!({"name":"Extra","formula":"MAX(Sales[Amount])","table":"Sales"})).unwrap();
+        super::super::mark_model_changes(&mut app, before, &roots);
+        app.run("cell.set", json!({"cell":"A1","input":"dirty"})).unwrap();
+        assert!(app.session.active().unwrap().is_dirty());
+        app.run("dataModel.load", json!({"json": r#"{"tables":[],"relationships":[],"measures":[]}"#})).unwrap();
+        assert!(!app.agent_model_changed.contains_key(&uid), "a replaced model drops model-only attribution");
+        assert!(app.agent_changed.contains_key(&uid), "a dirty workbook retains its unsaved-change roots");
+    }
+
+    #[test]
+    fn apply_undo_save_and_apply_keeps_agent_model_confinement() {
+        let dir = temp("apply-undo-save");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = dir.join("person.xlsx");
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session
+            .execute(
+                "dataModel.load",
+                json!({"json": r#"{
+                    "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10],["West",20]]}],
+                    "relationships": [],
+                    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+                }"#}),
+            )
+            .unwrap();
+        let uid = session.active().unwrap().uid;
+        session.dax_model_binding = Some(uid);
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.run("file.saveAs", json!({"path": outside.to_string_lossy()})).unwrap();
+        let baseline = std::fs::read(&outside).unwrap();
+        let before = app.session.dax_model_revision();
+        app.session.run("dataModel.addMeasure", json!({"name":"Extra","formula":"SUM(Sales[Amount]) * 2","table":"Sales"})).unwrap();
+        super::super::mark_model_changes(&mut app, before, &roots);
+        app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"]})).unwrap();
+        assert!(app.session.active().unwrap().is_dirty());
+        assert!(app.agent_model_published.contains_key(&uid));
+
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(!app.session.active().unwrap().is_dirty(), "Undo restores the saved workbook");
+        app.run("file.save", json!({})).unwrap();
+        assert!(app.agent_model_changed.contains_key(&uid), "saving the reverted workbook must not release model attribution");
+        assert!(app.agent_changed.contains_key(&uid));
+        assert!(app.agent_model_published.contains_key(&uid));
+
+        app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"]})).unwrap();
+        let expected = super::super::workbook_preserved_fingerprint(&app.session.active().unwrap().wb);
+        assert_eq!(app.agent_model_published.get(&uid).copied(), Some(expected));
+        assert!(app.session.active().unwrap().is_dirty());
+        app.ui.autosave = true;
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&egui::Context::default());
+        assert_eq!(std::fs::read(&outside).unwrap(), baseline, "AutoSave wrote published agent model content outside the agent write root");
+        assert!(app.session.active().unwrap().is_dirty());
     }
 }
 
