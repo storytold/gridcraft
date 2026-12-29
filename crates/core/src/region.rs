@@ -748,19 +748,19 @@ impl Region {
 
     /// Overlay the order and separator of the system's short date pattern (`dd.MM.y`,
     /// `y-MM-dd`), for a locale the table lacks. Years stay four digits, as in the table. A
-    /// pattern that isn't three numbers with one separator changes nothing.
+    /// pattern that isn't three numbers with one separator changes nothing; the separator may also
+    /// end it (`dd.MM.y.`).
     pub fn with_date_pattern(mut self, pattern: &str) -> Self {
         let Some(sep) = pattern.chars().find(|c| !c.is_ascii_alphabetic()) else { return self };
-        let mut parts = pattern.split(sep).map(|part| {
+        let mut parts = pattern.strip_suffix(sep).unwrap_or(pattern).split(sep).map(|part| {
             let letter = part.chars().next().filter(|&c| part.chars().all(|x| x == c));
             // Three or more `M` name the month instead of numbering it.
             letter.filter(|&c| c == 'y' || part.len() <= 2)
         });
-        let parts = [parts.next(), parts.next(), parts.next(), parts.next()].map(Option::flatten);
-        let order = match parts {
-            [Some('d'), Some('M'), Some('y'), None] => DateOrder::Dmy,
-            [Some('M'), Some('d'), Some('y'), None] => DateOrder::Mdy,
-            [Some('y'), Some('M'), Some('d'), None] => DateOrder::Ymd,
+        let order = match [parts.next(), parts.next(), parts.next(), parts.next()] {
+            [Some(Some('d')), Some(Some('M')), Some(Some('y')), None] => DateOrder::Dmy,
+            [Some(Some('M')), Some(Some('d')), Some(Some('y')), None] => DateOrder::Mdy,
+            [Some(Some('y')), Some(Some('M')), Some(Some('d')), None] => DateOrder::Ymd,
             _ => return self,
         };
         let (short_date, datetime) = match (order, sep) {

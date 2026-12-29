@@ -889,9 +889,11 @@ mod region_tests {
         assert_eq!(typed(&kz, "29.12.2026"), typed(&kz, "2026-12-29"));
         assert_eq!(typed(&kz, "05.12.2026"), typed(&kz, "2026-12-05"));
         assert_eq!(typed(&kz, "1,5"), gridcraft_engine::core::Value::Number(1.5));
+        // Croatian ends its dates with the separator too.
+        assert_eq!(grid_region(&os, true, Some("dd.MM.y.")).short_date, kz.short_date);
         // A pattern that is not a plain numeric date leaves the region as it was.
         let plain = grid_region(&os, true, None);
-        for odd in ["", "d MMM y", "dd.MM", "d. M. y"] {
+        for odd in ["", "d MMM y", "dd.MM", "d. M. y", "dd.MM.y.EEEE", "dd.MM.y..MM"] {
             assert_eq!(grid_region(&os, true, Some(odd)).short_date, plain.short_date, "{odd}");
         }
         // The table stays authoritative for its own regions.
