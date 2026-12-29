@@ -1,6 +1,6 @@
 # Architecture
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-29 · **Change:** minor (the dark theme darkens the worksheet; earlier: paper names and sizes in one table, `model::paper`; earlier: one workbook-wide reference rewrite; formula printer dialects and parsing from tokens; earlier: `numfmt` follows a region; earlier: shared CJK fallback baselines; earlier: Python mode in the formula bar; earlier: Python cells as data; earlier: equations: the `math` crate and the layout cache; earlier: recently used functions kept in the preferences; Function Library module; accent icons; earlier: the hidden names that hold macros) · **Target:** Microsoft Excel (Microsoft 365)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-29 · **Change:** minor (the dark theme darkens the worksheet and the Zebra theme keeps it white; earlier: paper names and sizes in one table, `model::paper`; earlier: one workbook-wide reference rewrite; formula printer dialects and parsing from tokens; earlier: `numfmt` follows a region; earlier: shared CJK fallback baselines; earlier: Python mode in the formula bar; earlier: Python cells as data; earlier: equations: the `math` crate and the layout cache; earlier: recently used functions kept in the preferences; Function Library module; accent icons; earlier: the hidden names that hold macros) · **Target:** Microsoft Excel (Microsoft 365)
 
 How GridCraft is built today. Rules for contributors are in [`AGENTS.md`](../AGENTS.md).
 

@@ -434,6 +434,48 @@ fn automatic_cell_ink_follows_theme_and_fill_without_changing_explicit_colors() 
     }
 }
 
+/// Data bars cross filled and bare table rows; the value stays readable where the bar fades out.
+#[test]
+fn values_are_readable_on_the_faded_end_of_a_data_bar_in_every_theme() {
+    let mut session = gridcraft_engine::Session::new();
+    session.execute("file.new", json!({"sample": "sales"})).unwrap();
+    let wb = &session.active().unwrap().wb;
+    let sh = wb.sheet(0).unwrap();
+    for t in [Tokens::light(), Tokens::dark(), Tokens::zebra()] {
+        let mut cf = CfCache::new();
+        let (mut filled, mut bare) = (0, 0);
+        for c in sh.tables[0].range.iter() {
+            let (lk, cfl) = look(wb, 0, sh, c, &mut cf, &t);
+            let Some((_, rgb, true)) = cfl.and_then(|l| l.bar) else { continue };
+            *if lk.fill.is_some() { &mut filled } else { &mut bare } += 1;
+            let ratio = crate::theme::contrast(lk.text_color, super::quadrant::bar_end(rgb, &lk, &t));
+            assert!(ratio >= 4.5, "{} is {ratio:.2}:1 on a sheet of {:?}", c.a1(), t.grid_bg);
+        }
+        assert!(filled > 0 && bare > 0, "the sample has bars on both kinds of row");
+    }
+}
+
+/// A banded table leaves every other row unfilled; its text must stay readable on every sheet.
+#[test]
+fn table_text_is_readable_on_unfilled_bands_in_every_theme() {
+    let mut session = gridcraft_engine::Session::new();
+    session.execute("file.new", json!({"sample": "sales"})).unwrap();
+    let wb = &session.active().unwrap().wb;
+    let sh = wb.sheet(0).unwrap();
+    let table = &sh.tables[0];
+    for t in [Tokens::light(), Tokens::dark(), Tokens::zebra()] {
+        let mut cf = CfCache::new();
+        let mut unfilled = 0;
+        for c in table.range.iter() {
+            let lk = look(wb, 0, sh, c, &mut cf, &t).0;
+            unfilled += usize::from(lk.fill.is_none());
+            let ratio = crate::theme::contrast(lk.text_color, lk.fill.unwrap_or(t.grid_bg));
+            assert!(ratio >= 4.5, "{} is {ratio:.2}:1 on {:?}", c.a1(), t.grid_bg);
+        }
+        assert!(unfilled > 0, "the sample table has unfilled bands");
+    }
+}
+
 #[test]
 fn a_wheel_turn_without_ctrl_ends_a_ctrl_wheel_touch() {
     use super::end_stuck_ctrl_wheel;

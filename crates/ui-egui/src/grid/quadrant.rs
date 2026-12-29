@@ -323,7 +323,7 @@ fn paint_cell_decorations(q: &QuadrantPaint<'_>, c: CellRef, rect: Rect, lk: &Lo
     if let Some(l) = cfl
         && let Some((frac, rgb, gradient)) = l.bar
     {
-        paint_data_bar(p, rect, frac, rgb, gradient);
+        paint_data_bar(p, rect, frac, rgb, gradient, bar_end(rgb, lk, q.tokens));
     }
     if let Some(l) = cfl
         && let Some((set, idx)) = &l.icon
@@ -341,15 +341,22 @@ fn paint_cell_decorations(q: &QuadrantPaint<'_>, c: CellRef, rect: Rect, lk: &Lo
 /// Most repeats of a fill character laid out in one cell.
 const MAX_FILL_REPEATS: usize = 8192;
 
-fn paint_data_bar(p: &egui::Painter, rect: Rect, frac: f32, rgb: [u8; 3], gradient: bool) {
+/// Where a gradient data bar ends: its colour faded towards the bare sheet, or towards white in a
+/// cell with its own fill, whose ink was chosen for that fill and not for the sheet.
+pub(super) fn bar_end(rgb: [u8; 3], lk: &Look, t: &Tokens) -> Color32 {
+    let behind = if lk.fill.is_none() { t.grid_bg } else { Color32::WHITE };
+    let mix = |c: u8, b: u8| ((u16::from(c) + u16::from(b) * 3) / 4) as u8;
+    Color32::from_rgb(mix(rgb[0], behind.r()), mix(rgb[1], behind.g()), mix(rgb[2], behind.b()))
+}
+
+/// A data bar; a gradient one fades from its colour to `end`.
+fn paint_data_bar(p: &egui::Painter, rect: Rect, frac: f32, rgb: [u8; 3], gradient: bool, end: Color32) {
     let bar = Rect::from_min_size(pos2(rect.left() + 2.0, rect.top() + 2.0), vec2((rect.width() - 4.0) * frac, rect.height() - 4.0));
     let col = theme::color32(rgb);
     if gradient {
         let mut mesh = egui::Mesh::default();
-        let light =
-            Color32::from_rgb(((rgb[0] as u16 + 255 * 3) / 4) as u8, ((rgb[1] as u16 + 255 * 3) / 4) as u8, ((rgb[2] as u16 + 255 * 3) / 4) as u8);
         let i = mesh.vertices.len() as u32;
-        for (pt, cc) in [(bar.left_top(), col), (bar.right_top(), light), (bar.right_bottom(), light), (bar.left_bottom(), col)] {
+        for (pt, cc) in [(bar.left_top(), col), (bar.right_top(), end), (bar.right_bottom(), end), (bar.left_bottom(), col)] {
             mesh.colored_vertex(pt, cc);
         }
         mesh.add_triangle(i, i + 1, i + 2);

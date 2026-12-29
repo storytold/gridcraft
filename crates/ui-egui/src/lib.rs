@@ -116,6 +116,8 @@ pub struct UiState {
     /// The manual preference, retained when following the system appearance.
     pub dark: bool,
     pub system_theme: bool,
+    /// With `dark`, the Zebra theme: the dark interface around a white worksheet.
+    pub zebra: bool,
     pub ribbon_tab: String,
     pub ribbon_collapsed: bool,
     pub formula_bar_expanded: bool,
@@ -177,6 +179,7 @@ impl Default for UiState {
         UiState {
             dark: false,
             system_theme: false,
+            zebra: false,
             ribbon_tab: "Home".into(),
             ribbon_collapsed: false,
             formula_bar_expanded: false,
@@ -195,6 +198,9 @@ impl Default for UiState {
         }
     }
 }
+
+/// The display themes: `view.theme`'s modes with their English labels, in menu order.
+pub const THEMES: [(&str, &str); 4] = [("system", "System"), ("light", "Light"), ("dark", "Dark"), ("zebra", "Zebra")];
 
 impl UiState {
     /// The state saved by an earlier run, as the app starts with it. The ribbon tab is written to
@@ -223,11 +229,24 @@ impl UiState {
     pub fn theme_mode(&self) -> &'static str {
         if self.system_theme {
             "system"
+        } else if self.zebra_theme() {
+            "zebra"
         } else if self.dark {
             "dark"
         } else {
             "light"
         }
+    }
+
+    /// The English label of the chosen display theme.
+    pub fn theme_label(&self) -> &'static str {
+        let mode = self.theme_mode();
+        THEMES.iter().find(|(m, _)| *m == mode).map_or("Light", |(_, label)| label)
+    }
+
+    /// Whether the chosen theme keeps the worksheet white inside the dark interface.
+    pub fn zebra_theme(&self) -> bool {
+        !self.system_theme && self.dark && self.zebra
     }
 }
 

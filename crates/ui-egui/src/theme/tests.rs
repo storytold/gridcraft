@@ -539,9 +539,9 @@ fn fedora_package_folders_are_searched_after_the_other_linux_layouts() {
 }
 
 #[test]
-fn page_breaks_stand_out_from_the_grid_in_both_themes() {
-    // WCAG 1.4.11 asks 3:1 for graphical objects; the grid stays white in dark mode too.
-    for t in [Tokens::light(), Tokens::dark()] {
+fn page_breaks_stand_out_from_the_grid_in_every_theme() {
+    // WCAG 1.4.11 asks 3:1 for graphical objects.
+    for t in [Tokens::light(), Tokens::dark(), Tokens::zebra()] {
         let ratio = contrast(t.page_break, t.grid_bg);
         assert!(ratio >= 3.0, "page breaks at {ratio:.2}:1 on the grid (dark: {})", t.dark);
     }

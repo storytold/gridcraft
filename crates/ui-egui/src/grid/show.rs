@@ -790,13 +790,15 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
         egui::Area::new(egui::Id::unique(("note", c.row, c.col))).fixed_pos(at).pivot(pivot).order(egui::Order::Tooltip).interactable(false).show(
             ui.ctx(),
             |ui| {
-                egui::Frame::popup(ui.style()).fill(if cm.threaded { Color32::WHITE } else { Color32::from_rgb(0xFF, 0xFF, 0xE1) }).show(ui, |ui| {
+                // A note is a yellow slip in every theme; a comment follows the sheet.
+                let (fill, ink) = if cm.threaded { (t.grid_bg, t.cell_text) } else { (Color32::from_rgb(0xFF, 0xFF, 0xE1), Color32::BLACK) };
+                egui::Frame::popup(ui.style()).fill(fill).show(ui, |ui| {
                     ui.set_max_width(240.0);
-                    ui.label(egui::RichText::new(format!("{}:", cm.author)).strong().color(Color32::BLACK));
-                    ui.label(egui::RichText::new(&cm.text).color(Color32::BLACK));
+                    ui.label(egui::RichText::new(format!("{}:", cm.author)).strong().color(ink));
+                    ui.label(egui::RichText::new(&cm.text).color(ink));
                     for (a, t) in &cm.replies {
                         ui.separator();
-                        ui.label(egui::RichText::new(format!("{a}: {t}")).color(Color32::BLACK));
+                        ui.label(egui::RichText::new(format!("{a}: {t}")).color(ink));
                     }
                 });
             },

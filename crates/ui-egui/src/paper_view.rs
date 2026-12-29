@@ -487,7 +487,7 @@ fn editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, pg: &PageGrid) {
         if !r.intersects(geo.cells) {
             continue;
         }
-        p.rect_filled(*r, 0.0, Color32::WHITE);
+        p.rect_filled(*r, 0.0, t.grid_bg);
         let active = k == e.section;
         p.rect_stroke(
             *r,
@@ -501,7 +501,7 @@ fn editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, pg: &PageGrid) {
         let Some(text) = e.texts.get(k) else { continue };
         let anchor = [Align2::LEFT_TOP, Align2::CENTER_TOP, Align2::RIGHT_TOP][k];
         let x = [r.left() + 3.0, r.center().x, r.right() - 3.0][k];
-        p.text(pos2(x, r.top() + 2.0), anchor, text, font.clone(), Color32::BLACK);
+        p.text(pos2(x, r.top() + 2.0), anchor, text, font.clone(), t.cell_text);
         if ui.interact(*r, ui.scope_id().with(("hf_section", k)), egui::Sense::click()).clicked() {
             switch_to = Some(k);
         }
@@ -519,8 +519,8 @@ fn editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, pg: &PageGrid) {
             .id(id)
             .frame(egui::Frame::NONE)
             .font(font)
-            .text_color(Color32::BLACK)
-            .background_color(Color32::WHITE)
+            .text_color(t.cell_text)
+            .background_color(t.grid_bg)
             .align(align)
             .desired_width(r.width() - 6.0)
             .desired_rows(1)

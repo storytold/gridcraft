@@ -209,11 +209,8 @@ const WINDOW_ITEM: &str = "window:id:";
 const QUIT: &str = "app.quit";
 
 fn select_theme(app: &mut SheetApp, id: &str) -> bool {
-    let mode = match id {
-        "theme:system" => "system",
-        "theme:light" => "light",
-        "theme:dark" => "dark",
-        _ => return false,
+    let Some((mode, _)) = id.strip_prefix("theme:").and_then(|id| gridcraft_ui_egui::THEMES.into_iter().find(|(mode, _)| *mode == id)) else {
+        return false;
     };
     app.run_or_alert("view.theme", json!({"mode": mode}));
     true
@@ -247,7 +244,7 @@ impl NativeMenu {
                 }
                 if id == "view.theme" {
                     let themes = Submenu::new(label, true);
-                    for (mode, label) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
+                    for (mode, label) in gridcraft_ui_egui::THEMES {
                         let item = CheckMenuItem::with_id(format!("theme:{mode}"), label, true, false, None);
                         let _ = themes.append(&item);
                         theme_items.push((mode, item));
@@ -415,7 +412,7 @@ mod tests {
     #[test]
     fn theme_choices_use_the_shared_preference_command() {
         let mut app = super::SheetApp::new(gridcraft_engine::Session::new(), Default::default());
-        for mode in ["dark", "system", "light"] {
+        for mode in ["dark", "zebra", "system", "light"] {
             assert!(super::select_theme(&mut app, &format!("theme:{mode}")));
             assert_eq!(app.ui.theme_mode(), mode);
             assert!(app.message.is_none());

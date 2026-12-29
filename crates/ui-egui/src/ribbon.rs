@@ -263,11 +263,11 @@ fn file_menu(app: &mut SheetApp, ui: &mut Ui) {
     }
 }
 
-/// System / Light / Dark, as in the View tab's Display theme box (`view.theme`).
+/// The display themes, as in the View tab's Display theme box (`view.theme`).
 fn theme_choices(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
     let mode = app.ui.theme_mode();
-    for (value, label) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
+    for (value, label) in crate::THEMES {
         if ui.radio(mode == value, lang.tr(label)).clicked() {
             act(app, "view.theme", json!({"mode": value}));
             ui.close();

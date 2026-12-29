@@ -12,7 +12,7 @@
 //! Chrome and default sheet colours belong in [`Tokens`], each with a light and a dark value.
 //! Explicit workbook colours are preserved. The
 //! foreground/background pairs are listed in `contrast_tests`, which holds them to WCAG 2 (4.5:1
-//! for text, 3:1 for glyphs) in both themes: a new token goes there too.
+//! for text, 3:1 for glyphs) in every theme: a new token goes there too.
 
 use std::sync::Arc;
 
@@ -218,6 +218,38 @@ impl Tokens {
         Tokens::palette(true)
     }
 
+    /// The Zebra palette: the dark interface around a white worksheet. Everything drawn on the
+    /// sheet takes its light value; a new sheet colour goes in this list too.
+    pub fn zebra() -> Tokens {
+        let l = Tokens::light();
+        Tokens {
+            grid_bg: l.grid_bg,
+            gridline: l.gridline,
+            page_break: l.page_break,
+            cell_text: l.cell_text,
+            error_check_green: l.error_check_green,
+            sheet_ref_colors: l.sheet_ref_colors,
+            sheet_control_bg: l.sheet_control_bg,
+            sheet_control_border: l.sheet_control_border,
+            sheet_control_text: l.sheet_control_text,
+            sheet_track: l.sheet_track,
+            sheet_thumb: l.sheet_thumb,
+            sheet_control_hover: l.sheet_control_hover,
+            sheet_control_pressed: l.sheet_control_pressed,
+            sheet_fill: l.sheet_fill,
+            sheet_focus: l.sheet_focus,
+            sheet_macro_input: l.sheet_macro_input,
+            sheet_macro_footprint: l.sheet_macro_footprint,
+            sheet_macro_conflict: l.sheet_macro_conflict,
+            sheet_macro_target: l.sheet_macro_target,
+            sheet_py_tag: l.sheet_py_tag,
+            on_sheet_py_tag: l.on_sheet_py_tag,
+            sheet_trace_arrow: l.sheet_trace_arrow,
+            sheet_trace_error: l.sheet_trace_error,
+            ..Tokens::dark()
+        }
+    }
+
     /// One palette for both modes: each colour is written once, with its light and dark values.
     fn palette(dark: bool) -> Tokens {
         Tokens {
@@ -301,7 +333,21 @@ impl Tokens {
 
     /// Select the palette matching the active egui context theme.
     pub fn get(ctx: &egui::Context) -> Tokens {
-        if ctx.global_style().visuals.dark_mode { Tokens::dark() } else { Tokens::light() }
+        match (ctx.global_style().visuals.dark_mode, zebra_set(ctx)) {
+            (true, true) => Tokens::zebra(),
+            (true, false) => Tokens::dark(),
+            (false, _) => Tokens::light(),
+        }
+    }
+
+    /// Whether the worksheet is dark, as in Dark but not in Zebra.
+    pub fn dark_sheet(&self) -> bool {
+        self.grid_bg != Color32::WHITE
+    }
+
+    /// The palette for icons drawn on the sheet: the light one wherever the sheet is white.
+    pub fn for_sheet(self) -> Tokens {
+        if self.dark_sheet() { self } else { Tokens::light() }
     }
 
     /// The ring around a focused control on a popup or menu surface. The sheet's own focus colour
@@ -319,6 +365,22 @@ impl Tokens {
     pub fn ref_color(&self, index: usize, on_sheet: bool) -> Color32 {
         let set = if on_sheet { &self.sheet_ref_colors } else { &self.ref_colors };
         set.get(index % set.len()).copied().unwrap_or(self.text)
+    }
+}
+
+fn zebra_id() -> egui::Id {
+    egui::Id::unique("gridcraft.theme.zebra")
+}
+
+fn zebra_set(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(zebra_id())).unwrap_or(false)
+}
+
+/// Chooses between the two dark palettes: Zebra's white worksheet, or Dark's dark one.
+pub(crate) fn set_zebra(ctx: &egui::Context, on: bool) {
+    if zebra_set(ctx) != on {
+        ctx.data_mut(|d| d.insert_temp(zebra_id(), on));
+        ctx.request_repaint();
     }
 }
 
@@ -483,7 +545,7 @@ mod contrast_tests {
     #[test]
     fn token_pairs_meet_wcag_contrast_in_both_themes() {
         let mut failures = Vec::new();
-        for (theme, t) in [("light", Tokens::light()), ("dark", Tokens::dark())] {
+        for (theme, t) in [("light", Tokens::light()), ("dark", Tokens::dark()), ("zebra", Tokens::zebra())] {
             for (name, fg, bg, min) in pairs(&t) {
                 let ratio = contrast(fg, bg);
                 if ratio < min {

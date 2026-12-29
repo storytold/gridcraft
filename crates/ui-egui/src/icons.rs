@@ -1,7 +1,7 @@
 //! GridCraft's icon set, drawn in code on a 16×16 design grid (original artwork; see
 //! ATTRIBUTION.md). Large ribbon icons use the same drawings at 32×32 with accent colours.
 //! Accent and paper colours come from the theme tokens, so icons follow light and dark mode;
-//! icons placed on the sheet ([`paint_on_sheet`]) follow the same theme.
+//! icons placed on the sheet ([`paint_on_sheet`]) follow the sheet, which Zebra keeps light.
 
 use egui::epaint::{CubicBezierShape, PathShape, PathStroke};
 use egui::{Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
@@ -301,9 +301,9 @@ pub fn paint_accent(p: &Painter, rect: Rect, icon: Icon, c: Color32, accent: Opt
     paint_with(p, rect, icon, c, &Palette { accent, ..Palette::of(&Tokens::get(p.ctx())) });
 }
 
-/// Draws `icon` on the sheet using the current theme palette.
+/// Draws `icon` on the sheet, with the palette that suits the sheet's background.
 pub fn paint_on_sheet(p: &Painter, rect: Rect, icon: Icon, c: Color32) {
-    paint(p, rect, icon, c);
+    paint_with(p, rect, icon, c, &Palette::of(&Tokens::get(p.ctx()).for_sheet()));
 }
 
 /// Draws `icon` into `rect` (square-ish), in colour `c`, with palette `pal`.

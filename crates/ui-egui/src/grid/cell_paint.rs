@@ -99,7 +99,10 @@ pub(super) fn look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut Cf
         fill = Some(theme::color32(rgb));
     }
     let automatic = fill.map_or(t.cell_text, ink_on);
-    let text_color = col32(style.font.color, wb, automatic);
+    // Table styles name the workbook's Text 1 for body text. On an unfilled cell of a dark sheet
+    // that is automatic text too: its black would vanish.
+    let text_1_on_dark = style.font.color == Color::Theme(1, 0) && fill.is_none() && t.dark_sheet();
+    let text_color = if text_1_on_dark { automatic } else { col32(style.font.color, wb, automatic) };
     (Look { style, fill, text_color }, cfl)
 }
 

@@ -45,21 +45,27 @@ pub fn paint_chart(p: &Painter, rect: Rect, wb: &Workbook, sheet: usize, chart: 
     let m = EguiMeasure { painter: p, z };
     let labels = ChartLabels { cumulative: crate::i18n::current(p.ctx()).tr("Cumulative %") };
     let prims = gridcraft_chart::render_with_labels(chart, &data, w, h, &m, &labels);
-    paint_prims(&p.with_clip_rect(rect.intersect(p.clip_rect())), origin, &prims, z);
+    paint_prims_on(&p.with_clip_rect(rect.intersect(p.clip_rect())), origin, &prims, z, Tokens::get(p.ctx()).dark_sheet());
 }
 
-/// Paints chart primitives at `origin`, scaled by `z`.
+/// Paints chart primitives at `origin`, scaled by `z`, in their own colours.
 pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
+    paint_prims_on(p, origin, prims, z, false);
+}
+
+/// [`paint_prims`], with the chart's neutral colours swapped for a dark sheet when `dark`.
+fn paint_prims_on(p: &Painter, origin: Pos2, prims: &[Prim], z: f32, dark: bool) {
+    let ink = |c: [u8; 4]| rgba(if dark { gridcraft_chart::on_dark(c) } else { c });
     let pt = |x: f32, y: f32| pos2(origin.x + x * z, origin.y + y * z);
     for prim in prims {
         match prim {
             Prim::Rect { x, y, w, h, fill, stroke, radius } => {
                 let r = Rect::from_min_size(pt(*x, *y), vec2(w * z, h * z));
                 if let Some(f) = fill {
-                    p.rect_filled(r, radius * z, rgba(*f));
+                    p.rect_filled(r, radius * z, ink(*f));
                 }
                 if let Some((c, wd)) = stroke {
-                    p.rect_stroke(r, radius * z, Stroke::new(wd * z.max(0.5), rgba(*c)), StrokeKind::Inside);
+                    p.rect_stroke(r, radius * z, Stroke::new(wd * z.max(0.5), ink(*c)), StrokeKind::Inside);
                 }
             }
             Prim::Line { pts, color, width, dash } => {
@@ -68,9 +74,9 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                     continue;
                 }
                 if *dash {
-                    p.extend(egui::Shape::dashed_line(&v, Stroke::new(width * z.max(0.5), rgba(*color)), 4.0 * z, 3.0 * z));
+                    p.extend(egui::Shape::dashed_line(&v, Stroke::new(width * z.max(0.5), ink(*color)), 4.0 * z, 3.0 * z));
                 } else {
-                    p.add(PathShape::line(v, PathStroke::new(width * z.max(0.5), rgba(*color))));
+                    p.add(PathShape::line(v, PathStroke::new(width * z.max(0.5), ink(*color))));
                 }
             }
             Prim::Polygon { pts, fill, stroke } => {
@@ -80,14 +86,14 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                 }
                 // Polygons may be concave (areas): triangulate as a fan from the first point
                 // when convex, else draw through a mesh of the closed path.
-                let shape = PathShape { points: v.clone(), closed: true, fill: rgba(*fill), stroke: PathStroke::NONE };
+                let shape = PathShape { points: v.clone(), closed: true, fill: ink(*fill), stroke: PathStroke::NONE };
                 if is_convex(&v) {
                     p.add(shape);
                 } else {
-                    p.add(egui::Shape::mesh(area_mesh(&v, rgba(*fill))));
+                    p.add(egui::Shape::mesh(area_mesh(&v, ink(*fill))));
                 }
                 if let Some((c, w)) = stroke {
-                    p.add(PathShape::closed_line(v, PathStroke::new(w * z.max(0.5), rgba(*c))));
+                    p.add(PathShape::closed_line(v, PathStroke::new(w * z.max(0.5), ink(*c))));
                 }
             }
             Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, fill, stroke } => {
@@ -95,7 +101,7 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                 let steps = (((a1 - a0).abs() / 0.05).ceil() as usize).clamp(2, 400);
                 let at = |a: f32, r: f32| pos2(c.x + r * z * a.sin(), c.y - r * z * a.cos());
                 let mut mesh = egui::Mesh::default();
-                let col = rgba(*fill);
+                let col = ink(*fill);
                 for i in 0..=steps {
                     let a = a0 + (a1 - a0) * i as f32 / steps as f32;
                     mesh.colored_vertex(at(a, *r_outer), col);
@@ -114,20 +120,22 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                     } else {
                         outline.push(c);
                     }
-                    p.add(PathShape::closed_line(outline, PathStroke::new(w * z.max(0.5), rgba(*sc))));
+                    p.add(PathShape::closed_line(outline, PathStroke::new(w * z.max(0.5), ink(*sc))));
                 }
             }
             Prim::Circle { cx, cy, r, fill, stroke } => {
                 if let Some(f) = fill {
-                    p.circle_filled(pt(*cx, *cy), r * z, rgba(*f));
+                    p.circle_filled(pt(*cx, *cy), r * z, ink(*f));
                 }
                 if let Some((c, w)) = stroke {
-                    p.circle_stroke(pt(*cx, *cy), r * z, Stroke::new(w * z.max(0.5), rgba(*c)));
+                    p.circle_stroke(pt(*cx, *cy), r * z, Stroke::new(w * z.max(0.5), ink(*c)));
                 }
             }
             Prim::Text { x, y, text, size, color, bold, align, valign, rotation } => {
+                // White text is a label on a series colour, not the card's white.
+                let color = if *color == [0xFF; 4] { rgba(*color) } else { ink(*color) };
                 let font: FontId = if *bold { theme::ui_bold(size * z) } else { theme::ui_font(size * z) };
-                let galley = p.layout_no_wrap(text.clone(), font, rgba(*color));
+                let galley = p.layout_no_wrap(text.clone(), font, color);
                 let sz = galley.size();
                 let ax = match align {
                     HAlign::Left => 0.0,
@@ -141,13 +149,13 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                 };
                 let anchor = pt(*x, *y);
                 if *rotation == 0.0 {
-                    p.galley(pos2(anchor.x - sz.x * ax, anchor.y - sz.y * ay), galley, rgba(*color));
+                    p.galley(pos2(anchor.x - sz.x * ax, anchor.y - sz.y * ay), galley, color);
                 } else {
                     // Rotate about the anchor: offset the galley origin by the rotated alignment.
                     let (s, c) = rotation.sin_cos();
                     let off = vec2(-sz.x * ax, -sz.y * ay);
                     let rot = vec2(off.x * c - off.y * s, off.x * s + off.y * c);
-                    let mut shape = egui::epaint::TextShape::new(anchor + rot, galley, rgba(*color));
+                    let mut shape = egui::epaint::TextShape::new(anchor + rot, galley, color);
                     shape.angle = *rotation;
                     p.add(shape);
                 }
@@ -199,17 +207,26 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     mesh
 }
 
+/// Whether a shape's text has nothing behind it but the sheet: WordArt, and a text box with no fill.
+pub(crate) fn text_on_sheet(wb: &Workbook, sp: &gridcraft_engine::model::Shape) -> bool {
+    sp.kind == ShapeKind::WordArt || (sp.kind == ShapeKind::TextBox && sp.fill.resolve(&wb.theme).is_none())
+}
+
 /// A shape's text with its formatting: size, bold/italic, typeface, colour, outline, horizontal
 /// alignment and vertical anchor. Shapes other than text boxes default to white text centred in
 /// the shape; text boxes to black text at the top left.
 fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) {
     use gridcraft_engine::model::{ShapeTextAlign, ShapeTextAnchor};
     let f = &sp.format;
-    let word_art = sp.kind == ShapeKind::WordArt;
     let text_box = sp.kind == ShapeKind::TextBox;
     let align = f.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
     let anchor = f.anchor.unwrap_or(if text_box { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle });
-    let default_color = if text_box || word_art { Color32::BLACK } else { Color32::WHITE };
+    // Text with nothing behind it but the sheet takes the sheet's ink.
+    let default_color = match (text_on_sheet(wb, sp), text_box) {
+        (true, _) => Tokens::get(p.ctx()).cell_text,
+        (false, true) => Color32::BLACK,
+        (false, false) => Color32::WHITE,
+    };
     let color = f.text_color.and_then(|c| c.resolve(&wb.theme)).map(theme::color32).unwrap_or(default_color);
     // Default 14 px (as before); a set size is in points.
     let size = f.font_size.map_or(14.0, |pt| pt * 96.0 / 72.0).clamp(1.0, 2000.0) * z;
@@ -430,7 +447,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         p.rect_filled(r.translate(vec2(0.0, 1.5)), 2.0, Color32::from_black_alpha(18));
         p.rect_filled(r, 0.0, Tokens::get(p.ctx()).grid_bg);
         let prims = chart_prims(app, p, geo.z, wb, si, ci, ch);
-        paint_prims(&p.with_clip_rect(r.intersect(p.clip_rect())), r.min, &prims, geo.z);
+        paint_prims_on(&p.with_clip_rect(r.intersect(p.clip_rect())), r.min, &prims, geo.z, Tokens::get(p.ctx()).dark_sheet());
         done(start, r);
     }
     paint_slicers(p, geo, wb, si, sh);
