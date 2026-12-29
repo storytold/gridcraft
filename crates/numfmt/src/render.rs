@@ -202,6 +202,7 @@ fn push_padded(out: &mut String, n: i64, w: u8) {
 /// True when a group separator follows a digit that has `right` digits to its right.
 fn group_before(right: usize, grouping: Grouping) -> bool {
     match grouping {
+        Grouping::None => false,
         Grouping::Thousands => right > 0 && right.is_multiple_of(3),
         // 12,34,567: three digits, then groups of two.
         Grouping::Indian => right >= 3 && (right - 3).is_multiple_of(2),
