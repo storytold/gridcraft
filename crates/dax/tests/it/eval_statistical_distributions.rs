@@ -757,6 +757,9 @@ mod inner {
         close(number("BETA.DIST(0.5, 1e308, 1e308, FALSE)"), 2.0 * (1e308_f64 / std::f64::consts::PI).sqrt());
         close(number("BETA.DIST(0.5, 1.5e308, 1.5e308, FALSE)"), 2.0 * (1.5e308_f64 / std::f64::consts::PI).sqrt());
         close(number("BETA.DIST(1e-300, 1.5e308, 1.5e308, TRUE, 0, 1e300)"), 0.0);
+        // At the mode of a huge asymmetric shape the density is sensitive to the rounding of
+        // `1 - z`, so the complement residual has to be kept.
+        close(number("BETA.DIST(0.1, 1e32, 9e32, FALSE)"), 3.114_264_862_333_021_8e16);
     }
 
     #[test]
