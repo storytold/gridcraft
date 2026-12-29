@@ -616,7 +616,7 @@ enum NumericToken {
     Comma,
     Percent,
     Literal(String),
-    Exponent { sign: char, places: usize, zeros: usize },
+    Exponent { sign: char, places: usize },
 }
 
 fn scan_numeric_format(format: &str) -> Vec<NumericToken> {
@@ -671,12 +671,13 @@ fn scan_numeric_format(format: &str) -> Vec<NumericToken> {
                 if sign.is_some() {
                     cursor += 1;
                     let start = cursor;
+                    // Both `0` and `#` are documented exponent placeholders; every exponent
+                    // placeholder counts toward the exponent width.
                     while cursor < chars.len() && (chars[cursor] == '0' || chars[cursor] == '#') {
                         cursor += 1;
                     }
                     if cursor > start {
-                        let zeros = chars[start..cursor].iter().filter(|ch| **ch == '0').count();
-                        tokens.push(NumericToken::Exponent { sign: sign.unwrap_or('+'), places: cursor - start, zeros });
+                        tokens.push(NumericToken::Exponent { sign: sign.unwrap_or('+'), places: cursor - start });
                         index = cursor;
                         continue;
                     }
@@ -726,16 +727,14 @@ fn assemble_number(integer: &str, fraction: &str, integer_pattern: &str, fractio
     out
 }
 
-fn exponent_text(sign: char, zeros: usize, exponent: i32) -> String {
+fn exponent_text(sign: char, places: usize, exponent: i32) -> String {
     let magnitude = exponent.unsigned_abs();
-    // `0` placeholders pad the exponent to their count; `#` placeholders never add digits.
-    let width = zeros.max(1);
-    let digits = format!("{magnitude:0width$}");
+    let width = places;
     match (sign, exponent < 0) {
-        ('-', true) => format!("E-{digits}"),
-        ('-', false) => format!("E{digits}"),
-        (_, true) => format!("E-{digits}"),
-        (_, false) => format!("E+{digits}"),
+        ('-', true) => format!("E-{magnitude:0width$}"),
+        ('-', false) => format!("E{magnitude:0width$}"),
+        (_, true) => format!("E-{magnitude:0width$}"),
+        (_, false) => format!("E+{magnitude:0width$}"),
     }
 }
 
@@ -856,18 +855,22 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
     let has_dot = dot_index.is_some();
     let fraction_len = fraction_pattern.chars().count();
     let (blob, exponent) = match tokens.iter().find_map(|token| match token {
-        NumericToken::Exponent { sign, places, zeros } => Some((*sign, *places, *zeros)),
+        NumericToken::Exponent { sign, places } => Some((*sign, *places)),
         _ => None,
     }) {
-        Some((sign, places, zeros)) => {
+        Some((sign, places)) => {
             if places > 32 {
                 return Err(EvalError::new("FORMAT exponent width is too large"));
             }
             // The mantissa carries as many integer digits as the pattern has integer placeholders.
             let integer_len = integer_pattern.chars().count().max(1);
-            let (mantissa, exponent) = scientific_parts(magnitude, integer_len, fraction_len);
+            let (mantissa, exponent) =
+                scientific_parts(magnitude, integer_len, fraction_len).ok_or_else(|| EvalError::new("FORMAT scientific mantissa is out of range"))?;
             let (integer, fraction) = round_decimal(&mantissa.0, &mantissa.1, fraction_len as i32);
-            (assemble_number(&integer, &fraction, &integer_pattern, &fraction_pattern, grouping, has_dot), Some(exponent_text(sign, zeros, exponent)))
+            (
+                assemble_number(&integer, &fraction, &integer_pattern, &fraction_pattern, grouping, has_dot),
+                Some(exponent_text(sign, places, exponent)),
+            )
         }
         None => {
             let parts = decimal_parts(magnitude);
@@ -956,9 +959,9 @@ fn render_placeholder_digits(tokens: &[NumericToken], first: usize, last: usize,
     Ok(out)
 }
 
-fn scientific_parts(magnitude: f64, integer_len: usize, fraction_len: usize) -> ((String, String), i32) {
+fn scientific_parts(magnitude: f64, integer_len: usize, fraction_len: usize) -> Option<((String, String), i32)> {
     if magnitude == 0.0 {
-        return (decimal_parts(0.0), 0);
+        return Some((decimal_parts(0.0), 0));
     }
     // The mantissa keeps `integer_len` integer digits, matching the integer placeholders.
     let width = integer_len.max(1) as i32;
@@ -967,8 +970,10 @@ fn scientific_parts(magnitude: f64, integer_len: usize, fraction_len: usize) -> 
     // `(m / 1e-308) * 1e16` keeps the mantissa of a subnormal such as 4.94E-324.
     let shift = (-308 - exponent).max(0);
     let mut mantissa = (magnitude / 10f64.powi(exponent + shift)) * 10f64.powi(shift);
+    // A nonzero value whose scaled mantissa overflows or underflows the requested width cannot
+    // be formatted: report it instead of silently printing zero.
     if !mantissa.is_finite() || mantissa == 0.0 {
-        return (decimal_parts(magnitude), 0);
+        return None;
     }
     let mut parts = decimal_parts(mantissa);
     let (mut integer, mut fraction) = round_decimal(&parts.0, &parts.1, fraction_len as i32);
@@ -981,7 +986,7 @@ fn scientific_parts(magnitude: f64, integer_len: usize, fraction_len: usize) -> 
         integer = rounded.0;
         fraction = rounded.1;
     }
-    ((integer, fraction), exponent)
+    Some(((integer, fraction), exponent))
 }
 
 // -- date/time formats ------------------------------------------------------------------------

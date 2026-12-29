@@ -825,3 +825,140 @@ fn calculate_filters_a_mixed_table_projection_by_each_mapped_table() {
         .expect("the two-table filter applies");
     assert_eq!(both.to_number(), Some(2.0));
 }
+
+#[test]
+fn unrelated_date_override_keeps_a_zero_coordinate_proof() {
+    // The inherited TREATAS proof over (A, B) is emptied by T[A] = 3 and T[B] = 30; a
+    // time-intelligence override on an unrelated calendar must not retire that empty proof, so
+    // the surviving (3, 30) row is still rejected instead of counted.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20)],
+                    vec![Scalar::Integer(3), Scalar::Integer(30)],
+                ],
+            },
+            ModelTable {
+                name: "Calendar".into(),
+                columns: vec![ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) }],
+                rows: vec![vec![Scalar::DateTime(45292.0)], vec![Scalar::DateTime(45293.0)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let error = eval_scalar_in(
+        &model,
+        r#"CALCULATE(CALCULATE(COUNTROWS(T), T[A] = 3, T[B] = 30, DATESYTD(Calendar[Date])), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 10}, {2, 20}}), T[A], T[B]))"#,
+    )
+    .expect_err("the emptied proof still guards the selection");
+    assert!(error.contains("tuple membership"), "{error}");
+}
+
+#[test]
+fn mixed_table_projection_keeps_each_table_projection() {
+    // The A[X, Y] projection of a mixed-table TREATAS keeps its own proof even though B[Z] is
+    // unreachable from A, so the unselected pair (1, 2) is rejected rather than admitted by the
+    // independent column keys.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2)],
+                    vec![Scalar::Integer(1), Scalar::Integer(2)],
+                ],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let error = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(A), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, "z", INTEGER, {{1, 1, 10}, {2, 2, 20}}), A[X], A[Y], B[Z]))"#,
+    )
+    .expect_err("the A projection proof rejects the unselected pair");
+    assert!(error.contains("tuple membership"), "{error}");
+}
+
+#[test]
+fn cross_table_projection_uses_the_effective_relationship() {
+    // An inactive relationship listed first must not be used to resolve A's coordinate: the
+    // active T.AKey -> A[X] link pairs the rows (1, 2) and (2, 3), so both T rows count.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "AKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "BKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "AlternateAKey".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(2)],
+                    vec![Scalar::Integer(2), Scalar::Integer(3), Scalar::Integer(1)],
+                ],
+            },
+            ModelTable {
+                name: "A".into(),
+                columns: vec![ModelColumn { name: "X".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "AlternateAKey".into(),
+                to_table: "A".into(),
+                to_column: "X".into(),
+                bidirectional: false,
+                inactive: true,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "AKey".into(),
+                to_table: "A".into(),
+                to_column: "X".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "BKey".into(),
+                to_table: "B".into(),
+                to_column: "Y".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let count = eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}, {2, 3}}), A[X], B[Y]))"#)
+        .expect("the active relationship resolves the pairs");
+    assert_eq!(count.to_number(), Some(2.0));
+}

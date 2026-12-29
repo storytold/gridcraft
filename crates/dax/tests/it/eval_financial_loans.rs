@@ -726,8 +726,12 @@ fn pr3410_boundary_amounts_survive_underflow_and_subnormals() {
     assert_close(number("PV(1, 1e10, 1000, 1)"), -1000.0, "PV long schedule");
     // FV: at a large growth factor the two large products cancel and must keep the constant.
     assert_close(number("FV(1, 60, -1000, 1000)"), -1000.0, "FV constant balance");
+    // A payment coefficient that underflows must keep the direct discounted payment term.
+    assert_relative_close(number("FV(1e100, 3, 1e-300, 0)"), -1e-100, "FV underflowing coefficient");
     // RATE: the fallback bracket starts at the first representable rate above -1.
-    assert_relative_close(number("RATE(0.5, 0, 1, -0.00000095367431640625, 0, 0)"), -1.0 + 2f64.powi(-40), "RATE root just above -1");
+    let near_boundary = number("RATE(0.5, 0, 1, -0.00000095367431640625, 0, 0)");
+    // The root is -1 + 2^-40; the tolerance rejects the lower endpoint -1 + 2^-53.
+    assert!((1.0 + near_boundary - 2f64.powi(-40)).abs() <= 2f64.powi(-52), "RATE expected -1 + 2^-40, got {near_boundary}");
     // RRI and PDURATION: `fv / pv` underflows/overflows, while the log ratio stays finite.
     assert_close(number("RRI(1000, 1e300, 1e-300)"), -0.7488113568, "RRI underflowing ratio");
     assert_close(number("PDURATION(0.1, 1e-300, 1e300)"), 14495.31476, "PDURATION overflowing ratio");

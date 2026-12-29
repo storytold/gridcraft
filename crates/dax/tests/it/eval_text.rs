@@ -682,8 +682,13 @@ fn pr3410_format_keeps_literal_placeholders_and_honors_quoted_meridiem() {
     // Only `m`/`mm` are minutes: `mmm`/`mmmm` after an hour token stay month names.
     assert_eq!(text(&format!(r#"FORMAT(DATE(2019, 3, 28) + {afternoon}, "hh mmm")"#)), "13 Mar");
     assert_eq!(text(&format!(r#"FORMAT(DATE(2019, 3, 28) + {afternoon}, "hh mmmm")"#)), "13 March");
-    // `#` is an optional scientific exponent placeholder; it never pads the exponent.
+    // `#` is a scientific exponent placeholder and counts toward the exponent width.
     assert_eq!(text(r##"FORMAT(1234, "0.0E+#")"##), "1.2E+3");
+    assert_eq!(text(r##"FORMAT(1234, "0.0E+##")"##), "1.2E+03");
+    // An overflowing nonzero mantissa is an error, not silently printed as zero; width 309 fits.
+    assert!(eval_error(r##"FORMAT(1e-300, REPT("0", 310) & ".0E+00")"##).contains("FORMAT"));
+    let wide = text(r##"FORMAT(1e-300, REPT("0", 309) & ".0E+00")"##);
+    assert!(wide.starts_with('1') && wide.ends_with(".0E-608"), "unexpected wide mantissa: {wide}");
     // The mantissa carries as many integer digits as the pattern has integer placeholders.
     assert_eq!(text(r##"FORMAT(1234, "00.0E+00")"##), "12.3E+02");
     // A percent inside the digit placeholders is emitted at its position; a trailing one stays.

@@ -175,9 +175,13 @@ fn future_value(name: &str, rate: f64, nper: f64, pmt: f64, pv: f64, advance: bo
         // `(pv + C) * factor - C` with `C = pmt * advance_factor / rate` (a zero coefficient
         // then keeps the constant `C` alone). Small rates keep the accurate `expm1` path.
         let coefficient = pmt * advance_factor / rate;
-        let result = -(pv + coefficient) * factor + coefficient;
-        if result.is_finite() {
-            return Ok(result);
+        // A payment coefficient that underflows to zero loses the payment term in the regrouped
+        // form: keep the direct expression so its representable discounted term survives.
+        if coefficient != 0.0 || pmt == 0.0 {
+            let result = -(pv + coefficient) * factor + coefficient;
+            if result.is_finite() {
+                return Ok(result);
+            }
         }
     }
     Ok(-(pv * factor + pmt * advance_factor * growth_minus_one(rate, nper) / rate))
