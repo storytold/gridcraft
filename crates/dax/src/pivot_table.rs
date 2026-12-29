@@ -547,7 +547,9 @@ impl<'a> Plan<'a> {
                         }
                     }
                 }
-                blank_leaf_keys.insert(key, keys);
+                if !keys.is_empty() {
+                    blank_leaf_keys.insert(key, keys);
+                }
             }
             blank_leaves.insert(key, BlankLeaf { members });
         }

@@ -2510,10 +2510,51 @@ impl<'a> Evaluator<'a> {
         filters.relationships.get(&index).copied().unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional))
     }
 
-    /// Whether the virtual BLANK membership of `table` survives `filters`, using the evaluator's
-    /// propagated membership result (selected orphan keys and virtual parent members count).
+    /// Whether the virtual BLANK membership of `table` survives `filters`: every direct filter on
+    /// the table must admit BLANK, and the evaluator's propagated membership must select it
+    /// (selected orphan keys and virtual parent members count).
     pub(crate) fn virtual_blank_row_survives(&self, table: usize, column: usize, filters: &FilterContext) -> bool {
-        self.selects_virtual_blank_member(table, column, filters)
+        let Some(model_table) = self.model.tables.get(table) else { return false };
+        for candidate in 0..model_table.columns.len() {
+            if !filters.matches(table, candidate, &Scalar::Blank) {
+                return false;
+            }
+        }
+        if !filters.matches_tuples(table, &vec![Scalar::Blank; model_table.columns.len()]) {
+            return false;
+        }
+        let blank_key = |rows: &[Vec<Scalar>], other_column: usize| {
+            rows.iter().any(|row| row.get(other_column).map(|value| folded_key(&ScalarKey::from(value)) == ScalarKey::Blank).unwrap_or(false))
+        };
+        for (index, relationship) in self.model.relationships.iter().enumerate() {
+            let flow = self.effective_relationship_flow(filters, index, relationship);
+            let (other, other_column) = if self.model.table_index(&relationship.from_table) == Some(table) {
+                if !flow.one_to_many {
+                    continue;
+                }
+                let Some(other) = self.model.table_index(&relationship.to_table) else { continue };
+                let Some(other_column) = self.model.column_index(other, &relationship.to_column) else { continue };
+                (other, other_column)
+            } else if self.model.table_index(&relationship.to_table) == Some(table) {
+                if !flow.many_to_one {
+                    continue;
+                }
+                let Some(other) = self.model.table_index(&relationship.from_table) else { continue };
+                let Some(other_column) = self.model.column_index(other, &relationship.from_column) else { continue };
+                (other, other_column)
+            } else {
+                continue;
+            };
+            let mut probe = BTreeSet::new();
+            if !self.table_has_filter(other, filters, &mut probe) {
+                continue;
+            }
+            let other_rows = self.table(other, filters).rows;
+            if !blank_key(&other_rows, other_column) && !self.selects_virtual_blank_member(table, column, filters) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether `table` has a virtual all-BLANK member for unmatched keys of an effective
