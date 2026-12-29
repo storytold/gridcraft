@@ -12,18 +12,25 @@ pub(crate) fn canonical(
     cell: gridcraft_engine::core::CellRef,
     numbers: Option<&gridcraft_engine::core::Region>,
 ) -> Result<String, ParseError> {
-    // The editor hid the `_xludf.` prefixes of this cell's formula; confirming it unchanged keeps
-    // the user-defined calls instead of binding them to the built-ins of the same name.
-    if let Some(stored) = wb.sheet(sheet).and_then(|sh| sh.cell(cell)).filter(|c| c.formula.is_some()).map(|c| c.input_text())
-        && has_udf_prefix(&stored)
-        && text == display(&stored, locale, wb, sheet)
-    {
+    if let Some(stored) = unchanged_udf(text, locale, wb, sheet, cell) {
         return Ok(stored);
     }
     if wb.sheet(sheet).is_some_and(|sh| is_text_format(wb.styles.get(sh.style_id(cell)).num_fmt.as_str())) {
         return Ok(text.to_string());
     }
     canonical_value(text, locale, wb, sheet, numbers)
+}
+
+pub(crate) fn unchanged_udf(text: &str, locale: FormulaLocale, wb: &Workbook, sheet: usize, cell: gridcraft_engine::core::CellRef) -> Option<String> {
+    // The editor hid the `_xludf.` prefixes of this cell's formula; confirming it unchanged keeps
+    // the user-defined calls instead of binding them to the built-ins of the same name.
+    if let Some(stored) = wb.sheet(sheet).and_then(|sh| sh.cell(cell)).filter(|c| c.formula.is_some()).map(|c| c.input_text())
+        && has_udf_prefix(&stored)
+        && text == display(&stored, locale, wb, sheet)
+    {
+        return Some(stored);
+    }
+    None
 }
 
 /// Formula previews and non-Text cells in a fill are independent of the active cell's format.
