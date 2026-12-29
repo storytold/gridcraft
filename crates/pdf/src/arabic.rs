@@ -909,19 +909,23 @@ impl Subset {
         let size = size.min(10_000.0);
         let scale = f64::from(size) / 1000.0;
         let mut out = String::from("/Artifact BMC\n");
-        crate::push_rgb(&mut out, color, true);
         for item in layout.items {
             if let Item::Glyph { script, id, x, y, source } = item {
                 let index = self.insert(font, script, id, source)?;
                 let glyph = &self.glyphs[index];
-                // The glyph geometry is transformed into page space (the outer affine included),
-                // and the stroke width is set after that transform, so the outline keeps its
+                // The glyph geometry is transformed into page space (the outer affine included).
+                // The stroke width is compensated for that transform, so the outline keeps its
                 // requested page-space width whatever the camera foreshortens the text.
                 let (sx, sy) = (scale * f64::from(x), scale * f64::from(y));
                 let (a, b, c, d) = (outer[0] * scale, outer[1] * scale, outer[2] * scale, outer[3] * scale);
                 let (e, f) = (outer[0] * sx + outer[2] * sy + outer[4], outer[1] * sx + outer[3] * sy + outer[5]);
-                let _ =
-                    writeln!(out, "q {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} cm\n{:.6} w 1 j 1 J\n[] 0 d\n{}S\nQ", a, b, c, d, e, f, width, glyph.path);
+                let factor = (a * d - b * c).abs().sqrt().max(1e-6);
+                let mut block = String::from("q ");
+                let _ = writeln!(block, "{:.6} {:.6} {:.6} {:.6} {:.6} {:.6} cm", a, b, c, d, e, f);
+                // The colour operator needs its own separator, or it runs into the next operand.
+                crate::push_rgb(&mut block, color, true);
+                let _ = writeln!(block, " {:.6} w 1 j 1 J\n[] 0 d\n{}S\nQ", f64::from(width) / factor, glyph.path);
+                out.push_str(&block);
             }
         }
         out.push_str("EMC");

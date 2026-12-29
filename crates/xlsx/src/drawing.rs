@@ -405,7 +405,9 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
     let rpr = if has_visible_runs {
         run_rpr
     } else if has_text_runs {
-        run_rpr.or(end_rpr)
+        // A run with text (even whitespace) keeps its own formatting: the paragraph-end
+        // formatting belongs to the paragraph mark, not to that run.
+        run_rpr
     } else {
         end_rpr.or(run_rpr)
     };
