@@ -153,8 +153,8 @@ fn optimise(ev: &mut Evaluator, m: &Model, goal: Goal, x0: &[f64], bounds: Bound
                     Outcome::Infeasible
                 }
                 Err(_) => Outcome::Limit,
-                Ok(SimplexProgram { c, obj_offset, rows, mut work, .. }) => {
-                    let mut relax = |l: &[f64], h: &[f64]| match solve_lp(&c, &rows, l, h, &mut work) {
+                Ok(SimplexProgram { c, obj_offset, rows, cell_size, mut work, .. }) => {
+                    let mut relax = |l: &[f64], h: &[f64]| match solve_lp(&c, &rows, &cell_size, l, h, &mut work) {
                         Outcome::Solved(x, val, converged) => Outcome::Solved(x, val + obj_offset, converged),
                         other => other,
                     };
