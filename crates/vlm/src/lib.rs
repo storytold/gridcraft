@@ -122,17 +122,45 @@ fn endpoint_reachable_within(endpoint: &str, timeout: Duration) -> bool {
 
 /// Builds the recognizer when the local VLM adapter can point at a loopback endpoint.
 ///
-/// A non-loopback `GRIDCRAFT_VLM_ENDPOINT` is refused here; the command then reports that this
-/// host has no recognizer and opens the model panel, describing the model folder it expected.
+/// A non-loopback `GRIDCRAFT_VLM_ENDPOINT` is refused here; the returned not-ready recognizer
+/// keeps the configuration error and setup help so the command and model panel can explain it.
 pub fn recognizer(root: Option<PathBuf>) -> Option<Arc<dyn MathRecognizer>> {
+    recognizer_for(root, endpoint())
+}
+
+fn recognizer_for(root: Option<PathBuf>, endpoint: String) -> Option<Arc<dyn MathRecognizer>> {
     let root = root?;
     let client: Arc<dyn HttpClient> = Arc::new(LoopbackClient { budget: None });
-    match LocalVlm::qwen3_vl_2b(&root, endpoint(), client.clone()) {
+    match LocalVlm::qwen3_vl_2b(&root, endpoint.clone(), client.clone()) {
         Ok(local) => Some(Arc::new(VlmMath { local })),
         Err(error) => {
-            log::warn!("Ink to Math disabled: {error}");
-            None
+            let problem = format!("the local math adapter could not be configured for {endpoint}: {error}");
+            log::warn!("Ink to Math disabled: {problem}");
+            Some(Arc::new(InvalidVlm { name: "Local Qwen3-VL".into(), folder: model_dir(Some(&root)).unwrap_or(root), problem }))
         }
+    }
+}
+
+/// A recognizer that cannot start because the local adapter configuration is invalid: it stays
+/// visible as not ready with the configuration error and setup help, without allowing inference.
+struct InvalidVlm {
+    name: String,
+    folder: PathBuf,
+    problem: String,
+}
+
+impl MathRecognizer for InvalidVlm {
+    fn model_name(&self) -> String {
+        self.name.clone()
+    }
+    fn status(&self) -> MathModelStatus {
+        MathModelStatus::not_ready(self.name.clone(), Some(self.folder.clone()), self.problem.clone())
+    }
+    fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+        Err(MathRecognizeError::ModelNotReady { folder: self.folder.display().to_string(), problem: self.problem.clone() })
+    }
+    fn setup_help(&self) -> Option<&'static str> {
+        Some(SETUP_HELP)
     }
 }
 
@@ -323,6 +351,22 @@ mod tests {
         assert!(endpoint_reachable(&endpoint), "a listening loopback server is reachable");
         drop(listener);
         assert!(!endpoint_reachable(&endpoint), "a stopped server is not ready");
+    }
+
+    #[test]
+    fn adapter_configuration_errors_stay_visible_to_the_caller() {
+        let root = std::env::temp_dir().join(format!("gridcraft-vlm-invalid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let recognizer = recognizer_for(Some(root.clone()), "http://example.com:8080/v1".into()).expect("adapter stays visible");
+        let status = recognizer.status();
+        assert!(!status.ready, "invalid configuration is not ready");
+        let problem = status.problem.expect("configuration error is visible");
+        assert!(problem.contains("example.com") || problem.contains("loopback"), "{problem}");
+        assert!(recognizer.setup_help().is_some(), "actionable setup help stays available");
+        let error = recognizer.recognize(&InkRaster { width: 8, height: 8, luma: vec![255; 64] }).unwrap_err();
+        assert!(matches!(error, MathRecognizeError::ModelNotReady { .. }), "{error:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
