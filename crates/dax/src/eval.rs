@@ -1786,7 +1786,7 @@ impl RowFrame {
     }
 
     fn get_name(&self, name: &str) -> Option<Scalar> {
-        self.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(name)).and_then(|index| self.values.get(index)).cloned()
+        self.names.iter().rposition(|candidate| candidate.eq_ignore_ascii_case(name)).and_then(|index| self.values.get(index)).cloned()
     }
 }
 
@@ -2510,6 +2510,53 @@ impl<'a> Evaluator<'a> {
         filters.relationships.get(&index).copied().unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional))
     }
 
+    /// Whether the all-BLANK virtual row of `table` survives `filters`: direct filters must admit
+    /// BLANK, and every active relationship that propagates into `table` must leave a matching
+    /// BLANK key (a parent's physical BLANK key still admits the virtual row).
+    pub(crate) fn virtual_blank_row_survives(&self, table: usize, filters: &FilterContext) -> bool {
+        let Some(model_table) = self.model.tables.get(table) else { return false };
+        for column in 0..model_table.columns.len() {
+            if !filters.matches(table, column, &Scalar::Blank) {
+                return false;
+            }
+        }
+        if !filters.matches_tuples(table, &vec![Scalar::Blank; model_table.columns.len()]) {
+            return false;
+        }
+        let blank_key = |rows: &[Vec<Scalar>], column: usize| {
+            rows.iter().any(|row| row.get(column).map(|value| folded_key(&ScalarKey::from(value)) == ScalarKey::Blank).unwrap_or(false))
+        };
+        for (index, relationship) in self.model.relationships.iter().enumerate() {
+            let flow = self.effective_relationship_flow(filters, index, relationship);
+            let (other, other_column) = if self.model.table_index(&relationship.from_table) == Some(table) {
+                if !flow.one_to_many {
+                    continue;
+                }
+                let Some(other) = self.model.table_index(&relationship.to_table) else { continue };
+                let Some(other_column) = self.model.column_index(other, &relationship.to_column) else { continue };
+                (other, other_column)
+            } else if self.model.table_index(&relationship.to_table) == Some(table) {
+                if !flow.many_to_one {
+                    continue;
+                }
+                let Some(other) = self.model.table_index(&relationship.from_table) else { continue };
+                let Some(other_column) = self.model.column_index(other, &relationship.from_column) else { continue };
+                (other, other_column)
+            } else {
+                continue;
+            };
+            let mut probe = BTreeSet::new();
+            if !self.table_has_filter(other, filters, &mut probe) {
+                continue;
+            }
+            let other_rows = self.table(other, filters).rows;
+            if !blank_key(&other_rows, other_column) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Whether `table` has a virtual all-BLANK member for unmatched keys of an effective
     /// one-to-many relationship whose one side is this table (the member `TREATAS` and
     /// relationship propagation admit). Relationship modifiers can activate an inactive
@@ -3162,9 +3209,10 @@ impl<'a> Evaluator<'a> {
     fn eval_calculatetable(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<(TableValue, FilterContext), EvalError> {
         let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
         let (removal_ops, filter_ops) = self.calculate_filter_ops(&args[1..], ctx)?;
-        let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, self.transitioned_filters(ctx), true)?;
+        let (transitioned, transitioned_replaced) = self.transitioned_filters_with_replacements(ctx);
+        let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, transitioned, true, transitioned_replaced)?;
         let window_filters = match selection {
-            Some(selection) => Some(Rc::new(self.apply_calculate_ops(&removal_ops, &filter_ops, selection, false)?)),
+            Some(selection) => Some(Rc::new(self.apply_calculate_ops(&removal_ops, &filter_ops, selection, false, BTreeSet::new())?)),
             None => None,
         };
         let mut inner = Context {
@@ -3290,11 +3338,12 @@ impl<'a> Evaluator<'a> {
                 // override the transitioned filters, and the row frames are gone.
                 let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
                 let (removal_ops, filter_ops) = self.calculate_filter_ops(&args[1..], ctx)?;
-                let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, self.transitioned_filters(ctx), true)?;
+                let (transitioned, transitioned_replaced) = self.transitioned_filters_with_replacements(ctx);
+                let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, transitioned, true, transitioned_replaced)?;
                 // Explicit filters apply to the inferred window relation as well as to the
                 // effective context; the row's transitioned filters are not part of the selection.
                 let window_filters = match selection {
-                    Some(selection) => Some(Rc::new(self.apply_calculate_ops(&removal_ops, &filter_ops, selection, false)?)),
+                    Some(selection) => Some(Rc::new(self.apply_calculate_ops(&removal_ops, &filter_ops, selection, false, BTreeSet::new())?)),
                     None => None,
                 };
                 let mut inner = Context {
@@ -3341,7 +3390,14 @@ impl<'a> Evaluator<'a> {
                 let mut frame_model_column = None;
                 if let BoundExpr::UnqualifiedColumn { name } = argument {
                     for frame in ctx.rows.iter().rev() {
-                        let Some(position) = frame.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(name)) else { continue };
+                        let Some(position) = frame.names.iter().rposition(|candidate| candidate.eq_ignore_ascii_case(name)) else {
+                            if frame.unavailable_columns.iter().any(|candidate| candidate.eq_ignore_ascii_case(name)) {
+                                return Err(EvalError::new(format!(
+                                    "visual calculation cannot supply computed column `[{name}]` for the selected axis row"
+                                )));
+                            }
+                            continue;
+                        };
                         if let Some(origin) = frame.model_columns.get(position).copied().flatten() {
                             frame_model_column = Some(origin);
                         } else if let Some(value) = frame.values.get(position) {
@@ -4381,6 +4437,7 @@ impl<'a> Evaluator<'a> {
         filter_ops: &[FilterOp],
         mut filters: FilterContext,
         validate: bool,
+        transitioned_replaced: BTreeSet<(usize, usize)>,
     ) -> Result<FilterContext, EvalError> {
         let empty = FilterContext::default();
         // Relationship overrides are not filters: install them before the removal modifiers so
@@ -4397,7 +4454,7 @@ impl<'a> Evaluator<'a> {
         // still filters once the removals ran, minus the columns a sibling argument of this call
         // replaces with a fresh filter. Retire the removed/replaced columns permanently, so a
         // later independent filter cannot reactivate an old correlation.
-        let mut replaced: BTreeSet<(usize, usize)> = BTreeSet::new();
+        let mut replaced: BTreeSet<(usize, usize)> = transitioned_replaced;
         for op in filter_ops {
             match op {
                 FilterOp::Scalar { table, column, .. } => {
@@ -4410,8 +4467,7 @@ impl<'a> Evaluator<'a> {
         if validate {
             filters.retire_correlations(&replaced);
         }
-        let inherited_correlations =
-            if validate && (!removal_ops.is_empty() || !filter_ops.is_empty()) { filters.active_correlations.len() } else { 0 };
+        let inherited_correlations = if validate { filters.active_correlations.len() } else { 0 };
         let mut inherited = filters.clone();
         inherited.mark_inherited();
         filters.mark_inherited();

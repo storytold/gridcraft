@@ -482,10 +482,7 @@ impl<'a> Plan<'a> {
             // it.
             let label_selects_blank =
                 merged_slicers.get(&key).is_some_and(|slicer| slicer.iter().any(|allowed| crate::value::folded_key(allowed) == blank));
-            let virtual_row_survives = merged_slicers
-                .iter()
-                .filter(|((filter_table, _), _)| propagated_tables.contains(filter_table))
-                .all(|(_, allowed)| allowed.iter().any(|member| crate::value::folded_key(member) == blank));
+            let virtual_row_survives = evaluator.virtual_blank_row_survives(field.field.table, &slicer_context);
             if label_selects_blank && virtual_row_survives {
                 continue;
             }

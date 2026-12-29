@@ -777,6 +777,7 @@ fn nonblank(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, first: bo
 
     let original_window = ctx.window_filters.clone();
     let base_selection = original_window.clone().or_else(|| (!ctx.rows.is_empty()).then(|| std::rc::Rc::new(ctx.filters.clone())));
+    let mut reusable_window: Option<std::rc::Rc<FilterContext>> = base_selection.map(|saved| std::rc::Rc::new(saved.as_ref().clone()));
     for (key, value) in entries {
         // Snapshot only the filter state `set` changes: the target column's entry plus any
         // membership storing an origin on it, without copying unrelated filter sets per candidate.
@@ -787,20 +788,27 @@ fn nonblank(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, first: bo
         ctx.filters.set(table, column, [key]);
         // Restrict the saved window selection to this candidate too, so an omitted-relation
         // window function inside the expression sees the candidate rather than the caller's scope.
-        ctx.window_filters = base_selection.as_deref().map(|saved| {
-            let mut selected = saved.clone();
+        // The selection is prepared once and only the candidate column entry is changed/restored.
+        let mut window_snapshot = None;
+        if let Some(selection) = reusable_window.as_mut() {
+            let selected = std::rc::Rc::make_mut(selection);
+            let saved_snapshot = selected.snapshot_column_set(table, column);
             let keys = match selected.filters.get(&(table, column)) {
                 Some(existing) => crate::value::fold_intersect(existing, &BTreeSet::from([candidate])),
                 None => BTreeSet::from([candidate]),
             };
             selected.set(table, column, keys);
-            std::rc::Rc::new(selected)
-        });
+            window_snapshot = Some(saved_snapshot);
+        }
+        ctx.window_filters = reusable_window.as_ref().map(std::rc::Rc::clone);
         // The row context is `VALUES(column)`, not one model row: a measure's context transition
         // must keep every row that shares the candidate value.
         ctx.rows.push(derived_row_frame(Some(table), vec![column_name.clone()], vec![value.clone()], vec![Some((table, column))]));
         let evaluated = ev.eval(expression, ctx);
         ctx.window_filters = original_window.clone();
+        if let (Some(selection), Some(saved_snapshot)) = (reusable_window.as_mut(), window_snapshot) {
+            std::rc::Rc::make_mut(selection).restore_column_snapshot(saved_snapshot);
+        }
         ctx.rows.pop();
         ctx.filters.restore_column_snapshot(snapshot);
         if !is_blank_scalar(&evaluated?) {

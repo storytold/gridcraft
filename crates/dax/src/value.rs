@@ -626,10 +626,32 @@ impl TableValue {
         self.row_cleared_filters.as_ref().and_then(|rows| rows.get(index)).cloned().unwrap_or_else(|| self.cleared_filters.clone())
     }
 
+    /// Records per-row removal provenance only when it varies, keeping a uniform list as the
+    /// table-wide fallback.
+    pub fn with_effective_row_cleared_filters(mut self, rows: Vec<Vec<(usize, usize)>>) -> Self {
+        if let Some(first) = rows.first()
+            && rows.iter().all(|list| list == first)
+        {
+            if self.cleared_filters != *first {
+                self.cleared_filters = first.clone();
+            }
+            self.row_cleared_filters = None;
+            return self;
+        }
+        self.row_cleared_filters = Some(rows);
+        self
+    }
+
     /// Projects the source table's per-row removal provenance through the selected row indexes,
-    /// keeping the table-wide fallback already recorded on `self`.
+    /// keeping the table-wide fallback already recorded on `self`, and leaving uniform removal
+    /// sets in table-wide form.
     pub fn with_projected_row_cleared_filters(mut self, source: &TableValue, indices: &[usize]) -> Self {
-        self.row_cleared_filters = Some(indices.iter().map(|&index| source.row_removals(index)).collect());
+        let Some(rows) = source.row_cleared_filters.as_ref() else {
+            return self;
+        };
+        let projected: Vec<Vec<(usize, usize)>> =
+            indices.iter().map(|&index| rows.get(index).cloned().unwrap_or_else(|| source.cleared_filters.clone())).collect();
+        self = self.with_effective_row_cleared_filters(projected);
         self
     }
 

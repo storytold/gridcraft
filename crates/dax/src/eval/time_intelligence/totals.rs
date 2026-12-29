@@ -253,19 +253,28 @@ fn non_blank_value(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut
     // every candidate must restrict it too, intersected with its existing column restriction (a
     // candidate may lie outside the saved selection). The saved selection itself is reused.
     let selection = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| std::rc::Rc::new(ctx.filters.clone())));
+    // Prepare the candidate selection once and touch only the candidate column per iteration, so
+    // unrelated filter sets in the saved selection are not cloned repeatedly.
+    let mut reusable_window: Option<std::rc::Rc<FilterContext>> = selection.map(|saved| std::rc::Rc::new(saved.as_ref().clone()));
     let mut inner = nested_context(base, ctx);
     for key in ordered {
         inner.filters.set(table, column, [key.clone()]);
-        inner.window_filters = selection.as_deref().map(|saved| {
-            let mut selected = saved.clone();
+        let mut window_snapshot = None;
+        if let Some(selection) = reusable_window.as_mut() {
+            let selected = std::rc::Rc::make_mut(selection);
+            let saved_snapshot = selected.snapshot_column_set(table, column);
             let keys = match selected.filters.get(&(table, column)) {
                 Some(existing) => crate::value::fold_intersect(existing, &BTreeSet::from([key.clone()])),
                 None => BTreeSet::from([key.clone()]),
             };
             selected.set(table, column, keys);
-            std::rc::Rc::new(selected)
-        });
+            window_snapshot = Some(saved_snapshot);
+        }
+        inner.window_filters = reusable_window.as_ref().map(std::rc::Rc::clone);
         let value = ev.eval(&args[1], &mut inner)?;
+        if let (Some(selection), Some(saved_snapshot)) = (reusable_window.as_mut(), window_snapshot) {
+            std::rc::Rc::make_mut(selection).restore_column_snapshot(saved_snapshot);
+        }
         if !value.is_blank() {
             return Ok(value);
         }

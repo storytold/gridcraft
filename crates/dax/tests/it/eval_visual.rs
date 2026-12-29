@@ -70,6 +70,49 @@ mod inner {
         table.rows.iter().map(|row| row.get(index).and_then(|value| if value.is_blank() { None } else { value.to_number() })).collect()
     }
 
+    fn local_model(tables: Vec<ModelTable>) -> DataModel {
+        let mut model = DataModel { tables, relationships: vec![], measures: vec![] };
+        model.parse_formulas().expect("model parses");
+        model
+    }
+
+    #[test]
+    fn visual_computed_column_alignment_uses_model_identity() {
+        let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+        let model = local_model(vec![ModelTable {
+            name: "T".into(),
+            columns: vec![column("K", "Int64")],
+            rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]],
+        }]);
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).expect("evaluates")
+        };
+        let table = run("ADDCOLUMNS(ADDCOLUMNS(TOPN(3, T, T[K], DESC), \"X\", T[K] * 10), \"R\", RUNNINGSUM([X]))");
+        let index = table.column_index("R").expect("R column");
+        let values: Vec<Option<f64>> = table.rows.iter().map(|row| row[index].to_number()).collect();
+        assert_eq!(values, vec![Some(60.0), Some(30.0), Some(10.0)]);
+    }
+
+    #[test]
+    fn visual_computed_column_shadows_same_named_model_column() {
+        let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+        let model = local_model(vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![column("K", "Int64"), column("V", "Int64")],
+            rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+        }]);
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(SUMMARIZE(Sales, Sales[K], \"V\", SUM(Sales[V]) * 10), \"N\", NEXT([V]))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let index = table.column_index("N").expect("N column");
+        let values: Vec<Option<f64>> = table.rows.iter().map(|row| if row[index].is_blank() { None } else { row[index].to_number() }).collect();
+        assert_eq!(values, vec![Some(200.0), None]);
+    }
+
     #[test]
     fn visual_selected_row_reads_its_own_computed_column() {
         let table = eval_table("ADDCOLUMNS(ADDCOLUMNS(Sales, \"X\", Sales[Amount] * 2), \"P\", PREVIOUS([X]))").expect("nested addcolumns evaluates");

@@ -646,6 +646,11 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
         matches.entry(key).or_default().push(index);
     }
 
+    let matched_cleared = crate::eval::filter::cleared_filters_of([&left, &right]);
+    // Uniform removals stay in the table-wide fallback; per-row provenance is only retained when
+    // the joined rows can actually differ.
+    let varying_removals =
+        left.row_cleared_filters.is_some() || right.row_cleared_filters.is_some() || (outer && left.cleared_filters != matched_cleared);
     let mut rows = Vec::new();
     let mut row_cleared: Vec<Vec<(usize, usize)>> = Vec::new();
     let mut output_bytes = 0usize;
@@ -671,13 +676,19 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
                     let mut row = left_row.clone();
                     row.extend(right_only.iter().map(|column| right.rows[*index].get(*column).cloned().unwrap_or(Scalar::Blank)));
                     rows.push(row);
-                    let mut removals = left.row_removals(left_index);
-                    for removal in right.row_removals(*index) {
-                        if !removals.contains(&removal) {
-                            removals.push(removal);
+                    if varying_removals {
+                        let mut removals = left.row_removals(left_index);
+                        for removal in right.row_removals(*index) {
+                            if !removals.contains(&removal) {
+                                removals.push(removal);
+                            }
                         }
+                        output_bytes = output_bytes.saturating_add(removals.len().saturating_mul(std::mem::size_of::<(usize, usize)>()));
+                        if output_bytes > MAX_GENERATED_BYTES {
+                            return Err(EvalError::new("natural join result is too large"));
+                        }
+                        row_cleared.push(removals);
                     }
-                    row_cleared.push(removals);
                 }
             }
             None if outer => {
@@ -688,7 +699,14 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
                 let mut row = left_row.clone();
                 row.extend(vec![Scalar::Blank; right_only.len()]);
                 rows.push(row);
-                row_cleared.push(left.row_removals(left_index));
+                if varying_removals {
+                    let removals = left.row_removals(left_index);
+                    output_bytes = output_bytes.saturating_add(removals.len().saturating_mul(std::mem::size_of::<(usize, usize)>()));
+                    if output_bytes > MAX_GENERATED_BYTES {
+                        return Err(EvalError::new("natural join result is too large"));
+                    }
+                    row_cleared.push(removals);
+                }
             }
             None => {}
         }
@@ -696,10 +714,8 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
             return Err(EvalError::new("natural join result is too large"));
         }
     }
-    Ok(TableValue::new(columns, rows)
-        .with_column_origins(origins)
-        .with_cleared_filters(crate::eval::filter::cleared_filters_of([&left, &right]))
-        .with_row_cleared_filters(row_cleared))
+    let result = TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(matched_cleared);
+    Ok(if varying_removals { result.with_effective_row_cleared_filters(row_cleared) } else { result })
 }
 
 /// `NATURALJOINUSAGE(<Table>)` only has meaning as a value filter of `SUMMARIZECOLUMNS`, where it

@@ -2388,9 +2388,159 @@ fn table_tuple_candidates(per_table: &[TupleProjection], domains: &[Vec<Option<S
     Ok((table_candidates, retained))
 }
 
+/// A crossing projection projected onto the columns already assigned: candidates must match one
+/// of these prefixes, so a partial stage can prune before all its tables are crossed.
+struct PrefixCheck {
+    columns: Vec<usize>,
+    prefixes: BTreeSet<Vec<ScalarKey>>,
+}
+
+/// A driver projection that constrains this stage's newly assigned columns: alternatives are
+/// indexed by those columns and only the allowed prefixes are looked up, avoiding a Cartesian scan.
+struct StageDriver {
+    prior_columns: Vec<usize>,
+    new_columns: Vec<usize>,
+    allowed: BTreeMap<Vec<ScalarKey>, BTreeSet<Vec<ScalarKey>>>,
+}
+
+fn combination_prefix_key(combination: &[Option<Scalar>], columns: &[usize]) -> Vec<ScalarKey> {
+    columns
+        .iter()
+        .map(|&column| combination.get(column).and_then(Option::as_ref).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+        .collect()
+}
+
+/// Advances one candidate stage, applying every crossing projection's assigned prefix and using
+/// the first projection constraining the new columns as an index driver.
+fn advance_products(
+    products: Vec<Candidate>,
+    alternatives: &[Vec<(usize, Option<Scalar>)>],
+    new_columns: &[usize],
+    crossing: &[CrossTableProjection],
+    assigned_before: &[bool],
+    staged: usize,
+) -> Result<Vec<Candidate>, EvalError> {
+    if products.is_empty() || alternatives.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut assigned_after = assigned_before.to_vec();
+    for &column in new_columns {
+        assigned_after[column] = true;
+    }
+    let mut checks: Vec<PrefixCheck> = Vec::new();
+    let mut driver: Option<StageDriver> = None;
+    for projection in crossing {
+        let assigned_columns: Vec<usize> = projection.column_indices.iter().copied().filter(|&column| assigned_after[column]).collect();
+        if assigned_columns.is_empty() {
+            continue;
+        }
+        let prefixes: BTreeSet<Vec<ScalarKey>> = projection
+            .allowed
+            .iter()
+            .map(|tuple| {
+                projection
+                    .column_indices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, column)| assigned_after[**column])
+                    .map(|(slot, _)| tuple[slot].clone())
+                    .collect()
+            })
+            .collect();
+        checks.push(PrefixCheck { columns: assigned_columns, prefixes });
+        if driver.is_none() {
+            let mut prior_slots = Vec::new();
+            let mut new_slots = Vec::new();
+            for (slot, &column) in projection.column_indices.iter().enumerate() {
+                if assigned_before[column] {
+                    prior_slots.push(slot);
+                } else if assigned_after[column] {
+                    new_slots.push(slot);
+                }
+            }
+            if !new_slots.is_empty() {
+                let prior_columns: Vec<usize> = prior_slots.iter().map(|&slot| projection.column_indices[slot]).collect();
+                let driver_columns: Vec<usize> = new_slots.iter().map(|&slot| projection.column_indices[slot]).collect();
+                let mut allowed: BTreeMap<Vec<ScalarKey>, BTreeSet<Vec<ScalarKey>>> = BTreeMap::new();
+                for tuple in &projection.allowed {
+                    let prior_key: Vec<ScalarKey> = prior_slots.iter().map(|&slot| tuple[slot].clone()).collect();
+                    let new_key: Vec<ScalarKey> = new_slots.iter().map(|&slot| tuple[slot].clone()).collect();
+                    allowed.entry(prior_key).or_default().insert(new_key);
+                }
+                driver = Some(StageDriver { prior_columns, new_columns: driver_columns, allowed });
+            }
+        }
+    }
+    let raw_size = products.len().saturating_mul(alternatives.len());
+    if checks.is_empty() && raw_size > MAX_GROUP_ROWS {
+        return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+    }
+    let mut next = Vec::with_capacity(raw_size.min(MAX_GROUP_ROWS + 1));
+    let mut stage = 0usize;
+    if let Some(driver) = &driver {
+        let mut alternative_index: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
+        for (alt_index, alternative) in alternatives.iter().enumerate() {
+            let key: Vec<ScalarKey> = driver
+                .new_columns
+                .iter()
+                .map(|column| {
+                    alternative
+                        .iter()
+                        .find(|(index, _)| index == column)
+                        .map(|(_, value)| value.as_ref().map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                        .unwrap_or(ScalarKey::Blank)
+                })
+                .collect();
+            alternative_index.entry(key).or_default().push(alt_index);
+        }
+        for prefix in &products {
+            let prior_key = combination_prefix_key(prefix, &driver.prior_columns);
+            let Some(new_keys) = driver.allowed.get(&prior_key) else { continue };
+            for new_key in new_keys {
+                let Some(indices) = alternative_index.get(new_key) else { continue };
+                for &alt_index in indices {
+                    let mut combination = prefix.clone();
+                    for (column, value) in &alternatives[alt_index] {
+                        combination[*column] = value.clone();
+                    }
+                    if !checks.iter().all(|check| check.prefixes.contains(&combination_prefix_key(&combination, &check.columns))) {
+                        continue;
+                    }
+                    stage = stage.saturating_add(candidate_bytes(&combination));
+                    if staged.saturating_add(stage) > MAX_SUMMARIZE_BYTES {
+                        return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
+                    }
+                    next.push(combination);
+                }
+            }
+        }
+    } else {
+        for prefix in &products {
+            for alternative in alternatives {
+                let mut combination = prefix.clone();
+                for (column, value) in alternative {
+                    combination[*column] = value.clone();
+                }
+                if !checks.iter().all(|check| check.prefixes.contains(&combination_prefix_key(&combination, &check.columns))) {
+                    continue;
+                }
+                stage = stage.saturating_add(candidate_bytes(&combination));
+                if staged.saturating_add(stage) > MAX_SUMMARIZE_BYTES {
+                    return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
+                }
+                next.push(combination);
+            }
+        }
+    }
+    if next.len() > MAX_GROUP_ROWS {
+        return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+    }
+    Ok(next)
+}
+
 /// Crosses the per-table candidates, then the domains of the group columns no table covers.
-/// Correlated projections filter each combination as soon as all their columns are filled, so
-/// the cap counts only the combinations the correlation admits.
+/// Correlated projections prune each stage by the assigned prefix of their allowed tuples and
+/// index the newly assigned columns, so the cap counts only admitted candidates.
 fn per_table_products(
     width: usize,
     per_table: &[TupleProjection],
@@ -2406,81 +2556,28 @@ fn per_table_products(
         if candidates.is_empty() || products.is_empty() {
             return Ok(Vec::new());
         }
-        let newly_assigned = &per_table[projection_index].0;
-        let checks: Vec<&CrossTableProjection> = crossing
-            .iter()
-            .filter(|projection| projection.column_indices.iter().all(|&column| assigned[column] || newly_assigned.contains(&column)))
-            .collect();
-        let size = products.len().saturating_mul(candidates.len());
-        if checks.is_empty() && size > MAX_GROUP_ROWS {
-            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+        let new_columns = &per_table[projection_index].0;
+        let alternatives: Vec<Vec<(usize, Option<Scalar>)>> =
+            candidates.iter().map(|candidate| candidate.iter().map(|(index, value)| (*index, Some(value.clone()))).collect()).collect();
+        products = advance_products(products, &alternatives, new_columns, crossing, &assigned, staged)?;
+        if products.is_empty() {
+            return Ok(Vec::new());
         }
-        let mut next = Vec::with_capacity(if checks.is_empty() { size } else { size.min(MAX_GROUP_ROWS + 1) });
-        // Each stage's own payload is charged: the previous stage's candidates are released when
-        // `products` is replaced, so the counter measures the bytes still retained rather than the
-        // cumulative allocation. The staged per-table candidates stay alive throughout and are
-        // charged as well.
-        let mut stage = 0usize;
-        for prefix in &products {
-            for values in candidates {
-                let mut combination = prefix.clone();
-                for (index, value) in values {
-                    combination[*index] = Some(value.clone());
-                }
-                if !checks.iter().all(|projection| projection.admits(&combination)) {
-                    continue;
-                }
-                // The combination copies the prefix's values, so its payload is charged before the
-                // next candidate is built.
-                stage = stage.saturating_add(candidate_bytes(&combination));
-                if staged.saturating_add(stage) > MAX_SUMMARIZE_BYTES {
-                    return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
-                }
-                next.push(combination);
-            }
-        }
-        if next.len() > MAX_GROUP_ROWS {
-            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
-        }
-        for &column in newly_assigned {
+        for &column in new_columns {
             assigned[column] = true;
         }
-        products = next;
     }
     for index in pending {
         let domain = &domains[index];
         if domain.is_empty() || products.is_empty() {
             return Ok(Vec::new());
         }
-        let checks: Vec<&CrossTableProjection> =
-            crossing.iter().filter(|projection| projection.column_indices.iter().all(|&column| assigned[column] || column == index)).collect();
-        let size = products.len().saturating_mul(domain.len());
-        if checks.is_empty() && size > MAX_GROUP_ROWS {
-            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
-        }
-        let mut next = Vec::with_capacity(if checks.is_empty() { size } else { size.min(MAX_GROUP_ROWS + 1) });
-        // The pending domain is one more stage: its own payload is charged, and the previous
-        // stage's charge is released with it.
-        let mut stage = 0usize;
-        for prefix in &products {
-            for value in domain {
-                let mut values = prefix.clone();
-                values[index] = value.clone();
-                if !checks.iter().all(|projection| projection.admits(&values)) {
-                    continue;
-                }
-                stage = stage.saturating_add(candidate_bytes(&values));
-                if staged.saturating_add(stage) > MAX_SUMMARIZE_BYTES {
-                    return Err(EvalError::new("SUMMARIZECOLUMNS result is too large to materialize"));
-                }
-                next.push(values);
-            }
-        }
-        if next.len() > MAX_GROUP_ROWS {
-            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+        let alternatives: Vec<Vec<(usize, Option<Scalar>)>> = domain.iter().map(|value| vec![(index, value.clone())]).collect();
+        products = advance_products(products, &alternatives, &[index], crossing, &assigned, staged)?;
+        if products.is_empty() {
+            return Ok(Vec::new());
         }
         assigned[index] = true;
-        products = next;
     }
     Ok(products)
 }
@@ -3108,13 +3205,16 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     let original_rows = table.rows.len();
     let mut rows = table.rows.clone();
     rows.extend(missing);
-    let mut provenance: Vec<Vec<(usize, usize)>> = (0..original_rows).map(|index| table.row_removals(index)).collect();
-    provenance.extend((original_rows..rows.len()).map(|_| table.cleared_filters.clone()));
-    Ok(TableValue::new(table.columns.clone(), rows)
+    let result = TableValue::new(table.columns.clone(), rows)
         .with_lineage_if(table.lineage)
         .with_column_origins(table.origins.clone())
-        .with_cleared_filters(table.cleared_filters.iter().copied())
-        .with_row_cleared_filters(provenance))
+        .with_cleared_filters(table.cleared_filters.iter().copied());
+    if table.row_cleared_filters.is_none() {
+        return Ok(result);
+    }
+    let mut provenance: Vec<Vec<(usize, usize)>> = (0..original_rows).map(|index| table.row_removals(index)).collect();
+    provenance.extend((original_rows..result.rows.len()).map(|_| table.cleared_filters.clone()));
+    Ok(result.with_effective_row_cleared_filters(provenance))
 }
 
 fn number_arg(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, what: &str) -> Result<f64, EvalError> {

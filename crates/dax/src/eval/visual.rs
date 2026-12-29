@@ -123,20 +123,57 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     let mut extra_columns: Vec<String> = Vec::new();
     let mut extra_rows: Vec<Option<Vec<Scalar>>> = vec![None; rows.len()];
     if let Some(iterated) = frame.iterated_table.as_deref() {
-        let model_names = ev.model().tables.get(table).map(|model| model.columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>());
-        let extra_positions: Vec<usize> = (0..iterated.columns.len())
-            .filter(|&position| {
-                iterated.column_origin(position).is_none()
-                    && !model_names.as_ref().is_some_and(|names| names.iter().any(|name| name.eq_ignore_ascii_case(&iterated.columns[position].name)))
-            })
-            .collect();
-        // Only a row-preserving iteration can supply another row's computed values.
-        let identity = iterated.rows.len() == rows.len()
-            && iterated.row_positions.as_ref().is_none_or(|positions| positions.iter().enumerate().all(|(index, position)| *position == index));
-        if !extra_positions.is_empty() && identity {
-            extra_columns = extra_positions.iter().map(|&position| iterated.columns[position].name.clone()).collect();
-            for (row_index, row) in iterated.rows.iter().enumerate() {
-                extra_rows[row_index] = Some(extra_positions.iter().map(|&position| row.get(position).cloned().unwrap_or(Scalar::Blank)).collect());
+        let extra_positions: Vec<usize> = (0..iterated.columns.len()).filter(|&position| iterated.column_origin(position).is_none()).collect();
+        if !extra_positions.is_empty() {
+            // Align computed values to axis rows by their model-column identity, not by ordinal.
+            let mut mapped: Vec<(usize, usize)> = Vec::new();
+            for position in 0..iterated.columns.len() {
+                if let Some((origin_table, origin_column)) = iterated.column_origin(position)
+                    && origin_table == table
+                    && !mapped.iter().any(|(_, column)| *column == origin_column)
+                {
+                    mapped.push((position, origin_column));
+                }
+            }
+            if !mapped.is_empty() {
+                let row_key = |row: &[Scalar], positions: &[(usize, usize)]| -> Vec<ScalarKey> {
+                    positions
+                        .iter()
+                        .map(|(position, _)| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                        .collect()
+                };
+                let axis_positions: Vec<(usize, usize)> = mapped.iter().map(|(_, column)| (*column, *column)).collect();
+                let mut axis_index: BTreeMap<Vec<ScalarKey>, Option<usize>> = BTreeMap::new();
+                for (row_index, row) in rows.iter().enumerate() {
+                    match axis_index.entry(row_key(row, &axis_positions)) {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(Some(row_index));
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut entry) => {
+                            entry.insert(None);
+                        }
+                    }
+                }
+                let mut assigned = vec![false; rows.len()];
+                let mut aligned = true;
+                for row in &iterated.rows {
+                    let Some(Some(row_index)) = axis_index.get(&row_key(row, &mapped)) else {
+                        aligned = false;
+                        break;
+                    };
+                    if assigned[*row_index] {
+                        aligned = false;
+                        break;
+                    }
+                    assigned[*row_index] = true;
+                    extra_rows[*row_index] =
+                        Some(extra_positions.iter().map(|&position| row.get(position).cloned().unwrap_or(Scalar::Blank)).collect());
+                }
+                if aligned {
+                    extra_columns = extra_positions.iter().map(|&position| iterated.columns[position].name.clone()).collect();
+                } else {
+                    extra_rows = vec![None; rows.len()];
+                }
             }
         }
     }
@@ -348,11 +385,13 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
     let mut frame = model_row_frame(ev, axis.table, row.clone());
     // The selected row carries the computed columns the axis can supply, and it hides the caller's
     // computed columns: an outer iterator's value belongs to the caller's row, not this one.
+    let mut supplied: Vec<String> = Vec::new();
     if let Some(values) = axis.extra_rows.get(position).and_then(|values| values.clone()) {
         for (name, value) in axis.extra_columns.iter().zip(values) {
             frame.names.push(name.clone());
             frame.values.push(value);
             frame.model_columns.push(None);
+            supplied.push(name.clone());
         }
     }
     // The caller's computed columns that this row cannot supply must not resolve to the caller's
@@ -367,10 +406,32 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
                 .zip(caller.model_columns.iter())
                 .filter(|(_, origin)| origin.is_none())
                 .map(|(name, _)| name.clone())
-                .filter(|name| !axis.extra_columns.iter().any(|extra| extra.eq_ignore_ascii_case(name)))
+                .filter(|name| !supplied.iter().any(|extra| extra.eq_ignore_ascii_case(name)))
                 .collect()
         })
         .unwrap_or_default();
+    // Nested visual calls read the full computed schema so another selected row can still supply
+    // its own computed values.
+    if !axis.extra_columns.is_empty() && axis.extra_rows.iter().all(Option::is_some) {
+        let mut columns = axis.columns.clone();
+        columns.extend(axis.extra_columns.iter().map(|name| TableColumn { name: name.clone() }));
+        let mut origins: Vec<Option<(usize, usize)>> = (0..axis.columns.len()).map(|column| Some((axis.table, column))).collect();
+        origins.extend(axis.extra_columns.iter().map(|_| None));
+        let computed_rows: Vec<Vec<Scalar>> = axis
+            .rows
+            .iter()
+            .zip(axis.extra_rows.iter())
+            .map(|(row, extra)| {
+                let mut combined = row.clone();
+                if let Some(extra) = extra {
+                    combined.extend(extra.iter().cloned());
+                }
+                combined
+            })
+            .collect();
+        frame.iterated_table =
+            Some(std::rc::Rc::new(TableValue::new(columns, computed_rows).with_lineage_if(Some(axis.table)).with_column_origins(origins)));
+    }
     // The enclosing visual call already knows which axis row it selected, so carry that identity
     // into the nested evaluation: otherwise a nested lookup has to match by value and fails on an
     // axis with duplicate keys. Ordinary model iteration leaves both fields unset.
