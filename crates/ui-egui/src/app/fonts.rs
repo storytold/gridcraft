@@ -327,12 +327,17 @@ impl SheetApp {
             craft_ui::fonts::load(ctx, theme::pinned_font_definitions());
             theme::apply(ctx, self.ui.dark);
         } else {
-            let scripts = self.needed_scripts(ctx);
-            craft_ui::fonts::load(ctx, theme::font_definitions_with_scripts(self.ui.language, &[], scripts));
-            theme::apply(ctx, self.ui.dark);
-            self.fonts_scripts = scripts;
+            // The web build keeps its own stack, which fetches served faces on demand.
+            #[cfg(target_arch = "wasm32")]
+            SheetApp::setup_context_for_language(ctx, self.ui.dark, self.ui.language);
             #[cfg(not(target_arch = "wasm32"))]
-            script_watch::prepare(ctx, scripts, theme::HanOrder::of(self.ui.language));
+            {
+                let scripts = self.needed_scripts(ctx);
+                craft_ui::fonts::load(ctx, theme::font_definitions_with_scripts(self.ui.language, &[], scripts));
+                theme::apply(ctx, self.ui.dark);
+                self.fonts_scripts = scripts;
+                script_watch::prepare(ctx, scripts, theme::HanOrder::of(self.ui.language));
+            }
         }
         self.fonts_set = true;
         // The rebuilt set has no workbook fonts yet: bind them again once it is active.
