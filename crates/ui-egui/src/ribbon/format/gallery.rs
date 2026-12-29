@@ -56,7 +56,7 @@ pub(super) fn strip(ui: &mut Ui, tiles: &[Tile], glyph_size: f32, enabled: bool,
                 if enabled && response.clicked() {
                     picked.tile = Some(index);
                 }
-                let _ = response.on_disabled_hover_text(reason);
+                let _ = response.on_disabled_hover_text(tr(ui, reason));
             }
             let (rect, response) = ui.allocate_exact_size(vec2(MORE_W, TILE), Sense::click());
             if response.hovered() && enabled {
@@ -66,7 +66,7 @@ pub(super) fn strip(ui: &mut Ui, tiles: &[Tile], glyph_size: f32, enabled: bool,
             let name = tr(ui, "More");
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
             let response = response.on_hover_text(name);
-            picked.more = Some(response.on_disabled_hover_text(reason));
+            picked.more = Some(response.on_disabled_hover_text(tr(ui, reason)));
         });
     });
     picked

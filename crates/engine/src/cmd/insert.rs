@@ -257,7 +257,7 @@ fn block(s: &Session, p: &Json) -> Result<RangeRef> {
 
 /// Rejects invalid formatting before a command mutates chart state or consumes undo history.
 /// Bounds on optional values and collection sizes also protect rendering and serialized output.
-fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
+fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&ChartFormat>) -> Result<()> {
     if f.alt_title.as_ref().is_some_and(|title| title.chars().count() > 255)
         || f.alt_description.as_ref().is_some_and(|description| description.chars().count() > 32_767)
     {
@@ -365,10 +365,16 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     }
     // A picture must decode before it replaces the current fill: the fill has priority over the
     // gradient and solid colours at paint and PDF export, so a signature-only or truncated file
-    // would leave the element with no fill at all.
+    // would leave the element with no fill at all. Pictures already stored on the chart are
+    // retained unchanged so unrelated edits (font, title, ...) stay possible.
+    validate_chart_pictures(cmd, f, existing)
+}
+
+fn validate_chart_pictures(cmd: &str, f: &ChartFormat, existing: Option<&ChartFormat>) -> Result<()> {
+    let retained: Vec<&gridcraft_model::ChartPictureFill> = existing.map(|e| format_pictures(e).collect()).unwrap_or_default();
     let mut seen_pictures = std::collections::HashSet::new();
     for picture in format_pictures(f) {
-        if seen_pictures.insert(std::sync::Arc::as_ptr(&picture.data) as usize) {
+        if seen_pictures.insert(std::sync::Arc::as_ptr(&picture.data) as usize) && !retained.contains(&picture) {
             validate_picture(cmd, picture)?;
         }
     }
@@ -570,6 +576,32 @@ mod tests {
             assert_eq!(s.active().unwrap().wb, before);
             assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
         }
+    }
+
+    #[test]
+    fn unchanged_imported_picture_does_not_block_unrelated_chart_edits() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Q", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+        // Simulate an imported chart whose stored picture fails decode validation.
+        let bad = gridcraft_model::ChartPictureFill { data: std::sync::Arc::new(vec![1, 2, 3, 4]), mime: "image/png".into(), ..Default::default() };
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        let active = wb.active_sheet();
+        wb.sheet_mut(active).unwrap().charts[0].format.chart_area.picture = Some(bad.clone());
+        let current = s.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+        // An unrelated edit resubmits the unchanged format and succeeds.
+        let mut edited = current.clone();
+        edited.alt_title = Some("Edited".into());
+        s.execute("chart.set", json!({"format": serde_json::to_value(&edited).unwrap()})).unwrap();
+        let after = s.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+        assert_eq!(after.alt_title.as_deref(), Some("Edited"));
+        assert_eq!(after.chart_area.picture, Some(bad), "the unchanged stored picture is retained");
+        // Replacing it with a new invalid picture is still rejected.
+        let mut replaced = after;
+        replaced.chart_area.picture =
+            Some(gridcraft_model::ChartPictureFill { data: std::sync::Arc::new(vec![9, 9, 9, 9]), mime: "image/png".into(), ..Default::default() });
+        assert!(s.execute("chart.set", json!({"format": serde_json::to_value(&replaced).unwrap()})).is_err());
     }
 
     #[test]

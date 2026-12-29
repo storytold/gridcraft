@@ -137,9 +137,16 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
 
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     let t = Tokens::get(ui.ctx());
-    let draft = ui.scope_id().with(("ribbon_chart_size", app.ui_window(), id));
+    let draft = ui.scope_id().with(("ribbon_chart_size", app.ui_window()));
     let current = (chart.anchor.width, chart.anchor.height);
-    let (mut width, mut height) = ui.data_mut(|d| d.get_temp::<(f32, f32)>(draft)).unwrap_or(current);
+    let (mut width, mut height) = match ui.data_mut(|d| d.get_temp::<(u32, f32, f32)>(draft)) {
+        Some((draft_id, width, height)) if draft_id == id => (width, height),
+        Some(_) => {
+            ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
+            current
+        }
+        None => current,
+    };
     let range = |value: f32| 20.0..=value.max(4000.0);
     let height_label = tr(ui, "Height");
     let width_label = tr(ui, "Width");
@@ -179,9 +186,9 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     }
 
     if height_edit.cancel || width_edit.cancel {
-        ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
+        ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
     } else if height_edit.commit || width_edit.commit {
-        ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
+        ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
         // Send only the field the user committed: the other value in the draft can be stale
         // after an external `chart.set` changes that dimension.
         let mut params = json!({"chart": id});
@@ -193,8 +200,8 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
         }
         act(app, "chart.set", params);
     } else if height_edit.active || width_edit.active {
-        ui.data_mut(|d| d.insert_temp(draft, (width, height)));
+        ui.data_mut(|d| d.insert_temp(draft, (id, width, height)));
     } else {
-        ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
+        ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
     }
 }

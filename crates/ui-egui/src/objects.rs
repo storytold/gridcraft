@@ -89,7 +89,10 @@ pub fn min_size(sh: &Sheet, o: ObjRef) -> Vec2 {
     let flat = o.kind == ObjKind::Shape
         && sh.shapes.iter().any(|s| {
             s.id == o.id
-                && (s.kind == ShapeKind::Line || (s.kind == ShapeKind::Arrow && matches!(s.preset, None | Some(gridcraft_shapes::ShapePreset::Line))))
+                && match s.preset {
+                    Some(preset) => preset.category() == gridcraft_shapes::Category::Lines,
+                    None => matches!(s.kind, ShapeKind::Line | ShapeKind::Arrow),
+                }
         });
     if flat { Vec2::new(1.0, 0.0) } else { Vec2::new(8.0, 8.0) }
 }

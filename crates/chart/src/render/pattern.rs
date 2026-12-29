@@ -18,6 +18,9 @@ use super::{Prim, Rgba};
 
 /// Most motif primitives one pattern fill may emit, keeping dense presets bounded on huge shapes.
 const MAX_PATTERN_PRIMS: usize = 4096;
+/// Most motif primitives one drawing may retain across all pattern fills; once exhausted a fill
+/// keeps its pattern background instead of generating more motifs.
+pub(crate) const MAX_DRAWING_PATTERN_PRIMS: usize = MAX_PATTERN_PRIMS * 4;
 /// Most piece tests one `motifs` call may make: the primitive budget bounds output, not work.
 const MAX_PATTERN_TESTS: usize = 4_000_000;
 /// Hard bound on visited tiles, even when a thin shape clips every motif away.
@@ -72,21 +75,24 @@ pub(crate) fn mid_color(pattern: &ChartPattern) -> Option<Rgba> {
 
 /// The pattern's background and motifs inside `rect`, followed by `existing_prims` (a border or
 /// label that must stay on top). Unknown presets leave `existing_prims` unchanged.
-pub(crate) fn rect_prims(rect: Bx, pattern: &ChartPattern, existing_prims: Vec<Prim>) -> Vec<Prim> {
+pub(crate) fn rect_prims(rect: Bx, pattern: &ChartPattern, existing_prims: Vec<Prim>, budget: &mut usize) -> Vec<Prim> {
     let Some(p) = pattern.clone().sanitized() else { return existing_prims };
     if !(rect.w.is_finite() && rect.h.is_finite()) || rect.w <= 0.0 || rect.h <= 0.0 {
         return existing_prims;
     }
     let mut out = vec![Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: Some(p.background), stroke: None, radius: 0.0 }];
-    let mut prims = Vec::new();
-    motifs(&[rect_points(rect)], &p, &mut prims);
-    out.extend(prims);
+    if *budget > 0 {
+        let mut prims = Vec::new();
+        motifs(&[rect_points(rect)], &p, &mut prims, (*budget).min(MAX_PATTERN_PRIMS));
+        *budget = budget.saturating_sub(prims.len());
+        out.extend(prims);
+    }
     out.extend(existing_prims);
     out
 }
 
 /// The pattern's background and motifs clipped to the strip between `top` and `base`.
-pub(crate) fn area_prims(top: &[[f32; 2]], base: &[[f32; 2]], pattern: &ChartPattern) -> Option<Vec<Prim>> {
+pub(crate) fn area_prims(top: &[[f32; 2]], base: &[[f32; 2]], pattern: &ChartPattern, budget: &mut usize) -> Option<Vec<Prim>> {
     let p = pattern.clone().sanitized()?;
     let n = top.len().min(base.len());
     if n < 2 {
@@ -102,7 +108,12 @@ pub(crate) fn area_prims(top: &[[f32; 2]], base: &[[f32; 2]], pattern: &ChartPat
         return None;
     }
     let mut out = vec![Prim::Polygon { pts: outline, fill: p.background, stroke: None }];
-    motifs(&pieces, &p, &mut out);
+    if *budget > 0 {
+        let mut prims = Vec::new();
+        motifs(&pieces, &p, &mut prims, (*budget).min(MAX_PATTERN_PRIMS));
+        *budget = budget.saturating_sub(prims.len());
+        out.extend(prims);
+    }
     Some(out)
 }
 
@@ -135,7 +146,17 @@ fn area_pieces(top: &[[f32; 2]], base: &[[f32; 2]], n: usize) -> Vec<Vec<[f32; 2
 
 /// The pattern's background and motifs clipped to the annular sector of `r_inner..r_outer`
 /// around `(cx, cy)`, spanning `a0..a0 + sweep` (radians, 0 at 12 o'clock, clockwise).
-pub(crate) fn wedge_prims(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32, sweep: f32, pattern: &ChartPattern) -> Option<Vec<Prim>> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wedge_prims(
+    cx: f32,
+    cy: f32,
+    r_outer: f32,
+    r_inner: f32,
+    a0: f32,
+    sweep: f32,
+    pattern: &ChartPattern,
+    budget: &mut usize,
+) -> Option<Vec<Prim>> {
     let p = pattern.clone().sanitized()?;
     if !(cx.is_finite() && cy.is_finite() && r_outer.is_finite() && r_inner.is_finite()) || r_outer <= 0.0 || sweep.abs() <= EPS {
         return None;
@@ -162,7 +183,12 @@ pub(crate) fn wedge_prims(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32,
         outline.push([cx, cy]);
     }
     let mut out = vec![Prim::Polygon { pts: outline, fill: p.background, stroke: None }];
-    motifs(&pieces, &p, &mut out);
+    if *budget > 0 {
+        let mut prims = Vec::new();
+        motifs(&pieces, &p, &mut prims, (*budget).min(MAX_PATTERN_PRIMS));
+        *budget = budget.saturating_sub(prims.len());
+        out.extend(prims);
+    }
     Some(out)
 }
 
@@ -505,7 +531,7 @@ fn spec(preset: &str) -> Spec {
 /// The primitive budget counts emitted prims only; a surface whose motifs would not fit is
 /// reduced to its uniform background rather than being drawn row by row down to the limit, and the
 /// number of piece tests is bounded separately so empty tiles cannot make the scan unbounded.
-fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>) {
+fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>, limit: usize) {
     let Some(piece_bounds) = pieces.iter().map(|p| bounds(p)).collect::<Option<Vec<_>>>() else {
         return;
     };
@@ -520,8 +546,9 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
     for b in &piece_bounds[1..] {
         all = all.union(*b);
     }
-    let end_x = all.x1 + spec.margin;
-    let end_y = all.y1 + spec.margin;
+    if limit == 0 {
+        return;
+    }
     // A dense surface is redrawn on a progressively coarser lattice until its motifs fit the
     // primitive budget, so the pattern always covers the whole shape instead of stopping part way
     // down; only a surface that no lattice can paint within the test budget is left as its
@@ -532,6 +559,8 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
     loop {
         let mut tests = 0usize;
         let spec = spec.scaled(scale);
+        let end_x = all.x1 + spec.margin;
+        let end_y = all.y1 + spec.margin;
         let start_x = ((all.x0 - spec.margin) / spec.tw).floor() * spec.tw;
         let start_y = ((all.y0 - spec.margin) / spec.th).floor() * spec.th;
         let nx = (((end_x - start_x) / spec.tw).ceil() as usize).max(1);
@@ -541,7 +570,7 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
             return;
         }
         out.truncate(before);
-        if tile_motifs(pieces, &piece_bounds, &spec, pattern, start_x, start_y, end_x, end_y, nx, ny, out, &mut tests) {
+        if tile_motifs(pieces, &piece_bounds, &spec, pattern, start_x, start_y, end_x, end_y, nx, ny, limit, out, &mut tests) {
             return;
         }
         total += tests;
@@ -567,6 +596,7 @@ fn tile_motifs(
     end_y: f32,
     nx: usize,
     ny: usize,
+    limit: usize,
     out: &mut Vec<Prim>,
     tests: &mut usize,
 ) -> bool {
@@ -606,7 +636,7 @@ fn tile_motifs(
                                         out.push(Prim::Polygon { pts: clipped, fill: pattern.foreground, stroke: None });
                                     }
                                 }
-                                if out.len() - base >= MAX_PATTERN_PRIMS {
+                                if out.len() - base >= limit {
                                     return false;
                                 }
                             }
@@ -626,7 +656,7 @@ fn tile_motifs(
                             let clipped = clip_to(piece, &pts);
                             if clipped.len() >= 3 {
                                 out.push(Prim::Polygon { pts: clipped, fill: pattern.foreground, stroke: None });
-                                if out.len() - base >= MAX_PATTERN_PRIMS {
+                                if out.len() - base >= limit {
                                     return false;
                                 }
                             }
@@ -712,4 +742,25 @@ fn clip_to(clip_poly: &[[f32; 2]], subject: &[[f32; 2]]) -> Vec<[f32; 2]> {
         poly = clip(&poly, n, c, true);
     }
     poly
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawing_pattern_budget_falls_back_to_the_background() {
+        let pattern = ChartPattern { preset: "lgGrid".into(), foreground: [0, 0, 0, 255], background: [255, 255, 255, 255] };
+        let mut budget = MAX_DRAWING_PATTERN_PRIMS;
+        let mut spent = 0usize;
+        for _ in 0..200 {
+            let out = rect_prims(Bx { x: 0.0, y: 0.0, w: 120.0, h: 120.0 }, &pattern, Vec::new(), &mut budget);
+            assert!(matches!(out.first(), Some(Prim::Rect { fill: Some(_), .. })), "the pattern background is always painted");
+            spent += out.len().saturating_sub(1);
+        }
+        assert!(spent <= MAX_DRAWING_PATTERN_PRIMS, "motifs across the drawing stay within the allowance: {spent}");
+        let mut exhausted = 0usize;
+        let out = rect_prims(Bx { x: 0.0, y: 0.0, w: 50.0, h: 50.0 }, &pattern, Vec::new(), &mut exhausted);
+        assert_eq!(out.len(), 1, "an exhausted allowance paints only the pattern background");
+    }
 }

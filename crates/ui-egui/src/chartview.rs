@@ -1109,7 +1109,9 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
         .map(|(y, _)| y);
     if let Some(y) = baseline {
         let base_count = v.iter().rev().take_while(|p| p.y.to_bits() == y.to_bits()).count();
-        let top_len = v.len().saturating_sub(base_count);
+        // The trailing baseline run can begin with the top polyline's own final vertex (a data
+        // point that lies on the baseline); keep it as the top polyline's last point.
+        let top_len = v.len().saturating_sub(base_count).saturating_add(1).min(v.len());
         // The split is only valid for a constant baseline: the trailing half of the outline is
         // the reversed base polyline, so all of it must sit on the baseline. A varying base (a
         // stacked area's cumulative total) is a simple polygon filled whole below.
@@ -2664,5 +2666,20 @@ mod baseline_area_tests {
             area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
         }
         assert!((area - 300.0).abs() < 1.0, "the outlined area is filled exactly once: {area}");
+    }
+
+    #[test]
+    fn a_top_vertex_on_the_baseline_keeps_the_final_area_segment() {
+        // Top [1, -1, 0] over a zero baseline: the final data point lies on the baseline and also
+        // begins the trailing baseline run; the negative-to-zero segment must still be filled.
+        let v = vec![Pos2::new(0.0, 10.0), Pos2::new(10.0, -10.0), Pos2::new(20.0, 0.0), Pos2::new(20.0, 0.0), Pos2::new(0.0, 0.0)];
+        let mesh = area_mesh(&v, Color32::BLACK);
+        assert!(!mesh.indices.is_empty(), "the area has triangles");
+        let mut area = 0.0f32;
+        for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [mesh.vertices[i0 as usize].pos, mesh.vertices[i1 as usize].pos, mesh.vertices[i2 as usize].pos];
+            area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
+        }
+        assert!((area - 100.0).abs() < 1.0, "both lobes including the final segment are filled once: {area}");
     }
 }

@@ -227,6 +227,16 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
                 let text_id = format!("{key}chart-text-{index}");
                 let filter = text_filter(&mut out, &format.effects, &fx_id, *rotation, *size, text, *align, *x, y + dy);
                 let reflection = format.effects.reflection.as_ref();
+                // The soft-edge mask already contains the text alpha; use the square root for
+                // the source fill so the composite yields the requested opacity once.
+                let soft_active = format.effects.soft_edge.as_ref().is_some_and(|soft| soft.radius > 0.0);
+                let fill_opacity_color = if color[3] != 255 && soft_active {
+                    let a = (((f32::from(color[3]) / 255.0).sqrt() * 255.0).round() as u8).max(1);
+                    [color[0], color[1], color[2], a]
+                } else {
+                    *color
+                };
+                let rotated = rotation.is_finite() && *rotation != 0.0;
                 let _ = write!(out, "<text");
                 if reflection.is_some() {
                     let _ = write!(out, " id=\"{text_id}\"");
@@ -247,18 +257,34 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
                 if filter {
                     let _ = write!(out, " filter=\"url(#{fx_id})\"");
                 }
-                // The soft-edge mask already contains the text alpha; use the square root for
-                // the source fill so the composite yields the requested opacity once.
-                let soft_active = format.effects.soft_edge.as_ref().is_some_and(|soft| soft.radius > 0.0);
-                let fill_opacity_color = if color[3] != 255 && soft_active {
-                    let a = (((f32::from(color[3]) / 255.0).sqrt() * 255.0).round() as u8).max(1);
-                    [color[0], color[1], color[2], a]
-                } else {
-                    *color
-                };
                 let _ = write!(out, " fill=\"{}\"{}>{}</text>", hex(*color), opacity("fill", fill_opacity_color), esc(text));
                 if let Some(reflection) = reflection {
-                    write_reflection(&mut out, &text_id, key, index, *y + dy, *size, reflection);
+                    let (source_id, rotate) = if rotated {
+                        // A rotated text element already carries its rotation, so mirroring it
+                        // would rotate the reflection's axis too. Define an unrotated source and
+                        // apply the reflection in its local coordinates, then rotate the result
+                        // around the original text pivot.
+                        let src = format!("{text_id}-u");
+                        write_reflection_source(
+                            &mut out,
+                            &src,
+                            *x,
+                            y + dy,
+                            *size,
+                            anchor,
+                            *bold,
+                            format,
+                            filter,
+                            &fx_id,
+                            *color,
+                            fill_opacity_color,
+                            text,
+                        );
+                        (src, Some((rotation.to_degrees(), *x, *y)))
+                    } else {
+                        (text_id, None)
+                    };
+                    write_reflection(&mut out, &source_id, key, index, *y + dy, *size, reflection, rotate);
                 }
             }
         }
@@ -405,9 +431,51 @@ fn text_filter(
     true
 }
 
+/// Emits the hidden unrotated text referenced by a rotated reflection.
+#[allow(clippy::too_many_arguments)]
+fn write_reflection_source(
+    out: &mut String,
+    src: &str,
+    x: f32,
+    y: f32,
+    size: f32,
+    anchor: &str,
+    bold: bool,
+    format: &gridcraft_model::ChartTextFormat,
+    filter: bool,
+    fx_id: &str,
+    color: Rgba,
+    fill_opacity_color: Rgba,
+    text: &str,
+) {
+    let _ = write!(out, "<defs><text id=\"{src}\" x=\"{}\" y=\"{}\" font-size=\"{}\" text-anchor=\"{anchor}\"", num(x), num(y), num(size));
+    if bold {
+        out.push_str(" font-weight=\"bold\"");
+    }
+    if let Some(name) = &format.name {
+        let _ = write!(out, " font-family=\"{}, Helvetica, Arial, sans-serif\"", esc(name));
+    }
+    if format.italic.unwrap_or(false) {
+        out.push_str(" font-style=\"italic\"");
+    }
+    if filter {
+        let _ = write!(out, " filter=\"url(#{fx_id})\"");
+    }
+    let _ = write!(out, " fill=\"{}\"{}>{}</text></defs>", hex(color), opacity("fill", fill_opacity_color), esc(text));
+}
+
 /// Emits the mirrored, fading `<use>` below a text baseline for `a:reflection`.
 #[allow(clippy::too_many_arguments)]
-fn write_reflection(out: &mut String, text_id: &str, key: &str, index: usize, baseline: f32, size: f32, reflection: &ChartReflection) {
+fn write_reflection(
+    out: &mut String,
+    text_id: &str,
+    key: &str,
+    index: usize,
+    baseline: f32,
+    size: f32,
+    reflection: &ChartReflection,
+    rotation: Option<(f32, f32, f32)>,
+) {
     let size_y = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
     let distance = reflection.distance.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
     let height = (size * size_y + distance).max(0.0);
@@ -441,10 +509,12 @@ fn write_reflection(out: &mut String, text_id: &str, key: &str, index: usize, ba
         out.push_str("</defs>");
     }
     // Mirror around the baseline and compress the mirror by `size_y`; the mask stays in the
-    // same user space and starts below the glyph by `distance`.
+    // same user space and starts below the glyph by `distance`. Rotated text reflects in its
+    // local coordinates and then rotates around the original pivot.
+    let rotate = rotation.map(|(angle, x, y)| format!("rotate({} {} {}) ", num(angle), num(x), num(y))).unwrap_or_default();
     let _ = write!(
         out,
-        "<use href=\"#{text_id}\" transform=\"translate(0 {}) scale(1 {})\" mask=\"url(#{mask})\"",
+        "<use href=\"#{text_id}\" transform=\"{rotate}translate(0 {}) scale(1 {})\" mask=\"url(#{mask})\"",
         num(baseline * (1.0 + size_y)),
         num(-size_y)
     );
@@ -560,6 +630,31 @@ mod tests {
         assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", "", full.len()), Some(full.clone()));
         assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", "", full.len() - 1), None);
         assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", "", 1_000), None);
+    }
+
+    #[test]
+    fn a_rotated_reflection_mirrors_unrotated_text_then_rotates_it() {
+        let mut format = gridcraft_model::ChartTextFormat::default();
+        format.effects.reflection = Some(ChartReflection { size_y: Some(50.0), distance: Some(2.0), ..Default::default() });
+        let prims = vec![Prim::Text {
+            role: "title".into(),
+            format: Box::new(format),
+            x: 20.0,
+            y: 10.0,
+            text: "Rot".into(),
+            size: 12.0,
+            color: [255, 0, 0, 255],
+            bold: false,
+            align: HAlign::Left,
+            valign: VAlign::Top,
+            rotation: 0.5,
+        }];
+        let svg = prims_svg(&prims, 100.0, 100.0, "");
+        let id_start = svg.find("-u\"").expect("unrotated source id");
+        let id_begin = svg[..id_start].rfind("id=\"").expect("id attribute") + 4;
+        let source_id = &svg[id_begin..id_start + 2];
+        let use_href = format!("href=\"#{source_id}\" transform=\"rotate(");
+        assert!(svg.contains(&use_href), "the reflection references the unrotated source and rotates it: {svg}");
     }
 
     #[test]

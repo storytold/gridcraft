@@ -57,10 +57,21 @@ fn chart_series_controls(
             ComboBox::from_id_salt(("chart_series_point", id, i))
                 .selected_text(if picked == 0 { crate::widgets::tr(ui, "All").to_string() } else { format!("Point {picked}") })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut picked, 0, crate::widgets::tr(ui, "All"));
-                    for n in 1..=point_count {
-                        ui.selectable_value(&mut picked, n, format!("Point {n}"));
-                    }
+                    let row_h = ui.spacing().interact_size.y.max(16.0);
+                    egui::ScrollArea::vertical().id_salt(("chart_series_point_rows", id, i)).max_height(row_h * 10.0).show_rows(
+                        ui,
+                        row_h,
+                        point_count + 1,
+                        |ui, rows| {
+                            for row in rows {
+                                if row == 0 {
+                                    ui.selectable_value(&mut picked, 0, crate::widgets::tr(ui, "All"));
+                                } else {
+                                    ui.selectable_value(&mut picked, row, format!("Point {row}"));
+                                }
+                            }
+                        },
+                    );
                 });
         });
         point = picked;
@@ -1205,10 +1216,21 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             ComboBox::from_id_salt(("chart_data_label_point", id))
                 .selected_text(if picked == 0 { crate::widgets::tr(ui, "All").to_string() } else { format!("Point {picked}") })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut picked, 0, crate::widgets::tr(ui, "All"));
-                    for n in 1..=label_point_count {
-                        ui.selectable_value(&mut picked, n, format!("Point {n}"));
-                    }
+                    let row_h = ui.spacing().interact_size.y.max(16.0);
+                    egui::ScrollArea::vertical().id_salt(("chart_data_label_point_rows", id)).max_height(row_h * 10.0).show_rows(
+                        ui,
+                        row_h,
+                        label_point_count + 1,
+                        |ui, rows| {
+                            for row in rows {
+                                if row == 0 {
+                                    ui.selectable_value(&mut picked, 0, crate::widgets::tr(ui, "All"));
+                                } else {
+                                    ui.selectable_value(&mut picked, row, format!("Point {row}"));
+                                }
+                            }
+                        },
+                    );
                 });
         });
         ui.ctx().data_mut(|d| d.insert_temp(key, picked));
@@ -1277,40 +1299,44 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             // stale clone captured before this page's controls ran.
             format = chart.format.clone();
         } else if page == 3 {
-            let effects = match selected {
-                ChartElement::ChartArea => Some(&mut format.chart_area.effects),
-                ChartElement::PlotArea => Some(&mut format.plot_area.effects),
-                ChartElement::Series(i) if i < chart.series.len() => Some(&mut format.series.entry(i).or_default().effects),
-                ChartElement::Legend | ChartElement::DataLabels => chart_element_box_effects(&mut format, selected, label_point),
-                _ => None,
-            };
-            let mut box_edited = false;
-            if let Some(effects) = effects {
-                box_edited = chart_effects_controls(ui, effects);
-                changed |= box_edited;
-            } else if let Some(role) = crate::chart_tools::text_role(selected) {
-                let text = format.text.entry(role.to_string()).or_default();
-                let edited = chart_effects_controls(ui, &mut text.effects);
-                if edited {
-                    // An empty list is an explicit "No Effects", not an inherit marker.
-                    text.effects_explicit = true;
-                    changed = true;
-                }
+            if matches!(chart.kind, ChartKind::Radar | ChartKind::Histogram) && matches!(selected, ChartElement::Series(_)) {
+                chart_disabled_section(ui, "Effects", "Series effects are not modelled for Radar and Histogram charts.");
             } else {
-                chart_disabled_section(ui, "Effects", "Effects are not modelled for this element.");
-            }
-            if box_edited {
-                match selected {
-                    ChartElement::Legend => format.legend.effects_explicit = true,
-                    ChartElement::DataLabels => {
-                        let options = format.data_label_options.get_or_insert_default();
-                        if label_point > 0 {
-                            options.points.entry((label_point - 1) as u32).or_default().fill.effects_explicit = true;
-                        } else {
-                            options.fill.effects_explicit = true;
-                        }
+                let effects = match selected {
+                    ChartElement::ChartArea => Some(&mut format.chart_area.effects),
+                    ChartElement::PlotArea => Some(&mut format.plot_area.effects),
+                    ChartElement::Series(i) if i < chart.series.len() => Some(&mut format.series.entry(i).or_default().effects),
+                    ChartElement::Legend | ChartElement::DataLabels => chart_element_box_effects(&mut format, selected, label_point),
+                    _ => None,
+                };
+                let mut box_edited = false;
+                if let Some(effects) = effects {
+                    box_edited = chart_effects_controls(ui, effects);
+                    changed |= box_edited;
+                } else if let Some(role) = crate::chart_tools::text_role(selected) {
+                    let text = format.text.entry(role.to_string()).or_default();
+                    let edited = chart_effects_controls(ui, &mut text.effects);
+                    if edited {
+                        // An empty list is an explicit "No Effects", not an inherit marker.
+                        text.effects_explicit = true;
+                        changed = true;
                     }
-                    _ => {}
+                } else {
+                    chart_disabled_section(ui, "Effects", "Effects are not modelled for this element.");
+                }
+                if box_edited {
+                    match selected {
+                        ChartElement::Legend => format.legend.effects_explicit = true,
+                        ChartElement::DataLabels => {
+                            let options = format.data_label_options.get_or_insert_default();
+                            if label_point > 0 {
+                                options.points.entry((label_point - 1) as u32).or_default().fill.effects_explicit = true;
+                            } else {
+                                options.fill.effects_explicit = true;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         } else {

@@ -740,6 +740,10 @@ fn edge_quads(outer: &[[f32; 2]], inner: &[[f32; 2]], color: Rgba, out: &mut Vec
 /// copy is divided into fading bands while each primitive still carries one fill.
 fn reflection(shape: &Shape<'_>, fill: Rgba, reflection: &ChartReflection, budget: &mut rasterfx::Budget, out: &mut Vec<Prim>) {
     let size_y = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
+    // A zero-height reflection paints nothing: do not scan-convert or charge the drawing budget.
+    if size_y <= 0.0 {
+        return;
+    }
     let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
     let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
     let start_pos = reflection.start_pos.map_or(0.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 0.0 });
@@ -1300,6 +1304,17 @@ mod tests {
         let mut budget = rasterfx::Budget::default();
         reflection(&shape, FILL, &ChartReflection { blur: Some(huge_radius), distance: Some(2.0), ..Default::default() }, &mut budget, &mut out);
         assert!(!out.is_empty() && bounded(&out), "reflection vector strips are bounded: {} prims", out.len());
+    }
+
+    #[test]
+    fn zero_height_reflection_does_not_charge_the_raster_budget() {
+        let shape = Shape::Rect { x: 0.0, y: 0.0, w: 480.0, h: 320.0 };
+        let mut budget = rasterfx::Budget::default();
+        let before = budget.remaining();
+        let mut out = Vec::new();
+        reflection(&shape, FILL, &ChartReflection { size_y: Some(0.0), blur: Some(30.0), ..Default::default() }, &mut budget, &mut out);
+        assert!(out.is_empty(), "a zero-height reflection paints nothing");
+        assert_eq!(budget.remaining(), before, "a zero-height reflection spends no raster work");
     }
 
     #[test]

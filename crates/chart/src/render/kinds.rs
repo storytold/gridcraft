@@ -372,8 +372,11 @@ fn wedge(
         fill::picture_prims(rect, p, Some(&clip), &mut ctx.image_tiles)
     });
     let pattern = pattern.filter(|p| pattern::renderable(p));
-    let pattern_prims =
-        if picture_prims.is_none() { pattern.and_then(|p| pattern::wedge_prims(cx, cy, outer, inner, start, sweep, p)) } else { None };
+    let pattern_prims = if picture_prims.is_none() {
+        pattern.and_then(|p| pattern::wedge_prims(cx, cy, outer, inner, start, sweep, p, &mut ctx.pattern_left))
+    } else {
+        None
+    };
     let bands = if picture_prims.is_some() || pattern.is_some() {
         None
     } else {

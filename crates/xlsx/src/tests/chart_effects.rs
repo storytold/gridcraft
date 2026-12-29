@@ -321,3 +321,33 @@ fn an_automatic_glow_uses_each_elements_colour() {
     assert!(xml.contains(r#"<a:glow rad="50800"><a:srgbClr val="0000FF"/></a:glow>"#), "series glow: {xml}");
     assert!(xml.contains(r#"<a:glow rad="50800"><a:srgbClr val="00FF00"/></a:glow>"#), "title glow: {xml}");
 }
+
+#[test]
+fn a_no_effects_role_keeps_its_empty_effect_list_in_native_xml() {
+    let mut ch = chart();
+    ch.format.text.insert("title".into(), ChartTextFormat { effects_explicit: true, ..Default::default() });
+    let xml = write(&ch);
+    let native = native_only(&xml);
+    let title = native.split("<c:title>").nth(1).expect("title");
+    assert!(title.contains("<a:effectLst/>"), "native title carries the explicit clear: {title}");
+    let back = read(&xml);
+    let stored = &back.format.text["title"];
+    assert!(stored.effects_explicit && stored.effects.is_default(), "explicit No Effects round-trips natively");
+}
+
+#[test]
+fn an_explicit_no_effects_point_label_survives_a_native_roundtrip() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    let mut labels = gridcraft_model::ChartDataLabels::default();
+    labels
+        .points
+        .insert(0, gridcraft_model::ChartPointLabels { fill: ChartSurface { effects_explicit: true, ..Default::default() }, ..Default::default() });
+    ch.format.data_label_options = Some(labels);
+    let xml = write(&ch);
+    let native = native_only(&xml);
+    assert!(native.contains("<c:dLbl>") && native.contains("<a:effectLst/>"), "point label writes an empty effect list: {native}");
+    let back = read(&xml);
+    let label = back.format.data_label_options.as_ref().and_then(|l| l.points.get(&0)).expect("point label");
+    assert!(label.fill.effects_explicit && label.fill.effects.is_default(), "the explicit clear survives natively");
+}

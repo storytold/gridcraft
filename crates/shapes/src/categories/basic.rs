@@ -215,8 +215,18 @@ fn cloud(w: f32, h: f32) -> Vec<Path> {
     let (sx, sy) = (w / UNITS, h / UNITS);
     let mut points = vec![[3900.0 * sx, 14_370.0 * sy]];
     for (wr, hr, start, sweep) in ARCS {
+        let (rw, rh) = (wr * sx, hr * sy);
+        // The preset gives radial angles; `arc_to` takes ellipse-parameter angles. Convert both
+        // endpoints so the ellipse's radii do not shift the arc endpoints.
+        let a0 = (start / 60_000.0).to_radians();
+        let a1 = ((start + sweep) / 60_000.0).to_radians();
+        let t0 = (rw * a0.sin()).atan2(rh * a0.cos());
+        let mut t1 = (rw * a1.sin()).atan2(rh * a1.cos());
+        while t1 <= t0 {
+            t1 += std::f32::consts::TAU;
+        }
         let from = *points.last().unwrap_or(&[0.0, 0.0]);
-        arc_to(&mut points, from, wr * sx, hr * sy, start / 60_000.0, sweep / 60_000.0, 14);
+        arc_to(&mut points, from, rw, rh, t0.to_degrees(), (t1 - t0).to_degrees(), 14);
     }
     polygon(points)
 }

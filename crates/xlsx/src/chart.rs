@@ -2500,7 +2500,7 @@ fn reflection_xml(reflection: &ChartReflection) -> String {
 
 /// An `a:effectLst` in schema order (blur, glow, inner and outer shadow, reflection, soft edge),
 /// or empty when no effect is set.
-fn effects_xml(effects: &ChartEffects, fallback: Option<[u8; 4]>) -> String {
+pub(crate) fn effects_xml(effects: &ChartEffects, fallback: Option<[u8; 4]>) -> String {
     if effects.is_default() {
         return String::new();
     }
@@ -2781,7 +2781,11 @@ pub(crate) fn surface_xml_with(style: &gridcraft_model::ChartSurface, prefix: &s
         }
         s.push_str("</a:ln>");
     }
-    s.push_str(&effects_xml(&style.effects, style.fill.or(style.border)));
+    if style.effects_explicit && style.effects.is_default() {
+        s.push_str("<a:effectLst/>");
+    } else {
+        s.push_str(&effects_xml(&style.effects, style.fill.or(style.border)));
+    }
     let _ = write!(s, "</{prefix}:spPr>");
     s
 }
@@ -4001,6 +4005,7 @@ pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
         || style.gradient.is_some()
         || style.pattern.is_some()
         || style.picture.is_some()
+        || style.effects_explicit
         || !style.effects.is_default()
 }
 

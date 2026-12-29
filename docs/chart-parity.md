@@ -86,9 +86,9 @@ round-trips through XLSX. Rendering:
 | Effect | Screen / raster | PDF | SVG |
 |---|---|---|---|
 | Shape blur (`a:blur`) | real separable-Gaussian raster of the shape's coverage replaces the solid fill | embedded raster image | embedded raster image |
-| Outer shadow | sharp copy; with `blur`, a real Gaussian raster; `align` overrides `direction`; `rotateWithShape` rotates the offset with text | raster image | raster image |
+| Outer shadow | shape: sharp copy (vector) or, with `blur`, a real Gaussian raster; `align` overrides `direction`; `rotateWithShape` rotates the offset with text. Text: outer shadow and glow are expanded text copies, not Gaussian rasters | raster image / vector copies | raster image / vector copies |
 | Inner shadow | raster: coverage minus a shifted, blurred copy; a sharp shadow keeps the edge-quad ring | raster image | raster image (shape); text filter |
-| Glow | real Gaussian raster of the coverage | raster image | raster image |
+| Glow | shape: real Gaussian raster of the coverage. Text: expanded text copies (not a Gaussian raster) | raster image / vector copies | raster image / vector copies |
 | Soft edge | coverage × its own blur replaces the fill (a bounded vector band fallback past the raster budget) | raster image | raster image (shape); text filter |
 | Reflection | mirrored strips below the shape; with `blur`, a blurred raster; `size_y`, `distance`, alpha endpoints honoured | raster image / strips | raster image / set of strips; text mirrored `<use>` with a fading mask |
 | Text inner shadow / soft edge / blur | screen painter only: glyph mask built from the shaped text's atlas quads, blurred/composited, drawn under the text transform; `gridcraft_chart::rasterize` skips text primitives | **not implemented**: the PDF text path has no glyph outline for the standard fonts; the outer shadow/glow copy fan remains | native `feGaussianBlur` / `feComposite` filters |

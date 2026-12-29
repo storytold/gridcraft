@@ -578,7 +578,7 @@ fn draw_area_run_pattern(
     if let Some(fx) = fx {
         ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster, false));
     }
-    if let Some(prims) = pattern::area_prims(&top, &base, p) {
+    if let Some(prims) = pattern::area_prims(&top, &base, p, &mut ctx.pattern_left) {
         let from = ctx.out.len();
         ctx.out.extend(prims);
         clip_plot_prims(ctx, from, plot);

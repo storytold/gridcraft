@@ -387,6 +387,10 @@ pub(crate) fn picture_prims(
         return Some(Vec::new());
     }
     let alpha = picture.alpha.map_or(1.0, |a| f32::from(a) / 100.0).clamp(0.0, 1.0);
+    // A fully transparent picture paints nothing: do not charge tiles or clip it.
+    if alpha <= 0.0 {
+        return Some(Vec::new());
+    }
     let full = [0.0, 0.0, 1.0, 1.0];
     let crop = picture.source_rect.map_or(full, |r| [r[0] / 100.0, r[1] / 100.0, r[2] / 100.0, r[3] / 100.0]);
     if crop[2] - crop[0] <= EPS || crop[3] - crop[1] <= EPS {
@@ -619,6 +623,22 @@ mod tests {
             })
             .expect("the wrapped corner tile");
         assert!(wrapped[0] > 0.79 && wrapped[1] > 0.79, "the wrapped tile shows the far edge of the picture: {wrapped:?}");
+    }
+
+    #[test]
+    fn a_transparent_picture_does_not_charge_the_tile_allowance() {
+        let picture = gridcraft_model::ChartPictureFill {
+            data: std::sync::Arc::new(vec![1, 2, 3, 4]),
+            mime: "image/png".into(),
+            alpha: Some(0),
+            tile: Some(gridcraft_model::ChartTile { scale_x: Some(10.0), scale_y: Some(10.0), ..Default::default() }),
+            ..Default::default()
+        };
+        let mut tiles_left = 1usize;
+        let prims =
+            picture_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &picture, None, &mut tiles_left).expect("a transparent picture is valid");
+        assert!(prims.is_empty(), "a fully transparent picture paints nothing");
+        assert_eq!(tiles_left, 1, "a transparent picture charges no tiles");
     }
 
     #[test]

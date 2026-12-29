@@ -247,8 +247,10 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     }
                 }
                 let fill = surface.fill;
+                let series_color = series.get(i).and_then(|series| series.color.as_ref());
+                let automatic_accent = gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0);
                 let same_as_series = base_color.is_none()
-                    && native_color.as_ref() == series.get(i).and_then(|series| series.color.as_ref())
+                    && (native_color.as_ref() == series_color || (series_color.is_none() && native_color.as_ref() == Some(&automatic_accent)))
                     && fill.is_none_or(|fill| fill[3] == 255)
                     && surface.gradient.is_none()
                     && surface.pattern.is_none();
@@ -551,20 +553,38 @@ fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pare
     // Fills are written out: they don't come from the style part. Waterfall decreases and
     // treemap/sunburst boxes get their own colours.
     let color = ser.color.as_ref().and_then(|c| srgb(c, &wb.theme)).unwrap_or_else(|| accent(i));
-    let custom_fill = ch.format.series.get(&i).map(|style| gridcraft_model::ChartSurface {
-        fill: style.fill_color,
-        gradient: style.gradient.clone(),
-        pattern: style.pattern.clone(),
-        ..Default::default()
-    });
-    if let Some(mut xml) = custom_fill.filter(|surface| !surface.is_default()).map(|surface| crate::chart::surface_xml(&surface, "cx")) {
-        // Box-whisker series always carry their outline (`a:ln`), including over a gradient or
-        // pattern fill; the chart style part does not inherit one.
-        if ch.kind == ChartKind::BoxWhisker && !xml.contains("<a:ln ") {
-            let ln = format!("<a:ln w=\"9525\"><a:solidFill>{color}</a:solidFill></a:ln>");
-            xml = xml.replace("</cx:spPr>", &format!("{ln}</cx:spPr>"));
+    let custom_style = ch.format.series.get(&i);
+    let custom_has_fill = custom_style.is_some_and(|style| style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some());
+    let custom_effects = custom_style.is_some_and(|style| !style.effects.is_default());
+    if custom_has_fill {
+        if let Some(style) = custom_style {
+            let surface = gridcraft_model::ChartSurface {
+                fill: style.fill_color,
+                gradient: style.gradient.clone(),
+                pattern: style.pattern.clone(),
+                effects: style.effects.clone(),
+                ..Default::default()
+            };
+            let mut xml = crate::chart::surface_xml(&surface, "cx");
+            // Box-whisker series always carry their outline (`a:ln`), including over a gradient or
+            // pattern fill; the chart style part does not inherit one.
+            if ch.kind == ChartKind::BoxWhisker && !xml.contains("<a:ln ") {
+                let ln = format!("<a:ln w=\"9525\"><a:solidFill>{color}</a:solidFill></a:ln>");
+                xml = xml.replace("</cx:spPr>", &format!("{ln}</cx:spPr>"));
+            }
+            s.push_str(&xml);
         }
-        s.push_str(&xml);
+    } else if custom_effects {
+        // An effects-only series format keeps the normal series fill and adds the effect list to
+        // the same spPr instead of emitting an effect-only surface.
+        if let Some(style) = custom_style {
+            let mut xml = fill_xml(&color, ch.kind == ChartKind::BoxWhisker);
+            let fx = crate::chart::effects_xml(&style.effects, None);
+            if !fx.is_empty() {
+                xml = xml.replace("</cx:spPr>", &format!("{fx}</cx:spPr>"));
+            }
+            s.push_str(&xml);
+        }
     } else {
         s.push_str(&fill_xml(&color, ch.kind == ChartKind::BoxWhisker));
     }
@@ -1070,5 +1090,59 @@ mod quartile_tests {
         assert!(chart.format.legend.picture.is_none(), "legend picture is dropped on ChartEx import");
         assert!(chart.format.text.values().all(|role| role.picture.is_none()), "text pictures are dropped on ChartEx import");
         assert!(chart.format.series.values().all(|style| style.picture.is_none()), "series pictures are dropped on ChartEx import");
+    }
+
+    fn box_whisker_chart() -> Chart {
+        Chart {
+            id: 1,
+            kind: ChartKind::BoxWhisker,
+            anchor: Default::default(),
+            title: None,
+            series: vec![Series { values: "{1,2,3}".into(), ..Default::default() }],
+            legend: LegendPos::None,
+            data_labels: false,
+            data_table: None,
+            gridlines: false,
+            style: 2,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: Default::default(),
+        }
+    }
+
+    #[test]
+    fn an_unformatted_chartex_series_keeps_its_automatic_accent() {
+        let wb = Workbook::default();
+        let chart = box_whisker_chart();
+        let xml = write_chartex(&wb, 0, &chart, &mut Vec::new());
+        let round = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert!(round.series[0].color.is_none(), "the automatic accent stays automatic");
+        assert!(
+            round.format.series.get(&0).and_then(|style| style.fill_color).is_none(),
+            "import does not turn the automatic accent into an explicit fill override: {xml}"
+        );
+    }
+
+    #[test]
+    fn chartex_series_effects_are_written_natively_with_the_series_fill() {
+        let wb = Workbook::default();
+        let mut chart = box_whisker_chart();
+        chart.format.series.insert(
+            0,
+            gridcraft_model::ChartSeriesFormat {
+                effects: gridcraft_model::ChartEffects { blur: Some(gridcraft_model::ChartBlur { radius: 2.0 }), ..Default::default() },
+                ..Default::default()
+            },
+        );
+        let xml = write_chartex(&wb, 0, &chart, &mut Vec::new());
+        assert!(xml.contains("<a:effectLst>") && xml.contains("<a:blur rad=\"25400\"/>"), "series blur is written natively: {xml}");
+        assert!(xml.contains("<a:schemeClr val=\"accent1\"/>") || xml.contains("<a:solidFill>"), "effects-only format keeps the series fill: {xml}");
+        let round = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(round.format.series[&0].effects.blur.as_ref().map(|blur| blur.radius), Some(2.0));
     }
 }

@@ -282,6 +282,9 @@ struct Ctx<'a> {
     raster: rasterfx::Budget,
     /// Picture tiles left for this drawing across all fills.
     image_tiles: usize,
+    /// Motif primitives left for this drawing's pattern fills; once exhausted fills keep their
+    /// pattern background.
+    pattern_left: usize,
 }
 
 #[cfg(test)]
@@ -563,7 +566,7 @@ impl Ctx<'_> {
         if let Some(p) = pattern.filter(|p| pattern::renderable(p)) {
             let outline =
                 stroke.map(|stroke| Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
-            self.out.extend(pattern::rect_prims(rect, p, outline.into_iter().collect()));
+            self.out.extend(pattern::rect_prims(rect, p, outline.into_iter().collect(), &mut self.pattern_left));
         } else if let Some(g) = gradient.filter(|g| fill::renderable(g)) {
             let outline =
                 stroke.map(|stroke| Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
@@ -756,6 +759,7 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         legend_ranges: Vec::new(),
         raster: rasterfx::Budget::default(),
         image_tiles: fill::MAX_DRAWING_IMAGE_TILES,
+        pattern_left: pattern::MAX_DRAWING_PATTERN_PRIMS,
     };
     let area_style = &chart.format.chart_area;
     let border = area_style.border_width.or(chart.format.border_width).unwrap_or(1.0);
