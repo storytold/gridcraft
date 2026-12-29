@@ -943,6 +943,29 @@ fn an_unclipped_opaque_chart_picture_prints_without_a_mask() {
 }
 
 #[test]
+fn omitted_chart_pictures_warn_in_the_result_and_the_gui() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Qty", "Sold"], ["Apples", 3]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B2", "type": "column"})).unwrap();
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+    s.execute("chart.set", json!({"format": {"series": {"0": {"picture": {"data": red, "mime": "image/png"}}}}})).unwrap();
+
+    let rendered = {
+        let d = s.doc().unwrap();
+        let lays = layouts(&d.wb, &PrintOptions::from_params(&json!({}), "file.exportPdf").unwrap());
+        render_pdf_with_preparation_budget(&d.wb, &lays, "t", "", 0).unwrap()
+    };
+    assert!(rendered.omitted_chart_pictures >= 1, "the preparation allowance is reported, not silent");
+
+    let r = export_pdf_with_preparation_budget(&mut s, &json!({}), 0).unwrap();
+    assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("chart picture") && w.contains("omitted") && !w.starts_with("0 ")), "{r}");
+    assert!(
+        s.take_ui_requests().iter().any(|q| matches!(q, crate::UiRequest::Message(m) if m.contains("chart picture"))),
+        "the GUI is told the export is incomplete"
+    );
+}
+
+#[test]
 fn charts_and_images_are_drawn() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apples", 3], ["Pears", 5]]})).unwrap();

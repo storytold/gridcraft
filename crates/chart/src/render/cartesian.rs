@@ -1221,4 +1221,38 @@ mod tests {
         let spans = series_spans(&data, &fams, &[false; 3], MAX_CATS);
         assert_eq!(spans.iter().map(Vec::len).collect::<Vec<_>>(), [0, MAX_CATS, 0]);
     }
+
+    #[test]
+    fn area_values_keep_their_raw_fraction_and_clip_at_the_plot_bounds() {
+        let sc = Scale { min: 0.0, max: 50.0, step: 10.0, logarithmic: false, reversed: false };
+        let plot = Bx { x: 0.0, y: 10.0, w: 100.0, h: 50.0 };
+        let g = SeriesGeom {
+            plot,
+            horizontal: false,
+            reverse: false,
+            ncat_slots: 2,
+            cw: 50.0,
+            bw: 20.0,
+            group_width: 20.0,
+            separation: 0.0,
+            nslots: 1.0,
+            labels_on: false,
+            style: 0,
+        };
+        // A value of 100 against manual bounds 0..50 has fraction 2: the bar form clamps it to
+        // the plot top, while an area keeps it above the plot for clipping.
+        assert!((val_pos(100.0, &sc, &g) - plot.y).abs() < 1e-4, "bars stay clamped to the plot top");
+        assert!((val_pos_raw(100.0, &sc, &g) - (plot.y - plot.h)).abs() < 1e-4, "areas keep their raw fraction");
+
+        // Clipping the segment (0,100)->(100,-100) to the band [0,50] inserts the true crossings:
+        // y=50 at x=25 and y=0 at x=50, preserving the slope instead of flattening at the edge.
+        let mut top = vec![[0.0, 100.0], [100.0, -100.0]];
+        let mut base = vec![[0.0, 0.0], [100.0, 0.0]];
+        clip_area_run(&mut top, &mut base, 0.0, 50.0);
+        let has = |points: &[[f32; 2]], x: f32, y: f32| points.iter().any(|p| (p[0] - x).abs() < 1e-3 && (p[1] - y).abs() < 1e-3);
+        assert!(has(&top, 25.0, 50.0), "the top edge crosses ymax halfway between categories: {top:?}");
+        assert!(has(&top, 50.0, 0.0), "and ymin at the next category: {top:?}");
+        assert!(top.iter().all(|p| (0.0..=50.0).contains(&p[1])), "the clipped run stays in the band: {top:?}");
+        assert!(base.iter().all(|p| p[1] == 0.0), "the baseline stays at ymin: {base:?}");
+    }
 }

@@ -4,9 +4,9 @@
 //! an inner radius taken from the ECMA-376 default adjustment, then normalised so the star's
 //! vertex bounds fill the shape box. The seals use the control points of the public
 //! `irregularSeal1`/`irregularSeal2` preset definitions, scaled from the 21600-unit design grid.
-//! Ribbons, scrolls and waves are built from explicit outlines / sine bands.
+//! Ribbons, scrolls and waves follow their ECMA-376 preset outlines (scroll arcs, cubic waves).
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 use super::polygon;
 use crate::{Path, PathFill, ShapePreset};
@@ -163,8 +163,8 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::VerticalScroll => vertical_scroll(w, h),
         ShapePreset::HorizontalScroll => horizontal_scroll(w, h),
 
-        ShapePreset::Wave => wave_band(w, h, 1.0),
-        ShapePreset::DoubleWave => wave_band(w, h, 2.0),
+        ShapePreset::Wave => wave(w, h),
+        ShapePreset::DoubleWave => double_wave(w, h),
 
         other => unreachable!("{other:?} is not a stars-and-banners preset"),
     }
@@ -259,68 +259,226 @@ fn append_arc(points: &mut Vec<[f32; 2]>, rx: f32, ry: f32, start: f32, sweep: f
     points.extend_from_slice(&arc[1..]);
 }
 
-/// Vertical scroll: a parchment body with curled rolls along the top and bottom edges.
+/// One ECMA-376 sub-path under construction: moves, lines, elliptical arcs and an optional close.
+struct Subpath {
+    points: Vec<[f32; 2]>,
+    closed: bool,
+    fill: PathFill,
+}
+
+impl Subpath {
+    fn at(x: f32, y: f32, fill: PathFill) -> Self {
+        Self { points: vec![[x, y]], closed: false, fill }
+    }
+
+    fn line(&mut self, x: f32, y: f32) -> &mut Self {
+        self.points.push([x, y]);
+        self
+    }
+
+    /// An OOXML `arcTo`: `start` and `sweep` are in degrees (clockwise positive, as on screen).
+    fn arc(&mut self, rx: f32, ry: f32, start: f32, sweep: f32) -> &mut Self {
+        let steps = ((sweep.abs() / 90.0).ceil() as usize * 8).max(8);
+        append_arc(&mut self.points, rx, ry, start, sweep, steps);
+        self
+    }
+
+    fn close(&mut self) -> &mut Self {
+        self.closed = true;
+        self
+    }
+
+    fn finish(self) -> Path {
+        Path { points: self.points, closed: self.closed, hole: false, fill: self.fill }
+    }
+}
+
+/// Vertical scroll: the ECMA-376 `verticalScroll` default (adj 12500): a parchment body, the
+/// two darken-less curl folds and the stroke-only crease lines of its three preset paths.
 fn vertical_scroll(w: f32, h: f32) -> Vec<Path> {
     let ch = 0.125 * w.min(h);
     let (ch2, ch4) = (ch / 2.0, ch / 4.0);
-    let (right, bottom) = (w, h);
-    let (x6, x7) = (right - ch, right - ch2);
-    let (y3, y4) = (bottom - ch, bottom - ch2);
+    let (x3, x4, x6, x7) = (ch + ch2, 2.0 * ch, w - ch, w - ch2);
+    let (y3, y4) = (h - ch, h - ch2);
+    let mut paths = Vec::new();
 
-    let mut outer = vec![[ch2, bottom]];
-    append_arc(&mut outer, ch2, ch2, 90.0, -90.0, 8);
-    outer.push([ch2, y4]);
-    append_arc(&mut outer, ch4, ch4, 90.0, -180.0, 8);
-    outer.push([ch, y3]);
-    outer.push([ch, ch2]);
-    append_arc(&mut outer, ch2, ch2, 180.0, 90.0, 8);
-    outer.push([x7, 0.0]);
-    append_arc(&mut outer, ch2, ch2, 270.0, 180.0, 8);
-    outer.push([x6, ch]);
-    outer.push([x6, y4]);
-    append_arc(&mut outer, ch2, ch2, 0.0, 90.0, 8);
+    // Path 1: filled body and its top-left curl.
+    let mut body = Subpath::at(ch2, h, PathFill::Normal);
+    body.arc(ch2, ch2, 90.0, -90.0)
+        .line(ch2, y4)
+        .arc(ch4, ch4, 90.0, -180.0)
+        .line(ch, y3)
+        .line(ch, ch2)
+        .arc(ch2, ch2, 180.0, 90.0)
+        .line(x7, 0.0)
+        .arc(ch2, ch2, 270.0, 180.0)
+        .line(x6, ch)
+        .line(x6, y4)
+        .arc(ch2, ch2, 0.0, 90.0)
+        .close();
+    paths.push(body.finish());
+    let mut curl = Subpath::at(x4, ch2, PathFill::Normal);
+    curl.arc(ch2, ch2, 0.0, 90.0).arc(ch4, ch4, 90.0, 180.0).close();
+    paths.push(curl.finish());
 
-    // Inner curl at the top-left, as in the preset's second sub-path.
-    let mut curl = vec![[2.0 * ch, ch2]];
-    append_arc(&mut curl, ch2, ch2, 0.0, 90.0, 8);
-    append_arc(&mut curl, ch4, ch4, 90.0, 180.0, 8);
+    // Path 2: darken-less top and bottom curls.
+    let mut top_curl = Subpath::at(x4, ch2, PathFill::DarkenLess);
+    top_curl.arc(ch2, ch2, 0.0, 90.0).arc(ch4, ch4, 90.0, 180.0).close();
+    paths.push(top_curl.finish());
+    let mut bottom_curl = Subpath::at(ch, y4, PathFill::DarkenLess);
+    bottom_curl.arc(ch2, ch2, 0.0, 270.0).arc(ch4, ch4, 270.0, 180.0).close();
+    paths.push(bottom_curl.finish());
 
-    vec![
-        Path { points: outer, closed: true, hole: false, fill: PathFill::Normal },
-        Path { points: curl, closed: true, hole: false, fill: PathFill::Normal },
-    ]
+    // Path 3: stroke-only creases (each sub-path kept separate for the renderer).
+    let mut crease_a = Subpath::at(ch, y3, PathFill::None);
+    crease_a
+        .line(ch, ch2)
+        .arc(ch2, ch2, 180.0, 90.0)
+        .line(x7, 0.0)
+        .arc(ch2, ch2, 270.0, 180.0)
+        .line(x6, ch)
+        .line(x6, y4)
+        .arc(ch2, ch2, 0.0, 90.0)
+        .line(ch2, h)
+        .arc(ch2, ch2, 90.0, 90.0)
+        .close();
+    paths.push(crease_a.finish());
+    let mut crease_b = Subpath::at(x3, 0.0, PathFill::None);
+    crease_b.arc(ch2, ch2, 270.0, 180.0).arc(ch4, ch4, 90.0, 180.0).line(x4, ch2);
+    paths.push(crease_b.finish());
+    let mut crease_c = Subpath::at(x6, ch, PathFill::None);
+    crease_c.line(x3, ch);
+    paths.push(crease_c.finish());
+    let mut crease_d = Subpath::at(ch2, y3, PathFill::None);
+    crease_d.arc(ch4, ch4, 270.0, 180.0).line(ch, y4);
+    paths.push(crease_d.finish());
+    let mut crease_e = Subpath::at(ch2, h, PathFill::None);
+    crease_e.arc(ch2, ch2, 90.0, -90.0).line(ch, y3);
+    paths.push(crease_e.finish());
+    paths
 }
 
-/// Horizontal scroll: the vertical scroll rotated a quarter turn clockwise.
+/// Horizontal scroll: the ECMA-376 `horizontalScroll` default (adj 12500), the vertical scroll's
+/// geometry written in its own guides rather than by rotating the vertical outline.
 fn horizontal_scroll(w: f32, h: f32) -> Vec<Path> {
-    vertical_scroll(h, w)
-        .into_iter()
-        .map(|path| Path {
-            points: path.points.into_iter().map(|[x, y]| [w - y, x]).collect(),
-            closed: path.closed,
-            hole: path.hole,
-            fill: path.fill,
-        })
-        .collect()
+    let ch = 0.125 * w.min(h);
+    let (ch2, ch4) = (ch / 2.0, ch / 4.0);
+    let (y3, y4, y5, y6, y7) = (ch + ch2, 2.0 * ch, h - ch - ch2, h - ch, h - ch2);
+    let (x3, x4) = (w - ch, w - ch2);
+    let mut paths = Vec::new();
+
+    // Path 1: filled body and its bottom-left curl.
+    let mut body = Subpath::at(w, ch2, PathFill::Normal);
+    body.arc(ch2, ch2, 0.0, 90.0)
+        .line(x4, ch2)
+        .arc(ch4, ch4, 0.0, 180.0)
+        .line(x3, ch)
+        .line(ch2, ch)
+        .arc(ch2, ch2, 270.0, -90.0)
+        .line(0.0, y7)
+        .arc(ch2, ch2, 180.0, -180.0)
+        .line(ch, y6)
+        .line(x4, y6)
+        .arc(ch2, ch2, 90.0, -90.0)
+        .close();
+    paths.push(body.finish());
+    let mut curl = Subpath::at(ch2, y4, PathFill::Normal);
+    curl.arc(ch2, ch2, 90.0, -90.0).arc(ch4, ch4, 0.0, -180.0).close();
+    paths.push(curl.finish());
+
+    // Path 2: darken-less curls.
+    let mut curl_a = Subpath::at(ch2, y4, PathFill::DarkenLess);
+    curl_a.arc(ch2, ch2, 90.0, -90.0).arc(ch4, ch4, 0.0, -180.0).close();
+    paths.push(curl_a.finish());
+    let mut curl_b = Subpath::at(x4, ch, PathFill::DarkenLess);
+    curl_b.arc(ch2, ch2, 90.0, -270.0).arc(ch4, ch4, 180.0, -180.0).close();
+    paths.push(curl_b.finish());
+
+    // Path 3: stroke-only creases.
+    let mut crease_a = Subpath::at(0.0, y3, PathFill::None);
+    crease_a
+        .arc(ch2, ch2, 180.0, 90.0)
+        .line(x3, ch)
+        .line(x3, ch2)
+        .arc(ch2, ch2, 180.0, 180.0)
+        .line(w, y5)
+        .arc(ch2, ch2, 0.0, 90.0)
+        .line(ch, y6)
+        .line(ch, y7)
+        .arc(ch2, ch2, 0.0, 180.0)
+        .close();
+    paths.push(crease_a.finish());
+    let mut crease_b = Subpath::at(x3, ch, PathFill::None);
+    crease_b.line(x4, ch).arc(ch2, ch2, 90.0, -90.0);
+    paths.push(crease_b.finish());
+    let mut crease_c = Subpath::at(x4, ch, PathFill::None);
+    crease_c.line(x4, ch2).arc(ch4, ch4, 0.0, 180.0);
+    paths.push(crease_c.finish());
+    let mut crease_d = Subpath::at(ch2, y4, PathFill::None);
+    crease_d.line(ch2, y3).arc(ch4, ch4, 180.0, 180.0).arc(ch2, ch2, 0.0, 180.0);
+    paths.push(crease_d.finish());
+    let mut crease_e = Subpath::at(ch, y3, PathFill::None);
+    crease_e.line(ch, y6);
+    paths.push(crease_e.finish());
+    paths
 }
 
-/// A wavy band: `cycles` full sine periods along the horizontal axis.
-fn wave_band(w: f32, h: f32, cycles: f32) -> Vec<Path> {
-    const STEPS: usize = 64;
-    let amplitude = 0.18 * h;
-    let base = 0.36 * h;
-    let thickness = 0.28 * h;
+/// Samples a cubic Bézier into `points`, appending every point after the start.
+fn append_cubic(points: &mut Vec<[f32; 2]>, p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], steps: usize) {
+    let p0 = *points.last().expect("cubic has a start point");
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let u = 1.0 - t;
+        let (u2, t2) = (u * u, t * t);
+        points.push([
+            u2 * u * p0[0] + 3.0 * u2 * t * p1[0] + 3.0 * u * t2 * p2[0] + t2 * t * p3[0],
+            u2 * u * p0[1] + 3.0 * u2 * t * p1[1] + 3.0 * u * t2 * p2[1] + t2 * t * p3[1],
+        ]);
+    }
+}
 
-    let mut points = Vec::with_capacity(2 * (STEPS + 1));
-    for i in 0..=STEPS {
-        let t = i as f32 / STEPS as f32;
-        points.push([t * w, base - amplitude * (TAU * cycles * t).sin()]);
+/// ECMA-376 `wave` at its default adjustments (adj1 12500, adj2 0): one cubic-wave period.
+fn wave(w: f32, h: f32) -> Vec<Path> {
+    wave_outline(w, h, 12500.0, false)
+}
+
+/// ECMA-376 `doubleWave` at its default adjustments (adj1 6250, adj2 0): two cubic-wave periods.
+fn double_wave(w: f32, h: f32) -> Vec<Path> {
+    wave_outline(w, h, 6250.0, true)
+}
+
+fn wave_outline(w: f32, h: f32, a1: f32, double: bool) -> Vec<Path> {
+    const STEPS: usize = 64;
+    let y1 = h * a1 / 100000.0;
+    let dy2 = y1 * 10.0 / 3.0;
+    let (y2, y3) = (y1 - dy2, y1 + dy2);
+    let y4 = h - y1;
+    let (y5, y6) = (y4 - dy2, y4 + dy2);
+    let mut points = Vec::new();
+    if double {
+        let dx3 = w / 6.0;
+        let dx4 = w / 3.0;
+        let (x3, x4, x5) = (dx3, dx4, w / 2.0);
+        let x6 = x5 + dx3;
+        let x7 = (x6 + w) / 2.0;
+        let (x10, x11, x12) = (dx3, dx4, w / 2.0);
+        let x13 = x12 + dx3;
+        let x14 = (x13 + w) / 2.0;
+        points.push([0.0, y1]);
+        append_cubic(&mut points, [x3, y2], [x4, y3], [x5, y1], STEPS);
+        append_cubic(&mut points, [x6, y2], [x7, y3], [w, y1], STEPS);
+        points.push([w, y4]);
+        append_cubic(&mut points, [x14, y6], [x13, y5], [x12, y4], STEPS);
+        append_cubic(&mut points, [x11, y6], [x10, y5], [0.0, y4], STEPS);
+    } else {
+        let dx3 = w / 3.0;
+        let (x3, x4) = (dx3, 2.0 * w / 3.0);
+        points.push([0.0, y1]);
+        append_cubic(&mut points, [x3, y2], [x4, y3], [w, y1], STEPS);
+        points.push([w, y4]);
+        append_cubic(&mut points, [x4, y6], [x3, y5], [0.0, y4], STEPS);
     }
-    for i in (0..=STEPS).rev() {
-        let t = i as f32 / STEPS as f32;
-        points.push([t * w, base + thickness - amplitude * (TAU * cycles * t).sin()]);
-    }
-    polygon(points)
+    vec![Path { points, closed: true, hole: false, fill: PathFill::Normal }]
 }
 
 #[cfg(test)]
@@ -396,5 +554,58 @@ mod tests {
             let paths = geometry(preset, 100.0, 100.0);
             assert!(!(paths.len() == 1 && paths[0].closed && paths[0].points == rect), "{}: still uses the rectangle fallback", preset.xml_name());
         }
+    }
+
+    #[test]
+    fn waves_follow_the_ecma_cubic_guides() {
+        // PowerPoint/ECMA guide points for `wave` at 216pt square: (0.21875, 0.00484),
+        // (1, 0.125), (1, 0.875) and (0, 0.875).
+        let paths = geometry(ShapePreset::Wave, 100.0, 100.0);
+        assert_eq!(paths.len(), 1);
+        let points = &paths[0].points;
+        let top_at = |x: f32| points.iter().filter(|p| (p[0] - x).abs() < 0.05).map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        assert!((top_at(0.0) - 12.5).abs() < 0.01, "wave starts at y=0.125h: {:?}", top_at(0.0));
+        assert!((top_at(21.875) - 0.484).abs() < 0.05, "the top curve reaches y=0.00484h near x=0.21875w: {:?}", top_at(21.875));
+        assert!((top_at(100.0) - 12.5).abs() < 0.01, "wave ends at y=0.125h: {:?}", top_at(100.0));
+        assert!(points.iter().any(|p| (p[0] - 100.0).abs() < 0.01 && (p[1] - 87.5).abs() < 0.01), "bottom starts at y=0.875h");
+        assert!(points.iter().any(|p| p[0].abs() < 0.01 && (p[1] - 87.5).abs() < 0.01), "bottom ends at y=0.875h");
+
+        // doubleWave default adj1=6250: top and bottom edges meet at y=0.0625h and y=0.9375h.
+        let paths = geometry(ShapePreset::DoubleWave, 100.0, 100.0);
+        assert_eq!(paths.len(), 1);
+        let points = &paths[0].points;
+        for x in [0.0, 50.0, 100.0] {
+            let y = points.iter().filter(|p| (p[0] - x).abs() < 0.05).map(|p| p[1]).fold(f32::INFINITY, f32::min);
+            assert!((y - 6.25).abs() < 0.02, "doubleWave top at x={x}: {y}");
+        }
+        assert!(points.iter().any(|p| (p[0] - 100.0).abs() < 0.01 && (p[1] - 93.75).abs() < 0.02));
+        assert!(points.iter().any(|p| p[0].abs() < 0.01 && (p[1] - 93.75).abs() < 0.02));
+    }
+
+    #[test]
+    fn scrolls_carry_their_shaded_curls_and_stroke_creases() {
+        for preset in [ShapePreset::VerticalScroll, ShapePreset::HorizontalScroll] {
+            let paths = geometry(preset, 100.0, 60.0);
+            let count = |fill: PathFill| paths.iter().filter(|p| p.fill == fill).count();
+            assert_eq!(count(PathFill::Normal), 2, "{preset:?}: body and inner curl");
+            assert_eq!(count(PathFill::DarkenLess), 2, "{preset:?}: two shaded curls");
+            assert_eq!(count(PathFill::None), 5, "{preset:?}: five stroke-only creases");
+            assert_eq!(
+                paths.iter().filter(|p| p.fill == PathFill::None && p.closed).count(),
+                1,
+                "{preset:?}: only the body outline closes its stroke path"
+            );
+            for path in &paths {
+                assert!(path.points.len() >= 2, "{preset:?}: degenerate path");
+                for &[x, y] in &path.points {
+                    assert!((-0.01..=100.01).contains(&x) && (-0.01..=60.01).contains(&y), "{preset:?}: ({x},{y}) outside 100x60");
+                }
+            }
+        }
+        // verticalScroll body starts at (ch2, b) with ch=12.5 on a 100x100 box.
+        let paths = geometry(ShapePreset::VerticalScroll, 100.0, 100.0);
+        assert_eq!(paths[0].points.first().copied(), Some([6.25, 100.0]));
+        let paths = geometry(ShapePreset::HorizontalScroll, 100.0, 100.0);
+        assert_eq!(paths[0].points.first().copied(), Some([100.0, 6.25]));
     }
 }

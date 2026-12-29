@@ -94,11 +94,17 @@ fn math_multiply(w: f32, h: f32) -> Vec<Path> {
 
 fn math_divide(w: f32, h: f32) -> Vec<Path> {
     let (hc, vc) = (w / 2.0, h / 2.0);
-    let dy = h * ADJ1 / 200000.0;
-    let gap = h * DIV_GAP / 100000.0;
-    // The dot radius follows the smaller side: a radius from `h` alone paints outside a tall,
-    // narrow box (`w < 0.235 * h`).
-    let radius = w.min(h) * ADJ3 / 100000.0;
+    // ECMA-376 `mathDivide` guides: the radius is capped by the width before the gap is capped
+    // by the space left between the dot and the bar, so the default 5880 gap clamps to 2930 on a
+    // square box (2.93 at 100x100) and the dots never leave the frame.
+    let a1 = ADJ1.clamp(1000.0, 36745.0);
+    let max_radius = ((73490.0 - a1) / 4.0).min(36745.0 * w / h.max(1e-9)).max(1000.0);
+    let a3 = ADJ3.clamp(1000.0, max_radius);
+    let max_gap = (73490.0 - 4.0 * a3 - a1).max(0.0);
+    let a2 = DIV_GAP.clamp(0.0, max_gap);
+    let dy = h * a1 / 200000.0;
+    let gap = h * a2 / 100000.0;
+    let radius = h * a3 / 100000.0;
 
     let bar_top = vc - dy;
     let bar_bottom = vc + dy;
@@ -268,5 +274,27 @@ mod tests {
         assert_eq!(paths[0].points.len(), 32);
         assert_eq!(paths[1].points.len(), 32);
         assert_eq!(paths[2].points.len(), 4);
+    }
+
+    #[test]
+    fn divide_clamps_the_gap_and_radius_to_the_ecma_guides() {
+        let bbox = |points: &[[f32; 2]]| points.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+        // Square: the default radius 11.76 leaves 73490 - 4*11760 - 23520 = 2930 of gap, i.e.
+        // 2.93 pt instead of the unbounded 5.88.
+        let paths = geometry(ShapePreset::MathDivide, 100.0, 100.0);
+        let (top_circle_lo, top_circle_hi) = bbox(&paths[0].points);
+        let (bar_lo, _) = bbox(&paths[2].points);
+        assert!((top_circle_hi - top_circle_lo - 23.52).abs() < 0.02, "radius 11.76: {}", top_circle_hi - top_circle_lo);
+        assert!((bar_lo - top_circle_hi - 2.93).abs() < 0.02, "gap clamps to 2.93, not 5.88: {}", bar_lo - top_circle_hi);
+        // Tall narrow box: the radius is capped by 36745*w/h (7349 -> 7.349 at 10x100) and the
+        // gap then fits in full.
+        let paths = geometry(ShapePreset::MathDivide, 20.0, 100.0);
+        let (top_circle_lo, top_circle_hi) = bbox(&paths[0].points);
+        let (bar_lo, _) = bbox(&paths[2].points);
+        assert!((top_circle_hi - top_circle_lo - 14.698).abs() < 0.03, "capped radius 7.349: {}", top_circle_hi - top_circle_lo);
+        assert!((bar_lo - top_circle_hi - 5.88).abs() < 0.02, "full gap 5.88 fits: {}", bar_lo - top_circle_hi);
+        for &[x, y] in paths.iter().flat_map(|p| p.points.iter()) {
+            assert!((0.0..=20.0).contains(&x) && (0.0..=100.0).contains(&y), "({x},{y}) outside 20x100");
+        }
     }
 }

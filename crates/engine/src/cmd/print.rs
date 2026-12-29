@@ -108,23 +108,51 @@ pub(crate) const PX_TO_PT: f32 = 0.75;
 /// Most pages one export produces.
 pub const MAX_PAGES: usize = 2000;
 
-/// A rendered PDF and whether some of its Arabic text was set without an Arabic face.
+/// A rendered PDF, whether some of its Arabic text was set without an Arabic face, and how many
+/// chart picture fills the document's preparation allowance forced it to omit.
 pub struct RenderedPdf {
     pub bytes: Vec<u8>,
     pub pages: usize,
     pub missing_arabic_font: bool,
+    pub omitted_chart_pictures: usize,
 }
 
 const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
 
+fn omitted_chart_picture_warning(omitted: usize) -> String {
+    format!(
+        "{omitted} chart picture{} omitted from this PDF because the chart picture preparation limit was reached.",
+        if omitted == 1 { "" } else { "s" }
+    )
+}
+
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
-    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES)
+    render_pdf_with_limits(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, draw::MAX_PREPARED_PICTURE_PIXELS)
 }
 
 /// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
 /// to exercise the cap without building gigabytes of pictures).
+#[cfg(test)]
 fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, image_bytes: u64) -> Result<RenderedPdf> {
+    render_pdf_with_limits(wb, layouts, file, path, image_bytes, draw::MAX_PREPARED_PICTURE_PIXELS)
+}
+
+/// [`render_pdf`] keeping at most `prepared_pixels` of chart picture work (tests lower it to
+/// exercise the preparation allowance without building huge charts).
+#[cfg(test)]
+fn render_pdf_with_preparation_budget(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, prepared_pixels: u64) -> Result<RenderedPdf> {
+    render_pdf_with_limits(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, prepared_pixels)
+}
+
+fn render_pdf_with_limits(
+    wb: &Workbook,
+    layouts: &[SheetLayout],
+    file: &str,
+    path: &str,
+    image_bytes: u64,
+    prepared_pixels: u64,
+) -> Result<RenderedPdf> {
     let mut doc = PdfDoc::new();
     doc.set_image_budget(image_bytes);
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
@@ -138,7 +166,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     // spanning 40 pages was decoded 40 times (#2389). Each page still keeps its own copy in the
     // PDF, within the document's image budget.
     let mut pics = PicCache::default();
-    let mut chart_pictures = draw::PictureCache::default();
+    let mut chart_pictures = draw::PictureCache::with_work_limit(prepared_pixels);
     for lay in layouts {
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
@@ -214,43 +242,80 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     }
     let pages = doc.page_count();
     let missing_arabic_font = doc.missing_arabic_font();
+    let omitted_chart_pictures = chart_pictures.omitted;
     let bytes = doc.finish().map_err(|error| EngineError::Other(error.to_string()))?;
-    Ok(RenderedPdf { bytes, pages, missing_arabic_font })
+    Ok(RenderedPdf { bytes, pages, missing_arabic_font, omitted_chart_pictures })
 }
 
 // ---------------------------------------------------------------- commands
 
-fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
+struct PdfExport {
+    bytes: Vec<u8>,
+    pages: usize,
+    warnings: Vec<String>,
+}
+
+fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<PdfExport> {
+    build_pdf_with_preparation_budget(s, p, cmd, draw::MAX_PREPARED_PICTURE_PIXELS)
+}
+
+fn build_pdf_with_preparation_budget(s: &mut Session, p: &Json, cmd: &str, prepared_pixels: u64) -> Result<PdfExport> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
-    let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
+    let pdf = render_pdf_with_limits(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, prepared_pixels)?;
+    let mut warnings = Vec::new();
     if pdf.missing_arabic_font {
         s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
     }
-    Ok((pdf.bytes, pdf.pages))
+    if pdf.omitted_chart_pictures > 0 {
+        let message = omitted_chart_picture_warning(pdf.omitted_chart_pictures);
+        s.ui_requests.push(crate::UiRequest::Message(message.clone()));
+        warnings.push(message);
+    }
+    Ok(PdfExport { bytes: pdf.bytes, pages: pdf.pages, warnings })
+}
+
+fn pdf_result(mut out: Json, warnings: &[String]) -> Json {
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
+    out
+}
+
+fn export_pdf_result(p: &Json, pdf: PdfExport) -> Result<Json> {
+    let out = match str_param(p, "path").filter(|x| !x.is_empty()) {
+        Some(path) => {
+            crate::io::write_file(path, &pdf.bytes)?;
+            json!({"pages": pdf.pages, "bytes": pdf.bytes.len(), "path": path})
+        }
+        None => json!({"pages": pdf.pages, "bytes": pdf.bytes.len(), "base64": crate::io::base64_encode(&pdf.bytes)}),
+    };
+    Ok(pdf_result(out, &pdf.warnings))
 }
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.exportPdf")?;
-    match str_param(p, "path").filter(|x| !x.is_empty()) {
-        Some(path) => {
-            crate::io::write_file(path, &bytes)?;
-            Ok(json!({"pages": pages, "bytes": bytes.len(), "path": path}))
-        }
-        None => Ok(json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)})),
-    }
+    let pdf = build_pdf(s, p, "file.exportPdf")?;
+    export_pdf_result(p, pdf)
+}
+
+/// [`export_pdf`] with a lowered chart picture preparation allowance (tests exercise the warning
+/// path without building huge charts).
+#[cfg(test)]
+fn export_pdf_with_preparation_budget(s: &mut Session, p: &Json, prepared_pixels: u64) -> Result<Json> {
+    let pdf = build_pdf_with_preparation_budget(s, p, "file.exportPdf", prepared_pixels)?;
+    export_pdf_result(p, pdf)
 }
 
 fn print(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.print")?;
-    let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
+    let pdf = build_pdf(s, p, "file.print")?;
+    let mut out = json!({"pages": pdf.pages, "bytes": pdf.bytes.len(), "base64": crate::io::base64_encode(&pdf.bytes)});
     if let Some(path) = str_param(p, "path").filter(|x| !x.is_empty()) {
-        crate::io::write_file(path, &bytes)?;
+        crate::io::write_file(path, &pdf.bytes)?;
         out["path"] = json!(path);
     }
-    Ok(out)
+    Ok(pdf_result(out, &pdf.warnings))
 }
 
 fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {

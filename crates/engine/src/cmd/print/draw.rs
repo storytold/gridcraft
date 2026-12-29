@@ -126,15 +126,21 @@ pub(super) struct PictureCache {
     bytes: usize,
     limit: usize,
     /// Picture pixels (resampling + masking work) the document may still prepare, across pages.
-    work_left: u64,
+    pub(super) work_left: u64,
     /// Chart pictures skipped because the preparation allowance was exhausted.
-    omitted: usize,
+    pub(super) omitted: usize,
 }
 
 const MAX_DECODED_PICTURE_BYTES: usize = 128 * 1024 * 1024;
 /// Most picture pixels one PDF export prepares across all its pages: a picture-filled chart
 /// repeated on every page stops resampling once this allowance is spent.
-const MAX_PREPARED_PICTURE_PIXELS: u64 = 128 * 1024 * 1024;
+pub(super) const MAX_PREPARED_PICTURE_PIXELS: u64 = 128 * 1024 * 1024;
+
+impl PictureCache {
+    pub(super) fn with_work_limit(prepared_pixels: u64) -> Self {
+        Self { work_left: prepared_pixels, ..Self::default() }
+    }
+}
 
 impl Default for PictureCache {
     fn default() -> Self {

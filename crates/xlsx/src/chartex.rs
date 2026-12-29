@@ -179,11 +179,11 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
     if let Some(root) = root {
         if let Some(legend) = root.path(&["chart", "legend"]) {
             format.legend_overlay = legend.flag("overlay", false);
-            crate::chart::merge_native_surface(&mut format.legend, legend.child("spPr"));
+            crate::chart::merge_native_surface(&mut format.legend, legend.child("spPr"), theme);
         }
-        crate::chart::merge_native_surface(&mut format.chart_area, root.child("spPr"));
+        crate::chart::merge_native_surface(&mut format.chart_area, root.child("spPr"), theme);
         if let Some(plot) = root.path(&["chart", "plotArea"]) {
-            crate::chart::merge_native_surface(&mut format.plot_area, plot.child("spPr"));
+            crate::chart::merge_native_surface(&mut format.plot_area, plot.child("spPr"), theme);
             // ChartEx axis ids are unsigned identifiers, not role codes: pick the axes by their
             // scaling element, as the title reader above does, and fall back to GridCraft's own
             // ids 0 and 1 only when a role has no scaling child.
@@ -199,7 +199,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 role_axis(val).and_then(|axis| axis.child("majorGridlines")).map(|grid| {
                     let sp = grid.child("spPr");
                     let ln = sp.and_then(|sp| sp.path(&["ln"]));
-                    let surface = crate::chart::read_surface(sp);
+                    let surface = crate::chart::read_surface(sp, theme);
                     let hidden = sp.is_some_and(|sp| sp.path(&["ln", "noFill"]).is_some());
                     // Explicitly stated values replace the stored stroke; the writer's default
                     // grey/0.75 pt normalizes to no override, matching the default-free storing.
@@ -244,7 +244,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 .unwrap_or_default();
             for (i, native_series) in native_series.into_iter().enumerate() {
                 let Some(sp) = native_series.child("spPr") else { continue };
-                let surface = crate::chart::read_surface(Some(sp));
+                let surface = crate::chart::read_surface(Some(sp), theme);
                 let native_color = sp.child("solidFill").and_then(dml_color);
                 if native_color.is_none() && sp.child("noFill").is_none() && surface.gradient.is_none() && surface.pattern.is_none() {
                     continue;
@@ -329,11 +329,11 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         if let Some(separator) = dl.child("separator") {
             options.separator = Some(separator.text.clone());
         }
-        crate::chart::merge_native_surface(&mut options.fill, dl.child("spPr"));
+        crate::chart::merge_native_surface(&mut options.fill, dl.child("spPr"), theme);
         // Native text properties route to the layer that owns each property, exactly as in the
         // classic part, so an edit of an options override still wins at render time.
         let states_effects = crate::chart::part_states_effects(dl);
-        let native_text = crate::chart::text_props_from_part(dl);
+        let native_text = crate::chart::text_props_from_part(dl, theme);
         format.data_label_options = (!options.is_default()).then_some(options);
         crate::chart::merge_native_data_label_text(&mut format, &native_text, states_effects, true);
     }
