@@ -57,18 +57,22 @@ pub(super) fn class_formats(css: &str) -> HashMap<&str, (bool, usize, bool)> {
     classes
 }
 
-fn trim_comments(mut css: &str) -> &str {
+fn trim_comments(css: &str) -> &str {
     let whitespace = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c');
-    css = css.trim_matches(whitespace);
-    while let Some(comment) = css.strip_prefix("/*") {
-        css = comment.split_once("*/").map_or("", |(_, rest)| rest.trim_matches(whitespace));
+    let css = css.trim_matches(whitespace);
+    if !css.starts_with("/*") && !css.ends_with("*/") {
+        return css;
     }
-    // Strip trivia at token boundaries only. A quoted format can itself contain /*...*/.
-    while let Some(comment) = css.strip_suffix("*/") {
-        let Some((before, _)) = comment.rsplit_once("/*") else { break };
-        css = before.trim_end_matches(whitespace);
+    // Only exterior trivia is removed. Comment-like text in a quoted format stays intact.
+    let mut start = None;
+    let mut end = 0;
+    for (at, bytes) in css_chunks(css) {
+        if !bytes.starts_with(b"/*") && !matches!(bytes, [byte] if whitespace(*byte as char)) {
+            start.get_or_insert(at);
+            end = at + bytes.len();
+        }
     }
-    css
+    start.map_or("", |at| &css[at..end])
 }
 
 /// Split the simple rules and declarations outside CSS strings, comments and escapes.
@@ -76,29 +80,60 @@ fn split_css(input: &str, delimiter: u8) -> impl Iterator<Item = &str> {
     let mut rest = Some(input);
     std::iter::from_fn(move || {
         let part = rest.take()?;
-        let mut quote = None;
-        let mut bytes = part.bytes().enumerate().peekable();
-        while let Some((i, byte)) = bytes.next() {
-            match (quote, byte) {
-                (_, b'\\') => {
-                    bytes.next();
-                }
-                (Some(q), b) if b == q => quote = None,
-                (None, b'"' | b'\'') => quote = Some(byte),
-                (None, b'/') if bytes.peek().is_some_and(|&(_, b)| b == b'*') => {
-                    let Some(end) = part[i + 2..].find("*/") else { break };
-                    let close = i + 2 + end + 2;
-                    while bytes.peek().is_some_and(|&(offset, _)| offset < close) {
-                        bytes.next();
+        if let Some((at, _)) = css_chunks(part).find(|(_, bytes)| *bytes == [delimiter]) {
+            rest = Some(&part[at + 1..]);
+            Some(&part[..at])
+        } else {
+            Some(part)
+        }
+    })
+}
+
+// Group strings, escapes and comments so a separator or trivia check cannot split one.
+fn css_chunks(css: &str) -> impl Iterator<Item = (usize, &[u8])> {
+    let bytes = css.as_bytes();
+    let mut pos = 0;
+    std::iter::from_fn(move || {
+        let rest = &bytes[pos..];
+        let len = match rest {
+            [] => return None,
+            [b'/', b'*', tail @ ..] => tail.windows(2).position(|pair| pair == b"*/").map_or(rest.len(), |at| at + 4),
+            [quote @ (b'"' | b'\''), contents @ ..] => {
+                let mut contents = contents.iter().enumerate();
+                loop {
+                    match contents.next() {
+                        Some((_, b'\\')) => {
+                            contents.next();
+                        }
+                        Some((at, byte)) if byte == quote => break at + 2,
+                        None => break rest.len(),
+                        _ => {}
                     }
                 }
-                (None, b) if b == delimiter => {
-                    rest = Some(&part[i + 1..]);
-                    return Some(&part[..i]);
-                }
-                _ => {}
             }
-        }
-        Some(part)
+            [b'\\', _, ..] => 2,
+            _ => 1,
+        };
+        let at = pos;
+        pos += len;
+        Some((at, &rest[..len]))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::class_formats;
+
+    #[test]
+    fn stylesheet_format_ignores_opening_markers_inside_comments() {
+        let css = r#"
+            .selector /* words containing /* literal characters */ { mso-number-format: '\@'; }
+            .value { mso-number-format: '\@' /* words containing /* literal characters */; }
+            .quoted { mso-number-format: '@/*inside*/'; }
+        "#;
+        let formats = class_formats(css);
+        assert_eq!(formats["selector"], (false, 0, true));
+        assert_eq!(formats["value"], (false, 1, true));
+        assert_eq!(formats["quoted"], (false, 2, false));
+    }
 }
