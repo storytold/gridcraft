@@ -277,16 +277,28 @@ impl SheetApp {
         self.finish_math_pending(pending, result);
     }
 
-    /// A person's Ink to Math edit must not look like an agent's change: while agent input is
-    /// queued, refresh the agent's snapshot so the edit is not attributed to the agent. An edit the
-    /// agent itself triggered keeps its attribution.
+    /// A person's Ink to Math edit must not look like an agent's change: advance the agent
+    /// baselines for the converted workbook - the queued-input snapshot and any open agent
+    /// draft's snapshot - while keeping the draft's owners. An edit the agent itself triggered
+    /// keeps its attribution.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn refresh_agent_snapshot_after_human_edit(
         &mut self,
         agent_roots: Option<&std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     ) {
-        if agent_roots.is_none() && self.agent_input.is_some() {
-            self.agent_seen = crate::control::workbooks(self);
+        if agent_roots.is_some() {
+            return;
+        }
+        let Some((doc, workbook)) = self.session.active().map(|d| (d.uid, d.wb.clone())) else { return };
+        let advance = |snapshot: &mut crate::WorkbookSnapshot| match snapshot.iter_mut().find(|(uid, _)| *uid == doc) {
+            Some(entry) => entry.1 = workbook.clone(),
+            None => snapshot.push((doc, workbook.clone())),
+        };
+        if self.agent_input.is_some() {
+            advance(&mut self.agent_seen);
+        }
+        if let Some((_, before)) = self.agent_draft.as_mut() {
+            advance(before);
         }
     }
 
@@ -776,6 +788,7 @@ impl From<String> for CommandError {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     struct Blocking {
         entered: std::sync::mpsc::Sender<()>,
@@ -815,8 +828,10 @@ mod tests {
         let mut app = SheetApp::new(session, services);
         app.select_object_id(Some(ink));
         let doc = app.session.active().unwrap().uid;
-        let stale = 999_u64;
-        app.agent_seen = vec![(stale, app.session.documents()[0].wb.clone())];
+        let before_wb = app.session.active().unwrap().wb.clone();
+        let draft_roots = gridcraft_engine::file_access::AutomationRoots::none();
+        app.agent_seen = vec![(doc, before_wb.clone())];
+        app.agent_draft = Some((draft_roots.clone(), vec![(doc, before_wb)]));
 
         // A person starts the conversion (no agent input yet).
         app.run_or_alert("draw.inkToMath", json!({"id": ink}));
@@ -833,7 +848,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(app.math_pending.is_none(), "worker finished");
-        assert!(app.agent_seen.iter().all(|(uid, _)| *uid != stale), "the person's worker edit is not an agent change");
+        let after_wb = app.session.active().unwrap().wb.clone();
+        assert!(Arc::ptr_eq(&app.agent_seen[0].1, &after_wb), "the person's worker edit is baselined, not the agent's");
+        let (roots, before) = app.agent_draft.as_ref().expect("the open draft stays");
+        assert!(Arc::ptr_eq(roots, &draft_roots), "the draft keeps its owner");
+        assert!(Arc::ptr_eq(&before[0].1, &after_wb), "the draft baseline advances past the person's edit");
         assert!(!app.agent_changed.contains_key(&doc), "AutoSave does not confine the person's edit to agent folders");
     }
 
@@ -842,23 +861,34 @@ mod tests {
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
         let mut app = SheetApp::new(session, crate::services::Services::default());
-        let workbook = app.session.documents()[0].wb.clone();
-        let stale = 999_u64;
-        app.agent_seen = vec![(stale, workbook.clone())];
+        let doc = app.session.active().unwrap().uid;
+        let stale_wb = app.session.active().unwrap().wb.clone();
+        app.session.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+        let fresh_wb = app.session.active().unwrap().wb.clone();
+        assert!(!Arc::ptr_eq(&stale_wb, &fresh_wb));
 
-        // No queued agent input: the snapshot is untouched.
-        app.refresh_agent_snapshot_after_human_edit(None);
-        assert_eq!(app.agent_seen[0].0, stale, "nothing changes without queued agent input");
-
-        // Queued agent input: a person's edit refreshes the snapshot, so it is not the agent's.
         let roots = gridcraft_engine::file_access::AutomationRoots::none();
+        app.agent_seen = vec![(doc, stale_wb.clone())];
+        app.agent_draft = Some((roots.clone(), vec![(doc, stale_wb.clone())]));
+
+        // No queued agent input: agent_seen stays, the open draft's baseline advances and keeps
+        // its owner.
+        app.refresh_agent_snapshot_after_human_edit(None);
+        assert!(Arc::ptr_eq(&app.agent_seen[0].1, &stale_wb), "agent_seen is only for queued input");
+        let (draft_roots, draft_before) = app.agent_draft.as_ref().expect("the draft stays");
+        assert!(Arc::ptr_eq(draft_roots, &roots), "the draft keeps its owner");
+        assert!(Arc::ptr_eq(&draft_before[0].1, &fresh_wb), "the draft baseline advances");
+
+        // Queued agent input: the snapshot advances too.
         app.agent_input = Some(roots.clone());
         app.refresh_agent_snapshot_after_human_edit(None);
-        assert!(app.agent_seen.iter().all(|(uid, _)| *uid != stale), "the person's edit is not an agent change");
+        assert!(Arc::ptr_eq(&app.agent_seen[0].1, &fresh_wb), "the queued-input baseline advances");
 
-        // An edit the agent itself triggered keeps its attribution.
-        app.agent_seen = vec![(stale, workbook)];
+        // An edit the agent itself triggered keeps its attribution and leaves baselines alone.
+        app.agent_seen = vec![(doc, stale_wb.clone())];
+        app.agent_draft = Some((roots.clone(), vec![(doc, stale_wb.clone())]));
         app.refresh_agent_snapshot_after_human_edit(Some(&roots));
-        assert_eq!(app.agent_seen[0].0, stale, "an agent's own edit stays attributed");
+        assert!(Arc::ptr_eq(&app.agent_seen[0].1, &stale_wb), "an agent's own edit stays attributed");
+        assert!(Arc::ptr_eq(&app.agent_draft.as_ref().unwrap().1[0].1, &stale_wb), "the agent's draft baseline stays");
     }
 }
