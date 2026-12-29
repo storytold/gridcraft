@@ -100,6 +100,18 @@ fn pr3410_pmt_keeps_extreme_zero_rate_and_tiny_rate_results() {
     // scaled fallback.
     assert_close(number("PMT(0, 0.5, 1e308, -1e308)"), 0.0, "PMT zero-rate cancellation");
     assert_relative_close(number("PMT(-0.5, 1, 1e308, -1e308, 1)"), 1e308, "PMT negative-rate cancellation");
+    // Same-sign terms in the inverse form overflow the finite sum, so each term is scaled first.
+    assert_close(number("PMT(0.01, 10, 1e308, 1e308)"), -2.011641531e307, "PMT inverse overflow");
+    // DAX rounds DDB's period and DB's period/month to the nearest integer before validating.
+    assert_close(number("DDB(2400, 300, 10, 1.6)"), 384.0, "DDB rounded period");
+    assert_close(number("DB(1000, 100, 5, 1, 7.6)"), 246.0, "DB rounded period and month");
+    // The first French depreciation charge stops at cost-salvage and later charges stop once it
+    // is used up; AMORLINC requires a positive rate.
+    assert_close(number("AMORLINC(1000, DATE(2023,1,1), DATE(2023,12,31), 990, 0, 0.1, 3)"), 10.0, "AMORLINC capped first");
+    assert_close(number("AMORLINC(1000, DATE(2023,1,1), DATE(2023,12,31), 990, 1, 0.1, 3)"), 0.0, "AMORLINC later zero");
+    assert_close(number("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,12,31), 990, 0, 0.1, 3)"), 10.0, "AMORDEGRC capped first");
+    assert_close(number("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,12,31), 990, 1, 0.1, 3)"), 0.0, "AMORDEGRC later zero");
+    assert_error("AMORLINC(1000, DATE(2023,1,1), DATE(2023,12,31), 100, 0, 0, 3)");
 }
 
 #[test]

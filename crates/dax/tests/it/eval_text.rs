@@ -735,3 +735,28 @@ fn to_csv_quotes_a_sole_empty_header_field() {
     // row so the header record stays visible.
     assert_eq!(text(r##"TOCSV(SELECTCOLUMNS(Items, "", Items[Qty]), 0)"##), "\"\"");
 }
+
+#[test]
+fn format_general_keeps_finite_max_and_c_uses_24_hour_time() {
+    // Rounding f64::MAX to 15 significant digits parses as infinity; the finite fallback keeps
+    // the original value visible instead of printing "inf".
+    let max = text(r##"FORMAT(1.7976931348623157e308, "General Number")"##);
+    assert_ne!(max, "inf");
+    assert!(!max.contains("inf"), "{max}");
+    assert!(max.starts_with("17976931348623157"), "{max}");
+    let control = text(r##"FORMAT(1e308, "General Number")"##);
+    assert!(!control.contains("inf"), "{control}");
+    assert!(control.starts_with("1000"), "{control}");
+    // `c` is `ddddd` followed by the 24-hour `ttttt` time.
+    assert_eq!(text(r#"FORMAT(DATE(2019,3,28) + 13/24, "c")"#), "3/28/2019 13:00:00");
+    assert_eq!(text(r#"FORMAT(0.5, "c")"#), "12:00:00");
+}
+
+#[test]
+fn text_coercion_uses_dax_text_for_whole_decimals() {
+    // Whole-valued decimals print without `.0` when coerced to text or used as delimiters.
+    assert_eq!(text("TRIM(10.0)"), "10");
+    assert_eq!(text(r#"REPLACE("abc", 2, 1, 10.0)"#), "a10c");
+    assert_eq!(text(r#"COMBINEVALUES(1.0, "a", "b")"#), "a1b");
+    assert_eq!(text(r##"TOCSV(DATATABLE("A", STRING, "B", STRING, {{"x", "y"}}), -1, 1.0, FALSE)"##), "x1y");
+}

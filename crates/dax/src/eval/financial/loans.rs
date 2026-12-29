@@ -170,8 +170,11 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         let fv_discount = discounted_fv(rate, fv, nper);
         // Cancel the advance factor against `rate` before multiplying the principal, so
         // `PMT(2, 1, 1e308, 0, 1)` does not overflow an intermediate while the result `-1e308`
-        // is finite.
-        Ok(-((rate / advance_factor) * (pv + fv_discount)) / annuity)
+        // is finite. Keep the combined numerator when it is finite so opposite principals cancel,
+        // and scale each term only when same-sign terms overflow the sum.
+        let scale = rate / advance_factor;
+        let numerator = pv + fv_discount;
+        if numerator.is_finite() { Ok(-(scale * numerator) / annuity) } else { Ok(-(scale * pv) / annuity - (scale * fv_discount) / annuity) }
     }
 }
 
@@ -756,7 +759,7 @@ fn ddb(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     let cost = a.number(0)?;
     let salvage = a.number(1)?;
     let life = a.number(2)?;
-    let period = a.number(3)?;
+    let period = a.number(3)?.round();
     let factor = a.optional_number(4, 2.0)?;
     if cost < 0.0 || salvage < 0.0 || factor <= 0.0 || salvage > cost || life <= 0.0 || period < 1.0 || period > life {
         return Err(invalid(name, "arguments are out of range"));
@@ -783,8 +786,8 @@ fn db(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     let cost = a.number(0)?;
     let salvage = a.number(1)?;
     let life = a.number(2)?;
-    let period = a.number(3)?;
-    let months = a.optional_number(4, 12.0)?.floor();
+    let period = a.number(3)?.round();
+    let months = a.optional_number(4, 12.0)?.round();
     if !(1.0..=12.0).contains(&months)
         || life > 1200.0
         || life <= 0.0
@@ -948,9 +951,12 @@ fn amordegrc(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     };
     let rate = rate * coefficient;
     let mut cost = cost;
-    let first = (year_fraction(purchased, first_period, basis)? * rate * cost).round();
+    let first = (year_fraction(purchased, first_period, basis)? * rate * cost).round().min(cost - salvage);
     cost -= first;
     let mut remaining = cost - salvage;
+    if period > 0 && remaining <= 0.0 {
+        return decimal(name, 0.0);
+    }
     let mut depreciation = first;
     let mut step = 0;
     while step < period {
@@ -980,9 +986,12 @@ fn amorlinc(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     let rate = a.number(5)?;
     let basis = a.optional_number(6, 0.0)? as i64;
     validate_amor(name, cost, salvage, period, rate, (purchased, first_period), basis)?;
+    if rate <= 0.0 {
+        return Err(invalid(name, "rate must be positive"));
+    }
     let one_rate = cost * rate;
     let cost_delta = cost - salvage;
-    let first_rate = year_fraction(purchased, first_period, basis)? * rate * cost;
+    let first_rate = (year_fraction(purchased, first_period, basis)? * rate * cost).min(cost_delta);
     if one_rate == 0.0 {
         return decimal(name, if period == 0 { first_rate } else { 0.0 });
     }

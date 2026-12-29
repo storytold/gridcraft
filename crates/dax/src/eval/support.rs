@@ -37,7 +37,7 @@ impl<'a> Args<'a> {
     }
 
     pub(crate) fn text(&self, index: usize) -> Result<String, EvalError> {
-        Ok(self.arg(index)?.to_text())
+        Ok(self.arg(index)?.to_dax_text())
     }
 
     pub(crate) fn boolean(&self, index: usize) -> Result<bool, EvalError> {

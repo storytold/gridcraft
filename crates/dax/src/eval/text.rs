@@ -65,7 +65,7 @@ fn combine_values(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     if args.len() < 3 {
         return Err(EvalError::new("COMBINEVALUES needs a delimiter and at least two values"));
     }
-    let delimiter = ev.eval(&args[0], ctx)?.to_text();
+    let delimiter = ev.eval(&args[0], ctx)?.to_dax_text();
     let mut out = String::new();
     for (index, arg) in args.iter().enumerate().skip(1) {
         if index > 1 {
@@ -123,7 +123,7 @@ fn concatenate_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> R
     };
     let table = eval_table(ev, table_arg, ctx)?;
     let delimiter = match args.get(2) {
-        Some(expr) => ev.eval(expr, ctx)?.to_text(),
+        Some(expr) => ev.eval(expr, ctx)?.to_dax_text(),
         None => String::new(),
     };
     // The overload is variadic: every order-by expression may carry its own order argument, so a
@@ -481,7 +481,7 @@ fn general_number(value: f64) -> String {
     }
     // Excel/DAX show at most 15 significant digits, so `0.1 + 0.2` reads as `0.3` rather than as
     // Rust's shortest round-trip form `0.30000000000000004`.
-    let rounded: f64 = format!("{value:.14e}").parse().unwrap_or(value);
+    let rounded: f64 = format!("{value:.14e}").parse().ok().filter(|rounded: &f64| rounded.is_finite()).unwrap_or(value);
     format!("{rounded}")
 }
 
@@ -1211,14 +1211,15 @@ fn format_date(serial: f64, format: &str) -> Result<String, EvalError> {
             'w' if run >= 2 => out.push_str(&week_of_year.to_string()),
             'w' => out.push_str(&weekday.clamp(1, 7).to_string()),
             'c' => {
+                // The DAX `c` format is `ddddd` followed by the 24-hour `ttttt` complete time.
                 let has_date = serial.floor() != 0.0;
                 let has_time = fraction != 0.0;
                 if has_date && has_time {
-                    out.push_str(&format_date(serial, "m/d/yyyy h:nn:ss AM/PM")?);
+                    out.push_str(&format_date(serial, "ddddd ttttt")?);
                 } else if has_date {
-                    out.push_str(&format_date(serial, "m/d/yyyy")?);
+                    out.push_str(&format_date(serial, "ddddd")?);
                 } else {
-                    out.push_str(&format_date(serial, "h:nn:ss AM/PM")?);
+                    out.push_str(&format_date(serial, "ttttt")?);
                 }
             }
             't' if run >= 4 => out.push_str(&format!("{hour24}:{minute:02}:{second:02}")),
@@ -1522,7 +1523,7 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     }
     let max_rows = max_rows_argument(ev, args, 1, ctx)?;
     let delimiter = match args.get(2) {
-        Some(expr) => ev.eval(expr, ctx)?.to_text(),
+        Some(expr) => ev.eval(expr, ctx)?.to_dax_text(),
         None => ",".to_string(),
     };
     if delimiter.is_empty() {
