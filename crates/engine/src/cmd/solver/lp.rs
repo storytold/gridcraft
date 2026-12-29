@@ -321,11 +321,13 @@ fn try_pivot(tableau: &mut Tableau, objective: &mut Vec<f64>, normalized: &[(Vec
     kept
 }
 
-/// Whether entry `j` of a tableau row is no more than the rounding left where input rows cancel.
-/// The row is `Σ_k m_k · input_k`, with `m_k` its entry in input row `k`'s unit column.
+/// Whether entry `j` of a tableau row is no more than the rounding left where input rows cancel,
+/// or in the linearisation that made them (a difference of two cell values, so its error is that
+/// of the values, far above elimination error). It is rounding when it is at most `EPS` times its
+/// terms. The row is `Σ_k m_k · input_k`, with `m_k` its entry in input row `k`'s unit column.
 fn is_rounding(row: &[f64], input: &[Vec<f64>], unit: &[usize], j: usize) -> bool {
     let terms: f64 = unit.iter().zip(input).map(|(&u, from)| (row.get(u).copied().unwrap_or(0.0) * from.get(j).copied().unwrap_or(0.0)).abs()).sum();
-    row.get(j).is_none_or(|v| v.abs() <= TERM_TOL * terms)
+    row.get(j).is_none_or(|v| v.abs() <= EPS * terms)
 }
 
 /// The values of the decision columns at the tableau's current basis.

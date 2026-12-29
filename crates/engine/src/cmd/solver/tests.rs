@@ -2460,6 +2460,30 @@ fn simplex_near_boundary_feasible_models() {
 }
 
 #[test]
+fn simplex_cleanup_ignores_linearisation_rounding_in_a_redundant_equality() {
+    // B2 is three times B1, so the second equality is redundant. At A1 = A2 = 100000 the two
+    // linearised rows differ by rounding of the cell values (about 1e-11), which the cleanup must
+    // not use as a coefficient: pivoting on it would hold A1 at its start value. A1 = 0 is optimal.
+    let mut s = s();
+    set(&mut s, &[("A1", "100000"), ("A2", "100000"), ("B1", "=A1*0.1+A2*0.7"), ("B2", "=A1*0.3+A2*2.1"), ("C1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "C1",
+                "goal": "min",
+                "variables": "A1:A2",
+                "constraints": ["B1 = 80000", "B2 = 240000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!(n(&s, "A1").abs() < 1e-3, "{r}");
+    assert!((n(&s, "B1") - 80000.0).abs() < 1e-3, "{r}");
+}
+
+#[test]
 fn simplex_rejects_point_amplified_by_phase_one_cleanup() {
     // Phase I stops at x = 1 with small residuals that pass its row checks; cleanup then pivots
     // on the -1e-7 slack and moves x to 1.5, past x <= 1.
