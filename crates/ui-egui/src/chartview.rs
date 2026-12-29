@@ -513,6 +513,7 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                 crate::wordart_glyphs::rotate(&mut paths, r.center(), rot);
             }
             let width = (w * 96.0 / 72.0 * z).clamp(0.5, 20.0);
+            let mut placeholder_count = 0usize;
             // Unprojected contours stay inside the frame, as the outline copies did.
             let target = if rot.is_some() { &sheet_clip } else { &local_clip };
             for glyph in &paths {
@@ -522,8 +523,11 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                 }
             }
             for idx in extracted.omitted {
+                if placeholder_count >= MAX_OMITTED_PLACEHOLDERS {
+                    break;
+                }
                 let Some(glyph) = glyphs.get(idx) else { continue };
-                if glyph.ch.is_whitespace() {
+                if !glyph_needs_placeholder(glyph.ch) {
                     continue;
                 }
                 let top = glyph.origin.y - glyph.size * 0.8;
@@ -545,7 +549,18 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                         pos2(x as f32, y as f32)
                     })
                     .collect();
+                let (mut lo, mut hi) = (pts[0], pts[0]);
+                for p in &pts {
+                    lo.x = lo.x.min(p.x);
+                    lo.y = lo.y.min(p.y);
+                    hi.x = hi.x.max(p.x);
+                    hi.y = hi.y.max(p.y);
+                }
+                if !Rect::from_min_max(lo, hi).intersects(target.clip_rect()) {
+                    continue;
+                }
                 target.add(PathShape::closed_line(pts, PathStroke::new(width, oc)));
+                placeholder_count += 1;
             }
         } else {
             let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
@@ -669,7 +684,30 @@ pub(crate) fn objects_hidden(wb: &Workbook) -> bool {
     wb.show_objects == gridcraft_engine::model::ShowObjects::None
 }
 
-/// Clips a closed polygon to an axis-aligned rectangle (Sutherland–Hodgman).
+/// Upper bound on hollow placeholder outlines painted for glyphs the extraction omitted.
+const MAX_OMITTED_PLACEHOLDERS: usize = 256;
+
+/// Whether an omitted glyph gets a visible hollow placeholder: whitespace, control characters and
+/// invisible Unicode format characters (zero-width space/joiner, bidi controls, BOM, soft hyphen,
+/// combining grapheme joiner) do not.
+fn glyph_needs_placeholder(ch: char) -> bool {
+    !ch.is_whitespace()
+        && !ch.is_control()
+        && !matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Clips a closed polygon to an axis-aligned rectangle (Sutherland-Hodgman).
 fn clip_polygon_rect(points: &[[f32; 2]], rect: Rect) -> Vec<[f32; 2]> {
     let mut pts = points.to_vec();
     let planes = [(1.0, 0.0, rect.left()), (-1.0, 0.0, -rect.right()), (0.0, 1.0, rect.top()), (0.0, -1.0, -rect.bottom())];
@@ -1438,6 +1476,30 @@ pub(crate) mod tests {
         assert!(!effective_rotation(&Rotation3d { x: 0.0, y: 0.0, z: 360.0 }));
         assert!(!effective_rotation(&Rotation3d { x: -360.0, y: 0.0, z: 0.0 }));
         assert!(effective_rotation(&Rotation3d { x: 0.0, y: 0.0, z: 90.0 }));
+    }
+
+    #[test]
+    fn invisible_format_characters_do_not_get_hollow_placeholders() {
+        assert!(!glyph_needs_placeholder('\u{200B}'), "zero-width space is invisible");
+        assert!(!glyph_needs_placeholder(' '), "whitespace is invisible");
+        assert!(glyph_needs_placeholder('B'), "a visible letter gets a placeholder");
+        let defs = crate::theme::pinned_font_definitions();
+        let family = egui::FontFamily::Name(crate::theme::CELL.into());
+        let make = |text: &str| -> Vec<crate::wordart_glyphs::Glyph> {
+            text.chars()
+                .enumerate()
+                .map(|(i, ch)| crate::wordart_glyphs::Glyph { ch, origin: pos2((i % 64) as f32 * 20.0, (i / 64) as f32 * 30.0), size: 24.0 })
+                .collect()
+        };
+        let plain = "A".repeat(769);
+        let with_zwsp = format!("{plain}\u{200B}");
+        let a = make(&plain);
+        let b = make(&with_zwsp);
+        let ra = crate::wordart_glyphs::outlines_hollow(&defs, &family, &a);
+        let rb = crate::wordart_glyphs::outlines_hollow(&defs, &family, &b);
+        let count = |g: &[crate::wordart_glyphs::Glyph], omitted: &[usize]| omitted.iter().filter(|&&i| glyph_needs_placeholder(g[i].ch)).count();
+        assert_eq!(count(&a, &ra.omitted), count(&b, &rb.omitted), "ZWNJ must not add a placeholder");
+        assert!(!rb.omitted.iter().any(|&i| b[i].ch == '\u{200B}' && glyph_needs_placeholder(b[i].ch)));
     }
 
     #[test]
