@@ -30,3 +30,5 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/freebsd.yml@main
     with:
       craft-fonts-ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block

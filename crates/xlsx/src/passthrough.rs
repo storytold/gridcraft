@@ -71,26 +71,27 @@ pub use rebase::{SheetKept, rebase_links};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{
-    KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, workbook_elements, write_kept_chart, write_package_rels, write_workbook,
+    KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, workbook_elements,
+    write_kept_chart, write_package_rels, write_workbook,
 };
 
 /// Most bytes kept for one workbook.
-pub const MAX_KEPT_TOTAL: usize = 256 * 1024 * 1024;
+pub const MAX_KEPT_TOTAL: usize = gridcraft_model::preserved::MAX_PRESERVED_BYTES;
 /// Largest single kept part.
 ///
 /// The data model (`xl/model/item.data`) is exempt in neither direction: a model above this limit
 /// is not read (parsing it would cost more than it is worth), and the workbook then cannot be
 /// saved as XLSX until the caller accepts losing it, because the writer refuses
 /// ([`crate::IoError::DroppedPart`]) rather than drop it silently.
-pub const MAX_KEPT_PART: u64 = 64 * 1024 * 1024;
+pub const MAX_KEPT_PART: u64 = gridcraft_model::preserved::MAX_PRESERVED_PART_BYTES as u64;
 /// Most parts kept for one workbook.
-pub(crate) const MAX_KEPT_PARTS: usize = 4096;
+pub(crate) const MAX_KEPT_PARTS: usize = gridcraft_model::preserved::MAX_PRESERVED_PARTS;
 /// Most relationships read from one rels part.
-const MAX_RELS: usize = 10_000;
+const MAX_RELS: usize = gridcraft_model::preserved::MAX_PRESERVED_RELS;
 /// Largest relationships, content-types or VML part read here.
 const MAX_META: u64 = 16 * 1024 * 1024;
 /// Longest chain of relationships followed from an owner.
-const MAX_CHAIN: usize = 16;
+const MAX_CHAIN: usize = gridcraft_model::preserved::MAX_PRESERVED_CHAIN;
 /// Largest kept XML fragment of a sheet.
 const MAX_FRAGMENT: usize = 4 * 1024 * 1024;
 /// Deepest element nesting accepted in a kept fragment.
@@ -152,51 +153,11 @@ const DATA_MODEL_GRAPH: &[&str] = &["powerPivotData"];
 
 /// Relationship kinds GridCraft reads and rewrites, or that depend on content it rewrites:
 /// kept content whose graph reaches one of them is dropped.
-const REWRITTEN: &[&str] = &[
-    "officedocument",
-    "core-properties",
-    "extended-properties",
-    "worksheet",
-    "chartsheet",
-    "dialogsheet",
-    "xlmacrosheet",
-    "drawing",
-    "chart",
-    "chartex",
-    "chartstyle",
-    "chartcolorstyle",
-    "chartusershapes",
-    "table",
-    "pivottable",
-    "pivotcachedefinition",
-    "pivotcacherecords",
-    "comments",
-    "vmldrawing",
-    "threadedcomment",
-    "person",
-    "sharedstrings",
-    "styles",
-    "theme",
-    "sheetmetadata",
-    "calcchain",
-    "vbaproject",
-    "rdrichvalue",
-    "rdrichvaluestructure",
-    "rdrichvaluetypes",
-    "rdrichvaluewebimage",
-    "rdarray",
-    "rdsupportingpropertybag",
-    "rdsupportingpropertybagstructure",
-    "richvaluerel",
-    "slicer",
-    "slicercache",
-    "timeline",
-    "timelinecache",
-];
+const REWRITTEN: &[&str] = gridcraft_model::preserved::REWRITTEN_RELATIONSHIPS;
 
 /// Relationship kinds a chart sheet reaches that are otherwise rewritten: its drawing, chart and
 /// their style, colour and shape parts are kept byte for byte (the chart sheet is not modelled).
-const CHART_SHEET_GRAPH: &[&str] = &["chartsheet", "drawing", "chart", "chartex", "chartstyle", "chartcolorstyle", "chartusershapes"];
+const CHART_SHEET_GRAPH: &[&str] = gridcraft_model::preserved::CHART_SHEET_RELATIONSHIPS;
 
 /// Relationship kinds an embedded chart part reaches that are otherwise rewritten: its style,
 /// colour and user-shape parts are kept with it. A drawing or worksheet is never reached.

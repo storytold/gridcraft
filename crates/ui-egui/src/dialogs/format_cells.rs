@@ -33,8 +33,17 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 for name in
                     ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"]
                 {
-                    let c = gridcraft_engine::cmd::format::format_code_for(name).to_string();
-                    if cols[0].selectable_label(code == c, lang.tr(name)).clicked() {
+                    let c = if name == "Accounting" {
+                        gridcraft_engine::cmd::format::preferred_accounting_format(&app.session.prefs)
+                    } else {
+                        gridcraft_engine::cmd::format::format_code_for(name).to_string()
+                    };
+                    // Any accounting-style code counts as Accounting, as in the ribbon's Number Format
+                    // box, so a cell formatted before the default currency changed stays highlighted.
+                    let selected = code == c
+                        || (name == "Accounting"
+                            && gridcraft_engine::display::number_format(&code).kind() == gridcraft_engine::numfmt::FormatKind::Accounting);
+                    if cols[0].selectable_label(selected, lang.tr(name)).clicked() {
                         code = c;
                         number_format_edited = true;
                     }

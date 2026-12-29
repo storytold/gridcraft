@@ -460,6 +460,39 @@ fn assert_values_on_rows_position(s: &mut Session) {
 }
 
 #[test]
+fn explicit_values_drop_position_is_atomic_and_validated() {
+    for command in ["pivot.addField", "pivot.moveField"] {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"rows":["Region"],"columns":["Product"],"values":["Sales","Units"]})).unwrap();
+        s.execute("pivot.moveField", json!({"field":"Σ Values","from":"columns","to":"rows","position":0})).unwrap();
+        let before = serde_json::to_value(pt(&s)).unwrap();
+        let undo = s.active().unwrap().undo.len();
+        let params = json!({"field":"Product","area":"rows","from":"columns","to":"rows","position":0,"valuesPosition":0});
+        for invalid in [json!(-1), json!(999), json!("0"), json!(null), json!(u64::MAX)] {
+            let mut bad = params.clone();
+            bad["valuesPosition"] = invalid;
+            assert!(s.execute(command, bad).is_err());
+            assert_eq!(serde_json::to_value(pt(&s)).unwrap(), before);
+            assert_eq!(s.active().unwrap().undo.len(), undo);
+        }
+        let mut wrong_area = params.clone();
+        wrong_area["area"] = json!("columns");
+        wrong_area["to"] = json!("columns");
+        assert!(s.execute(command, wrong_area).is_err());
+        assert_eq!(serde_json::to_value(pt(&s)).unwrap(), before);
+        assert_eq!(s.active().unwrap().undo.len(), undo);
+        s.execute(command, params).unwrap();
+        assert_eq!(pt(&s).values_position, Some(0));
+        assert_eq!(pt(&s).rows.iter().map(|f| f.source_col.as_str()).collect::<Vec<_>>(), ["Product", "Region"]);
+        assert_eq!(s.active().unwrap().undo.len(), undo + 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(serde_json::to_value(pt(&s)).unwrap(), before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(pt(&s).values_position, Some(0));
+    }
+}
+
+#[test]
 fn values_on_rows_layouts() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales", "Units"]})).unwrap();
@@ -2400,4 +2433,102 @@ fn source_follows_a_renamed_sheet() {
     let pts = &back.sheet(si).unwrap().pivots;
     assert_eq!(pts.len(), 1);
     assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
+}
+
+#[test]
+fn saving_before_refresh_preserves_value_field_after_header_rename() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"name": "Source"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Amount"], ["East", 10], ["West", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true, "name": "Sales"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Report"})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "source": "Sales",
+            "destination": "Report!A1",
+            "name": "RegionPivot",
+            "rows": ["Region"],
+            "values": [{"field": "Amount", "func": "sum"}]
+        }),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"sheet": "Source", "cell": "B1", "input": "Net"})).unwrap();
+    let before = s.execute("pivot.list", json!({})).unwrap();
+    assert_eq!(before[0]["values"][0]["field"], "Amount");
+
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let mut s2 = Session::new();
+    s2.add_document(crate::DocState::new(wb, None, "renamed.xlsx".into(), crate::Trust::Local));
+
+    let reopened = s2.execute("pivot.list", json!({})).unwrap();
+    assert_eq!(reopened[0]["values"].as_array().map(Vec::len), Some(1), "reopened pivot.list: {reopened}");
+    assert_eq!(reopened[0]["values"][0]["field"], "Amount");
+
+    s2.execute("cell.set", json!({"sheet": "Source", "cell": "B1", "input": "Amount"})).unwrap();
+    s2.execute("cell.set", json!({"sheet": "Source", "cell": "B2", "input": "12"})).unwrap();
+    s2.execute("pivot.refresh", json!({"pivot": "RegionPivot"})).unwrap();
+    let report = s2.execute("sheet.read", json!({"sheet": "Report", "range": "A1:B4"})).unwrap();
+    assert_eq!(report["values"][3][1], json!(32.0), "report: {report}");
+}
+
+/// Number headers are matched by the text they show, which is what a refresh stores, so columns
+/// swapped before a refresh keep their own names in the file.
+#[test]
+fn saving_before_refresh_follows_swapped_formatted_number_headers() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1.5, 2.5, "Region"], [10, 100, "East"], [20, 200, "West"]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1:B1", "format": "0.00"})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "source": "Sheet1!A1:C3",
+            "destination": "Sheet1!F1",
+            "name": "P",
+            "rows": ["Region"],
+            "values": [{"field": "1.50", "func": "sum"}]
+        }),
+    )
+    .unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[2.5, 1.5], [100, 10], [200, 20]]})).unwrap();
+
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "swapped.xlsx").unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let pt = &wb.sheet(0).unwrap().pivots[0];
+    assert_eq!(pt.cache_fields, ["2.50", "1.50", "Region"]);
+    assert_eq!(pt.values.len(), 1);
+    assert_eq!(pt.values[0].source_col, "1.50");
+}
+
+/// Show Formulas changes how the sheet looks, not what its headers are: a refresh and a save read
+/// the same header text, so a value field stays on its column when the columns are swapped.
+#[test]
+fn a_refresh_under_show_formulas_names_fields_by_the_header_values() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["=\"Am\"&\"ount\"", "Region"], [10, "East"], [20, "West"]]})).unwrap();
+    s.execute("formulas.showFormulas", json!({"on": true})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "source": "Sheet1!A1:B3",
+            "destination": "Sheet1!F1",
+            "name": "P",
+            "rows": ["Region"],
+            "values": [{"field": "Amount", "func": "sum"}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().pivots[0].cache_fields, ["Amount", "Region"]);
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Region", "=\"Am\"&\"ount\""], ["East", 10], ["West", 20]]})).unwrap();
+
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "swapped.xlsx").unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let pt = &wb.sheet(0).unwrap().pivots[0];
+    assert_eq!(pt.cache_fields, ["Region", "Amount"]);
+    assert_eq!(pt.values.len(), 1);
+    assert_eq!(pt.values[0].source_col, "Amount");
 }

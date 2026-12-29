@@ -350,12 +350,12 @@ impl Dialog {
         use Field::{Choice, Number};
 
         // Open on the active sheet's saved settings and apply them in one undo step.
-        let (margins, order, orientation) = app
+        let (margins, order, orientation, draft) = app
             .session
             .active()
             .and_then(|d| d.wb.active())
-            .map(|s| (s.print.margins, s.print.page_order, s.print.orientation))
-            .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait));
+            .map(|s| (s.print.margins, s.print.page_order, s.print.orientation, s.print.draft))
+            .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait, false));
         let orientation = match orientation {
             Orientation::Portrait => "portrait",
             Orientation::Landscape => "landscape",
@@ -379,9 +379,10 @@ impl Dialog {
                     label: "Page order",
                     options: vec![("downThenOver", "Down, then over"), ("overThenDown", "Over, then down")],
                 },
+                Field::Check { key: "draft", label: "Draft quality" },
             ],
             json!({"left": left, "right": right, "top": top, "bottom": bottom, "header": header, "footer": footer,
-                "orientation": orientation, "pageOrder": order.id()}),
+                "orientation": orientation, "pageOrder": order.id(), "draft": draft}),
         );
         dialog.page_setup_target = app.sheet_key();
         dialog
@@ -777,7 +778,7 @@ impl Dialog {
                 "Remove Duplicates",
                 "data.removeDuplicates",
                 vec![
-                    Text { key: "range", label: "Range:" },
+                    Ref { key: "range", label: "Range:" },
                     Check { key: "header", label: "My data has headers" },
                     Text { key: "columnsText", label: "Columns (blank = all, e.g. A,C):" },
                 ],
@@ -1301,6 +1302,7 @@ mod tests {
         assert!(!want.starts_with("Goal Seeking"));
     }
 
+    /// The selected range is offered through RefEdit and edits reach the command.
     #[test]
     fn remove_duplicates_prefills_the_selection_and_submits_the_edited_range() {
         let mut session = gridcraft_engine::Session::default();
@@ -1309,7 +1311,7 @@ mod tests {
         let mut app = SheetApp::new(session, Default::default());
         let mut dialog = Dialog::open(&mut app, "removeDuplicates", json!({})).unwrap();
         assert_eq!(dialog.values.get("range"), Some(&json!("B2:C5")));
-        assert!(dialog.fields.iter().any(|field| matches!(field, Field::Text { key: "range", .. })));
+        assert!(dialog.fields.iter().any(|field| matches!(field, Field::Ref { key: "range", .. })));
         assert_eq!(build_params(&dialog)["range"], "B2:C5");
         dialog.set_value("range", json!("D2:E6"));
         assert_eq!(build_params(&dialog)["range"], "D2:E6");
