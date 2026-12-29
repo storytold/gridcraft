@@ -193,6 +193,61 @@ fn screenshot_admission_stops_on_the_count_budget_without_evicting() {
 }
 
 #[test]
+fn a_hidden_logic_tick_cannot_send_delete_to_a_different_workbook() {
+    let mut app = test_app();
+    app.session.new_workbook();
+    assert_ne!(app.session.active_index(), 0);
+    let size = egui::vec2(800.0, 600.0);
+    let ctx = sized_context(size);
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let send = |method: &str, params| {
+        let (request, reply) = ControlRequest::new(method, params);
+        queue.send(request).unwrap();
+        reply
+    };
+
+    // Both calls arrived before the tab hid. The runner beats the page's reply timer.
+    let key = send("ui.key", json!({"key": "Delete"}));
+    let switch = send("window.activate", json!({"index": 0}));
+    let mut raw = raw_of(size);
+    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().occluded = Some(true);
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| poll_frame(&mut app, ctx, true));
+    let reply = key.try_recv().unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains("hidden tab")), "{reply}");
+    assert_eq!(switch.try_recv().unwrap()["ok"], true);
+    assert_eq!(app.session.active_index(), 0);
+    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().occluded = Some(false);
+    app.raw_input_hook(&ctx, &mut raw);
+    assert!(raw.events.is_empty(), "Delete must not reach the other workbook");
+
+    let visible = send("ui.key", json!({"key": "Delete"}));
+    poll_frame(&mut app, &ctx, true);
+    assert_eq!(visible.try_recv().unwrap()["ok"], true);
+    app.raw_input_hook(&ctx, &mut raw);
+    assert!(raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Delete, pressed: true, .. })));
+}
+
+#[test]
+fn an_occluded_desktop_window_still_accepts_input() {
+    let mut app = test_app();
+    let size = egui::vec2(800.0, 600.0);
+    let ctx = sized_context(size);
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let (request, reply) = ControlRequest::new("ui.key", json!({"key": "Delete"}));
+    queue.send(request).unwrap();
+    let mut raw = raw_of(size);
+    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().occluded = Some(true);
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| poll_frame(&mut app, ctx, false));
+    assert_eq!(reply.try_recv().unwrap()["ok"], true);
+    assert!(!app.synthetic.is_empty());
+}
+
+#[test]
 fn a_hidden_screenshot_does_not_reserve_against_the_last_frame() {
     let ctx = sized_context(egui::vec2(64.0, 48.0));
     let mut app = test_app();

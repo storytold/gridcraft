@@ -574,7 +574,15 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
 
 /// Drains queued control requests, drops requests whose client stopped waiting, handles immediate outcomes and admits screenshots, then requests a repaint while synthetic input remains.
 pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
-    poll_queue(app, ctx, false);
+    poll_frame(app, ctx, cfg!(target_arch = "wasm32"));
+}
+
+fn poll_frame(app: &mut SheetApp, ctx: &egui::Context, web: bool) {
+    // A hidden browser tick can drain the queue before the page API checks its replies.
+    // eframe records document.hidden as occluded before logic, even when it skips the UI.
+    // Native windows can still paint while occluded.
+    let hidden_tab = web && current_capture_geometry(app, ctx).occluded == Some(true);
+    poll_queue(app, ctx, hidden_tab);
 }
 
 /// Drain between frames in a hidden browser tab, refusing input that needs a UI pass.
