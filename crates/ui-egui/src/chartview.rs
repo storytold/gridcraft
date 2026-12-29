@@ -298,7 +298,7 @@ fn paint_wordart_extrusion(
     });
     // The depth the file says and the renderers draw: the 6 pt default when none is stored.
     let depth = f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
-    let rotation = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref());
+    let rotation = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).filter(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
     // The same effective-frame rule as export: an absent txBox is true for text shapes, so a
     // save/reopen cannot switch a card to glyph extrusion. Only Some(false) forces a frame.
     let text_box_frame = sp.format.text_box_frame(sp.kind);
@@ -665,7 +665,7 @@ fn clip_polygon_rect(points: &[[f32; 2]], rect: Rect) -> Vec<[f32; 2]> {
 
 /// Conservative bounds a shape can paint into: anchor, projected/rotated corners, text overflow and
 /// extrusion reach. Used to cull shapes off the viewport without rendering distant rotated ones.
-fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) -> Rect {
+fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, wb: &Workbook, r: Rect, z: f32) -> Rect {
     let camera = if matches!(sp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
         sp.format
             .three_d
@@ -686,6 +686,20 @@ fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) -> Rect
         None => 0.75 * (4.0 / 3.0) * z,
     };
     let stroke_half = stroke_w.max(1.0) * 0.5;
+    // Hollow 3-D WordArt strokes its contours (or offsets outline copies) in view space; include
+    // the effective outline reach using the same resolution and clamps as the text pass.
+    let outline = sp.format.text_outline.or_else(|| {
+        (sp.kind == ShapeKind::WordArt && sp.format.three_d.is_some() && !sp.format.outline_removed).then_some((Color::Rgb(0x1F3864), 1.5))
+    });
+    let outline_w = outline.filter(|(c, _)| c.resolve(&wb.theme).is_some()).map_or(0.0, |(_, w)| w);
+    let outline_post = if sp.kind == ShapeKind::WordArt && sp.format.three_d.is_some() && outline_w > 0.0 {
+        let text_box_frame = sp.format.text_box_frame(sp.kind);
+        let hollow = !text_box_frame || sp.fill.resolve(&wb.theme).is_some();
+        let scaled = outline_w * 96.0 / 72.0 * z;
+        if hollow { (scaled / 2.0).clamp(0.5, 20.0) } else { scaled.clamp(0.5, 20.0) * 0.5 }
+    } else {
+        0.0
+    };
     let pre = slack + 2.0;
     let center = r.center();
     let (cx, cy) = (f64::from(center.x), f64::from(center.y));
@@ -702,8 +716,9 @@ fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) -> Rect
         hi_x = hi_x.max(qx);
         hi_y = hi_y.max(qy);
     }
-    // Extrusion offsets and the centered frame stroke are in view space, after projection.
-    let post = reach + stroke_half;
+    // Extrusion offsets, the centered frame stroke and a hollow outline stroke are in view space,
+    // after projection.
+    let post = reach + stroke_half + outline_post;
     let (lo_x, lo_y, hi_x, hi_y) = (lo_x - post, lo_y - post, hi_x + post, hi_y + post);
     let angle = if sp.rotation.is_finite() { sp.rotation.to_radians() } else { 0.0 };
     let (sn, cs) = angle.sin_cos();
@@ -752,7 +767,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let r = anchor_rect(geo, sh, &sp.anchor);
         // A rotated camera projects the card and letters outside the anchor; an unrotated
         // card's extrusion also reaches down and right past it.
-        let cull = shape_cull_rect(sp, r, geo.z);
+        let cull = shape_cull_rect(sp, wb, r, geo.z);
         if !cull.intersects(p.clip_rect()) {
             continue;
         }
@@ -1322,9 +1337,18 @@ pub(crate) mod tests {
             math: Default::default(),
         };
         let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 40.0));
-        let stroke = shape_cull_rect(&make(0.0), r, 1.0);
+        let wb = Workbook::new();
+        let stroke = shape_cull_rect(&make(0.0), &wb, r, 1.0);
         assert!(stroke.bottom() >= 89.5, "a 30 pt stroke reaches below the projected frame: {stroke:?}");
-        let extruded = shape_cull_rect(&make(96.0), r, 1.0);
+        let mut hollow = make(0.0);
+        hollow.kind = ShapeKind::WordArt;
+        hollow.fill = Color::Auto;
+        hollow.format.line_width_pt = None;
+        hollow.format.text_outline = Some((Color::Rgb(0x112233), 30.0));
+        hollow.format.tx_box = Some(true);
+        let hollow = shape_cull_rect(&hollow, &wb, r, 1.0);
+        assert!(hollow.bottom() >= 80.0, "a hollow outlined WordArt includes the view-space stroke: {hollow:?}");
+        let extruded = shape_cull_rect(&make(96.0), &wb, r, 1.0);
         assert!(extruded.bottom() >= 240.0, "projected 3-D extrusion reach is included in view space: {extruded:?}");
     }
 
@@ -1405,7 +1429,8 @@ pub(crate) mod tests {
             math: Default::default(),
         };
         let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(30.0, 20.0));
-        let cull = shape_cull_rect(&shape, r, 1.0);
+        let wb = Workbook::new();
+        let cull = shape_cull_rect(&shape, &wb, r, 1.0);
         let far = Rect::from_min_size(pos2(5000.0, 5000.0), vec2(100.0, 100.0));
         assert!(!cull.intersects(far), "a distant rotated shape is culled");
         let near = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));

@@ -645,6 +645,7 @@ struct CardPaint<'a> {
 
 fn draw_card_3d(pg: &mut Page, card: CardPaint<'_>) {
     let CardPaint { td, base, depth, rotated, outline, scale, flat_face_painted, turn } = card;
+    let (shape, scene) = drawing_3d(td, scale);
     // A top or bottom bevel exists without extrusion: the pinned extruder builds the rim even at
     // zero depth, so only a plain zero-depth card skips it.
     let bevelled = td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some();
@@ -653,11 +654,13 @@ fn draw_card_3d(pg: &mut Page, card: CardPaint<'_>) {
         // 1`); an unprojected card only paints its face when the flat polygon did not.
         if rotated || !flat_face_painted {
             let face: Vec<[f32; 2]> = outline.iter().map(|q| turn(*q)).collect();
-            pg.polygon(&face, Some(base), None);
+            // Match the shared extruder's emitted front face: its light rig can shade the front.
+            let front = craft_drawingml::chart3d::render::Shading::new(Some(&shape), scene.as_ref())
+                .color([base[0], base[1], base[2], 255], craft_drawingml::chart3d::render::FaceKind::Front);
+            pg.polygon(&face, Some([front[0], front[1], front[2]]), None);
         }
         return;
     }
-    let (shape, scene) = drawing_3d(td, scale);
     let outline64: Vec<[f64; 2]> = outline.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
     let mesh = craft_drawingml::chart3d::render::extrude_outline(
         &outline64,

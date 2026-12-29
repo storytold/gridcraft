@@ -89,6 +89,7 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
             continue;
         }
         let mut mapped = false;
+        let mut produced = false;
         for &(bytes, index) in &faces {
             let Ok(font) = skrifa::FontRef::from_index(bytes, index) else { continue };
             let Some(glyph_id) = font.charmap().map(glyph.ch) else { continue };
@@ -99,7 +100,12 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
             if outline.draw(settings, &mut pen).is_err() {
                 continue;
             }
-            let contours: Vec<Vec<[f32; 2]>> = pen.into_contours().into_iter().filter(|c| c.len() >= 3).collect();
+            let (raw, overflowed) = pen.into_contours();
+            if overflowed {
+                budget.incomplete = true;
+                break 'glyphs;
+            }
+            let contours: Vec<Vec<[f32; 2]>> = raw.into_iter().filter(|c| c.len() >= 3).collect();
             if contours.is_empty() {
                 // A space or a face whose glyph is drawn by another table: try the next face.
                 continue;
@@ -113,6 +119,7 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
             }
             budget.points += points;
             if let Some(shape) = GlyphShape::classify(contours) {
+                produced = true;
                 out.push(shape);
                 budget.glyphs += 1;
                 // Only outlines extruded count against the limit: spaces never reach the
@@ -124,8 +131,11 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
             }
             break;
         }
-        if !mapped {
+        if !mapped || (!produced && !glyph.ch.is_whitespace()) {
+            // A non-whitespace character that maps but yields no outline (bitmap-only face,
+            // failed path or a limit) needs the ordinary text fallback rather than vanishing.
             budget.incomplete = true;
+            break 'glyphs;
         }
     }
     out
@@ -225,7 +235,11 @@ impl ContourPen {
     }
 
     fn push(&mut self, x: f32, y: f32) {
-        if self.full || self.current.len() >= MAX_CONTOUR_POINTS {
+        if self.full {
+            return;
+        }
+        if self.current.len() >= MAX_CONTOUR_POINTS {
+            self.full = true;
             return;
         }
         let point = [self.origin.x + x, self.origin.y - y];
@@ -248,9 +262,9 @@ impl ContourPen {
 
     /// The collected contours, closing a trailing open contour (fonts do not always call
     /// `close` before the pen stops).
-    fn into_contours(mut self) -> Vec<Vec<[f32; 2]>> {
+    fn into_contours(mut self) -> (Vec<Vec<[f32; 2]>>, bool) {
         self.finish();
-        self.contours
+        (self.contours, self.full)
     }
 }
 
