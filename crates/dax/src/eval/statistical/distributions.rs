@@ -240,10 +240,10 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
                 let (sum_hi, sum_lo) = double_double_sum(pa_hi, pa_lo, pb_hi, pb_lo);
                 double_double_sum(beta, 0.0, -sum_hi, -sum_lo)
             } else {
-                let om = 1.0 - z;
+                let (om_hi, om_lo) = two_sum(1.0, -z);
                 let (zb_hi, zb_lo) = product(z, beta);
-                let (oa_hi, oa_lo) = product(om, alpha);
-                double_double_sum(zb_hi, zb_lo, -oa_hi, -oa_lo)
+                let (oa_hi, oa_lo) = product(om_hi, alpha);
+                double_double_sum(zb_hi, zb_lo, -oa_hi, -(oa_lo + om_lo * alpha))
             };
             let delta = delta_hi + delta_lo;
             let ratio_a = delta / alpha;
