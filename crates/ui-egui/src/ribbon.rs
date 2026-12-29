@@ -28,7 +28,7 @@ mod view;
 
 use automate::automate;
 use contextual::{chart_design, table_design};
-pub(crate) use controls::{ComboResult, editable_combo};
+pub(crate) use controls::{ComboResult, editable_combo, menu_items};
 use controls::{act, keytip};
 use data::data;
 use formulas::formulas;
@@ -156,6 +156,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             "Automate" => automate(app, ui),
                             "Table Design" => table_design(app, ui),
                             "Chart Design" => chart_design(app, ui),
+                            "Slicer" => crate::slicer_ui::ribbon_tab(app, ui),
                             crate::paper_view::TAB => crate::paper_view::ribbon_tab(app, ui),
                             _ => home(app, ui),
                         }
@@ -275,7 +276,7 @@ fn theme_choices(app: &mut SheetApp, ui: &mut Ui) {
     }
 }
 
-const CONTEXTUAL_TABS: [&str; 3] = ["Table Design", "Chart Design", crate::paper_view::TAB];
+const CONTEXTUAL_TABS: [&str; 4] = ["Table Design", "Slicer", "Chart Design", crate::paper_view::TAB];
 
 fn contextual_tabs(app: &SheetApp) -> Vec<&'static str> {
     let mut v = Vec::new();
@@ -284,6 +285,9 @@ fn contextual_tabs(app: &SheetApp) -> Vec<&'static str> {
     {
         if sh.table_at(d.selection.active).is_some() {
             v.push("Table Design");
+        }
+        if crate::slicer_ui::selected(app).is_some() {
+            v.push("Slicer");
         }
         if app.selected_chart().is_some_and(|id| sh.charts.iter().any(|c| c.id == id)) {
             v.push("Chart Design");

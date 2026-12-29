@@ -226,3 +226,72 @@ mod tests {
         assert_eq!(Handle::Left.cursor(true), CursorIcon::ResizeHorizontal);
     }
 }
+
+/// How near another object's edge a dragged edge sticks to it, in sheet pixels.
+const SNAP_REACH: f32 = 8.0;
+
+/// Where a dragged object's edges stick (Align > Snap to Grid and Snap to Shape).
+#[derive(Clone, Copy)]
+pub(crate) struct Snap {
+    pub grid: bool,
+    pub shapes: bool,
+}
+
+impl Snap {
+    /// `rect` (`[left, top, right, bottom]` in sheet pixels) as the drag of `obj` should leave it:
+    /// a move keeps the size and snaps the top-left corner; a resize snaps the dragged edges.
+    pub(crate) fn apply(self, sh: &Sheet, obj: ObjRef, rect: [f32; 4], handle: Option<Handle>) -> [f32; 4] {
+        if !self.grid && !self.shapes {
+            return rect;
+        }
+        let mut others: Vec<[f32; 4]> = Vec::new();
+        if self.shapes {
+            let anchors = (sh.slicers.iter().map(|o| (ObjKind::Slicer, o.id, &o.anchor)))
+                .chain(sh.charts.iter().map(|o| (ObjKind::Chart, o.id, &o.anchor)))
+                .chain(sh.images.iter().map(|o| (ObjKind::Image, o.id, &o.anchor)));
+            for (kind, id, a) in anchors {
+                if kind != obj.kind || id != obj.id {
+                    let (x, y) = (sh.col_left(a.cell.col) as f32 + a.dx, sh.row_top(a.cell.row) as f32 + a.dy);
+                    others.push([x, y, x + a.width, y + a.height]);
+                }
+            }
+        }
+        let [x0, y0, x1, y1] = rect;
+        let x = |v: f32| {
+            let near = others.iter().flat_map(|o| [o[0], o[2]]).find(|e| (e - v).abs() <= SNAP_REACH);
+            near.or_else(|| {
+                self.grid.then(|| {
+                    let col = sh.col_at(f64::from(v));
+                    let (a, b) = (sh.col_left(col) as f32, sh.col_left(col.saturating_add(1)) as f32);
+                    if v - a <= b - v { a } else { b }
+                })
+            })
+        };
+        let y = |v: f32| {
+            let near = others.iter().flat_map(|o| [o[1], o[3]]).find(|e| (e - v).abs() <= SNAP_REACH);
+            near.or_else(|| {
+                self.grid.then(|| {
+                    let row = sh.row_at(f64::from(v));
+                    let (a, b) = (sh.row_top(row) as f32, sh.row_top(row.saturating_add(1)) as f32);
+                    if v - a <= b - v { a } else { b }
+                })
+            })
+        };
+        match handle {
+            None => {
+                let (nx, ny) = (x(x0).unwrap_or(x0), y(y0).unwrap_or(y0));
+                [nx, ny, nx + (x1 - x0), ny + (y1 - y0)]
+            }
+            Some(h) => {
+                let (sx, sy) = h.sides();
+                let snapped = |v: f32, to: Option<f32>, other: f32| to.filter(|t| (t - other).abs() >= SNAP_REACH).unwrap_or(v);
+                [
+                    if sx < 0 { snapped(x0, x(x0), x1) } else { x0 },
+                    if sy < 0 { snapped(y0, y(y0), y1) } else { y0 },
+                    if sx > 0 { snapped(x1, x(x1), x0) } else { x1 },
+                    if sy > 0 { snapped(y1, y(y1), y0) } else { y1 },
+                ]
+            }
+        }
+    }
+}

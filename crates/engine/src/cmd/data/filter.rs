@@ -680,6 +680,46 @@ fn collect_sheet_filters(sh: &Sheet) -> Vec<(RangeRef, Vec<(u32, FilterCriterion
     out
 }
 
+/// The data rows of `range` that pass every active filter except the one on column offset `column`:
+/// the rows whose values a slicer on that column still has something to show for.
+pub(crate) fn rows_passing_other_columns(wb: &Workbook, sh: &Sheet, range: RangeRef, column: u32) -> Vec<u32> {
+    let filters = collect_sheet_filters(sh);
+    let prepared: Vec<_> = filters.iter().map(|(r, c)| (r.start.col, PreparedFilter::new(wb, sh, *r, c))).collect();
+    (range.start.row.saturating_add(1)..=range.end.row.min(gridcraft_core::MAX_ROWS - 1))
+        .filter(|&row| {
+            prepared.iter().all(|(start, p)| {
+                if row <= p.range.start.row || row > p.range.end.row {
+                    return true;
+                }
+                // The excluded column is counted from `range`; this filter counts from its own start.
+                match range.start.col.saturating_add(column).checked_sub(*start) {
+                    Some(own) => p.row_matches_other_columns(wb, sh, row, own),
+                    None => p.row_passes(wb, sh, row, false),
+                }
+            })
+        })
+        .collect()
+}
+
+/// Re-evaluates the rows of `range` against every active filter on the sheet, so filtering one table
+/// never reveals a row another filter hides.
+pub(crate) fn apply_all_filters_in(wb: &mut Workbook, sheet: usize, range: RangeRef) {
+    let Some(sh) = wb.sheet(sheet) else { return };
+    let filters = collect_sheet_filters(sh);
+    let prepared: Vec<_> = filters.iter().map(|(r, c)| PreparedFilter::new(wb, sh, *r, c)).collect();
+    let hide: Vec<(u32, bool)> = (range.start.row.saturating_add(1)..=range.end.row.min(gridcraft_core::MAX_ROWS - 1))
+        .map(|row| (row, prepared.iter().any(|p| !p.row_passes(wb, sh, row, false))))
+        .collect();
+    let Some(shm) = wb.sheet_mut(sheet) else { return };
+    for (row, h) in hide {
+        if h {
+            shm.rows.entry(row).or_default().hidden = true;
+        } else if let Some(e) = shm.rows.get_mut(&row) {
+            e.hidden = false;
+        }
+    }
+}
+
 /// Migrates legacy saved value criteria that listed whitespace-only strings into `blanks: true`
 /// on load, revealing only rows that were excluded by the legacy blank rule and are not excluded
 /// by any other filter on the sheet (preserving manually hidden rows).

@@ -205,7 +205,8 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, data_model: Option<&str>, ext_lst:
     let mut lost = vec![];
     for ext in list.kids("ext") {
         let u = uri(ext);
-        if kept.iter().any(|k| k.eq_ignore_ascii_case(u)) {
+        // Table slicer caches are read into the model and declared again on save.
+        if u.eq_ignore_ascii_case(crate::slicers::EXT_WORKBOOK) || kept.iter().any(|k| k.eq_ignore_ascii_case(u)) {
             continue;
         }
         // The data model's extension names the model's tables and relationships, which cannot be
@@ -493,6 +494,10 @@ fn declares_prefix(xml: &str, prefix: &str) -> bool {
 /// [`keep_sheet`] attaches it, or counts it as dropped. Modelled extensions are left to the
 /// sheet reader.
 pub(crate) fn read_sheet_ext(cx: &mut Ctx<'_>, ext: &El) {
+    // The list of the sheet's slicer parts, which the slicer reader follows by relationship.
+    if uri(ext).eq_ignore_ascii_case(crate::slicers::EXT_SHEET) {
+        return;
+    }
     if ext.children.iter().any(|c| SHEET_MODELLED.contains(&c.name.as_str())) {
         // The sheet reader keeps its modelled children; any other child of this extension is lost.
         if ext.children.iter().any(|c| !SHEET_MODELLED.contains(&c.name.as_str())) {

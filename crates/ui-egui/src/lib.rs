@@ -61,6 +61,7 @@ pub mod printing;
 pub mod quick_analysis;
 pub mod ribbon;
 pub mod selection_glide;
+mod slicer_ui;
 mod sparkcache;
 pub mod tabs;
 pub mod text_box;

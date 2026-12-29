@@ -120,6 +120,7 @@ mod sheet_tab_rename;
 mod sheet_tabs;
 mod show_objects;
 mod shrink_to_fit;
+mod slicer_insert;
 mod sort_dialog_columns;
 mod status_bar_menu;
 mod support;

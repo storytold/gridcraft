@@ -271,7 +271,7 @@ impl Dialog {
     }
 
     /// Creates a command-backed form with its initial field values.
-    fn form(name: &str, title: &str, command: &'static str, fields: Vec<Field>, defaults: Json) -> Dialog {
+    pub(crate) fn form(name: &str, title: &str, command: &'static str, fields: Vec<Field>, defaults: Json) -> Dialog {
         Dialog {
             name: name.into(),
             title: title.into(),
@@ -1246,7 +1246,8 @@ impl Dialog {
                 );
                 return None;
             }
-            _ => return None,
+            // Neither slicer dialog has a reference box to record.
+            _ => return crate::slicer_ui::dialog(app, name, &params),
         };
         ref_edit::record_home(app, &mut d);
         Some(d)

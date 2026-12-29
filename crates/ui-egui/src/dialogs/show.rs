@@ -78,6 +78,11 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
             }
         }
         "goToSpecial" => v = go_to_special_params(d),
+        "insertSlicer" => {
+            if let Some(m) = v.as_object_mut() {
+                m.remove("options");
+            }
+        }
         "fromClipboard" => {
             let delimiter = match d.values.get("separator").and_then(Json::as_str) {
                 Some("semicolon") => ";",
@@ -256,6 +261,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "manageRules" => manage_rules(app, ui),
                 "newFormattingRule" => super::cond_format_rules::new_formatting_rule(ui, &mut d, &mut confirm, &mut open),
                 "recommendedCharts" => recommended_charts(app, ui, &mut d, &mut confirm, &mut open),
+                "insertSlicer" => {
+                    crate::slicer_ui::field_picker(ui, &mut d);
+                    let any = d.values.get("fields").and_then(Json::as_array).is_some_and(|a| !a.is_empty());
+                    ok_cancel_enabled(ui, &mut confirm, &mut open, any);
+                }
                 "selectData" => select_data(app, ui, &mut d, &mut confirm, &mut open),
                 "commandSearch" => command_search(app, ui, &mut d, &mut confirm),
                 "goalSeek" => goal_seek(app, ui, &mut d, &mut confirm, &mut open),

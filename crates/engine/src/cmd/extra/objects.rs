@@ -167,6 +167,30 @@ pub(super) fn align(s: &mut Session, p: &Json) -> Result<Json> {
         let right = geo.iter().map(|g| g.1 + g.3 as f64).fold(f64::NEG_INFINITY, f64::max);
         let top = geo.iter().map(|g| g.2).fold(f64::INFINITY, f64::min);
         let bottom = geo.iter().map(|g| g.2 + g.4 as f64).fold(f64::NEG_INFINITY, f64::max);
+        // Distributing keeps the outermost two in place and makes the gaps between neighbours equal.
+        let spread = |horizontal: bool| -> Vec<(u32, f64)> {
+            let mut order: Vec<(u32, f64, f64)> =
+                geo.iter().map(|g| if horizontal { (g.0, g.1, f64::from(g.3)) } else { (g.0, g.2, f64::from(g.4)) }).collect();
+            order.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let (start, end) = if horizontal { (left, right) } else { (top, bottom) };
+            let used: f64 = order.iter().map(|o| o.2).sum();
+            let gap = (end - start - used) / (order.len().saturating_sub(1).max(1)) as f64;
+            let mut at = start;
+            order
+                .into_iter()
+                .map(|(id, _, size)| {
+                    let here = at;
+                    at += size + gap;
+                    (id, here.max(0.0))
+                })
+                .collect()
+        };
+        let spread = match how.as_str() {
+            "distributeH" => spread(true),
+            "distributeV" => spread(false),
+            _ => Vec::new(),
+        };
+        let spread_at = |id: u32| spread.iter().find(|s| s.0 == id).map(|s| s.1);
         let shc = sheet.clone();
         for (id, a) in anchors_of(sheet, kind) {
             let Some(g) = geo.iter().find(|g| g.0 == id) else { continue };
@@ -177,6 +201,8 @@ pub(super) fn align(s: &mut Session, p: &Json) -> Result<Json> {
                 "center" => x = (left + right) / 2.0 - g.3 as f64 / 2.0,
                 "top" => y = top,
                 "bottom" => y = bottom - g.4 as f64,
+                "distributeH" => x = spread_at(id).unwrap_or(x),
+                "distributeV" => y = spread_at(id).unwrap_or(y),
                 _ => y = (top + bottom) / 2.0 - g.4 as f64 / 2.0,
             }
             let c = CellRef::new(shc.row_at(y), shc.col_at(x));

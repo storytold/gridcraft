@@ -469,6 +469,9 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                 }
                 items.extend([("Format Control…", "ui:formatControl"), ("-", "")]);
             }
+            if kind == "slicer" {
+                items.extend([("Slicer Settings…", "ui:slicerSettings"), ("-", "")]);
+            }
             items.push(("Delete", "object.delete"));
             if kind == "chart" {
                 items.extend([("-", ""), ("Select Data…", "ui:selectData"), ("Format Chart Area…", "ui:formatChart")]);
@@ -482,6 +485,10 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                 if ui.add(egui::Button::new(lang.tr(label)).frame(false).min_size(vec2(190.0, 20.0))).clicked() {
                     close = true;
                     match action {
+                        "ui:slicerSettings" => {
+                            app.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Slicer, id));
+                            app.open_dialog("slicerSettings", json!({"slicer": id}));
+                        }
                         "ui:selectData" => app.open_dialog("selectData", json!({"chart": id})),
                         "ui:formatChart" => app.grid.pane = Some("formatChart".into()),
                         "ui:editText" => app.open_dialog("formatControl", json!({"id": id, "textOnly": true})),

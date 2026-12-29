@@ -1474,6 +1474,47 @@ pub struct Slicer {
     pub selected: Option<Vec<String>>,
     /// Number of button columns in the layout (Excel default 1).
     pub columns: u32,
+    /// Style name (`SlicerStyleLight1`…`SlicerStyleDark6`); empty means the default, Light 1.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub style: String,
+    /// Whether the header with the caption and the clear button is shown.
+    #[serde(default = "slicer_header")]
+    pub show_header: bool,
+    /// Whether the buttons are listed Z to A instead of A to Z.
+    #[serde(default)]
+    pub descending: bool,
+    /// Height of one button in sheet pixels.
+    #[serde(default = "slicer_button_height")]
+    pub button_height: f32,
+}
+
+fn slicer_header() -> bool {
+    true
+}
+
+fn slicer_button_height() -> f32 {
+    Slicer::BUTTON_HEIGHT
+}
+
+impl Slicer {
+    pub const BUTTON_HEIGHT: f32 = 22.0;
+
+    /// A slicer on `column` of `table` with the default look and nothing filtered.
+    pub fn new(id: u32, table: String, column: String, anchor: Anchor) -> Slicer {
+        Slicer {
+            id,
+            table,
+            caption: column.clone(),
+            column,
+            anchor,
+            selected: None,
+            columns: 1,
+            style: String::new(),
+            show_header: true,
+            descending: false,
+            button_height: Slicer::BUTTON_HEIGHT,
+        }
+    }
 }
 
 /// Work counters for growth tests here and in other crates (`test-support`; never in a shipped

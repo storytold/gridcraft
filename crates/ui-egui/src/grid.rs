@@ -317,6 +317,14 @@ pub struct GridState {
     /// active sheet's rules, kept the same way: they are read from that sheet's cells alone.
     pub(crate) cf: Option<(std::sync::Weak<Sheet>, CfCache)>,
     pub drag: Drag,
+    /// How far each slicer with more buttons than fit is scrolled.
+    pub(crate) slicer_scroll: crate::slicer_ui::Scrolls,
+    /// Slicers selected together (Ctrl+click), the selected object among them.
+    pub(crate) slicer_group: Vec<u32>,
+    /// Align > Snap to Grid: dragged objects stick to cell edges.
+    pub(crate) snap_to_grid: bool,
+    /// Align > Snap to Shape: dragged objects stick to other objects' edges.
+    pub(crate) snap_to_shapes: bool,
     /// A header-boundary resize drag: the workbook as it was when the drag began. The drag's own
     /// undo entries are the ones from the first entry that snapshots it; earlier edits with the
     /// same label are not the drag's to merge or cancel.

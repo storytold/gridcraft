@@ -273,7 +273,7 @@ fn combo_popup(
     result
 }
 
-pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, serde_json::Value)]) {
+pub(crate) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, serde_json::Value)]) {
     let mut buttons = Vec::new();
     for (label, id, p) in items {
         if *label == "-" {

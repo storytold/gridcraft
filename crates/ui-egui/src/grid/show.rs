@@ -42,6 +42,14 @@ fn kept_cf(app: &mut SheetApp, wb: &Workbook, si: usize) -> CfCache {
     }
 }
 
+/// Gives a wheel movement over an overflowing slicer to that slicer.
+fn scroll_slicer(app: &mut SheetApp, ui: &egui::Ui, geo: &Geo, sh: &Sheet, delta: f32) -> bool {
+    let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) else { return false };
+    let Some(doc) = app.session.active() else { return false };
+    let wb = doc.wb.clone();
+    crate::slicer_ui::wheel(geo, sh, &wb, wb.active_sheet(), geo.mirror_pos(pointer), delta, &mut app.grid.slicer_scroll)
+}
+
 pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let available = ui.available_rect_before_wrap();
@@ -114,7 +122,12 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                 zooming.glide = Some((z, sh.zoom));
             }
             app.grid.wheel_zoom = Some(zooming);
-        } else if scroll_delta != egui::Vec2::ZERO {
+        } else if scroll_delta != egui::Vec2::ZERO
+            && !{
+                let geo = make_geo(app, view.scroll);
+                scroll_slicer(app, ui, &geo, sh, scroll_delta.y)
+            }
+        {
             let z = if paper { make_geo(app, view.scroll).z } else { sh.zoom as f32 / 100.0 * DISPLAY_SCALE };
             let mut d = scroll_delta;
             // A horizontal swipe moves the content the way the fingers go, which is towards
