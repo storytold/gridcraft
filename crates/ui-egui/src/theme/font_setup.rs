@@ -97,8 +97,12 @@ pub fn ui_bold(size: f32) -> FontId {
 /// panics on a family that was never bound, so the installed branch is gated on
 /// [`crate::fonts::is_bound`] and never names a family egui hasn't been given.
 pub fn cell_family(name: &str, bold: bool, italic: bool) -> FontFamily {
+    cell_family_with(name, bold, italic, crate::fonts::is_bound)
+}
+
+pub(crate) fn cell_family_with(name: &str, bold: bool, italic: bool, is_bound: impl Fn(&str) -> bool) -> FontFamily {
     let role = crate::fonts::role_key(name, bold, italic);
-    if crate::fonts::is_bound(&role) {
+    if is_bound(&role) {
         return FontFamily::Name(role.into());
     }
     let lower = name.to_ascii_lowercase();
@@ -122,7 +126,7 @@ pub fn cell_family(name: &str, bold: bool, italic: bool) -> FontFamily {
     if lower.contains("narrow") || lower.contains("condensed") {
         let narrow = format!("{cell}{NARROW}");
         // The web build's font stack has no narrow roles and binds none.
-        if crate::fonts::is_bound(&narrow) {
+        if is_bound(&narrow) {
             return FontFamily::Name(narrow.into());
         }
     }

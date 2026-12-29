@@ -539,6 +539,17 @@ fn fedora_package_folders_are_searched_after_the_other_linux_layouts() {
 }
 
 #[test]
+fn a_narrow_substitute_does_not_override_bound_or_classified_fonts() {
+    let narrow = "cell-bold-narrow";
+    let installed = crate::fonts::role_key("Made Up Narrow", true, false);
+    let family = |name: &str| cell_family_with(name, true, false, |role| role == narrow || role == installed);
+    assert_eq!(family("Made Up Narrow"), FontFamily::Name(installed.as_str().into()));
+    assert_eq!(family("Made Up Mono Condensed"), family("Made Up Mono"));
+    assert_eq!(family("Made Up Serif Narrow"), family("Made Up Serif"));
+    assert_eq!(family("Made Up Sans Serif Narrow"), FontFamily::Name(narrow.into()));
+}
+
+#[test]
 /// A missing narrow font is drawn in the machine's narrow face of the same style, in front of everything that the cell
 /// role draws with: no weight, slant or glyph is lost, and a machine without a narrow face draws as it did.
 fn a_narrow_role_puts_a_narrow_face_before_its_cell_role() {
@@ -553,14 +564,16 @@ fn a_narrow_role_puts_a_narrow_face_before_its_cell_role() {
     };
     for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
         let [cell, narrow] = ["Made Up", "Made Up Narrow"].map(|name| cell_family(name, bold, italic));
+        assert_ne!(cell, narrow);
         let FontFamily::Name(role) = &narrow else { panic!("{narrow:?} is no role") };
         assert!(crate::fonts::is_bound(role), "{role}");
         let (cell, narrow) = (&fonts.families[&cell], &fonts.families[&narrow]);
         assert!(narrow.ends_with(cell), "{role}: {narrow:?} must end with {cell:?}");
         let wanted = candidates(role);
         assert!(!wanted.is_empty(), "{role} looks for no face");
+        let loadable = wanted.iter().any(|(path, index)| try_load(&[(path, *index)]).is_some());
         let own = &narrow[..narrow.len() - cell.len()];
-        assert_eq!(!own.is_empty(), wanted.iter().any(|(path, _)| std::path::Path::new(path).exists()), "{role} draws with {own:?}");
+        assert_eq!(own.len(), usize::from(loadable), "{role} draws with {own:?}");
         for key in own {
             let ((digit, style), (cell_digit, _)) = (face(key), face(&cell[0]));
             assert!(digit < cell_digit, "{key} is no narrower than the cell face");

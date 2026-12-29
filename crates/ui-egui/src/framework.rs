@@ -382,11 +382,10 @@ mod font_tests {
     /// The web app draws with this stack alone and binds no other role, so a missing narrow font must keep a role it has.
     #[test]
     fn a_missing_narrow_font_keeps_a_role_of_the_web_stack() {
-        let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::fonts::set_bound([]);
         let families = web_ui_fonts_with(crate::i18n::Language::En, &[], &[]).stack().flat_definitions().families;
+        // The web build binds no extra roles. Native tests can replace the process-wide set at any time.
         for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
-            let family = crate::theme::cell_family("Made Up Narrow", bold, italic);
+            let family = crate::theme::cell_family_with("Made Up Narrow", bold, italic, |_| false);
             assert!(families.contains_key(&family), "the web stack has no {family:?}");
         }
     }
