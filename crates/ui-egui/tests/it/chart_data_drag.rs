@@ -350,7 +350,7 @@ fn separate_scatter_series_outline_shared_and_independent_x_without_handles() {
     assert_eq!(outline_count(&h, "D2:D4", blue), 1);
 }
 
-fn assert_overlapping_outlines(h: &Harness, x_range: &str, y_range: &str, draggable: bool) {
+fn assert_overlapping_outlines(h: &Harness, x_range: &str, y_range: &str, draggable: bool) -> (egui::Rect, egui::Rect) {
     let block = rect(h, y_range);
     let purple = Tokens::get(&h.ctx).ref_color(2, true);
     let blue = Tokens::get(&h.ctx).ref_color(0, true);
@@ -361,7 +361,8 @@ fn assert_overlapping_outlines(h: &Harness, x_range: &str, y_range: &str, dragga
             .position(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == bounds && r.stroke.color == color && r.stroke.width == 1.5))
             .unwrap()
     };
-    let x = stroke(rect(h, x_range).shrink(2.0), purple);
+    let inset = rect(h, x_range).shrink(2.0);
+    let x = stroke(inset, purple);
     let y = stroke(block, blue);
     assert!(x < y);
     let corner = block.right_bottom();
@@ -373,6 +374,7 @@ fn assert_overlapping_outlines(h: &Harness, x_range: &str, y_range: &str, dragga
     let sh = app.session.doc().unwrap().wb.active().unwrap();
     let geo = app.grid.geo.as_ref().unwrap();
     assert_eq!(gridcraft_ui_egui::chartview::chart_data_handle(app, geo, sh, corner).is_some(), draggable);
+    (inset, shapes[x].clip_rect)
 }
 
 #[test]
@@ -385,14 +387,19 @@ fn coincident_scatter_x_stays_visible_while_the_y_handle_moves_away() {
     let mut h = crate::support::stepped_harness(session);
     h.state_mut().select_object_id(Some(id));
     h.run_steps(2);
-    assert_overlapping_outlines(&h, "B1:B3", "B1:B3", true);
+    // In this unsplit sheet the clip must cover the entire inside stroke, even during a drag.
+    let check = |h: &Harness, y_range: &str| {
+        let (inset, clip) = assert_overlapping_outlines(h, "B1:B3", y_range, true);
+        assert!(clip.contains_rect(inset), "the X outline is clipped while Y spans {y_range}");
+    };
+    check(&h, "B1:B3");
     let start = rect(&h, "B3").right_bottom();
     let end = rect(&h, "B4").right_bottom();
     press_and_move(&mut h, start, end);
-    assert_overlapping_outlines(&h, "B1:B3", "B1:B4", true);
+    check(&h, "B1:B4");
     button(&mut h, end, false);
     assert_eq!(values(&h), "Sheet1!$B$1:$B$4");
-    assert_overlapping_outlines(&h, "B1:B3", "B1:B4", true);
+    check(&h, "B1:B4");
     let chart = &h.state().session.doc().unwrap().wb.active().unwrap().charts[0];
     assert_eq!(chart.series[0].categories.as_deref(), Some("Sheet1!$B$1:$B$3"));
 }
