@@ -2,8 +2,8 @@
 //! series-versus-chart-group precedence, and their XLSX round trips.
 
 use gridcraft_model::{
-    Anchor, Chart, ChartDataLabels, ChartFormat, ChartKind, ChartPointLabels, ChartSeriesFormat, ChartSurface, ChartTextFormat, LegendPos, Series,
-    Workbook,
+    Anchor, Chart, ChartDataLabels, ChartEffects, ChartFormat, ChartKind, ChartPointLabels, ChartSeriesFormat, ChartShadow, ChartSurface,
+    ChartTextFormat, LegendPos, Series, Workbook,
 };
 
 fn chart() -> Chart {
@@ -502,6 +502,30 @@ fn a_deleted_group_block_routes_its_text_to_the_role() {
     let back = read(&xml);
     assert_eq!(back.format.text.get("data_labels").and_then(|style| style.size), Some(24.0), "a deleted block's native text belongs to the role");
 }
+#[test]
+fn a_series_label_text_override_is_read_natively_and_clears_effects() {
+    let stored_labels = ChartDataLabels {
+        text: ChartTextFormat {
+            size: Some(12.0),
+            effects: ChartEffects { outer_shadow: Some(ChartShadow::default()), ..Default::default() },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let stored = ChartFormat {
+        series: [(0usize, ChartSeriesFormat { data_labels: Some(stored_labels), ..Default::default() })].into_iter().collect(),
+        ..Default::default()
+    };
+    let xml = chart_with_extension(
+        r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1800"><a:effectLst/></a:defRPr></a:pPr></a:p></c:txPr></c:dLbls></c:ser>"#,
+        &stored,
+    );
+    let back = read(&xml);
+    let labels = back.format.series[&0].data_labels.as_ref().expect("series label block");
+    assert_eq!(labels.text.size, Some(18.0), "native series-label text overrides the stored size");
+    assert!(labels.text.effects.is_default(), "an empty native effect list clears the stored label shadow");
+}
+
 /// A series `c:dLbls` stating only a `numFmt` keeps inheriting the group's content flags: it
 /// must not turn the category-only group into value labels or write series flags on the next save.
 #[test]

@@ -473,7 +473,7 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
     let Some(tile) = picture.tile.as_ref() else {
         return Some(vec![image(rect.x, rect.y, rect.w, rect.h, (crop != full).then_some(crop), clip)]);
     };
-    let scale = |v: Option<f32>| v.map_or(1.0, |pct| (pct / 100.0).clamp(0.0, 1.0));
+    let scale = |v: Option<f32>| v.map_or(1.0, |pct| if pct.is_finite() { (pct / 100.0).max(0.0) } else { 1.0 });
     let (sx, sy) = (scale(tile.scale_x), scale(tile.scale_y));
     if sx <= 0.0 || sy <= 0.0 {
         return Some(Vec::new());
@@ -721,6 +721,24 @@ mod tiling_tests {
         assert!((max_x - rect.right()).abs() < 0.01, "right edge covered: {max_x}");
         assert!((min_y - rect.y).abs() < 0.01, "top edge covered: {min_y}");
         assert!((max_y - rect.bottom()).abs() < 0.01, "bottom edge covered: {max_y}");
+    }
+
+    #[test]
+    fn tile_scales_above_100_percent_stretch_each_axis() {
+        let rect = Bx { x: 0.0, y: 0.0, w: 100.0, h: 50.0 };
+        let source = |sx: f32, sy: f32| {
+            let fill = gridcraft_model::ChartPictureFill {
+                tile: Some(gridcraft_model::ChartTile { scale_x: Some(sx), scale_y: Some(sy), ..Default::default() }),
+                ..picture(100.0)
+            };
+            match picture_prims(rect, &fill, None).expect("the picture tiles").first() {
+                Some(Prim::Image { source, .. }) => *source,
+                other => panic!("expected an image tile, got {other:?}"),
+            }
+        };
+        assert_eq!(source(200.0, 100.0), Some([0.0, 0.0, 0.5, 1.0]));
+        assert_eq!(source(100.0, 200.0), Some([0.0, 0.0, 1.0, 0.5]));
+        assert_eq!(source(200.0, 200.0), Some([0.0, 0.0, 0.5, 0.5]));
     }
 
     /// The grid count must run before the index range is capped: clamped first, a grid wider than

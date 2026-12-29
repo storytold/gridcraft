@@ -1330,7 +1330,14 @@ fn read_data_label_options(
         let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
         let has_content = ["showVal", "showSerName", "showCatName", "showPercent", "showLegendKey"].iter().any(|name| dl.child(name).is_some());
         let number_format = native_number_format(dl.child("numFmt"));
-        if series_points.is_empty() && !has_content && matches!(number_format, NativeNumberFormat::Unstated) {
+        let native_text = text_props_from_part_with(dl, pictures, theme);
+        let native_text_effects = part_states_effects(dl);
+        if series_points.is_empty()
+            && !has_content
+            && matches!(number_format, NativeNumberFormat::Unstated)
+            && !text_has_props(&native_text)
+            && !native_text_effects
+        {
             continue;
         }
         let native_idx = ser.child_val("idx").and_then(|value| value.parse::<usize>().ok());
@@ -1349,6 +1356,12 @@ fn read_data_label_options(
                 block.number_format_linked = true;
             }
             NativeNumberFormat::Unstated => {}
+        }
+        if text_has_props(&native_text) {
+            merge_text_props(&mut block.text, &native_text);
+        }
+        if native_text_effects {
+            block.text.effects = native_text.effects.clone();
         }
         if has_content {
             // A series that states its own content flags overrides the group; absent flags keep

@@ -86,7 +86,7 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
     for ri in 0..rings.len() {
         let ring = rings[ri].clone();
         let hinge = rightmost(&points, &ring);
-        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps, &rings, outer.len()) else { continue };
+        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps, &rings) else { continue };
         let h = ring.iter().position(|&v| v == hinge).unwrap_or(0);
         let back = outline[at];
         // The ring walked from its hinge and back to it, then the slit back onto the outline vertex
@@ -103,23 +103,11 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
 
 /// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
 /// with a clear line of sight, then (when none is to the right) the nearest one anywhere.
-fn bridge_target(
-    points: &[[f32; 2]],
-    outline: &[usize],
-    ring: &[usize],
-    hinge: usize,
-    eps: f32,
-    all_rings: &[Vec<usize>],
-    outer_len: usize,
-) -> Option<usize> {
+fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: usize, eps: f32, all_rings: &[Vec<usize>]) -> Option<usize> {
     let from = points[hinge];
     let mut candidates: Vec<(u8, f32, usize)> = outline
         .iter()
         .enumerate()
-        // Only outer-contour vertices are bridge targets: a hole already stitched into the outline
-        // also carries its own vertices there, and bridging a later hole into one of those creates
-        // a slit that is not guaranteed to stay outside the earlier hole.
-        .filter(|(_, v)| **v < outer_len)
         .map(|(at, &v)| {
             let q = points[v];
             let (dx, dy) = (q[0] - from[0], q[1] - from[1]);
@@ -163,6 +151,14 @@ fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2
         if len <= 0.0 { 0.0 } else { cross(o, a, b) / len }
     };
     let proper = |a: [f32; 2], b: [f32; 2]| side(from, q, a) * side(from, q, b) < -1e-9 && side(a, b, from) * side(a, b, q) < -1e-9;
+    // A bridge continuing a hole edge's line would leave a collinear hinge that ear clipping drops,
+    // destroying the zero-width slit along that edge.
+    let hpos = ring.iter().position(|&v| points[v] == from).unwrap_or(0);
+    let next = points[ring[(hpos + 1) % ring.len()]];
+    let previous = points[ring[(hpos + ring.len() - 1) % ring.len()]];
+    if side(from, q, next).abs() <= 1e-6 || side(from, q, previous).abs() <= 1e-6 {
+        return false;
+    }
     let clear = |contour: &[usize]| {
         contour.iter().enumerate().all(|(i, &a)| {
             let b = contour[(i + 1) % contour.len()];
@@ -540,6 +536,19 @@ mod tests {
             let tris = region_indices(&outer, &holes);
             let filled = area(&points, &tris);
             assert!((filled - 9_200.0).abs() < 1e-3, "filled {filled}, expected 10000 minus two 400-area holes");
+        }
+    }
+
+    #[test]
+    fn a_stitched_hole_remains_a_bridge_target() {
+        let outer = [[0.0f32, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let first = [[72.0f32, 52.0], [91.0, 52.0], [91.0, 59.0], [72.0, 59.0]];
+        let second = [[27.0f32, 80.0], [32.0, 80.0], [32.0, 88.0], [27.0, 88.0]];
+        for holes in [[&first[..], &second[..]], [&second[..], &first[..]]] {
+            let points = joined(&outer, &holes);
+            let tris = region_indices(&outer, &holes);
+            let filled = area(&points, &tris);
+            assert!((filled - 9_827.0).abs() < 1e-3, "filled {filled}, expected 10000 minus 133 and 40");
         }
     }
 

@@ -101,6 +101,37 @@ fn corpus() -> Vec<String> {
     v
 }
 
+#[test]
+fn picture_budget_falls_back_without_partial_tiles_and_keeps_valid_empty() {
+    let format = gridcraft_model::ChartFormat::default();
+    let mut ctx = Ctx {
+        out: vec![],
+        m: &ApproxMeasure,
+        format: &format,
+        size: [0.0, 0.0],
+        plot: None,
+        pattern_ranges: Vec::new(),
+        series_ranges: Vec::new(),
+        picture_prims_left: 5,
+    };
+    let rect = Bx { x: 0.0, y: 0.0, w: 100.0, h: 50.0 };
+    let tiled = gridcraft_model::ChartPictureFill {
+        data: std::sync::Arc::new(vec![1, 2, 3]),
+        mime: "image/png".into(),
+        tile: Some(gridcraft_model::ChartTile { scale_x: Some(10.0), scale_y: Some(10.0), ..Default::default() }),
+        ..Default::default()
+    };
+    assert!(super::fill::picture_prims(rect, &tiled, None).expect("complete tiles").len() > 5);
+    assert!(ctx.picture_prims(rect, &tiled, None).is_none(), "a partial tile set falls back to the whole fill");
+    assert_eq!(ctx.picture_prims_left, 5, "the rejected tile set spends no allowance");
+    let empty = gridcraft_model::ChartPictureFill {
+        tile: Some(gridcraft_model::ChartTile { scale_x: Some(0.0), scale_y: Some(100.0), ..Default::default() }),
+        ..tiled
+    };
+    assert!(matches!(ctx.picture_prims(rect, &empty, None), Some(prims) if prims.is_empty()), "valid empty keeps Some(empty)");
+    assert_eq!(ctx.picture_prims_left, 5);
+}
+
 fn run_fit(m: &dyn Measure) {
     let ctx = Ctx {
         out: vec![],

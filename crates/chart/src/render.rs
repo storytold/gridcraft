@@ -535,15 +535,19 @@ impl Ctx<'_> {
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill: Rgba, stroke: Option<(Rgba, f32)>) {
         self.out.push(Prim::Rect { x, y, w, h, fill: Some(fill), stroke, radius: 0.0 });
     }
-    /// Picture tiles bounded by the chart's shared allowance; `None` once it is spent, so the
-    /// caller falls back to the pattern/gradient/solid fill.
+    /// Picture tiles bounded by the chart's shared allowance; `None` when the picture cannot be
+    /// rendered or its complete tile set does not fit (so the caller falls back to the
+    /// pattern/gradient/solid fill). A valid picture that paints nothing returns `Some(empty)`.
     fn picture_prims(&mut self, rect: Bx, picture: &ChartPictureFill, clip: Option<&[[f32; 2]]>) -> Option<Vec<Prim>> {
-        let mut prims = fill::picture_prims(rect, picture, clip)?;
+        let prims = fill::picture_prims(rect, picture, clip)?;
+        if prims.is_empty() {
+            return Some(Vec::new());
+        }
         if prims.len() > self.picture_prims_left {
-            prims.truncate(self.picture_prims_left);
+            return None;
         }
         self.picture_prims_left -= prims.len();
-        (!prims.is_empty()).then_some(prims)
+        Some(prims)
     }
 
     /// A filled rectangle: the picture, else the pattern's motifs, else the gradient's bands,

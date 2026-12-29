@@ -170,6 +170,46 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// Keeps the chart format's total picture payload within the same limit the edit validator applies:
+/// each picture slot is counted even when slots share one payload. Excess fills are cleared and
+/// reported rather than rejecting the whole workbook.
+fn trim_chart_picture_budget(format: &mut ChartFormat, limit: usize, warn: &mut dyn FnMut(&str)) {
+    fn take(slot: &mut Option<gridcraft_model::ChartPictureFill>, used: &mut usize, limit: usize, name: &str, warn: &mut dyn FnMut(&str)) {
+        let Some(picture) = slot.as_ref() else { return };
+        let len = picture.data.len();
+        if used.saturating_add(len) > limit {
+            *slot = None;
+            warn(name);
+            return;
+        }
+        *used += len;
+    }
+    fn labels_take(labels: &mut gridcraft_model::ChartDataLabels, used: &mut usize, limit: usize, prefix: &str, warn: &mut dyn FnMut(&str)) {
+        take(&mut labels.fill.picture, used, limit, prefix, warn);
+        take(&mut labels.text.picture, used, limit, prefix, warn);
+        for point in labels.points.values_mut() {
+            take(&mut point.fill.picture, used, limit, prefix, warn);
+            take(&mut point.text.picture, used, limit, prefix, warn);
+        }
+    }
+    let mut used = 0usize;
+    take(&mut format.chart_area.picture, &mut used, limit, "chart area", warn);
+    take(&mut format.plot_area.picture, &mut used, limit, "plot area", warn);
+    take(&mut format.legend.picture, &mut used, limit, "legend", warn);
+    for text in format.text.values_mut() {
+        take(&mut text.picture, &mut used, limit, "text", warn);
+    }
+    if let Some(labels) = format.data_label_options.as_mut() {
+        labels_take(labels, &mut used, limit, "data labels", warn);
+    }
+    for series in format.series.values_mut() {
+        take(&mut series.picture, &mut used, limit, "series", warn);
+        if let Some(labels) = series.data_labels.as_mut() {
+            labels_take(labels, &mut used, limit, "series data labels", warn);
+        }
+    }
+}
+
 /// The embedded pictures a chart part's relationships point at, by relationship id.
 fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<String, gridcraft_model::ChartPictureFill> {
     let mut pictures = std::collections::HashMap::new();
@@ -325,6 +365,9 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                     if !chartex {
                                         cx.chart_parts.push((ch.id, target.clone()));
                                     }
+                                    trim_chart_picture_budget(&mut ch.format, gridcraft_model::MAX_CHART_PICTURE_BYTES, &mut |slot| {
+                                        cx.warn(format!("skipped {slot} chart picture in {target}: over the combined chart picture limit"));
+                                    });
                                     sheet.charts.push(ch);
                                 }
                                 None => cx.warn(format!("chart {target} has no supported plot and was skipped")),
@@ -1002,6 +1045,40 @@ pub fn image_content_type(ext: &str) -> &'static str {
         "wmf" => "image/x-wmf",
         "webp" => "image/webp",
         _ => "image/png",
+    }
+}
+
+#[cfg(test)]
+mod picture_budget_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn picture(data: &[u8]) -> gridcraft_model::ChartPictureFill {
+        gridcraft_model::ChartPictureFill { data: Arc::new(data.to_vec()), mime: "image/png".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn aggregate_chart_picture_limit_trims_excess_slots_and_counts_shared_payloads() {
+        let mut format = ChartFormat::default();
+        let shared = picture(&[1, 2, 3, 4]);
+        format.chart_area.picture = Some(shared.clone());
+        format.plot_area.picture = Some(shared.clone());
+        format.legend.picture = Some(shared);
+        let mut skipped = Vec::new();
+        trim_chart_picture_budget(&mut format, 8, &mut |slot| skipped.push(slot.to_string()));
+        assert!(format.chart_area.picture.is_some());
+        assert!(format.plot_area.picture.is_some());
+        assert!(format.legend.picture.is_none(), "the third 4-byte slot exceeds the 8-byte aggregate");
+        assert_eq!(skipped, ["legend"]);
+
+        let mut format = ChartFormat::default();
+        format.chart_area.picture = Some(picture(&[1, 2, 3, 4]));
+        format.plot_area.picture = Some(picture(&[1, 2, 3, 4]));
+        let mut skipped = Vec::new();
+        trim_chart_picture_budget(&mut format, 4, &mut |slot| skipped.push(slot.to_string()));
+        assert!(format.chart_area.picture.is_some());
+        assert!(format.plot_area.picture.is_none());
+        assert_eq!(skipped, ["plot area"]);
     }
 }
 

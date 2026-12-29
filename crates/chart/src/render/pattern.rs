@@ -100,8 +100,10 @@ pub(crate) fn area_prims(top: &[[f32; 2]], base: &[[f32; 2]], pattern: &ChartPat
     // A strip crossing its baseline is a bowtie: triangulating the whole quad paints motifs on
     // the wrong side of the crossing. Split it at the intersection into two convex triangles.
     let mut pieces = Vec::with_capacity((n - 1) * 2);
+    let mut crosses = false;
     for i in 0..n - 1 {
         if let Some(x) = segment_cross(top[i], top[i + 1], base[i], base[i + 1]) {
+            crosses = true;
             triangle(&mut pieces, top[i], x, base[i]);
             triangle(&mut pieces, top[i + 1], x, base[i + 1]);
         } else {
@@ -112,9 +114,14 @@ pub(crate) fn area_prims(top: &[[f32; 2]], base: &[[f32; 2]], pattern: &ChartPat
     if pieces.is_empty() {
         return None;
     }
-    // The background must use the same convex split pieces as the motifs: one unsplit bow-tie
-    // background would be triangulated across the baseline crossing and paint outside the strip.
-    let mut out: Vec<Prim> = pieces.iter().map(|pts| Prim::Polygon { pts: pts.clone(), fill: p.background, stroke: None }).collect();
+    // A non-crossing strip is a simple polygon, so keep its background as one layer (translucent
+    // fills must not double-blend along split diagonals). A strip that crosses its baseline is a
+    // bow-tie: its background uses the same convex split pieces as the motifs.
+    let mut out: Vec<Prim> = if crosses {
+        pieces.iter().map(|pts| Prim::Polygon { pts: pts.clone(), fill: p.background, stroke: None }).collect()
+    } else {
+        vec![Prim::Polygon { pts: outline, fill: p.background, stroke: None }]
+    };
     motifs(&pieces, &p, &mut out);
     Some(out)
 }
@@ -873,6 +880,15 @@ mod tests {
             })
             .sum();
         assert!(background <= 50.0 + 1e-3, "background stays inside the strip, not the bowtie: {background}");
+    }
+
+    #[test]
+    fn a_translucent_area_background_stays_one_layer() {
+        let pattern = ChartPattern { preset: "pct5".into(), foreground: [0, 0, 0, 0], background: [200, 210, 220, 128] };
+        let prims = area_prims(&[[0.0, 0.0], [4.0, 0.0]], &[[0.0, 4.0], [4.0, 4.0]], &pattern).expect("strip");
+        let pixels = crate::raster::rasterize(&prims, 4, 4, [0, 0, 0, 0]);
+        let alphas: Vec<u8> = pixels.as_chunks::<4>().0.iter().map(|px| px[3]).collect();
+        assert!(alphas.iter().all(|&a| a == 128), "translucent background composites once: {alphas:?}");
     }
 
     #[test]
