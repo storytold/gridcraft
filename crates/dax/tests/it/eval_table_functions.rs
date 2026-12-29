@@ -1920,3 +1920,126 @@ fn multi_chain_candidates_are_matched_without_cartesian_expansion() {
         assert_eq!(count.to_number(), Some(0.0), "short={short}");
     }
 }
+
+#[test]
+fn multiple_ambiguous_targets_still_report_ambiguity() {
+    // T reaches A[X] over two equally short chains (T -> L1/L2 -> A) and B[Y] over two equally
+    // short chains (T -> R1/R2 -> B). Every reachable target is ambiguous, so the correlated
+    // proof must be refused instead of dropped.
+    let side = |name: &str, ids: (i64, i64), parents: (i64, i64)| ModelTable {
+        name: name.into(),
+        columns: vec![
+            ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "ParentId".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![vec![Scalar::Integer(ids.0), Scalar::Integer(parents.0)], vec![Scalar::Integer(ids.1), Scalar::Integer(parents.1)]],
+    };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+            },
+            side("L1", (11, 12), (1, 2)),
+            side("L2", (21, 22), (1, 2)),
+            side("R1", (31, 32), (1, 2)),
+            side("R2", (41, 42), (1, 2)),
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "L1Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "L2Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "R1Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "R2Key".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(11), Scalar::Integer(21), Scalar::Integer(31), Scalar::Integer(41)],
+                    vec![Scalar::Integer(12), Scalar::Integer(22), Scalar::Integer(32), Scalar::Integer(42)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "L1Key".into(),
+                to_table: "L1".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "L2Key".into(),
+                to_table: "L2".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "L1".into(),
+                from_column: "ParentId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "L2".into(),
+                from_column: "ParentId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "R1Key".into(),
+                to_table: "R1".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "R2Key".into(),
+                to_table: "R2".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "R1".into(),
+                from_column: "ParentId".into(),
+                to_table: "B".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "R2".into(),
+                from_column: "ParentId".into(),
+                to_table: "B".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let error = eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, {{1, 10}, {2, 20}}), A[X], B[Y]))"#)
+        .expect_err("two ambiguous reachable targets must be refused");
+    assert!(error.contains("ambiguous"), "{error}");
+}

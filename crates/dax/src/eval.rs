@@ -273,22 +273,26 @@ fn row_tuple_candidates<'a>(
 }
 
 /// One source's accepted-tuple index: each projection value maps to the indices of the accepted
-/// tuples with that projection.
+/// tuples with that projection, and the source's compact coordinates place its values in the
+/// complete tuple.
 enum IndexedSource {
-    Own(BTreeMap<ScalarKey, Vec<usize>>),
-    Chain(BTreeMap<Vec<ScalarKey>, Vec<usize>>),
+    Own { position: usize, index: BTreeMap<ScalarKey, Vec<usize>> },
+    Chain { positions: Vec<usize>, index: BTreeMap<Vec<ScalarKey>, Vec<usize>> },
 }
 
 /// Indexed matcher for one enforced tuple proof against rows of one table. Built once per proof
-/// and table: each row intersects the accepted tuples its candidate values reach, so duplicate
-/// one-side keys on several independent chains cannot multiply candidates into a Cartesian
-/// product.
-struct TupleProofMatcher {
+/// and table: a row whose sources each have one candidate checks one complete tuple with indexed
+/// set membership; genuinely multi-valued sources intersect the accepted tuples their candidates
+/// reach, so duplicate one-side keys across independent chains cannot multiply candidates into a
+/// Cartesian product.
+struct TupleProofMatcher<'a> {
     sources: Vec<IndexedSource>,
+    allowed: &'a BTreeSet<Vec<ScalarKey>>,
+    width: usize,
 }
 
-impl TupleProofMatcher {
-    fn new(sources: &[CrossTupleSource], allowed: &BTreeSet<Vec<ScalarKey>>) -> Self {
+impl<'a> TupleProofMatcher<'a> {
+    fn new(sources: &[CrossTupleSource], allowed: &'a BTreeSet<Vec<ScalarKey>>, width: usize) -> Self {
         let sources = sources
             .iter()
             .map(|source| match source {
@@ -299,7 +303,7 @@ impl TupleProofMatcher {
                             index.entry(value.clone()).or_default().push(tuple_index);
                         }
                     }
-                    IndexedSource::Own(index)
+                    IndexedSource::Own { position: *position, index }
                 }
                 CrossTupleSource::Chain { positions, .. } => {
                     let mut index: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
@@ -309,26 +313,46 @@ impl TupleProofMatcher {
                             index.entry(projection).or_default().push(tuple_index);
                         }
                     }
-                    IndexedSource::Chain(index)
+                    IndexedSource::Chain { positions: positions.clone(), index }
                 }
             })
             .collect();
-        Self { sources }
+        Self { sources, allowed, width }
     }
 
-    /// Whether some accepted tuple matches every source's row candidates. Each source yields the
-    /// set of accepted-tuple indices its candidates reach; a row matches when their intersection
-    /// is non-empty.
+    /// Whether some accepted tuple matches every source's row candidates. A singleton row builds
+    /// the complete tuple and uses the indexed accepted set; a row with multi-valued chain
+    /// candidates intersects the accepted-tuple indices those candidates reach.
     fn matches(&self, candidates: &[RowCandidate<'_>]) -> bool {
+        let single = candidates.iter().all(|candidate| match candidate {
+            RowCandidate::Own { .. } => true,
+            RowCandidate::Chain { values } => values.len() == 1,
+        });
+        if single {
+            let mut tuple = vec![ScalarKey::Blank; self.width];
+            for (source, candidate) in self.sources.iter().zip(candidates) {
+                match (source, candidate) {
+                    (IndexedSource::Own { position, .. }, RowCandidate::Own { value }) => tuple[*position] = value.clone(),
+                    (IndexedSource::Chain { positions, .. }, RowCandidate::Chain { values }) => {
+                        let Some(values) = values.iter().next() else { return false };
+                        for (position, value) in positions.iter().zip(values) {
+                            tuple[*position] = value.clone();
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            return self.allowed.contains(&tuple);
+        }
         let mut reachable: Vec<BTreeSet<usize>> = Vec::with_capacity(self.sources.len());
         for (source, candidate) in self.sources.iter().zip(candidates) {
             let mut indices: BTreeSet<usize> = BTreeSet::new();
             match (source, candidate) {
-                (IndexedSource::Own(index), RowCandidate::Own { value, .. }) => {
+                (IndexedSource::Own { index, .. }, RowCandidate::Own { value }) => {
                     let Some(matched) = index.get(value) else { return false };
                     indices.extend(matched.iter().copied());
                 }
-                (IndexedSource::Chain(index), RowCandidate::Chain { values, .. }) => {
+                (IndexedSource::Chain { index, .. }, RowCandidate::Chain { values }) => {
                     for candidate in *values {
                         if let Some(matched) = index.get(candidate) {
                             indices.extend(matched.iter().copied());
@@ -1146,7 +1170,7 @@ impl<'a> Evaluator<'a> {
                     CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &row_count, &read),
                 })
                 .collect();
-            let matcher = TupleProofMatcher::new(&sources, &allowed);
+            let matcher = TupleProofMatcher::new(&sources, &allowed, coordinates.len());
             let mut retained = Vec::with_capacity(rows.len());
             for &row in &rows {
                 let candidates = row_tuple_candidates(
@@ -1184,6 +1208,7 @@ impl<'a> Evaluator<'a> {
         let mut sources: Vec<CrossTupleSource> = Vec::with_capacity(proof.targets.len());
         let mut coordinates: Vec<usize> = Vec::with_capacity(proof.targets.len());
         let mut ambiguous: Option<(usize, usize)> = None;
+        let mut ambiguous_count = 0usize;
         for (target_position, &(target_table, target_column)) in proof.targets.iter().enumerate() {
             if target_table == table {
                 let position = coordinates.len();
@@ -1194,6 +1219,7 @@ impl<'a> Evaluator<'a> {
             match self.relationship_chain(filters, table, target_table) {
                 ChainSearch::Unreachable => continue,
                 ChainSearch::Ambiguous => {
+                    ambiguous_count += 1;
                     ambiguous.get_or_insert((table, target_table));
                 }
                 ChainSearch::Unique(hops) => {
@@ -1214,9 +1240,11 @@ impl<'a> Evaluator<'a> {
             }
         }
         if let Some((from, to)) = ambiguous {
-            // With no other reachable coordinate there is no correlated constraint to preserve,
-            // and a single coordinate's projection is already the per-column filter set.
-            if coordinates.is_empty() {
+            // A lone ambiguous reachable coordinate with no unique coordinate carries no
+            // cross-coordinate correlation to preserve (its projection is the per-column filter
+            // set). Two or more ambiguous targets, or an ambiguous target alongside a unique one,
+            // would drop correlation and must be refused.
+            if coordinates.is_empty() && ambiguous_count == 1 {
                 return Ok(None);
             }
             return Err(EvalError::new(format!(
@@ -1466,7 +1494,7 @@ impl<'a> Evaluator<'a> {
                     CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &row_count, &read),
                 })
                 .collect();
-            let matcher = TupleProofMatcher::new(&sources, &allowed);
+            let matcher = TupleProofMatcher::new(&sources, &allowed, coordinates.len());
             let mut retained = Vec::with_capacity(rows.len());
             for row in &rows {
                 let candidates = row_tuple_candidates(
