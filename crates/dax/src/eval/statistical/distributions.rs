@@ -325,7 +325,7 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     // The reflected solve needs a complement that still carries precision and a quantile in the
     // upper tail: a tiny probability rounds `1 - probability` toward one and loses the small tail,
     // and a mid-range root is already well resolved by the direct solve.
-    let reflected = if probability >= 0.05 && (probability >= 0.5 || z > 0.75) && complement < 1.0 {
+    let reflected = if probability >= 0.05 && z > 0.5 && (probability >= 0.5 || z > 0.75) && complement < 1.0 {
         let w = invert(|value| reg_inc_beta(value, beta, alpha), complement, 0.0, 1.0, 1.0);
         if !w.is_finite() {
             return Err(domain("BETA.INV", "the inverse did not converge"));
