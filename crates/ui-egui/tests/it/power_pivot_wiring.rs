@@ -759,7 +759,9 @@ fn update_measure_keeps_an_untouched_imported_format_and_significant_spaces() {
     assert!(click(&mut h, "Total Sales"));
     assert!(click(&mut h, "Update"), "open Update Measure");
     assert_eq!(values(&h)["newMeasureFormat"], json!(r"0\ "), "the draft shows the imported code");
-    click(&mut h, "Update");
+    assert!(click(&mut h, "Update"), "the unchanged Update succeeds");
+    assert_eq!(values(&h)["overlay"], json!(""), "the unchanged Update closes the dialog");
+    assert_eq!(values(&h)["error"], json!(""));
     assert_eq!(values(&h)["model"]["measures"][0]["format"], json!(r"0\ "), "submitting unchanged preserves the imported format");
     assert!(click(&mut h, "Total Sales"));
     assert!(click(&mut h, "Update"));
@@ -786,5 +788,5 @@ fn the_diagram_exposes_relationships_case_insensitively() {
     }"#;
     let mut h = open_with(model);
     assert!(click(&mut h, "Diagram View"));
-    assert!(h.query_all_by_label_contains("Model diagram relationships: ").next().is_some(), "the diagram names both endpoints");
+    assert!(h.query_all_by_label_contains("Model diagram relationships: sales → Regions").next().is_some(), "the diagram names both endpoints");
 }

@@ -2930,6 +2930,62 @@ fn a_copy_of_a_discarded_edit_marks_a_later_paste_non_replayable() {
     }
 }
 
+/// A rejected model edit does not leave revision bookkeeping that makes another workbook's edit
+/// look divergent when the enclosing group rolls back.
+#[test]
+fn a_rejected_model_edit_does_not_retain_revision_bookkeeping() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    let group = s.group_begin("A").unwrap();
+    s.execute("dataModel.setFormat", json!({"name":"Total","preset":"percent","revision": 0})).expect_err("stale edit fails");
+    s.new_workbook();
+    let rev = s.execute("dataModel.status", json!({})).unwrap()["revision"].as_u64().unwrap();
+    s.execute("dataModel.setFormat", json!({"name":"Total","preset":"percent","revision": rev})).expect("valid edit on B");
+    let token = s.group_begin("B").unwrap();
+    s.group_end(token).unwrap();
+    s.group_rollback(group).unwrap();
+    let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "dataModel.setFormat").expect("format record");
+    assert!(
+        !record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("revision"))),
+        "the rejected edit did not advance the revision: {record}"
+    );
+}
+
+/// A paste on another workbook consumes the clipboard's source groups, and clearing the journal
+/// does not lose those groups.
+#[test]
+fn a_paste_tracks_clipboard_source_groups_across_workbooks_and_journal_clear() {
+    let mut first = s();
+    first.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
+    first.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    let group = first.group_begin("Edit").unwrap();
+    first.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    first.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    first.new_workbook();
+    first.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    first.group_rollback(group).unwrap();
+    let record = first.journal_records().into_iter().rev().find(|r| r["command"] == "edit.paste").expect("paste record");
+    assert!(
+        record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "the paste consumed the discarded copy: {record}"
+    );
+
+    let mut other = s();
+    other.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
+    let group = other.group_begin("Edit").unwrap();
+    other.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    other.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    other.journal.clear();
+    other.group_rollback(group).unwrap();
+    other.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    assert_eq!(other.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"], json!("temporary"));
+    let record = other.journal_records().into_iter().rev().find(|r| r["command"] == "edit.paste").expect("paste record");
+    assert!(
+        record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "the clipboard kept its source groups after journal clear: {record}"
+    );
+}
+
 /// A model load recorded in a macro recording is omitted with an ID-only marker so the stop
 /// report names it as skipped while the saved macro retains no model rows.
 #[test]

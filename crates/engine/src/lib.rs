@@ -656,8 +656,8 @@ pub struct Session {
     /// Window activation counter (most recently used order).
     activation: u64,
     pub clipboard: Option<Clipboard>,
-    /// Journal sequence of the copy or cut that filled `clipboard`.
-    clipboard_journal: Option<u64>,
+    /// Edited group ids whose state the copy or cut that filled `clipboard` captured.
+    clipboard_groups: Vec<u64>,
     /// Whether a rollback discarded edits captured by the current clipboard.
     clipboard_discarded: bool,
     pub prefs: Prefs,
@@ -865,9 +865,9 @@ impl Session {
         self.add_document(DocState::new(wb, None, format!("Book{n}"), Trust::Local))
     }
 
-    /// Whether this paste consumes the live clipboard and that clipboard captured discarded edits.
-    fn paste_uses_discarded_clipboard(&self, id: &str, params: &Json) -> bool {
-        if !self.clipboard_discarded || self.clipboard.is_none() {
+    /// Whether this paste consumes the live clipboard rather than external text.
+    fn paste_consumes_clipboard(&self, id: &str, params: &Json) -> bool {
+        if self.clipboard.is_none() {
             return false;
         }
         match id {
@@ -918,24 +918,31 @@ impl Session {
     }
 
     /// Journals a successful command and keeps the clipboard provenance in step with it.
-    fn finish_journal(&mut self, id: &str, params: &Json, doc_uid: Option<u64>, paste_uses_discarded_clipboard: bool) {
+    fn finish_journal(&mut self, id: &str, params: &Json, doc_uid: Option<u64>, consumes_clipboard: bool, paste_uses_discarded_clipboard: bool) {
         let (journal_params, mut requires) = self.journal_entry(id, params);
         if paste_uses_discarded_clipboard && !requires.iter().any(|r| r == "discarded") {
             requires.push("discarded".to_string());
         }
-        let tracked = is_external_output(id) || matches!(id, "edit.copy" | "edit.cut");
-        let output_groups: Vec<u64> = if tracked {
-            doc_uid.map(|doc| self.groups.iter().filter(|group| group.doc == doc && group.edited).map(|group| group.id).collect()).unwrap_or_default()
+        let copy_captured = matches!(id, "edit.copy" | "edit.cut");
+        let output_groups: Vec<u64> = if consumes_clipboard {
+            self.clipboard_groups.clone()
+        } else if copy_captured || is_external_output(id) {
+            let groups: Vec<u64> = doc_uid
+                .map(|doc| self.groups.iter().filter(|group| group.doc == doc && group.edited).map(|group| group.id).collect())
+                .unwrap_or_default();
+            if copy_captured {
+                // The live clipboard keeps its source groups even if this journal entry is later
+                // cleared or evicted; a rollback checks them directly.
+                self.clipboard_groups = groups.clone();
+                self.clipboard_discarded = false;
+            }
+            groups
         } else {
             Vec::new()
         };
         self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_groups);
-        if matches!(id, "edit.copy" | "edit.cut") && self.clipboard.is_some() {
-            self.clipboard_journal = self.journal.sequences.last().copied();
-            self.clipboard_discarded = false;
-        }
         if self.clipboard.is_none() {
-            self.clipboard_journal = None;
+            self.clipboard_groups.clear();
             self.clipboard_discarded = false;
         }
         recent::note(&mut self.prefs.recent_functions, id, params);
@@ -1085,7 +1092,8 @@ impl Session {
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
         let params = normalized_params(params);
-        let paste_uses_discarded_clipboard = self.paste_uses_discarded_clipboard(id, &params);
+        let consumes_clipboard = self.paste_consumes_clipboard(id, &params);
+        let paste_uses_discarded_clipboard = consumes_clipboard && self.clipboard_discarded;
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
@@ -1192,11 +1200,11 @@ impl Session {
             let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
             self.record_command(id, &params, &result, place, opened_dialog, changed);
             if self.journal_paused == 0 {
-                self.finish_journal(id, &params, doc_uid, paste_uses_discarded_clipboard);
+                self.finish_journal(id, &params, doc_uid, consumes_clipboard, paste_uses_discarded_clipboard);
             }
         }
         if result.is_ok() && self.clipboard.is_none() {
-            self.clipboard_journal = None;
+            self.clipboard_groups.clear();
             self.clipboard_discarded = false;
         }
         if id == "control.press" && self.wrapper_journal_depth == Some(self.depth + 1) {
@@ -1513,27 +1521,21 @@ impl Session {
     /// recorded after discarded edits is not itself undone, but replaying it against the restored
     /// workbook would replace the artifact with different contents, so it is audit-only too.
     fn mark_rolled_back_journal(&mut self, start: u64, doc: u64, group_ids: &[u64]) {
+        if self.clipboard_groups.iter().any(|id| group_ids.contains(id)) {
+            self.clipboard_discarded = true;
+        }
         for index in 0..self.journal.len() {
             let in_group = self.journal.sequence(index).is_some_and(|sequence| sequence >= start) && self.journal.doc(index) == Some(doc);
-            if !in_group {
-                continue;
-            }
             let id = self.journal.get(index).map(|(id, _)| id.clone()).unwrap_or_default();
-            let sequence = self.journal.sequence(index);
-            let copy_captured = matches!(id.as_str(), "edit.copy" | "edit.cut");
-            let discarded = macros::debug::touches_model(&id)
-                || matches!(id.as_str(), "macro.debug" | "macro.run" | "automate.runScript" | "control.press")
-                || crate::find_command(&id).is_some_and(|spec| spec.undoable);
+            let depends = self.journal.output_groups(index).iter().any(|id| group_ids.contains(id));
+            let discarded = in_group
+                && (macros::debug::touches_model(&id)
+                    || matches!(id.as_str(), "macro.debug" | "macro.run" | "automate.runScript" | "control.press")
+                    || crate::find_command(&id).is_some_and(|spec| spec.undoable));
             if discarded {
                 self.journal.add_requirement(index, "rollback");
-                if copy_captured && sequence.is_some() && sequence == self.clipboard_journal {
-                    self.clipboard_discarded = true;
-                }
-            } else if (is_external_output(&id) || copy_captured) && self.journal.output_groups(index).iter().any(|id| group_ids.contains(id)) {
+            } else if depends && (is_external_output(&id) || matches!(id.as_str(), "edit.copy" | "edit.cut" | "edit.paste" | "edit.pasteSpecial")) {
                 self.journal.add_requirement(index, "discarded");
-                if copy_captured && sequence.is_some() && sequence == self.clipboard_journal {
-                    self.clipboard_discarded = true;
-                }
             }
         }
     }
@@ -1623,7 +1625,7 @@ impl Session {
     /// preview restored the state, or an inner rollback restored it with a fresh revision. A
     /// revision difference alone does not need a snapshot when there is no state left to restore.
     pub(crate) fn release_redundant_dax_snapshots(&mut self) {
-        let Self { groups, dax_model, dax_view, dax_metadata, .. } = self;
+        let Self { groups, dax_model, dax_view, dax_metadata, dax_revision, .. } = self;
         for index in (0..groups.len()).rev() {
             let doc = groups[index].doc;
             // An inner group's rollback can still restore a different model; keep the outer
@@ -1636,6 +1638,11 @@ impl Session {
             });
             if redundant {
                 groups[index].dax = None;
+                // A rejected edit never moved the revision: drop the marker it claimed. A
+                // successful content-no-op edit did move it, so its marker stays.
+                if groups[index].dax_revision_start == Some(*dax_revision) {
+                    groups[index].dax_revision_start = None;
+                }
             }
         }
     }

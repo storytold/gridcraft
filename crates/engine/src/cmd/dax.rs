@@ -1406,10 +1406,11 @@ fn references_measure(expr: &Expr, name: &str, model: &DataModel) -> bool {
                 // names, and DATEDIFF's third argument is its interval keyword (`MONTH`, `DAY`).
                 let datatable = call.name.text.eq_ignore_ascii_case("DATATABLE");
                 let datediff = call.name.text.eq_ignore_ascii_case("DATEDIFF");
+                let convert = call.name.text.eq_ignore_ascii_case("CONVERT");
                 call.args.iter().enumerate().any(|(index, arg)| {
                     let bare_name = matches!(&arg.kind, ExprKind::Name(reference)
                         if reference.table.is_none() && reference.name.style == gridcraft_dax::NameStyle::Bare);
-                    let keyword_slot = (datatable && index % 2 == 1) || (datediff && index == 2 && bare_name);
+                    let keyword_slot = (datatable && index % 2 == 1) || ((datediff && index == 2) || (convert && index == 1)) && bare_name;
                     !keyword_slot && walk(arg, name, model, vars)
                 })
             }
@@ -3467,6 +3468,22 @@ mod tests {
         s.execute("dataModel.load", json!({"json": json})).expect("load");
         let error = s.execute("dataModel.deleteMeasure", json!({"name":"MONTH"})).expect_err("bracketed reference still blocks");
         assert!(error.to_string().contains("MONTH"), "{error}");
+        let convert = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"INTEGER","formula":"1","table":"Sales"},
+                {"name":"Broken","formula":"Missing[Value] + CONVERT(1, INTEGER)","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": convert})).expect("load");
+        s.execute("dataModel.deleteMeasure", json!({"name":"INTEGER"})).expect("CONVERT's type keyword is not a reference");
+        let bracketed = convert.replace("CONVERT(1, INTEGER)", "CONVERT(1, [INTEGER])");
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": bracketed})).expect("load");
+        let error = s.execute("dataModel.deleteMeasure", json!({"name":"INTEGER"})).expect_err("bracketed CONVERT type still blocks");
+        assert!(error.to_string().contains("INTEGER"), "{error}");
     }
 
     /// A related row whose join cell is missing joins as BLANK instead of being skipped.

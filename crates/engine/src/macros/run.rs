@@ -1055,7 +1055,7 @@ struct Saved {
     clipboard: Option<crate::Clipboard>,
     /// The clipboard's journal provenance: which copy filled it and whether a rollback discarded
     /// the edits it captured. A preview restores the clipboard, so it restores this too.
-    clipboard_provenance: (Option<u64>, bool),
+    clipboard_provenance: (Vec<u64>, bool),
     prefs: crate::Prefs,
     mode: crate::Mode,
     /// The journal's length: the dry run journals nothing (`Session::journal_paused`), so nothing
@@ -1095,7 +1095,7 @@ impl Saved {
             trust: d.map_or(Trust::Local, |d| d.trust),
             go_to_recent: d.map(|d| d.go_to_recent.clone()).unwrap_or_default(),
             clipboard: s.clipboard.clone(),
-            clipboard_provenance: (s.clipboard_journal, s.clipboard_discarded),
+            clipboard_provenance: (s.clipboard_groups.clone(), s.clipboard_discarded),
             prefs: s.prefs.clone(),
             mode: s.mode,
             journal: s.journal.len(),
@@ -1135,7 +1135,7 @@ impl Saved {
         }
         s.active = self.active.min(s.docs.len().saturating_sub(1));
         s.clipboard = self.clipboard;
-        s.clipboard_journal = self.clipboard_provenance.0;
+        s.clipboard_groups = self.clipboard_provenance.0;
         s.clipboard_discarded = self.clipboard_provenance.1;
         s.prefs = self.prefs;
         s.mode = self.mode;
@@ -1762,5 +1762,6 @@ mod clipboard_provenance {
         saved.restore(&mut s, doc);
         assert!(s.clipboard.is_some(), "the clipboard contents are back");
         assert!(s.clipboard_discarded, "the discarded provenance is back too");
+        assert!(!s.clipboard_groups.is_empty(), "the source group dependency is back too");
     }
 }

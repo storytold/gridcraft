@@ -1596,9 +1596,18 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
         // `columns` are the displayed columns, so translate the clicked position back to the model
         // index `columnIndex` means everywhere else in the window.
         let model_index = column_indexes.get(index).and_then(Json::as_u64).unwrap_or(index as u64);
+        let implicit_name = d.values.get("implicitMeasure").and_then(Json::as_str).unwrap_or("").to_string();
+        let formula = d.values.get("formula").and_then(Json::as_str).unwrap_or("").to_string();
+        let generated = !implicit_name.is_empty() && formula.eq_ignore_ascii_case(&power_pivot_measure_ref(&implicit_name));
         d.values.insert("columnIndex".into(), json!(model_index));
         d.values.insert("column".into(), json!(name));
         d.values.insert("measureIndex".into(), json!(-1));
+        if generated {
+            d.values.insert("formula".into(), json!(""));
+            d.values.insert("resultKind".into(), json!(""));
+            d.values.insert("resultText".into(), json!(""));
+            d.result = None;
+        }
         d.values.insert("implicitMeasure".into(), json!(""));
         d.values.insert("implicitTable".into(), json!(""));
         d.values.insert("implicitColumn".into(), json!(""));
