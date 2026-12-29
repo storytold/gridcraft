@@ -492,8 +492,8 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
         let Some(to_key) = model.column_index(next, to_key_name) else { continue };
         let Some(from_key) = table.column_index(from_key_name) else { continue };
         let hop = RelatedHop { relationship: index, from_key, target_table: next, target_key: to_key, reverse };
+        // Direct links to the target were already added by the direct pass above.
         if next == target {
-            target_parents.push((base, hop));
             continue;
         }
         match depth.get(next).copied().flatten() {
@@ -2073,17 +2073,14 @@ impl LineageBase {
 
 /// Whether a table has a virtual all-BLANK row because an active relationship's many side has a
 /// visible key that matches no physical row of this dimension table, directly or through a chain
-/// of many-side tables that themselves carry a virtual all-BLANK row.
+/// of many-side tables that themselves carry a virtual all-BLANK row. Computed as the least fixed
+/// point over all tables, so converging paths are evaluated once and cycles converge.
 fn table_has_virtual_blank(ev: &Evaluator<'_>, table: usize, filters: &FilterContext) -> bool {
-    table_has_virtual_blank_inner(ev, table, filters, &mut BTreeSet::new())
-}
-
-fn table_has_virtual_blank_inner(ev: &Evaluator<'_>, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> bool {
-    if !visited.insert(table) {
-        return false;
-    }
     let model = ev.model();
-    let mut found = false;
+    let tables = model.tables.len();
+    let mut blank = vec![false; tables];
+    // (many side, one side, whether the one side has a physical BLANK key)
+    let mut edges: Vec<(usize, usize, bool)> = Vec::new();
     for (index, relationship) in model.relationships.iter().enumerate() {
         let flow = filters
             .relationships
@@ -2094,33 +2091,40 @@ fn table_has_virtual_blank_inner(ev: &Evaluator<'_>, table: usize, filters: &Fil
             continue;
         }
         let Some(to) = model.table_index(&relationship.to_table) else { continue };
-        if to != table {
-            continue;
-        }
         let Some(from) = model.table_index(&relationship.from_table) else { continue };
         let Some(to_column) = model.column_index(to, &relationship.to_column) else { continue };
         let Some(from_column) = model.column_index(from, &relationship.from_column) else { continue };
         let Some(target) = model.tables.get(to) else { continue };
         let target_keys: BTreeSet<ScalarKey> =
             target.rows.iter().filter_map(|row| row.get(to_column)).map(relationship_key).filter(|key| !crate::value::is_nan_key(key)).collect();
-        if ev.table(from, filters).rows.iter().any(|row| {
-            row.get(from_column).is_some_and(|value| {
-                let key = relationship_key(value);
-                !crate::value::is_nan_key(&key) && !target_keys.contains(&key)
+        let blank_key = target_keys.contains(&ScalarKey::Blank);
+        if !blank[to]
+            && ev.table(from, filters).rows.iter().any(|row| {
+                row.get(from_column).is_some_and(|value| {
+                    let key = relationship_key(value);
+                    !crate::value::is_nan_key(&key) && !target_keys.contains(&key)
+                })
             })
-        }) {
-            found = true;
-            break;
+        {
+            blank[to] = true;
         }
-        // A virtual all-BLANK row inherited from further down the chain has a BLANK foreign key;
-        // it reaches this dimension only when no physical row carries that BLANK key.
-        if table_has_virtual_blank_inner(ev, from, filters, visited) && !target_keys.contains(&ScalarKey::Blank) {
-            found = true;
+        edges.push((from, to, blank_key));
+    }
+    // A virtual all-BLANK row inherited from further down the chain has a BLANK foreign key; it
+    // reaches the one side only when no physical row there carries that BLANK key.
+    loop {
+        let mut changed = false;
+        for &(from, to, blank_key) in &edges {
+            if blank[from] && !blank_key && !blank[to] {
+                blank[to] = true;
+                changed = true;
+            }
+        }
+        if !changed {
             break;
         }
     }
-    visited.remove(&table);
-    found
+    blank.get(table).copied().unwrap_or(false)
 }
 
 fn column_domain(ev: &Evaluator<'_>, column: &ColumnRef, filters: &FilterContext) -> Vec<Scalar> {
@@ -2614,6 +2618,36 @@ fn advance_products(
     Ok(next)
 }
 
+/// Crosses the per-table candidates in `order`, returning the admitted combinations.
+fn stage_per_table_products(
+    width: usize,
+    per_table: &[TupleProjection],
+    table_candidates: &TableCandidates,
+    crossing: &[CrossTableProjection],
+    staged: usize,
+    order: &[usize],
+) -> Result<Vec<Candidate>, EvalError> {
+    let mut assigned = vec![false; width];
+    let mut products: Vec<Candidate> = vec![vec![None; width]];
+    for &projection_index in order {
+        let candidates = &table_candidates[projection_index];
+        if candidates.is_empty() || products.is_empty() {
+            return Ok(Vec::new());
+        }
+        let new_columns = &per_table[projection_index].0;
+        let alternatives: Vec<Vec<(usize, Option<Scalar>)>> =
+            candidates.iter().map(|candidate| candidate.iter().map(|(index, value)| (*index, Some(value.clone()))).collect()).collect();
+        products = advance_products(products, &alternatives, new_columns, crossing, &assigned, staged)?;
+        if products.is_empty() {
+            return Ok(Vec::new());
+        }
+        for &column in new_columns {
+            assigned[column] = true;
+        }
+    }
+    Ok(products)
+}
+
 /// Orders the per-table projections so each table is crossed next to one whose columns it shares a
 /// correlation projection with; tables with no correlation connection keep model order. The crossed
 /// set is unchanged, only intermediate prefixes shrink.
@@ -2646,25 +2680,25 @@ fn per_table_products(
 ) -> Result<Vec<Candidate>, EvalError> {
     let mut pending: Vec<usize> = (0..width).filter(|index| !per_table.iter().any(|(indices, _)| indices.contains(index))).collect();
     pending.sort_unstable();
-    let mut assigned = vec![false; width];
-    let mut products: Vec<Candidate> = vec![vec![None; width]];
     let (table_candidates, staged) = table_tuple_candidates(per_table, domains)?;
     // Stage correlated tables next to the tables they share a correlation with: a diagonal filter
     // can only prune a prefix once all its columns are assigned, so model order (A x B before the
-    // shared C) would materialize the full prefix product before C reduces it.
-    for projection_index in correlated_staging_order(per_table, crossing) {
-        let candidates = &table_candidates[projection_index];
-        if candidates.is_empty() || products.is_empty() {
-            return Ok(Vec::new());
+    // shared C) would materialize the full prefix product before C reduces it. Fall back to model
+    // order when the connection-first order exceeds an intermediate cap, so a query that succeeds
+    // in model order is never refused because of the reordering.
+    let optimized = correlated_staging_order(per_table, crossing);
+    let model_order: Vec<usize> = (0..per_table.len()).collect();
+    let mut products = if optimized == model_order {
+        stage_per_table_products(width, per_table, &table_candidates, crossing, staged, &optimized)?
+    } else {
+        match stage_per_table_products(width, per_table, &table_candidates, crossing, staged, &optimized) {
+            Ok(products) => products,
+            Err(_) => stage_per_table_products(width, per_table, &table_candidates, crossing, staged, &model_order)?,
         }
-        let new_columns = &per_table[projection_index].0;
-        let alternatives: Vec<Vec<(usize, Option<Scalar>)>> =
-            candidates.iter().map(|candidate| candidate.iter().map(|(index, value)| (*index, Some(value.clone()))).collect()).collect();
-        products = advance_products(products, &alternatives, new_columns, crossing, &assigned, staged)?;
-        if products.is_empty() {
-            return Ok(Vec::new());
-        }
-        for &column in new_columns {
+    };
+    let mut assigned = vec![false; width];
+    for (indices, _) in per_table {
+        for &column in indices {
             assigned[column] = true;
         }
     }

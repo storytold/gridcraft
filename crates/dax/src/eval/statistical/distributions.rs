@@ -966,11 +966,18 @@ fn linest_table(fit: &Fit) -> TableValue {
     TableValue::new(columns, vec![row])
 }
 
-/// The arithmetic mean of finite values, dividing each value before summing when the direct sum
-/// would overflow while the mean itself is representable.
-fn mean_without_overflow(values: &[f64], count: f64) -> f64 {
-    let sum: f64 = values.iter().sum();
-    if sum.is_finite() { sum / count } else { values.iter().map(|value| value / count).sum() }
+/// The mean of shifted values plus the residuals their rounded subtraction lost, summed with
+/// Neumaier compensation so cancelling large observations do not erase the small terms.
+fn mean_with_residuals(values: &[f64], residuals: &[f64], count: f64) -> f64 {
+    let mut sum = 0.0_f64;
+    let mut compensation = 0.0_f64;
+    for value in values.iter().chain(residuals.iter()) {
+        let total = sum + *value;
+        compensation += if sum.abs() >= value.abs() { (sum - total) + *value } else { (*value - total) + sum };
+        sum = total;
+    }
+    let total = sum + compensation;
+    if total.is_finite() { total / count } else { values.iter().chain(residuals.iter()).map(|value| value / count).sum() }
 }
 
 /// Adds `value^2` to a scaled sum-of-squares accumulator, keeping the largest term as the scale so
@@ -1025,12 +1032,9 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let xs = shifted_xs.as_slice();
     let y = shifted_y.as_slice();
     let nf = n as f64;
-    let x_bar: Vec<f64> = if constant {
-        xs.iter().zip(&x_errors).map(|(column, errors)| mean_without_overflow(column, nf) + mean_without_overflow(errors, nf)).collect()
-    } else {
-        vec![0.0; k]
-    };
-    let y_bar = if constant { mean_without_overflow(y, nf) + mean_without_overflow(&y_errors, nf) } else { 0.0 };
+    let x_bar: Vec<f64> =
+        if constant { xs.iter().zip(&x_errors).map(|(column, errors)| mean_with_residuals(column, errors, nf)).collect() } else { vec![0.0; k] };
+    let y_bar = if constant { mean_with_residuals(y, &y_errors, nf) } else { 0.0 };
     let magnitudes: Vec<f64> = xs
         .iter()
         .enumerate()

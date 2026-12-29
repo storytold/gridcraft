@@ -942,7 +942,11 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     let highest = end.min(axis.rows.len() as i64 - 1);
     let positions: Vec<usize> = if lowest > highest { Vec::new() } else { (lowest as usize..=highest as usize).collect() };
     let source_positions: Vec<usize> = positions.iter().filter_map(|&position| axis.source_positions.get(position).copied()).collect();
-    if axis.extra_columns.is_empty() {
+    // The aligned computed columns travel with the RANGE rows only when every selected row supplies
+    // them; a partial alignment keeps the model columns alone so later table operations append
+    // their columns at the declared positions instead of shifting short rows.
+    let supplied = !axis.extra_columns.is_empty() && positions.iter().all(|&position| axis.extra_rows.get(position).is_some_and(Option::is_some));
+    if !supplied {
         let rows: Vec<Vec<Scalar>> = positions.iter().filter_map(|&position| axis.rows.get(position).cloned()).collect();
         return Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table).with_row_positions(
             source_positions,
@@ -951,8 +955,7 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
         ));
     }
     // The aligned computed columns travel with the RANGE rows so a visual calculation over the
-    // range reads the navigated row's computed value, not the caller's. A row the axis cannot
-    // supply omits the cells, which marks those columns unavailable for the row.
+    // range reads the navigated row's computed value, not the caller's.
     let mut columns = axis.columns.clone();
     columns.extend(axis.extra_columns.iter().map(|name| TableColumn { name: name.clone() }));
     let mut origins: Vec<Option<(usize, usize)>> = (0..axis.columns.len()).map(|index| Some((axis.table, index))).collect();

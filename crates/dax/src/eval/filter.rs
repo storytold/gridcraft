@@ -1364,6 +1364,18 @@ fn current_entry(
             };
             identity.push((position, value));
         }
+        // A derived relation column appended as a tie-breaker names itself with an unqualified
+        // ORDERBY key; include its frame value in the identity so rows that agree on the model
+        // columns still resolve to the current one.
+        for key in &clause.order {
+            if let BoundExpr::UnqualifiedColumn { name } = &key.expr
+                && let Some(position) = relation.columns.iter().position(|column| column.name.eq_ignore_ascii_case(name))
+                && !identity.iter().any(|(existing, _)| *existing == position)
+                && let Some(value) = frame.get_name(name)
+            {
+                identity.push((position, value));
+            }
+        }
         // The whole relation row identifies the current row when there is no MATCHBY. Identical
         // rows still match more than one entry, and taking the first would give both the same
         // successor: report the ambiguity instead.
