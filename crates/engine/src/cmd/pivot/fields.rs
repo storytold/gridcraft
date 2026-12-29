@@ -589,7 +589,8 @@ pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {
             if n.is_empty() {
                 return Err(other("The name isn't valid."));
             }
-            if src.col(n).is_some() {
+            // Exact header match: `Source::col` trims, which would reject "Sales " beside "Sales".
+            if src.headers.iter().any(|h| h.eq_ignore_ascii_case(n)) {
                 return Err(other("PivotTable field name already exists."));
             }
             if pt.values.iter().enumerate().any(|(j, x)| j != i && x.name.eq_ignore_ascii_case(n)) {
