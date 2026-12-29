@@ -132,7 +132,7 @@ pub(crate) struct PagePaintInput<'a> {
     pub(crate) tokens: &'a Tokens,
 }
 
-pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache) -> Vec<grid::PaneQuad> {
+pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache, label_hit: &mut grid::LabelHit) -> Vec<grid::PaneQuad> {
     let PagePaintInput { app, painter: p, geo, workbook: wb, sheet_index: si, sheet: sh, selection: sel, outline, tokens: t } = input;
     let mut quads = Vec::new();
     let Some(pg) = geo.paper.clone() else { return quads };
@@ -172,8 +172,10 @@ pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache) -> Vec<gr
             rows,
             cols,
             cf,
+            label_hit,
             tokens: t,
             active_row,
+            sparks: crate::sparkcache::Sparks::of(app, wb),
         });
         if !pg.is_data_page(i, j) {
             // "Click to add data" pages: faded until something is typed there.

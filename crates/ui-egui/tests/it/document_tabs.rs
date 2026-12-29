@@ -168,3 +168,28 @@ fn the_strip_scrolls_away_from_the_active_tab_and_stays_there() {
     h.run_steps(30);
     assert!(first(&h).left() >= 0.0, "the strip is not snapped back to the active tab");
 }
+
+#[test]
+fn a_tab_with_unsaved_changes_says_so() {
+    let mut h = books(2);
+    let described = |h: &Harness, title: &str| h.get_by_role_and_label(Role::Tab, title).accesskit_node().description();
+    assert_eq!(described(&h, "Book2"), None);
+    h.state_mut().run_or_alert("cell.set", json!({"cell": "A1", "input": "x"}));
+    h.run_steps(8);
+    assert!(described(&h, "Book2").is_some(), "the edited workbook");
+    assert_eq!(described(&h, "Book1"), None);
+}
+
+#[test]
+fn an_open_popup_moves_with_the_grid_when_the_strip_appears() {
+    let mut h = books(1);
+    let first = h.state().session.active_window();
+    let at = h.state().grid.rect.map(|r| r.min + egui::vec2(40.0, 40.0)).unwrap();
+    h.state_mut().grid.context_menu = Some(at);
+    h.state_mut().run_or_alert("file.new", json!({}));
+    h.run_steps(8);
+    h.state_mut().run_or_alert("window.activate", json!({"window": first}));
+    h.run_steps(8);
+    let moved = h.state().grid.context_menu.unwrap();
+    assert!(moved.y > at.y, "the strip pushed the grid down: {moved:?} vs {at:?}");
+}

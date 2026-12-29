@@ -96,10 +96,74 @@ fn dragged_share(x: f32, bar: (f32, f32), right: f32) -> f32 {
     ((x - left) / width).clamp(min, max)
 }
 
+/// The last rendered splitter's inputs, associated with the workbook it was drawn for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TabStripLayout {
+    document: u64,
+    bar: (f32, f32),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TabStripRatioRequest {
+    window: u64,
+    document: u64,
+    activation: u64,
+    ratio: f32,
+}
+
+fn active_tab_strip_layout(app: &SheetApp) -> Option<TabStripLayout> {
+    let layout = app.grid.tab_strip_layout?;
+    let doc = app.session.active()?;
+    (layout.document == doc.uid && doc.wb.view.show_sheet_tabs && doc.wb.view.show_horizontal_scroll && app.backstage.is_none()).then_some(layout)
+}
+
+pub(crate) fn tab_strip_ratio(app: &SheetApp) -> Option<f32> {
+    let layout = active_tab_strip_layout(app)?;
+    let split = app.grid.tab_split?;
+    let (left, width) = layout.bar;
+    Some(((split.left() - left) / width).clamp(0.0, 1.0))
+}
+
+pub(crate) fn set_tab_strip_ratio(app: &mut SheetApp, ratio: f64) -> Result<(), &'static str> {
+    let layout = active_tab_strip_layout(app).ok_or("the active workbook has no rendered tab strip splitter")?;
+    let window = app.session.active_window().ok_or("there is no active window")?;
+    app.tab_strip_ratio_request = Some(TabStripRatioRequest {
+        window,
+        document: layout.document,
+        activation: app.session.window_activation_stamp(),
+        ratio: ratio.clamp(0.0, 1.0) as f32,
+    });
+    Ok(())
+}
+
+/// The tabs are drawn before the grid. Only after both have laid out do they describe the same frame.
+pub(crate) fn apply_tab_strip_ratio(app: &mut SheetApp, ctx: &egui::Context) {
+    let Some(request) = app.tab_strip_ratio_request else { return };
+    if request.activation != app.session.window_activation_stamp()
+        || !app.session.window(request.window).is_some_and(|w| w.doc_uid == request.document && !w.hidden)
+    {
+        app.tab_strip_ratio_request = None;
+        return;
+    }
+    // Native viewports temporarily enter each window as they draw. Wait for the target's pass.
+    if app.session.active_window() != Some(request.window) {
+        return;
+    }
+    let Some(layout) = active_tab_strip_layout(app).filter(|layout| layout.document == request.document) else { return };
+    let Some(grid) = app.grid.rect else { return };
+    app.tab_strip_ratio_request = None;
+    let (left, width) = layout.bar;
+    let right = grid.right().min(left + width);
+    let share = dragged_share(left + width * request.ratio, layout.bar, right);
+    app.grid.tab_shares.insert(layout.document, share);
+    ctx.request_repaint();
+}
+
 /// The handle at the left edge of the horizontal scrollbar: dragging it gives the sheet tabs more
 /// or less of the bar, as in Excel, for the workbook `uid`.
 fn tab_split_handle(app: &mut SheetApp, ui: &mut Ui, split: Rect, bar: (f32, f32), right: f32, uid: u64, t: &Tokens) {
     app.grid.tab_split = Some(split);
+    app.grid.tab_strip_layout = (bar.1.is_finite() && bar.1 > 0.0).then_some(TabStripLayout { document: uid, bar });
     let resp = ui.interact(split, ui.scope_id().with("tab_split"), Sense::drag());
     let name = app.ui.language.tr("Split tabs");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
@@ -124,6 +188,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
     // Only the controls drawn this frame have a rectangle: a hidden one keeps no stale geometry.
     app.grid.hscroll = None;
     app.grid.tab_split = None;
+    app.grid.tab_strip_layout = None;
     // File › Options › Advanced › Display options for this workbook (#3101): with neither the
     // sheet tabs nor the horizontal scroll bar, the bar isn't there at all.
     let view = app.session.active().map(|d| d.wb.view).unwrap_or_default();
@@ -481,6 +546,14 @@ pub fn document_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     ui.painter().rect_filled(tab, 4.0, t.hover);
                                 }
                                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, is_active, title.as_str()));
+                                // The dot that marks unsaved changes is only paint: say it too.
+                                if dirty {
+                                    let unsaved = app.ui.language.tr("Unsaved changes");
+                                    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(unsaved));
+                                }
+                                if resp.has_focus() {
+                                    ui.painter().rect_stroke(tab.shrink(1.0), 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
+                                }
                                 // The title leaves room for the close button and is cut with an ellipsis.
                                 let mut job =
                                     egui::text::LayoutJob::simple_singleline(title.clone(), font, if is_active { t.accent } else { t.text });
@@ -499,13 +572,16 @@ pub fn document_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                 let close_name = app.ui.language.tr("Close");
                                 let close_resp = ui.interact(close_rect, resp.id.with("close"), Sense::click());
                                 close_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, close_name));
-                                if dirty && !resp.hovered() && !close_resp.hovered() {
+                                if dirty && !resp.hovered() && !close_resp.hovered() && !close_resp.has_focus() {
                                     ui.painter().circle_filled(close_rect.center(), 4.0, t.text_dim);
                                 } else {
                                     if close_resp.hovered() {
                                         ui.painter().rect_filled(close_rect, 3.0, t.pressed);
                                     }
                                     icons::paint(ui.painter(), close_rect.shrink(3.0), Icon::Close, t.text_dim);
+                                }
+                                if close_resp.has_focus() {
+                                    ui.painter().rect_stroke(close_rect, 3.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
                                 }
                                 let close_resp = close_resp.on_hover_text(close_name);
                                 if close_resp.clicked() || resp.middle_clicked() {
