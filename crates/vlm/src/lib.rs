@@ -162,6 +162,10 @@ impl VlmMath {
     #[allow(clippy::disallowed_methods)]
     fn recognize_with_budget(&self, ink: &InkRaster, budget: Option<Duration>) -> Result<String, MathRecognizeError> {
         let started = web_time::Instant::now();
+        // An exhausted budget stops here: no verification, no encoding, nothing sent.
+        if budget.is_some_and(|budget| budget.is_zero()) {
+            return Err(MathRecognizeError::Refused("the macro deadline expired before the handwriting could be sent".into()));
+        }
         let status = self.verify();
         if !status.ready {
             return Err(MathRecognizeError::ModelNotReady { folder: status.folder_display(), problem: status.problem_text() });

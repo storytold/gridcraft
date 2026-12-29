@@ -61,6 +61,21 @@ fn draw_ink(session: &mut Session) -> u32 {
 }
 
 #[test]
+fn a_prepared_job_is_refused_after_its_sheet_is_replaced() {
+    let mut session = workbook();
+    session.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    let id = draw_ink(&mut session);
+    install_fake(&mut session, "x + y");
+    let job = session.prepare_ink_math(&json!({"id": id})).unwrap();
+    // A replacement sheet with the same name and index is a different sheet.
+    session.execute("home.deleteSheet", json!({"sheet": "Sheet1"})).unwrap();
+    session.execute("home.insertSheet", json!({"name": "Sheet1", "before": 0})).unwrap();
+    session.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let err = session.apply_ink_math(&job, "x + y").unwrap_err().to_string();
+    assert!(err.contains("cancelled"), "{err}");
+}
+
+#[test]
 fn applying_a_prepared_job_refuses_an_ink_stroke_that_moved() {
     let mut session = workbook();
     let id = draw_ink(&mut session);

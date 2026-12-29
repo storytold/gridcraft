@@ -285,11 +285,13 @@ impl Session {
         let d = self.doc()?;
         let sheet = d.wb.active_sheet();
         let sheet_name = d.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default();
+        let sheet_uid = d.wb.sheet(sheet).map(|sh| sh.uid.get()).unwrap_or_default();
         Ok(ink_math::InkMathJob {
             raster,
             doc: d.uid,
             sheet,
             sheet_name,
+            sheet_uid,
             selection: d.selection.clone(),
             ink_id: source.id,
             stroke: source.points.clone(),
@@ -304,12 +306,18 @@ impl Session {
     pub fn apply_ink_math(&mut self, job: &ink_math::InkMathJob, latex: &str) -> Result<Json> {
         const CMD: &str = "draw.inkToMath";
         self.ink_math_admitted()?;
-        let (doc, sheet, sheet_name, selection) = {
+        let (doc, sheet, sheet_name, sheet_uid, selection) = {
             let d = self.doc()?;
             let sheet = d.wb.active_sheet();
-            (d.uid, sheet, d.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default(), d.selection.clone())
+            (
+                d.uid,
+                sheet,
+                d.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default(),
+                d.wb.sheet(sheet).map(|sh| sh.uid.get()).unwrap_or_default(),
+                d.selection.clone(),
+            )
         };
-        if doc != job.doc || sheet != job.sheet || sheet_name != job.sheet_name || selection != job.selection {
+        if doc != job.doc || sheet != job.sheet || sheet_name != job.sheet_name || sheet_uid != job.sheet_uid || selection != job.selection {
             return Err(EngineError::Other("Ink to Math was cancelled because the active workbook, sheet or selection changed".into()));
         }
         if let Some(ink) = job.ink_id {

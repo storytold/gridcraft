@@ -256,6 +256,9 @@ pub(crate) struct MathPending {
     pub(crate) job: gridcraft_engine::ink_math::InkMathJob,
     pub(crate) rx: std::sync::mpsc::Receiver<Result<String, gridcraft_engine::ink_math::MathRecognizeError>>,
     pub(crate) selected_ink: Option<u32>,
+    /// The agent folders the click came from, so the applied edit stays the agent's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_roots: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
 }
 
 pub struct SheetApp {

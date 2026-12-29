@@ -462,6 +462,7 @@ mod tests {
 
         app.select_object_id(Some(first));
         app.run_or_alert("draw.inkToMath", json!({}));
+        finish_math(&mut app);
         let shapes = sheet_shapes(&app);
         assert_eq!(shapes.len(), 3);
         assert!(shapes.iter().any(|s| s.id == last && s.kind == ShapeKind::Ink), "the last stroke is untouched");
@@ -487,6 +488,7 @@ mod tests {
         // recognition error and must be shown, not swallowed as a model-panel readiness error.
         app.session.set_math_recognizer(Some(std::sync::Arc::new(FakeMath(Err("but this build has no local handwriting math recognizer")))));
         app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        finish_math(&mut app);
         let message = app.message.as_ref().expect("the recognizer refusal is shown").1.clone();
         assert!(message.contains("couldn't read the ink"), "{message}");
     }
@@ -519,6 +521,7 @@ mod tests {
 
         app.session.set_math_recognizer(Some(std::sync::Arc::new(NotReady)));
         app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        finish_math(&mut app);
         let d = app.dialog.as_ref().expect("the updated panel is open");
         assert_eq!(d.values.get("folder").and_then(|v| v.as_str()), Some("/models/qwen3-vl"));
         assert_eq!(d.values.get("reason").and_then(|v| v.as_str()), Some("HTTP 500 from local server"));

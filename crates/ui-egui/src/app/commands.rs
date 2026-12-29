@@ -170,13 +170,13 @@ impl SheetApp {
         if id == "draw.inkToMath"
             && params.get("id").is_some_and(|v| !v.is_null())
             && params.get("points").is_none_or(Json::is_null)
-            && self.services.math_recognizer.is_some()
+            && self.session.math_recognizer().is_some()
         {
             if self.math_pending.is_some() {
                 self.alert(self.ui.language.tr("Ink to Math is already running.").to_string());
                 return;
             }
-            let Some(recognizer) = self.services.math_recognizer.clone() else { return };
+            let Some(recognizer) = self.session.math_recognizer().cloned() else { return };
             match self.session.prepare_ink_math(&params) {
                 Ok(job) => {
                     let raster = job.raster().clone();
@@ -195,7 +195,9 @@ impl SheetApp {
                         };
                         let _ = tx.send(result);
                     });
-                    self.math_pending = Some(crate::MathPending { job, rx, selected_ink: self.selected_ink() });
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let agent_roots = self.agent_input.clone();
+                    self.math_pending = Some(crate::MathPending { job, rx, selected_ink: self.selected_ink(), agent_roots });
                     return;
                 }
                 Err(error) => {
@@ -283,8 +285,25 @@ impl SheetApp {
                     self.alert("Ink to Math was cancelled because the selection changed".into());
                     return;
                 }
-                match self.session.apply_ink_math(&pending.job, &latex) {
-                    Ok(_) => self.after_engine(),
+                // An agent's click keeps its write restrictions: the edit runs inside the agent's
+                // folders and stays the agent's change for AutoSave.
+                #[cfg(not(target_arch = "wasm32"))]
+                let applied = match pending.agent_roots.clone() {
+                    Some(roots) => gridcraft_engine::file_access::confine(Some(&roots), || self.session.apply_ink_math(&pending.job, &latex)),
+                    None => self.session.apply_ink_math(&pending.job, &latex),
+                };
+                #[cfg(target_arch = "wasm32")]
+                let applied = self.session.apply_ink_math(&pending.job, &latex);
+                match applied {
+                    Ok(_) => {
+                        self.after_engine();
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(roots) = pending.agent_roots.clone()
+                            && let Some(doc) = self.session.active().map(|d| d.uid)
+                        {
+                            self.agent_changed.insert(doc, roots);
+                        }
+                    }
                     Err(error) => self.show_command_error("draw.inkToMath", command_error(error)),
                 }
             }

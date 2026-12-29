@@ -47,6 +47,9 @@ pub struct InkMathJob {
     pub(crate) doc: u64,
     pub(crate) sheet: usize,
     pub(crate) sheet_name: String,
+    /// The sheet's stable identity while the app runs, so a replacement sheet cannot take a
+    /// prepared job.
+    pub(crate) sheet_uid: u64,
     pub(crate) selection: crate::Selection,
     pub(crate) ink_id: Option<u32>,
     /// The stroke's points as they were prepared, so the applied result cannot land on a
