@@ -14,8 +14,6 @@
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, SQRT_2};
 
-use crate::ast::Literal;
-
 use super::super::support::{args as make_args, eval_all, frame_for_at, table_fingerprint};
 use super::*;
 
@@ -90,17 +88,28 @@ fn decimal(name: &str, value: f64) -> Result<Scalar, EvalError> {
     if value.is_finite() { Ok(Scalar::Decimal(value)) } else { Err(EvalError::new(format!("{name} produced a non-finite result"))) }
 }
 
-/// Recognizes the optional `const` argument of `LINEST`/`LINESTX` (`TRUE`, `FALSE`, `TRUE()`,
-/// `FALSE()`). Anything else is an X expression/column.
-fn const_flag(expr: &BoundExpr) -> Option<bool> {
-    match expr {
-        BoundExpr::Literal(Literal::Boolean(value)) => Some(*value),
-        BoundExpr::Call { spec, args } if args.is_empty() => match spec.name.to_ascii_uppercase().as_str() {
-            "TRUE" => Some(true),
-            "FALSE" => Some(false),
-            _ => None,
-        },
+/// Recognizes the optional `const` argument of `LINEST`/`LINESTX`: a constant Boolean expression
+/// (`TRUE`, `FALSE`, `TRUE()`, `FALSE()`, `NOT(TRUE())`, ...). Anything referencing a column,
+/// measure or table is an X expression/column.
+fn const_flag(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context) -> Option<bool> {
+    if !is_constant_expr(expr) {
+        return None;
+    }
+    match ev.eval(expr, ctx) {
+        Ok(Scalar::Boolean(value)) => Some(value),
         _ => None,
+    }
+}
+
+/// Whether the expression is made only of literals and pure calls/unary/binary operators: a
+/// candidate for the optional `const` argument instead of an X expression.
+fn is_constant_expr(expr: &BoundExpr) -> bool {
+    match expr {
+        BoundExpr::Literal(_) => true,
+        BoundExpr::Unary { expr, .. } => is_constant_expr(expr),
+        BoundExpr::Binary { left, right, .. } => is_constant_expr(left) && is_constant_expr(right),
+        BoundExpr::Call { args, .. } => args.iter().all(is_constant_expr),
+        _ => false,
     }
 }
 
@@ -801,7 +810,7 @@ fn linest(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     let mut end = args.len();
     let mut constant = true;
     if args.len() > 2
-        && let Some(value) = args.last().and_then(const_flag)
+        && let Some(value) = args.last().and_then(|expr| const_flag(ev, expr, ctx))
     {
         constant = value;
         end -= 1;
@@ -809,15 +818,29 @@ fn linest(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     let mut table_index = None;
     let mut columns = Vec::with_capacity(end);
     for arg in &args[..end] {
-        let BoundExpr::Column { table, column } = arg else {
-            return Err(domain(name, "every argument must be a column reference"));
+        let (table, column) = match arg {
+            BoundExpr::Column { table, column } => (*table, *column),
+            BoundExpr::UnqualifiedColumn { name: column_name } => {
+                let candidates: Vec<(usize, usize)> = ev
+                    .model()
+                    .tables_with_column(column_name)
+                    .into_iter()
+                    .filter_map(|table| ev.model().column_index(table, column_name).map(|column| (table, column)))
+                    .collect();
+                match candidates.as_slice() {
+                    [(table, column)] => (*table, *column),
+                    [] => return Err(domain(name, "every argument must be a column reference")),
+                    _ => return Err(domain(name, "an unqualified column reference is ambiguous; qualify it with its table")),
+                }
+            }
+            _ => return Err(domain(name, "every argument must be a column reference")),
         };
         match table_index {
-            None => table_index = Some(*table),
-            Some(existing) if existing == *table => {}
+            None => table_index = Some(table),
+            Some(existing) if existing == table => {}
             Some(_) => return Err(domain(name, "all column references must come from the same table")),
         }
-        columns.push(*column);
+        columns.push(column);
     }
     if columns.len() < 2 {
         return Err(domain(name, "at least one X column is required"));
@@ -859,7 +882,7 @@ fn linestx(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     let mut end = args.len();
     let mut constant = true;
     if args.len() > 3
-        && let Some(value) = args.last().and_then(const_flag)
+        && let Some(value) = args.last().and_then(|expr| const_flag(ev, expr, ctx))
     {
         constant = value;
         end -= 1;

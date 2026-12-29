@@ -1315,6 +1315,18 @@ impl FilterContext {
         self.sibling_columns.remove(&target);
     }
 
+    /// Replaces a column's filter without dropping its sibling provenance: a filter argument that
+    /// already restricted this column in the same call stays a sibling restriction, so a plain
+    /// correlation check does not treat it as inherited and remove it.
+    pub(crate) fn set_sibling_filter(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
+        let target = (table, column);
+        let sibling = self.sibling_columns.contains(&target);
+        self.set(table, column, values);
+        if sibling {
+            self.sibling_columns.insert(target);
+        }
+    }
+
     pub fn remove_table(&mut self, table: usize) {
         let dropped: Vec<(usize, usize)> = self.membership.keys().copied().filter(|(key_table, _)| *key_table == table).collect();
         for key in dropped {
@@ -5169,6 +5181,8 @@ impl<'a> Evaluator<'a> {
             return result;
         }
         let mut any_link = false;
+        let visible = self.filtered_row_ids(*table, &ctx.filters);
+        let mut fallback: Option<Scalar> = None;
         for (index, relationship) in self.model.relationships.iter().enumerate() {
             if !self.lookup_relationship_allowed(&ctx.filters, frame_table, *table, index) {
                 continue;
@@ -5180,12 +5194,11 @@ impl<'a> Evaluator<'a> {
                 let from_col = self.model.column_index(frame_table, &relationship.from_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let to_col = self.model.column_index(*table, &relationship.to_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let key = frame.get(from_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
-                // `RELATED` reads the dimension row the current row's key names; a filter on the
-                // dimension table does not hide that row. The comparison folds text and numeric
-                // variants exactly like the relationship index, so both paths agree.
+                // The comparison folds text and numeric variants exactly like the relationship
+                // index, so both paths agree.
                 let lookup = relationship_key(&key);
                 let related = self.model.tables.get(*table).ok_or_else(|| EvalError::new("table is out of range"))?;
-                for row in &related.rows {
+                for (row_index, row) in related.rows.iter().enumerate() {
                     let Some(value) = row.get(to_col) else { continue };
                     let key = relationship_key(value);
                     // A NaN key has no ordering and never joins, so it is never a matching key.
@@ -5194,13 +5207,22 @@ impl<'a> Evaluator<'a> {
                     }
                     // The matched row can be shorter than the table's column list: the cell the
                     // column names is then blank, as the padded row reports.
-                    return Ok(row.get(*column).cloned().unwrap_or(Scalar::Blank));
+                    let cell = row.get(*column).cloned().unwrap_or(Scalar::Blank);
+                    // Prefer a visible row like the relationship-index path; the first matching
+                    // row stays as the fallback when a dimension filter hides every link's row.
+                    if visible.as_ref().is_none_or(|rows| rows.binary_search(&row_index).is_ok()) {
+                        return Ok(cell);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(cell);
+                    }
+                    break;
                 }
                 // Continue to the next eligible link instead of returning BLANK on the first miss.
             }
         }
         if any_link {
-            return Ok(Scalar::Blank);
+            return Ok(fallback.unwrap_or(Scalar::Blank));
         }
         Err(EvalError::new("no active relationship for RELATED"))
     }

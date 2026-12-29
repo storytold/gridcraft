@@ -106,6 +106,19 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
     // table-wide lineage. Use that identity first; only plain model tables fall back to a name
     // lookup within their lineage.
     let recorded_origins = table.origins.iter().any(Option::is_some);
+    // A derived column (no recorded origin) that a row cannot supply is unavailable for that row,
+    // so a lookup fails instead of falling through to an enclosing iterator's computed value.
+    let unavailable_columns: Vec<String> = if recorded_origins {
+        table
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| table.column_origin(*index).is_none() && row.get(*index).is_none())
+            .map(|(_, column)| column.name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let model_columns: Vec<Option<(usize, usize)>> = table
         .columns
         .iter()
@@ -144,7 +157,7 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
             .and_then(|position| table.row_cleared_filters.as_ref().and_then(|rows| rows.get(position)).cloned())
             .unwrap_or_else(|| table.cleared_filters.clone()),
         iterated_table: None,
-        unavailable_columns: Vec::new(),
+        unavailable_columns,
     }
 }
 

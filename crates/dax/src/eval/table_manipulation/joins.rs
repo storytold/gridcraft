@@ -278,8 +278,12 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
             }
         }
     }
+    // When every emitted row carries exactly the first table's removal provenance, keep it
+    // table-wide: a million generated rows must not each clone the same removal list.
+    let uniform_provenance = left.row_cleared_filters.is_none()
+        && evaluated.iter().all(|entry| entry.right_row_cleared.is_none() && entry.right_cleared.iter().all(|pair| left_cleared.contains(pair)));
     let mut rows = Vec::with_capacity(output_rows);
-    let mut row_cleared: Vec<Vec<(usize, usize)>> = Vec::with_capacity(output_rows);
+    let mut row_cleared: Vec<Vec<(usize, usize)>> = Vec::new();
     for (position, entry) in evaluated.into_iter().enumerate() {
         let GeneratedEntry { left_row, right_rows, right_cleared, right_row_cleared } = entry;
         // The left row and the right table evaluated for that row can each have removed filters:
@@ -287,36 +291,52 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         let left_base = left.row_cleared_filters.as_ref().and_then(|rows| rows.get(position).cloned()).unwrap_or_else(|| left_cleared.clone());
         if right_rows.is_empty() {
             if keep_empty {
-                let mut combined = left_base;
-                for pair in right_cleared {
-                    if !combined.contains(&pair) {
-                        combined.push(pair);
-                    }
-                }
                 let mut row = left_row;
                 row.extend(vec![Scalar::Blank; fill]);
+                if !uniform_provenance {
+                    let mut combined = left_base;
+                    for pair in right_cleared {
+                        if !combined.contains(&pair) {
+                            combined.push(pair);
+                        }
+                    }
+                    charge_provenance(&mut output_bytes, &combined)?;
+                    row_cleared.push(combined);
+                }
                 rows.push(row);
-                row_cleared.push(combined);
             }
             continue;
         }
         for (right_position, right_row) in right_rows.into_iter().enumerate() {
-            let mut combined = left_base.clone();
-            let right_specific =
-                right_row_cleared.as_ref().and_then(|cleared| cleared.get(right_position)).cloned().unwrap_or_else(|| right_cleared.clone());
-            for pair in right_specific {
-                if !combined.contains(&pair) {
-                    combined.push(pair);
-                }
-            }
             let mut row = left_row.clone();
             row.extend(right_row);
+            if !uniform_provenance {
+                let mut combined = left_base.clone();
+                let right_specific =
+                    right_row_cleared.as_ref().and_then(|cleared| cleared.get(right_position)).cloned().unwrap_or_else(|| right_cleared.clone());
+                for pair in right_specific {
+                    if !combined.contains(&pair) {
+                        combined.push(pair);
+                    }
+                }
+                charge_provenance(&mut output_bytes, &combined)?;
+                row_cleared.push(combined);
+            }
             rows.push(row);
-            row_cleared.push(combined);
         }
     }
     let result = TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(union_cleared);
-    Ok(if per_row_cleared { result.with_row_cleared_filters(row_cleared) } else { result })
+    Ok(if !uniform_provenance && per_row_cleared { result.with_effective_row_cleared_filters(row_cleared) } else { result })
+}
+
+/// Charges retained per-row removal provenance against the generated-result byte ceiling before
+/// the list is pushed.
+fn charge_provenance(output_bytes: &mut usize, combined: &[(usize, usize)]) -> Result<(), EvalError> {
+    *output_bytes = output_bytes.saturating_add(combined.len().saturating_mul(16).saturating_add(std::mem::size_of::<Vec<(usize, usize)>>()));
+    if *output_bytes > MAX_GENERATED_BYTES {
+        return Err(EvalError::new("GENERATE result is too large to materialize"));
+    }
+    Ok(())
 }
 
 /// The raw `(start, end, increment)` of a series whose arguments are all Currency. An omitted

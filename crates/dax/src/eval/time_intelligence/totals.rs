@@ -97,7 +97,7 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
         Some(existing) => crate::value::fold_intersect(existing, &window),
         None => window.clone(),
     };
-    filters.set(dates.table, dates.column, keys);
+    filters.set_sibling_filter(dates.table, dates.column, keys);
     let mut replaced = transitioned_replaced;
     replaced.insert((dates.table, dates.column));
     for op in &filter_ops {
@@ -207,7 +207,7 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
         Some(existing) => crate::value::fold_intersect(existing, &boundary_keys),
         None => boundary_keys.clone(),
     };
-    filters.set(dates.table, dates.column, keys);
+    filters.set_sibling_filter(dates.table, dates.column, keys);
     let mut replaced = transitioned_replaced;
     replaced.insert((dates.table, dates.column));
     for op in &filter_ops {

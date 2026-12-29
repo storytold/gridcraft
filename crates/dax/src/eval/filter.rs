@@ -705,11 +705,28 @@ fn parent_partitions(
     if open.is_empty() {
         return None;
     }
-    let lineage = relation.lineage?;
+    let first_table = clause.partitions.get(open[0])?.0;
+    let lineage = match relation.lineage {
+        Some(lineage) => lineage,
+        None => {
+            // An origin-preserving relation without table lineage (a CROSSJOIN over ALL(table),
+            // say) still names its parent table through the recorded column origins.
+            let recorded =
+                (0..relation.columns.len()).any(|index| relation.column_origin(index).is_some_and(|(origin_table, _)| origin_table == first_table));
+            if !recorded {
+                return None;
+            }
+            first_table
+        }
+    };
+    let derived = relation.lineage.is_none();
     let mut columns = Vec::with_capacity(open.len());
     for index in open {
         let (table, column) = *clause.partitions.get(*index)?;
         if table != lineage {
+            return None;
+        }
+        if derived && !(0..relation.columns.len()).any(|position| relation.column_origin(position) == Some((lineage, column))) {
             return None;
         }
         columns.push(column);
@@ -1148,8 +1165,23 @@ fn anchor_positions(
         let identity: Vec<(usize, Scalar)> = pinned.iter().map(|(_, value, position)| (*position, value.clone())).collect();
         return Ok(indexed_match(&index, &identity)?.into_iter().collect());
     }
-    let Some(lineage) = relation.lineage else {
-        return Err(EvalError::new("the window function needs a row context that identifies the current row"));
+    let lineage = match relation.lineage {
+        Some(lineage) => lineage,
+        None => {
+            // An origin-preserving relation without table lineage (a CROSSJOIN over ALL(table),
+            // say) still names its parent table through the identity columns' recorded origins.
+            let table = open
+                .first()
+                .map(|((table, _), _)| *table)
+                .ok_or_else(|| EvalError::new("the window function needs a row context that identifies the current row"))?;
+            let recorded = open
+                .iter()
+                .all(|((table, column), _)| (0..relation.columns.len()).any(|position| relation.column_origin(position) == Some((*table, *column))));
+            if !recorded {
+                return Err(EvalError::new("the window function needs a row context that identifies the current row"));
+            }
+            table
+        }
     };
     if open.iter().any(|((table, _), _)| *table != lineage) {
         return Err(EvalError::new("the window function needs a row context that identifies the current row"));
@@ -1333,6 +1365,11 @@ fn relation_position(ev: &Evaluator<'_>, relation: &TableValue, table: usize, co
     // identity first; only projections without explicit origins fall back to the column name.
     if let Some(position) = (0..relation.columns.len()).find(|&index| relation.column_origin(index) == Some((table, column))) {
         return Ok(position);
+    }
+    // A relation with recorded model origins (or a known other lineage) does not substitute
+    // another model column by name: the requested column must be present under its own origin.
+    if relation.origins.iter().any(Option::is_some) || relation.lineage.is_some_and(|lineage| lineage != table) {
+        return Err(EvalError::new("window column is not part of the relation"));
     }
     let name = ev
         .model()

@@ -2013,9 +2013,18 @@ impl LineageBase {
 }
 
 /// Whether a table has a virtual all-BLANK row because an active relationship's many side has a
-/// visible key that matches no physical row of this dimension table.
+/// visible key that matches no physical row of this dimension table, directly or through a chain
+/// of many-side tables that themselves carry a virtual all-BLANK row.
 fn table_has_virtual_blank(ev: &Evaluator<'_>, table: usize, filters: &FilterContext) -> bool {
+    table_has_virtual_blank_inner(ev, table, filters, &mut BTreeSet::new())
+}
+
+fn table_has_virtual_blank_inner(ev: &Evaluator<'_>, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> bool {
+    if !visited.insert(table) {
+        return false;
+    }
     let model = ev.model();
+    let mut found = false;
     for (index, relationship) in model.relationships.iter().enumerate() {
         let flow = filters
             .relationships
@@ -2041,10 +2050,18 @@ fn table_has_virtual_blank(ev: &Evaluator<'_>, table: usize, filters: &FilterCon
                 !crate::value::is_nan_key(&key) && !target_keys.contains(&key)
             })
         }) {
-            return true;
+            found = true;
+            break;
+        }
+        // A virtual all-BLANK row inherited from further down the chain has a BLANK foreign key;
+        // it reaches this dimension only when no physical row carries that BLANK key.
+        if table_has_virtual_blank_inner(ev, from, filters, visited) && !target_keys.contains(&ScalarKey::Blank) {
+            found = true;
+            break;
         }
     }
-    false
+    visited.remove(&table);
+    found
 }
 
 fn column_domain(ev: &Evaluator<'_>, column: &ColumnRef, filters: &FilterContext) -> Vec<Scalar> {

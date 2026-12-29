@@ -940,13 +940,39 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     };
     let lowest = start.max(0);
     let highest = end.min(axis.rows.len() as i64 - 1);
-    let (rows, source_positions) = if lowest > highest {
-        (Vec::new(), Vec::new())
-    } else {
-        let range = lowest as usize..=highest as usize;
-        (axis.rows[range.clone()].to_vec(), axis.source_positions[range].to_vec())
-    };
-    Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table).with_row_positions(source_positions, axis.model_fingerprint, axis.rows.len()))
+    let positions: Vec<usize> = if lowest > highest { Vec::new() } else { (lowest as usize..=highest as usize).collect() };
+    let source_positions: Vec<usize> = positions.iter().filter_map(|&position| axis.source_positions.get(position).copied()).collect();
+    if axis.extra_columns.is_empty() {
+        let rows: Vec<Vec<Scalar>> = positions.iter().filter_map(|&position| axis.rows.get(position).cloned()).collect();
+        return Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table).with_row_positions(
+            source_positions,
+            axis.model_fingerprint,
+            axis.rows.len(),
+        ));
+    }
+    // The aligned computed columns travel with the RANGE rows so a visual calculation over the
+    // range reads the navigated row's computed value, not the caller's. A row the axis cannot
+    // supply omits the cells, which marks those columns unavailable for the row.
+    let mut columns = axis.columns.clone();
+    columns.extend(axis.extra_columns.iter().map(|name| TableColumn { name: name.clone() }));
+    let mut origins: Vec<Option<(usize, usize)>> = (0..axis.columns.len()).map(|index| Some((axis.table, index))).collect();
+    origins.extend(axis.extra_columns.iter().map(|_| None));
+    let rows: Vec<Vec<Scalar>> = positions
+        .iter()
+        .filter_map(|&position| {
+            let row = axis.rows.get(position)?;
+            let mut combined = row.clone();
+            if let Some(Some(extra)) = axis.extra_rows.get(position) {
+                combined.extend(extra.iter().cloned());
+            }
+            Some(combined)
+        })
+        .collect();
+    Ok(TableValue::new(columns, rows).with_lineage(axis.table).with_column_origins(origins).with_row_positions(
+        source_positions,
+        axis.model_fingerprint,
+        axis.rows.len(),
+    ))
 }
 
 pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
