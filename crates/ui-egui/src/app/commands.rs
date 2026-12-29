@@ -777,6 +777,66 @@ impl From<String> for CommandError {
 mod tests {
     use super::*;
 
+    struct Blocking {
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl gridcraft_engine::ink_math::MathRecognizer for Blocking {
+        fn model_name(&self) -> String {
+            "Blocking".into()
+        }
+        fn status(&self) -> gridcraft_engine::ink_math::MathModelStatus {
+            gridcraft_engine::ink_math::MathModelStatus::ready("Blocking", None)
+        }
+        fn recognize(&self, _ink: &gridcraft_engine::ink_math::InkRaster) -> Result<String, gridcraft_engine::ink_math::MathRecognizeError> {
+            let _ = self.entered.send(());
+            self.release
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv()
+                .map_err(|_| gridcraft_engine::ink_math::MathRecognizeError::Refused("released".into()))?;
+            Ok("x + y".into())
+        }
+    }
+
+    #[test]
+    fn a_human_worker_edit_landing_during_queued_agent_input_refreshes_the_agent_snapshot() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let ink =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let services = crate::services::Services {
+            math_recognizer: Some(std::sync::Arc::new(Blocking { entered: entered_tx, release: std::sync::Mutex::new(release_rx) })),
+            ..Default::default()
+        };
+        let mut app = SheetApp::new(session, services);
+        app.select_object_id(Some(ink));
+        let doc = app.session.active().unwrap().uid;
+        let stale = 999_u64;
+        app.agent_seen = vec![(stale, app.session.documents()[0].wb.clone())];
+
+        // A person starts the conversion (no agent input yet).
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("worker entered recognition");
+
+        // Agent input is queued while the worker is still running.
+        app.agent_input = Some(gridcraft_engine::file_access::AutomationRoots::none());
+        release_tx.send(()).unwrap();
+        for _ in 0..600 {
+            app.poll_math_pending();
+            if app.math_pending.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.math_pending.is_none(), "worker finished");
+        assert!(app.agent_seen.iter().all(|(uid, _)| *uid != stale), "the person's worker edit is not an agent change");
+        assert!(!app.agent_changed.contains_key(&doc), "AutoSave does not confine the person's edit to agent folders");
+    }
+
     #[test]
     fn a_persons_ink_to_math_edit_refreshes_the_agent_snapshot() {
         let mut session = gridcraft_engine::Session::new();

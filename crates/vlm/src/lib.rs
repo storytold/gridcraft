@@ -462,8 +462,6 @@ mod tests {
 
     #[test]
     fn recognize_rechecks_model_files_after_an_earlier_ready_status() {
-        use std::sync::atomic::Ordering;
-
         let _guard = port_guard();
         let bytes = b"model bytes";
         let manifest = craft_ai_vlm::ModelManifest {
@@ -501,12 +499,20 @@ mod tests {
         let MathRecognizeError::Refused(message) = tiny else { panic!("{tiny:?}") };
         assert!(message.contains("deadline"), "{message}");
 
-        // Removing a file between status() and a direct recognize() must not be missed.
+        // Drain the connections the readiness probes above left queued on the listener.
+        listener.set_nonblocking(true).expect("nonblocking listener");
+        while listener.accept().is_ok() {}
+
+        // Removing a file between status() and a direct recognize() must not be missed, and no
+        // image may reach the server: a real connection attempt would show up on the listener.
         std::fs::remove_file(dir.join("model.gguf")).expect("remove model file");
         let error = vlm.recognize(&InkRaster { width: 8, height: 8, luma: vec![255; 64] }).expect_err("the model is now incomplete");
         let MathRecognizeError::ModelNotReady { problem, .. } = error else { panic!("{error:?}") };
         assert!(problem.contains("missing"), "{problem}");
-        assert_eq!(client.calls.load(Ordering::SeqCst), 0, "no image reaches the server once the files are gone");
+        assert!(
+            matches!(&listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+            "no image request reaches the server once the files are gone"
+        );
         drop(listener);
         let _ = std::fs::remove_dir_all(&root);
     }
