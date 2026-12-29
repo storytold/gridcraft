@@ -2412,14 +2412,40 @@ fn power_pivot_column_names(model: &Json, table: &str) -> Vec<String> {
 fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t: &theme::Tokens) {
     let model = d.values.get("model").cloned().unwrap_or(Json::Null);
     let table_index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
-    let columns: Vec<String> = model
+    let table_name = model
         .get("tables")
         .and_then(Json::as_array)
         .and_then(|tables| tables.get(table_index))
-        .and_then(|table| table.get("columns"))
-        .and_then(Json::as_array)
-        .map(|columns| columns.iter().filter_map(|column| column.get("name")).filter_map(Json::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
+        .and_then(|table| table.get("name"))
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    let view_matches =
+        d.values.get("tableData").and_then(|data| data.get("table")).and_then(Json::as_str).is_some_and(|name| name.eq_ignore_ascii_case(table_name));
+    let (columns, column_indexes): (Vec<String>, Vec<i64>) = if view_matches {
+        let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
+        let columns: Vec<String> = data
+            .get("columns")
+            .and_then(Json::as_array)
+            .map(|cols| cols.iter().filter_map(Json::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        let indexes: Vec<i64> = data
+            .get("column_indexes")
+            .and_then(Json::as_array)
+            .map(|idx| idx.iter().enumerate().map(|(position, value)| value.as_i64().unwrap_or(position as i64)).collect())
+            .unwrap_or_else(|| (0..columns.len() as i64).collect());
+        (columns, indexes)
+    } else {
+        let columns: Vec<String> = model
+            .get("tables")
+            .and_then(Json::as_array)
+            .and_then(|tables| tables.get(table_index))
+            .and_then(|table| table.get("columns"))
+            .and_then(Json::as_array)
+            .map(|columns| columns.iter().filter_map(|column| column.get("name")).filter_map(Json::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        let indexes = (0..columns.len() as i64).collect();
+        (columns, indexes)
+    };
     let selected_name = d.values.get("column").and_then(Json::as_str).unwrap_or("").to_string();
     let selected_index = columns.iter().position(|column| column == &selected_name);
     let measure_name =
@@ -2502,7 +2528,7 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
     }
     if let Some(index) = chosen_column {
         let name = columns[index].clone();
-        d.values.insert("columnIndex".into(), json!(index));
+        d.values.insert("columnIndex".into(), json!(column_indexes.get(index).copied().unwrap_or(index as i64)));
         d.values.insert("column".into(), json!(name));
         d.values.insert("measureIndex".into(), json!(-1));
         d.values.insert("implicitMeasure".into(), json!(""));

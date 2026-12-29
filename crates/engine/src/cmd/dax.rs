@@ -652,11 +652,14 @@ fn iso_date_serial(text: &str) -> Option<f64> {
     let mut parts = clock.split(':');
     let hour: u32 = parts.next()?.parse().ok()?;
     let minute: u32 = parts.next()?.parse().ok()?;
-    let second: u32 = match parts.next() {
-        Some(second) => second.parse().ok()?,
-        None => 0,
+    let (second, has_seconds) = match parts.next() {
+        Some(second) => (second.parse().ok()?, true),
+        None => (0, false),
     };
     if parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    if fraction.is_some() && !has_seconds {
         return None;
     }
     let fraction = match fraction {

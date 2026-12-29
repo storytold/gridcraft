@@ -1591,6 +1591,7 @@ impl Session {
             let discarded = in_group
                 && (macros::debug::touches_model(&id)
                     || matches!(id.as_str(), "macro.debug" | "macro.run" | "automate.runScript" | "control.press")
+                    || id.starts_with("selection.")
                     || crate::find_command(&id).is_some_and(|spec| spec.undoable));
             if discarded {
                 self.journal.add_requirement(index, "rollback");
