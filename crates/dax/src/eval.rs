@@ -1366,14 +1366,45 @@ impl<'a> Evaluator<'a> {
         Some(acc)
     }
 
-    /// Whether an enforced tuple proof directly constrains `table` (including through a
-    /// many-to-one chain) without relying on its per-column keys.
-    fn has_enforced_tuple_filter(&self, table: usize, filters: &FilterContext) -> bool {
-        filters
-            .tuple_filters
-            .iter()
-            .filter(|proof| proof.enforced)
-            .any(|proof| matches!(self.cross_tuple_sources(proof, table, filters), Ok(Some(_)) | Err(_)))
+    /// Whether `table` is filtered by a column key or an enforced tuple proof targeted at it,
+    /// following the same permitted filter-flow edges as `table_has_filter`. `visited` carries
+    /// path exclusion so a table's own proof or filter cannot feed back through a cycle, while a
+    /// proof on a related table still counts through a permitted chain (for example `D` reached
+    /// from `F` reached from `A`).
+    fn has_filter_source(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> bool {
+        if !visited.insert(table) {
+            return false;
+        }
+        if filters.filters.keys().any(|(filtered, _)| *filtered == table) {
+            return true;
+        }
+        if filters.tuple_filters.iter().any(|proof| proof.enforced && proof.targets.iter().any(|(target, _)| *target == table)) {
+            return true;
+        }
+        for (index, relationship) in self.model.relationships.iter().enumerate() {
+            let flow = filters
+                .relationships
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+            let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) else {
+                continue;
+            };
+            let next = if from == table {
+                flow.one_to_many.then_some(to)
+            } else if to == table {
+                flow.many_to_one.then_some(from)
+            } else {
+                None
+            };
+            if let Some(next) = next
+                && next != table
+                && self.has_filter_source(next, filters, visited)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Tables touched by an enforced proof or connected to one over an active relationship. The
@@ -1524,7 +1555,7 @@ impl<'a> Evaluator<'a> {
                             continue;
                         }
                         let mut probe = BTreeSet::from([table]);
-                        if !self.table_has_filter(related, filters, &mut probe) && !self.has_enforced_tuple_filter(related, filters) {
+                        if !self.has_filter_source(related, filters, &mut probe) {
                             continue;
                         }
                         let (Some(self_col), Some(other_col)) =
