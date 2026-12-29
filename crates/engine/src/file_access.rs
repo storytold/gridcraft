@@ -150,9 +150,9 @@ impl AutomationRoots {
             };
         };
         // A UNC path names a remote share: resolving it would reach the network before the root
-        // check could refuse it.
-        if cfg!(windows) && is_unc_path(path) {
-            return Err(format!("automation path rejected: UNC paths are not allowed: {path}"));
+        // check could refuse it. A share the roots explicitly authorize stays allowed.
+        if cfg!(windows) && is_unc_path(path) && !under_unc_root(path, root) {
+            return Err(format!("automation path rejected: UNC paths outside the automation roots are not allowed: {path}"));
         }
         let resolved = resolve(path)?;
         if inside(&resolved, &root.resolved) {
@@ -376,10 +376,21 @@ fn resolve(path: &str) -> Result<PathBuf, String> {
 ///
 /// Compare canonical spellings exactly. Manual Unicode case folding can conflate distinct
 /// directories on case-sensitive Windows volumes; a mismatch must fail closed.
-/// Whether a path names a Windows UNC share (`\\server\share`, `\\?\UNC\server\share`).
+/// Windows UNC spellings: `\\server\share`, `//server/share` and `\\?\UNC\server\share`.
 fn is_unc_path(path: &str) -> bool {
-    let text = path.trim_start();
+    let text = path.trim_start().replace('/', "\\");
     text.starts_with(r"\\?\UNC\") || (text.starts_with(r"\\") && !text.starts_with(r"\\?\") && !text.starts_with(r"\\.\"))
+}
+
+/// Whether a UNC path lies under a root the operator authorized as a UNC share.
+fn under_unc_root(path: &str, root: &Root) -> bool {
+    let normalized = |text: &str| text.trim_start().replace('/', "\\").to_ascii_lowercase();
+    let root_text = normalized(&root.shown.to_string_lossy());
+    if !root_text.starts_with(r"\\") {
+        return false;
+    }
+    let path_text = normalized(path);
+    path_text.strip_prefix(&root_text).is_some_and(|rest| rest.starts_with('\\'))
 }
 
 fn inside(path: &Path, root: &Path) -> bool {

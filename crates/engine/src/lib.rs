@@ -926,7 +926,15 @@ impl Session {
     }
 
     /// Journals a successful command and keeps the clipboard provenance in step with it.
-    fn finish_journal(&mut self, id: &str, params: &Json, doc_uid: Option<u64>, consumes_clipboard: bool, paste_uses_discarded_clipboard: bool) {
+    fn finish_journal(
+        &mut self,
+        id: &str,
+        params: &Json,
+        doc_uid: Option<u64>,
+        consumes_clipboard: bool,
+        paste_uses_discarded_clipboard: bool,
+        changed: bool,
+    ) {
         let (journal_params, mut requires) = self.journal_entry(id, params);
         let copy_captured = matches!(id, "edit.copy" | "edit.cut");
         let output_groups: Vec<u64> = if consumes_clipboard {
@@ -956,6 +964,7 @@ impl Session {
             self.clipboard_discarded = inherited_rolled_back;
         }
         if !requires.is_empty()
+            && changed
             && crate::find_command(id).is_some_and(|spec| spec.undoable)
             && let Some(doc) = doc_uid
         {
@@ -1236,7 +1245,7 @@ impl Session {
             let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
             self.record_command(id, &params, &result, place, opened_dialog, changed);
             if self.journal_paused == 0 {
-                self.finish_journal(id, &params, doc_uid, consumes_clipboard, paste_uses_discarded_clipboard);
+                self.finish_journal(id, &params, doc_uid, consumes_clipboard, paste_uses_discarded_clipboard, changed);
             }
         }
         if result.is_ok() && self.clipboard.is_none() {

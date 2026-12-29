@@ -1055,6 +1055,7 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             d.values.insert("findCase".into(), json!(false));
             d.values.insert("findMatches".into(), json!([]));
             d.values.insert("findTruncated".into(), json!(false));
+            d.values.insert("findSearched".into(), json!(false));
         }
     });
     power_pivot_separator(ui, t);
