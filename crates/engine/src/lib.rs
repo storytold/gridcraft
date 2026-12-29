@@ -628,6 +628,9 @@ pub struct Session {
     journal_bytes: usize,
     /// Workbook active when each journal entry was pushed (parallel to `journal`).
     journal_docs: Vec<u64>,
+    /// Entries dropped from the front of `journal` by its limit, so an absolute position taken
+    /// before a trim (a target envelope's start) can still be found among the kept entries.
+    journal_base: usize,
     /// Steps the journal's limit dropped while a recording ran: the saved script would be missing
     /// them, so stopping reports it instead of saving an apparently complete recording.
     pub recording_lost: u32,
@@ -946,6 +949,7 @@ impl Session {
             self.journal_sizes.drain(..n);
             self.journal_docs.drain(..n);
             self.journal_bytes = kept;
+            self.journal_base = self.journal_base.saturating_add(n);
             self.recording = self.recording.map(|r| r.saturating_sub(n));
         }
     }

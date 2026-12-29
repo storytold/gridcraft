@@ -146,6 +146,22 @@ fn consolidate_defaults_its_destination_to_the_active_cell() {
     );
 }
 
+/// Pressing Enter on the focused Consolidate ribbon button opens its dialog without the dialog
+/// consuming the same press as OK and refusing its empty form.
+#[test]
+fn consolidate_button_enter_keeps_the_dialog_open_without_an_error() {
+    let mut h = harness();
+    tab(&mut h, "Data");
+    let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "Consolidate");
+    button.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(dialog_name(&h).as_deref(), Some("consolidate"), "Enter opens the Consolidate dialog");
+    assert!(h.state().message.is_none(), "the opening Enter must not confirm the empty form: {:?}", h.state().message);
+    assert!(h.state().dialog.is_some(), "the Consolidate dialog stays open after the opening Enter");
+}
+
 #[test]
 fn pivot_chart_asks_for_the_report_instead_of_failing() {
     let mut h = harness();

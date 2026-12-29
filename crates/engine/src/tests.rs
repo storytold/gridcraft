@@ -9939,6 +9939,42 @@ fn targeted_window_activation_restores_recording_window_context() {
     assert_eq!(v(&s, "B2"), Value::text("two"), "the temporary B2 is untouched");
 }
 
+/// The restoration context of a targeted window activation survives the journal trimming during
+/// the targeted call: the guard's start is an absolute position, not a length that shifts.
+#[test]
+fn targeted_window_context_survives_a_journal_trim() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "second"})).unwrap();
+    let first = s.active_window().unwrap();
+    let second = s.execute("view.newWindow", json!({})).unwrap()["window"].as_u64().unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    // One below the cap, so Record Actions' own journal entry fills it and the targeted call's
+    // first context entry drops the oldest half.
+    while s.journal.len() < crate::JOURNAL_MAX_ENTRIES - 1 {
+        s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    }
+    s.execute("automate.recordActions", json!({})).unwrap();
+    assert_eq!(s.journal.len(), crate::JOURNAL_MAX_ENTRIES, "the recording marker fills the journal without trimming");
+    let before = s.journal.len();
+    s.execute_in(crate::Target::Window(second), "window.activate", json!({"window": second})).unwrap();
+    assert!(s.journal.len() < before, "the targeted call's journal entries made the journal trim");
+    s.execute("edit.clearContents", json!({})).unwrap();
+    s.execute("automate.recordActions", json!({"stop": true, "name": "Trimmed restore"})).unwrap();
+    // Replaying from the recording window's A1 must clear A1, not the temporary B2 selection.
+    s.execute("cell.set", json!({"cell": "A1", "input": "again"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "two"})).unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Trimmed restore"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Empty, "replay clears the recording window's A1 after the trim");
+    assert_eq!(v(&s, "B2"), Value::text("two"), "the temporary B2 is untouched after the trim");
+}
+
 /// A debugger step that switches windows must not leave synthetic recording context behind when
 /// the run is discarded; recording then continues at the original selection.
 #[test]
