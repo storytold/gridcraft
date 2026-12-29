@@ -74,6 +74,8 @@ pub(super) fn normalize(sheet: &Sheet, ranges: &[RangeRef], origin: Option<CellR
     let merges: Vec<_> = sheet.merges.iter().copied().filter(|r| r.intersects(&bounds)).collect();
     let mut all = ranges.to_vec();
     all.extend_from_slice(&merges);
+    let origin_cell = origin.filter(|&cell| ranges.iter().any(|range| range.contains(cell))).map(RangeRef::cell);
+    all.extend(origin_cell);
     let cols = columns(&all);
     let mut events = Vec::new();
     // End events precede starts on the same row.
@@ -135,9 +137,10 @@ pub(super) fn normalize(sheet: &Sheet, ranges: &[RangeRef], origin: Option<CellR
         }
     }
 
-    // Sweep source coverage minus touched merges. Emit the whole touched
-    // merges separately, omitting the one containing the origin.
-    let cuts: Vec<_> = touched.iter().map(|&i| merges[i]).collect();
+    // Sweep source coverage minus touched merges and the origin cell. Emit
+    // whole touched merges separately, omitting the one containing the origin.
+    let mut cuts: Vec<_> = touched.iter().map(|&i| merges[i]).collect();
+    cuts.extend(origin_cell);
     let mut events = Vec::new();
     for (kind, group) in [(0usize, ranges), (1usize, &cuts[..])] {
         for &r in group {
@@ -345,6 +348,14 @@ mod tests {
         let sheet = Sheet::new("Sheet");
         let result = normalize(&sheet, &[range("A1:A3"), range("A2:A4")], None).unwrap();
         assert_eq!(result, vec![(range("A1:A4"), false)]);
+    }
+
+    #[test]
+    fn excludes_the_origin_inside_an_unmerged_reference() {
+        let sheet = Sheet::new("Sheet");
+        let origin = CellRef::parse("B1").unwrap();
+        let result = normalize(&sheet, &[range("A1:C1")], Some(origin)).unwrap();
+        assert_eq!(result, vec![(range("A1"), false), (range("C1"), false)]);
     }
 
     #[test]
