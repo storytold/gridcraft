@@ -3178,13 +3178,12 @@ impl<'de> serde::Deserialize<'de> for InlineDataScan {
     }
 }
 
-/// Decoded bytes a base64 string value stands for (valid base64; padding removes 1–2 bytes).
+/// Decoded bytes a base64 string value stands for, counted with the model decoder's rules:
+/// whitespace and padding are ignored, and every four alphabet characters yield three bytes
+/// (unpadded input of 2 or 3 characters yields 1 or 2 bytes).
 fn base64_decoded_len(s: &str) -> usize {
-    if s.is_empty() {
-        return 0;
-    }
-    let pad = s.as_bytes().iter().rev().take_while(|&&c| c == b'=').take(2).count();
-    (s.len() / 4 * 3).saturating_sub(pad)
+    let chars = s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').count();
+    chars * 3 / 4
 }
 
 /// Decoded picture bytes of every `data` string value in the extension JSON, using serde's decoded
@@ -4942,6 +4941,9 @@ mod marker_safety_tests {
             "an escaped key cannot hide an inline payload"
         );
         assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"QQ=="}}}"#), Some(1), "base64 padding is not decoded bytes");
+        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"QQQ"}}}"#), Some(2), "unpadded 3 chars decode to 2 bytes");
+        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"QUJDRA"}}}"#), Some(4), "unpadded 6 chars decode to 4 bytes");
+        assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"QUI="}}}"#), Some(2), "padding to a 4-char group keeps 2 bytes");
         assert_eq!(inline_picture_data_len(r#"{"chart_area":{"picture":{"data":"","mime":"image/png"}}}"#), Some(0));
         assert_eq!(inline_picture_data_len(r#"{"text":{"title":{"size":12.0}}}"#), Some(0));
         assert!(inline_picture_within(r#"{"chart_area":{"picture":{"data":"AQID"}}}"#, 3), "AQID decodes to 3 bytes");

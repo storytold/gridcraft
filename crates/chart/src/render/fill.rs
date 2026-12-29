@@ -101,20 +101,20 @@ pub(crate) fn area_bands(top: &[[f32; 2]], base: &[[f32; 2]], gradient: &ChartGr
             // A strip whose top crosses its base is a bowtie: clipping that quad can give a
             // non-convex polygon. Split it at the crossing into two triangles first (each convex),
             // so every clipped band stays convex for the screen mesh.
-            let mut pieces: Vec<[[f32; 2]; 3]> = Vec::with_capacity(2);
-            if let Some(x) = strip_cross(ta, tb, ba, bb) {
-                pieces.push([ta, x, ba]);
-                pieces.push([tb, x, bb]);
-            } else {
-                pieces.push([ta, tb, bb]);
-                pieces.push([ta, bb, ba]);
-            }
-            for piece in pieces {
-                let mut poly = clip(&piece, dir, t0, true);
+            let mut push = |piece: &[[f32; 2]]| {
+                let mut poly = clip(piece, dir, t0, true);
                 poly = clip(&poly, dir, t1, false);
                 if poly.len() >= 3 {
                     out.push(Prim::Polygon { pts: poly, fill, stroke: None });
                 }
+            };
+            if let Some(x) = strip_cross(ta, tb, ba, bb) {
+                push(&[ta, x, ba]);
+                push(&[tb, x, bb]);
+            } else {
+                // Keep a non-crossing strip as one convex quad: splitting it into two triangles
+                // would double-cover the shared diagonal for a translucent fill.
+                push(&[ta, tb, bb, ba]);
             }
         }
     }
@@ -659,6 +659,18 @@ mod tests {
         radial.path = Some(ChartGradientPath::Circle);
         assert!(bands(rect(), &radial).is_none());
         assert_eq!(fill_prims(rect(), &radial, vec![existing.clone()]), vec![existing]);
+    }
+
+    #[test]
+    fn a_non_crossing_area_strip_is_one_quad_per_band() {
+        // Splitting each strip into two triangles double-covers the diagonal for translucent
+        // fills; a non-crossing segment must stay one quad.
+        let g = ChartGradient::two_stop([255, 0, 0, 128], [255, 0, 0, 128]);
+        let top = vec![[0.0, 0.0], [28.0, 0.0]];
+        let base = vec![[0.0, 28.0], [28.0, 28.0]];
+        let prims = area_bands(&top, &base, &g).expect("bands");
+        assert_eq!(prims.len(), BANDS, "one polygon per band, not two triangles: {prims:?}");
+        assert!(prims.iter().all(|p| matches!(p, Prim::Polygon { .. })), "{prims:?}");
     }
 
     #[test]

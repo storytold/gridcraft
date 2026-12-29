@@ -126,10 +126,25 @@ fn field(
             button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name.clone()));
         }
 
+        let typed_id = dirty_id.with("typed");
+        let typed_now = resp.has_focus()
+            && ui.input(|i| {
+                i.events.iter().any(|e| match e {
+                    egui::Event::Text(text) | egui::Event::Paste(text) => !text.is_empty(),
+                    egui::Event::Key { key: egui::Key::Backspace | egui::Key::Delete, pressed: true, .. } => true,
+                    _ => false,
+                })
+            });
+        let mut typed = ui.data_mut(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false);
+        if typed_now {
+            typed = true;
+            ui.data_mut(|d| d.insert_temp(typed_id, true));
+        }
         let mut dirty = ui.data_mut(|d| d.get_temp::<bool>(dirty_id)).unwrap_or(false);
         // A committed text edit counts even when it parses back to the current value (re-entering
-        // the displayed hundredths keeps the exact points but is still an explicit edit).
-        if resp.changed() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+        // the displayed hundredths keeps the exact points but is still an explicit edit). An
+        // untouched focused draft must not submit on Enter and revert a newer automation value.
+        if resp.changed() || (resp.lost_focus() && typed && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
             dirty = true;
             ui.data_mut(|d| d.insert_temp(dirty_id, true));
         }
@@ -142,6 +157,9 @@ fn field(
         }
         if resp.lost_focus() && dirty {
             edit.commit = true;
+        }
+        if resp.lost_focus() || edit.commit {
+            ui.data_mut(|d| d.insert_temp(typed_id, false));
         }
         if edit.commit {
             ui.data_mut(|d| d.remove::<bool>(dirty_id));

@@ -484,6 +484,28 @@ fn an_open_width_edit_does_not_send_back_a_height_set_in_the_meantime() {
 }
 
 #[test]
+fn an_untouched_focused_width_does_not_revert_a_value_set_by_automation() {
+    use egui::Key;
+    let (session, id) = session_with_chart();
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(1980.0, 800.0)), crate::common::app(session), 4);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    h.state_mut().session.execute("chart.set", json!({"chart": id, "width": 350.0})).unwrap();
+    h.run_steps(2);
+    h.state_mut().session.journal.clear();
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+
+    assert_eq!(h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").count(), 0, "an untouched draft sends nothing on Enter");
+    let anchor = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().anchor;
+    assert!((anchor.width - 350.0).abs() < 1e-3, "the automation width survives Enter: {}", anchor.width);
+}
+
+#[test]
 fn reset_to_match_style_sends_one_chart_set() {
     let (mut session, id) = session_with_chart();
     session.execute("chart.set", json!({"chart": id, "format": {"chart_area": {"fill": [255, 0, 0, 255]}}})).unwrap();

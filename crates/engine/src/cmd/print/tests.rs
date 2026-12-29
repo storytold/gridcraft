@@ -1802,6 +1802,14 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
 }
 
 #[test]
+fn a_zero_height_line_at_the_first_print_row_prints() {
+    let mut s = s();
+    s.execute("insert.shape", json!({"preset": "line", "at": "A1"})).unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    assert!(page.matches(" RG").count() > 0, "the boundary-aligned zero-height line is printed: {page}");
+}
+
+#[test]
 fn an_open_preset_with_an_automatic_colour_keeps_a_default_stroke() {
     // An imported `line`/`straightConnector1` has an Automatic line colour, which resolves to
     // None; the open preset path must still print in the pre-preset default black stroke.

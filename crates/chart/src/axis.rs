@@ -105,10 +105,17 @@ impl Scale {
 
 /// Position of `v` on the logarithmic axis from `min` to `max`, computed from the ratio logs so
 /// bounds whose individual `log10` values round together (1e20 and 1.0000000000000002e20) still
-/// give finite, distinct fractions.
+/// give finite, distinct fractions. When `v / min` itself overflows or underflows, the
+/// difference-of-logs numerator keeps the result finite for valid extreme bounds.
 fn log_frac(v: f64, min: f64, max: f64) -> f64 {
     let span = (max / min).log10();
-    if span.is_finite() && span > 0.0 { (v / min).log10() / span } else { (v.log10() - min.log10()) / (max.log10() - min.log10()) }
+    if span.is_finite() && span > 0.0 {
+        let ratio = v / min;
+        if ratio.is_finite() && ratio > 0.0 {
+            return ratio.log10() / span;
+        }
+    }
+    (v.log10() - min.log10()) / (max.log10() - min.log10())
 }
 
 pub(crate) fn clean(v: f64) -> f64 {
@@ -300,6 +307,17 @@ mod override_tests {
         let scale = Scale { min: 1.0, max: 100.0, step: 10.0, logarithmic: true, reversed: false };
         assert_eq!(scale.frac_raw(1000.0), 1.5);
         assert!(scale.frac_raw(0.0).is_nan());
+    }
+
+    #[test]
+    fn extreme_log_bounds_keep_finite_fractions() {
+        // v / min overflows to infinity for these valid bounds; the difference-of-logs numerator
+        // keeps the fraction finite (1 is 31 decades above 1e-310).
+        let scale = Scale { min: 1e-310, max: 1e-300, step: 10.0, logarithmic: true, reversed: false };
+        let f = scale.frac_raw(1.0);
+        assert!(f.is_finite(), "fraction must stay finite: {f}");
+        assert!((f - 31.0).abs() < 1e-6, "expected 31 decades of headroom: {f}");
+        assert!(scale.frac_raw(1e-305).is_finite());
     }
 
     #[test]

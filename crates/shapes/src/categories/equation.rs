@@ -98,8 +98,8 @@ fn math_divide(w: f32, h: f32) -> Vec<Path> {
     // by the space left between the dot and the bar, so the default 5880 gap clamps to 2930 on a
     // square box (2.93 at 100x100) and the dots never leave the frame.
     let a1 = ADJ1.clamp(1000.0, 36745.0);
-    let max_radius = ((73490.0 - a1) / 4.0).min(36745.0 * w / h.max(1e-9)).max(1000.0);
-    let a3 = ADJ3.clamp(1000.0, max_radius);
+    let max_radius = ((73490.0 - a1) / 4.0).min(36745.0 * w / h.max(1e-9)).max(0.0);
+    let a3 = ADJ3.min(max_radius).max(0.0);
     let max_gap = (73490.0 - 4.0 * a3 - a1).max(0.0);
     let a2 = DIV_GAP.clamp(0.0, max_gap);
     let dy = h * a1 / 200000.0;
@@ -286,7 +286,15 @@ mod tests {
         let (bar_lo, _) = bbox(&paths[2].points);
         assert!((top_circle_hi - top_circle_lo - 23.52).abs() < 0.02, "radius 11.76: {}", top_circle_hi - top_circle_lo);
         assert!((bar_lo - top_circle_hi - 2.93).abs() < 0.02, "gap clamps to 2.93, not 5.88: {}", bar_lo - top_circle_hi);
-        // Tall narrow box: the radius is capped by 36745*w/h (7349 -> 7.349 at 10x100) and the
+        // A 1x100 box caps the radius at 0.36745, keeping the dots inside the width; a zero-width
+        // box cannot draw visible dots at all.
+        let narrow = geometry(ShapePreset::MathDivide, 1.0, 100.0);
+        let xs: Vec<f32> = narrow.iter().flat_map(|p| p.points.iter().map(|q| q[0])).collect();
+        let (min_x, max_x) = xs.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        assert!(min_x >= 0.0 && max_x <= 1.0, "dots stay inside a 1x100 box: {min_x}..{max_x}");
+        let zero = geometry(ShapePreset::MathDivide, 0.0, 100.0);
+        assert!(zero.iter().flat_map(|p| p.points.iter()).all(|q| q[0] == 0.0), "a zero-width box has zero-width dots");
+        // Tall narrow box: the radius is capped by 36745*w/h (7349 -> 7.349 at 20x100) and the
         // gap then fits in full.
         let paths = geometry(ShapePreset::MathDivide, 20.0, 100.0);
         let (top_circle_lo, top_circle_hi) = bbox(&paths[0].points);

@@ -252,6 +252,12 @@ fn ear_clip(points: &[[f32; 2]], poly: &[usize], strict: bool) -> Option<Vec<[u3
     let mut remaining: Vec<usize> = poly.to_vec();
     let mut out = Vec::with_capacity(poly.len().saturating_sub(2));
     while remaining.len() > 3 {
+        // Clipping an ear can expose collinear or duplicate vertices (a bridge slit meeting an
+        // existing contour point); drop them so the next ear is not blocked by a zero-area corner.
+        drop_collinear(points, &mut remaining);
+        if remaining.len() <= 3 {
+            break;
+        }
         let n = remaining.len();
         let mut found = None;
         for i in 0..n {
@@ -267,8 +273,30 @@ fn ear_clip(points: &[[f32; 2]], poly: &[usize], strict: bool) -> Option<Vec<[u3
         out.push(tri);
         remaining.remove(i);
     }
-    out.push([remaining[0] as u32, remaining[1] as u32, remaining[2] as u32]);
+    if remaining.len() == 3 {
+        out.push([remaining[0] as u32, remaining[1] as u32, remaining[2] as u32]);
+    }
     Some(out)
+}
+
+/// Removes consecutive duplicate and collinear vertices from the remaining contour.
+fn drop_collinear(points: &[[f32; 2]], remaining: &mut Vec<usize>) {
+    let mut changed = true;
+    while changed && remaining.len() > 3 {
+        changed = false;
+        let mut i = 0;
+        while i < remaining.len() && remaining.len() > 3 {
+            let n = remaining.len();
+            let (a, b, c) = (remaining[(i + n - 1) % n], remaining[i], remaining[(i + 1) % n]);
+            let (pa, pb, pc) = (points[a], points[b], points[c]);
+            if dist2(pa, pb) <= 1e-12 || dist2(pb, pc) <= 1e-12 || cross(pa, pb, pc).abs() <= corner_tol(pb, pa, pc) {
+                remaining.remove(i);
+                changed = true;
+            } else {
+                i += 1;
+            }
+        }
+    }
 }
 
 fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, usize), strict: bool) -> bool {
@@ -460,6 +488,56 @@ mod tests {
             let p = centroid(&points, tri);
             let in_hole = p[0] > 1.0 + 1e-3 && p[0] < 4095.0 - 1e-3 && p[1] > 1.0 + 1e-3 && p[1] < 7.0 - 1e-3;
             assert!(!in_hole, "triangle {tri:?} at {p:?} covers the frame's transparent centre");
+        }
+    }
+
+    fn triangles_overlap(points: &[[f32; 2]], a: [u32; 3], b: [u32; 3]) -> bool {
+        let (ta, tb) = (a.map(|i| points[i as usize]), b.map(|i| points[i as usize]));
+        let axes = |tri: [[f32; 2]; 3]| -> [[f32; 2]; 3] {
+            let mut axes = [[0.0; 2]; 3];
+            for i in 0..3 {
+                let (p, q) = (tri[i], tri[(i + 1) % 3]);
+                axes[i] = [-(q[1] - p[1]), q[0] - p[0]];
+            }
+            axes
+        };
+        let (axes_a, axes_b) = (axes(ta), axes(tb));
+        for axis in axes_a.into_iter().chain(axes_b) {
+            if axis == [0.0, 0.0] {
+                continue;
+            }
+            let proj = |p: [f32; 2]| axis[0] * p[0] + axis[1] * p[1];
+            let span =
+                |tri: [[f32; 2]; 3]| tri.iter().map(|&p| proj(p)).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            let ((a0, a1), (b0, b1)) = (span(ta), span(tb));
+            if a1 <= b0 + 1e-4 || b1 <= a0 + 1e-4 {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn three_holes_in_a_square_keep_their_area_without_overlap() {
+        let outer = [[0.0f32, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let square = |x: f32, y: f32| [[x, y], [x + 5.0, y], [x + 5.0, y + 5.0], [x, y + 5.0]];
+        let holes = [square(17.0, 66.0), square(31.0, 8.0), square(61.0, 78.0)];
+        let rings: Vec<&[[f32; 2]]> = holes.iter().map(|h| h.as_slice()).collect();
+        let points = joined(&outer, &rings);
+        let tris = region_indices(&outer, &rings);
+        let filled = area(&points, &tris);
+        assert!((filled - 9_925.0).abs() < 1e-3, "filled {filled}, expected 9925 (10000 minus three 25-area holes)");
+        for (i, &a) in tris.iter().enumerate() {
+            for &b in &tris[i + 1..] {
+                assert!(!triangles_overlap(&points, a, b), "triangles {a:?} and {b:?} overlap");
+            }
+        }
+        for &tri in &tris {
+            let p = centroid(&points, tri);
+            for hole in &holes {
+                let in_hole = p[0] > hole[0][0] + 1e-3 && p[0] < hole[1][0] - 1e-3 && p[1] > hole[0][1] + 1e-3 && p[1] < hole[2][1] - 1e-3;
+                assert!(!in_hole, "triangle {tri:?} at {p:?} covers the hole at {:?}", hole[0]);
+            }
         }
     }
 

@@ -200,7 +200,9 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         // prints, so require only a positive extent along one axis.
         let line_like = shp.kind == ShapeKind::Line;
         let on_page = if line_like {
-            r.2 >= 0.0 && r.3 >= 0.0 && (r.2 > 0.0 || r.3 > 0.0) && r.0 < sx1 && r.0 + r.2 > sx0 && r.1 < sy1 && r.1 + r.3 > sy0
+            let x_overlap = if r.2 > 0.0 { r.0 < sx1 && r.0 + r.2 > sx0 } else { r.0 >= sx0 && r.0 <= sx1 };
+            let y_overlap = if r.3 > 0.0 { r.1 < sy1 && r.1 + r.3 > sy0 } else { r.1 >= sy0 && r.1 <= sy1 };
+            r.2 >= 0.0 && r.3 >= 0.0 && (r.2 > 0.0 || r.3 > 0.0) && x_overlap && y_overlap
         } else {
             visible(r)
         };

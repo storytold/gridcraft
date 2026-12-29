@@ -340,7 +340,7 @@ fn vertical_scroll(w: f32, h: f32) -> Vec<Path> {
         .line(x6, y4)
         .arc(ch2, ch2, 0.0, 90.0)
         .line(ch2, h)
-        .arc(ch2, ch2, 90.0, 90.0)
+        .arc(ch2, ch2, 90.0, 180.0)
         .close();
     paths.push(crease_a.finish());
     let mut crease_b = Subpath::at(x3, 0.0, PathFill::None);
@@ -602,9 +602,15 @@ mod tests {
                 }
             }
         }
-        // verticalScroll body starts at (ch2, b) with ch=12.5 on a 100x100 box.
+        // verticalScroll body starts at (ch2, b) with ch=12.5 on a 100x100 box; its stroke-only
+        // crease closes after the lower-left 180-degree arc reaches (ch2, y3) = (6.25, 87.5).
         let paths = geometry(ShapePreset::VerticalScroll, 100.0, 100.0);
         assert_eq!(paths[0].points.first().copied(), Some([6.25, 100.0]));
+        assert!(
+            paths[4].points.iter().any(|p| (p[0] - 6.25).abs() < 0.01 && (p[1] - 87.5).abs() < 0.01),
+            "the lower-left curl reaches its endpoint before closing: {:?}",
+            paths[4].points.last()
+        );
         let paths = geometry(ShapePreset::HorizontalScroll, 100.0, 100.0);
         assert_eq!(paths[0].points.first().copied(), Some([100.0, 6.25]));
     }
