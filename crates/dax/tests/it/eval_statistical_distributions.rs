@@ -753,6 +753,7 @@ mod inner {
         near(number("BETA.DIST(1e-13, 0.7, 1e12, TRUE)"), 0.210_824_075_753_292_15);
         near(number("BETA.DIST(1e-13, 0.7, 1e12, FALSE)"), 1_390_840_556_618.294_3);
         near(number("BETA.INV(1e-20, 100, 1)"), 0.630_957_344_480_193_2);
+        near(number("BETA.INV(1e-16, 100, 1)"), 0.691_830_970_918_936_5);
         near(number("BETA.INV(1e-20, 100, 1, 10, 20)"), 16.309_573_444_801_93);
         close(number("BETA.INV(0.5625, 1, 0.5, -3641582511194111, 862017116176385)"), 1.0);
         close(number("BETA.DIST(1e-100, 1e306, 1e308, TRUE, 0, 1e300)"), 0.0);

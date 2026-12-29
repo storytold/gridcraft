@@ -447,7 +447,11 @@ fn axis_computed_table(axis: &Axis) -> Option<std::rc::Rc<TableValue>> {
             combined
         })
         .collect();
-    let table = std::rc::Rc::new(TableValue::new(columns, rows).with_lineage_if(Some(axis.table)).with_column_origins(origins));
+    let table = std::rc::Rc::new(TableValue::new(columns, rows).with_lineage_if(Some(axis.table)).with_column_origins(origins).with_row_positions(
+        axis.source_positions.clone(),
+        axis.model_fingerprint,
+        axis.rows.len(),
+    ));
     *axis.computed_table.borrow_mut() = Some(std::rc::Rc::clone(&table));
     Some(table)
 }
