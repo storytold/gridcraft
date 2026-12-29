@@ -599,6 +599,34 @@ fn wide_no_smoking_region_keeps_both_holes() {
 }
 
 #[test]
+fn a_thin_no_smoking_region_still_fills() {
+    let paths = crate::geometry(crate::ShapePreset::NoSmoking, 1.5, 1000.0);
+    let outer = &paths[0].points;
+    let holes: Vec<&[[f32; 2]]> = paths.iter().skip(1).filter(|p| p.hole).map(|p| p.points.as_slice()).collect();
+    let tris = region_indices(outer, &holes);
+    assert!(!tris.is_empty(), "the thin region still triangulates");
+    let mut points = outer.clone();
+    let mut hole_indices = Vec::new();
+    for hole in &holes {
+        let start = points.len();
+        points.extend_from_slice(hole);
+        hole_indices.push((start..points.len()).collect::<Vec<_>>());
+    }
+    let identity = |n: usize| (0..n).collect::<Vec<_>>();
+    let expected = signed_area(outer, &identity(outer.len())).abs() - holes.iter().map(|h| signed_area(h, &identity(h.len())).abs()).sum::<f32>();
+    let mut area = 0.0;
+    for tri in &tris {
+        let p = [points[tri[0] as usize], points[tri[1] as usize], points[tri[2] as usize]];
+        area += cross(p[0], p[1], p[2]).abs() * 0.5;
+        let centroid = [(p[0][0] + p[1][0] + p[2][0]) / 3.0, (p[0][1] + p[1][1] + p[2][1]) / 3.0];
+        for hi in &hole_indices {
+            assert!(!inside(&points, hi, centroid), "triangle {p:?} covers a hole at {centroid:?}");
+        }
+    }
+    assert!((area - expected).abs() < expected.abs() * 0.02 + 0.5, "area {area} should be {expected}");
+}
+
+#[test]
 fn a_hole_vertex_on_an_ear_edge_still_blocks_the_ear() {
     let outer = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
     let hole = [[46.0, 57.0], [42.0, 73.0], [41.0, 41.0]];

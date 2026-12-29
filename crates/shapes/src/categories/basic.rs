@@ -443,8 +443,24 @@ fn no_smoking(w: f32, h: f32) -> Vec<Path> {
     let m = (ct * ct + st * st).sqrt().max(f32::EPSILON);
     let n = rw * rh / m;
     let dang = (dr * 0.5).atan2(n);
-    let sweep = -std::f32::consts::PI + 2.0 * dang;
+    let mut sweep = -std::f32::consts::PI + 2.0 * dang;
     let st1 = ang - dang;
+    // Extreme aspect ratios drive the two segment holes to half-ellipses whose chords coincide,
+    // leaving a zero-width slash. Keep a minimum slash band relative to the short side.
+    let chord_separation = |sw: f32| {
+        let p1 = [rw * st1.cos(), rh * st1.sin()];
+        let b = st1 + sw;
+        let p2 = [rw * b.cos(), rh * b.sin()];
+        let len = ((p2[0] - p1[0]).powi(2) + (p2[1] - p1[1]).powi(2)).sqrt().max(f32::EPSILON);
+        (p1[0] * p2[1] - p1[1] * p2[0]).abs() / len
+    };
+    let min_separation = 0.05 * w.min(h);
+    for _ in 0..200 {
+        if chord_separation(sweep) >= min_separation {
+            break;
+        }
+        sweep *= 0.97;
+    }
     let st2 = st1 - std::f32::consts::PI;
     let start = |a: f32| [cx + rw * a.cos(), cy + rh * a.sin()];
     let mut seg1 = vec![start(st1)];
