@@ -320,6 +320,28 @@ fn rotated_shape_outline_expands_culling_and_print_range() {
     assert!(contains(&pdf, "0 1 0 rg"), "the shape fill is drawn on the page");
 }
 
+/// A fit-to-page sheet sizes automatic shape bounds for the smallest permitted fitting scale: a
+/// turned Line at 10% has a stroke thick enough to reach column A, so column A stays in the print
+/// range; disabling fitting keeps the stored-scale bounds (column B), and an explicit print area
+/// is left alone.
+#[test]
+fn fit_to_page_keeps_the_fitted_shape_stroke_in_the_automatic_print_range() {
+    let mut s = s();
+    s.execute("home.columnWidth", json!({"cols": "A:B", "width": 64})).unwrap();
+    let id = s.execute("insert.shape", json!({"kind": "line", "at": "A51", "width": 130.5, "height": 1})).unwrap()["shape"].as_u64().unwrap();
+    s.execute("object.move", json!({"kind": "shape", "id": id, "at": "A51", "rotation": 90})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1000", "input": "tall"})).unwrap();
+    let opts = |fit| PrintOptions { fit_to_page: fit, ..Default::default() };
+    let no_fit = layout_sheet(&s.doc().unwrap().wb, 0, &opts(Some(false)), None).unwrap();
+    assert_eq!(no_fit.area.start.col, 1, "without fitting the stored-scale bounds start in column B: {:?}", no_fit.area);
+    let fitted = layout_sheet(&s.doc().unwrap().wb, 0, &opts(Some(true)), None).unwrap();
+    assert_eq!(fitted.area.start.col, 0, "fitting to 10% lets the minimum stroke reach column A: {:?}", fitted.area);
+    assert!((fitted.scale - 0.1).abs() < 1e-6, "the example fits at the minimum 10%: {}", fitted.scale);
+    s.execute("pageLayout.pageSetup", json!({"printArea": "B1:B1000"})).unwrap();
+    let explicit = layout_sheet(&s.doc().unwrap().wb, 0, &opts(Some(true)), None).unwrap();
+    assert_eq!(explicit.area, RangeRef::parse("B1:B1000").unwrap(), "an explicit print area is preserved");
+}
+
 #[test]
 fn pdf_export_rotates_a_shape_outline_and_its_text() {
     let make_page = |rotation| {

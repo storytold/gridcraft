@@ -39,14 +39,20 @@ pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
         let steps = cmds.len();
         let params = json!({"name": name, "commands": cmds});
         // A targeted Stop saves into the workbook the recording belongs to, not into whichever
-        // workbook the target envelope temporarily made current.
-        if let Some(uid) = recording_doc
+        // workbook the target envelope temporarily made current. If the save is refused (a paused
+        // macro debugger locks that workbook), the recording stays active so Stop can be retried.
+        let saved = if let Some(uid) = recording_doc
             && s.active().map(|d| d.uid) != Some(uid)
             && let Some(win) = s.doc_window(uid)
         {
-            s.with_target(crate::Target::Window(win), |s| s.execute("automate.newScript", params))??;
+            s.with_target(crate::Target::Window(win), |s| s.execute("automate.newScript", params)).and_then(|r| r)
         } else {
-            s.execute("automate.newScript", params)?;
+            s.execute("automate.newScript", params)
+        };
+        if let Err(e) = saved {
+            s.recording = Some(start);
+            s.recording_doc = recording_doc;
+            return Err(e);
         }
         return Ok(json!({"recording": false, "saved": name, "steps": steps}));
     }

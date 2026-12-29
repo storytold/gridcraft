@@ -196,3 +196,55 @@ fn filtered_merges_paint_the_anchor_label_over_visible_rows() {
     assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::from("Alpha"));
     assert_eq!(sh.value(CellRef::parse("A5").unwrap()), Value::from("Beta"));
 }
+
+/// When a merge's leading column is hidden its zero width puts the first visible column's left
+/// edge on the merge's outer edge; the separator between A1 and the visible merge must stay.
+#[test]
+fn hidden_leading_merged_column_keeps_the_outer_gridline() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("home.mergeCells", json!({"range": "B1:C1"})).unwrap();
+    session.execute("home.hideColumns", json!({"cols": "B:B"})).unwrap();
+    let h = crate::support::stepped_harness(session);
+    let app = h.state();
+    let sh = app.session.active().unwrap().wb.active().unwrap();
+    let geo = app.grid.geo.as_ref().unwrap();
+    let c1 = geo.cell_rect(sh, CellRef::parse("C1").unwrap());
+    let expected = geo.x(sh, 2).round() - 0.5;
+    let found = h.output().shapes.iter().any(|s| match &s.shape {
+        Shape::LineSegment { points, .. } => {
+            (points[0].x - points[1].x).abs() <= 0.5
+                && (points[0].x - expected).abs() <= 0.5
+                && points[0].y.min(points[1].y) <= c1.top() + 0.5
+                && points[0].y.max(points[1].y) >= c1.bottom() - 0.5
+        }
+        _ => false,
+    });
+    assert!(found, "the gridline at C1's left edge (the merge's outer edge) must span row 1: {c1:?} x={expected}");
+}
+
+/// When a merge's leading row is hidden its zero height puts the first visible row's top edge on
+/// the merge's outer edge; the separator between row 1 and the visible merge must stay.
+#[test]
+fn hidden_leading_merged_row_keeps_the_outer_gridline() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("home.mergeCells", json!({"range": "A2:A3"})).unwrap();
+    session.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+    let h = crate::support::stepped_harness(session);
+    let app = h.state();
+    let sh = app.session.active().unwrap().wb.active().unwrap();
+    let geo = app.grid.geo.as_ref().unwrap();
+    let a3 = geo.cell_rect(sh, CellRef::parse("A3").unwrap());
+    let expected = geo.y(sh, 2).round() - 0.5;
+    let found = h.output().shapes.iter().any(|s| match &s.shape {
+        Shape::LineSegment { points, .. } => {
+            (points[0].y - points[1].y).abs() <= 0.5
+                && (points[0].y - expected).abs() <= 0.5
+                && points[0].x.min(points[1].x) <= a3.left() + 0.5
+                && points[0].x.max(points[1].x) >= a3.right() - 0.5
+        }
+        _ => false,
+    });
+    assert!(found, "the gridline at A3's top edge (the merge's outer edge) must span column A: {a3:?} y={expected}");
+}

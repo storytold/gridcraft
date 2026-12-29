@@ -215,8 +215,13 @@ fn paint_gridlines(q: &QuadrantPaint<'_>) {
         let merges: Vec<RangeRef> = sh.merges.iter().copied().filter(|m| m.start != m.end && m.intersects(&range)).collect();
         for c in geo.shown_cols(c0, c1) {
             let x = geo.x(sh, c).round() - 0.5;
-            let spans: Vec<(f32, f32)> =
-                merges.iter().filter(|m| c > m.start.col && c <= m.end.col).map(|m| (geo.y(sh, m.start.row), geo.y_end(sh, m.end.row))).collect();
+            // A merge hides the gridlines inside it, not its outer edges: a leading merged column
+            // hidden (zero width) puts the first visible column's edge on the merge's outer edge.
+            let spans: Vec<(f32, f32)> = merges
+                .iter()
+                .filter(|m| c > m.start.col && c <= m.end.col && geo.x(sh, c) > geo.x(sh, m.start.col))
+                .map(|m| (geo.y(sh, m.start.row), geo.y_end(sh, m.end.row)))
+                .collect();
             for (a, b) in line_gaps(spans, top, bottom) {
                 p.line_segment([pos2(x, a), pos2(x, b)], stroke);
             }
@@ -225,8 +230,11 @@ fn paint_gridlines(q: &QuadrantPaint<'_>) {
         p.line_segment([pos2(x, top), pos2(x, bottom)], stroke);
         for r in geo.shown_rows(r0, r1) {
             let y = geo.y(sh, r).round() - 0.5;
-            let spans: Vec<(f32, f32)> =
-                merges.iter().filter(|m| r > m.start.row && r <= m.end.row).map(|m| (geo.x(sh, m.start.col), geo.x_end(sh, m.end.col))).collect();
+            let spans: Vec<(f32, f32)> = merges
+                .iter()
+                .filter(|m| r > m.start.row && r <= m.end.row && geo.y(sh, r) > geo.y(sh, m.start.row))
+                .map(|m| (geo.x(sh, m.start.col), geo.x_end(sh, m.end.col)))
+                .collect();
             for (a, b) in line_gaps(spans, left, right) {
                 p.line_segment([pos2(a, y), pos2(b, y)], stroke);
             }

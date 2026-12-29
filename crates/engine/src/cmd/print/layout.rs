@@ -147,9 +147,19 @@ fn split_areas(r: &str) -> Vec<&str> {
     parts
 }
 
+/// The smallest scale fit-to-page may lower a sheet to (`layout_sheet` clamps to this).
+const MIN_FIT_SCALE: f32 = 0.1;
+
 /// The range a sheet prints: its print area, else the used range grown to cover drawing
 /// objects that print. `None` when there is nothing to print.
 pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
+    print_range_at(sh, (sh.print.scale.clamp(10, 400) as f32) / 100.0)
+}
+
+/// [`print_range`] with the scale the shape outline bounds are sized at. Fit-to-page can lower
+/// the layout scale to [`MIN_FIT_SCALE`], where the renderer's minimum stroke takes more sheet
+/// pixels: an automatic range sized for fitting passes [`MIN_FIT_SCALE`] so no stroke is clipped.
+fn print_range_at(sh: &Sheet, shape_scale: f32) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
@@ -185,8 +195,7 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         let frame = (x, y, s.anchor.width.max(0.0) as f64, s.anchor.height.max(0.0) as f64);
         // The PDF renderer ignores a rotation on an equation and draws no shape outline for it;
         // other shapes include their rotated frame and the centred half-stroke.
-        let scale = (sh.print.scale.clamp(10, 400) as f32) / 100.0;
-        let turned = super::objects::shape_bounds(s, frame, sh.right_to_left, scale);
+        let turned = super::objects::shape_bounds(s, frame, sh.right_to_left, shape_scale);
         let (x0, y0) = (turned.0, turned.1);
         let (x1, y1) = (turned.0 + turned.2, turned.1 + turned.3);
         let ar = RangeRef::new(CellRef::new(sh.row_at(y0), sh.col_at(x0)), CellRef::new(sh.row_at(y1), sh.col_at(x1)));
@@ -325,9 +334,17 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
             margins[b] *= f;
         }
     }
+    let fit = match opts.fit_to_page {
+        Some(true) => Some((1u16, 1u16)),
+        Some(false) => None,
+        None => st.fit_to.filter(|(w, h)| *w > 0 || *h > 0),
+    };
+    // Fitting can lower the print scale to MIN_FIT_SCALE, so the automatic range sizes shape
+    // outlines for that scale and keeps their stroke from being clipped by the range.
+    let shape_scale = if fit.is_some() { MIN_FIT_SCALE } else { (st.scale.clamp(10, 400) as f32) / 100.0 };
     let area = match range_override {
         Some(r) => trim_full(sh, r),
-        None => print_range(sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
+        None => print_range_at(sh, shape_scale).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
     };
     // A print area from a file or JSON can name coordinates past the grid; pagination walks every
     // line of the area (zero-height rows never fill a band), so it is held to the grid first.
@@ -339,11 +356,6 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     let title_cols = title_span(st.title_cols, MAX_COLS);
     let digits = format!("{}", area.end.row + 1).len() as f32;
     let (heading_w, heading_h) = if st.headings { (10.0 + 7.0 * digits, sh.default_row_height.clamp(10.0, 60.0)) } else { (0.0, 0.0) };
-    let fit = match opts.fit_to_page {
-        Some(true) => Some((1u16, 1u16)),
-        Some(false) => None,
-        None => st.fit_to.filter(|(w, h)| *w > 0 || *h > 0),
-    };
     let mut lay = SheetLayout {
         sheet: si,
         settings: st.clone(),
@@ -377,15 +389,15 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
             let (aw, ah) = lay.avail();
             let sw = if fw > 0 { aw * fw as f32 / (total_w * PX_TO_PT).max(1.0) } else { f32::INFINITY };
             let sh_ = if fh > 0 { ah * fh as f32 / (total_h * PX_TO_PT).max(1.0) } else { f32::INFINITY };
-            lay.scale = sw.min(sh_).min(1.0).clamp(0.1, 1.0);
+            lay.scale = sw.min(sh_).min(1.0).clamp(MIN_FIT_SCALE, 1.0);
             for _ in 0..40 {
                 paginate(&mut lay, false);
                 let ok_w = fw == 0 || lay.col_bands.len() <= fw as usize;
                 let ok_h = fh == 0 || lay.row_bands.len() <= fh as usize;
-                if (ok_w && ok_h) || lay.scale <= 0.1 {
+                if (ok_w && ok_h) || lay.scale <= MIN_FIT_SCALE {
                     break;
                 }
-                lay.scale = (lay.scale * 0.97).max(0.1);
+                lay.scale = (lay.scale * 0.97).max(MIN_FIT_SCALE);
             }
         }
         None => paginate(&mut lay, true),

@@ -1,5 +1,5 @@
 use super::{CellRef, EngineError, Json, RangeRef, Result, Session, TableColumn, TotalsFn, Value, bad, edit, json, ok, str_param, target_range};
-use gridcraft_model::{Cell, Workbook};
+use gridcraft_model::{Cell, NumFmt, Workbook};
 
 pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
     let r = str_param(p, "range").and_then(RangeRef::parse).ok_or_else(|| bad("table.resize", "missing `range`"))?;
@@ -377,14 +377,58 @@ pub(super) fn from_table_range(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
     let r = if r.is_single() { crate::selection::current_region(sh, r.start) } else { r };
-    // The import reads the range as text, and the text is bounded like the clipboard's: a bigger
-    // range would be cut down to a rectangle that is not the selection, so it is refused instead
-    // of importing something else.
+    // The copy holds the whole rectangle, so it is bounded like the clipboard's: a huge range is
+    // refused instead of being cut down to something other than the selection.
     if r.count() > crate::display::CLIPBOARD_CELLS {
         return Err(bad("data.fromTableRange", "that range is too large to import"));
     }
-    let text = crate::display::range_text(&d.wb, d.wb.active_sheet(), r);
-    from_csv(s, &json!({"text": text, "delimiter": "\t", "sheet": format!("{} (2)", sh.name).chars().take(31).collect::<String>()}))
+    // Copy each cell's stored value and number format, not its displayed text: a cell holding
+    // 1.234 formatted `0` copies 1.234, and dates and percentages keep their formats. Rows hidden
+    // on the source sheet are left out as Copy leaves them out; the non-empty block is compacted
+    // to A1, as the text import did.
+    let mut cells: Vec<(u32, u32, Value, Option<NumFmt>)> = Vec::new();
+    let mut used: Option<(u32, u32, u32, u32)> = None;
+    let mut row = 0u32;
+    for src_row in r.start.row..=r.end.row {
+        if sh.is_row_hidden(src_row) {
+            continue;
+        }
+        for src_col in r.start.col..=r.end.col {
+            let at = CellRef::new(src_row, src_col);
+            let value = sh.value(at);
+            if value == Value::Empty {
+                continue;
+            }
+            let col = src_col - r.start.col;
+            let fmt = d.wb.styles.get(sh.style_id(at)).num_fmt.clone();
+            let num_fmt = (fmt.as_str() != "General").then_some(fmt);
+            cells.push((row, col, value, num_fmt));
+            used = Some(match used {
+                Some((r0, c0, r1, c1)) => (r0.min(row), c0.min(col), r1.max(row), c1.max(col)),
+                None => (row, col, row, col),
+            });
+        }
+        row += 1;
+    }
+    let Some((r0, c0, r1, c1)) = used else {
+        return Err(EngineError::Other("The range has no data to import.".into()));
+    };
+    let sheet_name = format!("{} (2)", sh.name).chars().take(31).collect::<String>();
+    let name = new_sheet(s, &json!({"sheet": sheet_name}))?;
+    let dest_sheet = s.doc()?.wb.active_sheet();
+    edit(s, |cx| {
+        for (row, col, value, num_fmt) in cells {
+            let dest = CellRef::new(row - r0, col - c0);
+            let mut style = cx.wb.sheet(dest_sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
+            if let Some(fmt) = num_fmt {
+                style = cx.wb.styles.derive(style, |st| st.num_fmt = fmt);
+            }
+            cx.sheet_mut(dest_sheet)?.set_cell(dest, Cell { value, formula: None, style, py: None });
+            cx.changed.push((dest_sheet, dest));
+        }
+        Ok(())
+    })?;
+    Ok(as_table(s, name, r1 - r0 + 1, c1 - c0 + 1))
 }
 
 pub(super) fn queries(s: &mut Session, _: &Json) -> Result<Json> {
@@ -529,5 +573,39 @@ mod tests {
         let err = s.execute("data.fromTableRange", json!({"range": "A1:B1000001"})).expect_err("too many cells");
         assert!(err.to_string().contains("too large"), "{err}");
         assert_eq!(s.doc().unwrap().wb.sheets.len(), sheets, "nothing was imported");
+    }
+
+    /// From Table/Range copies stored values and their number formats, not the text each cell
+    /// displays: a rounded display keeps its value, and dates and percentages stay what they are.
+    #[test]
+    fn from_table_range_imports_stored_values_and_formats() {
+        use gridcraft_core::{CellRef, Value};
+        let at = |a1: &str| CellRef::parse(a1).unwrap();
+        let mut s = s();
+        for (cell, input) in [("A1", "Value"), ("B1", "Date"), ("C1", "Pct"), ("A2", "1.234"), ("B2", "2026-01-15"), ("C2", "12.345%")] {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        s.execute("home.numberFormat", json!({"range": "A2", "format": "0"})).unwrap();
+        let (before, formats) = {
+            let d = s.doc().unwrap();
+            let sh = d.wb.active().unwrap();
+            let before = ["A2", "B2", "C2"].map(|a1| sh.value(at(a1)));
+            let formats = ["A2", "B2", "C2"].map(|a1| d.wb.styles.get(sh.style_id(at(a1))).num_fmt.as_str().to_string());
+            (before, formats)
+        };
+        let out = s.execute("data.fromTableRange", json!({"range": "A1:C2"})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        assert_ne!(sh.name, "Sheet1", "the import creates a sheet: {out}");
+        assert_eq!(
+            (sh.value(at("A1")), sh.value(at("B1")), sh.value(at("C1"))),
+            (Value::text("Value"), Value::text("Date"), Value::text("Pct")),
+            "the header row stays the table's headers"
+        );
+        for (i, a1) in ["A2", "B2", "C2"].into_iter().enumerate() {
+            assert_eq!(sh.value(at(a1)), before[i], "{a1} keeps its stored value");
+            assert_eq!(d.wb.styles.get(sh.style_id(at(a1))).num_fmt.as_str(), formats[i].as_str(), "{a1} keeps its number format");
+        }
+        assert!(matches!(before[0], Value::Number(n) if (n - 1.234).abs() < 1e-9), "the `0` format stored 1.234: {:?}", before[0]);
     }
 }

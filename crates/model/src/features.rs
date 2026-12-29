@@ -87,9 +87,10 @@ pub struct XmlColumnPr {
 /// A table's runtime-only identity: fresh whenever a table is created or read, never serialized,
 /// and ignored by equality so serialized forms still compare equal. Unlike the reusable numeric
 /// `Table::id`, a removed table's identity is never handed to a replacement.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct TableUid(u64);
 
+/// The next [`TableUid`]; 0 is never given out.
 static NEXT_TABLE_UID: AtomicU64 = AtomicU64::new(1);
 
 impl TableUid {
@@ -98,6 +99,12 @@ impl TableUid {
     }
     pub fn get(self) -> u64 {
         self.0
+    }
+}
+
+impl Default for TableUid {
+    fn default() -> TableUid {
+        TableUid::fresh()
     }
 }
 
@@ -1715,6 +1722,39 @@ mod tests {
         let legacy: Chart = serde_json::from_value(json).expect("deserialize legacy chart");
         assert_eq!(legacy.hole_size, 50, "documents saved before hole_size existed keep the old 50% hole");
         assert_eq!(chart.hole_size, 75, "new charts keep Excel's 75% default");
+    }
+
+    #[test]
+    fn table_uid_default_is_fresh_and_clone_keeps_identity() {
+        let table = Table {
+            id: 1,
+            uid: Default::default(),
+            name: "T".into(),
+            range: RangeRef::parse("A1:B2").unwrap(),
+            header_row: true,
+            totals_row: false,
+            columns: vec![],
+            style: String::new(),
+            banded_rows: false,
+            banded_cols: false,
+            first_col: false,
+            last_col: false,
+            filter_button: false,
+            filter: vec![],
+            table_type: None,
+            connection_id: None,
+            query_table: None,
+        };
+        let cloned = table.clone();
+        assert_eq!(cloned.uid.get(), table.uid.get(), "a clone keeps the table's runtime identity");
+        assert_ne!(table.uid.get(), 0, "Default does not reuse the zero identity");
+        let other = Table { uid: Default::default(), ..table.clone() };
+        assert_ne!(other.uid.get(), table.uid.get(), "another table gets a fresh identity");
+        let json = serde_json::to_value(&table).unwrap();
+        let a: Table = serde_json::from_value(json.clone()).unwrap();
+        let b: Table = serde_json::from_value(json).unwrap();
+        assert_ne!(a.uid.get(), b.uid.get(), "each deserialized table gets a fresh identity");
+        assert_ne!(a.uid.get(), 0, "a deserialized table does not get the zero identity");
     }
 }
 

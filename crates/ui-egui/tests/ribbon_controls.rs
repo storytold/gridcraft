@@ -616,6 +616,32 @@ fn pivot_chart_chooser_refuses_a_missing_selection() {
     assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.charts.len())), Some(0), "no default report is charted");
 }
 
+/// A PivotChart chooser keeps an explicit unknown report id for confirmation to reject, before
+/// and after a rendering pass, instead of writing the first report's id into the dialog.
+#[test]
+fn pivot_chart_rejects_an_unknown_report_id_before_and_after_rendering() {
+    for render_first in [false, true] {
+        let mut h = harness();
+        run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+        run(&mut h, "insert.pivotTable", json!({"source": "Sheet1!A1:B3", "rows": ["Region"], "values": ["Sales"], "destination": "Sheet1!D1"}));
+        run(&mut h, "selection.set", json!({"cell": "H2"}));
+        control(&mut h, "ui.dialog", json!({"name": "pivotChart"}));
+        control(&mut h, "ui.dialog.set", json!({"field": "pivot", "value": 999}));
+        if render_first {
+            h.run_steps(3);
+        }
+        let shown = h.state().dialog.as_ref().and_then(|d| d.values.get("pivot")).cloned();
+        assert_eq!(shown, Some(json!(999)), "render_first={render_first}: the unknown id is preserved");
+        let r = control(&mut h, "ui.dialog.confirm", json!({}));
+        assert_eq!(r["ok"], json!(false), "render_first={render_first}: the unknown report is refused: {r}");
+        assert_eq!(
+            h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.charts.len())),
+            Some(0),
+            "render_first={render_first}: no chart is created for another report"
+        );
+    }
+}
+
 /// Consolidate parses its Reference text quote-aware, so a semicolon inside a quoted sheet name is
 /// not a source separator.
 #[test]

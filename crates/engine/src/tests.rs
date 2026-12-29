@@ -6314,6 +6314,16 @@ fn background_accepts_a_jpeg_with_an_soi_fill_byte() {
     assert_eq!(sh.background, Some(sh.images[0].id));
 }
 
+/// The command list agents read documents every way `pageLayout.background` takes a picture.
+#[test]
+fn background_command_documents_the_picture_bytes() {
+    let params = s().commands().into_iter().find(|c| c.id == "pageLayout.background").expect("the command is listed").params;
+    for field in ["path", "base64", "mime", "clear"] {
+        assert!(params.contains(field), "{field} missing from the background params: {params}");
+    }
+    assert!(params.contains("picture's bytes"), "the base64 meaning is documented: {params}");
+}
+
 /// Replacing a sheet background retires a picture retained in passthrough so clearing the
 /// modeled replacement cannot bring the old imported background back.
 #[test]
@@ -9829,6 +9839,45 @@ fn recording_refuses_child_workbook_edits_but_allows_targeted_operations() {
     };
     assert!(has_script(doc_a), "the script is saved in the recording workbook");
     assert!(!has_script(doc_b), "the target workbook does not receive the script");
+}
+
+/// A targeted Stop on another workbook saves into the recording's workbook; when that save is
+/// refused (a paused macro debugger locks the recording workbook), the recording is kept so Stop
+/// can be retried after the run ends.
+#[test]
+fn targeted_stop_keeps_the_recording_when_its_save_is_refused() {
+    let mut s = s();
+    s.execute("file.new", json!({})).unwrap();
+    let w_a = s.active_window().unwrap();
+    let doc_a = s.doc().unwrap().uid;
+    let w_b = s.windows().iter().find(|w| w.doc_uid != doc_a).unwrap().id;
+    let m = crate::macros::parse_macro(&json!({"name": "M", "output": {"onConflict": "overwrite"}, "steps": [
+        {"command": "cell.set", "params": {"cell": "A1", "input": "x"}},
+        {"command": "cell.set", "params": {"cell": "A2", "input": "y"}}
+    ]}))
+    .unwrap();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        wb.macros.push(m);
+        d.wb = std::sync::Arc::new(wb);
+    }
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "recorded"})).unwrap();
+    s.execute("macro.debug", json!({"name": "M"})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    let e = s.execute_in(crate::Target::Window(w_b), "automate.recordActions", json!({"stop": true, "name": "Kept"})).unwrap_err().to_string();
+    assert!(e.contains(crate::macros::debug::BUSY), "{e}");
+    assert!(s.recording.is_some(), "the failed targeted Stop keeps the recording");
+    assert_eq!(s.recording_doc(), Some(doc_a), "the recording still belongs to its workbook");
+    assert_eq!(s.active_window(), Some(w_a), "the target envelope leaves the recording window active");
+    let r = s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    assert_eq!(r["executed"], 2, "{r}");
+    assert!(s.macro_debug.is_none());
+    let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "Kept"})).unwrap();
+    assert_eq!(saved["saved"], "Kept", "{saved}");
+    let formula = s.doc().unwrap().wb.names.iter().find(|n| n.name == "_sc_scripts").expect("the script is saved").formula.clone();
+    assert!(formula.contains("recorded"), "the recorded edit is in the saved script: {formula}");
 }
 
 /// Macro recording on a targeted workbook still captures its edit while Record Actions on A

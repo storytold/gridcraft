@@ -312,7 +312,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Background",
             ["Page Layout", "Page Setup"],
             None,
-            "{path? | clear?: bool} (sheet background picture)",
+            "{path? | base64?: \"...\", mime?, clear?: bool} (sheet background picture; base64: the picture's bytes, as insert.picture takes them)",
             has_doc,
             background
         ),
