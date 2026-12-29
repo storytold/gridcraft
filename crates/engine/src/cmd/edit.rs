@@ -345,9 +345,6 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
         }
     }
     edit(s, |cx| {
-        // Captured before deleting PivotTables so Clear All still finds merges inside a report
-        // that held the sheet's only cells (or the only cells in `whole`).
-        let pre_used = cx.wb.sheet(sheet).and_then(|sh| sh.used_range());
         // Last first, so the earlier indices stay valid.
         for &pi in pivots.iter().rev() {
             super::pivot::delete_pivot(cx, sheet, pi)?;
@@ -357,7 +354,6 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             // them, so they are cleared over the whole range: one from a file can sit on a cell
             // with nothing stored in it.
             let used = cx.wb.sheet(sheet).and_then(|sh| sh.used_range()).and_then(|u| whole.intersection(&u));
-            let merge_range = pre_used.and_then(|u| whole.intersection(&u));
             let skip = cx.wb.sheet(sheet).map(|sh| filtered_rows(sh, whole)).unwrap_or_default();
             let cells: Vec<(CellRef, Cell)> = match (cx.wb.sheet(sheet), used) {
                 (Some(sh), Some(r)) => sh.cells.iter_range(r).filter(|(c, _)| !skip.contains(&c.row)).map(|(c, x)| (c, x.clone())).collect(),
@@ -416,19 +412,17 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             if matches!(what, "all" | "hyperlinks") {
                 sh.hyperlinks.retain(|c, _| !cleared(*c));
             }
-            if let Some(r) = merge_range
-                && matches!(what, "all" | "formats")
-            {
+            if matches!(what, "all" | "formats") {
                 let mut unmerged = false;
                 sh.merges.retain(|m| {
-                    let keep = !r.contains_range(m) || skip.range(m.start.row..=m.end.row).next().is_some();
+                    let keep = !whole.contains_range(m) || skip.range(m.start.row..=m.end.row).next().is_some();
                     unmerged |= !keep;
                     keep
                 });
                 if unmerged {
                     // An empty merge can block a spill without storing any cells in this range.
                     // As in Unmerge, retry blocked formula anchors that could reach the freed area.
-                    let reach = RangeRef::new(CellRef::new(0, 0), r.end);
+                    let reach = RangeRef::new(CellRef::new(0, 0), whole.end);
                     let blocked: Vec<_> = sh
                         .cells
                         .iter_range(reach)

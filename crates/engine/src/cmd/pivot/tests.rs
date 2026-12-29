@@ -2705,4 +2705,16 @@ fn deleting_a_table_body_beside_a_report_keeps_a_pivottable_on_the_retained_row(
     // is not fully covered by the rows actually removed and must survive.
     s.execute("home.deleteRows", json!({"rows": format!("{}:{}", r.start.row + 1, r.end.row + 1)})).unwrap();
     assert_eq!(pivot_count(&s), 1);
+    let kept = pt(&s).last_range.unwrap();
+    assert_eq!((kept.start, kept.end.row), (r.start, r.start.row), "the report keeps only its first row");
+}
+
+#[test]
+fn clearing_all_removes_an_empty_merge_beyond_the_used_range() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.mergeCells", json!({"range": "M10:N11"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().merges.len(), 1);
+    s.execute("edit.clearAll", json!({"range": "M10:N11"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().merges.is_empty());
 }
