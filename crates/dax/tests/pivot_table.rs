@@ -2157,6 +2157,69 @@ fn blank_leaf_excludes_keyed_dimension_rows_from_dimension_measures() {
 }
 
 #[test]
+fn a_multi_hop_blank_leaf_excludes_keyed_dimension_rows_from_dimension_measures() {
+    // The physical BLANK-key Product row carries CategoryKey=1, so the BLANK leaf admits the
+    // category label "X" while the keyed Category row itself belongs to its own leaf. A dimension
+    // measure must not count that keyed row in the BLANK leaf, while the source fact the leaf
+    // holds stays.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let measure = |name: &str, formula: &str, table: &str| Measure {
+        name: name.into(),
+        formula: formula.into(),
+        table: Some(table.into()),
+        format: None,
+        expr: None,
+    };
+    let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+        from_table: from.into(),
+        from_column: from_column.into(),
+        to_table: to.into(),
+        to_column: to_column.into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                rows: vec![vec![Scalar::Integer(99), Scalar::Integer(60)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![column("Key", "Int64"), column("CategoryKey", "Int64"), column("Color", "String")],
+                rows: vec![
+                    vec![Scalar::Blank, Scalar::Integer(1), Scalar::String("Red".into())],
+                    vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::String("Red".into())],
+                ],
+            },
+            ModelTable {
+                name: "Category".into(),
+                columns: vec![column("Key", "Int64"), column("Name", "String")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("X".into())], vec![Scalar::Integer(2), Scalar::String("Y".into())]],
+            },
+        ],
+        relationships: vec![relationship("Sales", "ProductKey", "Product", "Key"), relationship("Product", "CategoryKey", "Category", "Key")],
+        measures: vec![measure("Total Sales", "SUM(Sales[Amount])", "Sales"), measure("Categories", "COUNTROWS(Category)", "Category")],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = PivotTable::new("blank leaf categories", "Total Sales")
+        .with_row_fields(vec!["Category[Name]".into()])
+        .with_values(vec!["Total Sales".to_string(), "Categories".to_string()])
+        .with_filter(PivotFilter::new("Product[Color]", [Scalar::String("Red".into())]))
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("render");
+    let blank_leaf = table.rows.iter().find(|row| row[0].is_blank()).expect("BLANK leaf");
+    assert_eq!(blank_leaf[1], Scalar::Decimal(60.0), "BLANK leaf total: {blank_leaf:?}");
+    // The keyed category row stays in its own leaf, so the BLANK leaf counts no category row.
+    assert!(blank_leaf[2] != Scalar::Integer(1), "the keyed category row stays in its own leaf: {blank_leaf:?}");
+    let keyed_leaf = table.rows.iter().find(|row| row[0] == Scalar::String("Y".into())).expect("Y leaf");
+    assert_eq!(keyed_leaf[1], Scalar::Decimal(10.0), "Y leaf total: {keyed_leaf:?}");
+    assert_eq!(keyed_leaf[2], Scalar::Integer(1), "the Y leaf counts its own category row: {keyed_leaf:?}");
+}
+
+#[test]
 fn blank_leaf_keeps_both_a_blank_key_row_and_a_keyed_blank_label_row() {
     // The BLANK leaf covers the BLANK-key Item row ("Unknown") and the keyed row 2 whose display
     // label is BLANK. Fact 99 is an orphan admitted by the BLANK member, and fact 2 joins key 2:

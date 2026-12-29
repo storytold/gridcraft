@@ -371,6 +371,12 @@ struct Plan<'a> {
     /// dimension, so a dimension measure needs this key membership to keep the keyed rows the
     /// other leaf owns out of the BLANK cell. Built once per render.
     blank_leaf_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+    /// For each related group field whose BLANK leaf holds no keyed dimension row of its own: the
+    /// keyed rows that share the leaf's label belong to their own leaf, so a measure over that
+    /// dimension must not count them. The restriction is installed on the measure's own context,
+    /// because a key-column filter on the shared cell context would propagate to the source rows
+    /// the cell must keep.
+    blank_leaf_virtual: BTreeSet<(usize, usize)>,
 }
 
 /// The narrowing of a related field's BLANK leaf under a slicer that lacks BLANK.
@@ -464,6 +470,8 @@ impl<'a> Plan<'a> {
         let mut blank_leaves: BTreeMap<(usize, usize), BlankLeaf> = BTreeMap::new();
         let mut blank_source_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
         let mut blank_leaf_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
+        // The BLANK leaves that hold no keyed dimension row of their own.
+        let mut blank_leaf_virtual: BTreeSet<(usize, usize)> = BTreeSet::new();
         for field in row_fields.iter().chain(&column_fields) {
             let key = (field.field.table, field.field.column);
             if field.hops.is_empty() || blank_leaves.contains_key(&key) {
@@ -549,6 +557,10 @@ impl<'a> Plan<'a> {
                 }
                 if !keys.is_empty() {
                     blank_leaf_keys.insert(key, keys);
+                } else {
+                    // A leaf that holds no keyed dimension row of its own still shares its label
+                    // with keyed rows: a measure over that dimension must not count them.
+                    blank_leaf_virtual.insert(key);
                 }
             }
             blank_leaves.insert(key, BlankLeaf { members });
@@ -568,6 +580,7 @@ impl<'a> Plan<'a> {
             blank_leaves,
             blank_source_keys,
             blank_leaf_keys,
+            blank_leaf_virtual,
         })
     }
 
@@ -635,11 +648,13 @@ impl<'a> Plan<'a> {
                 let context = self.filter_context(&row_group.values, &group.values);
                 let scope = self.grouping_scope(row_group, group);
                 for measure in &self.measures {
+                    let mut measure_context = context.clone();
+                    self.restrict_dimension_for_measure(&mut measure_context, measure, row_group, group);
                     let value = self
                         .evaluator
                         .evaluate_measure_with_scratch_retry(
                             measure,
-                            context.clone(),
+                            measure_context,
                             scope.clone(),
                             &mut scratch_retries,
                             crate::eval::MAX_RENDER_SCRATCH_RETRIES,
@@ -651,6 +666,34 @@ impl<'a> Plan<'a> {
             out_rows.push(out);
         }
         Ok(TableValue::new(header, out_rows).with_lineage(self.table))
+    }
+
+    /// Keeps the keyed dimension rows a virtual BLANK leaf shares a label with out of a measure
+    /// over that dimension. The restriction stays on the measure's own context: on the shared cell
+    /// context it would propagate to the source rows the cell must keep.
+    fn restrict_dimension_for_measure(&self, context: &mut FilterContext, measure: &str, row_group: &RowGroup, column_group: &ColumnGroup) {
+        let Some(index) = self.model.measure_index(measure) else { return };
+        let Some(measure_table) = self.model.measures.get(index).and_then(|entry| entry.table.as_deref()) else { return };
+        let Some(measure_table) = self.model.table_index(measure_table) else { return };
+        let mut candidates: Vec<(&BoundField, &Scalar)> = Vec::new();
+        for (field, value) in self.row_fields.iter().zip(row_group.values.iter()) {
+            candidates.push((field, value));
+        }
+        for (field, value) in self.column_fields.iter().zip(column_group.values.iter()) {
+            candidates.push((field, value));
+        }
+        for (field, value) in candidates {
+            if !value.is_blank() {
+                continue;
+            }
+            let key = (field.field.table, field.field.column);
+            if field.field.table != measure_table || !self.blank_leaf_virtual.contains(&key) {
+                continue;
+            }
+            if let Some(hop) = field.hops.last() {
+                context.set(field.field.table, hop.to_column, std::iter::empty());
+            }
+        }
     }
 
     /// The source rows the pivot groups: row ids from the substrate when it can answer, the model

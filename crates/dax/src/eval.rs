@@ -2528,20 +2528,21 @@ impl<'a> Evaluator<'a> {
         };
         for (index, relationship) in self.model.relationships.iter().enumerate() {
             let flow = self.effective_relationship_flow(filters, index, relationship);
-            let (other, other_column) = if self.model.table_index(&relationship.from_table) == Some(table) {
+            let (other, other_column, one_side_column) = if self.model.table_index(&relationship.from_table) == Some(table) {
                 if !flow.one_to_many {
                     continue;
                 }
                 let Some(other) = self.model.table_index(&relationship.to_table) else { continue };
                 let Some(other_column) = self.model.column_index(other, &relationship.to_column) else { continue };
-                (other, other_column)
+                (other, other_column, None)
             } else if self.model.table_index(&relationship.to_table) == Some(table) {
                 if !flow.many_to_one {
                     continue;
                 }
                 let Some(other) = self.model.table_index(&relationship.from_table) else { continue };
                 let Some(other_column) = self.model.column_index(other, &relationship.from_column) else { continue };
-                (other, other_column)
+                let Some(one_side_column) = self.model.column_index(table, &relationship.to_column) else { continue };
+                (other, other_column, Some(one_side_column))
             } else {
                 continue;
             };
@@ -2550,7 +2551,17 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             let other_rows = self.table(other, filters).rows;
-            if !blank_key(&other_rows, other_column) && !self.selects_virtual_blank_member(table, column, filters) {
+            let orphan_key = one_side_column.is_some_and(|one_side_column| {
+                let domain: BTreeSet<ScalarKey> = model_table
+                    .rows
+                    .iter()
+                    .map(|row| row.get(one_side_column).map(crate::value::relationship_key).unwrap_or(ScalarKey::Blank))
+                    .collect();
+                other_rows
+                    .iter()
+                    .any(|row| row.get(other_column).map(|value| !domain.contains(&crate::value::relationship_key(value))).unwrap_or(false))
+            });
+            if !blank_key(&other_rows, other_column) && !self.selects_virtual_blank_member(table, column, filters) && !orphan_key {
                 return false;
             }
         }
