@@ -2,7 +2,7 @@
 
 use gridcraft_calc::evaluate;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, category_levels, number_to_text};
-use gridcraft_model::{Chart, ChartKind, Theme, Workbook, style::apply_tint};
+use gridcraft_model::{Chart, ChartKind, Theme, Workbook};
 use gridcraft_numfmt::{NumberFormat, format_value};
 
 use crate::{ChartData, Rgba, SeriesData, TrendlineData};
@@ -23,20 +23,12 @@ pub(crate) fn points_per_series(series: usize) -> usize {
     (MAX_TOTAL_POINTS / series.clamp(1, MAX_SERIES)).clamp(1, MAX_POINTS)
 }
 
-/// Tints used for series beyond the six theme accents: lighter, darker, lighter still…
-const CYCLE_TINTS: [f64; 6] = [0.0, 0.4, -0.25, 0.6, -0.5, 0.2];
 /// `series_color` repeats after this many colours (six accents × the tints).
-pub(crate) const PALETTE_CYCLE: usize = 6 * CYCLE_TINTS.len();
+pub(crate) const PALETTE_CYCLE: usize = gridcraft_model::SERIES_PALETTE_CYCLE;
 
 /// Colour of the `i`-th series: theme accents 1–6, then tinted variations of them.
 pub fn series_color(theme: &Theme, i: usize) -> Rgba {
-    let accent = i % 6;
-    let cycle = (i / 6) % CYCLE_TINTS.len();
-    let base = theme.colors.get(4 + accent).copied().unwrap_or(0x156082);
-    let rgb = [(base >> 16) as u8, (base >> 8) as u8, base as u8];
-    let tint = CYCLE_TINTS.get(cycle).copied().unwrap_or(0.0);
-    let [r, g, b] = apply_tint(rgb, tint);
-    [r, g, b, 0xFF]
+    theme.series_color(i)
 }
 
 /// Excel reference colours for explicit styles 1 and 9.

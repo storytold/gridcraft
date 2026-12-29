@@ -582,13 +582,9 @@ fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pare
         if let Some(style) = custom_style {
             let mut xml = fill_xml(&color, ch.kind == ChartKind::BoxWhisker);
             // The glow and shadow follow the series' own colour when they do not name one;
-            // `Color::Auto` resolves to no colour, so it shares the series' accent fallback.
-            let fallback = ser
-                .color
-                .and_then(|c| c.resolve(&wb.theme))
-                .or_else(|| gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0).resolve(&wb.theme))
-                .map(|c| [c[0], c[1], c[2], 255]);
-            let fx = crate::chart::effects_xml(&style.effects, fallback);
+            // `Color::Auto` resolves to no colour, so it uses the renderer's series palette.
+            let fallback = ser.color.and_then(|c| c.resolve(&wb.theme)).map_or_else(|| wb.theme.series_color(i), |c| [c[0], c[1], c[2], 255]);
+            let fx = crate::chart::effects_xml(&style.effects, Some(fallback));
             if !fx.is_empty() {
                 xml = xml.replace("</cx:spPr>", &format!("{fx}</cx:spPr>"));
             }
@@ -1175,6 +1171,30 @@ mod quartile_tests {
         let expected = format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"/>", accent[0], accent[1], accent[2]);
         let glow = xml.split("<a:glow").nth(1).and_then(|rest| rest.split("</a:glow>").next()).expect("glow");
         assert!(glow.contains(&expected), "an automatic series colour glow follows the accent: {glow}");
+    }
+
+    #[test]
+    fn chartex_series_effect_glow_follows_the_tinted_series_palette_past_six() {
+        let wb = Workbook::default();
+        let mut chart = box_whisker_chart();
+        chart.series = (0..7).map(|_| Series { values: "{1,2,3}".into(), ..Default::default() }).collect();
+        chart.series[6].color = Some(gridcraft_model::Color::Auto);
+        chart.format.series.insert(
+            6,
+            gridcraft_model::ChartSeriesFormat {
+                effects: gridcraft_model::ChartEffects {
+                    glow: Some(gridcraft_model::ChartGlow { radius: Some(4.0), ..Default::default() }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let xml = write_chartex(&wb, 0, &chart, &mut Vec::new());
+        let rgb = wb.theme.series_color(6);
+        let expected = format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"/>", rgb[0], rgb[1], rgb[2]);
+        let series = xml.split("<cx:series").nth(7).expect("series index 6");
+        let glow = series.split("<a:glow").nth(1).and_then(|rest| rest.split("</a:glow>").next()).expect("glow");
+        assert!(glow.contains(&expected), "series index 6 glow uses the tinted accent: {glow}");
     }
 
     #[test]

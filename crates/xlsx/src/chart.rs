@@ -1276,7 +1276,7 @@ fn merge_point_surface(
         // A native effect list that reproduces the stored overlay keeps its partial-inheritance
         // flag; a changed list is a stated replacement. An explicit empty list below always is.
         let fallback = stored.fill.or(stored.border);
-        let reproduces = effects_xml(&stored.effects, fallback) == effects_xml(&native.effects, fallback);
+        let reproduces = effects_equivalent(&stored.effects, &native.effects, fallback);
         merged.effects = native.effects.clone();
         if !reproduces {
             merged.effects_explicit = true;
@@ -2154,10 +2154,15 @@ pub(crate) fn reconcile_label_role(
             }
         }
     } else if states_effects {
-        role.effects = gridcraft_model::ChartEffects::default();
-        // The empty native list is a stated "No Effects" for the role itself too, so it survives
-        // sanitization and keeps suppressing the chart-wide text effects.
-        role.effects_explicit = true;
+        // A stored option explicit clear already explains the native empty list: leave the
+        // underlying role untouched so removing the option restores the role/chart effects.
+        let option_clear = options.as_ref().is_some_and(|options| options.effects_explicit && options.effects.is_default());
+        if !option_clear {
+            role.effects = gridcraft_model::ChartEffects::default();
+            // The empty native list is a stated "No Effects" for the role itself too, so it
+            // survives sanitization and keeps suppressing the chart-wide text effects.
+            role.effects_explicit = true;
+        }
         if let Some(options) = &mut options {
             options.effects = gridcraft_model::ChartEffects::default();
             // An empty native `effectLst` is an explicit No Effects, not "inherit".
@@ -2401,7 +2406,7 @@ pub(crate) fn merge_native_surface_with(target: &mut gridcraft_model::ChartSurfa
         // An empty native list is always a stated "No Effects"; a non-empty list that reproduces
         // the stored overlay keeps its partial-inheritance flag, while a changed list is a stated
         // replacement.
-        let reproduces = effects_xml(&stored_effects, stored_fallback) == effects_xml(&native.effects, stored_fallback);
+        let reproduces = effects_equivalent(&stored_effects, &native.effects, stored_fallback);
         target.effects = native.effects.clone();
         if !reproduces || native.effects.is_default() {
             target.effects_explicit = true;
@@ -2524,6 +2529,43 @@ fn reflection_xml(reflection: &ChartReflection) -> String {
         let _ = write!(attrs, " rotWithShape=\"{}\"", u8::from(rotate));
     }
     format!("<a:reflection{attrs}/>")
+}
+
+/// Whether two effect lists state the same native result: omitted colours take the writer's
+/// fallback/default and full opacity may arrive either as an absent `a:alpha` or as 100%.
+fn effects_equivalent(a: &gridcraft_model::ChartEffects, b: &gridcraft_model::ChartEffects, fallback: Option<[u8; 4]>) -> bool {
+    comparable_effects(a, fallback) == comparable_effects(b, fallback)
+}
+
+/// Normalizes effect values that DrawingML can state in more than one visually equal way.
+fn comparable_effects(effects: &gridcraft_model::ChartEffects, fallback: Option<[u8; 4]>) -> gridcraft_model::ChartEffects {
+    fn opacity(color: [u8; 4], alpha: Option<u8>) -> Option<u8> {
+        let color_alpha = ((u16::from(color[3]) * 100 + 127) / 255) as u8;
+        let effective = match alpha {
+            Some(explicit) => ((u16::from(color_alpha) * u16::from(explicit.min(100)) + 50) / 100) as u8,
+            None => color_alpha,
+        };
+        (effective < 100).then_some(effective)
+    }
+    fn normalize_shadow(shadow: &gridcraft_model::ChartShadow) -> gridcraft_model::ChartShadow {
+        let color = shadow.color.unwrap_or(DEFAULT_SHADOW_COLOR);
+        gridcraft_model::ChartShadow { color: Some([color[0], color[1], color[2], 255]), alpha: opacity(color, shadow.alpha), ..shadow.clone() }
+    }
+    let mut out = effects.clone();
+    out.outer_shadow = out.outer_shadow.take().map(|shadow| normalize_shadow(&shadow));
+    out.inner_shadow = out.inner_shadow.take().map(|shadow| normalize_shadow(&shadow));
+    out.glow = out.glow.take().map(|glow| {
+        let color = glow.color.or(fallback).unwrap_or(DEFAULT_GLOW_COLOR);
+        gridcraft_model::ChartGlow { color: Some([color[0], color[1], color[2], 255]), alpha: opacity(color, glow.alpha), ..glow }
+    });
+    out.reflection = out.reflection.take().map(|mut reflection| {
+        let start = reflection.start_alpha.unwrap_or(100).min(100);
+        reflection.start_alpha = (start < 100).then_some(start);
+        let end = reflection.end_alpha.unwrap_or(0).min(100);
+        reflection.end_alpha = (end > 0).then_some(end);
+        reflection
+    });
+    out
 }
 
 /// An `a:effectLst` in schema order (blur, glow, inner and outer shadow, reflection, soft edge),

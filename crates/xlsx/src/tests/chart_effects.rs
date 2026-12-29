@@ -388,12 +388,82 @@ fn a_partial_point_label_effect_overlay_survives_save_and_reopen() {
 #[test]
 fn an_unchanged_native_effect_list_keeps_the_stored_surface_flag() {
     let mut ch = chart();
-    ch.format.chart_area =
-        ChartSurface { effects: ChartEffects { outer_shadow: Some(full_outer_shadow()), ..Default::default() }, ..Default::default() };
+    ch.format.chart_area = ChartSurface {
+        effects: ChartEffects { outer_shadow: Some(ChartShadow { blur: Some(2.0), ..Default::default() }), ..Default::default() },
+        ..Default::default()
+    };
     let xml = write(&ch);
+    assert!(xml.contains(r#"<a:outerShdw blurRad="25400"><a:srgbClr val="000000"/></a:outerShdw>"#), "{xml}");
+    // An external save restates the unchanged full opacity explicitly.
+    let xml = xml.replace(
+        r#"<a:outerShdw blurRad="25400"><a:srgbClr val="000000"/></a:outerShdw>"#,
+        r#"<a:outerShdw blurRad="25400"><a:srgbClr val="000000"><a:alpha val="100000"/></a:srgbClr></a:outerShdw>"#,
+    );
     let back = read(&xml);
-    assert_eq!(back.format.chart_area.effects.outer_shadow, Some(full_outer_shadow()));
+    let shadow = back.format.chart_area.effects.outer_shadow.expect("outer shadow");
+    assert_eq!(shadow.blur, Some(2.0));
+    assert_eq!(shadow.alpha, Some(100));
     assert!(!back.format.chart_area.effects_explicit, "an unchanged native list keeps the stored partial-overlay flag: {xml}");
+}
+
+#[test]
+fn an_externally_restated_opacity_keeps_the_point_overlay_partial() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    let labels = gridcraft_model::ChartDataLabels {
+        fill: ChartSurface {
+            effects: ChartEffects {
+                glow: Some(ChartGlow { color: Some([10, 20, 30, 255]), radius: Some(4.0), ..Default::default() }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        points: [(
+            0,
+            gridcraft_model::ChartPointLabels {
+                fill: ChartSurface {
+                    effects: ChartEffects { outer_shadow: Some(ChartShadow { blur: Some(2.0), ..Default::default() }), ..Default::default() },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    ch.format.data_label_options = Some(labels);
+    let xml = write(&ch);
+    assert!(xml.contains(r#"<a:outerShdw blurRad="25400"><a:srgbClr val="000000"/></a:outerShdw>"#), "{xml}");
+    // The external save states the same opacity explicitly on the point's shadow.
+    let xml = xml.replace(
+        r#"<a:outerShdw blurRad="25400"><a:srgbClr val="000000"/></a:outerShdw>"#,
+        r#"<a:outerShdw blurRad="25400"><a:srgbClr val="000000"><a:alpha val="100000"/></a:srgbClr></a:outerShdw>"#,
+    );
+    let back = read(&xml);
+    let options = back.format.data_label_options.as_ref().expect("label options");
+    assert!(options.fill.effects.glow.is_some(), "the chart-wide label glow survives: {xml}");
+    let label = options.points.get(&0).expect("point 0");
+    assert_eq!(label.fill.effects.outer_shadow.as_ref().and_then(|shadow| shadow.alpha), Some(100));
+    assert!(!label.fill.effects_explicit, "the restated opacity keeps the partial overlay inheriting the label glow: {xml}");
+}
+
+#[test]
+fn an_option_owned_effect_clear_keeps_the_underlying_role() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert(
+        "chart".into(),
+        ChartTextFormat { effects: ChartEffects { outer_shadow: Some(full_outer_shadow()), ..Default::default() }, ..Default::default() },
+    );
+    ch.format.data_label_options =
+        Some(gridcraft_model::ChartDataLabels { text: ChartTextFormat { effects_explicit: true, ..Default::default() }, ..Default::default() });
+    let xml = write(&ch);
+    let mut back = read(&xml);
+    assert!(back.format.data_label_style().effects.is_default(), "the option clears the labels: {xml}");
+    assert!(back.format.text_style("data_labels").effects.outer_shadow.is_some(), "the clear stays owned by the option: {xml}");
+    back.format.data_label_options = None;
+    assert!(back.format.data_label_style().effects.outer_shadow.is_some(), "removing the option restores the chart shadow: {xml}");
 }
 
 #[test]
