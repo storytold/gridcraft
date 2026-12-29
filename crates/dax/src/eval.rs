@@ -1188,12 +1188,23 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             let read = |table: usize, column: usize, row: usize| storage.value(table, column, row);
-            let row_count = |table: usize| storage.table(table).map_or(0, |table| table.row_count());
+            let chain_filters = {
+                let mut without_proofs = filters.clone();
+                without_proofs.tuple_filters.clear();
+                without_proofs
+            };
+            let chain_rows = |table: usize| -> Vec<Vec<Scalar>> {
+                let Some(model_table) = self.model.tables.get(table) else { return Vec::new() };
+                let Some(ids) = self.filtered_row_ids(table, &chain_filters) else { return Vec::new() };
+                ids.iter()
+                    .map(|row| (0..model_table.columns.len()).map(|column| storage.value(table, column, *row).unwrap_or(Scalar::Blank)).collect())
+                    .collect()
+            };
             let lookups: Vec<TupleLookup> = sources
                 .iter()
                 .map(|source| match source {
                     CrossTupleSource::Own { .. } => None,
-                    CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &row_count, &read),
+                    CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &chain_rows),
                 })
                 .collect();
             let matcher = TupleProofMatcher::new(&sources, &allowed, coordinates.len());
@@ -1341,35 +1352,31 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Maps each join key of the first hop to the complete target-value tuples reachable through
-    /// `hops`. Coordinates grouped in one source come from the same related row, so a duplicate
-    /// one-side key yields separate tuples instead of a coordinate-wise union.
-    fn chain_lookup(
-        hops: &[ChainHop],
-        value_columns: &[usize],
-        row_count: &dyn Fn(usize) -> usize,
-        read: &dyn Fn(usize, usize, usize) -> Option<Scalar>,
-    ) -> Option<ValueLookup> {
+    /// `hops` from the related rows retained by the filter context. Coordinates grouped in one
+    /// source come from the same retained row, so a duplicate one-side key yields separate tuples
+    /// instead of a coordinate-wise union, and an excluded row cannot satisfy a tuple proof.
+    fn chain_lookup(hops: &[ChainHop], value_columns: &[usize], rows: &dyn Fn(usize) -> Vec<Vec<Scalar>>) -> Option<ValueLookup> {
         let last = *hops.last()?;
         let mut acc: ValueLookup = BTreeMap::new();
-        for row in 0..row_count(last.1) {
-            let Some(key) = read(last.1, last.2, row) else { continue };
+        for row in rows(last.1) {
+            let Some(key) = row.get(last.2) else { continue };
             let values: Option<Vec<ScalarKey>> =
-                value_columns.iter().map(|column| read(last.1, *column, row).map(|value| folded_key(&ScalarKey::from(&value)))).collect();
+                value_columns.iter().map(|column| row.get(*column).map(|value| folded_key(&ScalarKey::from(value)))).collect();
             let Some(values) = values else { continue };
             // Relationship join keys stay case-sensitive; only the tuple values are folded.
-            acc.entry(relationship_key_of(&ScalarKey::from(&key))).or_default().insert(values);
+            acc.entry(relationship_key_of(&ScalarKey::from(key))).or_default().insert(values);
         }
         for index in (1..hops.len()).rev() {
             let table = hops[index - 1].1;
             let key_column = hops[index - 1].2;
             let foreign_column = hops[index].0;
             let mut next: ValueLookup = BTreeMap::new();
-            for row in 0..row_count(table) {
-                let (Some(key), Some(foreign)) = (read(table, key_column, row), read(table, foreign_column, row)) else {
+            for row in rows(table) {
+                let (Some(key), Some(foreign)) = (row.get(key_column), row.get(foreign_column)) else {
                     continue;
                 };
-                if let Some(values) = acc.get(&relationship_key_of(&ScalarKey::from(&foreign))) {
-                    next.entry(relationship_key_of(&ScalarKey::from(&key))).or_default().extend(values.iter().cloned());
+                if let Some(values) = acc.get(&relationship_key_of(&ScalarKey::from(foreign))) {
+                    next.entry(relationship_key_of(&ScalarKey::from(key))).or_default().extend(values.iter().cloned());
                 }
             }
             acc = next;
@@ -1505,21 +1512,17 @@ impl<'a> Evaluator<'a> {
                 // the proof is satisfied and keeps every row.
                 continue;
             }
-            let read = |table: usize, column: usize, row: usize| {
-                let model_table = self.model.tables.get(table)?;
-                // A row shorter than the declared schema carries BLANK in the missing cells.
-                if column >= model_table.columns.len() {
-                    return None;
-                }
-                let row = model_table.rows.get(row)?;
-                Some(row.get(column).cloned().unwrap_or(Scalar::Blank))
+            let chain_filters = {
+                let mut without_proofs = filters.clone();
+                without_proofs.tuple_filters.clear();
+                without_proofs
             };
-            let row_count = |table: usize| self.model.tables.get(table).map_or(0, |table| table.rows.len());
+            let chain_rows = |table: usize| -> Vec<Vec<Scalar>> { self.table(table, &chain_filters).rows };
             let lookups: Vec<TupleLookup> = sources
                 .iter()
                 .map(|source| match source {
                     CrossTupleSource::Own { .. } => None,
-                    CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &row_count, &read),
+                    CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &chain_rows),
                 })
                 .collect();
             let matcher = TupleProofMatcher::new(&sources, &allowed, coordinates.len());

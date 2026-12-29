@@ -790,10 +790,6 @@ fn price_value(settle: f64, maturity: f64, rate: f64, yld: f64, redemption: f64,
     }
     let frequency = frequency_of(freq);
     let coupon = 100.0 * rate / frequency;
-    let factor = 1.0 + yld / frequency;
-    if factor <= 0.0 {
-        return Err(EvalError::new("the yield is too negative for the coupon frequency"));
-    }
     let dsc = to_next / period;
     let a = accrued / period;
     if count == 1.0 {
@@ -807,6 +803,13 @@ fn price_value(settle: f64, maturity: f64, rate: f64, yld: f64, redemption: f64,
             return Err(EvalError::new("the yield produces an undefined price"));
         }
         return Ok(numerator / denominator - coupon * a);
+    }
+    // The compound coupon factor must stay positive only for compound pricing; a single-coupon
+    // price uses its simple-interest denominator above, which can stay positive for a yield below
+    // `-frequency`.
+    let factor = 1.0 + yld / frequency;
+    if factor <= 0.0 {
+        return Err(EvalError::new("the yield is too negative for the coupon frequency"));
     }
     // A zero coupon is not a cash flow: skipping it avoids `0 / 0` when a negative-yield probe
     // makes the discount factor underflow. Redemption stays in the calculation even when its

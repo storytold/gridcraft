@@ -1556,7 +1556,13 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
             if index > 0 {
                 push_checked(&mut out, &delimiter)?;
             }
-            push_csv_field(&mut out, &column.name, &quoting, adjacent)?;
+            // A one-column header with an empty name is the whole line, so quote it like a
+            // data row to keep the header record visible.
+            if !adjacent && column.name.is_empty() {
+                push_checked(&mut out, "\"\"")?;
+            } else {
+                push_csv_field(&mut out, &column.name, &quoting, adjacent)?;
+            }
         }
         first_line = false;
     }

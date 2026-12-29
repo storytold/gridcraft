@@ -2309,3 +2309,80 @@ fn duplicate_full_tuples_do_not_hide_correlated_ambiguous_projection() {
     .expect_err("duplicate full tuples must not hide the correlated projection");
     assert!(error.contains("ambiguous"), "{error}");
 }
+
+#[test]
+fn chain_lookup_uses_rows_retained_by_the_filter_context() {
+    // A(Id,X,Keep) = (1,1,0),(1,2,1): A[Keep] = 1 excludes the row that supplies X = 1, so the
+    // accepted pair (1,1) must not match T's (AId=1,BId=1) through the excluded row. Covered in
+    // the storage and row-scan paths, both filter argument orders, and the physically reduced
+    // model.
+    let build = |short: bool, reduced: bool| {
+        let mut a_rows = Vec::new();
+        if !reduced {
+            a_rows.push(vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(0)]);
+        }
+        a_rows.push(vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1)]);
+        if short {
+            a_rows.push(vec![Scalar::Integer(3)]);
+        }
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Keep".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: a_rows,
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "T".into(),
+                    columns: vec![
+                        ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)]],
+                },
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "AId".into(),
+                    to_table: "A".into(),
+                    to_column: "Id".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "BId".into(),
+                    to_table: "B".into(),
+                    to_column: "Y".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+            ],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for short in [false, true] {
+        for reduced in [false, true] {
+            let model = build(short, reduced);
+            for source in [
+                r#"CALCULATE(COUNTROWS(T), A[Keep] = 1, TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, {{1, 1}, {2, 2}}), A[X], B[Y]))"#,
+                r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, {{1, 1}, {2, 2}}), A[X], B[Y]), A[Keep] = 1)"#,
+            ] {
+                let count = eval_scalar_in(&model, source).unwrap_or_else(|error| panic!("short={short} reduced={reduced} {source}: {error}"));
+                assert_eq!(count.to_number(), Some(0.0), "short={short} reduced={reduced} {source}");
+            }
+        }
+    }
+}

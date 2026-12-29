@@ -728,3 +728,10 @@ fn to_csv_rejects_rows_without_columns() {
     // A table with neither rows nor columns is still an empty export.
     assert_eq!(text(r##"TOCSV(SELECTCOLUMNS(FILTER(Items, FALSE())), 1, ",", FALSE)"##), "");
 }
+
+#[test]
+fn to_csv_quotes_a_sole_empty_header_field() {
+    // A one-column header whose name is empty is the whole line; quote it as `""` like a data
+    // row so the header record stays visible.
+    assert_eq!(text(r##"TOCSV(SELECTCOLUMNS(Items, "", Items[Qty]), 0)"##), "\"\"");
+}

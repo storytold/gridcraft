@@ -89,6 +89,16 @@ fn pr3410_pmt_cancels_advance_factor_and_ipmt_keeps_discounted_fv() {
 }
 
 #[test]
+fn pr3410_pmt_keeps_extreme_zero_rate_and_tiny_rate_results() {
+    // The zero-rate branch scales each principal before summing so finite principals do not
+    // overflow the sum: (1e308 + 1e308) / 10 is -2e307.
+    assert_relative_close(number("PMT(0, 10, 1e308, 1e308)"), -2e307, "PMT zero-rate overflow");
+    assert_relative_close(number("PMT(0, 10, 1e-200)"), -1e-201, "PMT zero-rate tiny control");
+    // A tiny rate and principal must divide by the annuity ratio before underflowing the product.
+    assert_relative_close(number("PMT(1e-200, 10, 1e-200)"), -1e-201, "PMT tiny rate underflow");
+}
+
+#[test]
 fn pr3410_rate_validates_candidates_with_the_stable_growth_helper() {
     // growth(1e9 * ln1p(r)) is exactly 2 here, giving a zero residual; the former powf expression
     // disagreed with the iteration and rejected the valid supplied root.

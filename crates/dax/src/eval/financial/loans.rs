@@ -129,7 +129,8 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         if nper == 0.0 {
             return Err(division_by_zero(name));
         }
-        return Ok(-(pv + fv) / nper);
+        // Scale each principal by `nper` before summing so finite principals cannot overflow.
+        return Ok(-(pv / nper + fv / nper));
     }
     let advance_factor = if advance { 1.0 + rate } else { 1.0 };
     let factor = growth(rate, nper);
@@ -138,7 +139,14 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         if annuity == 0.0 {
             return Err(division_by_zero(name));
         }
-        Ok(-((rate / advance_factor) * (pv * factor + fv)) / annuity)
+        // Divide the annuity by the rate before applying it, so a tiny rate and principal do
+        // not underflow the product (`PMT(1e-200, 10, 1e-200)`) before the division.
+        let annuity_ratio = annuity / rate;
+        let denominator = advance_factor * annuity_ratio;
+        if denominator == 0.0 || !denominator.is_finite() {
+            return Err(division_by_zero(name));
+        }
+        Ok(-(pv * factor) / denominator - fv / denominator)
     } else {
         // Positive accumulated growth uses the inverse (discount) form. The forward numerator
         // `pv * factor` overflows while the factor is still finite (`PMT(1, 1020, 1000)`), while

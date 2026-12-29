@@ -463,3 +463,10 @@ fn pr3410_yield_bracket_and_maturity_price_fractions() {
     // A subnormal discount power goes through the scaled fallback instead of a rounded quotient.
     close(value("YIELD(DATE(2024,1,1), DATE(3098,1,1), 0, 1e13, 1e-310, 1, 0)"), -0.4996716395, 1e-6);
 }
+
+#[test]
+fn pr3410_single_coupon_yield_below_negative_frequency() {
+    // A single coupon priced with simple interest admits a yield below -frequency when its
+    // denominator stays positive; the compound factor guard must not reject it during repricing.
+    close(value("YIELD(DATE(2024,12,1), DATE(2025,1,1), 0, 110, 100, 1, 0)"), -1.0909090909090908, 1e-9);
+}
