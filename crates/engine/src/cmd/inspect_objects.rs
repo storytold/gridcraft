@@ -6,7 +6,7 @@ use super::{CommandSpec, EngineError, Result, Session, anchor_mode_name, bad, cm
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "object.inspect", "Inspect Objects", [], None, "{sheet?, kind?: shape|image|control|slicer|equation, id? (requires kind)} → stored object settings without image bytes or execution", has_doc, inspect),
+        cmd!(query "object.inspect", "Inspect Objects", [], None, "{sheet?, kind?: shape|image|control|slicer|equation, id? (requires kind)} → stored object settings without image bytes or execution. Omit kind for shapes and images only. Specify control, slicer or equation explicitly to inspect those objects.", has_doc, inspect),
     ]
 }
 
@@ -167,6 +167,10 @@ mod tests {
         assert_eq!(picture["images"][0]["alt"], json!("Synthetic proof image"));
         assert_eq!(picture["images"][0]["anchor"]["cell"], json!("D4"));
         assert!(picture["images"][0].get("data").is_none(), "inspection must not return encoded picture data");
+        assert_eq!(result["images"], json!([]));
+        assert_eq!(picture["shapes"], json!([]));
+        let default = s.execute("object.inspect", json!({})).unwrap();
+        assert_eq!(default, json!({"sheet":"Sheet1", "shapes":result["shapes"], "images":picture["images"]}));
         assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &wb));
         assert_eq!(s.doc().unwrap().selection, selection);
         assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
@@ -283,7 +287,7 @@ mod tests {
         assert_eq!(equation["equations"][0]["anchor"]["cell"], json!("B2"));
         assert!(equation["equations"][0].get("line").is_some());
         let default = s.execute("object.inspect", json!({})).unwrap();
-        assert!(default.get("controls").is_none() && default.get("slicers").is_none() && default.get("equations").is_none());
+        assert_eq!(default, json!({"sheet":"Sheet1", "shapes":[], "images":[]}));
         assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &workbook));
         assert_eq!(s.doc().unwrap().selection, selection);
         assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
