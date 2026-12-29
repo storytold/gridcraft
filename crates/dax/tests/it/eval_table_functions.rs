@@ -2043,3 +2043,99 @@ fn multiple_ambiguous_targets_still_report_ambiguity() {
         .expect_err("two ambiguous reachable targets must be refused");
     assert!(error.contains("ambiguous"), "{error}");
 }
+
+#[test]
+fn cartesian_complete_ambiguous_projection_is_not_rejected() {
+    // T reaches A[X] and A[Y] through two equally short chains (T -> L1/L2 -> A), while B[Z]
+    // is unrelated. The accepted tuples project onto A(X,Y) as the full Cartesian product of
+    // {1,2}x{1,2}, which the per-column filters already represent, so ambiguity must not error.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(2)],
+                    vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1)],
+                    vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(2)],
+                ],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "L1".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "ParentId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(11), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "L2".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "ParentId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(21), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "L1Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "L2Key".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(11), Scalar::Integer(21)], vec![Scalar::Integer(11), Scalar::Integer(21)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "L1Key".into(),
+                to_table: "L1".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "L2Key".into(),
+                to_table: "L2".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "L1".into(),
+                from_column: "ParentId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "L2".into(),
+                from_column: "ParentId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, "z", INTEGER, {{1, 1, 10}, {1, 2, 10}, {2, 1, 20}, {2, 2, 20}}), A[X], A[Y], B[Z]))"#,
+    )
+    .expect("a Cartesian-complete reachable projection has no correlation to lose");
+    assert_eq!(count.to_number(), Some(2.0));
+}

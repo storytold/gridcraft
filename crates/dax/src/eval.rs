@@ -230,6 +230,21 @@ struct CrossTupleSources {
 /// One hop of a relationship chain: `(from_column, to_table, to_column)`.
 type ChainHop = (usize, usize, usize);
 
+/// Whether accepted `tuples` projected onto `positions` form the full Cartesian product of
+/// their per-coordinate values, which per-column filter sets already represent exactly.
+fn projection_is_cartesian_complete(tuples: &BTreeSet<Vec<ScalarKey>>, positions: &[usize]) -> bool {
+    let mut sets: Vec<BTreeSet<&ScalarKey>> = vec![BTreeSet::new(); positions.len()];
+    for tuple in tuples {
+        for (slot, position) in positions.iter().enumerate() {
+            if let Some(key) = tuple.get(*position) {
+                sets[slot].insert(key);
+            }
+        }
+    }
+    let product = sets.iter().map(BTreeSet::len).fold(1usize, usize::saturating_mul);
+    tuples.len() >= product
+}
+
 /// Result of searching for the shortest active many-to-one chain between two tables.
 enum ChainSearch {
     Unreachable,
@@ -1208,7 +1223,7 @@ impl<'a> Evaluator<'a> {
         let mut sources: Vec<CrossTupleSource> = Vec::with_capacity(proof.targets.len());
         let mut coordinates: Vec<usize> = Vec::with_capacity(proof.targets.len());
         let mut ambiguous: Option<(usize, usize)> = None;
-        let mut ambiguous_count = 0usize;
+        let mut ambiguous_positions: Vec<usize> = Vec::new();
         for (target_position, &(target_table, target_column)) in proof.targets.iter().enumerate() {
             if target_table == table {
                 let position = coordinates.len();
@@ -1219,7 +1234,7 @@ impl<'a> Evaluator<'a> {
             match self.relationship_chain(filters, table, target_table) {
                 ChainSearch::Unreachable => continue,
                 ChainSearch::Ambiguous => {
-                    ambiguous_count += 1;
+                    ambiguous_positions.push(target_position);
                     ambiguous.get_or_insert((table, target_table));
                 }
                 ChainSearch::Unique(hops) => {
@@ -1240,11 +1255,13 @@ impl<'a> Evaluator<'a> {
             }
         }
         if let Some((from, to)) = ambiguous {
-            // A lone ambiguous reachable coordinate with no unique coordinate carries no
-            // cross-coordinate correlation to preserve (its projection is the per-column filter
-            // set). Two or more ambiguous targets, or an ambiguous target alongside a unique one,
-            // would drop correlation and must be refused.
-            if coordinates.is_empty() && ambiguous_count == 1 {
+            // A single reachable coordinate, or a reachable projection that is already the full
+            // Cartesian product of its per-column filter sets, carries no correlation to lose.
+            // Any other reachable projection would silently drop correlation and is refused.
+            let mut reachable_positions = coordinates.clone();
+            reachable_positions.extend(ambiguous_positions.iter().copied());
+            reachable_positions.sort_unstable();
+            if reachable_positions.len() <= 1 || projection_is_cartesian_complete(&proof.tuples, &reachable_positions) {
                 return Ok(None);
             }
             return Err(EvalError::new(format!(
