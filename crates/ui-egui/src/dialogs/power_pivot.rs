@@ -2422,14 +2422,15 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
     let view_matches =
         d.values.get("tableData").and_then(|data| data.get("table")).and_then(Json::as_str).is_some_and(|name| name.eq_ignore_ascii_case(table_name));
     let (columns, column_indexes): (Vec<String>, Vec<i64>) = if view_matches {
-        let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
+        // Borrow the cached view: copying it would copy both cell grids on every repaint.
+        let data = d.values.get("tableData");
         let columns: Vec<String> = data
-            .get("columns")
+            .and_then(|data| data.get("columns"))
             .and_then(Json::as_array)
             .map(|cols| cols.iter().filter_map(Json::as_str).map(str::to_string).collect())
             .unwrap_or_default();
         let indexes: Vec<i64> = data
-            .get("column_indexes")
+            .and_then(|data| data.get("column_indexes"))
             .and_then(Json::as_array)
             .map(|idx| idx.iter().enumerate().map(|(position, value)| value.as_i64().unwrap_or(position as i64)).collect())
             .unwrap_or_else(|| (0..columns.len() as i64).collect());

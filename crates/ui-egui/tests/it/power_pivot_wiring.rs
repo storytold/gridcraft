@@ -790,3 +790,16 @@ fn the_diagram_exposes_relationships_case_insensitively() {
     assert!(click(&mut h, "Diagram View"));
     assert!(h.query_all_by_label_contains("Model diagram relationships: sales → Regions").next().is_some(), "the diagram names both endpoints");
 }
+
+#[test]
+fn the_name_box_shows_a_displayed_column_with_its_model_index() {
+    let model = r#"{
+        "tables": [{"name":"T","columns":[{"name":"Secret","data_type":"String","hidden":true},{"name":"Region","data_type":"String"}],"rows":[["s","East"]]}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut h = open_with(model);
+    let name_box = h.get_all_by_role(Role::ComboBox).last().expect("the Data View name box");
+    assert_eq!(name_box.value().as_deref(), Some("[Region]"), "the name box names the displayed column, not the hidden one");
+    assert_eq!(values(&h)["column"], json!("Region"));
+    assert_eq!(values(&h)["columnIndex"], json!(1), "the model index of the displayed column");
+}
