@@ -1249,16 +1249,21 @@ impl ScaledResponse {
         // extra term can be exact opposites that must cancel before a tiny surviving term is
         // scaled relative to the larger exponent.
         let mut normalized = self.clone();
-        for _ in 0..4 {
+        for _ in 0..64 {
             if normalized.extra.is_empty() {
                 break;
             }
-            let terms: Vec<(f64, i32)> = normalized.terms().collect();
+            let before: Vec<(f64, i32)> = normalized.terms().collect();
             let mut next = ScaledResponse::default();
-            for (mantissa, exponent) in terms {
+            for (mantissa, exponent) in before.iter().copied() {
                 next.add_product(mantissa, exponent);
             }
+            let after: Vec<(f64, i32)> = next.terms().collect();
+            let stable = before == after;
             normalized = next;
+            if stable {
+                break;
+            }
         }
         let Some(top) = normalized.terms().map(|(_, exponent)| exponent).max() else { return 0.0 };
         let mut sum = 0.0_f64;

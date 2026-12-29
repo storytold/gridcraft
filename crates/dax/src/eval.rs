@@ -3446,25 +3446,33 @@ impl<'a> Evaluator<'a> {
     fn set_operation_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
         let left = self.eval_table(args.first().ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
         let right = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
-        let right_keys: BTreeSet<Vec<ScalarKey>> = right.rows.iter().map(|row| row.iter().map(ScalarKey::from).collect()).collect();
+        let row_key = |row: &[Scalar]| -> Vec<ScalarKey> { row.iter().map(|value| crate::value::folded_key(&ScalarKey::from(value))).collect() };
+        let right_keys: BTreeSet<Vec<ScalarKey>> = right.rows.iter().map(|row| row_key(row)).collect();
         let keep = name.eq_ignore_ascii_case("INTERSECT");
         let lineage = left.lineage;
         let origins = left.origins.clone();
         let cleared = left.cleared_filters.clone();
         let row_cleared = left.row_cleared_filters.clone();
+        let row_positions = left.row_positions.clone();
+        let row_position_axis = left.row_position_axis;
+        let columns = left.columns;
         let mut rows = Vec::new();
         let mut selected_positions = Vec::new();
-        for (position, row) in left.rows.iter().enumerate() {
-            let key: Vec<ScalarKey> = row.iter().map(ScalarKey::from).collect();
+        for (position, row) in left.rows.into_iter().enumerate() {
+            let key = row_key(&row);
             if right_keys.contains(&key) == keep {
-                rows.push(row.clone());
+                rows.push(row);
                 selected_positions.push(position);
             }
         }
-        let mut result = TableValue::new(left.columns, rows).with_lineage_if(lineage).with_column_origins(origins).with_cleared_filters(cleared);
+        let mut result = TableValue::new(columns, rows).with_lineage_if(lineage).with_column_origins(origins).with_cleared_filters(cleared);
         if let Some(cleared) = row_cleared.as_ref() {
             result = result
                 .with_row_cleared_filters(selected_positions.iter().map(|&position| cleared.get(position).cloned().unwrap_or_default()).collect());
+        }
+        if let (Some(positions), Some((axis_fingerprint, axis_rows))) = (row_positions, row_position_axis) {
+            let projected = selected_positions.iter().filter_map(|&position| positions.get(position).copied()).collect();
+            result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
         }
         Ok(result)
     }

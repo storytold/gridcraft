@@ -4349,6 +4349,24 @@ mod inner {
     }
 
     #[test]
+    fn intersect_and_except_fold_text_like_model_collation() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable { name: "T".into(), columns: vec![column("Name")], rows: Vec::new() }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let intersect = parse_expression(r#"INTERSECT({"East"}, {"east"})"#).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&intersect).expect("binds");
+        assert_eq!(evaluator.evaluate_table(&bound).expect("intersect").rows, vec![vec![Scalar::String("East".into())]]);
+        let except = parse_expression(r#"EXCEPT({"East"}, {"east"})"#).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&except).expect("binds");
+        assert!(evaluator.evaluate_table(&bound).expect("except").rows.is_empty());
+    }
+
+    #[test]
     fn union_drops_lineage_when_no_column_origin_is_agreed() {
         let int = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
         let mut model = DataModel {
@@ -4366,6 +4384,7 @@ mod inner {
         let expr = parse_expression(source).expect("parses");
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let table = evaluator.evaluate_table(&bound).expect("union with derived columns");
+        assert_eq!(table.rows.len(), 2);
         for row in &table.rows {
             assert_eq!(row.last(), Some(&Scalar::Integer(99)), "derived Rank must not resolve as T[Rank]");
         }
