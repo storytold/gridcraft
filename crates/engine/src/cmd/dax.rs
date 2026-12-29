@@ -663,7 +663,11 @@ fn iso_date_serial(text: &str) -> Option<f64> {
         None => 0.0,
     };
     let seconds = f64::from(hour * 3600 + minute * 60 + second) + fraction;
-    (seconds < 86_400.0).then_some(serial + seconds / 86_400.0)
+    if seconds >= 86_400.0 {
+        return None;
+    }
+    let value = serial + seconds / 86_400.0;
+    dax_datetime(value).map(|_| value)
 }
 
 // ---------------------------------------------------------------- formats
@@ -699,7 +703,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     // not dates (they format as numbers).
     if let Scalar::DateTime(serial) = value
         && *serial < 61.0
-        && number_format.date_shape(*serial).is_some_and(|(calendar, _)| calendar)
+        && number_format.date_shape(*serial).is_some()
     {
         if *serial < 0.0 {
             return number_text(*serial);
@@ -803,22 +807,74 @@ fn decrease_decimal(head: &mut String) {
     }
 }
 
-/// Excel's Increase/Decrease Decimal on a format code: `delta` places more (or fewer), the rest of
-/// the format (currency sign, thousands separator, percent sign) unchanged.
-fn adjust_decimals(format: &str, delta: i32) -> String {
-    // `General` has no numeric skeleton; adjust the default two-decimal code like an absent format.
-    let code = if format.eq_ignore_ascii_case("General") { "0.00" } else { preset_code(format).unwrap_or(format) }.to_string();
-    let first_end = code.find(';').unwrap_or(code.len());
-    let (head, tail) = code.split_at(first_end);
-    let mut head = head.to_string();
-    for _ in 0..delta.unsigned_abs().min(10) {
-        if delta > 0 {
-            increase_decimal(&mut head);
-        } else {
-            decrease_decimal(&mut head);
+/// Splits a format code at semicolons outside quoted literals.
+fn format_sections(code: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let (mut quoted, mut escaped) = (false, false);
+    for (index, c) in code.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' && !quoted {
+            escaped = true;
+            continue;
+        }
+        if c == '"' {
+            quoted = !quoted;
+        } else if c == ';' && !quoted {
+            out.push(&code[start..index]);
+            start = index + 1;
         }
     }
-    format!("{head}{tail}")
+    out.push(&code[start..]);
+    out
+}
+
+/// Whether a section carries numeric placeholders outside quoted literals and the `@` text slot.
+fn has_numeric_placeholder(section: &str) -> bool {
+    let (mut quoted, mut escaped) = (false, false);
+    for c in section.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' && !quoted {
+            escaped = true;
+            continue;
+        }
+        if c == '"' {
+            quoted = !quoted;
+        } else if !quoted && matches!(c, '0' | '#' | '?') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Excel's Increase/Decrease Decimal on a format code: `delta` places more (or fewer) in every
+/// numeric section, preserving conditions, colours, literals and any text section.
+fn adjust_decimals(format: &str, delta: i32) -> String {
+    // `General` has no numeric skeleton; adjust the default two-decimal code like an absent format.
+    let code = if format.eq_ignore_ascii_case("General") { "0.00" } else { preset_code(format).unwrap_or(format) };
+    format_sections(code)
+        .into_iter()
+        .map(|section| {
+            let mut section = section.to_string();
+            if has_numeric_placeholder(&section) {
+                for _ in 0..delta.unsigned_abs().min(10) {
+                    if delta > 0 {
+                        increase_decimal(&mut section);
+                    } else {
+                        decrease_decimal(&mut section);
+                    }
+                }
+            }
+            section
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 // ---------------------------------------------------------------- implicit measures
@@ -1560,7 +1616,7 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
             let key = rows.get(row).map(|_| ScalarKey::from(&cell(rows, row, column)));
             match &related {
                 None => key,
-                Some(map) => key.and_then(|key| map.get(&key.relationship()).cloned()),
+                Some(map) => key.map(|key| map.get(&key.relationship()).cloned().unwrap_or_else(|| ScalarKey::from(&Scalar::Blank))),
             }
         };
         order.sort_by(|left, right| {
@@ -2755,6 +2811,9 @@ mod tests {
         s.execute("dataModel.setFormat", json!({"name": "Total", "format": "General"})).expect("General");
         let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase from General");
         assert_eq!(measure(&status, "Total")["format"], json!("0.000"), "General adjusts like an absent format");
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.00;(0.00);\"0\";@"})).expect("sections");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase sections");
+        assert_eq!(measure(&status, "Total")["format"], json!("0.000;(0.000);\"0\";@"));
         let long = format!("0.{}", "0".repeat(126));
         s.execute("dataModel.setFormat", json!({"name": "Total", "format": long})).expect("128-char format");
         let error = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect_err("over the limit");
@@ -3183,6 +3242,7 @@ mod tests {
         assert_eq!(display_scalar(&Scalar::DateTime(60.0), Some("dddd yyyy-mm-dd")), "Wednesday 1900-02-28");
         // An explicit DAX date is valid even under the B2 Hijri calendar's worksheet day-60 guard.
         assert_ne!(display_scalar(&Scalar::DateTime(60.0), Some("B2yyyy-mm-dd")), "########");
+        assert_eq!(display_scalar(&Scalar::DateTime(60.0), Some("B2hh:mm")), "00:00");
     }
 
     /// The DAX early serials round-trip through text: converting DateTime(0)/DateTime(1) to String
@@ -3196,6 +3256,12 @@ mod tests {
         }
         assert_eq!(ModelType::DateTime.convert(&Scalar::String("1899-12-29".into())), None);
         assert_eq!(ModelType::DateTime.convert(&Scalar::String("1900-02-29".into())), None);
+        assert!(ModelType::DateTime.convert(&Scalar::String("9999-12-31 23:59:59".into())).is_some());
+        assert_eq!(
+            ModelType::DateTime.convert(&Scalar::String("9999-12-31 23:59:59.999999999".into())),
+            None,
+            "a time that rounds the serial outside the calendar is rejected"
+        );
     }
 
     /// DateTime -> String conversion keeps subsecond precision and parses back to the serial.
@@ -3301,6 +3367,24 @@ mod tests {
             "tables": [
                 {"name":"A","columns":[{"name":"K"}],"rows":[[1],[2]]},
                 {"name":"B","columns":[{"name":"K"},{"name":"Sort"}],"rows":[[1,null],[2]]}
+            ],
+            "relationships": [{"from_table":"A","from_column":"K","to_table":"B","to_column":"K"}],
+            "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.sortByColumn", json!({"table":"A","by_table":"B","by_column":"Sort"})).expect("sort");
+        let view = s.execute("dataModel.view", json!({"table":"A"})).expect("view");
+        assert_eq!(view["row_numbers"], json!([0, 1]), "{view}");
+    }
+
+    /// An orphan related key also sorts as BLANK, matching the repository's RELATED rule.
+    #[test]
+    fn an_unmatched_related_sort_key_maps_to_blank() {
+        let json = r#"{
+            "tables": [
+                {"name":"A","columns":[{"name":"K"}],"rows":[[1],[2]]},
+                {"name":"B","columns":[{"name":"K"},{"name":"Sort"}],"rows":[[1,null]]}
             ],
             "relationships": [{"from_table":"A","from_column":"K","to_table":"B","to_column":"K"}],
             "measures": []

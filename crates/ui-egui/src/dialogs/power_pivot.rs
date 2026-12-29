@@ -1842,15 +1842,19 @@ pub(super) fn discard_pending_model_load(d: &mut Dialog) {
 fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
     // A browser picker hands back the file's bytes as JSON text; native hosts pass a filesystem
     // path. Pasted JSON is accepted too, so a browser without a picker still works.
-    let picked = d.values.get("modelJson").and_then(Json::as_str).map(str::trim).filter(|json| !json.is_empty()).map(str::to_string);
-    let path = d.values.get("path").and_then(Json::as_str).unwrap_or("").trim().to_string();
+    let picked_source = d.values.get("modelJson").and_then(Json::as_str).unwrap_or("");
+    let picked = (!picked_source.trim().is_empty()).then(|| picked_source.to_string());
+    let path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
+    let trimmed_path = path.trim();
     let params = if let Some(json) = picked {
         json!({"json": json})
-    } else if path.is_empty() {
+    } else if trimmed_path.is_empty() {
         d.values.insert("error".into(), json!("Choose a model JSON file, enter its path, or paste the model JSON."));
         return;
-    } else if !d.values.get("modelPickedPath").and_then(Json::as_bool).unwrap_or(false) && (path.starts_with('{') || path.starts_with('[')) {
-        json!({"json": path})
+    } else if !d.values.get("modelPickedPath").and_then(Json::as_bool).unwrap_or(false)
+        && (trimmed_path.starts_with('{') || trimmed_path.starts_with('['))
+    {
+        json!({"json": trimmed_path})
     } else {
         json!({"path": path})
     };
@@ -1925,9 +1929,18 @@ fn power_pivot_reconcile_measure(old: &Json, new: &Json, d: &mut Dialog) {
         .as_deref()
         .and_then(|name| measures.and_then(|measures| measures.iter().position(|m| m.get("name").and_then(Json::as_str) == Some(name))));
     if let Some(index) = index {
-        let format = measures.and_then(|measures| measures.get(index)).and_then(|measure| measure.get("format")).and_then(Json::as_str).unwrap_or("");
+        let new_format =
+            measures.and_then(|measures| measures.get(index)).and_then(|measure| measure.get("format")).and_then(Json::as_str).unwrap_or("");
+        let old_row = old.get("measures").and_then(Json::as_array).and_then(|measures| measures.get(selected as usize));
+        let new_row = measures.and_then(|measures| measures.get(index));
+        let same_revision = old.get("revision").and_then(Json::as_u64) == new.get("revision").and_then(Json::as_u64);
+        let same_measure = old_row.and_then(|row| row.get("name")).and_then(Json::as_str)
+            == new_row.and_then(|row| row.get("name")).and_then(Json::as_str)
+            && old_row.and_then(|row| row.get("format")).and_then(Json::as_str).unwrap_or("") == new_format;
         d.values.insert("measureIndex".into(), json!(index as i64));
-        d.values.insert("formatInput".into(), json!(format));
+        if !(same_revision && same_measure && selected as usize == index) {
+            d.values.insert("formatInput".into(), json!(new_format));
+        }
     } else {
         d.values.insert("measureIndex".into(), json!(-1));
         d.values.insert("formula".into(), json!(""));
@@ -2669,6 +2682,7 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
     let mut stale_pick = false;
     let mut arrival_load = false;
     let arrived = d.model_inbox.as_ref().and_then(|inbox| inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop());
+    let arrived_now = arrived.is_some();
     if let Some((name, bytes)) = arrived {
         d.model_inbox = None;
         match String::from_utf8(bytes) {
@@ -2763,11 +2777,14 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
     });
     if browse {
         // A click on Browse supersedes an arrival handled in this same pass: discard the old
-        // arrival's bytes instead of loading them, and keep only the new picker's inbox.
+        // arrival's bytes instead of loading them, and keep only the new picker's inbox. An
+        // existing pasted JSON source stays until a replacement file is actually chosen.
         arrival_load = false;
         stale_pick = false;
-        d.values.remove("modelName");
-        d.values.remove("modelJson");
+        if arrived_now {
+            d.values.remove("modelName");
+            d.values.remove("modelJson");
+        }
         if app.services.pick_model_async.is_some() {
             // Replace any previous pick: a late result from the old picker has nowhere to land.
             // Remember the model revision now, so a load or edit committed while the file is

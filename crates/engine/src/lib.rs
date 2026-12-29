@@ -563,8 +563,8 @@ pub struct Journal {
     /// both.
     sequences: Vec<u64>,
     docs: Vec<u64>,
-    /// Whether an entry is an external file output recorded after edits in an open group.
-    output_dependencies: Vec<bool>,
+    /// For an external file output, the enclosing edited group ids it depended on.
+    output_groups: Vec<Vec<u64>>,
     next_sequence: u64,
 }
 
@@ -587,7 +587,7 @@ impl Journal {
         self.requires.push(requires);
         self.sequences.push(self.next_sequence);
         self.docs.push(doc);
-        self.output_dependencies.push(false);
+        self.output_groups.push(Vec::new());
         self.next_sequence = self.next_sequence.wrapping_add(1);
     }
     fn drain(&mut self, count: usize) {
@@ -596,14 +596,14 @@ impl Journal {
         self.requires.drain(..count.min(self.requires.len()));
         self.sequences.drain(..count.min(self.sequences.len()));
         self.docs.drain(..count.min(self.docs.len()));
-        self.output_dependencies.drain(..count.min(self.output_dependencies.len()));
+        self.output_groups.drain(..count.min(self.output_groups.len()));
     }
     fn truncate(&mut self, keep: usize) {
         self.entries.truncate(keep);
         self.requires.truncate(keep);
         self.sequences.truncate(keep);
         self.docs.truncate(keep);
-        self.output_dependencies.truncate(keep);
+        self.output_groups.truncate(keep);
     }
     /// The sequence at `index`, for a group boundary that must survive eviction.
     fn sequence(&self, index: usize) -> Option<u64> {
@@ -612,12 +612,12 @@ impl Journal {
     fn doc(&self, index: usize) -> Option<u64> {
         self.docs.get(index).copied()
     }
-    fn output_dependency(&self, index: usize) -> bool {
-        self.output_dependencies.get(index).copied().unwrap_or(false)
+    fn output_groups(&self, index: usize) -> &[u64] {
+        self.output_groups.get(index).map(Vec::as_slice).unwrap_or(&[])
     }
-    fn mark_last_output_dependency(&mut self) {
-        if let Some(last) = self.output_dependencies.last_mut() {
-            *last = true;
+    fn mark_last_output_groups(&mut self, groups: Vec<u64>) {
+        if let Some(last) = self.output_groups.last_mut() {
+            *last = groups;
         }
     }
     /// The sequence the next pushed entry will carry.
@@ -639,7 +639,7 @@ impl Journal {
         self.requires.clear();
         self.sequences.clear();
         self.docs.clear();
-        self.output_dependencies.clear();
+        self.output_groups.clear();
     }
 }
 
@@ -832,8 +832,9 @@ impl Session {
                     self.mark_revision_guarded_since(start);
                 }
             }
+            let closed_groups: Vec<u64> = self.groups.iter().filter(|g| g.doc == d.uid).map(|g| g.id).collect();
             if let Some(start) = journal_start {
-                self.mark_rolled_back_journal(start, d.uid);
+                self.mark_rolled_back_journal(start, d.uid, &closed_groups);
             }
             self.groups.retain(|g| g.doc != d.uid);
             // A macro being debugged in this workbook ends with it; its group just went.
@@ -896,7 +897,7 @@ impl Session {
 
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
     /// keeps pointing at the same entry (the steps the trim dropped are lost).
-    fn push_journal(&mut self, id: &str, params: Json, requires: Vec<String>, doc: u64, output_dependency: bool) {
+    fn push_journal(&mut self, id: &str, params: Json, requires: Vec<String>, doc: u64, output_groups: Vec<u64>) {
         // Counted as it is written, without building the text: a paste's params can be MBs.
         let size = |e: &(String, Json)| {
             let mut counter = ByteCounter(0);
@@ -909,8 +910,8 @@ impl Session {
         let entry = (id.to_string(), params);
         let entry_size = size(&entry);
         self.journal.push(entry, requires, doc);
-        if output_dependency {
-            self.journal.mark_last_output_dependency();
+        if !output_groups.is_empty() {
+            self.journal.mark_last_output_groups(output_groups);
         }
         self.journal_sizes.push(entry_size);
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
@@ -1133,9 +1134,14 @@ impl Session {
             }
             if self.journal_paused == 0 {
                 let (journal_params, requires) = self.journal_entry(id, &params);
-                let output_dependency =
-                    is_external_output(id) && doc_uid.is_some_and(|doc| self.groups.iter().any(|group| group.doc == doc && group.edited));
-                self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_dependency);
+                let output_groups: Vec<u64> = if is_external_output(id) {
+                    doc_uid
+                        .map(|doc| self.groups.iter().filter(|group| group.doc == doc && group.edited).map(|group| group.id).collect())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_groups);
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
         }
@@ -1452,8 +1458,7 @@ impl Session {
     /// happened, so replay skips commands whose effect is no longer live. A published file output
     /// recorded after discarded edits is not itself undone, but replaying it against the restored
     /// workbook would replace the artifact with different contents, so it is audit-only too.
-    fn mark_rolled_back_journal(&mut self, start: u64, doc: u64) {
-        let mut discarded_before = false;
+    fn mark_rolled_back_journal(&mut self, start: u64, doc: u64, group_ids: &[u64]) {
         for index in 0..self.journal.len() {
             let in_group = self.journal.sequence(index).is_some_and(|sequence| sequence >= start) && self.journal.doc(index) == Some(doc);
             if !in_group {
@@ -1465,8 +1470,7 @@ impl Session {
                 || crate::find_command(&id).is_some_and(|spec| spec.undoable);
             if discarded {
                 self.journal.add_requirement(index, "rollback");
-                discarded_before = true;
-            } else if is_external_output(&id) && (discarded_before || self.journal.output_dependency(index)) {
+            } else if is_external_output(&id) && self.journal.output_groups(index).iter().any(|id| group_ids.contains(id)) {
                 self.journal.add_requirement(index, "discarded");
             }
         }
@@ -1533,7 +1537,7 @@ impl Session {
             self.journal_revisions_diverged = true;
             self.mark_revision_guarded_since(g.journal_start);
         }
-        self.mark_rolled_back_journal(g.journal_start, g.doc);
+        self.mark_rolled_back_journal(g.journal_start, g.doc, std::slice::from_ref(&g.id));
         self.release_redundant_dax_snapshots();
         Ok(())
     }

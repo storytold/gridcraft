@@ -2852,6 +2852,30 @@ fn a_rolled_back_group_does_not_discard_a_file_export() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An inner rollback does not discard an export whose dependency belongs to an enclosing group.
+#[test]
+fn an_inner_rollback_does_not_discard_an_outer_groups_export() {
+    let dir = std::env::temp_dir().join(format!("gc-export-inner-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    let outer = s.group_begin("Outer").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "outer edit"})).unwrap();
+    let inner = s.group_begin("Inner").unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    s.group_rollback(inner).unwrap();
+    let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert!(
+        !record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "inner rollback left the outer edit in place: {record}"
+    );
+    s.group_rollback(outer).unwrap();
+    let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert!(record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))), "{record}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A model load recorded in a macro recording is omitted with an ID-only marker so the stop
 /// report names it as skipped while the saved macro retains no model rows.
 #[test]
