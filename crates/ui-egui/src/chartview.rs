@@ -1,13 +1,16 @@
 //! Floating objects on the sheet: charts (rendered by `gridcraft-chart` into primitives that
 //! we paint with egui), pictures, shapes, equations, slicers and form controls (`form_controls.rs`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use egui::epaint::{PathShape, PathStroke};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use gridcraft_chart::{ChartLabels, HAlign, Prim, VAlign};
+use gridcraft_engine::chart_data::ChartData;
 use gridcraft_engine::core::RangeRef;
-use gridcraft_engine::model::{Anchor, Chart, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
+use gridcraft_engine::formula::{Expr, RefKind, SheetSel, parse};
+use gridcraft_engine::model::{Anchor, Chart, ChartKind, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
 use crate::grid::Geo;
@@ -307,23 +310,12 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     }
     // Source outlines stay in cell space beneath every floating object.
     if let Some((chart, data)) = selected_chart_data(app, geo, wb, si, sh, p.clip_rect()) {
-        paint_chart_data(p, geo, sh, &data, data.scatter_x(wb, si, chart));
+        paint_chart_data(p, geo, sh, Some(&data), &[data.values], data.scatter_x(wb, si, chart));
     } else if let Some(ch) = sh.charts.iter().find(|ch| app.selected_chart() == Some(ch.id))
         && anchor_rect(geo, sh, &ch.anchor).intersects(p.clip_rect())
     {
-        // Series that are not one block of cells: each series' values on this sheet.
-        for s in &ch.series {
-            if let Ok(gridcraft_engine::formula::Expr::Ref(rf)) = gridcraft_engine::formula::parse(&s.values)
-                && rf.sheet_name().is_none_or(|n| n.eq_ignore_ascii_case(&sh.name))
-            {
-                let rr = geo.range_rect(sh, rf.range());
-                let color = Tokens::get(p.ctx()).ref_color(0, true);
-                for pane in geo.range_panes(rf.range()) {
-                    let pp = p.with_clip_rect(pane.intersect(p.clip_rect()));
-                    pp.rect_stroke(rr, 0.0, Stroke::new(1.5, color), StrokeKind::Inside);
-                }
-            }
-        }
+        let (values, x) = separate_series(sh, ch);
+        paint_chart_data(p, geo, sh, None, &values, x);
     }
     let mut done = |start: egui::layers::ShapeIdx, rect: Rect| painted.push(PaintedObject { shapes: start.0..p.add(egui::Shape::Noop).0, rect });
     // The grid paints the active workbook: its pictures are cached under it.
@@ -588,7 +580,7 @@ pub(crate) fn selected_chart_data<'a>(
     si: usize,
     sh: &'a Sheet,
     clip: Rect,
-) -> Option<(&'a Chart, gridcraft_engine::chart_data::ChartData)> {
+) -> Option<(&'a Chart, ChartData)> {
     if objects_hidden(wb) {
         return None;
     }
@@ -611,16 +603,41 @@ fn data_handle_rect(h: crate::objects::Handle, rr: Rect) -> Rect {
     Rect::from_center_size(h.pos(rr), vec2(7.0, 7.0))
 }
 
+/// A chart without a draggable block can still have separate worksheet series.
+fn separate_series(sh: &Sheet, chart: &Chart) -> (Vec<RangeRef>, Vec<RangeRef>) {
+    let local = |text: &str| {
+        let Ok(Expr::Ref(r)) = parse(text.trim().trim_start_matches('=')) else { return None };
+        match &r.sheet {
+            SheetSel::Current => Some(r),
+            SheetSel::Named(name) if name.eq_ignore_ascii_case(&sh.name) => Some(r),
+            _ => None,
+        }
+    };
+    let values = chart.series.iter().filter_map(|s| local(&s.values).map(|r| r.range())).collect();
+    let mut x = Vec::new();
+    if matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines) {
+        let mut seen = HashSet::new();
+        for r in chart.series.iter().filter_map(|s| s.categories.as_deref().and_then(local)) {
+            let range = r.range();
+            if matches!(r.kind, RefKind::Cell(_) | RefKind::Range(..)) && (range.width() == 1 || range.height() == 1) && seen.insert(range) {
+                x.push(range);
+            }
+        }
+    }
+    (values, x)
+}
+
 /// Outlines a chart's data as Excel does: series names in red, category labels or X in purple and
-/// values in blue (#4390), with a handle on each corner of the values (#4389). Each pane clips
+/// values in blue (#4390), with handles only on the draggable values block (#4389). Each pane clips
 /// its own part, so frozen panes show the block once.
-fn paint_chart_data(p: &Painter, geo: &Geo, sh: &Sheet, data: &gridcraft_engine::chart_data::ChartData, x: Vec<RangeRef>) {
+fn paint_chart_data(p: &Painter, geo: &Geo, sh: &Sheet, data: Option<&ChartData>, values: &[RangeRef], x: Vec<RangeRef>) {
     let t = Tokens::get(p.ctx());
-    let labels = data.categories.into_iter().chain(x);
-    let blocks = data.names.into_iter().map(|r| (r, 1, false)).chain(labels.map(|r| (r, 2, false))).chain([(data.values, 0, true)]);
-    for (range, index, handles) in blocks {
+    let outline = |range: RangeRef, index, coincident: bool, handles: bool| {
         let color = t.ref_color(index, true);
-        let rr = geo.range_rect(sh, range);
+        let mut rr = geo.range_rect(sh, range);
+        if coincident {
+            rr = rr.shrink(2.0_f32.min(rr.width() * 0.25).min(rr.height() * 0.25));
+        }
         for pane in geo.range_panes(range) {
             let pp = p.with_clip_rect(pane.intersect(p.clip_rect()));
             pp.rect_stroke(rr, 0.0, Stroke::new(1.5, color), StrokeKind::Inside);
@@ -631,6 +648,23 @@ fn paint_chart_data(p: &Painter, geo: &Geo, sh: &Sheet, data: &gridcraft_engine:
                 }
             }
         }
+    };
+    if let Some(names) = data.and_then(|d| d.names) {
+        outline(names, 1, false, false);
+    }
+    if let Some(categories) = data.and_then(|d| d.categories) {
+        outline(categories, 2, false, false);
+    }
+    // A coincident X sits just inside Y. Keep the blue edge on the cell boundary
+    // so the handles remain at their hit targets, above both strokes.
+    if !x.is_empty() {
+        let separate: HashSet<_> = if values.len() > 1 { values.iter().copied().collect() } else { HashSet::new() };
+        for range in x {
+            outline(range, 2, values == [range] || separate.contains(&range), false);
+        }
+    }
+    for &range in values {
+        outline(range, 0, false, data.is_some());
     }
 }
 

@@ -291,6 +291,104 @@ fn outline_count(h: &Harness, range: &str, color: egui::Color32) -> usize {
         .count()
 }
 
+fn separated_columns(kind: &str) -> (Harness, u32) {
+    let mut session = crate::support::blank_session();
+    session.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    session.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    session.execute("range.setValues", json!({"range": "A1", "values": [["", "Y1", "Y2"], [1, 10, 20], [2, 11, 21], [3, 12, 22]]})).unwrap();
+    session.execute("range.setValues", json!({"range": "D2", "values": [[7], [8], [9]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"type": kind, "subtype": "lines", "range": "A1:C4", "at": "F2"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    // An imported chart has a gap between the two Y columns.
+    let wb = std::sync::Arc::make_mut(&mut session.doc_mut().unwrap().wb);
+    let chart = &mut wb.sheet_mut(0).unwrap().charts[0];
+    chart.series[1].values = "Sheet1!$D$2:$D$4".into();
+    chart.source = None;
+    let mut h = crate::support::stepped_harness(session);
+    h.state_mut().select_object_id(Some(id));
+    h.run_steps(2);
+    (h, id)
+}
+
+#[test]
+fn separate_columns_keep_their_values_outlines_without_treating_labels_as_x() {
+    let (h, _) = separated_columns("column");
+    assert!(values_outline_at(&h, "B2:B4"));
+    assert!(values_outline_at(&h, "D2:D4"));
+    assert_eq!(outline_count(&h, "A2:A4", Tokens::get(&h.ctx).ref_color(2, true)), 0);
+}
+
+#[test]
+fn separate_scatter_series_outline_shared_and_independent_x_without_handles() {
+    let (mut h, id) = separated_columns("scatter");
+    let purple = Tokens::get(&h.ctx).ref_color(2, true);
+    let blue = Tokens::get(&h.ctx).ref_color(0, true);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 1);
+    assert_eq!(outline_count(&h, "B2:B4", blue), 1);
+    assert_eq!(outline_count(&h, "D2:D4", blue), 1);
+    assert_eq!(outline_count(&h, "B2:D4", blue), 0);
+    // The second X can coincide with the first series' Y.
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 1, "xRange": "B2:B4"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 1);
+    assert_coincident_outlines(&h, "B2:B4", false);
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 1, "xRange": "Other!E2:E4"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(outline_count(&h, "E2:E4", purple), 0);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 1);
+    assert_eq!(outline_count(&h, "B2:B4", blue), 1);
+    assert_eq!(outline_count(&h, "D2:D4", blue), 1);
+}
+
+fn assert_coincident_outlines(h: &Harness, range: &str, draggable: bool) {
+    let block = rect(h, range);
+    let purple = Tokens::get(&h.ctx).ref_color(2, true);
+    let blue = Tokens::get(&h.ctx).ref_color(0, true);
+    let shapes = &h.output().shapes;
+    let stroke = |bounds: egui::Rect, color: egui::Color32| {
+        shapes
+            .iter()
+            .position(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == bounds && r.stroke.color == color && r.stroke.width == 1.5))
+            .unwrap()
+    };
+    let x = stroke(block.shrink(2.0), purple);
+    let y = stroke(block, blue);
+    assert!(x < y);
+    let corner = block.right_bottom();
+    let handle = shapes.iter().position(|s| matches!(&s.shape, Shape::Rect(r) if r.rect.center() == corner && r.fill == blue));
+    assert_eq!(handle.is_some(), draggable);
+    assert!(handle.is_none_or(|i| i > y));
+    assert!(!shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect.center() == corner && r.fill == purple)));
+    let app = h.state();
+    let sh = app.session.doc().unwrap().wb.active().unwrap();
+    let geo = app.grid.geo.as_ref().unwrap();
+    assert_eq!(gridcraft_ui_egui::chartview::chart_data_handle(app, geo, sh, corner).is_some(), draggable);
+}
+
+#[test]
+fn coincident_scatter_x_stays_visible_while_the_y_handle_moves_away() {
+    let mut session = crate::support::blank_session();
+    session.execute("range.setValues", json!({"range": "A1", "values": [[1, 10], [2, 11], [3, 12], [4, 13]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"type": "scatter", "range": "A1:B3", "at": "F2"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    session.execute("chart.setScatterSeriesX", json!({"chart": id, "series": 0, "xRange": "B1:B3"})).unwrap();
+    let mut h = crate::support::stepped_harness(session);
+    h.state_mut().select_object_id(Some(id));
+    h.run_steps(2);
+    assert_coincident_outlines(&h, "B1:B3", true);
+    let start = rect(&h, "B3").right_bottom();
+    let end = rect(&h, "B4").right_bottom();
+    let purple = Tokens::get(&h.ctx).ref_color(2, true);
+    press_and_move(&mut h, start, end);
+    assert!(values_outline_at(&h, "B1:B4"));
+    assert_eq!(outline_count(&h, "B1:B3", purple), 1);
+    button(&mut h, end, false);
+    assert_eq!(values(&h), "Sheet1!$B$1:$B$4");
+    assert_eq!(outline_count(&h, "B1:B3", purple), 1);
+    let chart = &h.state().session.doc().unwrap().wb.active().unwrap().charts[0];
+    assert_eq!(chart.series[0].categories.as_deref(), Some("Sheet1!$B$1:$B$3"));
+}
+
 #[test]
 fn scatter_outlines_each_x_once_and_only_drags_y_through_alignment() {
     let mut session = crate::support::blank_session();
