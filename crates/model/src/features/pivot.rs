@@ -152,9 +152,10 @@ pub struct PivotFilter {
     pub selected: Option<Vec<String>>,
 }
 
-/// A PivotTable: its definition plus where its output was last written. The output itself is
-/// static cell values and styles on the sheet, rewritten on every refresh.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A PivotTable: its definition, where its output was last written, and the source header names
+/// its cache holds. The output itself is static cell values and styles on the sheet, rewritten on
+/// every refresh.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PivotTable {
     pub id: u32,
@@ -211,6 +212,76 @@ pub struct PivotTable {
     /// Position of Σ Values among the row fields (`None` = after the last). Only used with
     /// `values_on_rows`: in Columns Σ Values always comes after the last column field.
     pub values_position: Option<usize>,
+    /// Source column header texts as of the last refresh or XLSX load, so saving before a
+    /// refresh preserves the cache fields if source headers were renamed. A repeated header is
+    /// listed as itself; the cache field names number it.
+    pub cache_fields: Vec<String>,
+}
+
+/// Everything but `cache_fields`, which a load fills in from the file, not from the definition. The
+/// fields are listed without `..`, so a new one does not compile until it is compared here.
+impl PartialEq for PivotTable {
+    fn eq(&self, other: &Self) -> bool {
+        let PivotTable {
+            id,
+            name,
+            source,
+            anchor,
+            rows,
+            columns,
+            values,
+            filters,
+            layout,
+            enable_show_details,
+            grand_totals_rows,
+            grand_totals_cols,
+            subtotals,
+            subtotals_top,
+            style,
+            show_headers,
+            last_range,
+            row_header_caption,
+            col_header_caption,
+            data_caption,
+            grand_total_caption,
+            empty_caption,
+            show_values_row,
+            classic_layout,
+            calculated_fields,
+            data_index,
+            values_on_rows,
+            values_position,
+            cache_fields: _,
+        } = self;
+        *id == other.id
+            && *name == other.name
+            && *source == other.source
+            && *anchor == other.anchor
+            && *rows == other.rows
+            && *columns == other.columns
+            && *values == other.values
+            && *filters == other.filters
+            && *layout == other.layout
+            && *enable_show_details == other.enable_show_details
+            && *grand_totals_rows == other.grand_totals_rows
+            && *grand_totals_cols == other.grand_totals_cols
+            && *subtotals == other.subtotals
+            && *subtotals_top == other.subtotals_top
+            && *style == other.style
+            && *show_headers == other.show_headers
+            && *last_range == other.last_range
+            && *row_header_caption == other.row_header_caption
+            && *col_header_caption == other.col_header_caption
+            && *data_caption == other.data_caption
+            && *grand_total_caption == other.grand_total_caption
+            && *empty_caption == other.empty_caption
+            && *show_values_row == other.show_values_row
+            && *classic_layout == other.classic_layout
+            && *calculated_fields == other.calculated_fields
+            && *data_index == other.data_index
+            && *values_on_rows == other.values_on_rows
+            && *values_position == other.values_position
+    }
 }
 
 /// A calculated field: a formula over other fields (`=Sales*0.1`, `='Unit Price'*Units`). As in
@@ -391,6 +462,7 @@ impl Default for PivotTable {
             data_index: PivotLookup::default(),
             values_on_rows: false,
             values_position: None,
+            cache_fields: vec![],
         }
     }
 }
@@ -448,5 +520,24 @@ mod pivot_lookup_tests {
         assert_eq!(saved, "null", "an empty lookup saves no index: {saved}");
         let back: PivotLookup = serde_json::from_str("[]").unwrap();
         assert!(back.cells().is_none(), "an empty saved list restores no index");
+    }
+
+    #[test]
+    fn equality_covers_the_captions_and_layout_but_not_the_cached_names() {
+        let base = PivotTable::default();
+        let caption = || Some("X".to_string());
+        let changed = [
+            PivotTable { row_header_caption: caption(), ..base.clone() },
+            PivotTable { col_header_caption: caption(), ..base.clone() },
+            PivotTable { data_caption: caption(), ..base.clone() },
+            PivotTable { grand_total_caption: caption(), ..base.clone() },
+            PivotTable { empty_caption: caption(), ..base.clone() },
+            PivotTable { show_values_row: false, ..base.clone() },
+            PivotTable { classic_layout: true, ..base.clone() },
+        ];
+        for pt in changed {
+            assert_ne!(pt, base);
+        }
+        assert_eq!(PivotTable { cache_fields: vec!["Region".into()], ..base.clone() }, base);
     }
 }

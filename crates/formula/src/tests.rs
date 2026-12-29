@@ -563,6 +563,32 @@ fn number_literal_too_large_for_f64_is_a_parse_error() {
 }
 
 #[test]
+fn combining_marks_in_unquoted_sheet_prefixes_keep_source_spans() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::lexer::{Tok, tokenize};
+
+    let thai = "กรอกข้อมูล";
+    let spacing_mark = "ᜀ\u{1715}";
+    let decomposed = "Cafe\u{301}";
+    for (first, last) in [(thai, None), (spacing_mark, None), (decomposed, None), (thai, Some(spacing_mark)), ("Plain", Some(thai))] {
+        let prefix = last.map_or_else(|| format!("{first}!"), |last| format!("{first}:{last}!"));
+        let text = format!("{prefix}$A$1");
+        let tokens = tokenize(&text)?;
+        assert_eq!(tokens[0].tok, Tok::Sheet(first.to_string(), last.map(str::to_string)));
+        assert_eq!(tokens[0].start, 0);
+        assert_eq!(tokens[0].end, prefix.len());
+        assert_eq!(tokens[1].tok, Tok::Word("$A$1".to_string()));
+        let quoted = format!("'{}'!$A$1", prefix.trim_end_matches('!'));
+        assert_eq!(parse(&text)?, parse(&quoted)?);
+    }
+
+    for invalid in ["ก้", "ก้(A1)", "\u{0e49}ก!A1", "ก้:Plain", "[1]ก้!A1", "[1]Plain:ก้!A1"] {
+        assert!(tokenize(invalid).is_err(), "{invalid} must keep its invalid token");
+    }
+    assert_eq!(parse("ก้!A1:ก้!B2")?, parse("'ก้'!A1:'ก้'!B2")?);
+    Ok(())
+}
+
+#[test]
 fn three_d_span_and_cell_start_still_lex_as_span() {
     assert_eq!(rt("SUM(Sheet1:Sheet3!A1)"), "SUM(Sheet1:Sheet3!A1)");
     assert_eq!(rt("SUM(Q1:Sheet3!A1)"), "SUM('Q1:Sheet3'!A1)");

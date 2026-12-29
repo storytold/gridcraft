@@ -218,6 +218,9 @@ pub fn cell_look(lk: &TableLook, p: TableParts, row: u32, col: u32, rows: u32, c
 /// borders win).
 pub fn table_cell_style(wb: &Workbook, sheet: usize, t: &Table, c: CellRef) -> Style {
     let own = wb.sheet(sheet).map(|sh| wb.styles.get(sh.style_id(c)).clone()).unwrap_or_default();
+    if t.style.is_empty() {
+        return own;
+    }
     let (start, end) = (t.range.start, t.range.end);
     let rows = end.row.saturating_sub(start.row).saturating_add(1);
     let cols = end.col.saturating_sub(start.col).saturating_add(1);
@@ -276,6 +279,10 @@ pub fn shown_edges(sh: &Sheet, t: &Table) -> ShownEdges {
 /// it is hidden or filtered out.) Convert to Range uses [`table_cell_style`], the table as it is.
 pub fn table_cell_shown_style(wb: &Workbook, sheet: usize, t: &Table, e: ShownEdges, c: CellRef) -> Style {
     let mut s = table_cell_style(wb, sheet, t, c);
+    // Only a table style can move frame lines to a visible cell.
+    if t.style.is_empty() {
+        return s;
+    }
     let Some(sh) = wb.sheet(sheet) else { return s };
     let (start, end) = (t.range.start, t.range.end);
     let below = c.row < end.row && c.row >= e.bottom;
@@ -430,6 +437,10 @@ pub(crate) fn auto_expand_tables(cx: &mut crate::cmd::Ctx) {
     let mut changed = cx.changed.clone();
     changed.sort_unstable();
     changed.dedup();
+    if !cx.recalc_only.is_empty() {
+        let recalc_only: std::collections::HashSet<_> = cx.recalc_only.iter().copied().collect();
+        changed.retain(|k| !recalc_only.contains(k));
+    }
     // Multi-cell legacy arrays per sheet, found once and only when a table may grow: a table can't
     // hold one (as `insert.table` refuses), so it doesn't grow over one.
     let mut arrays: std::collections::HashMap<usize, Vec<RangeRef>> = std::collections::HashMap::new();
@@ -695,6 +706,7 @@ fn grow_right(
                 totals_label: None,
                 formula: None,
                 unique_name: None,
+                query_field_id: None,
                 xml: None,
             });
             cx.rebuild_deps = true;

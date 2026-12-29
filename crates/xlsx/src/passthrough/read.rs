@@ -1,19 +1,78 @@
 use super::*;
 
+use crate::document_properties::{CONTENT_TYPE as CUSTOM_PROPERTIES_CONTENT_TYPE, PropertyRoots, SourceProperties};
+
+#[derive(Clone)]
+struct RawRelationships {
+    rels: Vec<PreservedRel>,
+    custom_roots: PropertyRoots,
+    leaf: bool,
+}
+
+fn strict_relationships() -> craft_xml::Options<'static> {
+    craft_xml::Options::local().strict().with_limits(craft_xml::Limits {
+        max_input: MAX_META as usize,
+        max_depth: xml::MAX_DEPTH,
+        max_elements: xml::MAX_XML_NODES,
+        ..Default::default()
+    })
+}
+
+fn is_custom_property_type(ty: Option<&str>) -> bool {
+    ty.is_some_and(|ty| kind(ty).eq_ignore_ascii_case("custom-properties"))
+}
+
+fn incomplete_roots(has_custom_root: bool) -> RawRelationships {
+    let custom_roots = if has_custom_root { PropertyRoots::IncompleteWithEvidence } else { PropertyRoots::Unknown };
+    RawRelationships { rels: vec![], custom_roots, leaf: false }
+}
+
 /// A part's relationships with full type URIs. `Ok(vec![])` when it has none; an error when the
 /// rels part is damaged or too large (its part then can't be kept faithfully).
 fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
+    raw_rels_with_intent(cx, part, false).map(|source| source.rels)
+}
+
+/// Counts original records before filtering. Package roots always require complete metadata;
+/// a custom property's outgoing metadata is certified only when requested. Other retained
+/// graphs keep the same lenient relationship reader.
+fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str, certify_leaf: bool) -> Result<RawRelationships, String> {
     let name = rels_part_name(part);
     let bytes = match cx.pkg.read_limited(&name, MAX_META) {
         Ok(Some(b)) => b,
-        Ok(None) => return Ok(vec![]),
+        Ok(None) if part.is_empty() => return Ok(incomplete_roots(false)),
+        Ok(None) => return Ok(RawRelationships { rels: vec![], custom_roots: PropertyRoots::Complete(0), leaf: certify_leaf }),
         Err(e) => return Err(e.to_string()),
     };
-    let root = xml::parse(&bytes).map_err(|e| format!("{name}: {e}"))?;
+    let root = match xml::parse(&bytes) {
+        Ok(root) => root,
+        Err(_) if part.is_empty() => {
+            // A broken package root may still have a readable prefix with a typed relationship.
+            // It supplies evidence of loss without supplying any relationships to retain.
+            let (partial, _) = strict_relationships().parse_streaming_partial::<craft_xml::Error>(&bytes, &[], |_| Ok(()));
+            let has_custom_root = partial
+                .as_ref()
+                .filter(|root| root.local() == "Relationships")
+                .is_some_and(|root| root.children("Relationship").any(|r| is_custom_property_type(r.attr("Type"))));
+            return Ok(incomplete_roots(has_custom_root));
+        }
+        Err(e) => return Err(format!("{name}: {e}")),
+    };
     let (dir, _) = package::split_dir(part);
     let mut out = vec![];
+    let mut custom_roots = 0;
+    let mut original_rels = 0;
     for r in root.kids("Relationship") {
+        original_rels += 1;
+        if is_custom_property_type(r.attr("Type")) {
+            custom_roots += 1;
+        }
         if out.len() >= MAX_RELS {
+            if part.is_empty() {
+                let has_custom_root =
+                    custom_roots > 0 || root.kids("Relationship").skip(original_rels).any(|r| is_custom_property_type(r.attr("Type")));
+                return Ok(incomplete_roots(has_custom_root));
+            }
             return Err(format!("{name}: too many relationships"));
         }
         let (Some(id), Some(target)) = (r.attr("Id"), r.attr("Target")) else { continue };
@@ -25,7 +84,14 @@ fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
             external,
         });
     }
-    Ok(out)
+    drop(root);
+    let complete = (!part.is_empty() && !certify_leaf) || strict_relationships().parse(&bytes).is_ok_and(|root| root.local() == "Relationships");
+    let custom_roots = match (complete, custom_roots) {
+        (true, count) => PropertyRoots::Complete(count),
+        (false, 0) => PropertyRoots::Unknown,
+        (false, _) => PropertyRoots::IncompleteWithEvidence,
+    };
+    Ok(RawRelationships { rels: out, custom_roots, leaf: certify_leaf && complete && original_rels == 0 })
 }
 
 // ---------------------------------------------------------------- reading
@@ -49,10 +115,20 @@ fn chart_sheet_entries<'a>(wb_xml: &'a xml::El, wb_rels: &[PreservedRel], file_t
 pub struct KeptReader {
     on: bool,
     strict: bool,
+    /// Package metadata and its pre-filter intent, read once before graph retention starts.
+    package_rels: Result<RawRelationships, String>,
     defaults: HashMap<String, String>,
     overrides: HashMap<String, String>,
     budget: usize,
     parts_left: usize,
+    /// Whether the workbook's model database was dropped by the keep budget, whatever the part's
+    /// name (`xl/model/item.data`, or another name a producer used): a cache sourced from a model
+    /// the package held and the reader refused is unusable, whatever the part is called.
+    model_dropped: bool,
+    /// The model database when the reader could not keep it — above
+    /// [`crate::passthrough::MAX_KEPT_PART`], or out of keep budget or part slots — which makes
+    /// saving refuse rather than lose it.
+    dropped_model: Option<DroppedPart>,
     /// Cache definition parts of the PivotTables kept with their sheets (source in another
     /// workbook, a data connection or the Data Model), kept with the workbook.
     pivot_caches: Vec<(String, KeptSource)>,
@@ -68,14 +144,17 @@ impl KeptReader {
         let mut k = KeptReader {
             on: true,
             strict: false,
+            package_rels: raw_rels_with_intent(cx, "", false),
             defaults: HashMap::new(),
             overrides: HashMap::new(),
             budget: kept_total(),
-            parts_left: MAX_KEPT_PARTS,
+            parts_left: kept_parts(),
+            model_dropped: false,
+            dropped_model: None,
             pivot_caches: vec![],
         };
-        if let Ok(root) = raw_rels(cx, "")
-            && root.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
+        if let Ok(root) = &k.package_rels
+            && root.rels.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
         {
             k.on = false;
             k.strict = true;
@@ -96,6 +175,14 @@ impl KeptReader {
             None => k.on = false,
         }
         k
+    }
+
+    /// The model database the reader could not keep, if any, with the reason.
+    ///
+    /// Such a part can't be kept, so saving the workbook would lose the model: the writer refuses
+    /// it instead ([`crate::IoError::DroppedPart`]).
+    pub fn dropped_model(&self) -> Option<DroppedPart> {
+        self.dropped_model.clone()
     }
 
     fn content_type(&self, part: &str) -> Option<String> {
@@ -131,7 +218,7 @@ impl KeptReader {
                 return Err("its relationships are nested too deeply".into());
             }
             if parts.len() >= self.parts_left {
-                return Err("it has too many parts".into());
+                return Err(format!("it has too many parts: no slot left for {name} ({} parts)", self.parts_left));
             }
             let content_type = self.content_type(&name).ok_or_else(|| format!("{name} has no content type"))?;
             let data = match cx.pkg.read_limited(&name, MAX_KEPT_PART) {
@@ -141,7 +228,7 @@ impl KeptReader {
             };
             bytes = bytes.saturating_add(data.len());
             if bytes > self.budget {
-                return Err("it is too large".into());
+                return Err(format!("it is too large: {name} needs {bytes} bytes and only {} are left", self.budget));
             }
             let rels = raw_rels(cx, &name)?;
             for r in rels.iter().filter(|r| !r.external) {
@@ -193,8 +280,29 @@ impl KeptReader {
         Ok(())
     }
 
-    /// Package-root and workbook-level content.
-    pub fn workbook(&mut self, cx: &mut Ctx<'_>, wb_part: &str, wb_xml: &xml::El, file_to_model: &[Option<usize>]) -> Option<Arc<Preserved>> {
+    /// Package-root and workbook-level content, with original custom-property root intent and
+    /// proof of a complete leaf, before filtering or graph retention can remove dependencies.
+    ///
+    /// `data_model` is the data model's declaration cut from the workbook text already read
+    /// ([`crate::extlist::data_model_ext`]); keeping it must not read the part again.
+    pub fn workbook(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        wb_part: &str,
+        data_model: Option<&str>,
+        wb_xml: &xml::El,
+        file_to_model: &[Option<usize>],
+        has_reference_syntax: bool,
+    ) -> (Option<Arc<Preserved>>, SourceProperties) {
+        let mut custom_properties =
+            SourceProperties { roots: self.package_rels.as_ref().ok().map_or(PropertyRoots::Unknown, |source| source.custom_roots), leaf: false };
+        // A surviving part with this declared type is independent evidence when the root
+        // relationships could not identify its owner.
+        if custom_properties.roots == PropertyRoots::Unknown
+            && self.overrides.iter().any(|(name, ty)| ty == CUSTOM_PROPERTIES_CONTENT_TYPE && cx.pkg.has(name))
+        {
+            custom_properties.roots = PropertyRoots::IncompleteWithEvidence;
+        }
         if !self.on {
             let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
@@ -203,13 +311,16 @@ impl KeptReader {
             if self.strict {
                 cx.warn("unmodelled content of a Strict Open XML workbook (custom XML, links, controls…) is not kept on save");
             }
-            return None;
+            return (None, custom_properties);
         }
         let mut p = Preserved::default();
         let mut seen = HashSet::new();
         // Package root: custom document properties, ribbon customisation, task panes.
-        if let Ok(root) = raw_rels(cx, "") {
-            for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
+        if let Ok(root) = self.package_rels.clone() {
+            for r in root.rels.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
+                if custom_properties.roots == PropertyRoots::Complete(1) && !r.external && is_kind(r, &["custom-properties"]) {
+                    custom_properties.leaf = raw_rels_with_intent(cx, &r.target, true).is_ok_and(|source| source.leaf);
+                }
                 let mut q = Preserved::default();
                 match self.keep(cx, &mut q, std::slice::from_ref(r), &mut seen) {
                     Ok(()) => {
@@ -224,20 +335,26 @@ impl KeptReader {
         for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.warn(format!("{} part {} was dropped: {why}", kind(&r.rel_type), r.target));
+                // The data model is kept on its own, connections or not: a save must not lose it,
+                // and GridCraft refuses to write a package without a model it could not keep. A
+                // dangling relationship names a part the package never held, so nothing was lost
+                // there (`closure` fails it with "is missing") and no drop is recorded.
+                if kind(&r.rel_type) == "powerPivotData" && cx.pkg.has(&r.target) {
+                    self.model_dropped = true;
+                    // Any keep failure counts, not only the per-part size limit: parts kept earlier
+                    // can use up the byte budget or the part slots first, and the save must lose
+                    // nothing either way.
+                    self.dropped_model = Some(DroppedPart { name: r.target.clone(), size: cx.pkg.part_size(&r.target), reason: why });
+                }
             }
         }
-        // The Data Model: its tables are loaded through the workbook's connections, so it is kept
-        // only with them.
-        let connections = p.rels.iter().any(|r| is_kind(r, &["connections"]));
+        // The Data Model part itself is kept with the workbook roots above, connections or not: a
+        // save must never lose it. Its tables are still only usable through the workbook's
+        // connections, so the warning says what is actually kept.
         for r in wb_rels.iter().filter(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH)).take(1) {
-            let kept = if connections {
-                self.keep_through(cx, &mut p, std::slice::from_ref(r), &mut seen, DATA_MODEL_GRAPH)
-            } else {
-                Err("the workbook's data connections were not kept".into())
-            };
-            match kept {
-                Ok(()) => cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here"),
-                Err(why) => cx.warn(format!("the workbook's Data Model was dropped: {why}")),
+            let kept = p.parts.iter().any(|part| normalize(&part.name) == normalize(&r.target));
+            if kept {
+                cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here");
             }
         }
         // Chart sheets: the sheet entry (name, state, position) plus the chart sheet part and the
@@ -298,8 +415,8 @@ impl KeptReader {
             p.elements.push(PreservedXml { slot: "fileVersion".into(), xml: x });
         }
         // calcFeatures and the self-contained extensions (x14/x15 workbookPr, Mac entries).
-        crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), &mut p);
-        (!p.is_empty()).then(|| Arc::new(p))
+        crate::extlist::keep_workbook(cx, data_model, wb_xml.child("extLst"), has_reference_syntax, &mut p);
+        ((!p.is_empty()).then(|| Arc::new(p)), custom_properties)
     }
 
     /// Keeps the original chart part, and the parts behind it, of each chart read into `sheet`
@@ -340,7 +457,14 @@ impl KeptReader {
                     no_connections += 1;
                     continue;
                 }
-                KeptSource::DataModel if !model => {
+                // A workbook written without the model part still carries its PivotTable: GridCraft
+                // writes that shape when the caller has no model bytes, and dropping it on the next
+                // save would lose the user's pivot. Only a model the package held and the keep budget
+                // refused makes the cache unusable — the recorded drop, whatever the part's name, not
+                // a lookup of `xl/model/item.data`: a package whose model is `xl/model/custom.data`
+                // would otherwise keep the cache and expose a pivot whose model is gone. A package
+                // that never held a model records no drop, so its cache stays.
+                KeptSource::DataModel if !model && self.model_dropped => {
                     no_model += 1;
                     continue;
                 }
