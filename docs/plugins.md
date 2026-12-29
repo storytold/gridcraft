@@ -61,7 +61,8 @@ needs to run. GridCraft loads plugins from:
 
 A folder holding `plugin.json` is one plugin. Otherwise, each of its subfolders that holds one is
 a plugin. Loading only reads the manifest. The plugin's process starts the first time one of its
-functions or commands is used.
+functions or commands is used, or when a document event it subscribes to (such as
+`documentOpened`) is delivered.
 
 **File › Options › Add-ins** lists the installed plugins with their version, author and status.
 **Documentation** opens a plugin's web page (its `homepage`), and **Deactivate** turns a plugin

@@ -484,6 +484,25 @@ fn parse_range(addr: &str, sheet: Option<&str>) -> R<RangeRef> {
     RangeRef::parse(&a).or_else(|| CellRef::parse(&a).map(RangeRef::cell)).ok_or_else(|| invalid(format!("`{addr}` isn't a range address")))
 }
 
+/// The bounding range of the cells holding content inside `r` (not merely the worksheet used
+/// range intersected with `r`).
+fn used_inside(s: &Session, sheet: usize, r: RangeRef) -> Option<RangeRef> {
+    let sh = s.active().and_then(|d| d.wb.sheets.get(sheet))?;
+    let mut lo = CellRef::new(u32::MAX, u32::MAX);
+    let mut hi = CellRef::new(0, 0);
+    let mut any = false;
+    for (c, _) in sh.cells.iter() {
+        if r.contains(c) {
+            any = true;
+            lo.row = lo.row.min(c.row);
+            lo.col = lo.col.min(c.col);
+            hi.row = hi.row.max(c.row);
+            hi.col = hi.col.max(c.col);
+        }
+    }
+    any.then(|| RangeRef::new(lo, hi))
+}
+
 fn shifted(r: RangeRef, dr: i64, dc: i64, height: i64, width: i64) -> R<RangeRef> {
     if height < 1 || width < 1 {
         return Err(invalid("a range needs at least one row and one column"));
@@ -628,17 +647,25 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
                             let width = w.checked_add(arg_i64(a, 1)?).ok_or_else(|| invalid("the range is too large"))?;
                             shifted(r, 0, 0, height, width)?
                         }
-                        "getRow" => shifted(r, arg_i64(a, 0)?, 0, 1, w)?,
-                        "getColumn" => shifted(r, 0, arg_i64(a, 0)?, h, 1)?,
+                        "getRow" => {
+                            let idx = arg_i64(a, 0)?;
+                            if idx < 0 || idx >= h {
+                                return Err(invalid(format!("row {idx} isn't inside the range")));
+                            }
+                            shifted(r, idx, 0, 1, w)?
+                        }
+                        "getColumn" => {
+                            let idx = arg_i64(a, 0)?;
+                            if idx < 0 || idx >= w {
+                                return Err(invalid(format!("column {idx} isn't inside the range")));
+                            }
+                            shifted(r, 0, idx, h, 1)?
+                        }
                         "getEntireRow" => RangeRef::rows(r.start.row, r.end.row),
                         "getEntireColumn" => RangeRef::cols(r.start.col, r.end.col),
-                        "getUsedRange" => {
-                            let used = s.active().and_then(|d| d.wb.sheets.get(*i)).and_then(|sh| sh.used_range());
-                            used.and_then(|u| u.intersection(&r)).unwrap_or(RangeRef::cell(r.start))
-                        }
+                        "getUsedRange" => used_inside(s, *i, r).unwrap_or(RangeRef::cell(r.start)),
                         "getUsedRangeOrNullObject" => {
-                            let used = s.active().and_then(|d| d.wb.sheets.get(*i)).and_then(|sh| sh.used_range());
-                            used.and_then(|u| u.intersection(&r)).ok_or_else(|| OfficeError("ItemNotFound", "the range has no used cells".into()))?
+                            used_inside(s, *i, r).ok_or_else(|| OfficeError("ItemNotFound", "the range has no used cells".into()))?
                         }
                         other => return Err(OfficeError("NotImplemented", format!("Range.{other}() isn't supported yet"))),
                     },

@@ -184,5 +184,20 @@ fn array(rows: &[Json]) -> Value {
 
 /// Cells in a list of arguments (an array counts each of its cells).
 pub fn cell_count(args: &[Value]) -> usize {
-    args.iter().map(|a| if let Value::Array(x) = a { x.data.len() } else { 1 }).fold(0usize, usize::saturating_add)
+    let mut total = 0usize;
+    for a in args {
+        match a {
+            Value::Array(x) => {
+                let mut stack: Vec<&Value> = x.data.iter().collect();
+                while let Some(v) = stack.pop() {
+                    match v {
+                        Value::Array(inner) => stack.extend(inner.data.iter()),
+                        _ => total = total.saturating_add(1),
+                    }
+                }
+            }
+            _ => total = total.saturating_add(1),
+        }
+    }
+    total
 }

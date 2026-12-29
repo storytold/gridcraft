@@ -101,20 +101,173 @@ impl GroupToken {
     }
 }
 
+/// A row/column positional map: the remote identity change, optionally composed with the open
+/// group's own already-published structural ops (`L⁻¹ ∘ R ∘ L`) so snapshot positions land in
+/// the rolled-back workbook's coordinates.
+struct AxisRemap<'a> {
+    diff: Option<&'a gridcraft_collab::LineDiff>,
+    local: &'a [gridcraft_collab::StructOp],
+    uid: u64,
+    sheet: &'a str,
+    axis: gridcraft_collab::Axis,
+    compose_local: bool,
+}
+
+impl AxisRemap<'_> {
+    fn is_identity(&self) -> bool {
+        if self.compose_local && !self.local.is_empty() {
+            return false;
+        }
+        self.diff.is_none_or(|d| d.is_identity())
+    }
+
+    fn map(&self, p: u32) -> Option<u32> {
+        if !self.compose_local {
+            return match self.diff {
+                Some(d) => d.map(p),
+                None => Some(p),
+            };
+        }
+        let mut q = apply_local_struct(self.local, self.uid, self.sheet, self.axis, p, false)?;
+        if let Some(d) = self.diff {
+            q = d.map(q)?;
+        }
+        apply_local_struct(self.local, self.uid, self.sheet, self.axis, q, true)
+    }
+}
+
+fn struct_op_on(op: &gridcraft_collab::StructOp, uid: u64, sheet: &str) -> bool {
+    if op.sheet_uid != 0 { op.sheet_uid == uid } else { op.sheet == sheet }
+}
+
+fn map_struct_op(op: &gridcraft_collab::StructOp, p: u32) -> Option<u32> {
+    if let Some(to) = op.move_to {
+        let end = op.at.saturating_add(op.count);
+        if (op.at..end).contains(&p) {
+            return Some(to.saturating_add(p - op.at));
+        }
+        let q = if p < op.at { p } else { p.saturating_sub(op.count) };
+        return Some(if q >= to { q.saturating_add(op.count) } else { q });
+    }
+    if op.insert {
+        if p >= op.at { p.checked_add(op.count) } else { Some(p) }
+    } else if p < op.at {
+        Some(p)
+    } else if p < op.at.saturating_add(op.count) {
+        None
+    } else {
+        Some(p - op.count)
+    }
+}
+
+fn apply_local_struct(
+    ops: &[gridcraft_collab::StructOp],
+    uid: u64,
+    sheet: &str,
+    axis: gridcraft_collab::Axis,
+    mut p: u32,
+    inverse: bool,
+) -> Option<u32> {
+    if !inverse {
+        for op in ops {
+            if op.axis == axis && struct_op_on(op, uid, sheet) {
+                p = map_struct_op(op, p)?;
+            }
+        }
+        return Some(p);
+    }
+    for op in ops.iter().rev() {
+        if op.axis != axis || !struct_op_on(op, uid, sheet) {
+            continue;
+        }
+        let inv = if let Some(to) = op.move_to {
+            gridcraft_collab::StructOp { at: to, count: op.count, insert: true, move_to: Some(op.at), ..op.clone() }
+        } else {
+            gridcraft_collab::StructOp { insert: !op.insert, move_to: None, ..op.clone() }
+        };
+        p = map_struct_op(&inv, p)?;
+    }
+    Some(p)
+}
+
+/// The insert or delete a line diff represents, when it is one (moves are not formula-adjusted).
+fn line_formula_edit(diff: &gridcraft_collab::LineDiff, axis: gridcraft_formula::adjust::Axis) -> Option<gridcraft_formula::adjust::Edit> {
+    use gridcraft_formula::adjust::Edit;
+    let map = &diff.old_to_new;
+    if let Some(at) = map.iter().position(|m| m.is_none()) {
+        let mut count = 0usize;
+        while at + count < map.len() && map[at + count].is_none() {
+            count += 1;
+        }
+        let ok = (0..at).all(|i| map[i] == Some(i as u32)) && ((at + count)..map.len()).all(|i| map[i] == Some((i - count) as u32));
+        if ok && count > 0 {
+            return Some(Edit::Delete { axis, at: at as u32, count: count as u32 });
+        }
+        return None;
+    }
+    for (i, m) in map.iter().enumerate() {
+        let n = (*m)?;
+        let i = i as u32;
+        if n != i {
+            if n < i {
+                return None;
+            }
+            let count = n - i;
+            if ((i as usize)..map.len()).all(|j| map[j] == Some(j as u32 + count)) {
+                return Some(Edit::Insert { axis, at: i, count });
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// Applies structural edits to a cell's formula references (`host` is the sheet holding the
+/// formula, `target` the sheet the edits happened on).
+fn adjust_cell_formula(cell: &mut gridcraft_model::Cell, host: &str, target: &str, edits: &[gridcraft_formula::adjust::Edit]) {
+    if edits.is_empty() {
+        return;
+    }
+    let Some(f) = cell.formula.as_mut() else { return };
+    let Some(expr) = f.expr.clone() else { return };
+    let mut e = (*expr).clone();
+    for ed in edits {
+        e = gridcraft_formula::adjust::adjust(e, host, target, ed);
+    }
+    let text = if f.text.starts_with('=') { format!("={}", gridcraft_formula::print(&e)) } else { gridcraft_formula::print(&e) };
+    let f = Arc::make_mut(f);
+    f.text = text;
+    f.expr = Some(Arc::new(e));
+}
+
+fn adjust_sheet_formulas(sh: &mut gridcraft_model::Sheet, host: &str, target: &str, edit: &gridcraft_formula::adjust::Edit) {
+    let positions: Vec<CellRef> = sh.cells.iter().filter(|(_, c)| c.formula.is_some()).map(|(p, _)| p).collect();
+    for p in positions {
+        if let Some(mut cell) = sh.cells.get(p).cloned() {
+            adjust_cell_formula(&mut cell, host, target, std::slice::from_ref(edit));
+            sh.cells.set(p, cell);
+        }
+    }
+}
+
 /// Rebases open undo-group snapshots on remote collaboration changes so a rollback keeps the
 /// collaborators' edits while still undoing the group's local edits.
 /// Remaps every position-bearing feature of `sh` through remote row/column identity changes.
-fn remap_sheet_lines(sh: &mut gridcraft_model::Sheet, change: &gridcraft_collab::SheetLineChange) {
-    let rows = &change.rows;
-    let cols = &change.cols;
+fn remap_sheet_lines(
+    sh: &mut gridcraft_model::Sheet,
+    rows: &AxisRemap<'_>,
+    cols: &AxisRemap<'_>,
+    sheet_name: &str,
+    edits: &[gridcraft_formula::adjust::Edit],
+) {
     let map_cell = |c: CellRef| -> Option<CellRef> { Some(CellRef::new(rows.map(c.row)?, cols.map(c.col)?)) };
     // The lines a range covers, mapped to their new places: a moved line can split a range into
     // several runs, and a deleted one leaves a hole.
-    let map_runs = |diff: &gridcraft_collab::LineDiff, a: u32, b: u32| -> Vec<(u32, u32)> {
+    let map_runs = |ax: &AxisRemap<'_>, a: u32, b: u32| -> Vec<(u32, u32)> {
         let mut images: Vec<u32> = Vec::new();
         let mut i = a;
         loop {
-            if let Some(n) = diff.map(i) {
+            if let Some(n) = ax.map(i) {
                 images.push(n);
             }
             if i == b || i == u32::MAX {
@@ -148,16 +301,17 @@ fn remap_sheet_lines(sh: &mut gridcraft_model::Sheet, change: &gridcraft_collab:
     // Cells.
     let cells: Vec<(CellRef, gridcraft_model::Cell)> = sh.cells.iter().map(|(p, c)| (p, c.clone())).collect();
     sh.cells = Default::default();
-    for (p, c) in cells {
+    for (p, mut c) in cells {
         if let Some(np) = map_cell(p) {
+            adjust_cell_formula(&mut c, sheet_name, sheet_name, edits);
             sh.cells.set(np, c);
         }
     }
     // Row and column properties.
-    for (lines, diff) in [(&mut sh.rows, rows), (&mut sh.cols, cols)] {
+    for (lines, ax) in [(&mut sh.rows, rows), (&mut sh.cols, cols)] {
         let old = std::mem::take(lines);
         for (k, v) in old {
-            if let Some(n) = diff.map(k) {
+            if let Some(n) = ax.map(k) {
                 lines.insert(n, v);
             }
         }
@@ -270,6 +424,64 @@ fn remap_sheet_lines(sh: &mut gridcraft_model::Sheet, change: &gridcraft_collab:
     sh.spill_ranges.clear();
 }
 
+/// Merges remote defined-name changes between `old` and `new` into the rollback snapshot by
+/// name and scope identity (sheet uid), keeping group-local name edits reversible, and remaps
+/// each scope to the snapshot's final sheet order.
+fn merge_rebase_names(
+    wb: &mut Workbook,
+    old: &Workbook,
+    new: &Workbook,
+    snap_names: &[(gridcraft_model::DefinedName, Option<u64>)],
+    snap_keys: &std::collections::HashSet<(String, Option<u64>)>,
+) {
+    let key = |n: &gridcraft_model::DefinedName, sheets: &[Arc<gridcraft_model::Sheet>]| -> (String, Option<u64>) {
+        (n.name.to_ascii_lowercase(), n.scope.and_then(|si| sheets.get(si)).map(|s| s.uid.get()))
+    };
+    let old_map: std::collections::HashMap<(String, Option<u64>), &gridcraft_model::DefinedName> =
+        old.names.iter().map(|n| (key(n, &old.sheets), n)).collect();
+    let new_map: std::collections::HashMap<(String, Option<u64>), &gridcraft_model::DefinedName> =
+        new.names.iter().map(|n| (key(n, &new.sheets), n)).collect();
+    let scope_of_final = |sheets: &[Arc<gridcraft_model::Sheet>], uid: Option<u64>| -> Option<Option<usize>> {
+        match uid {
+            None => Some(None),
+            Some(u) => sheets.iter().position(|s| s.uid.get() == u).map(Some),
+        }
+    };
+    let mut merged: Vec<gridcraft_model::DefinedName> = Vec::new();
+    for (snap, scope_uid) in snap_names {
+        let k = (snap.name.to_ascii_lowercase(), *scope_uid);
+        match (old_map.get(&k), new_map.get(&k)) {
+            (Some(o), None) if **o == *snap => continue,
+            (Some(o), Some(nw)) if **o != **nw && **o == *snap => {
+                if let Some(scope) = scope_of_final(&wb.sheets, *scope_uid) {
+                    let mut v = (*nw).clone();
+                    v.scope = scope;
+                    merged.push(v);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(scope) = scope_of_final(&wb.sheets, *scope_uid) {
+            let mut v = snap.clone();
+            v.scope = scope;
+            merged.push(v);
+        }
+    }
+    for (k, nw) in &new_map {
+        if old_map.contains_key(k) || snap_keys.contains(k) {
+            continue;
+        }
+        let scope_uid = nw.scope.and_then(|si| new.sheets.get(si)).map(|s| s.uid.get());
+        if let Some(scope) = scope_of_final(&wb.sheets, scope_uid) {
+            let mut v = (*nw).clone();
+            v.scope = scope;
+            merged.push(v);
+        }
+    }
+    wb.names = merged;
+}
+
 fn rebase_open_groups(
     groups: &mut [OpenGroup],
     doc: u64,
@@ -277,6 +489,22 @@ fn rebase_open_groups(
     new: &Arc<Workbook>,
     line_changes: &[gridcraft_collab::SheetLineChange],
 ) {
+    // Per sheet, the insert/delete edits its remote line change implies (for formula refs).
+    let sheet_edits: Vec<(u64, String, Vec<gridcraft_formula::adjust::Edit>)> = old
+        .sheets
+        .iter()
+        .filter_map(|sh| {
+            let c = line_changes.iter().find(|c| c.uid == sh.uid.get())?;
+            let mut es = Vec::new();
+            if let Some(e) = line_formula_edit(&c.rows, gridcraft_formula::adjust::Axis::Rows) {
+                es.push(e);
+            }
+            if let Some(e) = line_formula_edit(&c.cols, gridcraft_formula::adjust::Axis::Cols) {
+                es.push(e);
+            }
+            (!es.is_empty()).then(|| (sh.uid.get(), sh.name.clone(), es))
+        })
+        .collect();
     for g in groups.iter_mut().filter(|g| g.doc == doc) {
         let mut wb = (*g.wb).clone();
         let interned = |wb: &mut Workbook, new: &Workbook, cell: &gridcraft_model::Cell| wb.styles.intern(new.styles.get(cell.style).clone());
@@ -295,11 +523,41 @@ fn rebase_open_groups(
             // Remote row/column changes move positions: compare the old sheet through the
             // same identity map, so a group's own edit is not copied into the snapshot.
             let change = line_changes.iter().find(|c| c.uid == os.uid.get());
-            let os_mapped = change.map(|c| {
+            let own_edits: Vec<gridcraft_formula::adjust::Edit> =
+                sheet_edits.iter().find(|(uid, _, _)| *uid == os.uid.get()).map(|(_, _, e)| e.clone()).unwrap_or_default();
+            let foreign: Vec<(String, gridcraft_formula::adjust::Edit)> = sheet_edits
+                .iter()
+                .filter(|(uid, _, _)| *uid != os.uid.get())
+                .flat_map(|(_, name, es)| es.iter().cloned().map(move |e| (name.clone(), e)))
+                .collect();
+            let os_mapped = if change.is_some() || !foreign.is_empty() {
                 let mut sh = (**os).clone();
-                remap_sheet_lines(&mut sh, c);
-                sh
-            });
+                if let Some(c) = change {
+                    let r = AxisRemap {
+                        diff: Some(&c.rows),
+                        local: &[],
+                        uid: c.uid,
+                        sheet: &os.name,
+                        axis: gridcraft_collab::Axis::Rows,
+                        compose_local: false,
+                    };
+                    let cl = AxisRemap {
+                        diff: Some(&c.cols),
+                        local: &[],
+                        uid: c.uid,
+                        sheet: &os.name,
+                        axis: gridcraft_collab::Axis::Cols,
+                        compose_local: false,
+                    };
+                    remap_sheet_lines(&mut sh, &r, &cl, &os.name, &own_edits);
+                }
+                for (target, ed) in &foreign {
+                    adjust_sheet_formulas(&mut sh, &os.name, target, ed);
+                }
+                Some(sh)
+            } else {
+                None
+            };
             let os_eff = os_mapped.as_ref().unwrap_or(os.as_ref());
             // A formula's cached result is not content the group owns: comparing cells without it
             // avoids copying the group's own formula back into the rollback snapshot.
@@ -332,10 +590,32 @@ fn rebase_open_groups(
                     (c, cell)
                 })
                 .collect();
+            let local_struct = g.local_struct.clone();
             let (sheets, styles) = (&mut wb.sheets, &mut wb.styles);
             let target = Arc::make_mut(&mut sheets[ti]);
             if let Some(c) = change {
-                remap_sheet_lines(target, c);
+                // The snapshot predates the group's own flushed structural ops: compose
+                // `L⁻¹ ∘ R ∘ L` so remote changes land at the rolled-back coordinates.
+                let r = AxisRemap {
+                    diff: Some(&c.rows),
+                    local: &local_struct,
+                    uid: c.uid,
+                    sheet: &os.name,
+                    axis: gridcraft_collab::Axis::Rows,
+                    compose_local: true,
+                };
+                let cl = AxisRemap {
+                    diff: Some(&c.cols),
+                    local: &local_struct,
+                    uid: c.uid,
+                    sheet: &os.name,
+                    axis: gridcraft_collab::Axis::Cols,
+                    compose_local: true,
+                };
+                remap_sheet_lines(target, &r, &cl, &os.name, &own_edits);
+            }
+            for (target_sheet, ed) in &foreign {
+                adjust_sheet_formulas(target, &os.name, target_sheet, ed);
             }
             rebase_sheet_properties(target, os_eff, ns, &new.styles, styles);
             target.name = ns.name.clone();
@@ -348,10 +628,12 @@ fn rebase_open_groups(
                 }
             }
         }
-        // Capture worksheet-scoped defined names by the sheet uid they belong to before any
-        // membership change or reorder, so their indices can be remapped afterwards.
-        let scoped_names: Vec<(usize, Option<u64>)> =
-            wb.names.iter().enumerate().map(|(i, n)| (i, n.scope.and_then(|si| wb.sheets.get(si).map(|sh| sh.uid.get())))).collect();
+        // Capture the snapshot's defined names and the sheet uid each scope points at before any
+        // membership change or reorder.
+        let snap_names: Vec<(gridcraft_model::DefinedName, Option<u64>)> =
+            wb.names.iter().map(|n| (n.clone(), n.scope.and_then(|si| wb.sheets.get(si).map(|sh| sh.uid.get())))).collect();
+        let snap_keys: std::collections::HashSet<(String, Option<u64>)> =
+            snap_names.iter().map(|(n, uid)| (n.name.to_ascii_lowercase(), *uid)).collect();
         // Apply only the sheets whose room membership changed between `old` and `new`; local
         // group insertions and deletions in the snapshot must stay reversible by the rollback.
         let removed: Vec<u64> = old.sheets.iter().filter(|os| !new.sheets.iter().any(|n| n.uid.get() == os.uid.get())).map(|s| s.uid.get()).collect();
@@ -394,21 +676,6 @@ fn rebase_open_groups(
             }
             wb.sheets = ordered;
         }
-        let mut drop_names = Vec::new();
-        for (ni, uid) in scoped_names {
-            if let Some(uid) = uid {
-                if let Some(pos) = wb.sheets.iter().position(|sh| sh.uid.get() == uid) {
-                    if let Some(n) = wb.names.get_mut(ni) {
-                        n.scope = Some(pos);
-                    }
-                } else {
-                    drop_names.push(ni);
-                }
-            }
-        }
-        for i in drop_names.into_iter().rev() {
-            wb.names.remove(i);
-        }
         // A rollback snapshot must always keep a visible worksheet: if the peer's deletion
         // removed the snapshot's last visible sheet, bring in the current visible sheet.
         if !wb.sheets.iter().any(|s| s.visibility == gridcraft_model::Visibility::Visible)
@@ -435,6 +702,7 @@ fn rebase_open_groups(
         if !wb.sheets.is_empty() {
             wb.active_sheet.set(wb.active_sheet.get().min(wb.sheets.len() - 1));
         }
+        merge_rebase_names(&mut wb, old, new, &snap_names, &snap_keys);
         if old.chat != new.chat {
             let chat = rebase_chat_snapshot(&g.wb.chat, &old.chat, &new.chat);
             wb.chat = Arc::new(chat);
@@ -571,6 +839,9 @@ struct OpenGroup {
     /// ops the group's edits logged, or the replica would apply inserts for lines the workbook
     /// no longer has.
     struct_ops: usize,
+    /// Structural operations this group has already published to the replica (they survive a
+    /// flush so rollback can publish their inverse and rebase can compose the identity map).
+    local_struct: Vec<gridcraft_collab::StructOp>,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -1578,6 +1849,7 @@ impl Session {
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
             struct_ops: d.struct_log.len(),
+            local_struct: Vec::new(),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1674,8 +1946,18 @@ impl Session {
         d.undo.truncate(g.start);
         d.redo = g.redo;
         // The structural ops the group's edits logged go with the edits: a kept op would make
-        // the replica insert a line the workbook no longer has.
+        // the replica insert a line the workbook no longer has. Ops already published during the
+        // group live in `local_struct`: append their inverse so the next flush reverts them on
+        // the replica and on peers too.
         d.struct_log.truncate(g.struct_ops);
+        for op in g.local_struct.iter().rev() {
+            let inv = if let Some(to) = op.move_to {
+                gridcraft_collab::StructOp { at: to, count: op.count, insert: true, move_to: Some(op.at), ..op.clone() }
+            } else {
+                gridcraft_collab::StructOp { insert: !op.insert, move_to: None, ..op.clone() }
+            };
+            d.struct_log.push(inv);
+        }
         d.revision += 1;
         // The steps recorded while the group was open go with their edits (all of them when the
         // recording started inside the group).

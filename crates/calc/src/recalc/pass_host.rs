@@ -356,12 +356,12 @@ impl PassHost<'_> {
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         // Explicit blanks from an add-in function are this formula's own (dependencies evaluated
         // meanwhile keep theirs).
-        let (outer_blanks, _) = crate::external::swap_blanks_named(false);
+        let (outer_blanks, outer_name) = crate::external::swap_blanks_full(false, None);
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
             ev.value_root(&expr)
         };
-        let (blanks, blank_call_name) = crate::external::swap_blanks_named(outer_blanks);
+        let (blanks, blank_call_name) = crate::external::swap_blanks_full(outer_blanks, outer_name);
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
         if out_of_stack && self.depth > 1 && self.suspend.is_none() {
             // It ran out of the stack left below the formulas that read it: it is calculated

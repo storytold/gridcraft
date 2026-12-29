@@ -8770,6 +8770,105 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
 }
 
 #[test]
+fn rebase_adjusts_group_formulas_for_a_remote_row_insertion() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{LineDiff, SheetLineChange};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "orig"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    // The group writes a formula; the peer inserts row 0 and rewrites its reference.
+    s.execute("cell.set", json!({"cell": "B1", "input": "=A1"})).unwrap();
+    let old = s.doc().unwrap().wb.clone();
+    let mut new = (*old).clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let a1 = sh.cells.get(CellRef::new(0, 0)).cloned();
+        let b1 = sh.cells.get(CellRef::new(0, 1)).cloned();
+        let _ = sh.cells.remove(CellRef::new(0, 0));
+        let _ = sh.cells.remove(CellRef::new(0, 1));
+        if let Some(a) = a1 {
+            sh.cells.set(CellRef::new(1, 0), a);
+        }
+        if let Some(mut b) = b1 {
+            b.formula = Some(Arc::new(gridcraft_model::Formula::new("=A2")));
+            sh.cells.set(CellRef::new(1, 1), b);
+        }
+    }
+    let change = SheetLineChange { uid: old.sheets[0].uid.get(), rows: LineDiff::new(vec![Some(1), Some(2)]), cols: LineDiff::default() };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &old, &Arc::new(new), &[change]);
+    let rolled = &groups[0].wb;
+    let sh = rolled.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(1, 1)), Value::Empty, "the group's rewritten formula is not kept");
+    assert_eq!(sh.value(CellRef::new(1, 0)), Value::text("orig"));
+}
+
+#[test]
+fn rebase_composes_a_flushed_group_row_insertion_with_a_remote_insertion() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, LineDiff, SheetLineChange, StructOp};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "orig"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    // The group inserts a row at the top and flushes it; a peer then inserts another row at the top.
+    let mut old = (*snap).clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        let cell = sh.cells.get(CellRef::new(0, 0)).cloned();
+        let _ = sh.cells.remove(CellRef::new(0, 0));
+        if let Some(c) = cell {
+            sh.cells.set(CellRef::new(1, 0), c);
+        }
+    }
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let cell = sh.cells.get(CellRef::new(1, 0)).cloned();
+        let _ = sh.cells.remove(CellRef::new(1, 0));
+        if let Some(c) = cell {
+            sh.cells.set(CellRef::new(2, 0), c);
+        }
+    }
+    let change = SheetLineChange { uid, rows: LineDiff::new(vec![Some(1), Some(2)]), cols: LineDiff::default() };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None }],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
+    let rolled = &groups[0].wb;
+    let sh = rolled.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Empty, "the remote inserted row stays empty");
+    assert_eq!(sh.value(CellRef::new(1, 0)), Value::text("orig"), "rollback removes the group's insertion and keeps the peer's");
+}
+
+#[test]
 fn rebase_applies_a_remote_row_insertion_to_the_group_snapshot() {
     use crate::OpenGroup;
     use gridcraft_collab::{LineDiff, SheetLineChange};
@@ -8818,6 +8917,7 @@ fn rebase_applies_a_remote_row_insertion_to_the_group_snapshot() {
         redo: vec![],
         recorded: None,
         struct_ops: 0,
+        local_struct: vec![],
     }];
     crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
     let rolled = &groups[0].wb;
@@ -8848,6 +8948,7 @@ fn rebase_keeps_remote_cell_changes_without_restoring_the_groups_formula() {
         redo: vec![],
         recorded: None,
         struct_ops: 0,
+        local_struct: vec![],
     }];
     crate::rebase_open_groups(&mut groups, doc, &old, &new, &[]);
     let rolled = &groups[0].wb;
@@ -8889,6 +8990,7 @@ fn rebase_interns_remote_styles_into_the_snapshot_and_keeps_local_membership() {
         redo: vec![],
         recorded: None,
         struct_ops: 0,
+        local_struct: vec![],
     }];
     crate::rebase_open_groups(&mut groups, doc, &old, &new, &[]);
     let rolled = &groups[0].wb;
@@ -8939,6 +9041,7 @@ fn rebase_applies_remote_chat_edits_and_drops_local_chat_changes() {
         redo: vec![],
         recorded: None,
         struct_ops: 0,
+        local_struct: vec![],
     }];
     crate::rebase_open_groups(&mut groups, doc, &old_wb, &new_wb, &[]);
     let chat = &groups[0].wb.chat;

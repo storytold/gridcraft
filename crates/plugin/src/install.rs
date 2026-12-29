@@ -130,6 +130,8 @@ fn arch_tokens(arch: &str) -> &'static [&'static str] {
 
 const ALL_OS: [&str; 4] = ["macos", "linux", "windows", "freebsd"];
 const ALL_ARCH: [&str; 2] = ["aarch64", "x86_64"];
+/// Architectures an asset can name explicitly that are not one of [`ALL_ARCH`].
+const FOREIGN_ARCH: [&str; 12] = ["armv7", "armv6", "armhf", "arm", "i686", "i386", "x86", "ppc64le", "s390x", "riscv64", "loongarch64", "mips"];
 
 /// The release asset to install on `os`/`arch` (as in `std::env::consts`): a `.zip` naming this
 /// platform (with this architecture, `universal`, or no architecture), else a `.zip` naming no
@@ -143,6 +145,10 @@ pub fn pick_asset(names: &[String], os: &str, arch: &str) -> Option<usize> {
         let has = |words: &[&str]| words.iter().any(|w| tokens.contains(w) || (w.contains(['_', '-']) && stem.contains(w)));
         let names_os = ALL_OS.iter().any(|o| has(os_tokens(o)));
         let names_arch = ALL_ARCH.iter().any(|a| has(arch_tokens(a)));
+        // An asset naming another CPU architecture (e.g. armv7) is not architecture-neutral.
+        if FOREIGN_ARCH.iter().any(|a| has(&[*a])) && !has(arch_tokens(arch)) {
+            continue;
+        }
         let score = if !names_os {
             if names_arch && !has(arch_tokens(arch)) {
                 continue; // explicit architecture mismatch, even without an OS
@@ -209,7 +215,9 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
 fn unpack_keep_old_with_source(zip_bytes: &[u8], root: &Path, source: Option<&Json>) -> Result<(PathBuf, Option<PathBuf>, String), String> {
     let (mut zip, manifest, prefix) = open_zip(zip_bytes)?;
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let staging = root.join(format!(".installing-{}-{}", manifest.id, std::process::id()));
+    static STAGING_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let attempt = STAGING_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staging = root.join(format!(".installing-{}-{}-{}", manifest.id, std::process::id(), attempt));
     let _ = std::fs::remove_dir_all(&staging);
     // Two entries can normalize to the same output path (`pkg/plugin.json` and
     // `pkg/sub/../plugin.json`). The first would be validated and the second would overwrite it.

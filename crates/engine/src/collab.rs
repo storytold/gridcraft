@@ -708,7 +708,23 @@ fn flush(s: &mut Session, r: &mut Room) {
     if !r.replica.is_ready() || r.refused.is_some() {
         return;
     }
-    let Some(d) = s.docs.iter_mut().find(|d| d.uid == r.doc) else { return };
+    let Some(di) = s.docs.iter().position(|d| d.uid == r.doc) else { return };
+    // Structural ops flushed while an undo group is open survive in the group: rollback must
+    // publish their inverse, and rebasing composes the group's own identity shifts with the
+    // remote line changes.
+    {
+        let (docs, groups) = (&mut s.docs, &mut s.groups);
+        let log = &docs[di].struct_log;
+        let len = log.len();
+        for g in groups.iter_mut().filter(|g| g.doc == r.doc) {
+            let from = g.struct_ops.min(len);
+            if from < len {
+                g.local_struct.extend(log[from..].iter().cloned());
+            }
+            g.struct_ops = 0;
+        }
+    }
+    let d = &mut s.docs[di];
     let ops: Vec<StructOp> = std::mem::take(&mut d.struct_log);
     if r.replica.base().is_some_and(|b| Arc::ptr_eq(b, &d.wb)) {
         return;

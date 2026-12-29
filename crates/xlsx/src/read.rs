@@ -426,9 +426,10 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
     if cx.pkg.has(&crate::passthrough::rels_part_name(target)) {
         return Ok(());
     }
-    // A richer alternate (one with its own relationship part, e.g. pictures) is kept unchanged
-    // too, so modelling the other part would clash with writing it back.
-    if parts.iter().any(|(t, _)| t != target && cx.pkg.has(&crate::passthrough::rels_part_name(t))) {
+    // A richer alternate (one with its own relationship part, e.g. pictures) or one the model
+    // can't write back (menus, onLoad, …) is kept unchanged too, so modelling the other part
+    // would clash with writing it back.
+    if parts.iter().any(|(t, d)| t != target && (cx.pkg.has(&crate::passthrough::rels_part_name(t)) || crate::custom_ui::parse_exact(d).is_none())) {
         return Ok(());
     }
     if let Some(mut ribbon) = crate::custom_ui::parse_exact(data) {

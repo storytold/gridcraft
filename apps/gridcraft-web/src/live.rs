@@ -69,6 +69,8 @@ pub struct Live {
     save_asked: Rc<Cell<bool>>,
     /// The client's current phase, so the xlsx download route only saves to Nextcloud while live.
     phase: Rc<Cell<gridcraft_engine::live::Phase>>,
+    /// Whether the active workbook is the one joined through craft-live.
+    joined: Rc<Cell<bool>>,
     /// Completion reports of recovery downloads: `(request, saved)`.
     download_ack: Rc<std::cell::RefCell<Vec<(u64, bool)>>>,
 }
@@ -106,6 +108,7 @@ impl Live {
             close_asked: Rc::default(),
             save_asked: Rc::default(),
             phase: Rc::new(Cell::new(gridcraft_engine::live::Phase::Starting)),
+            joined: Rc::default(),
             download_ack: Rc::default(),
         };
         live.listen();
@@ -121,10 +124,16 @@ impl Live {
         services.close = Some(Box::new(move || close.set(true)));
         let save = self.save_asked.clone();
         let phase = self.phase.clone();
+        let joined = self.joined.clone();
         let download = services.download.take();
         services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {
             let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-            if matches!(ext.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") && phase.get() == gridcraft_engine::live::Phase::Live {
+            // While live, and after expiry for the joined workbook, a workbook export goes through
+            // the engine so the room save / local recovery confirmation is tracked.
+            let tracked = matches!(ext.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm")
+                && joined.get()
+                && matches!(phase.get(), gridcraft_engine::live::Phase::Live | gridcraft_engine::live::Phase::Ended);
+            if tracked {
                 save.set(true);
             } else if let Some(d) = &download {
                 d(name, bytes);
@@ -239,6 +248,7 @@ impl Live {
             client.start(&mut app.session, ms);
         }
         self.phase.set(client.phase());
+        self.joined.set(client.is_joined_active(&app.session));
         if self.close_asked.take() {
             if client.is_joined_active(&app.session) {
                 client.close(&mut app.session, true);

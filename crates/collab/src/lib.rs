@@ -65,7 +65,11 @@ impl std::fmt::Display for CollabError {
             CollabError::Mismatch { app, schema } => write!(f, "This room is for {app} {schema}"),
             CollabError::Decrypt => write!(f, "a message that can't be decrypted was dropped"),
             CollabError::TooLarge { size, limit } => {
-                write!(f, "a message of {size} bytes is larger than the {} allowed", if *limit == crate::MAX_UPDATE { "16 MiB" } else { "64 KiB" })
+                if *limit == crate::MAX_UPDATE {
+                    write!(f, "a message of {size} bytes is larger than the 16 MiB allowed")
+                } else {
+                    write!(f, "a message of {size} bytes is larger than the {limit} bytes allowed")
+                }
             }
             CollabError::NotReady => write!(f, "the room's document hasn't arrived yet"),
             CollabError::Other(m) => write!(f, "{m}"),

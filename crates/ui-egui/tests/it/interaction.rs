@@ -2168,7 +2168,8 @@ fn office_function_commands_wait_for_the_page_and_its_completed_call() {
     h.state_mut().run_or_alert("plugins.run", json!({"plugin": id, "command": command}));
     h.run_steps(2);
     assert_eq!(h.state().office.calls.len(), 1);
-    let later = gridcraft_ui_egui::now_ms() + gridcraft_ui_egui::office_pane::FUNCTION_TIMEOUT_MS + 1000.0;
+    let asked = h.state().office.calls.first().map(|c| c.asked_ms).unwrap_or(0.0);
+    let later = asked + gridcraft_ui_egui::office_pane::FUNCTION_TIMEOUT_MS + 1000.0;
     gridcraft_ui_egui::office_pane::expire_calls(h.state_mut(), later);
     assert!(h.state().office.calls.is_empty());
     let toast = h.state().toast.clone().map(|(t, _)| t).unwrap_or_default();

@@ -116,6 +116,10 @@ pub fn open(app: &SheetApp) -> bool {
 
 /// Keeps the unread count and the mention flash up to date (every frame).
 pub fn track(app: &mut SheetApp, now: f64) {
+    // Closed workbooks' read-tracking entries are no longer needed.
+    let open_uids: std::collections::HashSet<u64> = app.session.documents().iter().map(|d| d.uid).collect();
+    app.chat.seen.retain(|k, _| open_uids.contains(k));
+    app.chat.known.retain(|k, _| open_uids.contains(k));
     let Some((uid, c)) = chat(app) else { return };
     let ids: std::collections::HashSet<String> = c.messages.iter().map(|m| m.id.clone()).collect();
     let me = me(app);

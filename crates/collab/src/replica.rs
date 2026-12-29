@@ -1098,6 +1098,9 @@ impl Replica {
             }
         }
         write_sheet_fields(txn, &root, &props, None, sh);
+        // Remember the runtime identity now: delete-and-undo before the first full rebuild must
+        // return the same uid.
+        self.sheet_uids.insert(w.ids.id.clone(), sh.uid.get());
         Ok(w.ids)
     }
 
@@ -1652,6 +1655,9 @@ impl Replica {
                 || (self.pending_bytes.saturating_add(update.len()) > MAX_HELD_BYTES && !repairs))
         {
             self.repair.merge(end_clocks(update));
+            // validate_metadata applied the rejected update to the validation mirror; drop it so
+            // its blocks do not stay in the shadow's pending store outside the byte budget.
+            self.rebuild_shadow();
             return Err(CollabError::TooLarge { size: update.len(), limit: MAX_HELD_BYTES });
         }
         if let Err(e) = self.integrate(u) {

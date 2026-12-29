@@ -785,7 +785,7 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
         text(ui, &mut d.values, "name", "Your name:", false);
         text(ui, &mut d.values, "color", "Your colour (#RRGGBB):", false);
         let mut encrypt = d.values.get("encrypt").and_then(Json::as_bool).unwrap_or(false);
-        if ui.checkbox(&mut encrypt, lang.tr("Encrypt end to end (a new room key)")).changed() {
+        if ui.checkbox(&mut encrypt, lang.tr("Encrypt end to end (a room key is required)")).changed() {
             d.values.insert("encrypt".into(), json!(encrypt));
         }
         text(ui, &mut d.values, "key", "Room key (base64, from the invitation):", true);

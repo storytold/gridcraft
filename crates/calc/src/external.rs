@@ -155,6 +155,15 @@ pub(crate) fn swap_blanks_named(v: bool) -> (bool, Option<String>) {
     (BLANKS.with(|b| b.replace(v)), BLANK_CALL.with(|n| n.borrow_mut().take()))
 }
 
+/// Sets both pieces of explicit-blank metadata, returning the previous ones. A nested calculation
+/// saves the outer call's name and restores it after collecting its own metadata.
+pub(crate) fn swap_blanks_full(v: bool, name: Option<String>) -> (bool, Option<String>) {
+    // Both pieces of explicit-blank metadata: swap the flag and put `name` in place, returning
+    // what each held before. A nested calculation restores the outer call name this way.
+    let old_name = BLANK_CALL.with(|n| std::mem::replace(&mut *n.borrow_mut(), name));
+    (BLANKS.with(|b| b.replace(v)), old_name)
+}
+
 /// Sets the explicit-blanks flag, returning what it was (the recalculation keeps one per formula).
 pub(crate) fn swap_blanks(v: bool) -> bool {
     swap_blanks_named(v).0

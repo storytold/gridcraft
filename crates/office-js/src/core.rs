@@ -1036,7 +1036,7 @@ impl Ctx {
                 for id in &sheet_ids {
                     self.sheet_moves.remove(id);
                 }
-                self.record_host_renames(reply);
+                self.record_host_renames(reply, &sheet_ids);
                 r
             }
             Answer::Failed(e) => {
@@ -1150,14 +1150,16 @@ impl Ctx {
     }
 
     /// Records host-resolved worksheet renames, moving their cached properties and active identity.
-    fn record_host_renames(&mut self, reply: &Json) {
+    fn record_host_renames(&mut self, reply: &Json, pending_sheet_renames: &[u64]) {
         let Some(list) = reply.get("renames").and_then(Json::as_array) else { return };
         let mut active = Vec::new();
         for pair in list {
             if let (Some(old), Some(new)) = (pair.get("old").and_then(Json::as_str), pair.get("new").and_then(Json::as_str)) {
                 let is_active = pair.get("active").and_then(Json::as_bool) == Some(true);
-                let id = if let Some((_, _, id)) =
-                    self.sheet_renames.iter().find(|(f, t, _)| f.eq_ignore_ascii_case(old) && t.eq_ignore_ascii_case(new))
+                let id = if let Some((_, _, id)) = self
+                    .sheet_renames
+                    .iter()
+                    .find(|(f, t, id)| pending_sheet_renames.contains(id) && f.eq_ignore_ascii_case(old) && t.eq_ignore_ascii_case(new))
                 {
                     *id
                 } else {

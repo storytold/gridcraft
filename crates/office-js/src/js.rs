@@ -1092,6 +1092,16 @@ fn document() -> Object {
     });
     let set_selected = Closure::<dyn Fn(JsValue, JsValue, JsValue)>::new(|data: JsValue, a: JsValue, b: JsValue| {
         let (options, cb) = options_and_callback(a, b);
+        if let Ok(kind) = Reflect::get(&options, &"coercionType".into())
+            && let Some(kind) = kind.as_string()
+            && !matches!(kind.as_str(), "text" | "matrix")
+        {
+            let err = OfficeError::not_implemented(&format!("coercion type {kind}"));
+            spawn_local(async move {
+                finish(cb, options, Err(err));
+            });
+            return;
+        }
         let data = match try_from_js(&data) {
             Ok(data) => data,
             Err(e) => {
