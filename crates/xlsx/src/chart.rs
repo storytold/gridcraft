@@ -1273,8 +1273,14 @@ fn merge_point_surface(
         merged.border_width = native.border_width;
     }
     if !native.effects.is_default() {
+        // A native effect list that reproduces the stored overlay keeps its partial-inheritance
+        // flag; a changed list is a stated replacement. An explicit empty list below always is.
+        let fallback = stored.fill.or(stored.border);
+        let reproduces = effects_xml(&stored.effects, fallback) == effects_xml(&native.effects, fallback);
         merged.effects = native.effects.clone();
-        merged.effects_explicit = true;
+        if !reproduces {
+            merged.effects_explicit = true;
+        }
     } else if states_effects {
         merged.effects = gridcraft_model::ChartEffects::default();
         merged.effects_explicit = true;
@@ -2149,6 +2155,9 @@ pub(crate) fn reconcile_label_role(
         }
     } else if states_effects {
         role.effects = gridcraft_model::ChartEffects::default();
+        // The empty native list is a stated "No Effects" for the role itself too, so it survives
+        // sanitization and keeps suppressing the chart-wide text effects.
+        role.effects_explicit = true;
         if let Some(options) = &mut options {
             options.effects = gridcraft_model::ChartEffects::default();
             // An empty native `effectLst` is an explicit No Effects, not "inherit".
@@ -2373,6 +2382,8 @@ pub(crate) fn merge_native_surface(target: &mut gridcraft_model::ChartSurface, s
 pub(crate) fn merge_native_surface_with(target: &mut gridcraft_model::ChartSurface, sp: Option<&El>, pictures: PictureLookup<'_>) {
     let Some(sp) = sp else { return };
     let native = read_surface_with(Some(sp), pictures);
+    let stored_effects = target.effects.clone();
+    let stored_fallback = target.fill.or(target.border);
     // A native fill element (solid, gradient, pattern, picture, or `noFill`) replaces the stored
     // fill; otherwise the extension remains the fallback for a property DrawingML did not state.
     if sp.child("solidFill").is_some()
@@ -2387,9 +2398,14 @@ pub(crate) fn merge_native_surface_with(target: &mut gridcraft_model::ChartSurfa
         target.picture = native.picture.clone();
     }
     if sp.child("effectLst").is_some() {
+        // An empty native list is always a stated "No Effects"; a non-empty list that reproduces
+        // the stored overlay keeps its partial-inheritance flag, while a changed list is a stated
+        // replacement.
+        let reproduces = effects_xml(&stored_effects, stored_fallback) == effects_xml(&native.effects, stored_fallback);
         target.effects = native.effects.clone();
-        // An explicit effect list (even an empty one) is a stated "No Effects".
-        target.effects_explicit = true;
+        if !reproduces || native.effects.is_default() {
+            target.effects_explicit = true;
+        }
     }
     if let Some(ln) = sp.child("ln") {
         // A native solid colour replaces the stored border; `noFill` only hides the width, so

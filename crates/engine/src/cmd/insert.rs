@@ -377,12 +377,16 @@ fn validate_chart_pictures(cmd: &str, f: &ChartFormat, existing: Option<&ChartFo
     for picture in existing.map(format_pictures).into_iter().flatten() {
         retained.entry(picture_key(picture)).or_default().push(picture);
     }
-    let mut seen_pictures = std::collections::HashSet::new();
+    let mut seen_pictures: std::collections::HashMap<u64, Vec<&gridcraft_model::ChartPictureFill>> = std::collections::HashMap::new();
     for picture in format_pictures(f) {
         let key = picture_key(picture);
-        if !seen_pictures.insert(key) {
+        let seen = seen_pictures.entry(key).or_default();
+        // Full picture equality, not just the content key: the same bytes with another crop or
+        // tiling are a distinct picture and must still be validated.
+        if seen.contains(&picture) {
             continue;
         }
+        seen.push(picture);
         let unchanged = retained.get(&key).is_some_and(|bucket| bucket.contains(&picture));
         if !unchanged {
             validate_picture(cmd, picture)?;
@@ -623,6 +627,23 @@ mod tests {
         replaced.chart_area.picture =
             Some(gridcraft_model::ChartPictureFill { data: std::sync::Arc::new(vec![9, 9, 9, 9]), mime: "image/png".into(), ..Default::default() });
         assert!(s.execute("chart.set", json!({"format": serde_json::to_value(&replaced).unwrap()})).is_err());
+    }
+
+    #[test]
+    fn a_same_bytes_picture_with_a_different_crop_is_still_validated() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Q", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+        let bad = gridcraft_model::ChartPictureFill { data: std::sync::Arc::new(vec![1, 2, 3, 4]), mime: "image/png".into(), ..Default::default() };
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        let active = wb.active_sheet();
+        wb.sheet_mut(active).unwrap().charts[0].format.legend.picture = Some(bad.clone());
+        let mut edited = s.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+        // The legend copy is unchanged and retained; the chart-area copy has another crop and is new.
+        edited.chart_area.picture = Some(gridcraft_model::ChartPictureFill { source_rect: Some([0.0, 0.0, 50.0, 50.0]), ..bad });
+        let err = s.execute("chart.set", json!({"format": serde_json::to_value(&edited).unwrap()})).unwrap_err();
+        assert!(err.to_string().contains("picture"), "the new crop variant is validated: {err}");
     }
 
     #[test]

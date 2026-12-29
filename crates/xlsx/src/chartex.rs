@@ -581,9 +581,13 @@ fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pare
         // the same spPr instead of emitting an effect-only surface.
         if let Some(style) = custom_style {
             let mut xml = fill_xml(&color, ch.kind == ChartKind::BoxWhisker);
-            // The glow and shadow follow the series' own colour when they do not name one.
-            let effective = ser.color.or(Some(gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0)));
-            let fallback = effective.and_then(|c| c.resolve(&wb.theme)).map(|c| [c[0], c[1], c[2], 255]);
+            // The glow and shadow follow the series' own colour when they do not name one;
+            // `Color::Auto` resolves to no colour, so it shares the series' accent fallback.
+            let fallback = ser
+                .color
+                .and_then(|c| c.resolve(&wb.theme))
+                .or_else(|| gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0).resolve(&wb.theme))
+                .map(|c| [c[0], c[1], c[2], 255]);
             let fx = crate::chart::effects_xml(&style.effects, fallback);
             if !fx.is_empty() {
                 xml = xml.replace("</cx:spPr>", &format!("{fx}</cx:spPr>"));
@@ -1149,5 +1153,47 @@ mod quartile_tests {
         assert!(xml.contains("<a:schemeClr val=\"accent1\"/>") || xml.contains("<a:solidFill>"), "effects-only format keeps the series fill: {xml}");
         let round = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
         assert_eq!(round.format.series[&0].effects.blur.as_ref().map(|blur| blur.radius), Some(2.0));
+    }
+
+    #[test]
+    fn chartex_series_effect_glow_uses_the_accent_for_an_auto_series_colour() {
+        let wb = Workbook::default();
+        let mut chart = box_whisker_chart();
+        chart.series[0].color = Some(gridcraft_model::Color::Auto);
+        chart.format.series.insert(
+            0,
+            gridcraft_model::ChartSeriesFormat {
+                effects: gridcraft_model::ChartEffects {
+                    glow: Some(gridcraft_model::ChartGlow { radius: Some(4.0), ..Default::default() }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let xml = write_chartex(&wb, 0, &chart, &mut Vec::new());
+        let accent = gridcraft_model::Color::Theme(4, 0).resolve(&wb.theme).expect("accent1");
+        let expected = format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"/>", accent[0], accent[1], accent[2]);
+        let glow = xml.split("<a:glow").nth(1).and_then(|rest| rest.split("</a:glow>").next()).expect("glow");
+        assert!(glow.contains(&expected), "an automatic series colour glow follows the accent: {glow}");
+    }
+
+    #[test]
+    fn box_whisker_custom_fill_effects_keep_the_outline_before_the_effect_list() {
+        let wb = Workbook::default();
+        let mut chart = box_whisker_chart();
+        chart.format.series.insert(
+            0,
+            gridcraft_model::ChartSeriesFormat {
+                fill_color: Some([10, 20, 30, 255]),
+                effects: gridcraft_model::ChartEffects { blur: Some(gridcraft_model::ChartBlur { radius: 2.0 }), ..Default::default() },
+                ..Default::default()
+            },
+        );
+        let xml = write_chartex(&wb, 0, &chart, &mut Vec::new());
+        let sp = xml.split("<cx:spPr>").nth(1).and_then(|rest| rest.split("</cx:spPr>").next()).expect("series spPr");
+        let ln = sp.find("<a:ln").expect("BoxWhisker outline");
+        let fx = sp.find("<a:effectLst").expect("effect list");
+        assert!(ln < fx, "the outline precedes the effect list: {sp}");
+        assert!(sp.contains("<a:blur rad=\"25400\"/>"), "the effect list is kept: {sp}");
     }
 }

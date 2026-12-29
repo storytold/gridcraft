@@ -351,3 +351,61 @@ fn an_explicit_no_effects_point_label_survives_a_native_roundtrip() {
     let label = back.format.data_label_options.as_ref().and_then(|l| l.points.get(&0)).expect("point label");
     assert!(label.fill.effects_explicit && label.fill.effects.is_default(), "the explicit clear survives natively");
 }
+
+#[test]
+fn a_partial_point_label_effect_overlay_survives_save_and_reopen() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    let labels = gridcraft_model::ChartDataLabels {
+        fill: ChartSurface {
+            effects: ChartEffects {
+                glow: Some(ChartGlow { color: Some([10, 20, 30, 255]), radius: Some(4.0), ..Default::default() }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        points: [(
+            0,
+            gridcraft_model::ChartPointLabels {
+                fill: ChartSurface { effects: ChartEffects { outer_shadow: Some(full_outer_shadow()), ..Default::default() }, ..Default::default() },
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    ch.format.data_label_options = Some(labels);
+    let xml = write(&ch);
+    let back = read(&xml);
+    let options = back.format.data_label_options.as_ref().expect("label options");
+    assert!(options.fill.effects.glow.is_some(), "the chart-wide label glow survives: {xml}");
+    let label = options.points.get(&0).expect("point 0");
+    assert_eq!(label.fill.effects.outer_shadow, Some(full_outer_shadow()), "the point shadow survives: {xml}");
+    assert!(!label.fill.effects_explicit, "the unchanged partial overlay keeps inheriting the label glow: {xml}");
+}
+
+#[test]
+fn an_unchanged_native_effect_list_keeps_the_stored_surface_flag() {
+    let mut ch = chart();
+    ch.format.chart_area =
+        ChartSurface { effects: ChartEffects { outer_shadow: Some(full_outer_shadow()), ..Default::default() }, ..Default::default() };
+    let xml = write(&ch);
+    let back = read(&xml);
+    assert_eq!(back.format.chart_area.effects.outer_shadow, Some(full_outer_shadow()));
+    assert!(!back.format.chart_area.effects_explicit, "an unchanged native list keeps the stored partial-overlay flag: {xml}");
+}
+
+#[test]
+fn an_empty_native_label_effect_list_clears_the_role_without_options() {
+    let json = r#"{"text":{"chart":{"effects":{"outer_shadow":{"color":[0,0,0,255],"blur":2.0}}}}}"#;
+    let native = native_chart("", "", "", Some(json)).replace(
+        "</c:ser>",
+        r#"</c:ser><c:dLbls><c:showVal val="1"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr><a:effectLst/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr></c:dLbls>"#,
+    );
+    let back = read(&native);
+    let role = back.format.text.get("data_labels").expect("the explicit empty effect list keeps the role");
+    assert!(role.effects_explicit && role.effects.is_default(), "the role carries the explicit No Effects");
+    assert!(back.format.text_style("data_labels").effects.is_default(), "the chart-wide text shadow stays cleared");
+    assert!(back.format.text.get("chart").and_then(|chart| chart.effects.outer_shadow.as_ref()).is_some(), "the chart role keeps its shadow");
+}
