@@ -1134,6 +1134,7 @@ fn calc_now(s: &mut Session, _: &Json) -> Result<Json> {
     let d = s.doc_mut()?;
     let mut wb = (*d.wb).clone();
     d.calc.recalc_all(&mut wb);
+    super::controls::sync_linked_values(&mut wb);
     d.wb = std::sync::Arc::new(wb);
     Ok(json!({"cells": d.calc.last_recalc_cells}))
 }
@@ -1263,6 +1264,24 @@ mod tests {
             assert_eq!(result["formula"], "=SUM(Table1[Price])", "{params}");
             assert_eq!(result["value"], json!(9.0), "{params}");
         }
+    }
+
+    #[test]
+    fn calculate_now_updates_a_linked_slider_before_a_no_op_options_call() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "=B1+1"})).unwrap();
+        s.execute("insert.slider", json!({"at": "D2", "link": "$A$1", "min": 0, "max": 100, "step": 1})).unwrap();
+        s.execute("formulas.calculationOptions", json!({"mode": "manual"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": "9"})).unwrap();
+        let slider = |s: &Session| s.doc().unwrap().wb.active().unwrap().controls[0].value;
+        assert_eq!(slider(&s), 1);
+        s.execute("formulas.calculateNow", json!({})).unwrap();
+        assert_eq!(slider(&s), 10);
+        let history = s.execute("history.list", json!({})).unwrap();
+        s.execute("formulas.calculationOptions", json!({})).unwrap();
+        assert_eq!(slider(&s), 10);
+        assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
     }
 
     #[test]
