@@ -183,6 +183,21 @@ fn shadow_reach_sheet(size: f32, k: f64, fit_to_page: bool) -> f64 {
 
 /// The outline's sheet-pixel half-reach at each candidate render scale, keeping the sign-specific
 /// clamp (a hollow WordArt strokes its letters, offset copies use half the width).
+/// Resolved visible outline stroke radius in sheet pixels at the worst candidate render scale.
+fn stroke_half_sheet(shp: &gridcraft_model::Shape, k: f64, fit_to_page: bool) -> f64 {
+    if shp.format.no_line || matches!(shp.line, gridcraft_model::Color::Auto) {
+        return 0.0;
+    }
+    let (ks, n) = effect_ks(k, fit_to_page);
+    let mut best = 0.0f64;
+    for &k_s in &ks[..n] {
+        let render_scale = (k_s / f64::from(PX_TO_PT)) as f32;
+        let width = shp.format.stroke_width_pt().map_or((0.75 * k_s as f32).max(0.25), |w| (w as f32 * render_scale).max(0.25));
+        best = best.max(f64::from(width) / 2.0 / k_s);
+    }
+    best
+}
+
 fn outline_half_sheet(ow: f32, hollow: bool, k: f64, fit_to_page: bool) -> f64 {
     let (ks, n) = effect_ks(k, fit_to_page);
     let mut best = 0.0f64;
@@ -481,8 +496,9 @@ fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             // The card extrudes; overflowing text does not, so only the card bounds expand.
             let (pgx, pgy) = rotate(depth * 0.35, depth);
             let (gdx, gdy) = if rtl { (-pgx, pgy) } else { (pgx, pgy) };
-            let (cx0, cy0) = (bx0.min(bx0 + gdx), by0.min(by0 + gdy));
-            let (cx1, cy1) = (bx1.max(bx1 + gdx), by1.max(by1 + gdy));
+            let frame_half = if replaces_flat { stroke_half_sheet(s, k, fit_to_page) } else { 0.0 };
+            let (cx0, cy0) = (bx0.min(bx0 + gdx) - frame_half, by0.min(by0 + gdy) - frame_half);
+            let (cx1, cy1) = (bx1.max(bx1 + gdx) + frame_half, by1.max(by1 + gdy) + frame_half);
             gx = cx0.min(x0);
             gy = cy0.min(y0);
             gw = cx1.max(x1) - gx;

@@ -507,15 +507,7 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                 })
                 .collect();
             let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
-            let (mut paths, complete) = crate::wordart_glyphs::outlines_label(&definitions, &text.font.family, &glyphs);
-            if !complete {
-                // Keep the successfully extracted hollow contours and cover the remaining glyphs
-                // with a bounded outline-only fallback (eight outline copies, no filled front).
-                let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
-                for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                    draw(text.pos + vec2(dx * d, dy * d), g.clone(), oc);
-                }
-            }
+            let mut paths = crate::wordart_glyphs::outlines_hollow(&definitions, &text.font.family, &glyphs);
             if let Some(rot) = rot {
                 crate::wordart_glyphs::rotate(&mut paths, r.center(), rot);
             }

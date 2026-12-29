@@ -50,12 +50,19 @@ pub(crate) struct GlyphShape {
 
 /// The work one paint operation may spend on glyph outlines, shared by every extraction call so
 /// chunking cannot multiply the per-call bound.
-#[derive(Default)]
 pub(crate) struct OutlineBudget {
     glyphs: usize,
     points: usize,
+    glyph_limit: usize,
+    point_limit: usize,
     truncated: bool,
     incomplete: bool,
+}
+
+impl Default for OutlineBudget {
+    fn default() -> Self {
+        Self { glyphs: 0, points: 0, glyph_limit: MAX_GLYPHS, point_limit: MAX_TOTAL_POINTS, truncated: false, incomplete: false }
+    }
 }
 
 impl OutlineBudget {
@@ -81,7 +88,7 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
     }
     let mut out = Vec::new();
     'glyphs: for (gi, glyph) in glyphs.iter().enumerate() {
-        if budget.glyphs >= MAX_GLYPHS || budget.points >= MAX_TOTAL_POINTS {
+        if budget.glyphs >= budget.glyph_limit || budget.points >= budget.point_limit {
             budget.truncated |= gi < glyphs.len();
             break;
         }
@@ -103,6 +110,7 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
             let (raw, overflowed) = pen.into_contours();
             if overflowed {
                 budget.incomplete = true;
+                budget.truncated = true;
                 break 'glyphs;
             }
             let contours: Vec<Vec<[f32; 2]>> = raw.into_iter().filter(|c| c.len() >= 3).collect();
@@ -113,7 +121,7 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
             // Bound the text as a whole; a glyph that does not fit is dropped rather than
             // half-extruded under a neighbour.
             let points: usize = contours.iter().map(Vec::len).sum();
-            if budget.points.saturating_add(points) > MAX_TOTAL_POINTS {
+            if budget.points.saturating_add(points) > budget.point_limit {
                 budget.truncated = true;
                 break 'glyphs;
             }
@@ -124,7 +132,7 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
                 budget.glyphs += 1;
                 // Only outlines extruded count against the limit: spaces never reach the
                 // painter, so they cannot crowd out the letters after them.
-                if budget.glyphs >= MAX_GLYPHS {
+                if budget.glyphs >= budget.glyph_limit {
                     budget.truncated |= gi + 1 < glyphs.len();
                     break 'glyphs;
                 }
@@ -141,8 +149,42 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
     out
 }
 
+/// Extracts a hollow label's outlines with a bounded outline-only fallback for the tail when the
+/// primary shared budget is spent. Extracted shapes are retained, never replaced by filled text.
+pub(crate) fn outlines_hollow(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> Vec<GlyphShape> {
+    let mut out = Vec::new();
+    let mut primary = OutlineBudget::default();
+    let mut fallback: Option<OutlineBudget> = None;
+    for glyph in glyphs {
+        let slice = std::slice::from_ref(glyph);
+        if let Some(fb) = fallback.as_mut() {
+            out.extend(outlines_with_budget(defs, family, slice, fb));
+            if fb.truncated() {
+                break;
+            }
+            continue;
+        }
+        let before = out.len();
+        out.extend(outlines_with_budget(defs, family, slice, &mut primary));
+        if primary.truncated() {
+            // Bounded outline-only fallback for the tail: its own fixed cap keeps hostile labels
+            // from multiplying work while preserving every glyph of ordinary long labels.
+            let mut fb = OutlineBudget { glyph_limit: MAX_GLYPHS * 2, point_limit: MAX_TOTAL_POINTS * 2, ..OutlineBudget::default() };
+            if out.len() == before {
+                out.extend(outlines_with_budget(defs, family, slice, &mut fb));
+            }
+            if fb.truncated() {
+                break;
+            }
+            fallback = Some(fb);
+        }
+    }
+    out
+}
+
 /// Extracts a label's outlines through one shared budget, returning the successfully extracted
 /// shapes even when the budget was spent or a glyph had no drawable outline.
+#[cfg(test)]
 pub(crate) fn outlines_label(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> (Vec<GlyphShape>, bool) {
     let mut budget = OutlineBudget::default();
     let mut out = Vec::new();
@@ -364,6 +406,16 @@ mod tests {
             assert!(outlines(&defs, &family, &[glyph]).is_empty(), "{glyph:?}");
         }
         assert!(outlines(&defs, &FontFamily::Name("not-a-family".into()), &[Glyph { ch: 'A', origin: Pos2::ZERO, size: 20.0 }]).is_empty());
+    }
+
+    #[test]
+    fn a_257_glyph_hollow_label_keeps_every_letter_within_bounded_fallback() {
+        let defs = defs();
+        let family = FontFamily::Name(theme::CELL.into());
+        let glyphs: Vec<Glyph> =
+            (0..257).map(|i| Glyph { ch: 'A', origin: Pos2::new((i % 32) as f32 * 20.0, (i / 32) as f32 * 30.0), size: 24.0 }).collect();
+        let shapes = outlines_hollow(&defs, &family, &glyphs);
+        assert_eq!(shapes.len(), 257, "the bounded fallback extracts the tail beyond the primary 256-glyph budget");
     }
 
     #[test]

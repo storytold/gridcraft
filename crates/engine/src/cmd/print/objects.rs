@@ -260,19 +260,14 @@ pub(super) fn draw_objects(pg: &mut Page, pass: ObjectPass<'_, '_>) {
     // Room the page must keep for required text: the front runs, drop shadows and outline copies
     // of every 3-D text shape. Decorative extrusion copies may only spend what is left after them,
     // so a later shape's front text still fits when earlier copies would otherwise exhaust the page.
-    let mut reserve: usize = hf_room
-        + sh.shapes
-            .iter()
-            .enumerate()
-            .map(|(shape_index, shp)| {
-                let r = anchor_rect(sh, &shp.anchor);
-                // Only shapes the draw loop paints hold room; a culled shape never releases it.
-                if !visible(shape_bounds[shape_index], matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
-                    return 0;
-                }
-                required_text_room(shp, place(r).2, b.scale, b.k)
-            })
-            .sum::<usize>();
+    let mut reserve: usize = sh.shapes.iter().enumerate().fold(hf_room, |acc, (shape_index, shp)| {
+        let r = anchor_rect(sh, &shp.anchor);
+        // Only shapes the draw loop paints hold room; a culled shape never releases it.
+        if !visible(shape_bounds[shape_index], matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+            return acc;
+        }
+        acc.saturating_add(required_text_room(shp, place(r).2, b.scale, b.k))
+    });
     // Charts paint after shapes, but their labels are required output: reserve their text
     // before any decorative depth copies can spend the shared stream budget.
     for (chi, ch) in sh.charts.iter().enumerate() {
@@ -286,7 +281,7 @@ pub(super) fn draw_objects(pg: &mut Page, pass: ObjectPass<'_, '_>) {
         });
         if let Some(prims) = prims {
             // Both chart text and chart geometry share the page stream: reserve the geometry too.
-            reserve += prims.iter().map(prim_room).sum::<usize>();
+            reserve = prims.iter().map(prim_room).fold(reserve, usize::saturating_add);
         }
     }
     for (shape_index, shp) in sh.shapes.iter().enumerate() {
@@ -497,7 +492,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 rotated,
                 outline: &outline,
                 scale: b.scale,
-                flat_face_painted: fill.is_some() && !replaces_flat,
+                flat_face_painted: pre_card_front.is_some() && !replaces_flat,
                 turn: &turn,
             },
         );
@@ -937,6 +932,14 @@ pub(super) fn painted_bounds(
         y0 = y0.min(ty0);
         x1 = x1.max(tx1);
         y1 = y1.max(ty1);
+    }
+    if !matches!(shp.kind, ShapeKind::Equation) && !shp.format.no_line && !matches!(shp.line, gridcraft_model::Color::Auto) {
+        let width = shp.format.stroke_width_pt().map_or((0.75 * k).max(0.25), |w| (w as f32 * scale).max(0.25));
+        let half = f64::from(width) / 2.0 / k.max(1e-6);
+        x0 -= half;
+        y0 -= half;
+        x1 += half;
+        y1 += half;
     }
     if shp.format.three_d.is_some() {
         // Depth reaches around the painted text too, not only the anchor; a fill-less glyph

@@ -254,6 +254,43 @@ fn fitted_text_effects_measure_their_size_and_conversion_at_one_scale() {
 }
 
 #[test]
+fn projected_frame_stroke_expands_print_range_and_painted_bounds() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    let shape = Shape {
+        id: 1,
+        kind: ShapeKind::TextBox,
+        anchor: Anchor { cell: CellRef::new(49, 3), dy: 5.0, width: 100.0, height: 20.0, ..Anchor::default() },
+        fill: Color::Rgb(0x336699),
+        line: Color::Rgb(0x112233),
+        text: String::new(),
+        format: ShapeFormat {
+            line_width_pt: Some(30.0),
+            three_d: Some(Shape3d {
+                format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                scene: Some(Scene3d {
+                    camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 90.0 }), ..Camera3d::default() },
+                    ..Scene3d::default()
+                }),
+            }),
+            ..ShapeFormat::default()
+        },
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(49, 3), gridcraft_core::Value::Number(1.0));
+        sh.shapes.push(shape.clone());
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.start.row <= 46, "the 30 pt projected frame stroke reaches row 46: {r:?}");
+    let rect = super::objects::anchor_rect(wb.sheet(0).unwrap(), &shape.anchor);
+    let (_, y0, _, _) = super::objects::painted_bounds(&shape, rect, 1.0, 0.75, false);
+    assert!(y0 <= 925.0, "painted bounds include the projected frame stroke: y0={y0}");
+}
+
+#[test]
 fn painted_bounds_measure_no_wrap_text_on_ordinary_shapes() {
     use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
     let shape = Shape {
