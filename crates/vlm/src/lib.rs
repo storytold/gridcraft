@@ -115,12 +115,9 @@ fn endpoint_reachable(endpoint: &str) -> bool {
 /// host has no recognizer and opens the model panel, describing the model folder it expected.
 pub fn recognizer(root: Option<PathBuf>) -> Option<Arc<dyn MathRecognizer>> {
     let root = root?;
-    let client: Arc<dyn HttpClient> = Arc::new(LoopbackClient);
+    let client: Arc<dyn HttpClient> = Arc::new(LoopbackClient { budget: None });
     match LocalVlm::qwen3_vl_2b(&root, endpoint(), client.clone()) {
-        Ok(local) => {
-            let vision = OpenAiVision::with_client(local.endpoint(), None, local.model(), client);
-            Some(Arc::new(VlmMath { local, vision }))
-        }
+        Ok(local) => Some(Arc::new(VlmMath { local })),
         Err(error) => {
             log::warn!("Ink to Math disabled: {error}");
             None
@@ -130,7 +127,6 @@ pub fn recognizer(root: Option<PathBuf>) -> Option<Arc<dyn MathRecognizer>> {
 
 struct VlmMath {
     local: LocalVlm,
-    vision: OpenAiVision,
 }
 
 impl VlmMath {
@@ -158,6 +154,20 @@ impl VlmMath {
     }
 }
 
+impl VlmMath {
+    fn recognize_with_budget(&self, ink: &InkRaster, budget: Option<Duration>) -> Result<String, MathRecognizeError> {
+        let status = self.verify();
+        if !status.ready {
+            return Err(MathRecognizeError::ModelNotReady { folder: status.folder_display(), problem: status.problem_text() });
+        }
+        let png = ink.to_png().map_err(|error| MathRecognizeError::Refused(error.into()))?;
+        let request = VisionRequest { image: &png, media_type: "image/png", prompt: MATH_PROMPT };
+        let client: Arc<dyn HttpClient> = Arc::new(LoopbackClient { budget });
+        let vision = OpenAiVision::with_client(self.local.endpoint(), None, self.local.model(), client);
+        map_vlm_error(self.local.endpoint(), self.local.dir(), vision.recognize(&request))
+    }
+}
+
 impl MathRecognizer for VlmMath {
     fn model_name(&self) -> String {
         self.local.manifest().name.clone()
@@ -168,13 +178,11 @@ impl MathRecognizer for VlmMath {
     }
 
     fn recognize(&self, ink: &InkRaster) -> Result<String, MathRecognizeError> {
-        let status = self.verify();
-        if !status.ready {
-            return Err(MathRecognizeError::ModelNotReady { folder: status.folder_display(), problem: status.problem_text() });
-        }
-        let png = ink.to_png().map_err(|error| MathRecognizeError::Refused(error.into()))?;
-        let request = VisionRequest { image: &png, media_type: "image/png", prompt: MATH_PROMPT };
-        map_vlm_error(self.local.endpoint(), self.local.dir(), self.vision.recognize(&request))
+        self.recognize_with_budget(ink, None)
+    }
+
+    fn recognize_within(&self, ink: &InkRaster, budget: Option<Duration>) -> Result<String, MathRecognizeError> {
+        self.recognize_with_budget(ink, budget)
     }
 
     fn setup_help(&self) -> Option<&'static str> {
@@ -202,17 +210,21 @@ fn map_vlm_error(endpoint: &str, folder: &Path, result: Result<String, VlmError>
 /// send the request off the configured loopback origin. The endpoint is the person's own
 /// loopback llama-server; llama.cpp exposes no authenticated identity to verify beyond that.
 #[derive(Clone, Copy, Debug, Default)]
-struct LoopbackClient;
+struct LoopbackClient {
+    budget: Option<Duration>,
+}
 
-fn agent() -> ureq::Agent {
+fn agent_for(budget: Option<Duration>) -> ureq::Agent {
+    let cap = |limit: Duration| Some(budget.map_or(limit, |budget| budget.min(limit)));
     ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_send_request(Some(Duration::from_secs(30)))
-        .timeout_send_body(Some(Duration::from_secs(60)))
-        .timeout_recv_response(Some(Duration::from_secs(300)))
-        .timeout_recv_body(Some(Duration::from_secs(300)))
+        .timeout_global(budget)
+        .timeout_connect(cap(Duration::from_secs(15)))
+        .timeout_send_request(cap(Duration::from_secs(30)))
+        .timeout_send_body(cap(Duration::from_secs(60)))
+        .timeout_recv_response(cap(Duration::from_secs(300)))
+        .timeout_recv_body(cap(Duration::from_secs(300)))
         .build()
         .into()
 }
@@ -228,7 +240,7 @@ fn request_error(error: ureq::Error) -> HttpError {
 
 impl HttpClient for LoopbackClient {
     fn post_json(&self, url: &str, bearer: Option<&str>, body: &[u8], max_response: usize) -> Result<Vec<u8>, HttpError> {
-        let mut request = agent().post(url).header("Content-Type", "application/json");
+        let mut request = agent_for(self.budget).post(url).header("Content-Type", "application/json");
         if let Some(token) = bearer.filter(|token| !token.is_empty()) {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
@@ -251,7 +263,7 @@ mod tests {
 
     #[test]
     fn loopback_agent_disables_proxies_and_redirects() {
-        let agent = agent();
+        let agent = agent_for(None);
         assert!(agent.config().proxy().is_none(), "environment proxies are ignored");
         assert_eq!(agent.config().max_redirects(), 0, "redirects cannot leave the loopback origin");
     }
@@ -340,8 +352,7 @@ mod tests {
         let endpoint = format!("http://127.0.0.1:{}/v1", listener.local_addr().expect("address").port());
         let client = Arc::new(JsonHttp::default());
         let local = LocalVlm::new(manifest, &root, endpoint, "Tiny", client.clone()).expect("local adapter");
-        let vision = OpenAiVision::with_client(local.endpoint(), None, local.model(), client.clone());
-        let vlm = VlmMath { local, vision };
+        let vlm = VlmMath { local };
         assert!(vlm.status().ready, "the model starts ready");
 
         // Removing a file between status() and a direct recognize() must not be missed.
@@ -352,6 +363,27 @@ mod tests {
         assert_eq!(client.calls.load(Ordering::SeqCst), 0, "no image reaches the server once the files are gone");
         drop(listener);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn loopback_budget_caps_a_slow_server() {
+        use std::io::Read;
+
+        let _guard = port_guard();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("slow listener");
+        let port = listener.local_addr().expect("slow address").port();
+        let _server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("slow server accepts");
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            std::thread::sleep(Duration::from_millis(1500));
+        });
+        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        let start = std::time::Instant::now();
+        let result = LoopbackClient { budget: Some(Duration::from_millis(200)) }.post_json(&url, None, b"{}", 1024);
+        assert!(result.is_err(), "a slow server times out: {result:?}");
+        assert!(start.elapsed() < Duration::from_millis(900), "the request stayed within budget: {:?}", start.elapsed());
     }
 
     #[test]
@@ -377,7 +409,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             });
             let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-            let reply = LoopbackClient.post_json(&url, None, b"{}", 1024).expect("direct loopback request succeeds despite HTTP_PROXY");
+            let reply =
+                LoopbackClient { budget: None }.post_json(&url, None, b"{}", 1024).expect("direct loopback request succeeds despite HTTP_PROXY");
             assert_eq!(reply, br#"{"ok":true}"#);
             server.join().expect("target server");
             return;

@@ -213,8 +213,9 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let raster = ink_math::rasterise(&source.points).map_err(|e| bad(CMD, e))?;
     const SENT: &str = " (the handwriting was sent to the local recognizer)";
+    let budget = s.math_deadline_ms.map(|ms| std::time::Duration::from_secs_f64((ms / 1000.0).max(0.0)));
     s.math_inference_calls = s.math_inference_calls.saturating_add(1);
-    let latex = match recognizer.recognize(&raster) {
+    let latex = match recognizer.recognize_within(&raster, budget) {
         Ok(latex) => latex,
         Err(MathRecognizeError::Unavailable(m)) => {
             return Err(bad(CMD, format!("the handwriting math recognizer is unavailable: {m}")));

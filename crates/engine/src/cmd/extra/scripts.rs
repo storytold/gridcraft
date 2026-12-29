@@ -168,12 +168,15 @@ pub(super) fn stop_action(s: &mut Session, _: &Json) -> Result<Json> {
     let uid = s.doc()?.uid;
     let mut out = json!({"stopped": s.abort_groups(uid)});
     // A macro being debugged here had its group among them: its run is over.
-    if let Some((name, wrote_files)) = crate::macros::debug::end_stopped(s, uid) {
+    if let Some((name, wrote_files, sent_inference)) = crate::macros::debug::end_stopped(s, uid) {
         out["macro"] = json!(name);
         out["message"] = json!(format!(
             "Macro '{name}', which was being debugged, was stopped and rolled back. {}",
-            crate::macros::run::rolled_back(&wrote_files)
+            crate::macros::run::rolled_back_with_sent(&wrote_files, &sent_inference)
         ));
+        if !sent_inference.is_empty() {
+            out["recognizerInvocations"] = json!(sent_inference);
+        }
     }
     Ok(out)
 }

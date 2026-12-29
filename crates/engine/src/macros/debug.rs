@@ -164,13 +164,15 @@ pub(crate) fn drop_if_ended(s: &mut Session) -> Option<String> {
 }
 
 /// After Stop Action rolled back the undo groups of the workbook with uid `doc`: ends the
-/// debugger if its run was there. Returns the macro's name and the files the run wrote, which stay.
-pub(crate) fn end_stopped(s: &mut Session, doc: u64) -> Option<(String, Vec<String>)> {
+/// debugger if its run was there. Returns the macro's name, the files the run wrote (which stay)
+/// and the recognizer invocations that already happened.
+pub(crate) fn end_stopped(s: &mut Session, doc: u64) -> Option<(String, Vec<String>, Vec<String>)> {
     if !s.macro_debug.as_ref().is_some_and(|d| d.doc == doc && !d.stepping()) {
         return None;
     }
     let d = s.macro_debug.take()?;
-    Some((d.name, d.machine.map(|m| m.wrote_files).unwrap_or_default()))
+    let (wrote, sent) = d.machine.map(|m| (m.wrote_files, m.sent_inference)).unwrap_or_default();
+    Some((d.name, wrote, sent))
 }
 
 /// Why an action finds the run already ended: its undo group was closed outside the debugger.

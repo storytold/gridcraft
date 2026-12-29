@@ -2737,10 +2737,48 @@ fn macro_recording_keeps_ordinary_steps_of_a_mixed_macro() {
 }
 
 #[test]
-fn macro_time_limit_is_checked_after_a_slow_step() {
+fn stop_action_preserves_debugger_recognizer_history() {
     use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
 
-    struct Slow;
+    struct Ready;
+    impl MathRecognizer for Ready {
+        fn model_name(&self) -> String {
+            "Ready".into()
+        }
+        fn status(&self) -> MathModelStatus {
+            MathModelStatus::ready("Ready", None)
+        }
+        fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+            Ok("x".into())
+        }
+    }
+
+    let mut s = s();
+    s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
+    s.set_math_recognizer(Some(Arc::new(Ready)));
+    put(
+        &mut s,
+        json!({"name": "Math", "permissions": ["draw.inkToMath"], "steps": [
+            {"command": "draw.inkToMath", "params": {}},
+            {"command": "cell.set", "params": {"cell": "B1", "input": "after"}}
+        ]}),
+    );
+    s.execute("macro.debug", json!({"action": "start", "name": "Math", "approve": true, "overwrite": true})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    let out = s.execute("automate.stopAction", json!({})).unwrap();
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("recognizer was invoked")), "{out}");
+    assert!(out["recognizerInvocations"].as_array().is_some_and(|a| !a.is_empty()), "{out}");
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn macro_time_limit_reaches_recognition_and_is_checked_after_a_slow_step() {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use crate::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
+
+    struct Slow(Arc<Mutex<Option<Duration>>>);
     impl MathRecognizer for Slow {
         fn model_name(&self) -> String {
             "Slow".into()
@@ -2749,17 +2787,27 @@ fn macro_time_limit_is_checked_after_a_slow_step() {
             MathModelStatus::ready("Slow", None)
         }
         fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
-            std::thread::sleep(std::time::Duration::from_millis(1200));
-            Ok("x".into())
+            panic!("the macro deadline must use recognize_within")
+        }
+        fn recognize_within(&self, _ink: &InkRaster, budget: Option<Duration>) -> Result<String, MathRecognizeError> {
+            *self.0.lock().unwrap() = budget;
+            std::thread::sleep(budget.unwrap_or(Duration::from_secs(5)));
+            Err(MathRecognizeError::Refused("timed out".into()))
         }
     }
 
     let mut s = s();
     s.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap();
-    s.set_math_recognizer(Some(Arc::new(Slow)));
+    let seen = Arc::new(Mutex::new(None));
+    s.set_math_recognizer(Some(Arc::new(Slow(seen.clone()))));
     put(&mut s, json!({"name": "Slow", "permissions": ["draw.inkToMath"], "steps": [{"command": "draw.inkToMath", "params": {}}]}));
     let before = s.doc().unwrap().wb.clone();
+    let start = Instant::now();
     let err = s.execute("macro.run", json!({"name": "Slow", "timeLimit": 1, "approve": true, "overwrite": true})).unwrap_err().to_string();
+    let elapsed = start.elapsed();
+    assert!(elapsed < Duration::from_secs(2), "recognition returned near the macro deadline: {elapsed:?}");
+    let budget = seen.lock().unwrap().expect("the recognizer receives the macro deadline");
+    assert!(!budget.is_zero() && budget <= Duration::from_secs(1), "budget {budget:?}");
     assert!(err.contains("ran longer than"), "{err}");
     assert!(err.contains("recognizer was invoked"), "{err}");
     assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "the slow step is rolled back");

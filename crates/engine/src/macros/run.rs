@@ -703,12 +703,14 @@ impl Machine {
             f.next += 1;
         }
         let inference_before = s.math_inference_calls;
+        s.math_deadline_ms = self.clock.elapsed_ms().map(|ms| (self.time_limit_ms - ms).max(0.0));
         let mut r = self.exec(s, &path, st);
+        s.math_deadline_ms = None;
         let sent = s.math_inference_calls != inference_before;
         if sent {
             self.sent_inference.push(format!("step {path}"));
         }
-        if r.is_ok() && sent && self.clock.elapsed_ms().is_some_and(|ms| ms > self.time_limit_ms) {
+        if sent && self.clock.elapsed_ms().is_some_and(|ms| ms > self.time_limit_ms) {
             r = Err(StepError::new(
                 &path,
                 None,

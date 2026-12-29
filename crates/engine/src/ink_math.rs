@@ -152,6 +152,10 @@ pub trait MathRecognizer: Send + Sync {
     fn status(&self) -> MathModelStatus;
     /// Recognises the equation drawn in `ink`, returning LaTeX source.
     fn recognize(&self, ink: &InkRaster) -> Result<String, MathRecognizeError>;
+    /// Recognises `ink`, enforcing `budget` when the host transport supports deadlines.
+    fn recognize_within(&self, ink: &InkRaster, _budget: Option<std::time::Duration>) -> Result<String, MathRecognizeError> {
+        self.recognize(ink)
+    }
     /// Local repair steps for the model panel when this recognizer's model is not ready (the
     /// desktop adapter names its model files and llama-server). `None` when the host cannot
     /// repair it locally, so the panel shows the readiness reason alone.
