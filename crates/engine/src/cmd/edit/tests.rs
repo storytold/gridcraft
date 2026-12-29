@@ -1193,6 +1193,351 @@ fn find_and_replace_within_the_selection() {
 }
 
 #[test]
+fn paste_special_transpose_preserves_merged_cells() {
+    let merge_of = |s: &mut Session, cell: &str| s.execute("cell.get", json!({"cell": cell})).unwrap()["merge"].clone();
+    let val_of = |s: &mut Session, cell: &str| s.execute("cell.get", json!({"cell": cell})).unwrap()["value"].clone();
+
+    // Horizontal A1:B1 merge, All + Transpose -> D1:D2 merged, value 10.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("selection.set", json!({"range": "D1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true})).unwrap();
+    assert_eq!(val_of(&mut s, "D1"), json!(10.0));
+    assert_eq!(merge_of(&mut s, "D1"), json!("D1:D2"));
+    assert_eq!(merge_of(&mut s, "D2"), json!("D1:D2"));
+
+    // Vertical A1:A2 merge, All + Transpose -> D1:E1 merged, value 10.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A1:A2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:A2"})).unwrap();
+    s.execute("selection.set", json!({"range": "D1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true})).unwrap();
+    assert_eq!(val_of(&mut s, "D1"), json!(10.0));
+    assert_eq!(merge_of(&mut s, "D1"), json!("D1:E1"));
+    assert_eq!(merge_of(&mut s, "E1"), json!("D1:E1"));
+
+    // Horizontal merge, Formats + Transpose over destination value 777 -> D1:D2 merged, value 777 preserved.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "777"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("selection.set", json!({"range": "D1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "formats", "transpose": true})).unwrap();
+    assert_eq!(val_of(&mut s, "D1"), json!(777.0));
+    assert_eq!(merge_of(&mut s, "D1"), json!("D1:D2"));
+    assert_eq!(merge_of(&mut s, "D2"), json!("D1:D2"));
+
+    // 2x2 source with A1:B1 merged (10) and A2=30, B2=40 -> D1:D2 merged, E1=30, E2=40.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "30"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "40"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B2"})).unwrap();
+    s.execute("selection.set", json!({"range": "D1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true})).unwrap();
+    assert_eq!(val_of(&mut s, "D1"), json!(10.0));
+    assert_eq!(val_of(&mut s, "E1"), json!(30.0));
+    assert_eq!(val_of(&mut s, "E2"), json!(40.0));
+    assert_eq!(merge_of(&mut s, "D1"), json!("D1:D2"));
+    assert_eq!(merge_of(&mut s, "D2"), json!("D1:D2"));
+    assert_eq!(merge_of(&mut s, "E1"), json!(null));
+    assert_eq!(merge_of(&mut s, "E2"), json!(null));
+
+    // Tiled: a vertical A1:A2 merge pasted transposed over D1:G1 merges both tiles.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A1:A2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:A2"})).unwrap();
+    s.execute("selection.set", json!({"range": "D1:G1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true})).unwrap();
+    assert_eq!(merge_of(&mut s, "E1"), json!("D1:E1"));
+    assert_eq!(merge_of(&mut s, "F1"), json!("F1:G1"));
+    assert_eq!(merge_of(&mut s, "G1"), json!("F1:G1"));
+}
+
+/// A filter hides destination rows: the tiles that land on them take no cells, so they take no
+/// merged area either.
+#[test]
+fn paste_special_transpose_skips_filtered_rows_for_merges() {
+    let merge_of = |s: &mut Session, cell: &str| s.execute("cell.get", json!({"cell": cell})).unwrap()["merge"].clone();
+    let mut s = Session::new();
+    s.new_workbook();
+    // A filter over A1:B11 hides rows 3, 5, 7 and 9.
+    let mut rows = vec![json!(["Val", "Tag"])];
+    for i in 2..=11 {
+        rows.push(json!([format!("v{i}"), if [3, 5, 7, 9].contains(&i) { "hide" } else { "keep" }]));
+    }
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    assert_eq!(s.execute("data.filterBy", json!({"column": "B", "values": ["keep"]})).unwrap()["hiddenRows"], 4);
+    // A vertical G1:G2 merge pasted transposed tiles down one row at a time over D2:E5, so the
+    // tiles on rows 3 and 5 are the hidden ones.
+    s.execute("cell.set", json!({"cell": "G1", "input": "10"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "G1:G2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "G1:G2"})).unwrap();
+    s.execute("selection.set", json!({"range": "D2:E5"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true})).unwrap();
+    assert_eq!(merge_of(&mut s, "D2"), json!("D2:E2"));
+    assert_eq!(merge_of(&mut s, "D3"), json!(null));
+    assert_eq!(merge_of(&mut s, "D4"), json!("D4:E4"));
+    assert_eq!(merge_of(&mut s, "D5"), json!(null));
+}
+
+#[test]
+fn paste_special_merge_blocks_the_spill_it_covers() {
+    let val = |s: &mut Session, c: &str| s.execute("cell.get", json!({"cell": c})).unwrap()["value"].clone();
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=SEQUENCE(3)"})).unwrap();
+    assert_eq!(val(&mut s, "D2"), json!(2.0));
+    // An empty merged source block: pasting it writes no cell, so only the merge blocks the spill.
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("selection.set", json!({"range": "D2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all"})).unwrap();
+    assert_eq!(val(&mut s, "D1"), json!({"error": "#SPILL!"}), "the merge over the spill blocks it");
+    assert_eq!(val(&mut s, "D2"), json!(null), "the spilled values under the merge are gone");
+    assert_eq!(val(&mut s, "D3"), json!(null));
+}
+
+#[test]
+fn paste_special_merge_replacing_a_blocking_merge_unblocks_the_spill() {
+    let val = |s: &mut Session, c: &str| s.execute("cell.get", json!({"cell": c})).unwrap()["value"].clone();
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=SEQUENCE(3)"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D3:E3"})).unwrap();
+    assert_eq!(val(&mut s, "D1"), json!({"error": "#SPILL!"}), "the merge blocks the spill");
+    // The pasted E3:E4 merge replaces D3:E3 and leaves the spill's cells free.
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true, "at": "E3"})).unwrap();
+    assert_ne!(val(&mut s, "D1"), json!({"error": "#SPILL!"}), "the spill is no longer blocked");
+    assert_eq!(val(&mut s, "D3"), json!(3.0));
+}
+
+/// A spill a pasted merge covers is only evaluated again: its formula, just below a table, is not
+/// an entry and doesn't grow the table over its row.
+#[test]
+fn paste_special_merge_over_a_spill_below_a_table_does_not_grow_it() {
+    let tables = |s: &Session| s.doc().unwrap().wb.active().unwrap().tables.iter().map(|t| t.range.a1()).collect::<Vec<_>>();
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A4", "input": "=SEQUENCE(3)"})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    assert_eq!(tables(&s), vec!["A1:B3".to_string()]);
+    s.execute("cell.set", json!({"cell": "D1", "input": "5"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D1:D2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "D1:D2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "A6"})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A4"})).unwrap()["value"], json!({"error": "#SPILL!"}), "the merge blocks the spill");
+    assert_eq!(tables(&s), vec!["A1:B3".to_string()], "the re-evaluated spill is not an entry");
+}
+
+/// Tiled merges pasted next to, then over, earlier tiled merges replace exactly the ones they meet.
+#[test]
+fn paste_special_tiled_merges_pasted_twice_replace_only_what_they_meet() {
+    let merges = |s: &Session| s.doc().unwrap().wb.active().unwrap().merges.len();
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A1:A2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:A2"})).unwrap();
+    for target in ["D1:E2000", "G1:H2000"] {
+        s.execute("selection.set", json!({"range": target})).unwrap();
+        s.execute("edit.pasteSpecial", json!({"what": "formats", "transpose": true})).unwrap();
+    }
+    assert_eq!(merges(&s), 1 + 2 * 2000);
+    // The same paste again over D1:E2000 replaces its 2,000 merges and keeps G:H's.
+    s.execute("selection.set", json!({"range": "D1:E2000"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "formats", "transpose": true})).unwrap();
+    assert_eq!(merges(&s), 1 + 2 * 2000);
+    let get = |s: &mut Session, c: &str| s.execute("cell.get", json!({"cell": c})).unwrap()["merge"].clone();
+    assert_eq!(get(&mut s, "D2000"), json!("D2000:E2000"));
+    assert_eq!(get(&mut s, "H1"), json!("G1:H1"));
+}
+
+#[test]
+fn paste_all_clears_destination_note_and_hyperlink_when_source_has_none() {
+    let setup = || {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "D1", "input": "old record"})).unwrap();
+        s.execute("review.newNote", json!({"cell": "D1", "text": "Note for OLD RECORD"})).unwrap();
+        s.execute("insert.link", json!({"cell": "D1", "target": "https://example.com/old", "text": "old record"})).unwrap();
+        s
+    };
+
+    // Copy unannotated nonblank cell -> ordinary paste clears old note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "new value"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], "new value");
+    assert!(d1["comment"].is_null(), "expected D1 note cleared, got {d1}");
+    assert!(d1["hyperlink"].is_null(), "expected D1 hyperlink cleared, got {d1}");
+
+    // Copy unannotated nonblank cell -> Paste Special All clears old note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "new value"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], "new value");
+    assert!(d1["comment"].is_null(), "expected D1 note cleared, got {d1}");
+    assert!(d1["hyperlink"].is_null(), "expected D1 hyperlink cleared, got {d1}");
+
+    // Cut unannotated cell -> ordinary paste clears old note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "new value"})).unwrap();
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], "new value");
+    assert!(d1["comment"].is_null(), "expected D1 note cleared, got {d1}");
+    assert!(d1["hyperlink"].is_null(), "expected D1 hyperlink cleared, got {d1}");
+
+    // Copy blank cell -> Paste Special All clears old value, note and hyperlink.
+    let mut s = setup();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert!(d1["value"].is_null(), "expected D1 value cleared, got {d1}");
+    assert!(d1["comment"].is_null(), "expected D1 note cleared, got {d1}");
+    assert!(d1["hyperlink"].is_null(), "expected D1 hyperlink cleared, got {d1}");
+
+    // Copy blank cell -> Paste Special All clears a destination cell that only holds a note.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("review.newNote", json!({"cell": "D1", "text": "Only a note"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert!(d1["comment"].is_null(), "expected D1 note cleared, got {d1}");
+
+    // Copy annotated cell -> Paste All replaces both note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "new value"})).unwrap();
+    s.execute("review.newNote", json!({"cell": "A1", "text": "Note for NEW"})).unwrap();
+    s.execute("insert.link", json!({"cell": "A1", "target": "https://example.com/new", "text": "new value"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["comment"]["text"], "Note for NEW");
+    assert_eq!(d1["hyperlink"]["target"], "https://example.com/new");
+
+    // Paste Special Values retains old note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "new value"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], "new value");
+    assert_eq!(d1["comment"]["text"], "Note for OLD RECORD");
+    assert_eq!(d1["hyperlink"]["target"], "https://example.com/old");
+
+    // Blank source with All + Skip Blanks retains old value, note and hyperlink.
+    let mut s = setup();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "skipBlanks": true, "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], "old record");
+    assert_eq!(d1["comment"]["text"], "Note for OLD RECORD");
+    assert_eq!(d1["hyperlink"]["target"], "https://example.com/old");
+}
+
+#[test]
+fn paste_link_and_operations_keep_destination_note_and_hyperlink() {
+    let setup = || {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("review.newNote", json!({"cell": "D1", "text": "Kept"})).unwrap();
+        s.execute("insert.link", json!({"cell": "D1", "target": "https://example.com/kept"})).unwrap();
+        s
+    };
+
+    // Paste Link writes a reference and keeps the destination's note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "link": true, "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["formula"], "=A1", "got {d1}");
+    assert_eq!(d1["comment"]["text"], "Kept");
+    assert_eq!(d1["hyperlink"]["target"], "https://example.com/kept");
+
+    // A blank source pasted with an operation leaves a cell holding only a note empty.
+    for what in ["all", "values", "formulas", "valuesAndNumberFormats"] {
+        for op in ["add", "subtract", "multiply", "divide"] {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute("review.newNote", json!({"cell": "D1", "text": "Kept"})).unwrap();
+            s.execute("edit.copy", json!({"range": "A1:A2"})).unwrap();
+            s.execute("edit.pasteSpecial", json!({"what": what, "operation": op, "at": "D1"})).unwrap();
+            let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+            assert!(d1["value"].is_null(), "{what} {op}: expected D1 empty, got {d1}");
+            assert_eq!(d1["comment"]["text"], "Kept", "{what} {op}");
+        }
+    }
+
+    // Paste All with an operation keeps the destination's note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "D1", "input": "2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "3"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "operation": "multiply", "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], 6.0, "got {d1}");
+    assert_eq!(d1["comment"]["text"], "Kept");
+    assert_eq!(d1["hyperlink"]["target"], "https://example.com/kept");
+}
+
+#[test]
+fn paste_all_does_not_remove_notes_from_locked_cells_on_a_protected_sheet() {
+    for source in [None, Some("same")] {
+        let mut s = Session::new();
+        s.new_workbook();
+        if let Some(v) = source {
+            s.execute("cell.set", json!({"cell": "A1", "input": v})).unwrap();
+            s.execute("cell.set", json!({"cell": "D1", "input": v})).unwrap();
+            s.execute("cell.set", json!({"cell": "D2", "input": v})).unwrap();
+        }
+        s.execute("review.newNote", json!({"cell": "D1", "text": "Locked note"})).unwrap();
+        s.execute("insert.link", json!({"cell": "D2", "target": "https://example.com/locked"})).unwrap();
+        s.execute("review.protectSheet", json!({})).unwrap();
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        assert!(s.execute("edit.pasteSpecial", json!({"what": "all", "at": "D1"})).is_err(), "{source:?}: pasting over D1's note");
+        assert!(s.execute("edit.paste", json!({"at": "D2"})).is_err(), "{source:?}: pasting over D2's link");
+        let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+        assert_eq!(d1["comment"]["text"], "Locked note", "{source:?}");
+        let d2 = s.execute("cell.get", json!({"cell": "D2"})).unwrap();
+        assert_eq!(d2["hyperlink"]["target"], "https://example.com/locked", "{source:?}");
+    }
+
+    // An unlocked cell on the protected sheet still takes the paste.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("review.newNote", json!({"cell": "D1", "text": "Unlocked note"})).unwrap();
+    s.execute("home.lockCell", json!({"range": "D1", "on": false})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+    assert!(s.execute("cell.get", json!({"cell": "D1"})).unwrap()["comment"].is_null());
+}
+
+#[test]
 fn paste_special_skip_blanks_copies_notes_from_empty_cells() {
     // #3893: Skip Blanks must still copy a source note when the source cell has no value,
     // while preserving the destination cell's existing value.

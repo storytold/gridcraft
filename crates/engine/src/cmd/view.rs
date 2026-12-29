@@ -101,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Region",
             [],
             None,
-            "{region?: \"en-US\"|\"en-GB\"|\"en-IN\"|\"es-ES\"|\"de-DE\"|\"fr-FR\"|\"it-IT\"|\"pt-BR\"|\"pt-PT\"|\"ru-RU\"|\"cs-CZ\"|\"ja-JP\"|\"ko-KR\"|\"zh-CN\"|\"zh-TW\"} — sets the region used by DATEVALUE and TIMEVALUE; recalculates open workbooks without changing their dirty state. Refresh PivotTables separately. Input commands and display stay en-US; independent of interface language and not stored in XLSX. Without `region` reports the current one → {region, name, decimal, group, dateOrder, shortDate, longDate, available: [tags]}",
+            "{region?: string} — sets the display and date-text region by tag or \"auto\" (host default); recalculates open workbooks without changing their dirty state. Refresh PivotTables separately. Machine input stays canonical; independent of interface language and not saved in XLSX. Without a region reports the current one → {region, name, decimal, group, dateOrder, shortDate, longDate, available: [tags]}",
             always,
             region
         ),
@@ -212,7 +212,7 @@ fn region(s: &mut Session, p: &Json) -> Result<Json> {
         "region": r.tag,
         "name": r.name,
         "decimal": r.decimal.to_string(),
-        "group": r.group.to_string(),
+        "group": if r.grouping == gridcraft_core::region::Grouping::None { String::new() } else { r.group.to_string() },
         "dateOrder": order,
         "shortDate": r.short_date,
         "longDate": r.long_date,
