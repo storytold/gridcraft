@@ -231,6 +231,61 @@ fn a_hidden_logic_tick_cannot_send_delete_to_a_different_workbook() {
 }
 
 #[test]
+fn an_inbox_open_waits_for_a_delete_admitted_before_the_tab_hid() {
+    use gridcraft_engine::core::{CellRef, Value};
+
+    let mut app = test_app();
+    app.run("cell.set", json!({"cell": "A1", "input": "original"})).unwrap();
+    let original = app.session.active().unwrap().uid;
+    let size = egui::vec2(800.0, 600.0);
+    let ctx = sized_context(size);
+    crate::framework::install_headless(&ctx);
+    ctx.set_fonts(crate::theme::pinned_font_definitions());
+    app.use_prepared_fonts();
+    let _ = ui_pass(&ctx, raw_of(size), |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    });
+
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let (delete, reply) = ControlRequest::new("ui.key", json!({"key": "Delete"}));
+    queue.send(delete).unwrap();
+    poll_frame(&mut app, &ctx, true);
+    assert_eq!(reply.try_recv().unwrap()["ok"], true);
+
+    let inbox = crate::Inbox::default();
+    inbox.lock().unwrap().push(("incoming.csv".into(), b"incoming,count\nitem,2\n".to_vec()));
+    app.services.inbox = Some(inbox.clone());
+    let mut raw = raw_of(size);
+    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().occluded = Some(true);
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| app.logic(ctx));
+    assert_eq!(app.session.active().unwrap().uid, original, "an inbox open must not activate another workbook during the hidden tick");
+    assert_eq!(inbox.lock().unwrap().len(), 1, "the arrived file stays queued");
+    assert!(app.synthetic_pending, "the admitted Delete still needs a UI pass");
+
+    // eframe carries this raw input forward from the logic-only tick.
+    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().occluded = Some(false);
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ui_pass(&ctx, raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    });
+    let a1 = CellRef::new(0, 0);
+    let active = app.session.active().unwrap();
+    assert_eq!(active.uid, original);
+    assert_eq!(active.wb.active().unwrap().value(a1), Value::Empty, "Delete applies to the original workbook");
+    assert!(app.synthetic.is_empty());
+
+    let _ = ctx.run_logic(&raw_of(size), |ctx| app.logic(ctx));
+    let active = app.session.active().unwrap();
+    assert_ne!(active.uid, original);
+    assert_eq!(active.wb.active().unwrap().value(a1), Value::text("incoming"), "the deferred file opens with its cells intact");
+    assert!(inbox.lock().unwrap().is_empty());
+}
+
+#[test]
 fn an_occluded_desktop_window_still_accepts_input() {
     let mut app = test_app();
     let size = egui::vec2(800.0, 600.0);
