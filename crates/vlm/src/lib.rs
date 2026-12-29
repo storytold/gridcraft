@@ -207,9 +207,9 @@ impl MathRecognizer for InvalidVlm {
 /// Bytes hashed between deadline checks while verifying a model file.
 const HASH_CHUNK_BYTES: usize = 64 * 1024;
 
-/// The deadline-aware form of [`craft_ai_vlm::check_dir`]: same states and messages, but the file
-/// hashes stop with `None` as soon as `deadline` passes, so a short macro budget bounds the
-/// verification instead of only the probe that follows it.
+/// The deadline-aware form of [`craft_ai_vlm::check_dir`]: same states and messages. The deadline
+/// is polled between 64 KiB hash chunks, so hashing stops soon after it passes; a blocked file
+/// open or read is not interrupted.
 fn check_model_before(manifest: &ModelManifest, dir: &Path, deadline: web_time::Instant) -> Option<(ModelState, Option<String>)> {
     let corrupt = |problem: String| Some((ModelState::Corrupt, Some(problem)));
     if let Err(error) = manifest.validate() {
@@ -266,9 +266,9 @@ fn verify_file_before(dir: &Path, file: &ModelFile, deadline: web_time::Instant)
     Some(Ok(()))
 }
 
-/// Hashes `path` in chunks, returning `None` between chunks once `deadline` passes.
-#[allow(clippy::disallowed_methods)] // gridcraft-vlm is native-only
-fn sha256_file_before(path: &Path, deadline: web_time::Instant) -> Option<std::io::Result<(u64, String)>> {
+/// Hashes `path` in [`HASH_CHUNK_BYTES`] chunks, polling `expired` before each read and returning
+/// `None` when it reports the budget is gone.
+fn sha256_file_chunks(path: &Path, mut expired: impl FnMut() -> bool) -> Option<std::io::Result<(u64, String)>> {
     use std::io::Read;
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -278,7 +278,7 @@ fn sha256_file_before(path: &Path, deadline: web_time::Instant) -> Option<std::i
     let mut buf = [0u8; HASH_CHUNK_BYTES];
     let mut len = 0u64;
     loop {
-        if web_time::Instant::now() >= deadline {
+        if expired() {
             return None;
         }
         match file.read(&mut buf) {
@@ -291,6 +291,12 @@ fn sha256_file_before(path: &Path, deadline: web_time::Instant) -> Option<std::i
         }
     }
     Some(Ok((len, hex(&hasher.finalize()))))
+}
+
+/// Hashes `path` in chunks, returning `None` between chunks once `deadline` passes.
+#[allow(clippy::disallowed_methods)] // gridcraft-vlm is native-only
+fn sha256_file_before(path: &Path, deadline: web_time::Instant) -> Option<std::io::Result<(u64, String)>> {
+    sha256_file_chunks(path, || web_time::Instant::now() >= deadline)
 }
 
 /// Lower-case hex, matching the manifest's digest spelling.
@@ -309,9 +315,9 @@ struct VlmMath {
 
 impl VlmMath {
     /// Checks files and runtime before every recognition, so no verification state outlives the
-    /// conversion that asked for it. A macro budget bounds the model-file hashes and the probe;
-    /// an exhausted budget stops verification without network work and leaves the deadline error
-    /// to recognition.
+    /// conversion that asked for it. A macro budget is polled between model-file hash chunks and
+    /// clamps the probe; an exhausted budget stops hashing without network work and leaves the
+    /// deadline error to recognition. A blocked file read is not interrupted.
     #[allow(clippy::disallowed_methods)] // gridcraft-vlm is native-only
     fn verify(&self, budget: Option<Duration>) -> MathModelStatus {
         let started = web_time::Instant::now();
@@ -687,6 +693,28 @@ mod tests {
             Some((ModelState::Incomplete, Some("1 of 1 model files are missing".into()))),
             "a missing file stays distinguishable from a corrupt one"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hashing_stops_between_chunks_when_the_deadline_passes() {
+        let root = std::env::temp_dir().join(format!("gridcraft-vlm-chunks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("temp folder");
+        let path = root.join("model.gguf");
+        // More than one 64 KiB chunk, so the deadline is polled between reads.
+        let bytes: Vec<u8> = (0..(HASH_CHUNK_BYTES * 3 + 17)).map(|index| (index % 251) as u8).collect();
+        std::fs::write(&path, &bytes).expect("model file");
+        let mut polls = 0usize;
+        let stopped = sha256_file_chunks(&path, || {
+            polls += 1;
+            polls > 2
+        });
+        assert!(stopped.is_none(), "the hash stops once the deadline passes between chunks");
+        assert_eq!(polls, 3, "the deadline is polled per chunk, not only before hashing starts");
+        let complete = sha256_file_chunks(&path, || false).expect("an open deadline hashes the file").expect("hash succeeds");
+        assert_eq!(complete.0, bytes.len() as u64);
+        assert_eq!(complete.1, craft_ai_vlm::sha256_hex(&bytes), "the chunked hash matches the reference digest");
         let _ = std::fs::remove_dir_all(&root);
     }
 
