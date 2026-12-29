@@ -396,21 +396,13 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
     });
     f.rtl = ppr.is_some_and(|p| p.flag("rtl", false));
     f.no_wrap = body.child("bodyPr").is_some_and(|b| b.attr("wrap") == Some("none"));
-    let has_visible_runs = body.kids("p").flat_map(|p| p.kids("r")).any(|r| r.kids("t").any(|t| !t.text.trim().is_empty()));
     let has_text_runs = body.kids("p").flat_map(|p| p.kids("r")).any(|r| r.kids("t").any(|t| !t.text.is_empty()));
-    let run_rpr = body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr"));
+    let text_run_rpr = body.kids("p").flat_map(|p| p.kids("r")).find(|r| r.kids("t").any(|t| !t.text.is_empty())).and_then(|r| r.child("rPr"));
+    let any_run_rpr = body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr"));
     let end_rpr = body.kids("p").find_map(|p| p.child("endParaRPr"));
-    // A run with real text (even whitespace) keeps its own formatting; an empty paragraph takes
+    // A text-bearing run (even whitespace) supplies the run formatting; an empty paragraph takes
     // the paragraph-end formatting, with the run's as the fallback.
-    let rpr = if has_visible_runs {
-        run_rpr
-    } else if has_text_runs {
-        // A run with text (even whitespace) keeps its own formatting: the paragraph-end
-        // formatting belongs to the paragraph mark, not to that run.
-        run_rpr
-    } else {
-        end_rpr.or(run_rpr)
-    };
+    let rpr = if has_text_runs { text_run_rpr } else { end_rpr.or(any_run_rpr) };
     if let Some(r) = rpr {
         // `sz` is in hundredths of a point (100..=400000 in the schema).
         f.font_size = r.attr_f64("sz").filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(1.0, 4000.0) as f32);
@@ -425,11 +417,14 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
             let w = l.attr_f64("w").filter(|w| w.is_finite()).map_or(0.75, |w| (w / 12700.0).clamp(0.0, 100.0)) as f32;
             Some((c, w))
         });
-        // The writer's own markers: this outline was generated for 3-D WordArt, not authored, and
-        // an explicit removal is preserved independently of whether 3-D is currently enabled.
-        let ext = r.child("extLst");
-        f.generated_outline = ext.is_some_and(|e| e.kids("ext").any(|x| x.attr("uri") == Some(GENERATED_OUTLINE_URI)));
-        f.outline_removed = ext.is_some_and(|e| e.kids("ext").any(|x| x.attr("uri") == Some(OUTLINE_REMOVED_URI)));
+    }
+    // The writer's own markers live on the formatting element that carried them; read them
+    // independently from the selected run formatting so a whitespace run without `rPr` cannot
+    // discard an `outline_removed` marker stored on the paragraph-end mark.
+    let marker = |r: &El, uri: &str| r.child("extLst").is_some_and(|e| e.kids("ext").any(|x| x.attr("uri") == Some(uri)));
+    for r in end_rpr.into_iter().chain(body.kids("p").flat_map(|p| p.kids("r")).filter_map(|r| r.child("rPr"))) {
+        f.generated_outline |= marker(r, GENERATED_OUTLINE_URI);
+        f.outline_removed |= marker(r, OUTLINE_REMOVED_URI);
     }
     f
 }

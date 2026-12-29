@@ -908,27 +908,26 @@ impl Subset {
         // The shared font-size cap, so the outline matches the filled or invisible front.
         let size = size.min(10_000.0);
         let scale = f64::from(size) / 1000.0;
-        let mut out = String::from("/Artifact BMC\n");
+        let mut paths = String::new();
         for item in layout.items {
             if let Item::Glyph { script, id, x, y, source } = item {
                 let index = self.insert(font, script, id, source)?;
                 let glyph = &self.glyphs[index];
-                // The glyph geometry is transformed into page space (the outer affine included).
-                // The stroke width is compensated for that transform, so the outline keeps its
-                // requested page-space width whatever the camera foreshortens the text.
+                // Geometry is transformed into page space and stroked with an identity CTM, so
+                // non-uniform camera foreshortening and shear cannot distort the outline width.
                 let (sx, sy) = (scale * f64::from(x), scale * f64::from(y));
                 let (a, b, c, d) = (outer[0] * scale, outer[1] * scale, outer[2] * scale, outer[3] * scale);
                 let (e, f) = (outer[0] * sx + outer[2] * sy + outer[4], outer[1] * sx + outer[3] * sy + outer[5]);
-                let factor = (a * d - b * c).abs().sqrt().max(1e-6);
-                let mut block = String::from("q ");
-                let _ = writeln!(block, "{:.6} {:.6} {:.6} {:.6} {:.6} {:.6} cm", a, b, c, d, e, f);
-                // The colour operator needs its own separator, or it runs into the next operand.
-                crate::push_rgb(&mut block, color, true);
-                let _ = writeln!(block, " {:.6} w 1 j 1 J\n[] 0 d\n{}S\nQ", f64::from(width) / factor, glyph.path);
-                out.push_str(&block);
+                let before = paths.len();
+                transform_path(&glyph.path, [a, b, c, d, e, f], &mut paths);
+                if paths.len() > MAX_OUTLINE_BODY || paths.len() == before {
+                    return Ok(None);
+                }
             }
         }
-        out.push_str("EMC");
+        let mut out = String::from("/Artifact BMC\nq\n");
+        crate::push_rgb(&mut out, color, true);
+        let _ = writeln!(out, " {:.6} w 1 j 1 J\n[] 0 d\n{paths}S\nQ\nEMC", f64::from(width));
         Ok(Some(out))
     }
 
@@ -983,6 +982,38 @@ impl Subset {
             let _ = write!(resources, "/A{} {id} 0 R ", batch + 1);
         }
         Ok(resources)
+    }
+}
+
+/// Upper bound on the generated shaped-outline path body before giving up to the bounded fallback.
+const MAX_OUTLINE_BODY: usize = 4 << 20;
+
+/// Transforms the glyph path (font units, operators `m`, `l`, `c`, `h`) into page coordinates,
+/// appending the result to `out`.
+fn transform_path(path: &str, m: [f64; 6], out: &mut String) {
+    let [a, b, c, d, e, f] = m;
+    let mut nums: Vec<f64> = Vec::with_capacity(6);
+    let tf = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+    for tok in path.split_whitespace() {
+        if let Ok(v) = tok.parse::<f64>() {
+            nums.push(v);
+            continue;
+        }
+        match tok {
+            "m" | "l" if nums.len() >= 2 => {
+                let (x, y) = tf(nums[0], nums[1]);
+                let _ = writeln!(out, "{:.6} {:.6} {tok}", x, y);
+            }
+            "c" if nums.len() >= 6 => {
+                let (x1, y1) = tf(nums[0], nums[1]);
+                let (x2, y2) = tf(nums[2], nums[3]);
+                let (x3, y3) = tf(nums[4], nums[5]);
+                let _ = writeln!(out, "{:.6} {:.6} {:.6} {:.6} {:.6} {:.6} c", x1, y1, x2, y2, x3, y3);
+            }
+            "h" => out.push_str("h\n"),
+            _ => {}
+        }
+        nums.clear();
     }
 }
 
