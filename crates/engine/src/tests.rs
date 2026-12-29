@@ -9402,6 +9402,159 @@ fn rebase_missing_line_property_entry_keeps_only_the_peers_change() {
 }
 
 #[test]
+fn rebase_keeps_peer_edit_on_the_surviving_row_in_a_mixed_insert_delete() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, StructOp};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "20"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let mut old = (*snap).clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        let a2 = sh.cells.get(CellRef::new(1, 0)).cloned().unwrap();
+        let _ = sh.cells.remove(CellRef::new(0, 0));
+        let _ = sh.cells.remove(CellRef::new(1, 0));
+        sh.cells.set(CellRef::new(1, 0), a2);
+    }
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let mut a2 = sh.cells.get(CellRef::new(1, 0)).cloned().unwrap();
+        a2.value = Value::Number(30.0);
+        sh.cells.set(CellRef::new(1, 0), a2);
+    }
+    let ins = StructOp { sheet: name.clone(), sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None };
+    let del = StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 1, count: 1, insert: false, move_to: None };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![ins.clone(), del.clone()],
+        rollback_struct: vec![ins, del],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let sh = groups[0].wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Number(10.0), "deleted snapshot A1 is restored");
+    assert_eq!(sh.value(CellRef::new(1, 0)), Value::Number(30.0), "peer A2 edit stays on A2");
+}
+
+#[test]
+fn rebase_moves_peer_formula_references_into_snapshot_coordinates() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, StructOp};
+    use std::sync::Arc;
+    let mut t = Session::new();
+    t.new_workbook();
+    t.execute("cell.set", json!({"cell": "A7", "input": "=A8"})).unwrap();
+    let formula_cell = t.doc().unwrap().wb.active().unwrap().cells.get(CellRef::new(6, 0)).cloned().unwrap();
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let old = (*snap).clone();
+    let mut new = old.clone();
+    Arc::make_mut(&mut new.sheets[0]).cells.set(CellRef::new(6, 0), formula_cell);
+    let ins = StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![ins.clone()],
+        rollback_struct: vec![ins],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let cell = groups[0].wb.active().unwrap().cells.get(CellRef::new(5, 0)).cloned().expect("peer formula lands on snapshot row 5");
+    let text = cell.formula.as_ref().expect("formula kept").text.trim_start_matches('=').to_string();
+    assert_eq!(text, "A7", "peer formula references follow the rolled-back row insert");
+}
+
+#[test]
+fn rebase_restores_snapshot_order_when_a_group_moves_a_mixed_range() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, StructOp};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    for r in 0..7 {
+        s.execute("cell.set", json!({"cell": format!("A{}", r + 1), "input": format!("{}", r + 1)})).unwrap();
+    }
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let mut old = (*snap).clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        let vals: Vec<Value> = sh.cells.iter().map(|(p, c)| (p, c.value.clone())).filter(|(p, _)| p.col == 0 && p.row < 7).map(|(_, v)| v).collect();
+        let keys: Vec<CellRef> = sh.cells.iter().map(|(p, _)| p).collect();
+        for k in keys {
+            let _ = sh.cells.remove(k);
+        }
+        for (i, v) in [2usize, 3, 4, 5, 6, 0, 1, 7].into_iter().enumerate() {
+            if v > 0 {
+                let value = vals.get(v - 1).cloned().unwrap_or(Value::Number(v as f64));
+                sh.cells.set(CellRef::new(i as u32, 0), gridcraft_model::Cell { value, ..Default::default() });
+            }
+        }
+    }
+    let new = old.clone();
+    let ins = StructOp { sheet: name.clone(), sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None };
+    let mv = StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 2, insert: true, move_to: Some(5) };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![ins.clone(), mv.clone()],
+        rollback_struct: vec![ins, mv],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let sh = groups[0].wb.active().unwrap();
+    for r in 0..7 {
+        assert_eq!(sh.value(CellRef::new(r, 0)), Value::Number((r + 1) as f64), "row {} is restored in snapshot order", r + 1);
+    }
+}
+
+#[test]
+fn merge_validations_applies_peer_delta_to_the_matching_subrange() {
+    use gridcraft_core::RangeRef;
+    use gridcraft_model::Validation;
+    let v = |range: &str, f1: &str| Validation { ranges: vec![RangeRef::parse(range).unwrap()], f1: f1.into(), ..Default::default() };
+    let mut target = vec![v("A1:A5", "1")];
+    let old = vec![v("A1:A2", "2"), v("A3:A5", "1")];
+    let new = vec![v("A1:A2", "3"), v("A3:A5", "1")];
+    crate::merge_validations(&mut target, &old, &new);
+    assert_eq!(target.len(), 2);
+    assert!(target.iter().any(|r| r.ranges == vec![RangeRef::parse("A1:A2").unwrap()] && r.f1 == "3"));
+    assert!(target.iter().any(|r| r.ranges == vec![RangeRef::parse("A3:A5").unwrap()] && r.f1 == "1"));
+}
+
+#[test]
 fn rebase_rollback_handles_identity_diffs_group_moves_mixed_deletes_and_sheets() {
     use crate::OpenGroup;
     use gridcraft_collab::{Axis, StructOp};
