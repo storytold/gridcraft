@@ -114,7 +114,7 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // An exhausted budget must fail before the axis is materialized, or an `IFERROR` inside an
     // iterator would materialize a fresh axis for every later row.
     charge(name, 0)?;
-    let (value, blank_passes) = ev.table_with_blank(table, &ctx.filters, &mut std::collections::BTreeSet::new());
+    let (value, blank_passes) = ev.table_with_blank(table, &ctx.filters, &mut std::collections::BTreeSet::new(), true);
     let mut rows = value.rows;
     let columns = value.columns;
     // The dimension's selected virtual all-BLANK member is a value of its columns even when no

@@ -2200,12 +2200,17 @@ fn a_multi_hop_blank_leaf_excludes_keyed_dimension_rows_from_dimension_measures(
             },
         ],
         relationships: vec![relationship("Sales", "ProductKey", "Product", "Key"), relationship("Product", "CategoryKey", "Category", "Key")],
-        measures: vec![measure("Total Sales", "SUM(Sales[Amount])", "Sales"), measure("Categories", "COUNTROWS(Category)", "Category")],
+        measures: vec![
+            measure("Total Sales", "SUM(Sales[Amount])", "Sales"),
+            measure("Categories", "COUNTROWS(Category)", "Category"),
+            measure("Category Sales", "SUM(Sales[Amount])", "Category"),
+            measure("Cleared Categories", "CALCULATE(COUNTROWS(Category), REMOVEFILTERS(Category[Name]))", "Category"),
+        ],
     };
     model.parse_formulas().expect("model parses");
     let table = PivotTable::new("blank leaf categories", "Total Sales")
         .with_row_fields(vec!["Category[Name]".into()])
-        .with_values(vec!["Total Sales".to_string(), "Categories".to_string()])
+        .with_values(vec!["Total Sales".to_string(), "Categories".to_string(), "Category Sales".to_string(), "Cleared Categories".to_string()])
         .with_filter(PivotFilter::new("Product[Color]", [Scalar::String("Red".into())]))
         .with_layout(PivotLayout::Tabular)
         .render(&model)
@@ -2214,9 +2219,15 @@ fn a_multi_hop_blank_leaf_excludes_keyed_dimension_rows_from_dimension_measures(
     assert_eq!(blank_leaf[1], Scalar::Decimal(60.0), "BLANK leaf total: {blank_leaf:?}");
     // The keyed category row stays in its own leaf, so the BLANK leaf counts no category row.
     assert_eq!(blank_leaf[2], Scalar::Blank, "the BLANK leaf counts no category row: {blank_leaf:?}");
+    // The dimension-only leaf visibility must not hide the fact rows from a measure homed in the
+    // dimension, and removing the grouped label must release the leaf restriction.
+    assert_eq!(blank_leaf[3], Scalar::Decimal(60.0), "dimension-homed fact measure keeps the orphan: {blank_leaf:?}");
+    assert_eq!(blank_leaf[4], Scalar::Integer(2), "REMOVEFILTERS(label) restores the category rows: {blank_leaf:?}");
     let keyed_leaf = table.rows.iter().find(|row| row[0] == Scalar::String("Y".into())).expect("Y leaf");
     assert_eq!(keyed_leaf[1], Scalar::Decimal(10.0), "Y leaf total: {keyed_leaf:?}");
     assert_eq!(keyed_leaf[2], Scalar::Integer(1), "the Y leaf counts its own category row: {keyed_leaf:?}");
+    assert_eq!(keyed_leaf[3], Scalar::Decimal(10.0), "dimension-homed fact measure keeps the Y fact: {keyed_leaf:?}");
+    assert_eq!(keyed_leaf[4], Scalar::Integer(2), "REMOVEFILTERS(label) restores the category rows in the Y leaf: {keyed_leaf:?}");
 }
 
 #[test]

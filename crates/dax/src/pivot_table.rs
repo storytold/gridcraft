@@ -691,9 +691,11 @@ impl<'a> Plan<'a> {
                 continue;
             }
             if let Some(hop) = field.hops.last() {
-                // Tied to the grouped label as its origin, so removing or replacing the label
-                // releases the restriction and restores the dimension rows.
-                context.set_membership(field.field.table, hop.to_column, key, &BTreeSet::new(), &ScalarKey::Blank, &BTreeSet::new());
+                // Local to the dimension table: the dimension measure sees no keyed row of this
+                // leaf, while a fact measure (also one homed in the dimension) keeps the source
+                // rows. Tied to the grouped label as its origin, so removing or replacing the
+                // label releases the restriction and restores the dimension rows.
+                context.set_local_membership(field.field.table, hop.to_column, key, &BTreeSet::new(), &ScalarKey::Blank);
             }
         }
     }

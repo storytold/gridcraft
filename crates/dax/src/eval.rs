@@ -913,6 +913,11 @@ pub struct FilterContext {
     /// while direct-filter inspection ignores the derived part and removing or replacing an
     /// origin restores the explicit filter that was on the key column before.
     membership: BTreeMap<(usize, usize), Membership>,
+    /// Local membership restrictions: they narrow a table's own rows without propagating across
+    /// relationships to related tables (a pivot BLANK leaf keeps keyed dimension rows out of its
+    /// dimension without removing the source facts). Kept apart from `filters`, so relationship
+    /// propagation and direct-filter inspection never see them.
+    local_filters: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
     /// Correlated table filters carried by this context, revalidated after a removal modifier.
     active_correlations: Vec<ActiveCorrelation>,
 }
@@ -925,11 +930,12 @@ impl PartialEq for FilterContext {
             && self.lookup_selection == other.lookup_selection
             && self.sibling_columns == other.sibling_columns
             && self.membership == other.membership
+            && self.local_filters == other.local_filters
     }
 }
 
 /// One column's saved membership and scalar filter inside a [`ColumnFilterSnapshot`].
-type ColumnFilterEntry = ((usize, usize), Option<Membership>, Option<BTreeSet<ScalarKey>>);
+type ColumnFilterEntry = ((usize, usize), Option<Membership>, Option<BTreeSet<ScalarKey>>, Option<BTreeSet<ScalarKey>>);
 
 /// The filter state one `set` on a target column can touch, saved so a candidate evaluation can
 /// restore it without cloning unrelated filters.
@@ -962,6 +968,9 @@ struct MembershipOrigin {
     /// one-to-many invalidates the origin, but the origin keeps its provenance: a nested
     /// calculation that turns the path on again restores the restriction.
     active: bool,
+    /// Whether the restriction is local to the restricted table (see `local_filters`) instead of
+    /// propagating to related tables.
+    local: bool,
 }
 
 /// One membership restriction on a key column and the label filters it was derived from.
@@ -973,17 +982,34 @@ struct Membership {
 }
 
 impl Membership {
-    /// The stored filter: the explicit filter intersected with every active origin's key set.
-    /// `None` when nothing restricts the column any more.
-    fn merged(&self) -> Option<BTreeSet<ScalarKey>> {
+    /// The stored propagating filter: the explicit filter intersected with every active
+    /// non-local origin's key set. `None` when nothing restricts the column any more.
+    fn merged_propagating(&self) -> Option<BTreeSet<ScalarKey>> {
         let mut merged = self.explicit.clone();
-        for origin in self.origins.iter().filter(|origin| origin.active) {
+        for origin in self.origins.iter().filter(|origin| origin.active && !origin.local) {
             merged = Some(match merged {
                 Some(current) => fold_intersect(&current, &origin.keys),
                 None => origin.keys.clone(),
             });
         }
         merged
+    }
+
+    /// The stored local filter: the explicit filter intersected with every active local origin's
+    /// key set. `None` when no local origin restricts the column.
+    fn merged_local(&self) -> Option<BTreeSet<ScalarKey>> {
+        let mut merged: Option<BTreeSet<ScalarKey>> = None;
+        for origin in self.origins.iter().filter(|origin| origin.active && origin.local) {
+            merged = Some(match merged {
+                Some(current) => fold_intersect(&current, &origin.keys),
+                None => origin.keys.clone(),
+            });
+        }
+        match (merged, &self.explicit) {
+            (Some(local), Some(explicit)) => Some(fold_intersect(&local, explicit)),
+            (Some(local), None) => Some(local),
+            (None, _) => None,
+        }
     }
 }
 
@@ -1029,6 +1055,7 @@ impl FilterContext {
         self.tuples.clear();
         self.sibling_columns.clear();
         self.membership.clear();
+        self.local_filters.clear();
         self.active_correlations.clear();
     }
 
@@ -1045,33 +1072,74 @@ impl FilterContext {
         label: &ScalarKey,
         relationships: &BTreeSet<usize>,
     ) {
-        let key = (table, column);
+        self.set_membership_with_locality((table, column), origin, keys, label, relationships, false);
+    }
+
+    /// Installs a membership restriction that narrows `(table, column)`'s own rows without
+    /// propagating across relationships to related tables. Tied to `origin`'s label filter like
+    /// the propagating membership, so removing or replacing the label releases it.
+    pub(crate) fn set_local_membership(
+        &mut self,
+        table: usize,
+        column: usize,
+        origin: (usize, usize),
+        keys: &BTreeSet<ScalarKey>,
+        label: &ScalarKey,
+    ) {
+        self.set_membership_with_locality((table, column), origin, keys, label, &BTreeSet::new(), true);
+    }
+
+    fn set_membership_with_locality(
+        &mut self,
+        key: (usize, usize),
+        origin: (usize, usize),
+        keys: &BTreeSet<ScalarKey>,
+        label: &ScalarKey,
+        relationships: &BTreeSet<usize>,
+        local: bool,
+    ) {
         let label = folded_key(label);
         let entry = self.membership.entry(key).or_insert_with(|| Membership { origins: Vec::new(), explicit: self.filters.get(&key).cloned() });
-        match entry.origins.iter_mut().find(|existing| existing.column == origin) {
+        match entry.origins.iter_mut().find(|existing| existing.column == origin && existing.local == local) {
             Some(existing) => {
                 existing.keys = keys.clone();
                 existing.label = label;
                 existing.relationships = relationships.clone();
             }
-            None => {
-                entry.origins.push(MembershipOrigin { column: origin, keys: keys.clone(), label, relationships: relationships.clone(), active: true })
-            }
+            None => entry.origins.push(MembershipOrigin {
+                column: origin,
+                keys: keys.clone(),
+                label,
+                relationships: relationships.clone(),
+                active: true,
+                local,
+            }),
         }
-        let merged = entry.merged();
-        self.store_merged(key, merged);
+        self.sync_membership(key);
         self.sibling_columns.remove(&key);
     }
 
-    /// Stores a membership column's merged filter: the restriction when one remains, and no
-    /// filter at all when nothing restricts the column any more.
-    fn store_merged(&mut self, key: (usize, usize), merged: Option<BTreeSet<ScalarKey>>) {
-        match merged {
+    /// Recomputes a membership column's stored filters: the propagating restriction goes to
+    /// `filters`, the local restriction to `local_filters`.
+    fn sync_membership(&mut self, key: (usize, usize)) {
+        let (propagating, local) = match self.membership.get(&key) {
+            Some(entry) => (entry.merged_propagating(), entry.merged_local()),
+            None => (None, None),
+        };
+        match propagating {
             Some(merged) => {
                 self.filters.insert(key, merged);
             }
             None => {
                 self.filters.remove(&key);
+            }
+        }
+        match local {
+            Some(merged) => {
+                self.local_filters.insert(key, merged);
+            }
+            None => {
+                self.local_filters.remove(&key);
             }
         }
     }
@@ -1100,9 +1168,9 @@ impl FilterContext {
                         }
                     }
                 }
-            } else if let Some(entry) = self.membership.get(&key) {
-                let merged = entry.merged();
-                self.store_merged(key, merged);
+                self.local_filters.remove(&key);
+            } else {
+                self.sync_membership(key);
             }
         }
     }
@@ -1137,8 +1205,7 @@ impl FilterContext {
         changed.sort_unstable();
         changed.dedup();
         for key in changed {
-            let merged = self.membership.get(&key).and_then(|entry| entry.merged());
-            self.store_merged(key, merged);
+            self.sync_membership(key);
         }
     }
 
@@ -1146,6 +1213,7 @@ impl FilterContext {
     /// the caller replaced or removed the key column's own filter.
     fn drop_membership_key(&mut self, key: (usize, usize)) {
         self.membership.remove(&key);
+        self.local_filters.remove(&key);
     }
 
     /// The filter a direct-filter function (`FILTERS`, `HASONEFILTER`, `ISFILTERED`) reports for a
@@ -1197,13 +1265,16 @@ impl FilterContext {
                 keys.insert(*key);
             }
         }
-        let entries = keys.into_iter().map(|key| (key, self.membership.get(&key).cloned(), self.filters.get(&key).cloned())).collect();
+        let entries = keys
+            .into_iter()
+            .map(|key| (key, self.membership.get(&key).cloned(), self.filters.get(&key).cloned(), self.local_filters.get(&key).cloned()))
+            .collect();
         ColumnFilterSnapshot { target, entries, sibling: self.sibling_columns.contains(&target) }
     }
 
     /// Restores the entries captured by [`Self::snapshot_column_set`] after a candidate evaluation.
     pub(crate) fn restore_column_snapshot(&mut self, snapshot: ColumnFilterSnapshot) {
-        for (key, membership, filter) in snapshot.entries {
+        for (key, membership, filter, local) in snapshot.entries {
             match membership {
                 Some(entry) => {
                     self.membership.insert(key, entry);
@@ -1218,6 +1289,14 @@ impl FilterContext {
                 }
                 None => {
                     self.filters.remove(&key);
+                }
+            }
+            match local {
+                Some(values) => {
+                    self.local_filters.insert(key, values);
+                }
+                None => {
+                    self.local_filters.remove(&key);
                 }
             }
         }
@@ -1243,6 +1322,7 @@ impl FilterContext {
         }
         self.drop_membership_origins(|_, origin| origin.column.0 == table);
         self.filters.retain(|(t, _), _| *t != table);
+        self.local_filters.retain(|(t, _), _| *t != table);
         self.tuples.remove(&table);
         self.sibling_columns.retain(|(t, _)| *t != table);
     }
@@ -1388,8 +1468,7 @@ impl FilterContext {
             let position = (table, column);
             if let Some(entry) = self.membership.get_mut(&position) {
                 entry.explicit = Some(BTreeSet::from([key]));
-                let merged = entry.merged();
-                self.store_merged(position, merged);
+                self.sync_membership(position);
             }
         }
     }
@@ -1486,6 +1565,7 @@ impl FilterContext {
         }
         self.drop_membership_origins(|_, origin| origin.column.0 == table && !keep.contains(&origin.column.1));
         self.filters.retain(|(filter_table, column), _| *filter_table != table || keep.contains(column));
+        self.local_filters.retain(|(filter_table, column), _| *filter_table != table || keep.contains(column));
         self.sibling_columns.retain(|(filter_table, column)| *filter_table != table || keep.contains(column));
         let Some(groups) = self.tuples.get_mut(&table) else { return };
         groups.retain_mut(|group| match project_onto(group, keep) {
@@ -1563,8 +1643,7 @@ impl FilterContext {
                         None => explicit,
                     });
                 }
-                let merged = entry.merged();
-                self.store_merged(*key, merged);
+                self.sync_membership(*key);
                 if narrowed.sibling_columns.contains(key) {
                     siblings.insert(*key);
                 }
@@ -1591,8 +1670,7 @@ impl FilterContext {
                 Some(existing) => fold_intersect(&values, existing),
                 None => values,
             });
-            let merged = entry.merged();
-            self.store_merged(key, merged);
+            self.sync_membership(key);
             return;
         }
         let merged = match self.filters.get(&key) {
@@ -1614,8 +1692,7 @@ impl FilterContext {
             Some(_) => BTreeSet::new(),
             None => BTreeSet::from([key.clone()]),
         });
-        let merged = entry.merged();
-        self.store_merged(target, merged);
+        self.sync_membership(target);
         true
     }
 
@@ -1657,7 +1734,16 @@ impl FilterContext {
     }
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
-        match self.filters.get(&(table, column)) {
+        Self::keys_match(self.filters.get(&(table, column)), value)
+    }
+
+    /// Whether `value` passes the local (non-propagating) restriction on `(table, column)`.
+    fn matches_local(&self, table: usize, column: usize, value: &Scalar) -> bool {
+        Self::keys_match(self.local_filters.get(&(table, column)), value)
+    }
+
+    fn keys_match(values: Option<&BTreeSet<ScalarKey>>, value: &Scalar) -> bool {
+        match values {
             // Both sides fold through the same rule, so text ignores case and a numeric key
             // matches its other variants (a caller may insert keys into the public map directly).
             Some(values) => {
@@ -2673,7 +2759,7 @@ impl<'a> Evaluator<'a> {
         if let Some(values) = self.storage_distinct_values(table, column, filters, include_virtual_blank) {
             return values;
         }
-        let (source, blank_passes) = self.table_with_blank(table, filters, &mut BTreeSet::new());
+        let (source, blank_passes) = self.table_with_blank(table, filters, &mut BTreeSet::new(), true);
         let mut values = source.column(column);
         if include_virtual_blank && blank_passes && self.selects_virtual_blank_member(table, column, filters) && !values.iter().any(Scalar::is_blank)
         {
@@ -2824,18 +2910,20 @@ impl<'a> Evaluator<'a> {
     /// `visited` mirrors the recursion of the row-based filter: a chain that leads back to a table
     /// already being filtered contributes no rows, exactly like the scan path.
     fn filtered_row_ids_inner(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> Option<Vec<usize>> {
-        self.filtered_rows_inner(table, filters, visited).map(|filtered| filtered.rows)
+        self.filtered_rows_inner(table, filters, visited, true).map(|filtered| filtered.rows)
     }
 
     /// One storage-filtered table: its row ids and whether its virtual all-BLANK row passes the
     /// filters. Returning both together avoids a second walk of the same downstream chain.
-    fn filtered_rows_inner(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> Option<FilteredRows> {
+    /// `apply_local` is false when the table's rows only feed relationship propagation: a local
+    /// restriction narrows the table's own rows and must not reach related tables.
+    fn filtered_rows_inner(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>, apply_local: bool) -> Option<FilteredRows> {
         let storage = self.substrate()?;
         let table_storage = storage.table(table)?;
         if !visited.insert(table) {
             return Some(FilteredRows { rows: Vec::new(), blank_passes: false });
         }
-        let filtered = self.collect_filtered_rows(storage, table_storage, table, filters, visited);
+        let filtered = self.collect_filtered_rows(storage, table_storage, table, filters, visited, apply_local);
         visited.remove(&table);
         filtered
     }
@@ -2849,6 +2937,7 @@ impl<'a> Evaluator<'a> {
         table: usize,
         filters: &FilterContext,
         visited: &mut BTreeSet<usize>,
+        apply_local: bool,
     ) -> Option<FilteredRows> {
         // Tuple filters are not expressible as per-column scans, so the row path applies them.
         if filters.tuples.contains_key(&table) {
@@ -2880,6 +2969,29 @@ impl<'a> Evaluator<'a> {
                 Some(current) => intersect_rows(current, &matched),
             });
         }
+        if apply_local {
+            for ((filter_table, column), keys) in &filters.local_filters {
+                if *filter_table != table {
+                    continue;
+                }
+                if *column >= column_count {
+                    return None;
+                }
+                if !filters.matches_local(table, *column, &Scalar::Blank) {
+                    blank_passes = false;
+                }
+                let wanted: Vec<ScalarKey> = keys.iter().cloned().collect();
+                let matched = match table_storage.filter_rows(*column, &wanted) {
+                    Ok(matched) => matched,
+                    Err(_) => return None,
+                };
+                self.bump(|counters| &counters.filter_scans);
+                rows = Some(match rows {
+                    None => matched,
+                    Some(current) => intersect_rows(current, &matched),
+                });
+            }
+        }
         let mut rows = rows.unwrap_or_else(|| (0..table_storage.row_count()).collect());
 
         for (index, relationship) in storage.relationships().iter().enumerate() {
@@ -2907,7 +3019,7 @@ impl<'a> Evaluator<'a> {
             if visited.contains(&other) || !self.table_has_filter(other, filters, &mut probe) {
                 continue;
             }
-            let other_filtered = self.filtered_rows_inner(other, filters, visited)?;
+            let other_filtered = self.filtered_rows_inner(other, filters, visited, false)?;
             self.bump(|counters| &counters.relationship_lookups);
             // Relationship identity: numbers compare by value across variants and text folds, the
             // same key the join itself uses, so an `Integer(2)` fact key finds a `Decimal(2.0)`
@@ -2979,17 +3091,17 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn table(&self, table: usize, filters: &FilterContext) -> TableValue {
-        self.table_with_blank(table, filters, &mut BTreeSet::new()).0
+        self.table_with_blank(table, filters, &mut BTreeSet::new(), true).0
     }
 
-    fn table_with_blank(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> (TableValue, bool) {
+    fn table_with_blank(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>, apply_local: bool) -> (TableValue, bool) {
         let Some(model_table) = self.model.tables.get(table) else {
             return (TableValue::new(Vec::new(), Vec::new()), false);
         };
         // Row ids keep the filtered set in storage hands; rows are only materialized here because
         // this method's contract is a row slice.
         if let Some(storage) = self.substrate()
-            && let Some(filtered) = self.filtered_rows_inner(table, filters, visited)
+            && let Some(filtered) = self.filtered_rows_inner(table, filters, visited, apply_local)
         {
             let rows: Vec<Vec<Scalar>> = filtered
                 .rows
@@ -3021,6 +3133,14 @@ impl<'a> Evaluator<'a> {
                 break;
             }
         }
+        if apply_local && blank_passes {
+            for (filtered, column) in filters.local_filters.keys() {
+                if *filtered == table && *column < columns && !filters.matches_local(table, *column, &Scalar::Blank) {
+                    blank_passes = false;
+                    break;
+                }
+            }
+        }
         if blank_passes {
             let blank_row = vec![Scalar::Blank; columns];
             blank_passes = filters.matches_tuples(table, &blank_row);
@@ -3039,8 +3159,10 @@ impl<'a> Evaluator<'a> {
                 padded
             })
             .filter(|row| {
-                model_table.columns.iter().enumerate().all(|(column, _)| row.get(column).is_none_or(|value| filters.matches(table, column, value)))
-                    && filters.matches_tuples(table, row)
+                model_table.columns.iter().enumerate().all(|(column, _)| {
+                    row.get(column)
+                        .is_none_or(|value| filters.matches(table, column, value) && (!apply_local || filters.matches_local(table, column, value)))
+                }) && filters.matches_tuples(table, row)
             })
             .collect();
 
@@ -3082,7 +3204,7 @@ impl<'a> Evaluator<'a> {
             else {
                 continue;
             };
-            let (other_rows, other_blank) = self.table_with_blank(other, filters, visited);
+            let (other_rows, other_blank) = self.table_with_blank(other, filters, visited, false);
             // Relationship identity, the same key the join itself uses.
             let keys: BTreeSet<ScalarKey> = other_rows
                 .rows
@@ -3908,7 +4030,7 @@ impl<'a> Evaluator<'a> {
                         let rows = values.into_iter().map(|value| vec![value]).collect::<Vec<_>>();
                         return Ok(TableValue::new(vec![TableColumn { name }], rows).with_lineage(*table));
                     }
-                    let (source, blank_passes) = self.table_with_blank(*table, &ctx.filters, &mut BTreeSet::new());
+                    let (source, blank_passes) = self.table_with_blank(*table, &ctx.filters, &mut BTreeSet::new(), true);
                     let name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
                     let mut values: Vec<Scalar> = source.column(*column);
                     if include_virtual_blank
@@ -4345,7 +4467,7 @@ impl<'a> Evaluator<'a> {
     fn storage_distinct_values(&self, table: usize, column: usize, filters: &FilterContext, include_virtual_blank: bool) -> Option<Vec<Scalar>> {
         let storage = self.substrate()?;
         let table_storage = storage.table(table)?;
-        let filtered = self.filtered_rows_inner(table, filters, &mut BTreeSet::new());
+        let filtered = self.filtered_rows_inner(table, filters, &mut BTreeSet::new(), true);
         let Some(filtered) = filtered else {
             self.bump(|counters| &counters.row_scan_fallbacks);
             return None;
