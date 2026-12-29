@@ -2249,6 +2249,7 @@ fn explicit_cf_off_flags_clear_inherited_font_flags_in_pdf_look() {
     let base = Style { font: Font { bold: true, italic: true, strike: true, underline: Underline::Single, ..Font::default() }, ..Style::default() };
     let sid = wb.styles.derive(StyleId::DEFAULT, |s| *s = base);
     wb.sheet_mut(0).unwrap().set_style(CellRef::new(0, 0), sid);
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), gridcraft_core::Value::Number(1.0));
     let rule = Style {
         font: Font { bold: false, italic: false, strike: false, underline: Underline::None, ..Font::default() },
         dxf_stated: DxfStated { bold: true, italic: true, strike: true, underline: true, ..DxfStated::default() },
@@ -2262,6 +2263,7 @@ fn explicit_cf_off_flags_clear_inherited_font_flags_in_pdf_look() {
     });
     let mut cf = crate::cf::CfCache::new();
     let lk = super::draw::cell_look(&wb, 0, wb.sheet(0).unwrap(), CellRef::new(0, 0), &mut cf);
+    assert!(lk.cf.is_some(), "the noBlanks rule matches the nonempty cell");
     assert!(!lk.style.font.bold && !lk.style.font.italic && !lk.style.font.strike, "explicit offs clear inherited on flags");
     assert_eq!(lk.style.font.underline, Underline::None, "explicit underline none clears inherited single");
 }

@@ -15,6 +15,7 @@ impl SheetApp {
         if let Ok(result) = &r
             && result.get("path").is_some()
             && let Some(Some(uid)) = saved_doc
+            && self.session.documents().iter().any(|d| d.uid == uid && !d.is_dirty())
         {
             self.clear_autosave_hold_for(uid);
         }

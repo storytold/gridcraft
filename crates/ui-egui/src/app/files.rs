@@ -304,6 +304,10 @@ mod tests {
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
         let uid = app.session.active().unwrap().uid;
         assert!(app.held_save_errors.contains_key(&uid));
+        let copy = dir.join("copy.csv");
+        app.run("file.saveAs", serde_json::json!({"path": copy.to_string_lossy()})).unwrap();
+        assert!(copy.is_file());
+        assert!(app.held_save_errors.contains_key(&uid), "a copy-only export keeps the hold");
         std::fs::remove_dir(&blocked).unwrap();
         app.run("file.save", serde_json::json!({})).unwrap();
         assert!(!app.held_save_errors.contains_key(&uid), "a successful manual save clears the stale autosave hold");
