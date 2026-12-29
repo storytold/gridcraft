@@ -2138,4 +2138,13 @@ fn cartesian_complete_ambiguous_projection_is_not_rejected() {
     )
     .expect("a Cartesian-complete reachable projection has no correlation to lose");
     assert_eq!(count.to_number(), Some(2.0));
+
+    // The four full tuples project onto only the diagonal pairs (1,1)/(2,2); counting full
+    // tuples instead of distinct reachable projections would wrongly treat that as complete.
+    let error = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, "z", INTEGER, {{1, 1, 10}, {1, 1, 20}, {2, 2, 10}, {2, 2, 20}}), A[X], A[Y], B[Z]))"#,
+    )
+    .expect_err("correlated reachable projections must still be refused");
+    assert!(error.contains("ambiguous"), "{error}");
 }

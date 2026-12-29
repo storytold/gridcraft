@@ -231,18 +231,27 @@ struct CrossTupleSources {
 type ChainHop = (usize, usize, usize);
 
 /// Whether accepted `tuples` projected onto `positions` form the full Cartesian product of
-/// their per-coordinate values, which per-column filter sets already represent exactly.
+/// their per-coordinate values, which per-column filter sets already represent exactly. The
+/// count is over distinct reachable projections, not full tuples, so unreachable coordinates or
+/// duplicate full tuples cannot hide a correlation among the reachable coordinates.
 fn projection_is_cartesian_complete(tuples: &BTreeSet<Vec<ScalarKey>>, positions: &[usize]) -> bool {
+    if positions.is_empty() {
+        return true;
+    }
     let mut sets: Vec<BTreeSet<&ScalarKey>> = vec![BTreeSet::new(); positions.len()];
+    let mut projections: BTreeSet<Vec<&ScalarKey>> = BTreeSet::new();
     for tuple in tuples {
-        for (slot, position) in positions.iter().enumerate() {
-            if let Some(key) = tuple.get(*position) {
-                sets[slot].insert(key);
-            }
+        let projection: Vec<&ScalarKey> = positions.iter().filter_map(|position| tuple.get(*position)).collect();
+        if projection.len() != positions.len() {
+            continue;
         }
+        for (slot, key) in projection.iter().enumerate() {
+            sets[slot].insert(*key);
+        }
+        projections.insert(projection);
     }
     let product = sets.iter().map(BTreeSet::len).fold(1usize, usize::saturating_mul);
-    tuples.len() >= product
+    product > 0 && projections.len() >= product
 }
 
 /// Result of searching for the shortest active many-to-one chain between two tables.
