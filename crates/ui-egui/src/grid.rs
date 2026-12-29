@@ -514,6 +514,7 @@ impl GridState {
     pub(crate) fn close_popups(&mut self) {
         self.close_filter_menu();
         self.list_picker = None;
+        self.list_picker_items = None;
         self.header_menu = None;
         self.fill_menu = None;
     }

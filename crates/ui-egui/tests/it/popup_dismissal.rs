@@ -226,6 +226,7 @@ fn worksheet_popups_open_in_an_inactive_window() {
         h.input_mut().events.push(Event::WindowFocused(false));
         h.run_steps(2);
         assert!(!is_open(&h, menu), "{menu:?} stayed open after the window became inactive");
+        assert!(h.state().grid.list_picker_items.is_none(), "{menu:?} kept the list's entries");
 
         open(&mut h, menu);
         let outside = cell_pos(&h, "H7");
