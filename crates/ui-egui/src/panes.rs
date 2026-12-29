@@ -50,7 +50,7 @@ fn clear_wordart_drafts(ui: &mut Ui, target: DraftTarget) {
         for key in ["wordart_3d_rx", "wordart_3d_ry", "wordart_3d_rz"] {
             let id = wordart_draft(key, target, None);
             d.remove::<i32>(id);
-            d.remove::<i32>(draft_base(id));
+            d.remove::<f32>(draft_base(id));
         }
     });
 }
@@ -529,12 +529,11 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
         if ui.checkbox(&mut enabled, lang.tr("Enable 3-D")).changed() {
             state = enabled.then(Shape3d::default);
             changed = true;
-            if !enabled {
-                // Drop abandoned drag drafts so re-enabling starts from the stored values.
-                clear_wordart_drafts(ui, target);
-            }
         }
         let Some(td) = state.as_mut() else {
+            // Drop abandoned drag drafts whenever the stored formatting is absent — cleared here or
+            // removed by an external command — so re-enabling starts from the stored values.
+            clear_wordart_drafts(ui, target);
             ui.label(egui::RichText::new(lang.tr("Extrudes the text with the shape's bevel, material and lighting.")).italics());
             return;
         };
@@ -623,16 +622,23 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
             let mut r_changed = false;
             // A stored rotation outside ±90° (an import) shows as it is instead of being clamped
             // back; each drag commits one `shape.set3D` when it stops.
-            if let Some(x) = drag_commit_i32(ui, wordart_draft("wordart_3d_rx", target, None), rotation.x.round() as i32, -90..=90, "° X") {
-                rotation.x = x as f32;
+            let rotation_name = lang.tr("Rotation");
+            if let Some(x) =
+                drag_commit_i32(ui, wordart_draft("wordart_3d_rx", target, None), rotation.x, -90..=90, format!("{rotation_name} X "), "°")
+            {
+                rotation.x = x;
                 r_changed = true;
             }
-            if let Some(y) = drag_commit_i32(ui, wordart_draft("wordart_3d_ry", target, None), rotation.y.round() as i32, -90..=90, "° Y") {
-                rotation.y = y as f32;
+            if let Some(y) =
+                drag_commit_i32(ui, wordart_draft("wordart_3d_ry", target, None), rotation.y, -90..=90, format!("{rotation_name} Y "), "°")
+            {
+                rotation.y = y;
                 r_changed = true;
             }
-            if let Some(z) = drag_commit_i32(ui, wordart_draft("wordart_3d_rz", target, None), rotation.z.round() as i32, -90..=90, "° Z") {
-                rotation.z = z as f32;
+            if let Some(z) =
+                drag_commit_i32(ui, wordart_draft("wordart_3d_rz", target, None), rotation.z, -90..=90, format!("{rotation_name} Z "), "°")
+            {
+                rotation.z = z;
                 r_changed = true;
             }
             if r_changed {
@@ -710,21 +716,6 @@ fn fresh_draft_f32(ui: &mut Ui, draft: egui::Id, stored: f32) -> Option<f32> {
     }
 }
 
-fn fresh_draft_i32(ui: &mut Ui, draft: egui::Id, stored: i32) -> Option<i32> {
-    let (v, base) = ui.data_mut(|d| (d.get_temp::<i32>(draft), d.get_temp::<i32>(draft_base(draft))));
-    match (v, base) {
-        (Some(v), Some(base)) if base == stored => Some(v),
-        (Some(_), Some(_)) => {
-            ui.data_mut(|d| {
-                d.remove::<i32>(draft);
-                d.remove::<i32>(draft_base(draft));
-            });
-            None
-        }
-        _ => None,
-    }
-}
-
 fn drag_commit_f32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::RangeInclusive<f32>, prefix: String, suffix: &str) -> Option<f32> {
     let mut v = fresh_draft_f32(ui, draft, stored).unwrap_or(stored);
     let (lo, hi) = drag_range_f32(stored, &range);
@@ -784,25 +775,48 @@ fn commit_i32(v: i32, stored: i32, range: &std::ops::RangeInclusive<i32>) -> Opt
     (commit != stored).then_some(commit)
 }
 
-fn drag_commit_i32(ui: &mut Ui, draft: egui::Id, stored: i32, range: std::ops::RangeInclusive<i32>, suffix: &str) -> Option<i32> {
-    let mut v = fresh_draft_i32(ui, draft, stored).unwrap_or(stored);
-    let (lo, hi) = drag_range_i32(stored, &range);
+/// The integer draft for a rounded camera-angle field, keyed on the unrounded stored angle so an
+/// external change of e.g. 0.1° invalidates a pending edit instead of surviving the rounding.
+fn fresh_angle_draft_i32(ui: &mut Ui, draft: egui::Id, stored: f32) -> Option<i32> {
+    let (v, base) = ui.data_mut(|d| (d.get_temp::<i32>(draft), d.get_temp::<f32>(draft_base(draft))));
+    match (v, base) {
+        (Some(v), Some(base)) if base == stored => Some(v),
+        (Some(_), Some(_)) => {
+            ui.data_mut(|d| {
+                d.remove::<i32>(draft);
+                d.remove::<f32>(draft_base(draft));
+            });
+            None
+        }
+        _ => None,
+    }
+}
+
+/// The integer twin of [`drag_commit_f32`] for the camera rotation fields. The displayed value is
+/// the rounded stored angle, but the draft base is the stored angle itself, so any external
+/// fractional change drops the pending edit.
+fn drag_commit_i32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::RangeInclusive<i32>, prefix: String, suffix: &str) -> Option<f32> {
+    let shown = stored.round() as i32;
+    let mut v = fresh_angle_draft_i32(ui, draft, stored).unwrap_or(shown);
+    let (lo, hi) = drag_range_i32(shown, &range);
     let resp = ui
-        .push_id(("drag_value", draft), |ui| ui.add(egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).suffix(suffix)))
+        .push_id(("drag_value", draft), |ui| {
+            ui.add(egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).prefix(prefix).suffix(suffix))
+        })
         .inner;
     if resp.lost_focus() || resp.drag_stopped() {
         ui.data_mut(|d| {
             d.remove::<i32>(draft);
-            d.remove::<i32>(draft_base(draft));
+            d.remove::<f32>(draft_base(draft));
         });
-        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_i32(v, stored, &range) }
+        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_i32(v, shown, &range).map(|v| v as f32) }
     } else if resp.changed() && !resp.has_focus() && !resp.dragged() {
         // An accessibility value change arrives without focus; commit it immediately.
         ui.data_mut(|d| {
             d.remove::<i32>(draft);
-            d.remove::<i32>(draft_base(draft));
+            d.remove::<f32>(draft_base(draft));
         });
-        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_i32(v, stored, &range) }
+        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_i32(v, shown, &range).map(|v| v as f32) }
     } else {
         if resp.has_focus() || resp.dragged() {
             ui.data_mut(|d| {
@@ -829,10 +843,6 @@ fn bevel_controls(
     ui.horizontal(|ui| {
         if ui.checkbox(&mut on, format!("{} {label}", lang.tr("Bevel"))).changed() {
             *slot = on.then(Bevel3d::default);
-            if !on {
-                // An abandoned W/H draft must not return when this side's bevel is enabled again.
-                clear_bevel_drafts(ui, target, side);
-            }
             changed = true;
         }
         if let Some(b) = slot {
@@ -872,6 +882,10 @@ fn bevel_controls(
                 })
                 .response
                 .labelled_by(preset_label.id);
+        } else {
+            // An absent side (cleared here or by an external command) drops its drafts so
+            // re-enabling starts from the stored values.
+            clear_bevel_drafts(ui, target, side);
         }
     });
     changed
@@ -976,6 +990,96 @@ mod tests {
             assert!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_depth", here, None))).is_none());
             assert!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_bevel_w", here, Some("top")))).is_none());
             assert_eq!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_depth", other_shape, None))), Some(34.0));
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_fractional_rotation_change_discards_the_integer_draft() {
+        let ctx = egui::Context::default();
+        let draft = egui::Id::unique(("rotation_draft_test", 1));
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.data_mut(|d| {
+                d.insert_temp(draft, 20i32);
+                d.insert_temp(draft_base(draft), 10.1f32);
+            });
+            assert_eq!(fresh_angle_draft_i32(ui, draft, 10.1), Some(20), "the same stored angle keeps the draft");
+            assert_eq!(fresh_angle_draft_i32(ui, draft, 10.2), None, "an external fractional change discards it");
+            assert!(ui.data_mut(|d| d.get_temp::<i32>(draft)).is_none());
+            assert!(ui.data_mut(|d| d.get_temp::<f32>(draft_base(draft))).is_none());
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn rotation_fields_name_their_quantity_and_axis_in_the_value_text() {
+        let ctx = egui::Context::default();
+        let draft = egui::Id::unique(("rotation_label_test", 1));
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.horizontal(|ui| {
+                assert_eq!(drag_commit_i32(ui, draft, 0.0f32, -90..=90, "Rotation X ".into(), "°"), None);
+            });
+        });
+        let text: String = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("Rotation X") && text.contains('°'), "the value text names the quantity and axis: {text:?}");
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn stored_3d_removal_clears_its_drafts() {
+        use gridcraft_engine::model::Shape;
+        let target = (0, 10, 20, 1);
+        let shape = Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Default::default(),
+            fill: gridcraft_engine::model::Color::Auto,
+            line: gridcraft_engine::model::Color::Auto,
+            text: "A".into(),
+            format: Default::default(),
+            rotation: 0.0,
+            math: Default::default(),
+        };
+        let ctx = egui::Context::default();
+        let mut app = crate::SheetApp::new(gridcraft_engine::Session::new(), crate::Services::default());
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let depth = wordart_draft("wordart_3d_depth", target, None);
+            ui.data_mut(|d| {
+                d.insert_temp(depth, 12.0f32);
+                d.insert_temp(draft_base(depth), 6.0f32);
+                d.insert_temp(wordart_draft("wordart_3d_bevel_w", target, Some("top")), 4.0f32);
+            });
+            wordart_format_controls(&mut app, ui, &shape, target);
+            assert!(ui.data_mut(|d| d.get_temp::<f32>(depth)).is_none(), "a stored 3-D removal drops the depth draft");
+            assert!(
+                ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_bevel_w", target, Some("top")))).is_none(),
+                "and the bevel drafts with it"
+            );
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn an_absent_bevel_side_clears_only_its_drafts() {
+        let target = (0, 10, 20, 1);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.data_mut(|d| {
+                d.insert_temp(wordart_draft("wordart_3d_bevel_w", target, Some("top")), 12.0f32);
+                d.insert_temp(wordart_draft("wordart_3d_bevel_h", target, Some("bottom")), 4.0f32);
+            });
+            let mut slot: Option<Bevel3d> = None;
+            bevel_controls(ui, crate::i18n::Language::En, "top", "Top", target, &mut slot);
+            assert!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_bevel_w", target, Some("top")))).is_none());
+            assert_eq!(ui.data_mut(|d| d.get_temp::<f32>(wordart_draft("wordart_3d_bevel_h", target, Some("bottom")))), Some(4.0));
         });
         out.textures_delta.clear();
     }

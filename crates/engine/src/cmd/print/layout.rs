@@ -147,10 +147,20 @@ fn split_areas(r: &str) -> Vec<&str> {
     parts
 }
 
+/// The fit-to-page setting in effect: the command option overrides the sheet's own, and a
+/// zero-by-zero pair (which XLSX import can write) disables fitting like `fit_to_page: false`.
+fn effective_fit(opt: Option<bool>, sheet: Option<(u16, u16)>) -> Option<(u16, u16)> {
+    match opt {
+        Some(true) => Some((1, 1)),
+        Some(false) => None,
+        None => sheet.filter(|(w, h)| *w > 0 || *h > 0),
+    }
+}
+
 /// The range a sheet prints: its print area, else the used range grown to cover drawing
 /// objects that print. `None` when there is nothing to print.
 pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
-    print_range_with(sh, sh.print.fit_to.is_some())
+    print_range_with(sh, effective_fit(None, sh.print.fit_to).is_some())
 }
 
 /// [`print_range`] with the effective fit-to-page setting the command resolved (the option can
@@ -211,7 +221,7 @@ fn outline_half_sheet(ow: f32, hollow: bool, k: f64, fit_to_page: bool) -> f64 {
 }
 
 fn replaces_flat_face(filled_card: bool, td: &gridcraft_model::Shape3d) -> bool {
-    let turned = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref()).is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+    let turned = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref()).is_some_and(super::objects::effective_rotation);
     // The renderer drops the flat face for a camera-turned card at any depth or bevel.
     filled_card && turned
 }
@@ -393,7 +403,7 @@ fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         // Only WordArt and text boxes paint a projected card; every other kind prints flat, so
         // its camera rotation must not move or widen the page bounds.
         let rot = card_kind
-            .then(|| td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref()).filter(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0))
+            .then(|| td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref()).filter(|rot| super::objects::effective_rotation(rot)))
             .flatten();
         let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
         let (sn, cs) = angle.sin_cos();
@@ -712,15 +722,10 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
             margins[b] *= f;
         }
     }
+    let fit = effective_fit(opts.fit_to_page, st.fit_to);
     let area = match range_override {
         Some(r) => trim_full(sh, r),
-        None => {
-            let fit = match opts.fit_to_page {
-                Some(v) => v,
-                None => sh.print.fit_to.is_some(),
-            };
-            print_range_with(sh, fit).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0)))
-        }
+        None => print_range_with(sh, fit.is_some()).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
     };
     // A print area from a file or JSON can name coordinates past the grid; pagination walks every
     // line of the area (zero-height rows never fill a band), so it is held to the grid first.
@@ -732,11 +737,6 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     let title_cols = title_span(st.title_cols, MAX_COLS);
     let digits = format!("{}", area.end.row + 1).len() as f32;
     let (heading_w, heading_h) = if st.headings { (10.0 + 7.0 * digits, sh.default_row_height.clamp(10.0, 60.0)) } else { (0.0, 0.0) };
-    let fit = match opts.fit_to_page {
-        Some(true) => Some((1u16, 1u16)),
-        Some(false) => None,
-        None => st.fit_to.filter(|(w, h)| *w > 0 || *h > 0),
-    };
     if range_override.is_none() && sh.print.print_area.is_none() && sh.used_range().is_none() && !sh.print.draft {
         let has_objects = !sh.charts.is_empty() || !sh.images.is_empty() || !sh.shapes.is_empty();
         if has_objects && let Some(painted) = object_bounds(sh, fit.is_some()) {

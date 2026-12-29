@@ -361,6 +361,29 @@ fn an_authored_outline_of_the_generated_colour_is_not_marked_generated() {
 }
 
 #[test]
+fn a_later_runs_generated_marker_does_not_mark_an_authored_outline_generated() {
+    // The first text-bearing run supplies the selected red outline; a later run's generated
+    // marker must not mark that authored outline as generated (disabling 3-D would delete it).
+    // The removal marker on that later run is still recovered.
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1828800" cy="571500"/><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="WordArt 1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>
+<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="571500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln><a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="flood" dir="t"/></a:scene3d><a:sp3d extrusionH="101600"/></xdr:spPr>
+<xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2400"><a:ln w="19050"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></a:rPr><a:t>RED</a:t></a:r><a:r><a:rPr lang="en-US" sz="2400"><a:extLst><a:ext uri="{6E4C1B0A-5A7D-4D2E-9E6B-3F1C2A8D7E10}"/><a:ext uri="{7B1D4E62-2C9A-4F83-A6D0-91E5C3B78F22}"/></a:extLst></a:rPr><a:t>MORE</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let bytes = super::minimal(
+        r#"<sheetData/><drawing r:id="rId1"/>"#,
+        &[("xl/worksheets/_rels/sheet1.xml.rels", rels), ("xl/drawings/drawing1.xml", drawing)],
+        "",
+        "",
+    );
+    let (wb, _) = crate::read_xlsx(&bytes).unwrap();
+    let fmt = &wb.sheet(0).unwrap().shapes[0].format;
+    assert_eq!(fmt.text_outline, Some((Color::Rgb(0xFF0000), 1.5)), "the first text-bearing run's authored outline is selected");
+    assert!(!fmt.generated_outline, "a later run's generated marker does not mark the authored outline generated");
+    assert!(fmt.outline_removed, "the removal marker is still recovered from any run's formatting");
+}
+
+#[test]
 fn the_generated_outline_marker_survives_a_second_round_trip() {
     let mut wb = Workbook::new();
     let mut shape = word_art(Some(Shape3d::default()));

@@ -403,6 +403,10 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
     // A text-bearing run (even whitespace) supplies the run formatting; an empty paragraph takes
     // the paragraph-end formatting, with the run's as the fallback.
     let rpr = if has_text_runs { text_run_rpr } else { end_rpr.or(any_run_rpr) };
+    let marker = |r: &El, uri: &str| r.child("extLst").is_some_and(|e| e.kids("ext").any(|x| x.attr("uri") == Some(uri)));
+    // Generated-outline provenance belongs to the formatting element that supplied the selected
+    // outline: a later run's marker must not relabel an authored outline as generated.
+    f.generated_outline = rpr.is_some_and(|r| marker(r, GENERATED_OUTLINE_URI));
     if let Some(r) = rpr {
         // `sz` is in hundredths of a point (100..=400000 in the schema).
         f.font_size = r.attr_f64("sz").filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(1.0, 4000.0) as f32);
@@ -418,12 +422,10 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
             Some((c, w))
         });
     }
-    // The writer's own markers live on the formatting element that carried them; read them
-    // independently from the selected run formatting so a whitespace run without `rPr` cannot
-    // discard an `outline_removed` marker stored on the paragraph-end mark.
-    let marker = |r: &El, uri: &str| r.child("extLst").is_some_and(|e| e.kids("ext").any(|x| x.attr("uri") == Some(uri)));
+    // The removal marker lives on whatever formatting element carried it; read it independently
+    // from the selected run formatting so a whitespace run without `rPr` cannot discard an
+    // `outline_removed` marker stored on the paragraph-end mark.
     for r in end_rpr.into_iter().chain(body.kids("p").flat_map(|p| p.kids("r")).filter_map(|r| r.child("rPr"))) {
-        f.generated_outline |= marker(r, GENERATED_OUTLINE_URI);
         f.outline_removed |= marker(r, OUTLINE_REMOVED_URI);
     }
     f

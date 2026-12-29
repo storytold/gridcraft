@@ -167,6 +167,45 @@ fn flat_text_outline_reach_scales_with_the_print_scale() {
 }
 
 #[test]
+fn zero_by_zero_fit_to_is_disabled_for_measurement_and_pagination() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind, ShapeTextAlign};
+    let build = |fit: Option<(u16, u16)>| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_value(CellRef::new(49, 3), gridcraft_core::Value::Number(1.0));
+            sh.print.scale = 400;
+            sh.print.fit_to = fit;
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::TextBox,
+                anchor: Anchor { cell: CellRef::new(49, 3), dx: 8.0, dy: 8.0, width: 120.0, height: 40.0, ..Anchor::default() },
+                fill: Color::Auto,
+                line: Color::Auto,
+                text: "A".into(),
+                format: ShapeFormat { text_outline: Some((Color::Rgb(0), 20.0)), align: Some(ShapeTextAlign::Left), ..ShapeFormat::default() },
+                rotation: 0.0,
+                math: Default::default(),
+            });
+        }
+        wb
+    };
+    let plain_wb = build(None);
+    let zero_wb = build(Some((0, 0)));
+    let plain = super::layout::print_range(plain_wb.sheet(0).unwrap()).unwrap();
+    assert_eq!(
+        super::layout::print_range(zero_wb.sheet(0).unwrap()),
+        Some(plain),
+        "a zero-by-zero fit-to setting is disabled for automatic range measurement too"
+    );
+    let layout_of = |wb: &Workbook| {
+        let lay = super::layout::layout_sheet(wb, 0, &PrintOptions::default(), None).unwrap();
+        (lay.area, lay.pages.len(), lay.k())
+    };
+    assert_eq!(layout_of(&zero_wb), layout_of(&plain_wb), "pagination uses the same effective fit as the bounds it measured");
+}
+
+#[test]
 fn fitted_no_wrap_text_measures_at_the_largest_render_scale() {
     use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
     let mut wb = Workbook::new();
@@ -529,6 +568,45 @@ fn a_projected_card_clip_is_installed_outside_the_body_clip() {
     let (body_at, _) =
         clip_lines.iter().rev().find(|&&(at, l)| at < band_at && !l.starts_with("0 ")).copied().expect("a body clip precedes the page-wide clip");
     assert!(page[body_at..band_at].lines().any(|l| l == "Q"), "the body clip is restored before the card's page-wide clip:\n{page}");
+}
+
+#[test]
+fn full_turn_camera_rotations_print_like_an_unturned_card() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let page = |z: f32| {
+        let mut s = s();
+        s.execute("pageLayout.pageSetup", json!({"printArea": "D2:E3"})).unwrap();
+        {
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            wb.sheet_mut(0).unwrap().shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::TextBox,
+                anchor: Anchor { cell: CellRef::new(1, 3), width: 100.0, height: 40.0, ..Anchor::default() },
+                fill: Color::Rgb(0x336699),
+                line: Color::Auto,
+                text: "A".into(),
+                format: ShapeFormat {
+                    three_d: Some(Shape3d {
+                        format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                        scene: Some(Scene3d {
+                            camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z }), ..Camera3d::default() },
+                            ..Scene3d::default()
+                        }),
+                    }),
+                    ..ShapeFormat::default()
+                },
+                rotation: 0.0,
+                math: Default::default(),
+            });
+        }
+        pdf_pages(&mut s).remove(0)
+    };
+    let upright = page(0.0);
+    assert!(upright.contains("(A) Tj"), "the unturned card prints its label: {upright}");
+    assert!(!upright.lines().any(|l| l.starts_with("0 ") && l.ends_with(" re W n")), "an unturned card keeps the body clip: {upright}");
+    for turn in [360.0, -360.0] {
+        assert_eq!(page(turn), upright, "a {turn} degree camera rotation leaves the card and clip unturned");
+    }
 }
 
 #[test]
@@ -2859,6 +2937,107 @@ fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
     assert!(!contains(page.as_bytes(), "1 1 1 rg"), "a hollow front with no card keeps the cell visible: {page}");
     assert!(!contains(page.as_bytes(), "0.784 0.784 0.784 rg"), "no default gray card face is painted: {page}");
     assert!(!page.contains(" h f"), "no card polygon is painted: {page}");
+}
+
+/// A near-limit page reserves visible shape geometry as well as required text: an empty Ellipse's
+/// polygon must not spend the room a later required text run needs, so the decorative extrusion
+/// stops earlier. With plentiful room the extrusion still draws in full.
+#[test]
+fn near_limit_page_reserves_shape_geometry_before_text_extrusion() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let wordart = Shape {
+        id: 1,
+        kind: ShapeKind::WordArt,
+        anchor: Anchor { cell: CellRef::new(2, 1), width: 60.0, height: 20.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: "W".into(),
+        format: ShapeFormat {
+            three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(60.0), ..Sp3d::default() }, scene: None }),
+            tx_box: Some(true),
+            ..ShapeFormat::default()
+        },
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    let ellipse = Shape {
+        id: 2,
+        kind: ShapeKind::Ellipse,
+        anchor: Anchor { cell: CellRef::new(2, 3), width: 40.0, height: 20.0, ..Anchor::default() },
+        fill: Color::Rgb(0x336699),
+        line: Color::Auto,
+        text: String::new(),
+        format: ShapeFormat::default(),
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    let required_text = Shape {
+        id: 3,
+        kind: ShapeKind::TextBox,
+        anchor: Anchor { cell: CellRef::new(2, 5), width: 60.0, height: 20.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: "KEEP".into(),
+        format: ShapeFormat::default(),
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    let run = |with_ellipse: bool, room: Option<usize>| -> Vec<u8> {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.shapes.push(wordart.clone());
+            if with_ellipse {
+                sh.shapes.push(ellipse.clone());
+            }
+            sh.shapes.push(required_text.clone());
+        }
+        let lay = super::layout::layout_sheet(&wb, 0, &PrintOptions::default(), Some(RangeRef::parse("A1:H12").unwrap())).unwrap();
+        let sh = wb.sheet(0).unwrap();
+        let k = lay.k();
+        let shape_bounds: Vec<_> = sh
+            .shapes
+            .iter()
+            .map(|shp| super::objects::painted_bounds(shp, super::objects::anchor_rect(sh, &shp.anchor), lay.scale, k, sh.right_to_left))
+            .collect();
+        let b = super::draw::make_block(&wb, 0, sh, (0, 11), (0, 7), (40.0, 40.0), &lay);
+        let mut doc = PdfDoc::new();
+        let pg = doc.add_page(lay.page_w, lay.page_h);
+        if let Some(room) = room {
+            // Leave `room` bytes below the 64 MiB content limit, as earlier output on a near-limit
+            // page would.
+            let chunk = "x".repeat(1024 * 1024);
+            while pg.content_room() > room + 2 * chunk.len() {
+                pg.text(0.0, 10.0, 8.0, Font::Helvetica, [0, 0, 0], &chunk);
+            }
+            let tail = pg.content_room().saturating_sub(room);
+            if tail > 1024 {
+                pg.text(0.0, 10.0, 8.0, Font::Helvetica, [0, 0, 0], &"x".repeat(tail - 1024));
+            }
+        }
+        let mut pics = super::objects::PicCache::default();
+        super::objects::draw_objects(
+            pg,
+            super::objects::ObjectPass { wb: &wb, si: 0, sh, b: &b, pics: &mut pics, hf_room: 0, shape_bounds: &shape_bounds },
+        );
+        doc.finish().expect("a near-limit page keeps room for its required text")
+    };
+    let wordart_runs = |pdf: &[u8]| String::from_utf8_lossy(pdf).matches("(W) Tj").count();
+    let has_keep = |pdf: &[u8]| String::from_utf8_lossy(pdf).contains("(KEEP) Tj");
+    // 4,000 bytes free: three extrusion steps without the Ellipse, none once its 72-point
+    // polygon is reserved.
+    let without = run(false, Some(4_000));
+    let without_runs = wordart_runs(&without);
+    drop(without);
+    let with = run(true, Some(4_000));
+    let with_runs = wordart_runs(&with);
+    assert!(has_keep(&with), "the required text after the Ellipse still prints");
+    assert!(with_runs < without_runs, "the Ellipse's reserved geometry stops the extrusion earlier: with={with_runs} without={without_runs}");
+    drop(with);
+    // Plentiful room: the full 24 extrusion copies plus the front and outline run.
+    let full = run(true, None);
+    assert_eq!(wordart_runs(&full), 26, "a plentiful page draws the full extrusion");
+    assert!(has_keep(&full), "the required text prints on a plentiful page");
 }
 
 #[test]

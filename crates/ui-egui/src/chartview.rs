@@ -1554,6 +1554,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn unrotated_clipped_text_needs_no_cull_slack() {
+        use gridcraft_engine::model::{Anchor, Color, Shape, ShapeFormat, ShapeKind, ShapeTextAlign};
+        let mut shape = Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor::default(),
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "x".repeat(32_767),
+            format: ShapeFormat { font_size: Some(11.0), align: Some(ShapeTextAlign::Left), ..ShapeFormat::default() },
+            rotation: 0.0,
+            math: Default::default(),
+        };
+        let r = Rect::from_min_size(pos2(0.0, 20_000.0), vec2(100.0, 20.0));
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(1_000.0, 1_000.0));
+        let wb = Workbook::new();
+        assert!(!shape_cull_rect(&shape, &wb, r, 1.0).intersects(viewport), "an unrotated text box clips its long label to the frame");
+        shape.rotation = 90.0;
+        assert!(shape_cull_rect(&shape, &wb, r, 1.0).intersects(viewport), "a rotated label can overflow and keeps the slack");
+    }
+
+    #[test]
     fn a_removed_3d_wordart_outline_is_not_recreated_in_the_canvas() {
         use gridcraft_engine::core::CellRef;
         use gridcraft_engine::model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};

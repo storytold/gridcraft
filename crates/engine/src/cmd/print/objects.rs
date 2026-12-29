@@ -262,11 +262,13 @@ pub(super) fn draw_objects(pg: &mut Page, pass: ObjectPass<'_, '_>) {
     // so a later shape's front text still fits when earlier copies would otherwise exhaust the page.
     let mut reserve: usize = sh.shapes.iter().enumerate().fold(hf_room, |acc, (shape_index, shp)| {
         let r = anchor_rect(sh, &shp.anchor);
-        // Only shapes the draw loop paints hold room; a culled shape never releases it.
+        // Only shapes the draw loop paints hold room; a culled shape never releases it. Reserve
+        // the visible geometry as well as required text, so a later empty shape's polygon cannot
+        // consume the room a required text run after it still needs.
         if !visible(shape_bounds[shape_index], matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
             return acc;
         }
-        acc.saturating_add(required_text_room(shp, place(r).2, b.scale, b.k))
+        acc.saturating_add(required_text_room(shp, place(r).2, b.scale, b.k)).saturating_add(shape_geometry_room(shp))
     });
     // Charts paint after shapes, but their labels are required output: reserve their text
     // before any decorative depth copies can spend the shared stream budget.
@@ -368,16 +370,24 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
     }
 }
 
+/// Whether a camera rotation turns the card: any axis finite and not a whole number of turns. A
+/// ±360° rotation leaves the projected geometry unchanged, matching the canvas rule.
+pub(super) fn effective_rotation(rot: &gridcraft_model::Rotation3d) -> bool {
+    [rot.x, rot.y, rot.z].into_iter().any(|v| v.is_finite() && v.rem_euclid(360.0) != 0.0)
+}
+
 /// The camera rotation a shape paints its label and card with: only WordArt and text boxes paint
 /// a projected card; every other kind keeps a flat label and ignores its camera.
 fn camera_rotation(shp: &gridcraft_model::Shape) -> Option<&gridcraft_model::Rotation3d> {
     if !matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
         return None;
     }
-    shp.format.three_d.as_ref()?.scene.as_ref()?.camera.rotation.as_ref().filter(|r| r.x != 0.0 || r.y != 0.0 || r.z != 0.0)
+    shp.format.three_d.as_ref()?.scene.as_ref()?.camera.rotation.as_ref().filter(|r| effective_rotation(r))
 }
 
 fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32), reserve: &mut usize) {
+    // This shape's geometry is drawn now: hold only later shapes' room from here on.
+    *reserve = reserve.saturating_sub(shape_geometry_room(shp));
     let fill = rgb_of(shp.fill, wb);
     let line_width = shp.format.stroke_width_pt().map(|width| width as f32 * b.scale);
     let line = rgb_of(shp.line, wb).filter(|_| !shp.format.no_line).map(|c| (c, line_width.unwrap_or(0.75 * b.k).max(0.25)));
@@ -397,13 +407,8 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     } else {
         None
     };
-    let pre_camera = shp
-        .format
-        .three_d
-        .as_ref()
-        .and_then(|td| td.scene.as_ref())
-        .and_then(|sc| sc.camera.rotation.as_ref())
-        .is_some_and(|r| r.x != 0.0 || r.y != 0.0 || r.z != 0.0);
+    let pre_camera =
+        shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref()).is_some_and(effective_rotation);
     // A camera-turned card replaces the flat face at every depth and bevel: the projected card
     // (with its configured border) is the shape's only solid.
     let replaces_flat = pre_card && pre_camera;
@@ -470,7 +475,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         for q in &mut outline {
             *q = rotate_card(*q, [cx, cy], (rx, ry, rz));
         }
-        let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
+        let rotated = effective_rotation(&gridcraft_model::Rotation3d { x: rx, y: ry, z: rz });
         // The extruder's faces are built after the camera projection; the shape's own rotation
         // applies to every emitted point, not only the outline.
         let band_by = b.ys.first().copied().unwrap_or(0.0);
@@ -696,6 +701,36 @@ fn draw_card_3d(pg: &mut Page, card: CardPaint<'_>) {
     for (pts, fill) in rim {
         pg.polygon(&pts, Some([fill[0], fill[1], fill[2]]), None);
     }
+}
+
+/// Upper bound on the content-stream bytes a visible shape's geometry adds: its flat face, card
+/// faces and redrawn border, with the q/Q clip wrappers. Required text runs are counted
+/// separately by [`required_text_room`]; an equation's layout there already covers its glyphs,
+/// rules and paths.
+fn shape_geometry_room(shp: &gridcraft_model::Shape) -> usize {
+    if shp.kind == ShapeKind::Equation {
+        return 0;
+    }
+    // One polygon: fill/stroke state plus 24 bytes per point, as `prim_room` counts chart paths.
+    let polygon = |points: usize| 256usize.saturating_add(points.saturating_mul(24));
+    let pts = match shp.kind {
+        ShapeKind::Ellipse => 72,
+        ShapeKind::Triangle => 3,
+        ShapeKind::Line | ShapeKind::Arrow => 5, // the stroked axis and the arrow head
+        _ => 4,
+    };
+    // q/Q and clip wrappers around the face, card and text passes.
+    let mut room = 512usize.saturating_add(polygon(pts));
+    // A WordArt/TextBox card extrudes its four-corner outline: four side quads, an optional
+    // bevel rim and the front face, then redraws the configured border.
+    let text_box_frame = shp.format.text_box_frame(shp.kind);
+    let card = shp.format.three_d.is_some()
+        && (!matches!(shp.fill, gridcraft_model::Color::Auto) || !text_box_frame)
+        && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
+    if card {
+        room = room.saturating_add(polygon(4).saturating_mul(7));
+    }
+    room
 }
 
 /// Upper bound on the stream bytes one chart primitive adds: labels plus geometry points.
