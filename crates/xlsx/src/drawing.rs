@@ -254,8 +254,10 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         let id = cx.next_object_id();
                         let mut shape = Shape { id, ..s };
                         if obj.name == "sp"
-                            && matches!(shape.kind, ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Ellipse | ShapeKind::Triangle)
                             && let Some(properties) = obj.child("spPr")
+                            && (matches!(shape.kind, ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Ellipse | ShapeKind::Triangle)
+                                || (shape.kind == ShapeKind::Arrow
+                                    && properties.child("prstGeom").and_then(|g| g.attr("prst")) == Some("rightArrow")))
                         {
                             shape.format.preset_geometry = read_preset_geometry(cx, properties, plain_shape_preset(shape.kind).0);
                         }
@@ -764,6 +766,10 @@ fn plain_shape_preset(kind: ShapeKind) -> (&'static str, bool) {
 }
 
 fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
+    // A block arrow uses the normal shape outline. Its retained preset carries the head.
+    let block_arrow = (sh.kind == ShapeKind::Arrow && sh.format.preset_geometry.as_ref().is_some_and(|preset| preset.name == "rightArrow"))
+        .then(|| Shape { kind: ShapeKind::Rectangle, ..sh.clone() });
+    let sh = block_arrow.as_ref().unwrap_or(sh);
     let (default_preset, tx) = plain_shape_preset(sh.kind);
     let preset = sh.format.preset_geometry.as_ref();
     let prst = esc_attr(preset.map_or(default_preset, |p| p.name.as_str()));

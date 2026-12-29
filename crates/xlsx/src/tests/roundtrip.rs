@@ -2626,7 +2626,8 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
 fn imported_shape_presets_and_adjustments_survive_xlsx_reopen() {
     use std::fmt::Write as _;
 
-    let names = ["ellipse", "hexagon", "cloud", "can", "flowChartDocument", "wedgeRectCallout"];
+    // Synthetic DrawingML fixture with both a block arrow and a line arrowhead.
+    let names = ["ellipse", "hexagon", "cloud", "can", "flowChartDocument", "wedgeRectCallout", "rightArrow", "line"];
     let mut drawing = String::from(
         r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">"#,
     );
@@ -2635,11 +2636,13 @@ fn imported_shape_presets_and_adjustments_survive_xlsx_reopen() {
         let adjustments = match preset {
             "hexagon" => r#"<a:gd name="adj" fmla="val 18000"/>"#,
             "wedgeRectCallout" => r#"<a:gd name="adj1" fmla="val -24500"/><a:gd name="adj2" fmla="val 52000"/>"#,
+            "rightArrow" => r#"<a:gd name="adj1" fmla="val 24000"/><a:gd name="adj2" fmla="val 31000"/>"#,
             _ => "",
         };
+        let outline = if preset == "line" { r#"<a:ln><a:tailEnd type="triangle"/></a:ln>"# } else { "" };
         write!(
             drawing,
-            r#"<xdr:twoCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{start}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>76200</xdr:colOff><xdr:row>{end}</xdr:row><xdr:rowOff>19050</xdr:rowOff></xdr:to><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="{id}" name="{preset}"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="{preset}"><a:avLst>{adjustments}</a:avLst></a:prstGeom></xdr:spPr></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>"#,
+            r#"<xdr:twoCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{start}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>76200</xdr:colOff><xdr:row>{end}</xdr:row><xdr:rowOff>19050</xdr:rowOff></xdr:to><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="{id}" name="{preset}"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="{preset}"><a:avLst>{adjustments}</a:avLst></a:prstGeom>{outline}</xdr:spPr></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>"#,
         )
         .unwrap();
     }
@@ -2684,7 +2687,8 @@ fn imported_shape_presets_and_adjustments_survive_xlsx_reopen() {
             .map(|node| {
                 let anchors = [node.child("from").unwrap().clone(), node.child("to").unwrap().clone()];
                 let geometry = node.path(&["sp", "spPr", "prstGeom"]).unwrap().clone();
-                (anchors, geometry)
+                let arrowhead = node.path(&["sp", "spPr", "ln", "tailEnd"]).and_then(|e| e.attr("type")).map(str::to_owned);
+                (anchors, geometry, arrowhead)
             })
             .collect::<Vec<_>>()
     };
@@ -2701,7 +2705,8 @@ fn imported_shape_presets_and_adjustments_survive_xlsx_reopen() {
     let sheet = wb.sheet_mut(0).unwrap();
     assert_eq!(sheet.shapes.len(), names.len());
     assert_eq!(sheet.shapes[0].kind, ShapeKind::Ellipse);
-    assert!(sheet.shapes[1..].iter().all(|shape| shape.kind == ShapeKind::Rectangle));
+    assert!(sheet.shapes[1..6].iter().all(|shape| shape.kind == ShapeKind::Rectangle));
+    assert!(sheet.shapes[6..].iter().all(|shape| shape.kind == ShapeKind::Arrow));
     sheet.shapes.push(Shape {
         id: 100,
         kind: ShapeKind::Rectangle,
