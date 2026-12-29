@@ -2399,10 +2399,10 @@ fn simplex_scaled_bound_cannot_hide_a_unit_contradiction() {
     // The row check itself, which Phase I and the final point share.
     let row = |sense, rhs| [(vec![1.0, -1.0], sense, rhs)];
     let (ge, le) = (super::lp::Sense::Ge, super::lp::Sense::Le);
-    assert!(super::lp::violates_rows(&row(ge, 1.0), &[1e12, 1e12]));
-    assert!(super::lp::violates_rows(&row(le, 0.0), &[1e12 + 1.0, 1e12]));
+    assert!(super::lp::violates_rows(&row(ge, 1.0), &[], &[1e12, 1e12]));
+    assert!(super::lp::violates_rows(&row(le, 0.0), &[], &[1e12 + 1.0, 1e12]));
     // One unit in the last place of a value that large is rounding, not a violation.
-    assert!(!super::lp::violates_rows(&row(le, 0.0), &[1e12 + 0.0001220703125, 1e12]));
+    assert!(!super::lp::violates_rows(&row(le, 0.0), &[], &[1e12 + 0.0001220703125, 1e12]));
 }
 
 #[test]
@@ -2533,8 +2533,8 @@ fn simplex_cleanup_ignores_linearisation_rounding_of_a_large_constant() {
 
 #[test]
 fn simplex_rejects_point_amplified_by_phase_one_cleanup() {
-    // Phase I stops at x = 1 with small residuals that pass its row checks; cleanup then pivots
-    // on the -1e-7 slack and moves x to 1.5, past x <= 1.
+    // Phase I stops at x = 1 with a miss of 5e-8 in each row, which is a change of 0.5 in x: far
+    // more than the rows' own size allows, so no cleanup pivot can hide it as a negative surplus.
     let small = || (vec![1e-7], super::lp::Sense::Ge, 1.5e-7);
     let rows = vec![(vec![1.0], super::lp::Sense::Le, 1.0), small(), small(), small()];
     let mut budget = 1_000_000;
@@ -2544,10 +2544,9 @@ fn simplex_rejects_point_amplified_by_phase_one_cleanup() {
 
 #[test]
 fn simplex_cleanup_point_checked_before_unbounded_exit() {
-    // Equality rows leave the cleanup only a tiny coefficient to pivot on, which moves x to 1.5,
-    // past x <= 1. With an unconstrained variable z whose cost makes Phase II report a ray, the
-    // ray would start from that infeasible point; no column can close the rows, so the model is
-    // infeasible.
+    // Equality rows can only be closed by moving x to 1.5, past x <= 1. With an unconstrained
+    // variable z whose cost makes Phase II report a ray, the ray would start from that infeasible
+    // point; no column can close the rows, so the model is infeasible.
     let small = || (vec![1e-7, 0.0], super::lp::Sense::Eq, 1.5e-7);
     let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0), small(), small(), small()];
     let mut budget = 1_000_000;
@@ -2565,9 +2564,9 @@ fn simplex_cleanup_point_checked_before_unbounded_exit() {
 #[test]
 fn simplex_equality_cleanup_keeps_a_feasible_unbounded_model_unbounded() {
     // x <= 1 and 1e-7 x + 1e-10 z = 1.5e-7 are feasible (x = 1, z = 500) though z never enters
-    // Phase I. As an equality the row has no surplus column, so the cleanup's only pivot is on the
-    // cap's slack and would move x to 1.5, past x <= 1. That pivot is undone, and the model is
-    // not called infeasible on a point the cleanup made.
+    // Phase I's first pass. As an equality the row has no surplus column, so closing it by x
+    // would move x to 1.5, past x <= 1. Phase I's second pass closes it through z instead, and the
+    // model is not called infeasible.
     let rows = vec![(vec![1.0, 0.0, 0.0], super::lp::Sense::Le, 1.0), (vec![1e-7, 1e-10, 0.0], super::lp::Sense::Eq, 1.5e-7)];
     let mut budget = 1_000_000;
     let inf = f64::INFINITY;
@@ -2609,10 +2608,128 @@ fn simplex_cleanup_closes_a_row_with_only_tiny_coefficients() {
 #[test]
 fn simplex_cleanup_keeps_a_feasible_unbounded_model_unbounded() {
     // x <= 1 and 1e-7 x + 1e-10 z >= 1.5e-7 are feasible (x = 1, z = 1000) though z never enters
-    // Phase I. The cleanup must not pivot a leftover residual of 5e-8 into x = 1.5.
+    // Phase I's first pass. Phase I must close the residual of 5e-8 through z, not by x = 1.5.
     let rows = vec![(vec![1.0, 0.0, 0.0], super::lp::Sense::Le, 1.0), (vec![1e-7, 1e-10, 0.0], super::lp::Sense::Ge, 1.5e-7)];
     let mut budget = 1_000_000;
     let inf = f64::INFINITY;
     let out = super::lp::solve_lp(&[0.0, 0.0, -1.0], &rows, &[], &[0.0; 3], &[inf; 3], &mut budget);
     assert!(matches!(out, super::lp::Outcome::Unbounded), "{out:?}");
+}
+
+#[test]
+fn simplex_redundant_variable_bound_cannot_hide_a_unit_contradiction() {
+    // A1 >= -1e9 moves into the tableau as an offset, which would make the right sides of the
+    // contradictory rows B1 >= 2 and B1 <= 1 (B1 = A1) about 1e9 and let a miss of 1 pass.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    for goal in ["max", "min"] {
+        let r = s
+            .execute(
+                "data.solver",
+                json!({
+                    "objective": "B1",
+                    "goal": goal,
+                    "variables": "A1",
+                    "constraints": ["B1 >= 2", "B1 <= 1", "A1 >= -1000000000"],
+                    "nonNegative": false,
+                    "method": "simplex",
+                }),
+            )
+            .unwrap();
+        assert_eq!(r["status"], "infeasible", "{goal}: {r}");
+    }
+
+    // The same rows over the LP, and feasible ones beside the same bound stay solved.
+    use super::lp::{Outcome, Sense, solve_lp};
+    let inf = f64::INFINITY;
+    for (low, high) in [(2.0, 1.0), (2.0, 1.5)] {
+        let rows = vec![(vec![1.0], Sense::Ge, low), (vec![1.0], Sense::Le, high)];
+        let mut budget = 1_000_000;
+        let out = solve_lp(&[-1.0], &rows, &[], &[-1e9], &[inf], &mut budget);
+        assert!(matches!(out, Outcome::Infeasible), "{low} {high}: {out:?}");
+    }
+    let rows = vec![(vec![1.0], Sense::Ge, 2.0), (vec![1.0], Sense::Le, 3.0)];
+    let mut budget = 1_000_000;
+    let Outcome::Solved(x, _, _) = solve_lp(&[-1.0], &rows, &[], &[-1e9], &[inf], &mut budget) else { panic!("feasible rows") };
+    assert!((x[0] - 3.0).abs() < 1e-6, "{x:?}");
+}
+
+#[test]
+fn simplex_phase_one_uses_a_pivot_below_the_cutoff_to_reach_a_feasible_point() {
+    // 1e10 x - y <= 0, x >= 1, y <= 2e10: Phase I pivots x in at zero, and the only way left to
+    // close x >= 1 is y, whose improvement is 1e-10. x = 2, y = 2e10 is the optimum.
+    use super::lp::{Outcome, Sense, solve_lp};
+    let rows = vec![(vec![1e10, -1.0], Sense::Le, 0.0), (vec![1.0, 0.0], Sense::Ge, 1.0)];
+    let mut budget = 1_000_000;
+    let out = solve_lp(&[0.0, -1.0], &rows, &[], &[0.0, 0.0], &[f64::INFINITY, 2e10], &mut budget);
+    let Outcome::Solved(x, _, true) = out else { panic!("{out:?}") };
+    assert!((x[1] - 2e10).abs() < 1.0 && (x[0] - 2.0).abs() < 1e-6, "{x:?}");
+
+    // Left to Phase I alone (no objective), it still reaches a point that holds both rows.
+    let mut budget = 1_000_000;
+    let out = solve_lp(&[0.0, 0.0], &rows, &[], &[0.0, 0.0], &[f64::INFINITY, 2e10], &mut budget);
+    let Outcome::Solved(x, _, true) = out else { panic!("{out:?}") };
+    assert!(x[0] > 1.0 - 1e-6 && 1e10 * x[0] - x[1] < 1e-3, "{x:?}");
+
+    // The same rows with a cap too small for x >= 1 are still infeasible.
+    let mut budget = 1_000_000;
+    let out = solve_lp(&[0.0, -1.0], &rows, &[], &[0.0, 0.0], &[f64::INFINITY, 5e9], &mut budget);
+    assert!(matches!(out, Outcome::Infeasible), "{out:?}");
+}
+
+#[test]
+fn simplex_small_rows_that_contradict_a_cap_are_infeasible_in_both_directions() {
+    // x <= 1 against 1e-7 x >= 1.5e-7 (x >= 1.5), three times: each miss of 5e-8 is a change of
+    // 0.5 in x, whichever way the objective points.
+    use super::lp::{Outcome, Sense, solve_lp};
+    let inf = f64::INFINITY;
+    for c in [1.0, -1.0] {
+        for copies in [1, 3] {
+            let mut rows = vec![(vec![1.0], Sense::Le, 1.0)];
+            rows.extend((0..copies).map(|_| (vec![1e-7], Sense::Ge, 1.5e-7)));
+            let mut budget = 1_000_000;
+            let out = solve_lp(&[c], &rows, &[], &[0.0], &[inf], &mut budget);
+            assert!(matches!(out, Outcome::Infeasible), "c {c}, {copies} rows: {out:?}");
+        }
+    }
+    // Near the boundary the same rows are feasible: a cap of 1.5 leaves x = 1.5.
+    for c in [1.0, -1.0] {
+        let mut rows = vec![(vec![1.0], Sense::Le, 1.5)];
+        rows.extend((0..3).map(|_| (vec![1e-7], Sense::Ge, 1.5e-7)));
+        let mut budget = 1_000_000;
+        let out = solve_lp(&[c], &rows, &[], &[0.0], &[inf], &mut budget);
+        let Outcome::Solved(x, _, true) = out else { panic!("c {c}: {out:?}") };
+        assert!((x[0] - 1.5).abs() < 1e-6, "c {c}: {x:?}");
+    }
+}
+
+#[test]
+fn simplex_cleanup_work_is_bounded_and_charged_to_the_budget() {
+    // Many equality rows 1.1e-12·Σx = r over capped variables: every row offers every variable as
+    // a candidate to close it, and one variable alone would have to reach r / 1.1e-12.
+    use super::lp::{Outcome, Sense, solve_lp};
+    let n = 40;
+    let rows_with = |rhs: f64| (0..160).map(|_| (vec![1.1e-12; n], Sense::Eq, rhs)).collect::<Vec<_>>();
+    let (lo, hi, c) = (vec![0.0; n], vec![0.5; n], vec![-1.0; n]);
+
+    // Feasible at the caps (Σx = 20): solved there.
+    let rows = rows_with(1.1e-12 * 20.0);
+    let mut budget = 2_000_000_000;
+    let out = solve_lp(&c, &rows, &[], &lo, &hi, &mut budget);
+    let Outcome::Solved(x, val, true) = out else { panic!("{out:?}") };
+    assert!(x.iter().all(|v| (v - 0.5).abs() < 1e-6) && (val + 20.0).abs() < 1e-6, "{x:?} {val}");
+    let used = 2_000_000_000 - budget;
+
+    // Out of reach of the caps (Σx would have to be 100): infeasible, with no more work.
+    let rows = rows_with(1.1e-10);
+    let mut budget = 2_000_000_000;
+    let out = solve_lp(&c, &rows, &[], &lo, &hi, &mut budget);
+    assert!(matches!(out, Outcome::Infeasible), "{out:?}");
+    assert!(2_000_000_000 - budget < 4 * used, "{} {}", 2_000_000_000 - budget, used);
+
+    // The work is taken from the budget: with less than the solve needs it ends at the limit.
+    let rows = rows_with(1.1e-12 * 20.0);
+    let mut budget = used / 2;
+    let out = solve_lp(&c, &rows, &[], &lo, &hi, &mut budget);
+    assert!(matches!(out, Outcome::Limit), "{out:?}");
 }
