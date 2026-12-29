@@ -988,6 +988,35 @@ impl Membership {
 }
 
 impl FilterContext {
+    /// Retires removed or replaced columns from accepted correlations, dropping any correlation
+    /// that no longer spans two filtered tables.
+    pub(crate) fn retire_correlations(&mut self, replaced: &BTreeSet<(usize, usize)>) {
+        let mut kept_correlations = Vec::new();
+        for mut correlation in std::mem::take(&mut self.active_correlations) {
+            let groups: BTreeMap<usize, Vec<(usize, usize)>> = correlation
+                .groups
+                .iter()
+                .filter_map(|(table, entries)| {
+                    let kept: Vec<(usize, usize)> = entries
+                        .iter()
+                        .filter(|(_, column)| self.column_is_filtered(*table, *column) && !replaced.contains(&(*table, *column)))
+                        .copied()
+                        .collect();
+                    (!kept.is_empty()).then_some((*table, kept))
+                })
+                .collect();
+            correlation.groups = groups;
+            if correlation.groups.len() >= 2 {
+                kept_correlations.push(correlation);
+            }
+        }
+        self.active_correlations = kept_correlations;
+    }
+
+    pub(crate) fn correlation_count(&self) -> usize {
+        self.active_correlations.len()
+    }
+
     /// Whether the context still restricts `(table, column)`: a scalar filter, or a column of one
     /// of the table's tuple groups.
     fn column_is_filtered(&self, table: usize, column: usize) -> bool {
@@ -1736,6 +1765,12 @@ pub(crate) struct RowFrame {
     /// context transition from its rows treats them as an explicit filter removal rather than
     /// the current filtered selection.
     pub(crate) cleared_filters: Vec<(usize, usize)>,
+    /// The table this row was iterated from, when the iterator holds the whole table: visual
+    /// navigation uses its derived columns to evaluate another axis row in the same schema.
+    pub(crate) iterated_table: Option<Rc<TableValue>>,
+    /// The computed columns a visual selected-row frame cannot supply: unqualified lookup must
+    /// not fall through to an outer iterator's value for them.
+    pub(crate) unavailable_columns: Vec<String>,
 }
 
 impl RowFrame {
@@ -2319,7 +2354,14 @@ impl<'a> Evaluator<'a> {
     /// evaluates with the row frames cleared. Computed columns (`ADDCOLUMNS`/`SELECTCOLUMNS`)
     /// carry no model column, so they contribute no filter.
     pub(crate) fn transitioned_filters(&self, ctx: &Context) -> FilterContext {
+        self.transitioned_filters_with_replacements(ctx).0
+    }
+
+    /// The context after transitioning every active row frame, plus the columns that transition
+    /// replaced or cleared so inherited correlations touching them can be retired.
+    pub(crate) fn transitioned_filters_with_replacements(&self, ctx: &Context) -> (FilterContext, BTreeSet<(usize, usize)>) {
         let mut filters = ctx.filters.clone();
+        let mut replaced = BTreeSet::new();
         // Every active row frame transitions, outermost first: a nested iterator's inner frame
         // overrides the outer frame on the columns they share, while the outer frame's restriction
         // on the other columns stays in force.
@@ -2334,14 +2376,37 @@ impl<'a> Evaluator<'a> {
                 self.model.tables.get(*table).is_some().then(|| (*table, *column, ScalarKey::from(value)))
             });
             let cleared: BTreeSet<(usize, usize)> = frame.cleared_filters.iter().copied().collect();
+            replaced.extend(cleared.iter().copied());
+            for (index, cell) in frame.model_columns.iter().enumerate() {
+                if let Some((table, column)) = cell
+                    && frame.values.get(index).is_some()
+                {
+                    replaced.insert((*table, *column));
+                }
+            }
             filters.override_row(cells, &cleared);
         }
-        filters
+        (filters, replaced)
+    }
+
+    /// Re-checks the first `limit` accepted correlations against the final context.
+    pub(crate) fn revalidate_correlations(&self, filters: &FilterContext, limit: usize) -> Result<(), EvalError> {
+        let limit = limit.min(filters.active_correlations.len());
+        for correlation in &filters.active_correlations[..limit] {
+            if correlation.groups.len() < 2 {
+                continue;
+            }
+            let check = CorrelationCheck { filters, relationships: &filters.relationships, retain_inherited: correlation.retain_inherited };
+            reject_correlated_table_filter(self, &check, correlation.table.as_ref(), &correlation.groups)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn eval_measure(&self, index: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
         let expr = self.measures.get(index).ok_or_else(|| EvalError::new(format!("measure index {index} is out of range")))?;
-        let filters = self.transitioned_filters(ctx);
+        let (mut filters, replaced) = self.transitioned_filters_with_replacements(ctx);
+        filters.retire_correlations(&replaced);
+        self.revalidate_correlations(&filters, filters.correlation_count())?;
         // `ALLSELECTED` of an inferred window relation restores the selection the active iterator
         // started from, not the row's transitioned filters. The pre-transition filters are that
         // selection; a grouped evaluation records its own outer selection explicitly.
@@ -2666,6 +2731,9 @@ impl<'a> Evaluator<'a> {
                 && let Some(value) = frame.get(column)
             {
                 return Ok(value.clone());
+            }
+            if frame.unavailable_columns.iter().any(|column| column.eq_ignore_ascii_case(name)) {
+                return Err(EvalError::new(format!("visual calculation cannot supply computed column `[{name}]` for the selected axis row")));
             }
         }
         let tables = self.model.tables_with_column(name);
@@ -3805,7 +3873,7 @@ impl<'a> Evaluator<'a> {
                 Ok(TableValue::new(columns, vec![row]))
             }
             "ADDCOLUMNS" | "SELECTCOLUMNS" => {
-                let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("table function needs a table"))?, ctx)?;
+                let table = Rc::new(self.eval_table(args.first().ok_or_else(|| EvalError::new("table function needs a table"))?, ctx)?);
                 // SELECTCOLUMNS projects: only the named expressions become columns, while
                 // ADDCOLUMNS keeps the source columns and appends to them.
                 let select = name.eq_ignore_ascii_case("SELECTCOLUMNS");
@@ -3825,7 +3893,9 @@ impl<'a> Evaluator<'a> {
                 // position belongs to.
                 let fingerprint = support::table_fingerprint(&table.rows);
                 for (position, row) in table.rows.iter().enumerate() {
-                    ctx.rows.push(frame_for_at(self, &table, row, position, fingerprint));
+                    let mut frame = frame_for_at(self, &table, row, position, fingerprint);
+                    frame.iterated_table = Some(Rc::clone(&table));
+                    ctx.rows.push(frame);
                     let mut out = if select { Vec::new() } else { row.clone() };
                     let mut failure = None;
                     for expr in &expressions {
@@ -3852,7 +3922,7 @@ impl<'a> Evaluator<'a> {
                 let origins = if select {
                     vec![None; columns.len()]
                 } else {
-                    let mut base = self.resolved_origins(&table);
+                    let mut base = self.resolved_origins(table.as_ref());
                     base.resize(columns.len(), None);
                     base
                 };
@@ -4338,26 +4408,7 @@ impl<'a> Evaluator<'a> {
             }
         }
         if validate {
-            let mut kept_correlations = Vec::new();
-            for mut correlation in std::mem::take(&mut filters.active_correlations) {
-                let groups: BTreeMap<usize, Vec<(usize, usize)>> = correlation
-                    .groups
-                    .iter()
-                    .filter_map(|(table, entries)| {
-                        let kept: Vec<(usize, usize)> = entries
-                            .iter()
-                            .filter(|(_, column)| filters.column_is_filtered(*table, *column) && !replaced.contains(&(*table, *column)))
-                            .copied()
-                            .collect();
-                        (!kept.is_empty()).then_some((*table, kept))
-                    })
-                    .collect();
-                correlation.groups = groups;
-                if correlation.groups.len() >= 2 {
-                    kept_correlations.push(correlation);
-                }
-            }
-            filters.active_correlations = kept_correlations;
+            filters.retire_correlations(&replaced);
         }
         let inherited_correlations =
             if validate && (!removal_ops.is_empty() || !filter_ops.is_empty()) { filters.active_correlations.len() } else { 0 };
@@ -4376,13 +4427,7 @@ impl<'a> Evaluator<'a> {
         self.apply_correlation_checks(filter_ops, &mut filters, &inherited, validate)?;
         // Re-check what was inherited from the context: a single remaining table is an exact
         // per-table filter, so only a correlation that still spans two tables is checked.
-        for correlation in &filters.active_correlations[..inherited_correlations] {
-            if correlation.groups.len() < 2 {
-                continue;
-            }
-            let check = CorrelationCheck { filters: &filters, relationships: &filters.relationships, retain_inherited: correlation.retain_inherited };
-            reject_correlated_table_filter(self, &check, correlation.table.as_ref(), &correlation.groups)?;
-        }
+        self.revalidate_correlations(&filters, inherited_correlations)?;
         Ok(filters)
     }
 

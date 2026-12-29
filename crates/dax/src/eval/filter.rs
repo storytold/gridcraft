@@ -136,6 +136,8 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     }
     // Selecting rows does not change the columns, so the relation's column origins travel with
     // the result: a later filter can still map an output column back to its model column.
+    let row_positions = relation.row_positions.clone();
+    let row_position_axis = relation.row_position_axis;
     let mut result = TableValue::new(relation.columns, rows)
         .with_lineage_if(relation.lineage)
         .with_column_origins(relation.origins)
@@ -143,6 +145,10 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     if let Some(cleared) = relation.row_cleared_filters.as_ref() {
         result =
             result.with_row_cleared_filters(selected_positions.iter().map(|&position| cleared.get(position).cloned().unwrap_or_default()).collect());
+    }
+    if let (Some(positions), Some((axis_fingerprint, axis_rows))) = (row_positions, row_position_axis) {
+        let projected = selected_positions.iter().filter_map(|&position| positions.get(position).copied()).collect();
+        result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
     }
     Ok(result)
 }
@@ -203,6 +209,8 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     }
     // Selecting rows does not change the columns, so the relation's column origins travel with
     // the result: a later filter can still map an output column back to its model column.
+    let row_positions = relation.row_positions.clone();
+    let row_position_axis = relation.row_position_axis;
     let mut result = TableValue::new(relation.columns, rows)
         .with_lineage_if(relation.lineage)
         .with_column_origins(relation.origins)
@@ -210,6 +218,10 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     if let Some(cleared) = relation.row_cleared_filters.as_ref() {
         result =
             result.with_row_cleared_filters(selected_positions.iter().map(|&position| cleared.get(position).cloned().unwrap_or_default()).collect());
+    }
+    if let (Some(positions), Some((axis_fingerprint, axis_rows))) = (row_positions, row_position_axis) {
+        let projected = selected_positions.iter().filter_map(|&position| positions.get(position).copied()).collect();
+        result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
     }
     Ok(result)
 }
@@ -333,6 +345,8 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     }
     // Selecting rows does not change the columns, so the relation's column origins travel with
     // the result: a later filter can still map an output column back to its model column.
+    let row_positions = relation.row_positions.clone();
+    let row_position_axis = relation.row_position_axis;
     let mut result = TableValue::new(relation.columns, rows)
         .with_lineage_if(relation.lineage)
         .with_column_origins(relation.origins)
@@ -340,6 +354,10 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     if let Some(cleared) = relation.row_cleared_filters.as_ref() {
         result =
             result.with_row_cleared_filters(selected_positions.iter().map(|&position| cleared.get(position).cloned().unwrap_or_default()).collect());
+    }
+    if let (Some(positions), Some((axis_fingerprint, axis_rows))) = (row_positions, row_position_axis) {
+        let projected = selected_positions.iter().filter_map(|&position| positions.get(position).copied()).collect();
+        result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
     }
     Ok(result)
 }

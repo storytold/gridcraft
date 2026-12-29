@@ -194,6 +194,34 @@ fn bounds(source: &str, filters: FilterContext) -> (f64, f64) {
 }
 
 #[test]
+fn nonblank_candidates_restrict_the_saved_window_selection() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "D".into(),
+            columns: vec![ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) }],
+            rows: vec![vec![Scalar::DateTime(serial(2024, 1, 1))], vec![Scalar::DateTime(serial(2024, 1, 2))]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate_table(&bound).expect("evaluate")
+    };
+    for source in [
+        "ADDCOLUMNS(ALL(D[Date]), \"R\", FIRSTNONBLANK(D[Date], MAXX(INDEX(2, ORDERBY(D[Date])), D[Date])))",
+        "ADDCOLUMNS(ALL(D[Date]), \"R\", CALCULATE(FIRSTNONBLANK(D[Date], MAXX(INDEX(2, ORDERBY(D[Date])), D[Date]))))",
+        "ADDCOLUMNS(ALL(D[Date]), \"R\", LASTNONBLANK(D[Date], MAXX(INDEX(2, ORDERBY(D[Date])), D[Date])))",
+    ] {
+        let table = run(source);
+        assert!(table.rows.iter().all(|row| row[1].is_blank()), "{source}: {:?}", table.rows.first());
+    }
+}
+
+#[test]
 fn dateadd_shifts_the_visible_period() {
     let march = dates((2024, 3, 1), (2024, 3, 31));
     assert_eq!(row_count("DATEADD('Date'[Date], -1, \"MONTH\")", march.clone()), 29);

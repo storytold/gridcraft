@@ -270,6 +270,7 @@ fn printed_starts_with_paren(expr: &Expr, min_bp: u8) -> bool {
                 // A printed unary starts with its operator/sign, not with its operand's left edge.
                 return bp < min_bp;
             }
+            ExprKind::VarReturn { .. } => return VAR_RETURN_BP < min_bp,
             _ => return false,
         }
     }

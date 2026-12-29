@@ -91,6 +91,10 @@ struct Axis {
     /// The fingerprint of `rows`, computed once when the axis is built: every position evaluated
     /// against this axis would otherwise re-hash every cell of it.
     fingerprint: u64,
+    /// The names of the computed columns the iterated table added, and their values for each axis
+    /// row when the flat axis can supply them.
+    extra_columns: Vec<String>,
+    extra_rows: Vec<Option<Vec<Scalar>>>,
 }
 
 /// Resolves the model table of the innermost row frame, rejecting callers without one.
@@ -114,12 +118,35 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // The dimension's selected virtual all-BLANK member is a value of its columns even when no
     // physical row carries it (`VALUES(Dim[K])` under a BLANK filter). The axis mirrors that
     // value so a current frame on the virtual row locates instead of failing the lookup.
+    // The computed columns of the iterated table travel with the axis: a visual calculation that
+    // navigates to another row must evaluate them for that row, not read the caller's row.
+    let mut extra_columns: Vec<String> = Vec::new();
+    let mut extra_rows: Vec<Option<Vec<Scalar>>> = vec![None; rows.len()];
+    if let Some(iterated) = frame.iterated_table.as_deref() {
+        let model_names = ev.model().tables.get(table).map(|model| model.columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>());
+        let extra_positions: Vec<usize> = (0..iterated.columns.len())
+            .filter(|&position| {
+                iterated.column_origin(position).is_none()
+                    && !model_names.as_ref().is_some_and(|names| names.iter().any(|name| name.eq_ignore_ascii_case(&iterated.columns[position].name)))
+            })
+            .collect();
+        // Only a row-preserving iteration can supply another row's computed values.
+        let identity = iterated.rows.len() == rows.len()
+            && iterated.row_positions.as_ref().is_none_or(|positions| positions.iter().enumerate().all(|(index, position)| *position == index));
+        if !extra_positions.is_empty() && identity {
+            extra_columns = extra_positions.iter().map(|&position| iterated.columns[position].name.clone()).collect();
+            for (row_index, row) in iterated.rows.iter().enumerate() {
+                extra_rows[row_index] = Some(extra_positions.iter().map(|&position| row.get(position).cloned().unwrap_or(Scalar::Blank)).collect());
+            }
+        }
+    }
     let add_virtual_blank = blank_passes
         && !rows.iter().any(|row| row.iter().all(Scalar::is_blank))
         && ev.has_virtual_blank_member(table, &ctx.filters)
         && (0..columns.len()).any(|column| ev.selects_virtual_blank_member(table, column, &ctx.filters));
     if add_virtual_blank {
         rows.push(vec![Scalar::Blank; columns.len()]);
+        extra_rows.push(None);
     }
     // Charge the axis rows before copying them into the axis, so a rejected charge leaves no
     // materialization behind.
@@ -129,7 +156,17 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     let fingerprint = super::support::table_fingerprint(&rows);
     if !locate {
         let source_positions = (0..rows.len()).collect();
-        return Ok(Axis { table, columns, rows, source_positions, current: 0, model_fingerprint: fingerprint, fingerprint });
+        return Ok(Axis {
+            table,
+            columns,
+            rows,
+            source_positions,
+            current: 0,
+            model_fingerprint: fingerprint,
+            fingerprint,
+            extra_columns,
+            extra_rows,
+        });
     }
     // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
     // skipped, exactly like context transition does.
@@ -182,7 +219,7 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
         }
     };
     let source_positions = (0..rows.len()).collect();
-    Ok(Axis { table, columns, rows, source_positions, current, model_fingerprint: fingerprint, fingerprint })
+    Ok(Axis { table, columns, rows, source_positions, current, model_fingerprint: fingerprint, fingerprint, extra_columns, extra_rows })
 }
 
 /// The blanks placement `FIRST`/`LAST` accept in their clause arguments.
@@ -285,9 +322,12 @@ fn apply_visual_order(
     }
     let rows: Vec<Vec<Scalar>> = ranked.iter().map(|(original_position, _)| axis.rows[*original_position].clone()).collect();
     let source_positions: Vec<usize> = ranked.iter().map(|(original_position, _)| axis.source_positions[*original_position]).collect();
+    let extra_rows: Vec<Option<Vec<Scalar>>> =
+        ranked.iter().map(|(original_position, _)| axis.extra_rows.get(*original_position).cloned().unwrap_or(None)).collect();
     axis.current = new_position.get(axis.current).copied().unwrap_or(axis.current);
     axis.rows = rows;
     axis.source_positions = source_positions;
+    axis.extra_rows = extra_rows;
     axis.fingerprint = super::support::table_fingerprint(&axis.rows);
     Ok(())
 }
@@ -306,6 +346,31 @@ fn same_value(left: &Scalar, right: &Scalar) -> bool {
 fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis, position: usize) -> Result<Scalar, EvalError> {
     let Some(row) = axis.rows.get(position) else { return Ok(Scalar::Blank) };
     let mut frame = model_row_frame(ev, axis.table, row.clone());
+    // The selected row carries the computed columns the axis can supply, and it hides the caller's
+    // computed columns: an outer iterator's value belongs to the caller's row, not this one.
+    if let Some(values) = axis.extra_rows.get(position).and_then(|values| values.clone()) {
+        for (name, value) in axis.extra_columns.iter().zip(values) {
+            frame.names.push(name.clone());
+            frame.values.push(value);
+            frame.model_columns.push(None);
+        }
+    }
+    // The caller's computed columns that this row cannot supply must not resolve to the caller's
+    // own values: the axis row is a different row.
+    frame.unavailable_columns = ctx
+        .rows
+        .last()
+        .map(|caller| {
+            caller
+                .names
+                .iter()
+                .zip(caller.model_columns.iter())
+                .filter(|(_, origin)| origin.is_none())
+                .map(|(name, _)| name.clone())
+                .filter(|name| !axis.extra_columns.iter().any(|extra| extra.eq_ignore_ascii_case(name)))
+                .collect()
+        })
+        .unwrap_or_default();
     // The enclosing visual call already knows which axis row it selected, so carry that identity
     // into the nested evaluation: otherwise a nested lookup has to match by value and fails on an
     // axis with duplicate keys. Ordinary model iteration leaves both fields unset.

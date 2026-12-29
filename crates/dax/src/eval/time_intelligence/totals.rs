@@ -72,7 +72,7 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
     // These functions are CALCULATE sugar: the row context transitions to filters first, and the
     // expression then runs without row frames, so a measure argument cannot re-transition the
     // window away.
-    let base = ev.transitioned_filters(ctx);
+    let (base, transitioned_replaced) = ev.transitioned_filters_with_replacements(ctx);
     let dates = date_column(ev, &args[1])?;
     let visible = visible_dates(ev, dates, &base);
     let Some(last) = visible.last().copied() else {
@@ -98,9 +98,23 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
         None => window.clone(),
     };
     filters.set(dates.table, dates.column, keys);
+    let mut replaced = transitioned_replaced;
+    replaced.insert((dates.table, dates.column));
+    for op in &filter_ops {
+        match op {
+            FilterOp::Scalar { table, column, .. } => {
+                replaced.insert((*table, *column));
+            }
+            FilterOp::Tuples { table, columns, .. } => replaced.extend(columns.iter().map(|column| (*table, *column))),
+            _ => {}
+        }
+    }
+    filters.retire_correlations(&replaced);
+    let inherited_correlations = filters.correlation_count();
     // Validate correlated filters against the period-restricted scope: rows outside the period
     // must not refuse a filter that is exact over the dates the calculation actually reads.
     ev.apply_correlation_checks(&filter_ops, &mut filters, &inherited, true)?;
+    ev.revalidate_correlations(&filters, inherited_correlations)?;
     let selection = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| std::rc::Rc::new(ctx.filters.clone())));
     let window_filters = match selection.as_deref() {
         Some(selection) => Some(std::rc::Rc::new(period_selection(ev, dates, selection, &filter_ops, &window)?)),
@@ -156,7 +170,7 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
     if args.len() < 2 || args.len() > max {
         return Err(EvalError::new(format!("{name} expects between 2 and {max} arguments")));
     }
-    let base = ev.transitioned_filters(ctx);
+    let (base, transitioned_replaced) = ev.transitioned_filters_with_replacements(ctx);
     let dates = date_column(ev, &args[1])?;
     let visible = visible_dates(ev, dates, &base);
     let Some(last) = visible.last().copied() else {
@@ -194,8 +208,22 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
         None => boundary_keys.clone(),
     };
     filters.set(dates.table, dates.column, keys);
+    let mut replaced = transitioned_replaced;
+    replaced.insert((dates.table, dates.column));
+    for op in &filter_ops {
+        match op {
+            FilterOp::Scalar { table, column, .. } => {
+                replaced.insert((*table, *column));
+            }
+            FilterOp::Tuples { table, columns, .. } => replaced.extend(columns.iter().map(|column| (*table, *column))),
+            _ => {}
+        }
+    }
+    filters.retire_correlations(&replaced);
+    let inherited_correlations = filters.correlation_count();
     // Validate correlated filters against the boundary-restricted scope, as `total` does.
     ev.apply_correlation_checks(&filter_ops, &mut filters, &inherited, true)?;
+    ev.revalidate_correlations(&filters, inherited_correlations)?;
     let selection = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| std::rc::Rc::new(ctx.filters.clone())));
     let window_filters = match selection.as_deref() {
         Some(selection) => Some(std::rc::Rc::new(period_selection(ev, dates, selection, &filter_ops, &boundary_keys)?)),

@@ -760,6 +760,7 @@ mod inner {
         // At the mode of a huge asymmetric shape the density is sensitive to the rounding of
         // `1 - z`, so the complement residual has to be kept.
         close(number("BETA.DIST(0.1, 1e32, 9e32, FALSE)"), 3.114_264_862_333_021_8e16);
+        close(number("BETA.INV(0.5, 1, 0.01, -1e16, 0)"), -7.888_609_052_210_118e-15);
     }
 
     #[test]

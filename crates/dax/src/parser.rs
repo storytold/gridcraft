@@ -130,6 +130,9 @@ fn contains_low_precedence_binary(expr: &Expr) -> bool {
         }
         ExprKind::Unary { expr, .. } => contains_low_precedence_binary(expr),
         ExprKind::Call(call) => call.args.iter().any(contains_low_precedence_binary),
+        // A VAR/RETURN compound prints with parentheses inside a larger binary, so a function-form
+        // `NOT` wrapping that binary is the lowered prefix unary rather than a call primary.
+        ExprKind::VarReturn { .. } => true,
         _ => false,
     }
 }

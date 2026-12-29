@@ -214,6 +214,25 @@ fn logical_operators_and_not_precedence() {
 }
 
 #[test]
+fn caller_built_prefix_not_over_varreturn_in_round_trips() {
+    let true_value = expression("TRUE");
+    let span = true_value.span;
+    let var_return = Expr::new(
+        ExprKind::VarReturn {
+            vars: vec![VarDecl { name: Name::bare("x".to_string()), expr: true_value }],
+            body: Box::new(Expr::new(ExprKind::Name(NameRef::unqualified(Name::bare("x".to_string()))), span)),
+        },
+        span,
+    );
+    let set = Expr::new(ExprKind::Table(vec![expression("TRUE"), expression("FALSE")]), span);
+    let membership = Expr::new(ExprKind::Binary { op: BinaryOp::In, left: Box::new(var_return), right: Box::new(set) }, span);
+    let ast = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(membership) }, span);
+    let printed = print_expression(&ast);
+    let reparsed = expression(&printed);
+    assert_eq!(reparsed, ast, "printed {printed:?}");
+}
+
+#[test]
 fn caller_built_prefix_not_over_unary_sign_round_trips() {
     let inner = expression("TRUE || FALSE");
     let span = inner.span;
