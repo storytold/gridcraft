@@ -1434,45 +1434,29 @@ fn current_entry(
             .filter(|(_, key)| !matches!(key.expr, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. }))
             .map(|(index, _)| index)
             .collect();
+        let mut matches = matches_derived;
         if !expression_positions.is_empty() {
             let mut needles = Vec::with_capacity(expression_positions.len());
             for position in &expression_positions {
                 needles.push(ev.eval(&clause.order[*position].expr, ctx)?);
             }
-            let matches_expression: Vec<usize> = entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| {
-                    model_identity
-                        .iter()
-                        .all(|(position, needle)| entry.row.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
-                        && expression_positions
-                            .iter()
-                            .zip(&needles)
-                            .all(|(position, needle)| entry.order.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
-                })
-                .map(|(index, _)| index)
-                .collect();
-            match matches_expression.as_slice() {
-                [only] => return Ok(Some(*only)),
-                [] => return Ok(None),
-                _ => {}
-            }
-        }
-        // The whole relation row identifies the current row when there is no MATCHBY. Identical
-        // rows still match more than one entry, and taking the first would give both the same
-        // successor: report the ambiguity instead.
-        let matches: Vec<usize> = entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| {
-                model_identity
+            let mut matched = BTreeSet::new();
+            for (index, entry) in entries.iter().enumerate() {
+                if expression_positions
                     .iter()
-                    .chain(&derived_identity)
-                    .all(|(position, needle)| entry.row.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
-            })
-            .map(|(index, _)| index)
-            .collect();
+                    .zip(&needles)
+                    .all(|(position, needle)| entry.order.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
+                {
+                    matched.insert(index);
+                }
+            }
+            // The ordering expression narrows the derived-column matches; the intersection is what
+            // identifies the current row.
+            matches.retain(|index| matched.contains(index));
+        }
+        // The derived columns and the ordering expression together identify the current row when
+        // there is no MATCHBY. Identical rows still match more than one entry, and taking the first
+        // would give both the same successor: report the ambiguity instead.
         return match matches.as_slice() {
             [] => Ok(None),
             [only] => Ok(Some(*only)),

@@ -444,6 +444,11 @@ fn same_value(left: &Scalar, right: &Scalar) -> bool {
     }
 }
 
+/// The most cells the cached computed table may hold: the cache is dense, so a wide axis with
+/// many rows would otherwise allocate a row-by-column payload for rows that supply no computed
+/// value at all.
+const MAX_COMPUTED_TABLE_CELLS: usize = 4_000_000;
+
 /// The table carrying the axis model columns plus its computed extra columns for nested visual
 /// calls; built once per axis ordering and reused by every frame.
 fn axis_computed_table(axis: &Axis) -> Option<std::rc::Rc<TableValue>> {
@@ -457,6 +462,12 @@ fn axis_computed_table(axis: &Axis) -> Option<std::rc::Rc<TableValue>> {
     columns.extend(axis.extra_columns.iter().map(|name| TableColumn { name: name.clone() }));
     let mut origins: Vec<Option<(usize, usize)>> = (0..axis.columns.len()).map(|column| Some((axis.table, column))).collect();
     origins.extend(axis.extra_columns.iter().map(|_| None));
+    // The dense cache holds every row and every column, so its size is bounded before it is
+    // materialized: a wide axis must not allocate a row-by-column payload for rows that supply no
+    // computed value at all.
+    if axis.rows.len().saturating_mul(columns.len()) > MAX_COMPUTED_TABLE_CELLS {
+        return None;
+    }
     let rows: Vec<Vec<Scalar>> = axis
         .rows
         .iter()
