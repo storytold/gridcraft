@@ -3688,15 +3688,27 @@ impl<'a> Evaluator<'a> {
         let lineage =
             first.lineage.filter(|lineage| origins.iter().any(Option::is_some) && tables.iter().all(|table| table.lineage == Some(*lineage)));
         let any_unavailable = tables.iter().any(|table| !table.row_unavailable.is_empty());
+        // Operands that share one source axis keep their positions, so a later visual calculation
+        // still tells duplicate axis rows apart.
+        let shared_axis = tables.iter().find_map(|table| table.row_position_axis);
+        let shared_positions = shared_axis.is_some_and(|(_, rows)| rows > 0)
+            && tables.iter().all(|table| table.row_positions.is_some() && table.row_position_axis == shared_axis);
         let mut rows = Vec::new();
         let mut row_unavailable = Vec::new();
         let mut row_cleared = Vec::new();
         let mut union_cleared = Vec::new();
+        let mut union_positions: Vec<usize> = Vec::new();
         for table in &tables {
             for (position, row) in table.rows.iter().enumerate() {
                 rows.push(row.clone());
                 if any_unavailable {
                     row_unavailable.push(table.unavailable_in_row(position).to_vec());
+                }
+                if shared_positions
+                    && let Some(positions) = table.row_positions.as_ref()
+                    && let Some(source) = positions.get(position)
+                {
+                    union_positions.push(*source);
                 }
                 let cleared = table
                     .row_cleared_filters
@@ -3721,6 +3733,9 @@ impl<'a> Evaluator<'a> {
         }
         if any_unavailable {
             result = result.with_row_unavailable(row_unavailable);
+        }
+        if shared_positions && let Some((fingerprint, axis_rows)) = shared_axis {
+            result = result.with_row_positions(union_positions, fingerprint, axis_rows);
         }
         Ok(result)
     }

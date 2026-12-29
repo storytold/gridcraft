@@ -447,7 +447,7 @@ fn same_value(left: &Scalar, right: &Scalar) -> bool {
 /// The table carrying the axis model columns plus its computed extra columns for nested visual
 /// calls; built once per axis ordering and reused by every frame.
 fn axis_computed_table(axis: &Axis) -> Option<std::rc::Rc<TableValue>> {
-    if axis.extra_columns.is_empty() || !axis.extra_rows.iter().all(Option::is_some) {
+    if axis.extra_columns.is_empty() {
         return None;
     }
     if let Some(cached) = axis.computed_table.borrow().as_ref() {
@@ -463,14 +463,28 @@ fn axis_computed_table(axis: &Axis) -> Option<std::rc::Rc<TableValue>> {
         .zip(axis.extra_rows.iter())
         .map(|(row, extra)| {
             let mut combined = row.clone();
-            if let Some(extra) = extra {
-                combined.extend(extra.iter().cloned());
+            match extra {
+                Some(extra) => combined.extend(extra.iter().cloned()),
+                // A row the axis cannot supply keeps the schema rectangular; its computed cells stay
+                // unavailable instead of turning into ordinary blanks.
+                None => combined.resize(combined.len() + axis.extra_columns.len(), Scalar::Blank),
             }
             combined
         })
         .collect();
-    let row_unavailable: Vec<Vec<usize>> =
-        axis.extra_unavailable.iter().map(|indices| indices.iter().filter_map(|index| axis.columns.len().checked_add(*index)).collect()).collect();
+    let row_unavailable: Vec<Vec<usize>> = axis
+        .extra_rows
+        .iter()
+        .enumerate()
+        .map(|(index, extra)| {
+            let mut unavailable: Vec<usize> = match extra {
+                Some(_) => axis.extra_unavailable.get(index).cloned().unwrap_or_default(),
+                None => (0..axis.extra_columns.len()).collect(),
+            };
+            unavailable.iter_mut().for_each(|slot| *slot += axis.columns.len());
+            unavailable
+        })
+        .collect();
     let mut table = TableValue::new(columns, rows).with_lineage_if(Some(axis.table)).with_column_origins(origins).with_row_positions(
         axis.source_positions.clone(),
         axis.model_fingerprint,
@@ -491,7 +505,11 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
     // The selected row carries the computed columns the axis can supply, and it hides the caller's
     // computed columns: an outer iterator's value belongs to the caller's row, not this one.
     let mut supplied: Vec<String> = Vec::new();
-    let unavailable_extras = axis.extra_unavailable.get(position).map(Vec::as_slice).unwrap_or(&[]);
+    let unavailable_extras: Vec<usize> = match axis.extra_rows.get(position) {
+        Some(Some(_)) => axis.extra_unavailable.get(position).cloned().unwrap_or_default(),
+        // The axis row supplies no computed value at all: every computed column is unavailable.
+        _ => (0..axis.extra_columns.len()).collect(),
+    };
     if let Some(values) = axis.extra_rows.get(position).and_then(|values| values.clone()) {
         for (extra_index, (name, value)) in axis.extra_columns.iter().zip(values).enumerate() {
             if unavailable_extras.contains(&extra_index) {
@@ -520,7 +538,7 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
                 .collect()
         })
         .unwrap_or_default();
-    for extra_index in unavailable_extras {
+    for extra_index in &unavailable_extras {
         if let Some(name) = axis.extra_columns.get(*extra_index)
             && !unavailable.iter().any(|existing| existing.eq_ignore_ascii_case(name))
         {
@@ -1008,7 +1026,10 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
         match axis.extra_rows.get(position) {
             Some(Some(extra)) => {
                 combined.extend(extra.iter().cloned());
-                row_unavailable.push(Vec::new());
+                // The axis row's unavailable computed columns stay unavailable in the range.
+                let unavailable: Vec<usize> =
+                    axis.extra_unavailable.get(position).cloned().unwrap_or_default().into_iter().map(|slot| slot + axis.columns.len()).collect();
+                row_unavailable.push(unavailable);
             }
             _ => {
                 combined.resize(columns.len(), Scalar::Blank);

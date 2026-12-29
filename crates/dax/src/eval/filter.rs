@@ -1345,16 +1345,6 @@ fn current_entry(
     }
     let mut needle: Vec<Scalar> = Vec::new();
     if clause.match_by.is_empty() {
-        // Expression ordering keys that identified the row by value are matched against the same
-        // expression evaluated on each candidate relation row: the model columns alone may not
-        // distinguish rows (e.g. a derived column in an origin-preserving CROSSJOIN).
-        let expression_keys: Vec<&BoundExpr> = clause
-            .order
-            .iter()
-            .map(|order| &order.expr)
-            .filter(|expr| !matches!(expr, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. }))
-            .collect();
-        let expression_needles: Vec<Scalar> = expression_keys.iter().map(|expr| ev.eval(expr, ctx)).collect::<Result<_, _>>()?;
         // The relation's own row is the innermost frame of the relation's table; a frame from an
         // outer iterator (e.g. `Products` around a window over `Sales`) resolves model column
         // indexes against the wrong table. Relations without lineage can only use the innermost.
@@ -1367,7 +1357,7 @@ fn current_entry(
         // relation with no model-backed column at all still matches its derived columns by name.
         let origins = relation_column_origins(ev, relation);
         let has_model_columns = origins.iter().any(Option::is_some);
-        let mut identity: Vec<(usize, Scalar)> = Vec::new();
+        let mut model_identity: Vec<(usize, Scalar)> = Vec::new();
         let recorded_origins = relation.origins.iter().any(Option::is_some);
         for (position, column) in relation.columns.iter().enumerate() {
             let value = if let Some((origin_table, origin_column)) = origins.get(position).copied().flatten() {
@@ -1391,35 +1381,83 @@ fn current_entry(
             let Some(value) = value else {
                 return Err(EvalError::new("window function could not identify the current row; add a MATCHBY clause"));
             };
-            identity.push((position, value));
+            model_identity.push((position, value));
+        }
+        let matches_model: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                model_identity
+                    .iter()
+                    .all(|(position, needle)| entry.row.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        // The model columns alone identify the current row whenever they do: a computed column that
+        // only the relation carries is then never read from the caller's frame.
+        if matches_model.len() == 1 {
+            return Ok(Some(matches_model[0]));
         }
         // A derived relation column appended as a tie-breaker names itself with an unqualified
-        // ORDERBY key; include its frame value in the identity so rows that agree on the model
-        // columns still resolve to the current one.
+        // ORDERBY key; the caller's frame carries it only when it iterates the same relation, so it
+        // narrows the model matches without ever removing them all.
+        let mut derived_identity: Vec<(usize, Scalar)> = Vec::new();
         for key in &clause.order {
             if let BoundExpr::UnqualifiedColumn { name } = &key.expr
                 && let Some(position) = relation.columns.iter().position(|column| column.name.eq_ignore_ascii_case(name))
-                && !identity.iter().any(|(existing, _)| *existing == position)
+                && !model_identity.iter().any(|(existing, _)| *existing == position)
                 && let Some(value) = frame.get_name(name)
             {
-                identity.push((position, value));
+                derived_identity.push((position, value));
             }
         }
-        let mut expression_matches: Option<BTreeSet<usize>> = None;
-        if !expression_keys.is_empty() {
-            let mut matched = BTreeSet::new();
-            for entry in entries {
-                let Some(row) = relation.rows.get(entry.original_position) else { continue };
-                ctx.rows.push(frame_for_index(ev, relation, row, entry.original_position));
-                let values = expression_keys.iter().map(|expr| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
-                ctx.rows.pop();
-                if let Ok(values) = values
-                    && values.iter().zip(&expression_needles).all(|(value, needle)| identity_key(value) == identity_key(needle))
-                {
-                    matched.insert(entry.original_position);
-                }
+        let matches_derived: Vec<usize> = matches_model
+            .iter()
+            .copied()
+            .filter(|&index| {
+                let entry = &entries[index];
+                derived_identity
+                    .iter()
+                    .all(|(position, needle)| entry.row.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
+            })
+            .collect();
+        if matches_derived.len() == 1 {
+            return Ok(Some(matches_derived[0]));
+        }
+        // The model columns do not identify the current row: an ordering expression does. Its value
+        // was computed while sorting, so the stored value is compared instead of evaluating the
+        // expression on every candidate row again.
+        let expression_positions: Vec<usize> = clause
+            .order
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| !matches!(key.expr, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. }))
+            .map(|(index, _)| index)
+            .collect();
+        if !expression_positions.is_empty() {
+            let mut needles = Vec::with_capacity(expression_positions.len());
+            for position in &expression_positions {
+                needles.push(ev.eval(&clause.order[*position].expr, ctx)?);
             }
-            expression_matches = Some(matched);
+            let matches_expression: Vec<usize> = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| {
+                    model_identity
+                        .iter()
+                        .all(|(position, needle)| entry.row.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
+                        && expression_positions
+                            .iter()
+                            .zip(&needles)
+                            .all(|(position, needle)| entry.order.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
+                })
+                .map(|(index, _)| index)
+                .collect();
+            match matches_expression.as_slice() {
+                [only] => return Ok(Some(*only)),
+                [] => return Ok(None),
+                _ => {}
+            }
         }
         // The whole relation row identifies the current row when there is no MATCHBY. Identical
         // rows still match more than one entry, and taking the first would give both the same
@@ -1428,8 +1466,10 @@ fn current_entry(
             .iter()
             .enumerate()
             .filter(|(_, entry)| {
-                identity.iter().all(|(position, needle)| entry.row.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
-                    && expression_matches.as_ref().is_none_or(|matched| matched.contains(&entry.original_position))
+                model_identity
+                    .iter()
+                    .chain(&derived_identity)
+                    .all(|(position, needle)| entry.row.get(*position).is_some_and(|value| identity_key(value) == identity_key(needle)))
             })
             .map(|(index, _)| index)
             .collect();
