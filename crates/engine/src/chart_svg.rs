@@ -437,7 +437,7 @@ fn prims_svg_within_with_prep(
             "<symbol id=\"chart-pic-{chart_index}-{gi}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" image-rendering=\"auto\" href=\"data:{};base64,",
             esc(bytes.mime())
         );
-        let suffix = "/></symbol>";
+        let suffix = "\"/></symbol>";
         if out.len().saturating_add(defs.len()).saturating_add(prefix.len()).saturating_add(encoded.len()).saturating_add(suffix.len()) > budget {
             return None;
         }

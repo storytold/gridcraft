@@ -865,6 +865,14 @@ mod tests {
             })
             .sum();
         assert!(painted <= 50.0 + 1e-3, "motifs stay inside the 50-unit strip, not the 100-unit bowtie: {painted}");
+        let background: f32 = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Polygon { pts, fill, .. } if *fill == [200, 210, 220, 255] => Some(poly_area(pts).abs()),
+                _ => None,
+            })
+            .sum();
+        assert!(background <= 50.0 + 1e-3, "background stays inside the strip, not the bowtie: {background}");
     }
 
     #[test]

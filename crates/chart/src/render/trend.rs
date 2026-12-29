@@ -41,6 +41,9 @@ pub(super) fn max_backward(s: &SeriesData) -> f64 {
 
 pub(super) type ClippedSegment = ((f64, f64), (f64, f64), bool, bool);
 
+/// Axis clipping interval: entry parameter + edge, exit parameter + edge.
+type AxisClip = Option<(f64, (bool, f64), f64, (bool, f64))>;
+
 /// Parameter where the coordinate `a`–`b` crosses `bound`, computed after scaling so opposite
 /// huge finite endpoints do not overflow to infinity.
 fn edge_t(a: f64, b: f64, bound: f64) -> f64 {
@@ -53,7 +56,7 @@ fn edge_t(a: f64, b: f64, bound: f64) -> f64 {
 /// very steep finite segment (e.g. ±1e20 or ±1e308) keeps distinct visible crossings instead
 /// of rounding its two parameter values together.
 pub(super) fn clip_segment(a: (f64, f64), b: (f64, f64)) -> Option<ClippedSegment> {
-    let axis = |a0: f64, b0: f64, is_x: bool| -> Option<(f64, (bool, f64), f64, (bool, f64))> {
+    let axis = |a0: f64, b0: f64, is_x: bool| -> AxisClip {
         if a0 == b0 {
             return (0.0..=1.0).contains(&a0).then_some((f64::NEG_INFINITY, (is_x, 0.0), f64::INFINITY, (is_x, 0.0)));
         }
@@ -199,5 +202,18 @@ pub(super) fn draw_trend_labels(ctx: &mut Ctx, plot: Bx, labels: &[String]) {
     }
     if let Some(position) = ctx.format.trendline_label_position {
         place_group(ctx, start, position, plot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clip_segment;
+
+    #[test]
+    fn huge_finite_crossings_stay_distinct() {
+        let (p, q, cut_start, cut_end) = clip_segment((0.0, -1e20), (1.0, 1e20)).expect("clipped");
+        assert!(cut_start && cut_end);
+        assert!((p.0 - 0.5).abs() < 1e-9 && p.1 == 0.0, "enters the bottom edge: {p:?}");
+        assert!((q.0 - 0.5).abs() < 1e-9 && q.1 == 1.0, "exits the top edge: {q:?}");
     }
 }

@@ -84,7 +84,7 @@ fn pick_point(h: &mut Harness, point: u32) {
         .expect("the page offers a point selector")
         .click_accesskit();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::SpinButton, "Point").click();
+    h.get_by_role_and_label(Role::SpinButton, "Point").click_accesskit();
     h.run_steps(2);
     h.input_mut().events.push(Event::Text(point.to_string()));
     h.run_steps(2);
@@ -493,13 +493,12 @@ fn the_gradient_fill_binds_the_selected_series() {
 }
 
 #[test]
-fn text_fill_offers_gradient_on_the_text_role() {
-    let (mut h, id) = open_pane();
+fn text_fill_hides_the_unsupported_gradient_choice() {
+    let (mut h, _) = open_pane();
     h.get_all_by_role_and_label(Role::Button, "Text Options").find(|node| node.rect().left() > 800.0).unwrap().click();
     h.run_steps(2);
-    click_fill_radio(&mut h, "Gradient Fill");
-    let gradient = chart_format(&h, id).text.get("chart").and_then(|text| text.gradient.clone());
-    assert_eq!(gradient.expect("the text role takes a gradient").stops.len(), 2);
+    assert!(h.query_by_label("Gradient Fill").is_none(), "text renders as one solid colour, so Gradient Fill is not offered on the text role");
+    assert!(h.get_all_by_role_and_label(Role::RadioButton, "Solid Fill").any(|node| node.rect().left() > 800.0), "Solid Fill stays available");
 }
 
 #[test]
