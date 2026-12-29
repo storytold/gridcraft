@@ -405,6 +405,9 @@ fn show_grid_interactions(
         in_cell_editor(app, ui, geo, sh, wb);
     }
     list_search(app, ui, geo, sh);
+    if window_lost_focus(app, ui) {
+        app.grid.close_popups();
+    }
     filter_menu(app, ui, geo, previous_popups.0 == app.grid.filter_menu);
     list_picker(app, ui, geo, previous_popups.1 == app.grid.list_picker);
     header_menu(app, ui, previous_popups.2 == app.grid.header_menu);
@@ -414,6 +417,14 @@ fn show_grid_interactions(
     object_menu(app, ui);
     error_check_tag(app, ui, geo, sh);
     crate::quick_analysis::show(app, ui, geo, sh);
+}
+
+/// Whether the window lost the focus since the grid was last drawn. Not having it is no reason to
+/// close a popup: a right-click can open a menu in an inactive window.
+fn window_lost_focus(app: &mut SheetApp, ui: &egui::Ui) -> bool {
+    let (focused, lost_now) = ui.input(|i| (i.focused, i.events.contains(&egui::Event::WindowFocused(false))));
+    let had_focus = std::mem::replace(&mut app.grid.window_focused, focused);
+    lost_now || (had_focus && !focused)
 }
 
 fn update_zoom_glide(app: &mut SheetApp, ui: &egui::Ui, place: (u64, usize), zoom: u16, now: f64) {

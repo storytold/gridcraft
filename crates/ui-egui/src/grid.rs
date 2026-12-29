@@ -394,6 +394,8 @@ pub struct GridState {
     /// of it offers Show Details, and running it says why.
     pub show_details_cells: Option<DetailsCache>,
     pub header_menu: Option<(Pos2, bool)>,
+    /// Whether the window had the focus when the grid was last drawn.
+    pub window_focused: bool,
     /// Quick Analysis button and popup (Ctrl+Q).
     pub quick_analysis: crate::quick_analysis::State,
     /// Page Layout view pagination, cached per (doc uid, revision, sheet, rows, columns).
@@ -506,6 +508,14 @@ impl GridState {
     pub(crate) fn close_filter_menu(&mut self) {
         self.clear_filter_menu_state();
         self.filter_menu = None;
+    }
+
+    /// Closes the filter, validation list, header and fill popups.
+    pub(crate) fn close_popups(&mut self) {
+        self.close_filter_menu();
+        self.list_picker = None;
+        self.header_menu = None;
+        self.fill_menu = None;
     }
 }
 

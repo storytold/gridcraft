@@ -177,6 +177,63 @@ fn worksheet_popups_close_on_escape_or_window_focus_loss() {
     }
 }
 
+/// The frame that takes the focus event may draw no grid, as while fonts load.
+#[test]
+fn worksheet_popups_close_when_the_focus_went_between_two_drawn_frames() {
+    for menu in [Menu::Header, Menu::Filter, Menu::Validation] {
+        let mut h = harness();
+        open(&mut h, menu);
+        h.input_mut().focused = false;
+        h.run_steps(2);
+        assert!(!is_open(&h, menu), "{menu:?} stayed open");
+    }
+}
+
+#[test]
+fn a_dragged_fill_menu_follows_the_focus_too() {
+    let mut h = harness();
+    let range = |a1| gridcraft_engine::core::RangeRef::parse(a1).unwrap();
+    let menu = Some((range("H1"), range("H1:H4"), cell_pos(&h, "H7")));
+    h.input_mut().focused = false;
+    h.run_steps(2);
+    h.state_mut().grid.fill_menu = menu;
+    h.run_steps(3);
+    assert!(h.state().grid.fill_menu.is_some(), "closed by itself in an inactive window");
+    h.input_mut().focused = true;
+    h.run_steps(2);
+    h.input_mut().focused = false;
+    h.run_steps(2);
+    assert!(h.state().grid.fill_menu.is_none(), "stayed open after the window became inactive");
+}
+
+#[test]
+fn worksheet_popups_open_in_an_inactive_window() {
+    for menu in [Menu::Header, Menu::Filter, Menu::Validation] {
+        let mut h = harness();
+        h.input_mut().focused = false;
+        h.input_mut().events.push(Event::WindowFocused(false));
+        h.run_steps(2);
+        open(&mut h, menu);
+        h.run_steps(5);
+        assert!(is_open(&h, menu), "{menu:?} closed by itself");
+
+        // Making the window active keeps it, making it inactive again closes it.
+        h.input_mut().focused = true;
+        h.input_mut().events.push(Event::WindowFocused(true));
+        h.run_steps(2);
+        assert!(is_open(&h, menu), "{menu:?} closed when the window became active");
+        h.input_mut().focused = false;
+        h.input_mut().events.push(Event::WindowFocused(false));
+        h.run_steps(2);
+        assert!(!is_open(&h, menu), "{menu:?} stayed open after the window became inactive");
+
+        open(&mut h, menu);
+        let outside = cell_pos(&h, "H7");
+        click(&mut h, outside, PointerButton::Primary);
+        assert!(!is_open(&h, menu), "{menu:?} stayed open after an outside click");
+    }
+}
+
 /// Gives `cell` a list validation of `count` items, opens its dropdown and returns the popup's rectangle.
 fn open_list_of(h: &mut Harness, cell: CellRef, count: usize) -> egui::Rect {
     let items: Vec<String> = (1..=count).map(|i| format!("Item {i}")).collect();
