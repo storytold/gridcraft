@@ -497,8 +497,9 @@ fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let (pgx, pgy) = rotate(depth * 0.35, depth);
             let (gdx, gdy) = if rtl { (-pgx, pgy) } else { (pgx, pgy) };
             let frame_half = if replaces_flat { stroke_half_sheet(s, k, fit_to_page) } else { 0.0 };
-            let (cx0, cy0) = (bx0.min(bx0 + gdx) - frame_half, by0.min(by0 + gdy) - frame_half);
-            let (cx1, cy1) = (bx1.max(bx1 + gdx) + frame_half, by1.max(by1 + gdy) + frame_half);
+            // Only the front boundary is stroked; the extrusion back edge stays unstroked.
+            let (cx0, cy0) = (bx0.min(bx0 + gdx).min(bx0 - frame_half), by0.min(by0 + gdy).min(by0 - frame_half));
+            let (cx1, cy1) = (bx1.max(bx1 + gdx).max(bx1 + frame_half), by1.max(by1 + gdy).max(by1 + frame_half));
             gx = cx0.min(x0);
             gy = cy0.min(y0);
             gw = cx1.max(x1) - gx;

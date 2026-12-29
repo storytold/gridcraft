@@ -496,8 +496,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 turn: &turn,
             },
         );
-        // Replacing the flat fill must not drop the shape's configured outline.
-        if replaces_flat && let Some((c, cw)) = line {
+        // The extruder's front face covers the flat stroke's inner half; redraw the configured
+        // outline after every card face (turned or unturned) so the border keeps its width.
+        if let Some((c, cw)) = line {
             let pts: Vec<[f32; 2]> =
                 [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].iter().map(|p| turn(rotate_card(*p, [cx, cy], (rx, ry, rz)))).collect();
             pg.polygon(&pts, None, Some((c, cw)));
@@ -934,8 +935,11 @@ pub(super) fn painted_bounds(
         y1 = y1.max(ty1);
     }
     if !matches!(shp.kind, ShapeKind::Equation) && !shp.format.no_line && !matches!(shp.line, gridcraft_model::Color::Auto) {
-        let width = shp.format.stroke_width_pt().map_or((0.75 * k).max(0.25), |w| (w as f32 * scale).max(0.25));
-        let half = f64::from(width) / 2.0 / k.max(1e-6);
+        let line_kind = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
+        let width = shp.format.stroke_width_pt().map_or((if line_kind { 2.0 * k } else { 0.75 * k }).max(if line_kind { 0.3 } else { 0.25 }), |w| {
+            (w as f32 * scale).max(if line_kind { 0.3 } else { 0.25 })
+        });
+        let half = f64::from(width) / 2.0 / f64::from(k).max(1e-6);
         x0 -= half;
         y0 -= half;
         x1 += half;

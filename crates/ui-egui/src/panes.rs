@@ -678,10 +678,7 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
 /// committed value once the drag stops or focus leaves so one drag is one command and one undo.
 fn drag_commit_f32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::RangeInclusive<f32>, prefix: String, suffix: &str) -> Option<f32> {
     let mut v = ui.data_mut(|d| d.get_temp::<f32>(draft)).unwrap_or(stored);
-    // Include an imported out-of-range stored value in the widget range so focus/blur never
-    // clamps it without a user edit.
-    let lo = if stored.is_finite() { range.start().min(stored) } else { *range.start() };
-    let hi = if stored.is_finite() { range.end().max(stored) } else { *range.end() };
+    let (lo, hi) = drag_range_f32(stored, &range);
     let resp = ui
         .push_id(("drag_value", draft), |ui| {
             ui.add(egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).prefix(prefix).suffix(suffix))
@@ -689,11 +686,11 @@ fn drag_commit_f32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::R
         .inner;
     if resp.lost_focus() || resp.drag_stopped() {
         ui.data_mut(|d| d.remove::<f32>(draft));
-        if !crate::framework::escape_pressed(ui.ctx()) && v != stored { Some(v) } else { None }
+        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_f32(v, stored, &range) }
     } else if resp.changed() && !resp.has_focus() && !resp.dragged() {
         // An accessibility value change arrives without focus; commit it immediately.
         ui.data_mut(|d| d.remove::<f32>(draft));
-        if !crate::framework::escape_pressed(ui.ctx()) && v != stored { Some(v) } else { None }
+        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_f32(v, stored, &range) }
     } else {
         if resp.has_focus() || resp.dragged() {
             ui.data_mut(|d| d.insert_temp(draft, v));
@@ -703,21 +700,45 @@ fn drag_commit_f32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::R
 }
 
 /// The integer twin of [`drag_commit_f32`] for the camera rotation fields.
+/// The widget range: an imported out-of-range stored value is representable so focus/blur never
+/// clamps it without a user edit, while `commit_*` still clamps actual edits to the command range.
+fn drag_range_f32(stored: f32, range: &std::ops::RangeInclusive<f32>) -> (f32, f32) {
+    if stored.is_finite() { ((*range.start()).min(stored), (*range.end()).max(stored)) } else { (*range.start(), *range.end()) }
+}
+
+fn drag_range_i32(stored: i32, range: &std::ops::RangeInclusive<i32>) -> (i32, i32) {
+    ((*range.start()).min(stored), (*range.end()).max(stored))
+}
+
+fn commit_f32(v: f32, stored: f32, range: &std::ops::RangeInclusive<f32>) -> Option<f32> {
+    if v == stored {
+        return None;
+    }
+    let commit = v.clamp(*range.start(), *range.end());
+    (commit != stored).then_some(commit)
+}
+
+fn commit_i32(v: i32, stored: i32, range: &std::ops::RangeInclusive<i32>) -> Option<i32> {
+    if v == stored {
+        return None;
+    }
+    let commit = v.clamp(*range.start(), *range.end());
+    (commit != stored).then_some(commit)
+}
+
 fn drag_commit_i32(ui: &mut Ui, draft: egui::Id, stored: i32, range: std::ops::RangeInclusive<i32>, suffix: &str) -> Option<i32> {
     let mut v = ui.data_mut(|d| d.get_temp::<i32>(draft)).unwrap_or(stored);
-    // Keep an imported out-of-range value representable so focus/blur cannot clamp it.
-    let lo = range.start().min(stored);
-    let hi = range.end().max(stored);
+    let (lo, hi) = drag_range_i32(stored, &range);
     let resp = ui
         .push_id(("drag_value", draft), |ui| ui.add(egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).suffix(suffix)))
         .inner;
     if resp.lost_focus() || resp.drag_stopped() {
         ui.data_mut(|d| d.remove::<i32>(draft));
-        if !crate::framework::escape_pressed(ui.ctx()) && v != stored { Some(v) } else { None }
+        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_i32(v, stored, &range) }
     } else if resp.changed() && !resp.has_focus() && !resp.dragged() {
         // An accessibility value change arrives without focus; commit it immediately.
         ui.data_mut(|d| d.remove::<i32>(draft));
-        if !crate::framework::escape_pressed(ui.ctx()) && v != stored { Some(v) } else { None }
+        if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_i32(v, stored, &range) }
     } else {
         if resp.has_focus() || resp.dragged() {
             ui.data_mut(|d| d.insert_temp(draft, v));
@@ -806,25 +827,30 @@ mod tests {
         let ctx = egui::Context::default();
         let mut value = 600.0f32;
         let mut id = None;
+        let (lo, hi) = drag_range_f32(value, &(0.0..=400.0));
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            let r = ui.add(egui::DragValue::new(&mut value).range(0.0..=400.0).clamp_existing_to_range(false));
+            let r = ui.add(egui::DragValue::new(&mut value).range(lo..=hi).clamp_existing_to_range(false));
             id = Some(r.id);
             r.request_focus();
         });
         out.textures_delta.clear();
         let id = id.expect("the drag value has an id");
+        let (lo, hi) = drag_range_f32(value, &(0.0..=400.0));
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            ui.add(egui::DragValue::new(&mut value).range(0.0..=400.0).clamp_existing_to_range(false));
+            ui.add(egui::DragValue::new(&mut value).range(lo..=hi).clamp_existing_to_range(false));
         });
         out.textures_delta.clear();
         assert!(ctx.memory(|m| m.has_focus(id)), "the field takes focus");
         ctx.memory_mut(|m| m.request_focus(egui::Id::unique("another_widget")));
+        let (lo, hi) = drag_range_f32(value, &(0.0..=400.0));
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            ui.add(egui::DragValue::new(&mut value).range(0.0..=400.0).clamp_existing_to_range(false));
+            ui.add(egui::DragValue::new(&mut value).range(lo..=hi).clamp_existing_to_range(false));
         });
         out.textures_delta.clear();
         assert!(!ctx.memory(|m| m.has_focus(id)), "focus moved away");
         assert_eq!(value, 600.0, "the imported stored value is not clamped by focus or blur");
+        assert_eq!(commit_f32(599.0, 600.0, &(0.0..=400.0)), Some(400.0), "an edit is clamped to the command limit");
+        assert_eq!(commit_f32(600.0, 600.0, &(0.0..=400.0)), None, "an untouched imported value is preserved");
     }
 
     #[test]

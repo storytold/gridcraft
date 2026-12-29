@@ -101,6 +101,9 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
             let Ok(font) = skrifa::FontRef::from_index(bytes, index) else { continue };
             let Some(glyph_id) = font.charmap().map(glyph.ch) else { continue };
             mapped = true;
+            if glyph.ch.is_whitespace() {
+                break;
+            }
             let Some(outline) = font.outline_glyphs().get(glyph_id) else { continue };
             let settings = DrawSettings::unhinted(Size::new(glyph.size), LocationRef::new(&[]));
             let mut pen = ContourPen::new(glyph.origin);
@@ -149,37 +152,58 @@ pub(crate) fn outlines_with_budget(defs: &FontDefinitions, family: &FontFamily, 
     out
 }
 
+/// Outlines extracted for a hollow label, plus the glyph indices the bounded extraction omitted
+/// so the caller can draw a visible hollow placeholder without filling their interiors.
+pub(crate) struct HollowOutlines {
+    pub shapes: Vec<GlyphShape>,
+    pub omitted: Vec<usize>,
+}
+
 /// Extracts a hollow label's outlines with a bounded outline-only fallback for the tail when the
 /// primary shared budget is spent. Extracted shapes are retained, never replaced by filled text.
-pub(crate) fn outlines_hollow(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> Vec<GlyphShape> {
+pub(crate) fn outlines_hollow(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> HollowOutlines {
     let mut out = Vec::new();
+    let mut omitted = Vec::new();
     let mut primary = OutlineBudget::default();
     let mut fallback: Option<OutlineBudget> = None;
-    for glyph in glyphs {
+    for (idx, glyph) in glyphs.iter().enumerate() {
         let slice = std::slice::from_ref(glyph);
         if let Some(fb) = fallback.as_mut() {
+            let before = out.len();
             out.extend(outlines_with_budget(defs, family, slice, fb));
+            if out.len() == before && !glyph.ch.is_whitespace() {
+                omitted.push(idx);
+            }
             if fb.truncated() {
+                omitted.extend(idx + 1..glyphs.len());
                 break;
             }
             continue;
         }
         let before = out.len();
         out.extend(outlines_with_budget(defs, family, slice, &mut primary));
+        let produced = out.len() > before;
         if primary.truncated() {
             // Bounded outline-only fallback for the tail: its own fixed cap keeps hostile labels
             // from multiplying work while preserving every glyph of ordinary long labels.
-            let mut fb = OutlineBudget { glyph_limit: MAX_GLYPHS * 2, point_limit: MAX_TOTAL_POINTS * 2, ..OutlineBudget::default() };
-            if out.len() == before {
+            let mut fb = OutlineBudget { glyph_limit: MAX_GLYPHS * 2, point_limit: MAX_TOTAL_POINTS * 5, ..OutlineBudget::default() };
+            if !produced {
+                let before_fb = out.len();
                 out.extend(outlines_with_budget(defs, family, slice, &mut fb));
+                if out.len() == before_fb && !glyph.ch.is_whitespace() {
+                    omitted.push(idx);
+                }
             }
             if fb.truncated() {
+                omitted.extend(idx + 1..glyphs.len());
                 break;
             }
             fallback = Some(fb);
+        } else if !produced && !glyph.ch.is_whitespace() {
+            omitted.push(idx);
         }
     }
-    out
+    HollowOutlines { shapes: out, omitted }
 }
 
 /// Extracts a label's outlines through one shared budget, returning the successfully extracted
@@ -415,7 +439,13 @@ mod tests {
         let glyphs: Vec<Glyph> =
             (0..257).map(|i| Glyph { ch: 'A', origin: Pos2::new((i % 32) as f32 * 20.0, (i / 32) as f32 * 30.0), size: 24.0 }).collect();
         let shapes = outlines_hollow(&defs, &family, &glyphs);
-        assert_eq!(shapes.len(), 257, "the bounded fallback extracts the tail beyond the primary 256-glyph budget");
+        assert_eq!(shapes.shapes.len(), 257, "the bounded fallback extracts the tail beyond the primary 256-glyph budget");
+        assert!(shapes.omitted.is_empty());
+        let long: Vec<Glyph> =
+            (0..769).map(|i| Glyph { ch: 'A', origin: Pos2::new((i % 64) as f32 * 20.0, (i / 64) as f32 * 30.0), size: 24.0 }).collect();
+        let tail = outlines_hollow(&defs, &family, &long);
+        assert_eq!(tail.shapes.len() + tail.omitted.len(), 769, "every glyph is either outlined or reported for the hollow fallback");
+        assert!(!tail.omitted.is_empty(), "the bounded omitted-glyph fallback handles the tail");
     }
 
     #[test]

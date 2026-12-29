@@ -507,7 +507,8 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                 })
                 .collect();
             let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
-            let mut paths = crate::wordart_glyphs::outlines_hollow(&definitions, &text.font.family, &glyphs);
+            let extracted = crate::wordart_glyphs::outlines_hollow(&definitions, &text.font.family, &glyphs);
+            let mut paths = extracted.shapes;
             if let Some(rot) = rot {
                 crate::wordart_glyphs::rotate(&mut paths, r.center(), rot);
             }
@@ -519,6 +520,32 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                     let pts: Vec<Pos2> = contour.iter().map(|q| pos2(q[0], q[1])).collect();
                     target.add(PathShape::closed_line(pts, PathStroke::new(width, oc)));
                 }
+            }
+            for idx in extracted.omitted {
+                let Some(glyph) = glyphs.get(idx) else { continue };
+                if glyph.ch.is_whitespace() {
+                    continue;
+                }
+                let top = glyph.origin.y - glyph.size * 0.8;
+                let corners = [
+                    pos2(glyph.origin.x, top),
+                    pos2(glyph.origin.x + glyph.size * 0.55, top),
+                    pos2(glyph.origin.x + glyph.size * 0.55, top + glyph.size),
+                    pos2(glyph.origin.x, top + glyph.size),
+                ];
+                let center = [f64::from(r.center().x), f64::from(r.center().y)];
+                let pts: Vec<Pos2> = corners
+                    .iter()
+                    .map(|p| {
+                        let [x, y] = if let Some(rot) = rot {
+                            crate::wordart_glyphs::project([f64::from(p.x), f64::from(p.y)], center, rot)
+                        } else {
+                            [f64::from(p.x), f64::from(p.y)]
+                        };
+                        pos2(x as f32, y as f32)
+                    })
+                    .collect();
+                target.add(PathShape::closed_line(pts, PathStroke::new(width, oc)));
             }
         } else {
             let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
