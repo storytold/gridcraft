@@ -190,11 +190,13 @@ if has deb || has rpm; then
   export NFPM_NAME="gridcraft"
   export NFPM_BIN="gridcraft"
   export NFPM_CLI="gridcraft-cli"
+  export NFPM_APP_ID="$APP_ID"
   if [[ "$IS_NIGHTLY" = 1 ]]; then
     NIGHTLY_DESK_ID="$APP_ID.nightly-v1"
     export NFPM_NAME="gridcraft-nightly"
     export NFPM_BIN="gridcraft-nightly"
     export NFPM_CLI="gridcraft-nightly-cli"
+    export NFPM_APP_ID="$NIGHTLY_DESK_ID"
     NFPM_STAGE="$WORK/nfpm-root"
     rm -rf "$NFPM_STAGE"
     cp -R "$STAGE" "$NFPM_STAGE"
@@ -252,8 +254,12 @@ if has deb || has rpm; then
   DROP_LIB_ENTRY=
   # shellcheck disable=SC2016
   [[ -e "$NFPM_STAGE/usr/lib/gridcraft-nightly/gridcraft" ]] || DROP_LIB_ENTRY='\|^  - src: \${STAGE}/usr/lib/gridcraft-nightly/gridcraft|,+2d;'
+  # The nightly has no MIME package (it doesn't take over GridCraft's file types).
+  DROP_MIME=
   # shellcheck disable=SC2016
-  sed "${DROP_LIB_ENTRY}s|\${STAGE}|$NFPM_STAGE|g;s|\${NFPM_BIN}|$NFPM_BIN|g;s|\${NFPM_CLI}|$NFPM_CLI|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
+  [[ -f "$NFPM_STAGE/usr/share/mime/packages/$NFPM_APP_ID.xml" ]] || DROP_MIME='\|^  - src: \${STAGE}/usr/share/mime/packages/|,+1d;'
+  # shellcheck disable=SC2016
+  sed "${DROP_LIB_ENTRY}${DROP_MIME}s|\${STAGE}|$NFPM_STAGE|g;s|\${NFPM_BIN}|$NFPM_BIN|g;s|\${NFPM_CLI}|$NFPM_CLI|g;s|\${NFPM_APP_ID}|$NFPM_APP_ID|g;s|\${NFPM_NAME}|$NFPM_NAME|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
   for fmt in deb rpm; do
     if has "$fmt"; then (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p "$fmt" -t "$DIST/$BASENAME.$fmt"); fi
   done
