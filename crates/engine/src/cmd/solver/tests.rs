@@ -2484,6 +2484,30 @@ fn simplex_cleanup_ignores_linearisation_rounding_in_a_redundant_equality() {
 }
 
 #[test]
+fn simplex_cleanup_ignores_linearisation_rounding_beside_small_coefficients() {
+    // The same redundant pair with coefficients of 0.001 and 0.003: the rounding of the cell values
+    // (about 5e-12 in the A1 entry) is then several million times larger than the coefficients'
+    // size allows for, yet it is still rounding. A1 = 0 is optimal.
+    let mut s = s();
+    set(&mut s, &[("A1", "100000"), ("A2", "100000"), ("B1", "=A1*0.001+A2*0.7"), ("B2", "=A1*0.003+A2*2.1"), ("C1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "C1",
+                "goal": "min",
+                "variables": "A1:A2",
+                "constraints": ["B1 = 70100", "B2 = 210300"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!(n(&s, "A1").abs() < 1e-3, "{r}");
+    assert!((n(&s, "B1") - 70100.0).abs() < 1e-3, "{r}");
+}
+
+#[test]
 fn simplex_rejects_point_amplified_by_phase_one_cleanup() {
     // Phase I stops at x = 1 with small residuals that pass its row checks; cleanup then pivots
     // on the -1e-7 slack and moves x to 1.5, past x <= 1.

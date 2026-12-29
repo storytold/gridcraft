@@ -228,7 +228,9 @@ pub(super) fn violates_rows(normalized: &[(Vec<f64>, Sense, f64)], y: &[f64]) ->
         })
 }
 
-fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], budget: &mut u64) -> Result<(), Outcome> {
+/// `scale` is per normalized row the size of the cell value its coefficients were differenced from
+/// (the right side as given and as normalized, whichever is larger).
+fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], scale: &[f64], budget: &mut u64) -> Result<(), Outcome> {
     if tableau.artificial_cols == 0 {
         return Ok(());
     }
@@ -275,7 +277,7 @@ fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], budge
             .enumerate()
             .filter(|&(c, &v)| {
                 (residual.abs() <= EPS || (v > 0.0) == (residual > 0.0))
-                    && (v.abs() > EPS || (v.abs() > ROW_NOISE && !is_rounding(row, &input, &unit, c)))
+                    && (v.abs() > EPS || (v.abs() > ROW_NOISE && !is_rounding(row, &input, &unit, scale, c)))
             })
             .map(|(c, &v)| (c, v.abs()))
             .collect();
@@ -322,12 +324,17 @@ fn try_pivot(tableau: &mut Tableau, objective: &mut Vec<f64>, normalized: &[(Vec
 }
 
 /// Whether entry `j` of a tableau row is no more than the rounding left where input rows cancel,
-/// or in the linearisation that made them (a difference of two cell values, so its error is that
-/// of the values, far above elimination error). It is rounding when it is at most `EPS` times its
-/// terms. The row is `Σ_k m_k · input_k`, with `m_k` its entry in input row `k`'s unit column.
-fn is_rounding(row: &[f64], input: &[Vec<f64>], unit: &[usize], j: usize) -> bool {
-    let terms: f64 = unit.iter().zip(input).map(|(&u, from)| (row.get(u).copied().unwrap_or(0.0) * from.get(j).copied().unwrap_or(0.0)).abs()).sum();
-    row.get(j).is_none_or(|v| v.abs() <= EPS * terms)
+/// or in the linearisation that made them. The row is `Σ_k m_k · input_k`, with `m_k` its entry in
+/// input row `k`'s unit column. An input coefficient is a difference of two cell values, so it
+/// carries an error of a few units in the last place of that row's value, `scale_k`, however small
+/// the coefficient is; that error is added to the terms before `TERM_TOL` is applied.
+fn is_rounding(row: &[f64], input: &[Vec<f64>], unit: &[usize], scale: &[f64], j: usize) -> bool {
+    let mut terms = 0.0;
+    for ((&u, from), s) in unit.iter().zip(input).zip(scale) {
+        let m = row.get(u).copied().unwrap_or(0.0).abs();
+        terms += m * from.get(j).copied().unwrap_or(0.0).abs() + m * s;
+    }
+    row.get(j).is_none_or(|v| v.abs() <= TERM_TOL * terms)
 }
 
 /// The values of the decision columns at the tableau's current basis.
@@ -547,7 +554,9 @@ pub(super) fn solve_lp_tableau(
     let mut tableau = build_tableau(&normalized, ny, n_slack, n_art);
     // Each row's starting basic column is its unit column.
     let ident = tableau.basis.clone();
-    if let Err(outcome) = phase_one(&mut tableau, &normalized, budget) {
+    // The input rows come first in `normalized`, then the bound rows, which have no linearisation.
+    let scale: Vec<f64> = normalized.iter().enumerate().map(|(k, row)| row.2.abs().max(rows.get(k).map_or(0.0, |r| r.2.abs()))).collect();
+    if let Err(outcome) = phase_one(&mut tableau, &normalized, &scale, budget) {
         return (outcome, None);
     }
     let Tableau { rows: mut t, mut basis, width, decision_cols: ny, slack_cols: n_slack, .. } = tableau;
