@@ -438,14 +438,15 @@ fn download_with_callback(name: &str, bytes: &[u8], done: Option<Box<dyn FnOnce(
         let _ = js_sys::Reflect::set(&picker_opts, &JsValue::from_str("suggestedName"), &JsValue::from_str(name));
         let _ = js_sys::Reflect::set(&picker_opts, &JsValue::from_str("types"), &types_arr);
 
+        let mut done = done;
         let prom_val = picker_fn.call1(&window, &picker_opts).map_err(|e| {
-            if let Some(done) = done {
+            if let Some(done) = done.take() {
                 done(false);
             }
             js(e)
         })?;
         let prom: js_sys::Promise = prom_val.dyn_into().map_err(|_| {
-            if let Some(done) = done {
+            if let Some(done) = done.take() {
                 done(false);
             }
             "not a promise".to_string()
@@ -455,17 +456,16 @@ fn download_with_callback(name: &str, bytes: &[u8], done: Option<Box<dyn FnOnce(
         let name_owned = name.to_string();
         // Anything but the user cancelling (no user gesture, a denied permission, a failed write)
         // falls back to an ordinary download, so a save never fails silently.
-        let fallback = move |bytes: &[u8]| -> bool {
+        let fallback = move |bytes: &[u8]| {
             match web_sys::window() {
                 Some(w) => match trigger_anchor_download(&w, &name_owned, bytes) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        log::error!("download fallback failed: {e}");
-                        false
-                    }
+                    Ok(()) => log::info!("download fallback started; awaiting external confirmation"),
+                    Err(e) => log::error!("download fallback failed: {e}"),
                 },
-                None => false,
+                None => log::error!("download fallback failed: no window"),
             }
+            // An anchor click only starts a browser download; it does not confirm a saved file.
+            false
         };
         wasm_bindgen_futures::spawn_local(async move {
             let mut done = done;
@@ -502,7 +502,8 @@ fn download_with_callback(name: &str, bytes: &[u8], done: Option<Box<dyn FnOnce(
     match trigger_anchor_download(&window, name, bytes) {
         Ok(()) => {
             if let Some(done) = done {
-                done(true);
+                // An anchor click only starts a browser download, it does not confirm the file.
+                done(false);
             }
             Ok(())
         }

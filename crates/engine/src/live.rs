@@ -462,6 +462,8 @@ pub struct LiveClient {
     /// Next local recovery download request id, and the one waiting for host confirmation.
     next_download: u64,
     recovery_request: Option<u64>,
+    /// The workbook snapshot exported for the pending confirmation: (doc uid, revision, wb).
+    recovery_export: Option<(u64, u64, Arc<gridcraft_model::Workbook>)>,
     /// The local workbook has edits the room has not received.
     local_dirty: bool,
     /// The person (or Nextcloud) asked for a save: report its outcome to the shell.

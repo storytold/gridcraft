@@ -1271,6 +1271,36 @@ fn an_expired_edit_is_downloaded_instead_of_closed_away() {
 }
 
 #[test]
+fn a_delayed_recovery_confirmation_does_not_mark_newer_changes_saved() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A1", "unsaved before expiry");
+    w.drop_conn(ada, 4401);
+    w.settle();
+    let c = w.c(ada);
+    c.live.take_actions();
+    c.live.save_now(&mut c.s);
+    let request = c
+        .live
+        .take_actions()
+        .iter()
+        .find_map(|a| if let Action::Download { request, .. } = a { Some(*request) } else { None })
+        .expect("a download request");
+    // A chat change arrives after the workbook was exported for the local save.
+    let uid = c.live.doc.unwrap();
+    {
+        let d = c.s.docs.iter_mut().find(|d| d.uid == uid).unwrap();
+        let mut wb = (*d.wb).clone();
+        wb.chat = std::sync::Arc::new(gridcraft_model::Chat { cleared_at: Some(1_760_000_000_000), messages: vec![] });
+        d.wb = std::sync::Arc::new(wb);
+    }
+    c.live.download_finished(&mut c.s, request, true);
+    c.live.close(&mut c.s, true);
+    assert_eq!(c.live.phase(), Phase::Ended, "the newer chat edit keeps the close guard active");
+}
+
+#[test]
 fn a_cancelled_recovery_download_keeps_the_document_open() {
     let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
     let ada = w.add(config("ada", "edit", true));

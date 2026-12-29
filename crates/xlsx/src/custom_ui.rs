@@ -159,10 +159,13 @@ pub fn parse_buttons(bytes: &[u8]) -> Ribbon {
     let mut out = Ribbon::default();
     let Ok(root) = xml::parse(bytes) else { return out };
     let root_ns = scoped(&[], &root);
-    let tabs = root.path(&["ribbon", "tabs"]).map(|t| t.children.as_slice()).unwrap_or(&[]);
+    let ribbon_ns = root.path(&["ribbon"]).map(|r| scoped(&root_ns, r)).unwrap_or_else(|| root_ns.clone());
+    let tabs_el = root.path(&["ribbon", "tabs"]);
+    let tabs_ns = tabs_el.map(|t| scoped(&ribbon_ns, t)).unwrap_or_else(|| ribbon_ns.clone());
+    let tabs = tabs_el.map(|t| t.children.as_slice()).unwrap_or(&[]);
     for tab in tabs.iter().filter(|t| t.name == "tab").take(MAX_RIBBON_ITEMS) {
         if tab.flag("visible", true) {
-            let tab_ns = scoped(&root_ns, tab);
+            let tab_ns = scoped(&tabs_ns, tab);
             let mut t = RibbonTab {
                 id: control_id(tab, &tab_ns),
                 builtin: tab.attr("idMso").map(str::to_string),
@@ -303,5 +306,9 @@ mod idq_namespace_tests {
         assert_eq!(buttons[1].id, "{urn:two}run");
         assert_eq!((buttons[0].label.as_str(), buttons[1].label.as_str()), ("One", "Two"));
         assert_eq!((buttons[0].on_action.as_str(), buttons[1].on_action.as_str()), ("Macro1", "Macro2"));
+        // Declarations on the skipped ribbon/tabs ancestors are inherited (tabs overrides ribbon).
+        let nested = br#"<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui"><ribbon xmlns:x="urn:outer"><tabs xmlns:x="urn:inner"><tab id="t" label="T"><group id="g" label="G"><button idQ="x:run" label="N" onAction="M"/></group></tab></tabs></ribbon></customUI>"#;
+        let b = &parse_buttons(nested).tabs[0].groups[0].buttons[0];
+        assert_eq!(b.id, "{urn:inner}run", "nearest ancestor namespace wins");
     }
 }
