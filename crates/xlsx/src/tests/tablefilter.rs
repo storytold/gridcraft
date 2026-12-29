@@ -12,6 +12,7 @@ fn rr(a: &str) -> RangeRef {
 
 fn table(range: &str, cols: &[&str]) -> Table {
     Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "T".into(),
         range: rr(range),

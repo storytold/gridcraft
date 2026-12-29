@@ -84,9 +84,37 @@ pub struct XmlColumnPr {
     pub denormalized: bool,
 }
 
+/// A table's runtime-only identity: fresh whenever a table is created or read, never serialized,
+/// and ignored by equality so serialized forms still compare equal. Unlike the reusable numeric
+/// `Table::id`, a removed table's identity is never handed to a replacement.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TableUid(u64);
+
+static NEXT_TABLE_UID: AtomicU64 = AtomicU64::new(1);
+
+impl TableUid {
+    pub fn fresh() -> TableUid {
+        TableUid(NEXT_TABLE_UID.fetch_add(1, Ordering::Relaxed))
+    }
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl PartialEq for TableUid {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for TableUid {}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Table {
     pub id: u32,
+    /// Runtime identity; not saved and ignored by equality.
+    #[serde(skip)]
+    pub uid: TableUid,
     pub name: String,
     /// Whole table including header and totals rows.
     pub range: RangeRef,

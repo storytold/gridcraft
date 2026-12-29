@@ -121,7 +121,7 @@ enum SheetDefaultTarget {
     /// A range body qualified by the worksheet's current name.
     Range(String),
     /// A named table bound to the table it was when the dialog opened.
-    Table { id: u32, range: RangeRef, headers: Vec<String> },
+    Table { uid: u64, id: u32, range: RangeRef, headers: Vec<String> },
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -183,9 +183,12 @@ impl Dialog {
                 SheetDefaultTarget::Range(body) => {
                     format!("{}!{}", gridcraft_engine::formula::quote_sheet(&sh.name), body)
                 }
-                SheetDefaultTarget::Table { id, range, headers } => {
+                SheetDefaultTarget::Table { uid, id, range, headers } => {
                     let Some(table) = sh.tables.iter().find(|t| {
-                        t.id == *id && t.range == *range && t.columns.iter().map(|c| c.name.as_str()).eq(headers.iter().map(String::as_str))
+                        t.uid.get() == *uid
+                            && t.id == *id
+                            && t.range == *range
+                            && t.columns.iter().map(|c| c.name.as_str()).eq(headers.iter().map(String::as_str))
                     }) else {
                         return Err("The table this dialog listed is no longer the same: open Recommended PivotTables again.".into());
                     };
@@ -1514,7 +1517,12 @@ fn recommended_pivot_tables_dialog(app: &mut SheetApp) -> Option<Dialog> {
             key: "source",
             sheet: (doc.uid, sh.uid.get()),
             value: initial.to_string(),
-            target: SheetDefaultTarget::Table { id: table.id, range: table.range, headers: table.columns.iter().map(|c| c.name.clone()).collect() },
+            target: SheetDefaultTarget::Table {
+                uid: table.uid.get(),
+                id: table.id,
+                range: table.range,
+                headers: table.columns.iter().map(|c| c.name.clone()).collect(),
+            },
         })
     }) {
         d.sheet_defaults.push(def);

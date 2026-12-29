@@ -660,6 +660,27 @@ fn recommended_pivot_tables_bind_a_named_table_across_rename_and_reuse() {
     assert_eq!(source.as_deref(), Some("Original"), "the PivotTable follows the table the chooser listed, not the one that took its name");
 }
 
+/// A table removed and replaced at the same range with the same headers (and reused id) is not
+/// mistaken for the table the chooser listed.
+#[test]
+fn recommended_pivot_tables_reject_a_replacement_table_at_the_same_range() {
+    let mut h = harness();
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10], ["West", 20]]}));
+    run(&mut h, "insert.table", json!({"range": "A1:B3", "name": "Sales"}));
+    run(&mut h, "selection.set", json!({"cell": "A1"}));
+    tab(&mut h, "Insert");
+    click(&mut h, "PivotTable options");
+    click(&mut h, "Recommended PivotTables");
+    assert_eq!(h.state().dialog.as_ref().and_then(|d| d.values.get("source")).and_then(Json::as_str), Some("Sales"));
+    run(&mut h, "table.convertToRange", json!({"table": "Sales"}));
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["North", 90], ["South", 80]]}));
+    run(&mut h, "insert.table", json!({"range": "A1:B3", "name": "Sales"}));
+    let r = control(&mut h, "ui.dialog.confirm", json!({}));
+    assert_eq!(r["ok"], json!(false), "the replacement table is refused: {r}");
+    let pivots = h.state().session.active().map(|d| d.wb.sheets.iter().map(|s| s.pivots.len()).sum::<usize>()).unwrap_or(0);
+    assert_eq!(pivots, 0, "no PivotTable is built from the replacement table");
+}
+
 /// Recommended PivotTables pins its source by worksheet identity: renaming the source sheet and
 /// giving another sheet its old name must not build the PivotTable from the replacement's data.
 #[test]

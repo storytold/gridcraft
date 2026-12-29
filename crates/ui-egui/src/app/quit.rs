@@ -4,6 +4,17 @@ use gridcraft_engine::cmd::file::{SaveLosses, save_losses, xlsx_save_losses};
 use super::{AfterSave, Json, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetApp, json};
 
 impl SheetApp {
+    /// Quitting must wait until Record Actions stops: closing the recording workbook is refused by
+    /// the engine, and a Save Changes question answered with Don't Save would otherwise loop.
+    fn refuse_quit_while_recording(&mut self) -> bool {
+        if self.session.recording.is_some() {
+            self.message = Some(("Record Actions".into(), "Stop recording before quitting: a script belongs to one workbook.".into()));
+            true
+        } else {
+            false
+        }
+    }
+
     /// The root window was asked to close (the close button, Alt+F4, the OS quitting the app): whether it closes
     /// now. A running print job holds it. With a native window per workbook the close is that window's
     /// ([`crate::doc_windows`]) unless the app is quitting. Otherwise unsaved changes hold it while they are asked
@@ -28,6 +39,9 @@ impl SheetApp {
             crate::macro_editor::request_close(self, true);
             return CloseDecision::Hold;
         }
+        if self.refuse_quit_while_recording() {
+            return CloseDecision::Hold;
+        }
         if !self.session.documents().iter().any(|d| d.is_dirty()) {
             return CloseDecision::Close;
         }
@@ -44,6 +58,9 @@ impl SheetApp {
     /// Asks about the next unsaved workbook before quitting, in its window, or closes the app
     /// once none is left.
     pub(crate) fn continue_quit(&mut self, ctx: &egui::Context) {
+        if self.refuse_quit_while_recording() {
+            return;
+        }
         let dirty = self.session.documents().iter().find(|d| d.is_dirty()).map(|d| d.uid);
         match dirty.and_then(|uid| self.session.doc_window(uid)) {
             Some(window) => {
@@ -215,6 +232,9 @@ impl SheetApp {
     /// window; Cancel on any of them stops the quit. A draft its
     /// workbook refuses stops the quit too, with its window in front and the reason shown.
     pub fn request_quit(&mut self, ctx: &egui::Context) {
+        if self.refuse_quit_while_recording() {
+            return;
+        }
         while let Some(window) = self.parked_window_with_draft() {
             self.enter_window(window);
             if self.settle_drafts().is_err() {

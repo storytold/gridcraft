@@ -856,6 +856,7 @@ fn arrays_do_not_spill_in_tables() {
     // Excel: spilled array formulas aren't supported in tables.
     let mut t = T::new();
     t.wb.sheet_mut(0).unwrap().tables.push(gridcraft_model::Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Table1".into(),
         range: gridcraft_core::RangeRef::parse("B3:C6").unwrap(),
@@ -886,6 +887,7 @@ fn arrays_do_not_spill_in_tables() {
 fn one_value_array_in_a_table_is_not_a_spill() {
     // Excel shows a one-value dynamic-array result in a table column; two or more is #SPILL! (#2335).
     let table = |range: &str| gridcraft_model::Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Table1".into(),
         range: gridcraft_core::RangeRef::parse(range).unwrap(),
@@ -1747,6 +1749,7 @@ fn subtotal_skips_filtered_rows() {
     let crit = || vec![(0, FilterCriterion::Custom { a: (">".into(), "1".into()), b: None, and: false })];
     let sh = t.wb.sheet_mut(0).unwrap();
     sh.tables.push(gridcraft_model::Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Sales".into(),
         range: gridcraft_core::RangeRef::parse("A1:A7").unwrap(),

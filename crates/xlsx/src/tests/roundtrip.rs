@@ -357,6 +357,7 @@ fn sample() -> Workbook {
         group: None,
     });
     s.tables.push(Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Sales Table".into(),
         range: rr("P1:R5"),
@@ -1004,6 +1005,7 @@ fn writing_repairs_invalid_models() {
     // A table whose header cells disagree with its columns, with duplicate column names.
     s.set_value(at("A1"), Value::Number(1.0));
     s.tables.push(Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "1bad name".into(),
         range: rr("A1:C3"),
@@ -1842,6 +1844,7 @@ fn table_newline_column_and_backslash_name_survive() {
         xml: None,
     };
     s.tables.push(Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "\\_Prime.1".into(),
         range: rr("A1:B2"),
@@ -1885,6 +1888,7 @@ fn hidden_total_row_keeps_its_calculations() {
     let mut wb = Workbook::new();
     let s = wb.sheet_mut(0).unwrap();
     s.tables.push(Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Table1".into(),
         range: rr("A1:C3"),
@@ -1948,6 +1952,7 @@ fn header_and_totals_table_without_data_row_survives() {
     let mut wb = Workbook::new();
     let s = wb.sheet_mut(0).unwrap();
     s.tables.push(Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Table1".into(),
         range: rr("A1:B2"),
@@ -2271,6 +2276,7 @@ fn a_table_filter_criteria_survive_a_round_trip() {
         s.set_value(at(&format!("A{}", r + 1)), Value::text(v));
     }
     s.tables.push(Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Sales".into(),
         range: rr("A1:A4"),
@@ -2334,6 +2340,7 @@ fn a_partial_sheet_filter_is_not_folded_into_a_table() {
         xml: None,
     };
     s.tables.push(Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Sales".into(),
         range: rr("A1:B3"),

@@ -209,6 +209,7 @@ fn calculated_table_column_keeps_formula_and_cell_value() {
     sh.cells.set(at("A2"), Cell::value(Value::Number(3.0)));
     sh.cells.set(at("B2"), formula("A2*2", 6.0));
     sh.tables.push(Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Data".into(),
         range: range("A1:B2"),
@@ -267,6 +268,7 @@ fn this_row_references_are_written_in_long_form() {
     sh.cells.set(at("A2"), Cell::value(Value::Number(3.0)));
     sh.cells.set(at("B2"), formula("Data[@Input]*2", 6.0));
     sh.tables.push(Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Data".into(),
         range: range("A1:B2"),
@@ -468,6 +470,7 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
     let mut wb = Workbook::new();
     let sh = wb.sheet_mut(0).unwrap();
     sh.tables.push(Table {
+        uid: gridcraft_model::TableUid::fresh(),
         id: 1,
         name: "Data".into(),
         range: range("A1:B3"),

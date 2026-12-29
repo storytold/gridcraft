@@ -105,6 +105,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             names.push(n);
         }
         sh.tables.push(Table {
+            uid: gridcraft_model::TableUid::fresh(),
             id,
             name: name.clone(),
             range: r,

@@ -152,23 +152,30 @@ fn anchor_rect(sh: &Sheet, a: &Anchor) -> (f64, f64, f64, f64) {
 
 /// Half the outline's rendered width in sheet pixels: the stroke is centred on the frame and
 /// reaches past it by this much.
-pub(super) fn outline_extent(shp: &gridcraft_model::Shape) -> f64 {
+pub(super) fn outline_extent(shp: &gridcraft_model::Shape, scale: f32) -> f64 {
     // Lines and arrows stroke the fill/black fallback even with automatic line colour.
     let strokes_auto = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
     if shp.format.no_line || (shp.line == gridcraft_model::Color::Auto && !strokes_auto) {
         return 0.0;
     }
-    let width_px = shp.format.stroke_width_pt().map_or(0.75, |pt| pt / f64::from(super::PX_TO_PT));
+    let scale = if scale.is_finite() && scale > 0.0 { f64::from(scale) } else { 1.0 };
+    let width_px = if strokes_auto {
+        let k = f64::from(super::PX_TO_PT) * scale;
+        let page_width = shp.format.stroke_width_pt().map_or(k, |pt| pt * scale).max(0.3);
+        page_width / k
+    } else {
+        shp.format.stroke_width_pt().map_or(0.75, |pt| pt / f64::from(super::PX_TO_PT))
+    };
     width_px / 2.0
 }
 
 /// Printed bounds of a shape in sheet pixels: its rotated frame expanded by the centred outline.
-pub(super) fn shape_bounds(shp: &gridcraft_model::Shape, frame: (f64, f64, f64, f64), rtl: bool) -> (f64, f64, f64, f64) {
+pub(super) fn shape_bounds(shp: &gridcraft_model::Shape, frame: (f64, f64, f64, f64), rtl: bool, scale: f32) -> (f64, f64, f64, f64) {
     if shp.kind == ShapeKind::Equation {
         return frame;
     }
     let turned = rotated_bounds(frame, shp.rotation);
-    let extent = outline_extent(shp);
+    let extent = outline_extent(shp, scale);
     let mut bounds = if extent == 0.0 { turned } else { (turned.0 - extent, turned.1 - extent, turned.2 + 2.0 * extent, turned.3 + 2.0 * extent) };
     // An arrow's filled head reaches past the frame even after the centred outline is accounted
     // for, so include its rotated vertices in the bounds.
@@ -271,7 +278,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         let r = anchor_rect(sh, &shp.anchor);
         // A turned shape covers the box its rotation sweeps out, plus its centred outline: keep it
         // when any of that meets the page, and draw it in its frame.
-        let bounds = shape_bounds(shp, r, sh.right_to_left);
+        let bounds = shape_bounds(shp, r, sh.right_to_left, b.scale);
         if !visible(bounds) {
             continue;
         }

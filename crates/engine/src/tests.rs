@@ -6297,6 +6297,23 @@ fn a_protected_sheet_refuses_a_background_before_decoding_it() {
     assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty());
 }
 
+/// A valid JPEG with a trailing fill byte after its SOI marker is accepted as a background: the
+/// decoder reads its dimensions correctly where the lightweight header scanner does not.
+#[test]
+fn background_accepts_a_jpeg_with_an_soi_fill_byte() {
+    let mut s = s();
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 1, image::Rgb([60, 80, 100])))
+        .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+        .unwrap();
+    assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
+    jpeg.insert(2, 0xFF);
+    s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&jpeg)})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.images.len(), 1, "the JPEG is stored as the background");
+    assert_eq!(sh.background, Some(sh.images[0].id));
+}
+
 /// Replacing a sheet background retires a picture retained in passthrough so clearing the
 /// modeled replacement cannot bring the old imported background back.
 #[test]

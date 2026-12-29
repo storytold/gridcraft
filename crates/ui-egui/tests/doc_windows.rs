@@ -610,6 +610,23 @@ fn recording_refuses_closing_the_recording_workbook() {
 }
 
 #[test]
+fn recording_refuses_quit_before_asking_about_unsaved_workbooks() {
+    let mut desk = Desk::new(true);
+    desk.app.run("cell.set", json!({"cell": "A1", "input": "dirty"})).unwrap();
+    desk.app.run("automate.recordActions", json!({})).unwrap();
+    desk.frames(1);
+    let sent = desk.frame_with(|app, ctx| app.request_quit(ctx));
+    assert!(
+        desk.app.dialog.is_none(),
+        "no Save Changes question opens while recording: {:?}",
+        desk.app.dialog.as_ref().map(|d| d.name().to_string())
+    );
+    assert!(desk.app.message.is_some(), "the recording warning is shown");
+    assert!(!desk.app.allow_close, "the app stays open");
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "{sent:?}");
+}
+
+#[test]
 fn arrange_all_lays_out_the_native_windows_active_first() {
     let mut desk = Desk::new(true);
     let (w1, w2) = two_windows_on_one_workbook(&mut desk);

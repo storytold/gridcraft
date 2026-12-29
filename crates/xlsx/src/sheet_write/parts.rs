@@ -635,6 +635,7 @@ mod tests {
         let mut columns: Vec<TableColumn> = (0..10_000).map(|_| col("Total")).collect();
         columns[1] = col("total3");
         let t = Table {
+            uid: gridcraft_model::TableUid::fresh(),
             id: 1,
             name: "T".into(),
             range: RangeRef::parse("A1:NTP2").unwrap(),

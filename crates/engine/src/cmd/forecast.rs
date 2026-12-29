@@ -410,6 +410,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         }
         let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(end_row - 1, width - 1));
         sheet.tables.push(Table {
+            uid: gridcraft_model::TableUid::fresh(),
             id: table_id,
             name: table_name.clone(),
             range,

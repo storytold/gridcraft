@@ -185,7 +185,8 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         let frame = (x, y, s.anchor.width.max(0.0) as f64, s.anchor.height.max(0.0) as f64);
         // The PDF renderer ignores a rotation on an equation and draws no shape outline for it;
         // other shapes include their rotated frame and the centred half-stroke.
-        let turned = super::objects::shape_bounds(s, frame, sh.right_to_left);
+        let scale = (sh.print.scale.clamp(10, 400) as f32) / 100.0;
+        let turned = super::objects::shape_bounds(s, frame, sh.right_to_left, scale);
         let (x0, y0) = (turned.0, turned.1);
         let (x1, y1) = (turned.0 + turned.2, turned.1 + turned.3);
         let ar = RangeRef::new(CellRef::new(sh.row_at(y0), sh.col_at(x0)), CellRef::new(sh.row_at(y1), sh.col_at(x1)));
