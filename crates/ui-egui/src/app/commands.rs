@@ -10,7 +10,14 @@ impl SheetApp {
         // after the engine accepts it. Without a preset, the engine uses "bottom".
         let border_preset =
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
+        let saved_doc = matches!(id, "file.save" | "file.saveAs").then(|| self.session.active().map(|d| d.uid));
         let r = self.run_command(id, params);
+        if let Ok(result) = &r
+            && result.get("path").is_some()
+            && let Some(Some(uid)) = saved_doc
+        {
+            self.clear_autosave_hold_for(uid);
+        }
         if r.is_ok()
             && let Some(preset) = border_preset
         {

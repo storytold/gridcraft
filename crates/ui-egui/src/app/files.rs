@@ -254,17 +254,24 @@ impl SheetApp {
             || (message.starts_with("the workbook's data model ") && message.contains("so saving is refused"))
     }
 
+    /// Clears `uid`'s AutoSave holds and save-loss warnings after a successful save (including a
+    /// targeted save of a background workbook), keeping unrelated notices.
+    pub(super) fn clear_autosave_hold_for(&mut self, uid: u64) {
+        let held = self.held_losses.remove(&uid).is_some() | self.held_save_errors.remove(&uid).is_some();
+        if held {
+            self.clear_save_loss_notices(uid);
+        }
+        if self.session.active().is_some_and(|d| d.uid == uid) {
+            self.save_warning_dismissed = false;
+        }
+    }
+
     /// AutoSave's hold on the active workbook lasts while AutoSave is on and the workbook has
     /// changes whose loss wasn't agreed to. When it ends, so does its notice (another notice stays),
     /// and a later hold is said again.
     fn end_autosave_hold(&mut self) {
         let Some(uid) = self.session.active().map(|d| d.uid) else { return };
-        let held = self.held_losses.remove(&uid).is_some() | self.held_save_errors.remove(&uid).is_some();
-        if held {
-            // The hold belongs to the workbook, so its warning must clear in every window of
-            // that workbook, including the ones parked behind this one.
-            self.clear_save_loss_notices(uid);
-        }
+        self.clear_autosave_hold_for(uid);
         self.save_warning_dismissed = false;
     }
 
@@ -278,6 +285,31 @@ impl SheetApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_successful_manual_save_clears_the_autosave_hold_and_warning() {
+        let ctx = egui::Context::default();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        let dir = std::env::temp_dir().join(format!("gridcraft-autosave-manual-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocked = dir.join("blocked.xlsx");
+        std::fs::create_dir_all(&blocked).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        app.session.active_mut().unwrap().path = Some(blocked.to_string_lossy().into_owned());
+        app.grid.last_autosave = crate::monotonic_ms() - 3000.0;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        let uid = app.session.active().unwrap().uid;
+        assert!(app.held_save_errors.contains_key(&uid));
+        std::fs::remove_dir(&blocked).unwrap();
+        app.run("file.save", serde_json::json!({})).unwrap();
+        assert!(!app.held_save_errors.contains_key(&uid), "a successful manual save clears the stale autosave hold");
+        assert!(app.notice.as_ref().is_none_or(|n| !n.text.contains("AutoSave could not save")), "and its save-error warning: {:?}", app.notice);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn xlsx_budget_refusals_are_not_retried_without_an_edit() {

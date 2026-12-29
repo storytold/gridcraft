@@ -2242,6 +2242,31 @@ fn gradient_stop_cluster_keeps_its_colour_extreme_in_the_pdf() {
 }
 
 #[test]
+fn explicit_cf_off_flags_clear_inherited_font_flags_in_pdf_look() {
+    use gridcraft_model::style::DxfStated;
+    use gridcraft_model::{CfRule, CondFormat, Font, Style, Underline};
+    let mut wb = Workbook::new();
+    let base = Style { font: Font { bold: true, italic: true, strike: true, underline: Underline::Single, ..Font::default() }, ..Style::default() };
+    let sid = wb.styles.derive(StyleId::DEFAULT, |s| *s = base);
+    wb.sheet_mut(0).unwrap().set_style(CellRef::new(0, 0), sid);
+    let rule = Style {
+        font: Font { bold: false, italic: false, strike: false, underline: Underline::None, ..Font::default() },
+        dxf_stated: DxfStated { bold: true, italic: true, strike: true, underline: true, ..DxfStated::default() },
+        ..Style::default()
+    };
+    wb.sheet_mut(0).unwrap().cond_formats.push(CondFormat {
+        ranges: vec![RangeRef::parse("A1").unwrap()],
+        rule: CfRule::NoBlanks { style: Box::new(rule) },
+        priority: 1,
+        stop_if_true: false,
+    });
+    let mut cf = crate::cf::CfCache::new();
+    let lk = super::draw::cell_look(&wb, 0, wb.sheet(0).unwrap(), CellRef::new(0, 0), &mut cf);
+    assert!(!lk.style.font.bold && !lk.style.font.italic && !lk.style.font.strike, "explicit offs clear inherited on flags");
+    assert_eq!(lk.style.font.underline, Underline::None, "explicit underline none clears inherited single");
+}
+
+#[test]
 fn a_shared_gradient_plan_is_reused_within_one_pdf_export() {
     use gridcraft_model::{Fill, GradientKind, SharedGradient};
     let fill = Fill::gradient(

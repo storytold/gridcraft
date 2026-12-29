@@ -46,10 +46,24 @@ pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
         if st.font.color != Color::Auto {
             style.font.color = st.font.color;
         }
-        style.font.bold |= st.font.bold;
-        style.font.italic |= st.font.italic;
-        style.font.strike |= st.font.strike;
-        if st.font.underline != Underline::None {
+        if st.dxf_stated.bold {
+            style.font.bold = false;
+        } else {
+            style.font.bold |= st.font.bold;
+        }
+        if st.dxf_stated.italic {
+            style.font.italic = false;
+        } else {
+            style.font.italic |= st.font.italic;
+        }
+        if st.dxf_stated.strike {
+            style.font.strike = false;
+        } else {
+            style.font.strike |= st.font.strike;
+        }
+        if st.dxf_stated.underline {
+            style.font.underline = Underline::None;
+        } else if st.font.underline != Underline::None {
             style.font.underline = st.font.underline;
         }
         // In a differential style General means "not set" (#1163).
