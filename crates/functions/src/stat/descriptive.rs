@@ -345,7 +345,11 @@ pub(super) fn counta_impl(a: &[Arg]) -> f64 {
 }
 
 pub(super) fn countblank(a: &[Arg], _: C) -> R<Value> {
-    let v = &arg(a, 0)?.value;
+    let range = arg(a, 0)?;
+    let v = &range.value;
+    if !range.from_ref && matches!(v, Value::Error(CellError::Ref)) {
+        return Err(CellError::Ref);
+    }
     let blank = |x: &Value| matches!(x, Value::Empty) || matches!(x, Value::Text(t) if t.is_empty());
     let c = match v {
         Value::Array(arr) => arr.iter().filter(|x| blank(x)).count(),

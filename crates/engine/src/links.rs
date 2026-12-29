@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Hyperlink, Workbook};
+use gridcraft_model::{Color, Hyperlink, StyleId, Underline, Workbook};
 use serde_json::{Value as Json, json};
 
 use crate::{EngineError, Session, UiRequest};
@@ -326,6 +326,15 @@ const PROGRAMS: &[&str] = &[
     "wsc",
     "ws",
     "msh",
+    // Scriptlets and self-extracting files, internet and diagnostic settings, Linux installers.
+    "sct",
+    "sfx",
+    "ins",
+    "isp",
+    "diagcfg",
+    "diagpkg",
+    "deb",
+    "rpm",
 ];
 
 /// Whether the name has an extension that runs code when the system opens it ([`PROGRAMS`]).
@@ -446,6 +455,45 @@ fn leads_to_network(path: &Path, depth: u8) -> bool {
     })
 }
 
+/// The longest link target the XLSX reader keeps; a longer pasted address would lose its link on reopening.
+const MAX_PASTED_LINK_TARGET: usize = 8_192;
+
+/// Detect a whole, explicitly qualified web address in pasted text.
+pub(crate) fn is_pasted_web_address(text: &str) -> bool {
+    let Some((scheme, address)) = text.split_once("://") else { return false };
+    text.len() <= MAX_PASTED_LINK_TARGET
+        && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !address.starts_with('/')
+        && !text.contains('\\')
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url::Url::parse(text).is_ok_and(|address| address.has_host())
+}
+
+const HYPERLINK_COLOR: Color = Color::Theme(10, 0);
+const HYPERLINK_UNDERLINE: Underline = Underline::Single;
+
+pub(crate) fn hyperlink_style(wb: &mut Workbook, base: StyleId) -> StyleId {
+    wb.styles.derive(base, |style| {
+        style.font.color = HYPERLINK_COLOR;
+        style.font.underline = HYPERLINK_UNDERLINE;
+    })
+}
+
+pub(crate) fn remove_hyperlink_style(wb: &mut Workbook, base: StyleId, inherited: StyleId) -> StyleId {
+    let (color, underline) = {
+        let font = &wb.styles.get(inherited).font;
+        (font.color, font.underline)
+    };
+    wb.styles.derive(base, |style| {
+        if style.font.color == HYPERLINK_COLOR {
+            style.font.color = color;
+        }
+        if style.font.underline == HYPERLINK_UNDERLINE {
+            style.font.underline = underline;
+        }
+    })
+}
+
 /// The link of a cell: the one stored with it, or, for a cell whose formula is `HYPERLINK(target, …)`,
 /// the target that formula currently evaluates to. A scheme-less web address (`google.com`) is
 /// opened over `https`, as Excel does.
@@ -469,7 +517,7 @@ pub fn cell_link(wb: &Workbook, sheet: usize, at: CellRef) -> Option<Hyperlink> 
     let target = if looks_like_web_address(&target) && !internal_name { format!("https://{target}") } else { target };
     // a formula's bare file name (`notes.txt`) leaves the workbook; a name, table or reference stays
     let external = !internal_name && !matches!(classify_link(&target, true), LinkKind::Internal(_));
-    Some(Hyperlink { target, tooltip: None, external })
+    Some(Hyperlink { target, tooltip: None, external, auto_pasted: false })
 }
 
 fn looks_like_web_address(t: &str) -> bool {
@@ -494,6 +542,14 @@ fn looks_like_web_address(t: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_to_files_that_run_or_install_on_open_are_refused() {
+        for name in ["a.sct", "a.SFX", "a.ins", "a.isp", "a.diagcfg", "a.diagpkg", "a.deb", "a.rpm. "] {
+            let path = format!("C:/downloads/{name}");
+            assert!(matches!(classify(&path), LinkKind::Refused(_)), "{path}");
+        }
+    }
 
     #[test]
     fn only_http_https_and_mailto_leave_the_workbook() {
