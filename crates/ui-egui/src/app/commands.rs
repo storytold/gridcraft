@@ -115,10 +115,15 @@ impl SheetApp {
         {
             self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart));
         }
-        if id == "file.exportPdf"
-            && let Ok(r) = &r
-        {
-            self.deliver_pdf(r);
+        // A PDF is a print of the workbook whether it comes from exportPdf or a Save As to a
+        // `.pdf` path: apply the page-limit notice (and web download) at this shared boundary.
+        let pdf_result = match (&r, id) {
+            (Ok(result), "file.exportPdf") => result.get("truncated").is_some() || result.get("base64").is_some() || result.get("path").is_some(),
+            (Ok(result), "file.save" | "file.saveAs") => result.get("truncated").is_some() || result.get("base64").is_some(),
+            _ => false,
+        };
+        if pdf_result && let Ok(result) = &r {
+            self.deliver_pdf(result);
         }
         // The scan stopped at its cell allowance: say that some cells were not checked.
         if id == "data.circleInvalid"
@@ -558,7 +563,9 @@ impl SheetApp {
                             return;
                         }
                         match self.run("file.save", params) {
-                            Ok(result) => self.truncated_notice(&result, "export"),
+                            // The shared command boundary applies the PDF truncation notice, so
+                            // this picker path does not duplicate it.
+                            Ok(_) => {}
                             // A refused cell draft already put its message in `self.message`; keep
                             // its rule title rather than replacing it with a generic alert.
                             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
