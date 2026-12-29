@@ -3446,7 +3446,17 @@ impl<'a> Evaluator<'a> {
     fn set_operation_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
         let left = self.eval_table(args.first().ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
         let right = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("needs two tables"))?, ctx)?;
-        let row_key = |row: &[Scalar]| -> Vec<ScalarKey> { row.iter().map(|value| crate::value::folded_key(&ScalarKey::from(value))).collect() };
+        if left.columns.len() != right.columns.len() {
+            return Err(EvalError::new(format!("{name} needs two tables with the same number of columns")));
+        }
+        let row_key = |row: &[Scalar]| -> Vec<ScalarKey> {
+            row.iter()
+                .map(|value| match ScalarKey::from(value) {
+                    ScalarKey::String(text) => ScalarKey::String(text.to_lowercase()),
+                    key => key,
+                })
+                .collect()
+        };
         let right_keys: BTreeSet<Vec<ScalarKey>> = right.rows.iter().map(|row| row_key(row)).collect();
         let keep = name.eq_ignore_ascii_case("INTERSECT");
         let lineage = left.lineage;

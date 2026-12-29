@@ -745,6 +745,13 @@ mod inner {
         relative(number("BETA.DIST(-2, 1e15, 2, TRUE, -1e15, 0)"), 3.0 * (-2.0_f64).exp());
         close(number("BETA.DIST(0.9, 1, 1e308, TRUE)"), 1.0);
         relative(number("BETA.DIST(5e-324, 1, 1e308, TRUE, 0, 2)"), 2.470_328_229_206_233e-16);
+        let near = |actual: f64, expected: f64| {
+            assert!(expected > 0.0 && (actual / expected - 1.0).abs() < 1e-7, "expected {expected:e}, got {actual:e}");
+        };
+        near(number("BETA.DIST(3e-10, 0.3, 1e10, TRUE)"), 0.993_509_627_303_562_6);
+        near(number("BETA.DIST(3e-10, 0.3, 1e10, FALSE)"), 77_131_655.611_986_44);
+        near(number("BETA.DIST(1e-13, 0.7, 1e12, TRUE)"), 0.210_824_075_753_292_15);
+        near(number("BETA.DIST(1e-13, 0.7, 1e12, FALSE)"), 1_390_840_556_618.294_3);
     }
 
     #[test]

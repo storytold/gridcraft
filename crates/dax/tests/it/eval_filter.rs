@@ -4364,6 +4364,22 @@ mod inner {
         let except = parse_expression(r#"EXCEPT({"East"}, {"east"})"#).expect("parses");
         let bound = Binder::new(&model).bind_expression(&except).expect("binds");
         assert!(evaluator.evaluate_table(&bound).expect("except").rows.is_empty());
+        for source in [r#"EXCEPT(ROW("K", 2), ROW("K", 2.0))"#, r#"INTERSECT(ROW("K", 2), ROW("K", 2.0))"#] {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let rows = evaluator.evaluate_table(&bound).expect("numeric types remain distinct").rows;
+            if source.starts_with("EXCEPT") {
+                assert_eq!(rows, vec![vec![Scalar::Integer(2)]]);
+            } else {
+                assert!(rows.is_empty());
+            }
+        }
+        for source in [r#"INTERSECT({"East"}, ROW("K", "east", "X", 1))"#, r#"EXCEPT({"East"}, ROW("K", "east", "X", 1))"#] {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let error = evaluator.evaluate_table(&bound).expect_err("column counts must match");
+            assert!(error.message.contains("same number of columns"), "{}", error.message);
+        }
     }
 
     #[test]

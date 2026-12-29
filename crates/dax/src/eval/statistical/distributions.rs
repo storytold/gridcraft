@@ -1437,6 +1437,21 @@ fn ln_beta(a: f64, b: f64) -> f64 {
         let terms: f64 = (0..b as usize).map(|k| (a + k as f64).ln()).sum();
         return ln_gamma(b) - terms;
     }
+    // When one shape is small and the other is huge, factor the large gamma ratio with the
+    // Stirling correction so nearly equal log-gamma values never subtract.
+    let (small, big) = if a <= b { (a, b) } else { (b, a) };
+    if big >= 1.0e6 && small * 64.0 <= big {
+        let x = small / big;
+        let sum = big + small;
+        let inv_big = 1.0 / big;
+        let inv_sum = 1.0 / sum;
+        let inv_big3 = inv_big * inv_big * inv_big;
+        let inv_sum3 = inv_sum * inv_sum * inv_sum;
+        let inv_big5 = inv_big3 * inv_big * inv_big;
+        let inv_sum5 = inv_sum3 * inv_sum * inv_sum;
+        let correction = (inv_big - inv_sum) / 12.0 - (inv_big3 - inv_sum3) / 360.0 + (inv_big5 - inv_sum5) / 1260.0;
+        return ln_gamma(small) - big * ln1p_minus_x(x) - small * sum.ln() + 0.5 * x.ln_1p() + correction;
+    }
     // For large shapes both gamma arguments are huge; combine the Stirling expansions so the
     // leading terms do not cancel.
     let sum = a + b;
