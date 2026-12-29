@@ -474,14 +474,18 @@ impl std::fmt::Debug for DesktopArgs {
 /// The app uses the host's numeric conventions, not the translated interface language.
 /// `os_marks`: Windows and macOS report the user's own decimal and grouping marks. Elsewhere the
 /// only such overrides come from the C locale, which states no regional preference.
-fn grid_region(settings: &craft_i18n::Region, os_marks: bool) -> gridcraft_engine::core::Region {
+/// `date_pattern`: the system's short date (`dd.MM.y`), for a locale GridCraft's table lacks.
+fn grid_region(settings: &craft_i18n::Region, os_marks: bool, date_pattern: Option<&str>) -> gridcraft_engine::core::Region {
     use gridcraft_engine::core::region;
-    let base = region::lookup(&settings.numbers);
+    let mut base = *region::lookup(&settings.numbers);
+    if let Some(pattern) = date_pattern.filter(|_| region::find(&settings.numbers).is_none()) {
+        base = base.with_date_pattern(pattern);
+    }
     let (os_decimal, os_grouping) = if os_marks { (settings.decimal, settings.grouping) } else { (None, None) };
     // GridCraft's own table is authoritative for its regions (fr-CH writes 1'234.5 where CLDR has a
     // decimal comma). CLDR, as the other Craft apps use it, covers locales the table lacks.
     if os_decimal.is_none() && os_grouping.is_none() && region::find(&settings.numbers).is_some() {
-        return *base;
+        return base;
     }
     let defaults = craft_i18n::Region::from_tag(&settings.numbers);
     let format = craft_i18n::Format::new(&defaults, craft_i18n::Digits::Latin);
@@ -500,7 +504,23 @@ fn grid_region(settings: &craft_i18n::Region, os_marks: bool) -> gridcraft_engin
 
 fn system_grid_region() -> &'static gridcraft_engine::core::Region {
     static REGION: std::sync::OnceLock<gridcraft_engine::core::Region> = std::sync::OnceLock::new();
-    REGION.get_or_init(|| grid_region(&craft_i18n::Region::system(), cfg!(any(windows, target_vendor = "apple"))))
+    REGION.get_or_init(|| grid_region(&craft_i18n::Region::system(), cfg!(any(windows, target_vendor = "apple")), system_date_pattern().as_deref()))
+}
+
+/// The short date pattern of macOS's region setting. English (Kazakhstan) writes `dd.MM.y`, which
+/// the language alone doesn't tell. `craft_i18n::Region` carries the number marks only.
+#[cfg(target_os = "macos")]
+fn system_date_pattern() -> Option<String> {
+    use objc2_foundation::{NSDateFormatter, NSDateFormatterStyle};
+    let formatter = NSDateFormatter::new();
+    formatter.setDateStyle(NSDateFormatterStyle::ShortStyle);
+    formatter.setTimeStyle(NSDateFormatterStyle::NoStyle);
+    Some(formatter.dateFormat().to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_date_pattern() -> Option<String> {
+    None
 }
 
 fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Option<String>) -> DesktopArgs {
@@ -847,23 +867,46 @@ mod region_tests {
         let mut os = craft_i18n::Region::from_tag("en-US");
         os.decimal = Some(',');
         os.grouping = Some(Some('\u{202f}'));
-        let region = grid_region(&os, true);
+        let region = grid_region(&os, true, None);
         assert_eq!((region.tag, region.decimal, region.group), ("en-US", ',', '\u{202f}'));
         assert_eq!(parse_input_in("1\u{202f}234,50", DateSystem::D1900, &region).value, Value::Number(1234.5));
         os.grouping = Some(Some(','));
-        let region = grid_region(&os, true);
+        let region = grid_region(&os, true, None);
         assert_eq!(region.grouping, Grouping::None);
         assert_eq!(parse_input_in("1,234", DateSystem::D1900, &region).value, Value::Number(1.234));
+    }
+
+    /// English in Kazakhstan: no table entry, and macOS writes 29.12.2026 and 1,5.
+    #[test]
+    fn a_locale_the_table_lacks_reads_dates_in_the_order_the_system_writes_them() {
+        use gridcraft_engine::core::{date::DateSystem, parse::parse_input_in};
+        let mut os = craft_i18n::Region::from_tag("en-KZ");
+        os.decimal = Some(',');
+        os.grouping = Some(Some('\u{a0}'));
+        let typed = |region: &gridcraft_engine::core::Region, text: &str| parse_input_in(text, DateSystem::D1900, region).value;
+        let kz = grid_region(&os, true, Some("dd.MM.y"));
+        // Day 29 can only be a day; 5 December must not become 12 May.
+        assert_eq!(typed(&kz, "29.12.2026"), typed(&kz, "2026-12-29"));
+        assert_eq!(typed(&kz, "05.12.2026"), typed(&kz, "2026-12-05"));
+        assert_eq!(typed(&kz, "1,5"), gridcraft_engine::core::Value::Number(1.5));
+        // A pattern that is not a plain numeric date leaves the region as it was.
+        let plain = grid_region(&os, true, None);
+        for odd in ["", "d MMM y", "dd.MM", "d. M. y"] {
+            assert_eq!(grid_region(&os, true, Some(odd)).short_date, plain.short_date, "{odd}");
+        }
+        // The table stays authoritative for its own regions.
+        let us = craft_i18n::Region::from_tag("en-US");
+        assert_eq!(grid_region(&us, true, Some("dd.MM.y")).date_order, grid_region(&us, true, None).date_order);
     }
 
     #[test]
     fn locale_only_hosts_keep_the_table_and_treat_c_as_no_preference() {
         use gridcraft_engine::core::region::Grouping;
         // LC_NUMERIC=C states no preference: thousands stay grouped.
-        let c = grid_region(&craft_i18n::Region::from_tag("C"), false);
+        let c = grid_region(&craft_i18n::Region::from_tag("C"), false, None);
         assert_eq!((c.decimal, c.group, c.grouping), ('.', ',', Grouping::Thousands));
         // GridCraft's table writes Swiss French 1'234.5, as glibc does.
-        let ch = grid_region(&craft_i18n::Region::from_tag("fr-CH"), false);
+        let ch = grid_region(&craft_i18n::Region::from_tag("fr-CH"), false, None);
         assert_eq!((ch.decimal, ch.group), ('.', '\''));
     }
 

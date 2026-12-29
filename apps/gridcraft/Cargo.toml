@@ -70,6 +70,8 @@ fmv-macos-events = "=0.1.0"
 # winit); pinned exactly to the same versions.
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }
+# The system's short date pattern (`system_date_pattern`). Already in Cargo.lock through craft-i18n.
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSDateFormatter", "NSFormatter", "NSString"] }
 
 # tests/mac_menu_appkit.rs: reads AppKit's menu bar back. Already in Cargo.lock (muda, winit);
 # pinned exactly to the same versions.

@@ -36,7 +36,8 @@
 //!
 //! Regions this module doesn't list (`de-AT`, `es-MX`, `en-CA`…) resolve to the main region of
 //! their language through [`lookup`]; their own conventions (a Mexican decimal point) are not
-//! modelled.
+//! modelled here. The desktop app overlays the ones the system reports
+//! ([`Region::with_number_symbols`], [`Region::with_date_pattern`]).
 
 /// How digits are grouped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -742,6 +743,38 @@ impl Region {
         } else {
             self.grouping = Grouping::None;
         }
+        self
+    }
+
+    /// Overlay the order and separator of the system's short date pattern (`dd.MM.y`,
+    /// `y-MM-dd`), for a locale the table lacks. Years stay four digits, as in the table. A
+    /// pattern that isn't three numbers with one separator changes nothing.
+    pub fn with_date_pattern(mut self, pattern: &str) -> Self {
+        let Some(sep) = pattern.chars().find(|c| !c.is_ascii_alphabetic()) else { return self };
+        let mut parts = pattern.split(sep).map(|part| {
+            let letter = part.chars().next().filter(|&c| part.chars().all(|x| x == c));
+            // Three or more `M` name the month instead of numbering it.
+            letter.filter(|&c| c == 'y' || part.len() <= 2)
+        });
+        let parts = [parts.next(), parts.next(), parts.next(), parts.next()].map(Option::flatten);
+        let order = match parts {
+            [Some('d'), Some('M'), Some('y'), None] => DateOrder::Dmy,
+            [Some('M'), Some('d'), Some('y'), None] => DateOrder::Mdy,
+            [Some('y'), Some('M'), Some('d'), None] => DateOrder::Ymd,
+            _ => return self,
+        };
+        let (short_date, datetime) = match (order, sep) {
+            (order, sep) if (order, sep) == (self.date_order, self.date_sep) => return self,
+            (DateOrder::Dmy, '.') => ("dd.mm.yyyy", "dd.mm.yyyy hh:mm"),
+            (DateOrder::Dmy, '/') => ("dd/mm/yyyy", "dd/mm/yyyy hh:mm"),
+            (DateOrder::Dmy, '-') => ("dd-mm-yyyy", "dd-mm-yyyy hh:mm"),
+            (DateOrder::Mdy, '/') => ("m/d/yyyy", "m/d/yyyy h:mm"),
+            (DateOrder::Ymd, '-') => ("yyyy-mm-dd", "yyyy-mm-dd hh:mm"),
+            (DateOrder::Ymd, '/') => ("yyyy/mm/dd", "yyyy/mm/dd hh:mm"),
+            (DateOrder::Ymd, '.') => ("yyyy.mm.dd", "yyyy.mm.dd hh:mm"),
+            _ => return self,
+        };
+        (self.date_order, self.date_sep, self.short_date, self.datetime) = (order, sep, short_date, datetime);
         self
     }
 
