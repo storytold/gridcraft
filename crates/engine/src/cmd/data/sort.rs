@@ -120,13 +120,17 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
     if keys.len() > 64 {
         return Err(bad("data.sort", "too many sort levels (64 max)"));
     }
-    do_sort(
-        s,
-        sheet,
-        r,
-        keys,
-        SortOptions { header, by_cols, case, whole_rows: whole_rows || r.is_full_rows() || bool_param(p, "wholeRows").unwrap_or(false) },
-    )
+    let whole_rows = whole_rows || r.is_full_rows() || bool_param(p, "wholeRows").unwrap_or(false);
+    // Row geometry applies across the sheet, but only cells inside the requested range move.
+    if whole_rows
+        && !by_cols
+        && !r.is_full_rows()
+        && let Some(used) = sh.used_range()
+        && (r.start.col > used.start.col || r.end.col < used.end.col)
+    {
+        return Err(bad("data.sort", "`wholeRows` requires the range to include all used columns"));
+    }
+    do_sort(s, sheet, r, keys, SortOptions { header, by_cols, case, whole_rows })
 }
 
 fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, keys: Vec<SortKey>, options: SortOptions) -> Result<Json> {
@@ -384,5 +388,44 @@ pub(super) fn sort_key(v: &Value) -> (u8, i64, String) {
         Value::Bool(b) => (2, *b as i64, String::new()),
         Value::Empty => (9, 0, String::new()),
         _ => (3, 0, v.display()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, CellRef, EngineError, LineInfo, Session, Value, json};
+
+    #[test]
+    fn whole_row_sort_requires_both_edges_of_the_used_columns() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let values = json!([["Left", "Key", "Right"], ["b", 2, "two"], ["a", 1, "one"]]);
+        s.execute("range.setValues", json!({"range": "B1", "values": values})).unwrap();
+        {
+            let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+            sh.rows.insert(1, LineInfo { size: Some(36.0), custom: true, ..Default::default() });
+            sh.rows.insert(2, LineInfo { size: Some(18.0), custom: true, ..Default::default() });
+        }
+        let sort = |s: &mut Session, range: &str| {
+            s.execute("data.sort", json!({"range": range, "header": true, "wholeRows": true, "keys": [{"column": "C"}]}))
+        };
+        let record = |s: &Session, row| {
+            let sh = s.doc().unwrap().wb.active().unwrap();
+            ([1, 2, 3].map(|col| sh.value(CellRef::new(row, col))), sh.rows[&row].size)
+        };
+        let before = [1, 2].map(|row| record(&s, row));
+        let depth = s.doc().unwrap().undo.len();
+        for range in ["B1:C3", "C1:D3"] {
+            let error = sort(&mut s, range).unwrap_err();
+            assert!(matches!(error, EngineError::BadParams { cmd, msg } if cmd == "data.sort" && msg.contains("wholeRows")));
+            assert_eq!([1, 2].map(|row| record(&s, row)), before);
+            assert_eq!(s.doc().unwrap().undo.len(), depth);
+        }
+
+        sort(&mut s, "B1:D3").unwrap();
+        assert_eq!(record(&s, 1), ([Value::text("a"), Value::Number(1.0), Value::text("one")], Some(18.0)));
+        assert_eq!(record(&s, 2), ([Value::text("b"), Value::Number(2.0), Value::text("two")], Some(36.0)));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!([1, 2].map(|row| record(&s, row)), before);
     }
 }
