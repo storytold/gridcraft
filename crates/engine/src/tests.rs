@@ -9402,6 +9402,111 @@ fn rebase_missing_line_property_entry_keeps_only_the_peers_change() {
 }
 
 #[test]
+fn rebase_rollback_handles_identity_diffs_group_moves_mixed_deletes_and_sheets() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, StructOp};
+    let mut s = Session::new();
+    s.new_workbook();
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let op = |sheet: &str, sheet_uid: u64, at: u32, count: u32, insert: bool, move_to: Option<u32>| StructOp {
+        sheet: sheet.into(),
+        sheet_uid,
+        axis: Axis::Rows,
+        at,
+        count,
+        insert,
+        move_to,
+    };
+    let run = |ops: Vec<StructOp>| {
+        let mut g = OpenGroup {
+            id: 1,
+            doc: 7,
+            label: "G".into(),
+            start: 0,
+            wb: snap.clone(),
+            selection: Default::default(),
+            redo: vec![],
+            recorded: None,
+            struct_ops: 0,
+            local_struct: ops.clone(),
+            rollback_struct: ops,
+        };
+        crate::rebase_rollback_struct(&mut g, &snap.sheets, &[]);
+        g.rollback_struct
+    };
+    assert_eq!(run(vec![op(&name, uid, 0, 1, true, None)]), vec![op(&name, uid, 0, 1, true, None)], "a missing line diff is identity");
+    assert_eq!(
+        run(vec![op(&name, uid, 0, 1, true, None), op(&name, uid, 0, 1, false, Some(2))]),
+        vec![op(&name, uid, 2, 1, true, None)],
+        "moving a group-created line only regenerates its final insert, without the historical move"
+    );
+    assert_eq!(
+        run(vec![op(&name, uid, 0, 1, true, None), op(&name, uid, 0, 2, false, None)]),
+        vec![op(&name, uid, 0, 1, false, None)],
+        "a mixed deletion retains only the snapshot-owned row it removed"
+    );
+    let two = run(vec![op("S1", 11, 0, 1, true, None), op("S2", 22, 0, 1, true, None)]);
+    assert_eq!(two, vec![op("S1", 11, 0, 1, true, None), op("S2", 22, 0, 1, true, None)], "inserted rows are tracked per sheet");
+}
+
+#[test]
+fn rebase_maps_peer_cell_edit_after_group_insert_and_merges_collections() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, StructOp};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let mut old = (*snap).clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        let mut cell = sh.cells.get(CellRef::new(0, 0)).cloned().unwrap();
+        cell.value = Value::Number(10.0);
+        let _ = sh.cells.remove(CellRef::new(0, 0));
+        sh.cells.set(CellRef::new(1, 0), cell);
+    }
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let mut cell = sh.cells.get(CellRef::new(1, 0)).cloned().unwrap();
+        cell.value = Value::Number(20.0);
+        sh.cells.set(CellRef::new(1, 0), cell);
+    }
+    let ins = StructOp { sheet: name.clone(), sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![ins.clone()],
+        rollback_struct: vec![ins.clone()],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    assert_eq!(groups[0].rollback_struct, vec![ins]);
+    assert_eq!(groups[0].wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(20.0), "peer edit on the moved cell lands back on L");
+
+    let mut tables = vec![1u32];
+    crate::merge_keyed(&mut tables, &[], &[2u32], |x| *x);
+    assert_eq!(tables, vec![1, 2], "a group deletion and a peer addition both survive");
+    let mut comments = BTreeMap::from([(1u32, "old")]);
+    crate::merge_map(&mut comments, &BTreeMap::new(), &BTreeMap::from([(2u32, "new")]));
+    assert_eq!(comments.get(&1), Some(&"old"));
+    assert_eq!(comments.get(&2), Some(&"new"));
+}
+
+#[test]
 fn rebase_keeps_snapshot_value_when_a_peer_formats_a_cleared_cell() {
     use crate::OpenGroup;
     use gridcraft_model::{Cell, Style};

@@ -714,25 +714,27 @@ fn segs_insert(segs: &mut Vec<LineSeg>, at: u32, count: u32, group: bool, limit:
     normalize_segs(segs);
 }
 
-fn segs_delete(segs: &mut Vec<LineSeg>, at: u32, count: u32) -> bool {
+fn segs_delete(segs: &mut Vec<LineSeg>, at: u32, count: u32) -> u32 {
     let start = split_segs(segs, at);
     let end = split_segs(segs, at.saturating_add(count));
-    let removed_snapshot = segs[start..end].iter().any(|s| !s.group);
+    let removed_snapshot: u32 = segs[start..end].iter().filter(|s| !s.group).map(|s| s.len).sum();
     segs.drain(start..end);
     normalize_segs(segs);
     removed_snapshot
 }
 
-fn segs_move(segs: &mut Vec<LineSeg>, at: u32, count: u32, to: u32) {
+fn segs_move(segs: &mut Vec<LineSeg>, at: u32, count: u32, to: u32) -> bool {
     let start = split_segs(segs, at);
     let end = split_segs(segs, at.saturating_add(count));
     let block: Vec<LineSeg> = segs.drain(start..end).collect();
+    let moved_snapshot = block.iter().any(|s| !s.group);
     let len: u32 = segs.iter().map(|s| s.len).sum();
     let i = split_segs(segs, to.min(len));
     for (k, seg) in block.into_iter().enumerate() {
         segs.insert(i + k, seg);
     }
     normalize_segs(segs);
+    moved_snapshot
 }
 
 fn group_insert_runs(
@@ -740,13 +742,16 @@ fn group_insert_runs(
     diff: Option<&gridcraft_collab::LineDiff>,
     template: &gridcraft_collab::StructOp,
 ) -> Vec<gridcraft_collab::StructOp> {
-    let Some(diff) = diff else { return Vec::new() };
     let mut positions = Vec::new();
     let mut pos = 0u32;
     for seg in segs {
         if seg.group {
             for k in 0..seg.len {
-                if let Some(n) = pos.checked_add(k).and_then(|p| diff.map(p)) {
+                let mapped = match diff {
+                    Some(d) => pos.checked_add(k).and_then(|p| d.map(p)),
+                    None => pos.checked_add(k),
+                };
+                if let Some(n) = mapped {
                     positions.push(n);
                 }
             }
@@ -770,45 +775,76 @@ fn group_insert_runs(
     out
 }
 
+#[derive(Clone)]
+struct ReplayTrack {
+    segs: Vec<LineSeg>,
+    template: gridcraft_collab::StructOp,
+}
+
+impl ReplayTrack {
+    fn same_sheet_axis(&self, op: &gridcraft_collab::StructOp) -> bool {
+        self.template.axis == op.axis
+            && if op.sheet_uid != 0 {
+                self.template.sheet_uid == op.sheet_uid
+            } else {
+                self.template.sheet_uid == 0 && self.template.sheet == op.sheet
+            }
+    }
+}
+
 /// Keeps a group's published structural ops in the replica's current coordinates after a remote
-/// line change. The group's historical ops are replayed symbolically so later local edits are
-/// composed before the remote mapping; surviving inserted lines become forward inserts per
-/// contiguous new-coordinate run (their inverses delete only the group's own lines), and deletes
-/// of snapshot lines keep their inverse. Deletes of the group's own inserted lines are dropped.
+/// line change. The group's historical ops are replayed symbolically per sheet and axis so later
+/// local edits are composed before the remote mapping; surviving inserted lines become forward
+/// inserts per contiguous new-coordinate run (their inverses delete only the group's own lines),
+/// deletes keep only the snapshot-owned rows they removed, and moves that only move group-created
+/// lines are dropped. A missing line diff is the identity mapping.
 fn rebase_rollback_struct(g: &mut OpenGroup, old_sheets: &[Arc<gridcraft_model::Sheet>], line_changes: &[gridcraft_collab::SheetLineChange]) {
     let old_rollback = std::mem::take(&mut g.rollback_struct);
-    let mut row_segs = vec![LineSeg { len: gridcraft_core::MAX_ROWS, group: false }];
-    let mut col_segs = vec![LineSeg { len: gridcraft_core::MAX_COLS, group: false }];
-    let mut kept = Vec::new();
-    for op in &old_rollback {
-        let is_rows = op.axis == gridcraft_collab::Axis::Rows;
-        let limit = if is_rows { gridcraft_core::MAX_ROWS } else { gridcraft_core::MAX_COLS };
-        let segs = if is_rows { &mut row_segs } else { &mut col_segs };
-        if let Some(to) = op.move_to {
-            segs_move(segs, op.at, op.count, to);
-            kept.push(op.clone());
-            continue;
-        }
-        if op.insert {
-            segs_insert(segs, op.at, op.count, true, limit);
-            continue;
-        }
-        if !segs_delete(segs, op.at, op.count) {
-            // The group deleted its own inserted line(s): their removal is already reflected in
-            // the surviving inserted runs below.
-            continue;
-        }
-        kept.push(op.clone());
-    }
-    let mut adjusted = Vec::new();
-    for mut op in kept {
-        let diff = line_changes
+    let line_diff = |op: &gridcraft_collab::StructOp| -> Option<&gridcraft_collab::LineDiff> {
+        line_changes
             .iter()
             .find(|c| if op.sheet_uid != 0 { c.uid == op.sheet_uid } else { old_sheets.iter().any(|s| s.name == op.sheet && s.uid.get() == c.uid) })
             .map(|c| match op.axis {
                 gridcraft_collab::Axis::Rows => &c.rows,
                 gridcraft_collab::Axis::Cols => &c.cols,
-            });
+            })
+    };
+    let mut tracks: Vec<ReplayTrack> = Vec::new();
+    let mut kept = Vec::new();
+    for op in &old_rollback {
+        let is_rows = op.axis == gridcraft_collab::Axis::Rows;
+        let limit = if is_rows { gridcraft_core::MAX_ROWS } else { gridcraft_core::MAX_COLS };
+        let idx = match tracks.iter().position(|t| t.same_sheet_axis(op)) {
+            Some(i) => i,
+            None => {
+                tracks.push(ReplayTrack { segs: vec![LineSeg { len: limit, group: false }], template: op.clone() });
+                tracks.len() - 1
+            }
+        };
+        let track = &mut tracks[idx];
+        if let Some(to) = op.move_to {
+            if segs_move(&mut track.segs, op.at, op.count, to) {
+                kept.push(op.clone());
+            }
+            continue;
+        }
+        if op.insert {
+            segs_insert(&mut track.segs, op.at, op.count, true, limit);
+            continue;
+        }
+        let removed = segs_delete(&mut track.segs, op.at, op.count);
+        if removed == 0 {
+            // The group deleted its own inserted line(s): their removal is already reflected in
+            // the surviving inserted runs below.
+            continue;
+        }
+        let mut kept_op = op.clone();
+        kept_op.count = removed;
+        kept.push(kept_op);
+    }
+    let mut adjusted = Vec::new();
+    for mut op in kept {
+        let diff = line_diff(&op);
         if let Some(diff) = diff {
             if let Some(to) = op.move_to {
                 if let Some(at) = diff.map(op.at) {
@@ -823,21 +859,9 @@ fn rebase_rollback_struct(g: &mut OpenGroup, old_sheets: &[Arc<gridcraft_model::
         }
         adjusted.push(op);
     }
-    for is_rows in [true, false] {
-        let axis = if is_rows { gridcraft_collab::Axis::Rows } else { gridcraft_collab::Axis::Cols };
-        let Some(template) = old_rollback.iter().find(|o| o.axis == axis) else { continue };
-        let segs = if is_rows { &row_segs } else { &col_segs };
-        let diff = line_changes
-            .iter()
-            .find(|c| {
-                if template.sheet_uid != 0 {
-                    c.uid == template.sheet_uid
-                } else {
-                    old_sheets.iter().any(|s| s.name == template.sheet && s.uid.get() == c.uid)
-                }
-            })
-            .map(|c| if is_rows { &c.rows } else { &c.cols });
-        adjusted.extend(group_insert_runs(segs, diff, template));
+    for track in tracks {
+        let diff = line_diff(&track.template);
+        adjusted.extend(group_insert_runs(&track.segs, diff, &track.template));
     }
     g.rollback_struct = adjusted;
 }
@@ -924,6 +948,8 @@ fn rebase_open_groups(
                 None
             };
             let os_eff = os_mapped.as_ref().unwrap_or(os.as_ref());
+            let local_struct = g.local_struct.clone();
+            let rollback_struct = g.rollback_struct.clone();
             // A formula's cached result is not content the group owns: comparing cells without it
             // avoids copying the group's own formula back into the rollback snapshot. Styles are
             // compared by their contents through the old and new tables before interning.
@@ -952,8 +978,6 @@ fn rebase_open_groups(
                     })
                 })
                 .collect();
-            let local_struct = g.local_struct.clone();
-            let rollback_struct = g.rollback_struct.clone();
             let (sheets, styles) = (&mut wb.sheets, &mut wb.styles);
             let target = Arc::make_mut(&mut sheets[ti]);
             if let Some(c) = change {
@@ -985,7 +1009,10 @@ fn rebase_open_groups(
             rebase_sheet_properties(target, os_eff, ns, &old.styles, &new.styles, styles);
             target.name = ns.name.clone();
             for (c, ns_cell, style_changed) in changes {
-                merge_rebased_cell(target, c, os_eff.cells.get(c), ns_cell.as_ref(), style_changed);
+                let rows = apply_local_struct(&rollback_struct, os.uid.get(), &os.name, gridcraft_collab::Axis::Rows, c.row, true);
+                let cols = apply_local_struct(&rollback_struct, os.uid.get(), &os.name, gridcraft_collab::Axis::Cols, c.col, true);
+                let (Some(row), Some(col)) = (rows, cols) else { continue };
+                merge_rebased_cell(target, CellRef::new(row, col), os_eff.cells.get(c), ns_cell.as_ref(), style_changed);
             }
         }
         // Capture the snapshot's defined names and the sheet uid each scope points at before any
@@ -1174,6 +1201,84 @@ fn merge_line_map(
     }
 }
 
+fn merge_map<K: Ord + Clone, V: Clone + PartialEq>(
+    target: &mut std::collections::BTreeMap<K, V>,
+    old: &std::collections::BTreeMap<K, V>,
+    new: &std::collections::BTreeMap<K, V>,
+) {
+    for (k, o) in old {
+        match new.get(k) {
+            None => {
+                target.remove(k);
+            }
+            Some(n) if n != o => {
+                target.insert(k.clone(), n.clone());
+            }
+            _ => {}
+        }
+    }
+    for (k, n) in new {
+        if !old.contains_key(k) {
+            target.insert(k.clone(), n.clone());
+        }
+    }
+}
+
+fn merge_keyed<T: Clone + PartialEq, K: PartialEq>(target: &mut Vec<T>, old: &[T], new: &[T], key: impl Fn(&T) -> K) {
+    for o in old {
+        let k = key(o);
+        match new.iter().find(|n| key(n) == k) {
+            None => {
+                if let Some(i) = target.iter().position(|t| key(t) == k) {
+                    target.remove(i);
+                }
+            }
+            Some(n) if n != o => {
+                if let Some(t) = target.iter_mut().find(|t| key(t) == k) {
+                    *t = n.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+    for n in new {
+        let k = key(n);
+        if old.iter().any(|o| key(o) == k) {
+            continue;
+        }
+        if let Some(t) = target.iter_mut().find(|t| key(t) == k) {
+            *t = n.clone();
+        } else {
+            target.push(n.clone());
+        }
+    }
+}
+
+fn merge_collection_eq<T: PartialEq + Clone>(target: &mut Vec<T>, old: &[T], new: &[T]) {
+    for o in old {
+        if !new.contains(o)
+            && let Some(i) = target.iter().position(|t| t == o)
+        {
+            target.remove(i);
+        }
+    }
+    for (i, n) in new.iter().enumerate() {
+        if old.contains(n) {
+            continue;
+        }
+        if let Some(o) = old.get(i)
+            && !new.contains(o)
+            && let Some(t) = target.iter_mut().find(|t| *t == o)
+        {
+            *t = n.clone();
+            continue;
+        }
+        if !target.contains(n) {
+            target.push(n.clone());
+        }
+    }
+}
+
 fn merge_prop<T: PartialEq + Clone>(target: &mut T, old: &T, new: &T) {
     if old != new {
         *target = new.clone();
@@ -1206,22 +1311,22 @@ fn rebase_sheet_properties(
     merge_prop(&mut target.view, &os.view, &ns.view);
     merge_prop(&mut target.view_active, &os.view_active, &ns.view_active);
     merge_prop(&mut target.view_top_left, &os.view_top_left, &ns.view_top_left);
-    merge_prop(&mut target.merges, &os.merges, &ns.merges);
+    merge_keyed(&mut target.merges, &os.merges, &ns.merges, |m| *m);
     merge_prop(&mut target.protection, &os.protection, &ns.protection);
-    merge_prop(&mut target.cond_formats, &os.cond_formats, &ns.cond_formats);
-    merge_prop(&mut target.validations, &os.validations, &ns.validations);
-    merge_prop(&mut target.tables, &os.tables, &ns.tables);
-    merge_prop(&mut target.comments, &os.comments, &ns.comments);
-    merge_prop(&mut target.hyperlinks, &os.hyperlinks, &ns.hyperlinks);
-    merge_prop(&mut target.cell_pictures, &os.cell_pictures, &ns.cell_pictures);
-    merge_prop(&mut target.charts, &os.charts, &ns.charts);
-    merge_prop(&mut target.images, &os.images, &ns.images);
-    merge_prop(&mut target.shapes, &os.shapes, &ns.shapes);
-    merge_prop(&mut target.sparklines, &os.sparklines, &ns.sparklines);
-    merge_prop(&mut target.slicers, &os.slicers, &ns.slicers);
-    merge_prop(&mut target.controls, &os.controls, &ns.controls);
-    merge_prop(&mut target.pivots, &os.pivots, &ns.pivots);
-    merge_prop(&mut target.edit_ranges, &os.edit_ranges, &ns.edit_ranges);
+    merge_keyed(&mut target.cond_formats, &os.cond_formats, &ns.cond_formats, |c| c.priority);
+    merge_keyed(&mut target.validations, &os.validations, &ns.validations, |v| v.ranges.clone());
+    merge_keyed(&mut target.tables, &os.tables, &ns.tables, |t| t.id);
+    merge_map(&mut target.comments, &os.comments, &ns.comments);
+    merge_map(&mut target.hyperlinks, &os.hyperlinks, &ns.hyperlinks);
+    merge_map(&mut target.cell_pictures, &os.cell_pictures, &ns.cell_pictures);
+    merge_keyed(&mut target.charts, &os.charts, &ns.charts, |c| c.id);
+    merge_keyed(&mut target.images, &os.images, &ns.images, |i| i.id);
+    merge_keyed(&mut target.shapes, &os.shapes, &ns.shapes, |s| s.id);
+    merge_keyed(&mut target.sparklines, &os.sparklines, &ns.sparklines, |s| s.cell);
+    merge_keyed(&mut target.slicers, &os.slicers, &ns.slicers, |s| s.id);
+    merge_collection_eq(&mut target.controls, &os.controls, &ns.controls);
+    merge_collection_eq(&mut target.pivots, &os.pivots, &ns.pivots);
+    merge_collection_eq(&mut target.edit_ranges, &os.edit_ranges, &ns.edit_ranges);
     merge_prop(&mut target.autofilter, &os.autofilter, &ns.autofilter);
     merge_line_map(&mut target.cols, &os.cols, &ns.cols, old_styles, new_styles, to);
     merge_line_map(&mut target.rows, &os.rows, &ns.rows, old_styles, new_styles, to);
