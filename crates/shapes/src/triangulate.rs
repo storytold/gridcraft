@@ -88,6 +88,10 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
         let hinge = rightmost(&points, &ring);
         let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps, &rings) else { continue };
         let h = ring.iter().position(|&v| v == hinge).unwrap_or(0);
+        // Several holes can bridge to the same contour vertex; insert each slit in the angular
+        // sector at that vertex where its hinge direction belongs, so slits around a shared vertex
+        // stay radially ordered instead of nesting across each other.
+        let at = insertion_position(&points, &outline, outline[at], points[hinge], at);
         let back = outline[at];
         // The ring walked from its hinge and back to it, then the slit back onto the outline vertex
         // it started from: the joined outline bounds the ring on one side and nothing at all on the
@@ -99,6 +103,28 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
         outline.splice(at + 1..at + 1, stitched);
     }
     ear_clip(&points, &outline, true).unwrap_or_else(|| fan(&outline))
+}
+
+/// Chooses which occurrence of `target` in `outline` should receive the slit toward `hinge`.
+/// Existing stitched holes split the interior angle at `target` into sectors, one per occurrence;
+/// the new slit belongs in the sector that contains its direction. Falls back to `fallback`.
+fn insertion_position(points: &[[f32; 2]], outline: &[usize], target: usize, hinge: [f32; 2], fallback: usize) -> usize {
+    let n = outline.len();
+    let angle = |q: [f32; 2], p: [f32; 2]| (p[1] - q[1]).atan2(p[0] - q[0]);
+    for (pos, &v) in outline.iter().enumerate() {
+        if v != target {
+            continue;
+        }
+        let q = points[v];
+        let next = points[outline[(pos + 1) % n]];
+        let prev = points[outline[(pos + n - 1) % n]];
+        let delta = |a: f32, b: f32| (b - a).rem_euclid(std::f32::consts::TAU);
+        let sector = delta(angle(q, next), angle(q, prev));
+        if delta(angle(q, next), angle(q, hinge)) <= sector + 1e-5 {
+            return pos;
+        }
+    }
+    fallback
 }
 
 /// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
@@ -565,6 +591,19 @@ mod tests {
         let tris = region_indices(&outer, &holes);
         let filled = area(&points, &tris);
         assert!((filled - 8_000.0).abs() < 1e-3, "filled {filled}, expected 10500 minus the 2500 hole");
+    }
+
+    #[test]
+    fn tiny_holes_in_a_square_tile_without_a_fan_fallback() {
+        let outer = [[0.0f32, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let first = [[15.0f32, 5.0], [16.0, 5.0], [16.0, 6.0], [15.0, 6.0]];
+        let second = [[65.0f32, 15.0], [76.0, 15.0], [76.0, 16.0], [65.0, 16.0]];
+        for holes in [[&first[..], &second[..]], [&second[..], &first[..]]] {
+            let points = joined(&outer, &holes);
+            let tris = region_indices(&outer, &holes);
+            let filled = area(&points, &tris);
+            assert!((filled - 9_988.0).abs() < 1e-3, "filled {filled}, expected 10000 minus 1 and 11");
+        }
     }
 
     #[test]
