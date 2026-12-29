@@ -26,16 +26,17 @@ mod font_setup;
 pub use font_fallback::symbol_face_installed;
 #[cfg(test)]
 use font_fallback::{
-    PREFERRED_ARABIC, arabic, cjk_han_japanese, cjk_han_simplified, cjk_hangul, fallback_faces, hebrew, lao, load_faces, preferred_file,
-    symbols_more, thai,
+    Indic, PREFERRED_ARABIC, arabic, cjk_han_japanese, cjk_han_simplified, cjk_hangul, fallback_faces, hebrew, indic, lao, load_faces,
+    preferred_file, symbols_more, thai,
 };
 #[cfg(all(test, unix, not(target_os = "macos")))]
 use font_fallback::{covers_arabic, fontconfig_arabic, parse_fc_match};
 use font_setup::pick;
 pub use font_setup::{
-    CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, CraftFont, HanOrder, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, UI, UI_BOLD, available_text,
-    cell_family, cell_text_width, chinese_font_loaded, craft_font_scripts, craft_fonts_cover, craft_fonts_loaded, craft_fonts_required,
-    font_definitions, font_definitions_for_language, font_definitions_with, pinned_font_definitions, symbol_fallback, ui_bold, ui_font,
+    CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, CraftFont, HanOrder, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, SERVED_FONTS, ServedFace, UI,
+    UI_BOLD, available_text, cell_family, cell_text_width, chinese_font_loaded, craft_embedded_faces, craft_font_scripts, craft_fonts_cover,
+    craft_fonts_loaded, craft_fonts_required, font_definitions, font_definitions_for_language, font_definitions_with, pinned_font_definitions,
+    symbol_fallback, ui_bold, ui_font,
 };
 #[cfg(test)]
 use font_setup::{candidates, craft_font_faces, font_definitions_impl, try_load};
@@ -61,6 +62,8 @@ pub struct Tokens {
     /// Behind the pages in Page Layout view.
     pub desk: Color32,
     pub gridline: Color32,
+    /// Normal view's dashed page breaks, drawn on the sheet.
+    pub page_break: Color32,
     pub header_bg: Color32,
     pub header_text: Color32,
     pub header_line: Color32,
@@ -234,6 +237,7 @@ impl Tokens {
             grid_bg: pick(dark, Color32::WHITE, Color32::BLACK),
             desk: pick(dark, Color32::from_rgb(0xDE, 0xDE, 0xDE), Color32::from_rgb(0x3A, 0x3A, 0x3A)),
             gridline: pick(dark, rgb(0xE1E1E1), rgb(0x383838)),
+            page_break: pick(dark, rgb(0x616161), rgb(0xA0A0A0)),
             header_bg: pick(dark, Color32::from_rgb(0xF8, 0xF8, 0xF8), Color32::from_rgb(0x30, 0x30, 0x30)),
             header_text: pick(dark, Color32::from_rgb(0x42, 0x42, 0x42), Color32::from_rgb(0xCC, 0xCC, 0xCC)),
             header_line: pick(dark, Color32::from_rgb(0xD6, 0xD6, 0xD6), Color32::from_rgb(0x45, 0x45, 0x45)),
@@ -298,6 +302,12 @@ impl Tokens {
     /// Select the palette matching the active egui context theme.
     pub fn get(ctx: &egui::Context) -> Tokens {
         if ctx.global_style().visuals.dark_mode { Tokens::dark() } else { Tokens::light() }
+    }
+
+    /// The ring around a focused control on a popup or menu surface. The sheet's own focus colour
+    /// is too dim on the dark popup (2.5:1), so this follows the theme's accent instead.
+    pub fn popup_focus_ring(&self) -> Color32 {
+        self.accent
     }
 
     /// One colour of the category palette.
@@ -427,6 +437,7 @@ mod contrast_tests {
             add(&format!("code {name} on input"), c, t.input_bg, TEXT);
         }
         // On the sheet.
+        add("error check corner", t.error_check_green, t.grid_bg, GLYPH);
         add("cell text", t.cell_text, t.grid_bg, TEXT);
         for (i, c) in t.sheet_ref_colors.iter().enumerate() {
             add(&format!("sheet reference {i}"), *c, t.grid_bg, TEXT);
@@ -440,6 +451,9 @@ mod contrast_tests {
         add("slider fill on sheet", t.sheet_fill, t.grid_bg, GLYPH);
         add("slider fill on track", t.sheet_fill, t.sheet_track, GLYPH);
         add("control focus ring on sheet", t.sheet_focus, t.grid_bg, GLYPH);
+        for (name, bg) in [("menu", t.menu_bg), ("hover", t.hover), ("pressed", t.pressed)] {
+            add(&format!("popup control focus ring on {name}"), t.popup_focus_ring(), bg, GLYPH);
+        }
         add("recording dot on ribbon", t.recording, t.ribbon, GLYPH);
         add("recording dot on status bar", t.recording, t.status_bar, GLYPH);
         for (name, c) in [
@@ -469,11 +483,11 @@ mod contrast_tests {
     #[test]
     fn token_pairs_meet_wcag_contrast_in_both_themes() {
         let mut failures = Vec::new();
-        for t in [Tokens::light(), Tokens::dark()] {
+        for (theme, t) in [("light", Tokens::light()), ("dark", Tokens::dark())] {
             for (name, fg, bg, min) in pairs(&t) {
                 let ratio = contrast(fg, bg);
                 if ratio < min {
-                    failures.push(format!("{} theme: {name} is {ratio:.2}:1, needs {min}:1", if t.dark { "dark" } else { "light" }));
+                    failures.push(format!("{theme} theme: {name} is {ratio:.2}:1, needs {min}:1"));
                 }
             }
         }

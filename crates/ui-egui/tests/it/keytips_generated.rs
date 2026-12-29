@@ -1665,7 +1665,7 @@ fn keytip_mb_() {
 fn keytip_mc_() {
     let mut h = harness(blank());
     sequence(&mut h, "MC", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "formulas.createFromSelection"), "MC must journal formulas.createFromSelection");
+    assert!(h.state().dialog.is_some(), "MC must open the createFromSelection dialog");
 }
 
 #[test]
@@ -2091,6 +2091,16 @@ fn keytip_apn_() {
     let mut h = harness(blank());
     sequence(&mut h, "APN", false);
     assert_eq!(h.state().keytips.prefix(), Some("APN"), "APN must stay armed waiting for more input");
+}
+
+#[test]
+fn keytip_apnc_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "APNC", false);
+    assert!(
+        h.state().message.as_ref().is_some_and(|(_, m)| m.contains("clipboard")),
+        "APNC must open From Clipboard, which says there is no clipboard here"
+    );
 }
 
 #[test]
@@ -3086,7 +3096,7 @@ fn keytip_q_() {
 
 #[test]
 fn generated_test_count_matches_the_table() {
-    const EXPECTED: usize = 413;
+    const EXPECTED: usize = 414;
     assert_eq!(gridcraft_ui_egui::keytips::keytip_table::SEQUENCES.len(), EXPECTED);
 }
 
