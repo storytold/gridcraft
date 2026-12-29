@@ -298,6 +298,7 @@ impl Session {
             anchor: source.anchor,
             line: source.line,
             model_name: recognizer.model_name(),
+            journal_params: p.clone(),
         })
     }
 
@@ -335,7 +336,9 @@ impl Session {
         }
         const SENT: &str = " (the handwriting was sent to the local recognizer)";
         // One undo step: removing the ink and inserting the equation undo together.
-        self.grouped("Ink to Math", |s| commit_ink_math(s, CMD, job.ink_id, job.anchor, job.line, latex, &job.model_name, SENT))
+        let result = self.grouped("Ink to Math", |s| commit_ink_math(s, CMD, job.ink_id, job.anchor, job.line, latex, &job.model_name, SENT))?;
+        self.journal_from_host(CMD, &job.journal_params);
+        Ok(result)
     }
 }
 

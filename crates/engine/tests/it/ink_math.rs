@@ -64,6 +64,7 @@ fn draw_ink(session: &mut Session) -> u32 {
 fn a_prepared_job_is_refused_after_its_sheet_is_replaced() {
     let mut session = workbook();
     session.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    session.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
     let id = draw_ink(&mut session);
     install_fake(&mut session, "x + y");
     let job = session.prepare_ink_math(&json!({"id": id})).unwrap();

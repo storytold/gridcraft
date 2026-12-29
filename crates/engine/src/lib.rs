@@ -751,6 +751,15 @@ impl Session {
         }
     }
 
+    /// Records a command completed by a host worker (an asynchronous UI conversion) in the
+    /// journal, respecting a dry-run pause and the journal caps.
+    pub fn journal_from_host(&mut self, id: &str, params: &Json) {
+        if self.journal_paused == 0 {
+            self.push_journal(id, cmd::journal_params(params));
+            recent::note(&mut self.prefs.recent_functions, id, params);
+        }
+    }
+
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
     /// keeps pointing at the same entry (the steps the trim dropped are lost).
     fn push_journal(&mut self, id: &str, params: Json) {

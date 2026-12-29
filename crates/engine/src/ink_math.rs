@@ -10,6 +10,8 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value as Json;
+
 use crate::Session;
 
 /// Environment variable a headless caller (CLI, MCP) uses to name the models root folder
@@ -58,6 +60,8 @@ pub struct InkMathJob {
     pub(crate) anchor: gridcraft_model::Anchor,
     pub(crate) line: gridcraft_model::Color,
     pub(crate) model_name: String,
+    /// The invocation parameters kept for the journal entry added after a successful apply.
+    pub(crate) journal_params: Json,
 }
 
 impl InkMathJob {

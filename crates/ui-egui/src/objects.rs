@@ -282,6 +282,11 @@ mod tests {
         assert_eq!(shapes.len(), 1);
         assert_eq!(shapes[0].kind, ShapeKind::Equation);
         assert_eq!(shapes[0].text, "x + y");
+        assert!(
+            app.session.journal.iter().any(|(id, params)| id == "draw.inkToMath" && params["id"] == json!(ink)),
+            "the asynchronous conversion is journaled: {:?}",
+            app.session.journal
+        );
         assert!(app.selected_object.is_none(), "the removed ink is pruned from the object selection");
         app.session.execute("edit.undo", json!({})).unwrap();
         let shapes = sheet_shapes(&app);
