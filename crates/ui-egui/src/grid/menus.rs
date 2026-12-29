@@ -52,43 +52,82 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             }
             ui.separator();
             ui.label(egui::RichText::new("Filter").strong());
-            let mut checks = app.grid.filter_checks.clone().unwrap_or_else(|| gridcraft_engine::cmd::data::filter_choices(&wb, si, col));
-            // A search narrows the list; Select All and Apply then only cover the matches.
+            let mut checks = match app.grid.filter_checks.clone() {
+                Some(checks) => checks,
+                None => {
+                    let has_criterion = wb.sheet(si).and_then(|s| s.autofilter.as_ref()).is_some_and(|af| {
+                        col >= af.range.start.col && col <= af.range.end.col && af.criteria.iter().any(|(o, _)| *o == col - af.range.start.col)
+                    });
+                    app.grid.filter_narrow_search = !has_criterion;
+                    app.grid.filter_edited_search = None;
+                    gridcraft_engine::cmd::data::filter_choices(&wb, si, col)
+                }
+            };
+            // A search narrows the visible list; on an unfiltered column without cross-search edits,
+            // Apply also narrows to the search matches, while active or accumulated selections persist.
             let mut search = app.grid.filter_search.clone();
             let field = ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search").desired_width(f32::INFINITY));
             if !was_open {
                 field.request_focus();
             }
             let needle = search.trim().to_lowercase();
+            if app.grid.filter_narrow_search
+                && let Some(edited_in) = &app.grid.filter_edited_search
+                && *edited_in != needle
+            {
+                app.grid.filter_narrow_search = false;
+                app.grid.filter_edited_search = None;
+            }
             let matches = |v: &str| needle.is_empty() || v.to_lowercase().contains(&needle);
+            let mut edited = false;
             let all = checks.iter().filter(|c| matches(&c.label)).all(|c| c.checked);
             let mut all_new = all;
             let label = if needle.is_empty() { "(Select All)" } else { "(Select All Search Results)" };
             if ui.checkbox(&mut all_new, label).changed() {
                 for c in checks.iter_mut().filter(|c| matches(&c.label)) {
-                    c.checked = all_new;
+                    if c.checked != all_new {
+                        c.checked = all_new;
+                        edited = true;
+                    }
                 }
             }
             // Full width: shrunk to the longest value, the scroll bar sat mid-menu and the wheel only
             // worked over the values themselves (#432).
             egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                 for c in checks.iter_mut().filter(|c| matches(&c.label)) {
-                    ui.checkbox(&mut c.checked, c.label.as_str());
+                    if ui.checkbox(&mut c.checked, c.label.as_str()).changed() {
+                        edited = true;
+                    }
                 }
             });
+            if edited && app.grid.filter_narrow_search {
+                if needle.is_empty() {
+                    app.grid.filter_narrow_search = false;
+                    app.grid.filter_edited_search = None;
+                } else if checks.iter().all(|c| c.checked) {
+                    app.grid.filter_edited_search = None;
+                } else {
+                    app.grid.filter_edited_search = Some(needle.clone());
+                }
+            }
             app.grid.filter_checks = Some(checks.clone());
             app.grid.filter_search.clone_from(&search);
-            let visible_checks: Vec<gridcraft_engine::cmd::data::FilterChoice> = checks
-                .iter()
-                .cloned()
-                .map(|mut c| {
-                    c.checked &= matches(&c.label);
-                    c
-                })
-                .collect();
+            let narrow = app.grid.filter_narrow_search && !needle.is_empty();
+            let visible_checks: Vec<gridcraft_engine::cmd::data::FilterChoice> = if narrow {
+                checks
+                    .iter()
+                    .cloned()
+                    .map(|mut c| {
+                        c.checked &= matches(&c.label);
+                        c
+                    })
+                    .collect()
+            } else {
+                checks.clone()
+            };
             ui.separator();
             ui.horizontal(|ui| {
-                let clear = ui.button("Clear Filter");
+                let clear = ui.button(crate::i18n::current(ui.ctx()).tr("Clear Filter"));
                 if clear.clicked() {
                     let _ = app.run("data.filterBy", json!({"column": col_to_letters(col), "clear": true}));
                     close = true;
@@ -99,8 +138,10 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 app.grid.filter_buttons = vec![ascending.id, descending.id, clear.id, apply.id];
                 if apply.clicked() || (enter && any) {
                     let mut merged = gridcraft_engine::cmd::data::filter_choices_selection(&wb, si, col, &visible_checks);
-                    for c in &mut merged {
-                        c.checked &= matches(&c.label);
+                    if narrow {
+                        for c in &mut merged {
+                            c.checked &= matches(&c.label);
+                        }
                     }
                     let active_checks: Vec<_> = merged.iter().map(|c| (c, c.checked)).collect();
                     let p = gridcraft_engine::cmd::data::filter_choices_params(&col_to_letters(col), &active_checks);
@@ -111,10 +152,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
         });
     });
     if close || popup_dismissed(&response.response, was_open) {
-        app.grid.filter_checks = None;
-        app.grid.filter_search.clear();
-        app.grid.filter_buttons.clear();
-        app.grid.filter_menu = None;
+        app.grid.close_filter_menu();
     }
 }
 
@@ -132,6 +170,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             let mut items: Vec<(&str, &str)> = vec![
                 ("Cut", "edit.cut"),
                 ("Copy", "edit.copy"),
+                ("Copy as Markdown Table", "edit.copyMarkdown"),
                 ("Paste", "edit.paste"),
                 ("Paste Special…", "ui:pasteSpecial"),
                 ("Paste Data…", "ui:pasteData"),
@@ -215,7 +254,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                                 app.run_or_alert("data.filterBy", params);
                             }
                         }
-                        "edit.copy" | "edit.cut" => {
+                        "edit.copy" | "edit.cut" | "edit.copyMarkdown" => {
                             app.copy_to_clipboard(ui.ctx(), id);
                         }
                         "edit.paste" => app.paste_from_clipboard(),
@@ -525,6 +564,7 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
                     ("Cut", "edit.cut"),
                     ("Copy", "edit.copy"),
                     ("Paste", "edit.paste"),
+                    ("Paste Special…", "ui:pasteSpecial"),
                     ("-", ""),
                     ("Header Menu|Insert", "home.insertRows"),
                     ("Delete", "home.deleteRows"),
@@ -542,6 +582,7 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
                     ("Cut", "edit.cut"),
                     ("Copy", "edit.copy"),
                     ("Paste", "edit.paste"),
+                    ("Paste Special…", "ui:pasteSpecial"),
                     ("-", ""),
                     ("Header Menu|Insert", "home.insertColumns"),
                     ("Delete", "home.deleteColumns"),
@@ -557,7 +598,7 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
                 ]
             };
             if let Some(item) = insert_copied {
-                items.insert(5, item);
+                items.insert(6, item);
             }
             let lang = crate::i18n::current(ui.ctx());
             for (label, id) in items {
@@ -568,6 +609,7 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
                 if ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(180.0, 20.0))).clicked() {
                     close = true;
                     match id {
+                        "ui:pasteSpecial" => app.open_dialog("pasteSpecial", json!({})),
                         "ui:insertPaste" => app.open_dialog("insertPaste", json!({})),
                         "ui:rowHeight" => app.open_dialog("rowHeight", json!({})),
                         "ui:formatCells" => app.open_dialog("formatCells", json!({})),

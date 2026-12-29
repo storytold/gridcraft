@@ -1,6 +1,6 @@
 use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
-use super::text::{PAD_PX, empty_for_overflow, font_for};
+use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
 use super::{
     Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
     Visibility, Workbook, bad, bool_param, split_sheet, str_param,
@@ -75,6 +75,10 @@ pub struct PrintOptions {
     /// Areas of the active sheet to print instead of its print area, in order (Print Selection).
     pub ranges: Vec<RangeRef>,
     pub fit_to_page: Option<bool>,
+    /// The page range (File › Print's Pages … to …): 1-based page numbers counted over the
+    /// whole job in sheet order. `None` = from the first page, to the last.
+    pub from: Option<usize>,
+    pub to: Option<usize>,
 }
 
 impl PrintOptions {
@@ -90,7 +94,37 @@ impl PrintOptions {
                 ranges.push(RangeRef::parse(split_sheet(part.trim()).1.trim()).ok_or_else(|| bad(cmd, format!("not a range: `{r}`")))?);
             }
         }
-        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage") })
+        let (from, to) = (page_param(p, "from", cmd)?, page_param(p, "to", cmd)?);
+        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage"), from, to })
+    }
+
+    /// The first and last page that print out of a job of `total` pages (1-based, inclusive),
+    /// as Excel measures them: `from` after the last page is an error (nothing to print), `to`
+    /// past the last page stops at the last page, and `from` greater than `to` prints the pages
+    /// between them (3 to 2 prints pages 2 and 3).
+    pub(super) fn page_span(&self, total: usize, cmd: &str) -> Result<(usize, usize)> {
+        let span = craft_pages::range::print_page_span(total, self.from, self.to).map_err(|first| {
+            let pages = if total == 1 { "1 page".to_string() } else { format!("{total} pages") };
+            bad(cmd, format!("nothing to print: the job has {pages} and the page range starts at page {first}"))
+        })?;
+        Ok((span.start + 1, span.end))
+    }
+}
+
+/// A page-number param (`from`, `to`): a whole number from 1, as a number or as text. Absent,
+/// `null` or empty text means no bound.
+fn page_param(p: &Json, key: &str, cmd: &str) -> Result<Option<usize>> {
+    let n = match p.get(key) {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::String(t)) if t.trim().is_empty() => return Ok(None),
+        Some(Json::String(t)) => t.trim().parse::<u64>().ok(),
+        // 2.0 is a whole number; 2.5, -1 and 0 are not page numbers.
+        Some(Json::Number(n)) => n.as_u64().or_else(|| n.as_f64().filter(|v| v.fract() == 0.0 && *v >= 1.0).map(|v| v as u64)),
+        Some(_) => None,
+    };
+    match n {
+        Some(n) if n >= 1 => Ok(Some(usize::try_from(n).unwrap_or(usize::MAX))),
+        _ => Err(bad(cmd, format!("`{key}` must be a page number from 1, not {}", p.get(key).map(Json::to_string).unwrap_or_default()))),
     }
 }
 
@@ -114,12 +148,15 @@ fn split_areas(r: &str) -> Vec<&str> {
 }
 
 /// The range a sheet prints: its print area, else the used range grown to cover drawing
-/// objects. `None` when there is nothing to print.
+/// objects that print. `None` when there is nothing to print.
 pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
     let mut r = sh.used_range();
+    if sh.print.draft {
+        return r;
+    }
     let mut grow = |a: &Anchor| {
         let x = sh.col_left(a.cell.col) + a.dx as f64;
         let y = sh.row_top(a.cell.row) + a.dy as f64;
@@ -169,7 +206,11 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
         {
             continue;
         }
-        let text = crate::display::value_text_as(wb, &v, st.num_fmt.as_str()).replace(['\n', '\r'], " ");
+        let text = cell_print_text_override(wb, sh, c, &v).unwrap_or_else(|| crate::display::value_text_as(wb, &v, st.num_fmt.as_str()));
+        if text.is_empty() {
+            continue;
+        }
+        let text = text.replace(['\n', '\r'], " ");
         let tw = gridcraft_pdf::text_width(font_for(st), st.font.size.clamp(1.0, 409.0), &text) / PX_TO_PT;
         let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * 9.0 - sh.col_width(c.col);
         let general_centered = a.h == HAlign::General && matches!(v, Value::Bool(_) | Value::Error(_));
