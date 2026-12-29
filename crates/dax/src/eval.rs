@@ -238,15 +238,17 @@ fn projection_is_cartesian_complete(tuples: &BTreeSet<Vec<ScalarKey>>, positions
     if positions.is_empty() {
         return true;
     }
-    let mut sets: Vec<BTreeSet<&ScalarKey>> = vec![BTreeSet::new(); positions.len()];
-    let mut projections: BTreeSet<Vec<&ScalarKey>> = BTreeSet::new();
+    // Caller-provided TupleFilter tuples can carry spellings the row matcher folds, so fold both
+    // the projected keys and the per-coordinate sets before counting.
+    let mut sets: Vec<BTreeSet<ScalarKey>> = vec![BTreeSet::new(); positions.len()];
+    let mut projections: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
     for tuple in tuples {
-        let projection: Vec<&ScalarKey> = positions.iter().filter_map(|position| tuple.get(*position)).collect();
+        let projection: Vec<ScalarKey> = positions.iter().filter_map(|position| tuple.get(*position).map(folded_key)).collect();
         if projection.len() != positions.len() {
             continue;
         }
         for (slot, key) in projection.iter().enumerate() {
-            sets[slot].insert(*key);
+            sets[slot].insert(key.clone());
         }
         projections.insert(projection);
     }
@@ -3500,12 +3502,14 @@ fn contains_time_intelligence(expr: &BoundExpr) -> bool {
                 ["DATES", "PREVIOUS", "NEXT", "STARTOF", "ENDOF", "SAMEPERIODLASTYEAR", "PARALLELPERIOD", "DATEADD", "FIRSTDATE", "LASTDATE"]
                     .iter()
                     .any(|prefix| name.starts_with(prefix));
-            (spec.category == crate::functions::FunctionCategory::TimeIntelligence && date_window) || args.iter().any(contains_time_intelligence)
+            // Only the table-producing position of wrappers counts (for example
+            // `FILTER(PREVIOUSMONTH(Date[Date]), TRUE())`): a date call inside a FILTER predicate
+            // is a scalar expression and must not turn the whole table filter into a date
+            // override that drops inherited filters on other columns.
+            (spec.category == crate::functions::FunctionCategory::TimeIntelligence && date_window)
+                || args.first().is_some_and(contains_time_intelligence)
         }
-        BoundExpr::Unary { expr, .. } => contains_time_intelligence(expr),
-        BoundExpr::Binary { left, right, .. } => contains_time_intelligence(left) || contains_time_intelligence(right),
-        BoundExpr::TableConstructor(items) | BoundExpr::Tuple(items) => items.iter().any(contains_time_intelligence),
-        BoundExpr::VarReturn { vars, body } => vars.iter().any(|var| contains_time_intelligence(&var.expr)) || contains_time_intelligence(body),
+        BoundExpr::VarReturn { body, .. } => contains_time_intelligence(body),
         _ => false,
     }
 }

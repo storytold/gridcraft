@@ -2148,3 +2148,164 @@ fn cartesian_complete_ambiguous_projection_is_not_rejected() {
     .expect_err("correlated reachable projections must still be refused");
     assert!(error.contains("ambiguous"), "{error}");
 }
+
+#[test]
+fn time_intelligence_predicate_does_not_override_outer_filters() {
+    // A date call inside a FILTER predicate is not a date-window table filter: the emitted Date
+    // column must not trigger the date-dimension override that drops the inherited Channel
+    // filter on the same table. Only the web rows should count.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Facts".into(),
+            columns: vec![
+                ModelColumn { name: "Channel".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("web".into()), Scalar::DateTime(45293.0)],
+                vec![Scalar::String("store".into()), Scalar::DateTime(45293.0)],
+                vec![Scalar::String("web".into()), Scalar::DateTime(45294.0)],
+            ],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(CALCULATE(COUNTROWS(Facts), FILTER(VALUES(Facts[Date]), COUNTROWS(DATESMTD(Facts[Date])) > 0)), Facts[Channel] = "web")"#,
+    )
+    .expect("the predicate date call is not a table date override");
+    assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn duplicate_full_tuples_do_not_hide_correlated_ambiguous_projection() {
+    // Two ambiguous diamonds reach A[X] and B[Y] while C[Z] is unrelated. Four full tuples
+    // project onto only (1,10) and (2,20), so removing projection deduplication would compare
+    // 4 full tuples against 4 Cartesian combinations and wrongly skip the ambiguity error.
+    let side = |name: &str, ids: (i64, i64), parents: (i64, i64)| ModelTable {
+        name: name.into(),
+        columns: vec![
+            ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "ParentId".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![vec![Scalar::Integer(ids.0), Scalar::Integer(parents.0)], vec![Scalar::Integer(ids.1), Scalar::Integer(parents.1)]],
+    };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "C".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(0)], vec![Scalar::Integer(1)]],
+            },
+            side("L1", (11, 12), (1, 2)),
+            side("L2", (21, 22), (1, 2)),
+            side("R1", (31, 32), (1, 2)),
+            side("R2", (41, 42), (1, 2)),
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "L1Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "L2Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "R1Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "R2Key".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(11), Scalar::Integer(21), Scalar::Integer(31), Scalar::Integer(41)],
+                    vec![Scalar::Integer(12), Scalar::Integer(22), Scalar::Integer(32), Scalar::Integer(42)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "L1Key".into(),
+                to_table: "L1".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "L2Key".into(),
+                to_table: "L2".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "L1".into(),
+                from_column: "ParentId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "L2".into(),
+                from_column: "ParentId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "R1Key".into(),
+                to_table: "R1".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "R2Key".into(),
+                to_table: "R2".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "R1".into(),
+                from_column: "ParentId".into(),
+                to_table: "B".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "R2".into(),
+                from_column: "ParentId".into(),
+                to_table: "B".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let error = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, "z", INTEGER, {{1, 10, 0}, {1, 10, 1}, {2, 20, 0}, {2, 20, 1}}), A[X], B[Y], C[Z]))"#,
+    )
+    .expect_err("duplicate full tuples must not hide the correlated projection");
+    assert!(error.contains("ambiguous"), "{error}");
+}
