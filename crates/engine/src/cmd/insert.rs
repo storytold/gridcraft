@@ -519,6 +519,10 @@ mod tests {
         }
         s.execute("table.rename", json!({"table": "Table1", "name": "Table1"})).unwrap();
         s.execute("table.rename", json!({"table": "Table1", "name": "Rates"})).unwrap();
+        // A file may hold a table whose name is refused here: it can keep the name, not take another such.
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[0].name = "R1_Total".into();
+        s.execute("table.rename", json!({"table": "R1_Total", "name": "R1_Total"})).unwrap();
+        s.execute("table.rename", json!({"table": "R1_Total", "name": "R2_Total"})).unwrap_err();
     }
 
     #[test]
