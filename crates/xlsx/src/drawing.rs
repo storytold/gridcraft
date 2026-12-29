@@ -480,10 +480,14 @@ fn read_camera(e: &El) -> Camera3d {
     Camera3d {
         preset: e.attr("prst").unwrap_or("orthographicFront").to_string(),
         // `fov` is an ST_FOVAngle (60000ths of a degree), `zoom` an ST_PositivePercentage
-        // (100000 = 100%): the model holds degrees and a ratio, which the command clamps and the
-        // renderers pass through, so both directions convert here.
-        fov: e.attr("fov").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 60_000.0),
-        zoom: e.attr("zoom").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 100_000.0),
+        // (100000 = 100%): the model holds degrees and a ratio, filtered finite like `read_sp3d`
+        // and clamped to the command's accepted ranges.
+        fov: e.attr("fov").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| (v / 60_000.0).clamp(0.0, 180.0)),
+        zoom: e
+            .attr("zoom")
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| (v / 100_000.0).clamp(1e-6, 1000.0)),
         rotation: e.child("rot").map(read_rotation),
     }
 }
@@ -500,7 +504,9 @@ fn read_scene3d(e: &El) -> Scene3d {
     Scene3d {
         camera: e.child("camera").map(read_camera).unwrap_or_default(),
         light: e.child("lightRig").map(read_light_rig).unwrap_or_default(),
-        backdrop: e.child("backdrop").map(backdrop_xml),
+        // Keep only a complete, schema-valid backdrop: a partial/empty fragment would be
+        // rejected by `shape.set3D` when the pane sends it back.
+        backdrop: e.child("backdrop").and_then(|b| sanitize_backdrop(&backdrop_xml(b))),
     }
 }
 

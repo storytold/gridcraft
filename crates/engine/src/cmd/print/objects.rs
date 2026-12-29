@@ -728,7 +728,10 @@ fn reserved_copies(shp: &gridcraft_model::Shape) -> usize {
     let fm = &shp.format;
     let three_d_wordart = shp.kind == ShapeKind::WordArt && fm.three_d.is_some();
     let outline = fm.text_outline.is_some() || (three_d_wordart && !fm.outline_removed);
-    let outline_runs = if three_d_wordart { 1 } else { 8 };
+    // Shaped hollow text paints eight offset copies (Type 3 glyphs do not honour `1 Tr`);
+    // standard fonts keep the single stroked outline run.
+    let shaped = gridcraft_pdf::text_needs_shaping(Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic), &shp.text);
+    let outline_runs = if three_d_wordart && !shaped { 1 } else { 8 };
     // A top bevel adds the decorative fringe copy, present even at zero depth.
     let fringe = usize::from(
         matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) && fm.three_d.as_ref().is_some_and(|td| td.format.bevel_top.is_some()),
@@ -1006,7 +1009,7 @@ fn rotate_card_linear(r: &gridcraft_model::Rotation3d) -> [f64; 4] {
     let (sx, sy) = (cosy.abs().max(0.1), cosx.abs().max(0.1));
     let (b, c) = bounded_shear(sx, sy, siny * 0.35, -sinx * 0.35);
     // S · R with S the scale/shear and R the z rotation, matching `rotate_card` point for point.
-    [sx * cosz + b * sinz, -sx * sinz + b * cosz, c * cosz + sy * sinz, c * sinz + sy * cosz]
+    [sx * cosz + b * sinz, -sx * sinz + b * cosz, c * cosz + sy * sinz, -c * sinz + sy * cosz]
 }
 
 /// A fill-less WordArt's letters extruded as a short stack of the same text (the PDF writer has

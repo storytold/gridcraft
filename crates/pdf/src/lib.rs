@@ -1539,5 +1539,10 @@ impl PdfDoc {
     }
 }
 
+/// Whether GridCraft shapes this text through its shaped-text (Type 3 glyph procedure) path.
+pub fn text_needs_shaping(font: Font, text: &str) -> bool {
+    arabic::shaping(font, text).shaped
+}
+
 #[cfg(test)]
 mod tests;
