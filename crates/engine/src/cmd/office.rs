@@ -500,6 +500,15 @@ fn used_inside(s: &Session, sheet: usize, r: RangeRef) -> Option<RangeRef> {
             hi.col = hi.col.max(c.col);
         }
     }
+    for range in sh.spill_ranges.values() {
+        if let Some(ir) = range.intersection(&r) {
+            any = true;
+            lo.row = lo.row.min(ir.start.row);
+            lo.col = lo.col.min(ir.start.col);
+            hi.row = hi.row.max(ir.end.row);
+            hi.col = hi.col.max(ir.end.col);
+        }
+    }
     any.then(|| RangeRef::new(lo, hi))
 }
 

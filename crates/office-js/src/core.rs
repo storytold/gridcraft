@@ -1153,6 +1153,7 @@ impl Ctx {
     fn record_host_renames(&mut self, reply: &Json, pending_sheet_renames: &[u64]) {
         let Some(list) = reply.get("renames").and_then(Json::as_array) else { return };
         let mut active = Vec::new();
+        let mut host_order: Vec<u64> = Vec::new();
         for pair in list {
             if let (Some(old), Some(new)) = (pair.get("old").and_then(Json::as_str), pair.get("new").and_then(Json::as_str)) {
                 let is_active = pair.get("active").and_then(Json::as_bool) == Some(true);
@@ -1169,9 +1170,23 @@ impl Ctx {
                     self.move_sheet_cache(old, new, is_active);
                     id
                 };
+                if !host_order.contains(&id) {
+                    host_order.push(id);
+                }
                 if is_active {
                     active.push((old.to_string(), new.to_string(), id));
                 }
+            }
+        }
+        // The host reports renames in execution order, which can differ from the order their
+        // speculative ids were allocated in: replay the batch's entries in host order (the ids
+        // still carry the epochs).
+        if host_order.len() > 1 {
+            let slots: Vec<usize> = self.sheet_renames.iter().enumerate().filter(|(_, (_, _, id))| host_order.contains(id)).map(|(i, _)| i).collect();
+            let ordered: Vec<(String, String, u64)> =
+                host_order.iter().filter_map(|id| self.sheet_renames.iter().find(|(_, _, i)| i == id).cloned()).collect();
+            for (slot, entry) in slots.into_iter().zip(ordered) {
+                self.sheet_renames[slot] = entry;
             }
         }
         self.active_sheet_renames.extend(active);

@@ -128,11 +128,22 @@ impl AxisRemap<'_> {
                 None => Some(p),
             };
         }
-        let mut q = apply_local_struct(self.local, self.uid, self.sheet, self.axis, p, false)?;
-        if let Some(d) = self.diff {
-            q = d.map(q)?;
-        }
-        apply_local_struct(self.local, self.uid, self.sheet, self.axis, q, true)
+        let q = match apply_local_struct(self.local, self.uid, self.sheet, self.axis, p, false) {
+            Some(q) => q,
+            // A line the group deleted locally is restored by the rollback: it must not act as a
+            // remote deletion of the snapshot's content.
+            None => {
+                return match self.diff {
+                    Some(d) => d.map(p),
+                    None => Some(p),
+                };
+            }
+        };
+        let q = match self.diff {
+            Some(d) => d.map(q)?,
+            None => q,
+        };
+        apply_local_struct(self.local, self.uid, self.sheet, self.axis, q, true).or(Some(q))
     }
 }
 
