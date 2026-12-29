@@ -2470,3 +2470,226 @@ fn tuple_proof_chain_lookup_respects_other_enforced_proofs() {
         }
     }
 }
+
+#[test]
+fn bidirectional_reverse_flow_applies_proof_filter() {
+    // A(Id) = 1,2; T(AId,X,BId) = (1,1,1),(2,2,1); B(Y) = 1,2; T[AId] -> A[Id] is bidirectional.
+    // TREATAS {(1,1),(2,2)} on T[X],B[Y] removes T's second row (B.Y=1 does not pair with X=2)
+    // although the marginal filters T[X]={1,2} and B[Y]={1,2} keep it. The surviving T key AId=1
+    // must propagate back to A, so COUNTROWS(A)=1, in the storage and ragged scan paths.
+    let build = |short: bool| {
+        let mut t_rows =
+            vec![vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(1)]];
+        if short {
+            t_rows.push(vec![Scalar::Integer(9)]);
+        }
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "T".into(),
+                    columns: vec![
+                        ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: t_rows,
+                },
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "AId".into(),
+                    to_table: "A".into(),
+                    to_column: "Id".into(),
+                    bidirectional: true,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "BId".into(),
+                    to_table: "B".into(),
+                    to_column: "Y".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+            ],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    let filter = r#"TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, {{1, 1}, {2, 2}}), T[X], B[Y])"#;
+    for short in [false, true] {
+        let model = build(short);
+        for (source, expected) in [
+            (format!("CALCULATE(COUNTROWS(T), {filter})"), 1.0),
+            (format!("CALCULATE(COUNTROWS(A), {filter})"), 1.0),
+            (format!("CALCULATE(COUNTROWS(B), {filter})"), 2.0),
+        ] {
+            let count = eval_scalar_in(&model, &source).unwrap_or_else(|error| panic!("short={short} {source}: {error}"));
+            assert_eq!(count.to_number(), Some(expected), "short={short} {source}");
+        }
+    }
+}
+
+#[test]
+fn context_transition_applies_every_active_row_frame_to_measures() {
+    // Four store/product sales rows of 10 each. Both the measure reference and RELATEDTABLE must
+    // apply the outer Stores and inner Products row frames, so each store/product pair counts its
+    // own row: 4 * 10 = 40 rather than 80 for the innermost frame alone.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Stores".into(),
+                columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "StoreId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "ProductId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(10)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "StoreId".into(),
+                to_table: "Stores".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductId".into(),
+                to_table: "Products".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![Measure {
+            name: "Revenue".into(),
+            formula: "SUM(Sales[Amount])".into(),
+            table: Some("Sales".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+    let measure = eval_scalar_in(&model, r#"SUMX(Stores, SUMX(Products, [Revenue]))"#).expect("measure context transition");
+    assert_eq!(measure.to_number(), Some(40.0));
+    let related_table =
+        eval_scalar_in(&model, r#"SUMX(Stores, SUMX(Products, SUMX(RELATEDTABLE(Sales), Sales[Amount])))"#).expect("RELATEDTABLE transition");
+    assert_eq!(related_table.to_number(), Some(40.0));
+}
+
+#[test]
+fn proof_filtered_rows_propagate_over_bidirectional_reverse_flow() {
+    // A(Id,X,Y) = (1,1,1),(2,2,2),(3,1,2); F(AId,DId) = (1,1),(2,2),(3,3); D(Id,Pad) = 1,2,3;
+    // F[AId] -> A[Id] default and F[DId] <-> D[Id] bidirectional. TREATAS {(1,1),(2,2)} on
+    // A[X],A[Y] (with unrelated B[Z]) excludes A's third row, then F's third row, then D's third
+    // row through the reverse bidirectional edge: COUNTROWS(D) = 2 in both the short-row scan
+    // fallback and the explicitly padded storage path.
+    let build = |padded: bool| {
+        let d_rows = if padded {
+            vec![vec![Scalar::Integer(1), Scalar::Blank], vec![Scalar::Integer(2), Scalar::Blank], vec![Scalar::Integer(3), Scalar::Blank]]
+        } else {
+            vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]]
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(2)],
+                        vec![Scalar::Integer(3), Scalar::Integer(1), Scalar::Integer(2)],
+                    ],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+                },
+                ModelTable {
+                    name: "F".into(),
+                    columns: vec![
+                        ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "DId".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(1)],
+                        vec![Scalar::Integer(2), Scalar::Integer(2)],
+                        vec![Scalar::Integer(3), Scalar::Integer(3)],
+                    ],
+                },
+                ModelTable {
+                    name: "D".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Pad".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: d_rows,
+                },
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "F".into(),
+                    from_column: "AId".into(),
+                    to_table: "A".into(),
+                    to_column: "Id".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "F".into(),
+                    from_column: "DId".into(),
+                    to_table: "D".into(),
+                    to_column: "Id".into(),
+                    bidirectional: true,
+                    inactive: false,
+                },
+            ],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    let source =
+        r#"CALCULATE(COUNTROWS(D), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, "z", INTEGER, {{1, 1, 10}, {2, 2, 20}}), A[X], A[Y], B[Z]))"#;
+    for padded in [false, true] {
+        let model = build(padded);
+        let count = eval_scalar_in(&model, source).unwrap_or_else(|error| panic!("padded={padded}: {error}"));
+        assert_eq!(count.to_number(), Some(2.0), "padded={padded}");
+    }
+}

@@ -924,16 +924,18 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// DAX context transition: the current row context becomes an equivalent filter context.
+    /// DAX context transition: every active row frame becomes an equivalent filter context.
     ///
-    /// `CALCULATE`/`CALCULATETABLE` and measure references both start from this context: the
-    /// innermost row frame's model columns become single-value filters and the caller then
-    /// evaluates with the row frames cleared. Computed columns (`ADDCOLUMNS`/`SELECTCOLUMNS`)
-    /// carry no model column, so they contribute no filter. A mixed-table projection maps each
-    /// column to its own `(table, column)` pair and contributes a filter for each mapped column.
+    /// `CALCULATE`/`CALCULATETABLE` and measure references both start from this context: each
+    /// active row frame's model columns become single-value filters, outermost first so an inner
+    /// frame replaces an outer frame's filter on the same column, and the caller then evaluates
+    /// with the row frames cleared. This matches `all_row_filters` for `RELATEDTABLE`. Computed
+    /// columns (`ADDCOLUMNS`/`SELECTCOLUMNS`) carry no model column, so they contribute no
+    /// filter. A mixed-table projection maps each column to its own `(table, column)` pair and
+    /// contributes a filter for each mapped column.
     pub(crate) fn transitioned_filters(&self, ctx: &Context) -> FilterContext {
         let mut filters = ctx.filters.clone();
-        if let Some(frame) = ctx.rows.last() {
+        for frame in &ctx.rows {
             for (index, mapped) in frame.model_columns.iter().enumerate() {
                 if let (Some((table, column)), Some(value)) = (mapped, frame.values.get(index))
                     && self.model.tables.get(*table).is_some()
@@ -953,10 +955,9 @@ impl<'a> Evaluator<'a> {
 
     /// Filter context produced by every active row frame, outermost first.
     ///
-    /// `transitioned_filters` converts only the innermost frame, which is right for `CALCULATE`
-    /// and measure references. `RELATEDTABLE` inside nested iterators must also honour outer
-    /// rows: a store iterator around a product iterator otherwise counts every store's rows.
-    ///
+    /// Both `RELATEDTABLE` here and `transitioned_filters` for `CALCULATE`/measure references
+    /// convert every active row frame, so nested iterators restrict each other in both forms: a
+    /// store iterator around a product iterator must not count every store's rows per product.
     /// A row frame **replaces** an existing filter on the same model column, matching
     /// `transitioned_filters` and DAX context-transition precedence; it does not intersect with
     /// it. The index and scan paths both consume this context, so they agree.
@@ -1182,8 +1183,9 @@ impl<'a> Evaluator<'a> {
             let chain_filters = without_tuple_proofs(filters);
             let base_rows = |table: usize| self.filtered_row_ids(table, &chain_filters).unwrap_or_default();
             let read = |table: usize, column: usize, row: usize| storage.value(table, column, row);
-            let retained = self.proof_retained_rows(filters, &base_rows, &read);
-            if let Some(keep) = retained.get(table) {
+            if let Some(retained) = self.proof_retained_rows(table, filters, &base_rows, &read)
+                && let Some(keep) = retained.get(table)
+            {
                 let keep: BTreeSet<usize> = keep.iter().copied().collect();
                 rows.retain(|row| keep.contains(row));
             }
@@ -1356,24 +1358,79 @@ impl<'a> Evaluator<'a> {
         Some(acc)
     }
 
+    /// Tables touched by an enforced proof or connected to one over an active relationship. The
+    /// proof fixed point only materializes row ids inside this closure, so an unrelated table is
+    /// never scanned or cloned on every filtered read.
+    fn proof_relevant_tables(&self, filters: &FilterContext) -> BTreeSet<usize> {
+        let mut relevant: BTreeSet<usize> = filters
+            .tuple_filters
+            .iter()
+            .filter(|proof| proof.enforced)
+            .flat_map(|proof| proof.targets.iter().map(|(table, _)| *table))
+            .filter(|table| *table < self.model.tables.len())
+            .collect();
+        let mut frontier: Vec<usize> = relevant.iter().copied().collect();
+        while let Some(table) = frontier.pop() {
+            for (index, relationship) in self.model.relationships.iter().enumerate() {
+                let flow = filters
+                    .relationships
+                    .get(&index)
+                    .copied()
+                    .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+                if !flow.one_to_many && !flow.many_to_one {
+                    continue;
+                }
+                let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table))
+                else {
+                    continue;
+                };
+                let next = if from == table {
+                    Some(to)
+                } else if to == table {
+                    Some(from)
+                } else {
+                    None
+                };
+                if let Some(next) = next
+                    && relevant.insert(next)
+                {
+                    frontier.push(next);
+                }
+            }
+        }
+        relevant
+    }
+
     /// Row ids retained per table after applying every enforced tuple proof to a fixed point over
     /// the base (column/relationship) row sets. Chain lookups inside a proof read this map, so a
-    /// row excluded by another proof cannot supply a lookup value.
+    /// row excluded by another proof cannot supply a lookup value. Returns `None` when the target
+    /// table is outside the proof's dependency closure.
     fn proof_retained_rows(
         &self,
+        target_table: usize,
         filters: &FilterContext,
         base_rows: &dyn Fn(usize) -> Vec<usize>,
         read: &dyn Fn(usize, usize, usize) -> Option<Scalar>,
-    ) -> Vec<Vec<usize>> {
+    ) -> Option<Vec<Vec<usize>>> {
+        if filters.tuple_filters.iter().any(|proof| proof.enforced && proof.targets.is_empty() && proof.tuples.is_empty()) {
+            return Some(vec![Vec::new(); self.model.tables.len()]);
+        }
+        let relevant = self.proof_relevant_tables(filters);
+        if !relevant.contains(&target_table) {
+            return None;
+        }
         let table_count = self.model.tables.len();
-        let mut rows: Vec<Vec<usize>> = (0..table_count).map(base_rows).collect();
+        let mut rows: Vec<Vec<usize>> = vec![Vec::new(); table_count];
+        for &table in &relevant {
+            rows[table] = base_rows(table);
+        }
+        let tables: Vec<usize> = relevant.iter().copied().collect();
         let proofs: Vec<&TupleFilter> = filters.tuple_filters.iter().filter(|proof| proof.enforced).collect();
         loop {
             let mut changed = false;
-            for table in 0..table_count {
+            for &table in &tables {
                 for proof in &proofs {
-                    let current = rows[table].clone();
-                    if current.is_empty() {
+                    if rows[table].is_empty() {
                         continue;
                     }
                     let projected = match self.cross_tuple_sources(proof, table, filters) {
@@ -1399,6 +1456,7 @@ impl<'a> Evaluator<'a> {
                     if sources.is_empty() {
                         continue;
                     }
+                    let current = rows[table].clone();
                     let matcher = TupleProofMatcher::new(&sources, &allowed, coordinates.len());
                     let lookups: Vec<TupleLookup> = sources
                         .iter()
@@ -1425,12 +1483,62 @@ impl<'a> Evaluator<'a> {
                         changed = true;
                     }
                 }
+                // A proof can remove rows after the base propagation already used the marginal
+                // column filters. Re-propagate across active relationships from the currently
+                // retained rows, excluding paths through this table so a table's own filter
+                // cannot flow around a cycle and drop its orphan rows.
+                for (index, relationship) in self.model.relationships.iter().enumerate() {
+                    let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table))
+                    else {
+                        continue;
+                    };
+                    let flow = filters
+                        .relationships
+                        .get(&index)
+                        .copied()
+                        .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+                    let candidates = [
+                        (from, to, flow.one_to_many, relationship.from_column.as_str(), relationship.to_column.as_str()),
+                        (to, from, flow.many_to_one, relationship.to_column.as_str(), relationship.from_column.as_str()),
+                    ];
+                    for (source, related, enabled, self_column, other_column) in candidates {
+                        if source != table || !enabled {
+                            continue;
+                        }
+                        let mut probe = BTreeSet::from([table]);
+                        if !self.table_has_filter(related, filters, &mut probe) {
+                            continue;
+                        }
+                        let (Some(self_col), Some(other_col)) =
+                            (self.model.column_index(table, self_column), self.model.column_index(related, other_column))
+                        else {
+                            continue;
+                        };
+                        let keys: BTreeSet<ScalarKey> = rows[related]
+                            .iter()
+                            .filter_map(|&row| read(related, other_col, row))
+                            .map(|value| relationship_key_of(&ScalarKey::from(&value)))
+                            .filter(|key| !crate::value::is_nan_key(key))
+                            .collect();
+                        let previous_len = rows[table].len();
+                        rows[table].retain(|&row| match read(table, self_col, row) {
+                            Some(value) => {
+                                let key = ScalarKey::from(&value);
+                                key != ScalarKey::Blank && !crate::value::is_nan_key(&key) && keys.contains(&relationship_key_of(&key))
+                            }
+                            None => false,
+                        });
+                        if rows[table].len() != previous_len {
+                            changed = true;
+                        }
+                    }
+                }
             }
             if !changed {
                 break;
             }
         }
-        rows
+        Some(rows)
     }
 
     /// Row ids of `table` retained by the column filters and relationship propagation (without
@@ -1534,8 +1642,9 @@ impl<'a> Evaluator<'a> {
                 let model_table = self.model.tables.get(table)?;
                 padded_cell(model_table, model_table.rows.get(row)?, column)
             };
-            let retained = self.proof_retained_rows(filters, &base_rows, &read);
-            if let Some(keep) = retained.get(table) {
+            if let Some(retained) = self.proof_retained_rows(table, filters, &base_rows, &read)
+                && let Some(keep) = retained.get(table)
+            {
                 let keep: BTreeSet<usize> = keep.iter().copied().collect();
                 ids.retain(|row| keep.contains(row));
             }
