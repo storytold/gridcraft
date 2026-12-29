@@ -212,8 +212,21 @@ impl TupleFilter {
 /// on the row's foreign key.
 enum CrossTupleSource {
     Own(usize),
-    Related { foreign_key: usize, table: usize, key_column: usize, value_column: usize },
+    /// A chain of active many-to-one hops `(from_column, to_table, to_column)`: the previous
+    /// row's `from_column` joins `to_table`'s `to_column`, and the last hop's table's
+    /// `value_column` is the coordinate value.
+    Chain {
+        hops: Vec<ChainHop>,
+        value_column: usize,
+    },
 }
+
+/// One hop of a relationship chain: `(from_column, to_table, to_column)`.
+type ChainHop = (usize, usize, usize);
+/// Maps a join-key value to the target-column values reachable through a relationship chain.
+type ValueLookup = BTreeMap<ScalarKey, BTreeSet<ScalarKey>>;
+/// One target's lookup: `None` for a coordinate read from the filtered row's own column.
+type TupleLookup = Option<ValueLookup>;
 
 /// A set of column-value filters. A column with several keys is an OR; different columns are
 /// ANDed.
@@ -957,48 +970,62 @@ impl<'a> Evaluator<'a> {
         for proof in &filters.tuple_filters {
             let Some(sources) = self.cross_tuple_sources(proof, table, filters) else { continue };
             let allowed: BTreeSet<Vec<ScalarKey>> = proof.tuples.iter().map(|tuple| tuple.iter().map(folded_key).collect()).collect();
-            let mut lookups: Vec<Option<BTreeMap<ScalarKey, ScalarKey>>> = Vec::with_capacity(sources.len());
-            for source in &sources {
-                match source {
-                    CrossTupleSource::Own(_) => lookups.push(None),
-                    CrossTupleSource::Related { table: target, key_column, value_column, .. } => {
-                        let count = storage.table(*target).map_or(0, |table| table.row_count());
-                        let mut map = BTreeMap::new();
-                        for other in 0..count {
-                            let (Some(key), Some(value)) = (storage.value(*target, *key_column, other), storage.value(*target, *value_column, other))
-                            else {
-                                continue;
+            if allowed.is_empty() {
+                rows.clear();
+                continue;
+            }
+            let read = |table: usize, column: usize, row: usize| storage.value(table, column, row);
+            let row_count = |table: usize| storage.table(table).map_or(0, |table| table.row_count());
+            let lookups: Vec<TupleLookup> = sources
+                .iter()
+                .map(|source| match source {
+                    CrossTupleSource::Own(_) => None,
+                    CrossTupleSource::Chain { hops, value_column } => Self::chain_lookup(hops, *value_column, &row_count, &read),
+                })
+                .collect();
+            let mut retained = Vec::with_capacity(rows.len());
+            for &row in &rows {
+                let mut candidates: Vec<BTreeSet<ScalarKey>> = Vec::with_capacity(sources.len());
+                let mut valid = true;
+                for (source, lookup) in sources.iter().zip(&lookups) {
+                    match source {
+                        CrossTupleSource::Own(column) => match storage.value(table, *column, row) {
+                            Some(value) => candidates.push(BTreeSet::from([folded_key(&ScalarKey::from(&value))])),
+                            None => {
+                                valid = false;
+                                break;
+                            }
+                        },
+                        CrossTupleSource::Chain { hops, .. } => {
+                            let Some(foreign) = storage.value(table, hops[0].0, row) else {
+                                valid = false;
+                                break;
                             };
-                            map.entry(folded_key(&ScalarKey::from(&key))).or_insert_with(|| folded_key(&ScalarKey::from(&value)));
+                            let Some(values) = lookup.as_ref().and_then(|map| map.get(&folded_key(&ScalarKey::from(&foreign)))) else {
+                                valid = false;
+                                break;
+                            };
+                            candidates.push(values.clone());
                         }
-                        lookups.push(Some(map));
                     }
                 }
-            }
-            rows.retain(|row| {
-                let mut tuple = Vec::with_capacity(sources.len());
-                for (source, lookup) in sources.iter().zip(&lookups) {
-                    let key = match (source, lookup) {
-                        (CrossTupleSource::Own(column), _) => storage.value(table, *column, *row).map(|value| folded_key(&ScalarKey::from(&value))),
-                        (CrossTupleSource::Related { foreign_key, .. }, Some(map)) => {
-                            let Some(foreign) = storage.value(table, *foreign_key, *row) else { return false };
-                            map.get(&folded_key(&ScalarKey::from(&foreign))).cloned()
-                        }
-                        _ => None,
-                    };
-                    let Some(key) = key else { return false };
-                    tuple.push(key);
+                if valid
+                    && allowed
+                        .iter()
+                        .any(|tuple| tuple.len() == candidates.len() && tuple.iter().zip(&candidates).all(|(key, set)| set.contains(key)))
+                {
+                    retained.push(row);
                 }
-                allowed.contains(&tuple)
-            });
+            }
+            rows = retained;
         }
         Some(rows)
     }
 
     /// How a cross-table tuple proof reads each coordinate from a row of `table`: its own column,
-    /// or the column of a row reached over a many-to-one relationship keyed on the row's foreign
-    /// key. `None` when the proof does not constrain this table (a single-table proof, or a target
-    /// column no relationship from this table reaches).
+    /// or the column of a row reached by following a chain of active many-to-one relationships
+    /// from the row's foreign key. `None` when the proof does not constrain this table (a
+    /// single-table proof, or a target column no chain of active relationships reaches).
     fn cross_tuple_sources(&self, proof: &TupleFilter, table: usize, filters: &FilterContext) -> Option<Vec<CrossTupleSource>> {
         if proof.projection {
             // A per-table projection constrains the rows of its own table.
@@ -1016,24 +1043,83 @@ impl<'a> Evaluator<'a> {
                 sources.push(CrossTupleSource::Own(target_column));
                 continue;
             }
-            // The same effective relationship ordinary propagation uses: an inactive link is
-            // skipped unless `USERELATIONSHIP`/`CROSSFILTER` activated it for this call.
-            let relationship = self.model.relationships.iter().enumerate().find_map(|(index, relationship)| {
+            let hops = self.relationship_chain(filters, table, target_table)?;
+            sources.push(CrossTupleSource::Chain { hops, value_column: target_column });
+        }
+        Some(sources)
+    }
+
+    /// The shortest chain of active many-to-one relationships leading from `from` to `to`, as
+    /// `(from_column, to_table, to_column)` hops. An inactive link is skipped unless
+    /// `USERELATIONSHIP`/`CROSSFILTER` activated it for this call, matching the propagation walk.
+    fn relationship_chain(&self, filters: &FilterContext, from: usize, to: usize) -> Option<Vec<ChainHop>> {
+        let mut visited = BTreeSet::from([from]);
+        let mut queue: Vec<(usize, Vec<ChainHop>)> = vec![(from, Vec::new())];
+        let mut cursor = 0;
+        while cursor < queue.len() {
+            let (table, path) = queue[cursor].clone();
+            cursor += 1;
+            for (index, relationship) in self.model.relationships.iter().enumerate() {
                 let flow = filters
                     .relationships
                     .get(&index)
                     .copied()
                     .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-                (flow.one_to_many
-                    && self.model.table_index(&relationship.from_table) == Some(table)
-                    && self.model.table_index(&relationship.to_table) == Some(target_table))
-                .then_some(relationship)
-            })?;
-            let foreign_key = self.model.column_index(table, &relationship.from_column)?;
-            let key_column = self.model.column_index(target_table, &relationship.to_column)?;
-            sources.push(CrossTupleSource::Related { foreign_key, table: target_table, key_column, value_column: target_column });
+                if !flow.one_to_many || self.model.table_index(&relationship.from_table) != Some(table) {
+                    continue;
+                }
+                let Some(next) = self.model.table_index(&relationship.to_table) else { continue };
+                if visited.contains(&next) {
+                    continue;
+                }
+                let (Some(from_column), Some(to_column)) =
+                    (self.model.column_index(table, &relationship.from_column), self.model.column_index(next, &relationship.to_column))
+                else {
+                    continue;
+                };
+                let mut path = path.clone();
+                path.push((from_column, next, to_column));
+                if next == to {
+                    return Some(path);
+                }
+                visited.insert(next);
+                queue.push((next, path));
+            }
         }
-        Some(sources)
+        None
+    }
+
+    /// Maps each join key of the first hop to the target column values reachable through `hops`.
+    fn chain_lookup(
+        hops: &[ChainHop],
+        value_column: usize,
+        row_count: &dyn Fn(usize) -> usize,
+        read: &dyn Fn(usize, usize, usize) -> Option<Scalar>,
+    ) -> Option<ValueLookup> {
+        let last = *hops.last()?;
+        let mut acc: ValueLookup = BTreeMap::new();
+        for row in 0..row_count(last.1) {
+            let (Some(key), Some(value)) = (read(last.1, last.2, row), read(last.1, value_column, row)) else {
+                continue;
+            };
+            acc.entry(folded_key(&ScalarKey::from(&key))).or_default().insert(folded_key(&ScalarKey::from(&value)));
+        }
+        for index in (1..hops.len()).rev() {
+            let table = hops[index - 1].1;
+            let key_column = hops[index - 1].2;
+            let foreign_column = hops[index].0;
+            let mut next: ValueLookup = BTreeMap::new();
+            for row in 0..row_count(table) {
+                let (Some(key), Some(foreign)) = (read(table, key_column, row), read(table, foreign_column, row)) else {
+                    continue;
+                };
+                if let Some(values) = acc.get(&folded_key(&ScalarKey::from(&foreign))) {
+                    next.entry(folded_key(&ScalarKey::from(&key))).or_default().extend(values.iter().cloned());
+                }
+            }
+            acc = next;
+        }
+        Some(acc)
     }
 
     pub(crate) fn table(&self, table: usize, filters: &FilterContext) -> TableValue {
@@ -1140,37 +1226,56 @@ impl<'a> Evaluator<'a> {
         for proof in &filters.tuple_filters {
             let Some(sources) = self.cross_tuple_sources(proof, table, filters) else { continue };
             let allowed: BTreeSet<Vec<ScalarKey>> = proof.tuples.iter().map(|tuple| tuple.iter().map(folded_key).collect()).collect();
-            let lookups: Vec<Option<BTreeMap<ScalarKey, ScalarKey>>> = sources
+            if allowed.is_empty() {
+                rows.clear();
+                continue;
+            }
+            let read = |table: usize, column: usize, row: usize| {
+                self.model.tables.get(table).and_then(|table| table.rows.get(row)).and_then(|row| row.get(column)).cloned()
+            };
+            let row_count = |table: usize| self.model.tables.get(table).map_or(0, |table| table.rows.len());
+            let lookups: Vec<TupleLookup> = sources
                 .iter()
                 .map(|source| match source {
                     CrossTupleSource::Own(_) => None,
-                    CrossTupleSource::Related { table: target, key_column, value_column, .. } => {
-                        let model_table = self.model.tables.get(*target)?;
-                        let mut map = BTreeMap::new();
-                        for other in &model_table.rows {
-                            let (Some(key), Some(value)) = (other.get(*key_column), other.get(*value_column)) else { continue };
-                            map.entry(folded_key(&ScalarKey::from(key))).or_insert_with(|| folded_key(&ScalarKey::from(value)));
-                        }
-                        Some(map)
-                    }
+                    CrossTupleSource::Chain { hops, value_column } => Self::chain_lookup(hops, *value_column, &row_count, &read),
                 })
                 .collect();
-            rows.retain(|row| {
-                let mut tuple = Vec::with_capacity(sources.len());
+            let mut retained = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let mut candidates: Vec<BTreeSet<ScalarKey>> = Vec::with_capacity(sources.len());
+                let mut valid = true;
                 for (source, lookup) in sources.iter().zip(&lookups) {
-                    let key = match (source, lookup) {
-                        (CrossTupleSource::Own(column), _) => row.get(*column).map(|value| folded_key(&ScalarKey::from(value))),
-                        (CrossTupleSource::Related { foreign_key, .. }, Some(map)) => {
-                            let Some(foreign) = row.get(*foreign_key) else { return false };
-                            map.get(&folded_key(&ScalarKey::from(foreign))).cloned()
+                    match source {
+                        CrossTupleSource::Own(column) => match row.get(*column) {
+                            Some(value) => candidates.push(BTreeSet::from([folded_key(&ScalarKey::from(value))])),
+                            None => {
+                                valid = false;
+                                break;
+                            }
+                        },
+                        CrossTupleSource::Chain { hops, .. } => {
+                            let Some(foreign) = row.get(hops[0].0) else {
+                                valid = false;
+                                break;
+                            };
+                            let Some(values) = lookup.as_ref().and_then(|map| map.get(&folded_key(&ScalarKey::from(foreign)))) else {
+                                valid = false;
+                                break;
+                            };
+                            candidates.push(values.clone());
                         }
-                        _ => None,
-                    };
-                    let Some(key) = key else { return false };
-                    tuple.push(key);
+                    }
                 }
-                allowed.contains(&tuple)
-            });
+                if valid
+                    && allowed
+                        .iter()
+                        .any(|tuple| tuple.len() == candidates.len() && tuple.iter().zip(&candidates).all(|(key, set)| set.contains(key)))
+                {
+                    retained.push(row.clone());
+                }
+            }
+            rows = retained;
         }
 
         visited.remove(&table);

@@ -1030,3 +1030,90 @@ fn cross_table_projection_uses_the_effective_relationship() {
         .expect("the active relationship resolves the pairs");
     assert_eq!(count.to_number(), Some(2.0));
 }
+
+#[test]
+fn cross_table_projection_resolves_relationship_chains() {
+    // T reaches A through M, so the complete cross-table filter must follow the chain T -> M -> A
+    // and exclude (101, 20): the accepted pairs are (1, 1, 10) and (2, 2, 20).
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(2)],
+                    vec![Scalar::Integer(3), Scalar::Integer(1), Scalar::Integer(2)],
+                ],
+            },
+            ModelTable {
+                name: "M".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(101), Scalar::Integer(1)],
+                    vec![Scalar::Integer(102), Scalar::Integer(2)],
+                    vec![Scalar::Integer(103), Scalar::Integer(3)],
+                ],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "MId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(101), Scalar::Integer(10)],
+                    vec![Scalar::Integer(102), Scalar::Integer(20)],
+                    vec![Scalar::Integer(101), Scalar::Integer(20)],
+                    vec![Scalar::Integer(103), Scalar::Integer(20)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "MId".into(),
+                to_table: "M".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "M".into(),
+                from_column: "AId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "BId".into(),
+                to_table: "B".into(),
+                to_column: "Z".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, "z", INTEGER, {{1, 1, 10}, {2, 2, 20}}), A[X], A[Y], B[Z]))"#,
+    )
+    .expect("the chain resolves the complete cross-table filter");
+    assert_eq!(count.to_number(), Some(2.0));
+}
