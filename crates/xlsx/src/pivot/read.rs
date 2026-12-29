@@ -305,8 +305,23 @@ fn x14_ext<'a>(e: &'a El, uri: &str) -> Option<&'a El> {
     ext.children.first()
 }
 
-/// GridCraft's explicit filter selection from a `<pivotField>` extension, used only when standard
-/// OOXML carries no filter (`<pageField item>` or `<item h="1">`) on that field.
+/// A field's selection from its `<item h="1">` markers and GridCraft's extension. The extension wins
+/// only when it selects exactly the shown items: it then adds just the labels the field has no item
+/// for. Otherwise another app changed the filter after GridCraft wrote it, and the markers win.
+fn field_selected(e: &El, items: &[&El], labels: &[String]) -> Option<Vec<String>> {
+    let saved = gc_filter_selected(e);
+    if !items.iter().any(|it| it.flag("h", false)) {
+        return saved;
+    }
+    let lab = |it: &El| it.attr_u32("x").and_then(|k| labels.get(k as usize));
+    let agrees = |sel: &Vec<String>| {
+        let sel: std::collections::HashSet<String> = sel.iter().map(|l| l.to_lowercase()).collect();
+        items.iter().all(|it| lab(it).is_none_or(|l| sel.contains(&l.to_lowercase()) != it.flag("h", false)))
+    };
+    saved.filter(agrees).or_else(|| Some(items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| lab(it).cloned()).collect()))
+}
+
+/// GridCraft's explicit filter selection from a `<pivotField>` extension (see [`field_selected`]).
 fn gc_filter_selected(e: &El) -> Option<Vec<String>> {
     let ext = e.child("extLst")?.kids("ext").find(|x| x.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(EXT_GC_FIELD)))?;
     let filter = ext.child("filter")?;
@@ -491,12 +506,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 if f.sort == PivotSort::None && (group == PivotDateGroup::None || reordered) {
                     f.item_order = items.iter().filter_map(|it| lab(it)).collect();
                 }
-                let axis_selected = if items.iter().any(|it| it.flag("h", false)) {
-                    Some(items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| lab(it)).collect())
-                } else {
-                    gc_filter_selected(e)
-                };
-                if let Some(shown) = axis_selected
+                if let Some(shown) = field_selected(e, &items, labels)
                     && axis_filtered.insert(name.to_lowercase())
                 {
                     filters.push(PivotFilter { source_col: name.clone(), selected: Some(shown) });
@@ -516,20 +526,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
         let selected = if let Some(k) = p.attr_u32("item") {
             labels.get(k as usize).map(|l| vec![l.clone()])
         } else {
-            pf(i).and_then(|e| {
-                let items = items_of(e);
-                if items.iter().any(|it| it.flag("h", false)) {
-                    Some(
-                        items
-                            .iter()
-                            .filter(|it| !it.flag("h", false))
-                            .filter_map(|it| it.attr_u32("x").and_then(|k| labels.get(k as usize)).cloned())
-                            .collect(),
-                    )
-                } else {
-                    gc_filter_selected(e)
-                }
-            })
+            pf(i).and_then(|e| field_selected(e, &items_of(e), labels))
         };
         page_filters.push(PivotFilter { source_col: name, selected });
     }

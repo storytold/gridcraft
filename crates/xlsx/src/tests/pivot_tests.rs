@@ -1503,7 +1503,7 @@ fn stale_gridcraft_filter_extension_yields_to_standard_ooxml_filter() {
 fn partly_missing_grouped_filter_and_control_char_labels_round_trip() {
     // A date-grouped Years filter selecting both a missing year ("2020") and a present year
     // ("2024") when another year ("2025") is also present must keep both selected labels via
-    // `EXT_GC_FIELD` rather than hiding "2025" and dropping "2020".
+    // `EXT_GC_FIELD`, not drop "2020".
     let mut wb = Workbook::new();
     let data = wb.sheet_mut(0).unwrap();
     data.name = "Data".into();
@@ -1551,4 +1551,52 @@ fn partly_missing_grouped_filter_and_control_char_labels_round_trip() {
             PivotFilter { source_col: "Tag".into(), selected: Some(vec!["A\0B".into(), "C\u{001F}D_x0000_E".into()]) },
         ]
     );
+}
+
+#[test]
+fn partly_missing_grouped_filter_still_hides_unselected_items_for_other_readers() {
+    // A Years filter selecting a missing year ("2020") and a present one ("2024"), with "2025" also
+    // present: a reader that ignores `EXT_GC_FIELD` must still leave "2025" out.
+    let mut wb = Workbook::new();
+    let data = wb.sheet_mut(0).unwrap();
+    data.name = "Data".into();
+    data.cells.set(at("A1"), Cell::value(Value::text("Date")));
+    data.cells.set(at("B1"), Cell::value(Value::text("Val")));
+    for (row, day) in [("2", date(2024, 6, 15)), ("3", date(2025, 6, 15))] {
+        data.cells.set(at(&format!("A{row}")), Cell::value(Value::number(day)));
+        data.cells.set(at(&format!("B{row}")), Cell::value(Value::number(10.0)));
+    }
+    let mut years = field("Date");
+    years.date_group = PivotDateGroup::Years;
+    data.pivots.push(PivotTable {
+        id: 1,
+        source: "Data!$A$1:$B$3".into(),
+        anchor: at("E1"),
+        rows: vec![years],
+        values: vec![PivotValue { source_col: "Val".into(), name: "Sum of Val".into(), ..PivotValue::default() }],
+        filters: vec![PivotFilter { source_col: "Date".into(), selected: Some(vec!["2020".into(), "2024".into()]) }],
+        last_range: Some(rr("E1:F4")),
+        ..PivotTable::default()
+    });
+    let parts = unzip(&write_xlsx(&wb).unwrap());
+    let part = |name: &str| String::from_utf8(parts[name].clone()).unwrap();
+    let (table, cache) = (part("xl/pivotTables/pivotTable1.xml"), part("xl/pivotCache/pivotCacheDefinition1.xml"));
+    let read_sel = |table: &str| read_xlsx(&with_pivot(table, Some(&cache))).unwrap().0.sheet(0).unwrap().pivots[0].filters[0].selected.clone();
+    let without_ext = |table: &str| {
+        let (start, end) = (table.find("<extLst><ext uri=\"{5F2E6D18").unwrap(), table.find("</extLst>").unwrap());
+        format!("{}{}", &table[..start], &table[end + "</extLst>".len()..])
+    };
+
+    assert_eq!(read_sel(&table), Some(vec!["2020".into(), "2024".into()]));
+    assert_eq!(read_sel(&without_ext(&table)), Some(vec!["2024".into()]));
+    // Another app kept the extension but showed "2025" in place of "2024": the markers win.
+    let years = xml::parse(table.as_bytes()).unwrap();
+    let hidden: Vec<bool> = years.path(&["pivotFields", "pivotField", "items"]).unwrap().kids("item").map(|it| it.flag("h", false)).collect();
+    let shown = hidden.iter().position(|h| !h).unwrap();
+    let edited = table.replacen(&format!("<item x=\"{shown}\"/>"), &format!("<item x=\"{shown}\" h=\"1\"/>"), 1).replacen(
+        &format!("<item x=\"{}\" h=\"1\"/>", shown + 1),
+        &format!("<item x=\"{}\"/>", shown + 1),
+        1,
+    );
+    assert_eq!(read_sel(&edited), Some(vec!["2025".into()]));
 }

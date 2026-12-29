@@ -20,7 +20,8 @@
 //! in both GridCraft and Excel. When an explicit selection cannot be represented faithfully by
 //! standard OOXML alone (every item visible, an empty selection, or a grouped or capped field
 //! whose selection includes a missing item), it is recorded in a GridCraft `pivotField` extension
-//! ([`EXT_GC_FIELD`]) that is read back only when standard OOXML carries no filter on that field.
+//! ([`EXT_GC_FIELD`]) that is read back only when standard OOXML carries no filter on that field, or
+//! one that shows the same current items. `<item h="1">` still filters those for other apps.
 //!
 //! Reading: the cache's source and field names plus the table's areas, functions, show-values-as,
 //! layout flags, grand totals and style become a model [`PivotTable`]. Anything we don't model
@@ -103,8 +104,8 @@ const NS_X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/m
 /// written as `subtotal="count"` as a Distinct Count (see the module documentation).
 const EXT_GC_DATA_FIELD: &str = "{80B1AD42-0C9F-45FF-B109-D57FB0F4F0B4}";
 /// GridCraft's `pivotField` extension: `<gc:filter><gc:item v="..."/></gc:filter>` keeps an
-/// explicit filter selection when standard OOXML leaves no `<pageField item>` and no hidden
-/// `<item h="1">` (see the module documentation).
+/// explicit filter selection that `<pageField item>` and `<item h="1">` can't hold in full (see the
+/// module documentation).
 const EXT_GC_FIELD: &str = "{5F2E6D18-9A4B-4C73-B81E-3D0A7F64C295}";
 const NS_GC: &str = "https://github.com/storytold/gridcraft/ns/pivot/2026";
 

@@ -968,16 +968,16 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         let is_page = axis == Some("axisPage");
         let selected = filter.and_then(|f| f.selected.as_deref());
         let page_single = is_page && selected.is_some_and(|sel| sel.len() == 1 && sel.first().is_some_and(|one| labels.iter().any(|l| same(l, one))));
-        // Use native hidden markers only when every selected label exists in the field; otherwise
-        // leave items unhidden so the extension carries the full selection without dropping missing
-        // labels (for example, a date-grouped selection that partly matches current items).
+        // Whether the field's items hold every selected label. When some are missing (for example, a
+        // date-grouped selection that partly matches current items), the hidden markers still filter
+        // the current items for other readers, and the extension carries the full selection.
         let native_exact = selected.is_none_or(|sel| {
             let label_set: std::collections::HashSet<String> = labels.iter().map(|l| l.to_lowercase()).collect();
             sel.iter().all(|s| label_set.contains(&s.to_lowercase()))
         });
         // Hidden items; never hide every item (a field needs one visible item).
         let mut hide: Vec<bool> = match selected {
-            Some(sel) if !page_single && native_exact => {
+            Some(sel) if !page_single => {
                 let wanted: std::collections::HashSet<String> = sel.iter().map(|x| x.to_lowercase()).collect();
                 labels.iter().map(|l| !wanted.contains(&l.to_lowercase())).collect()
             }
@@ -990,7 +990,7 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         if is_page && (any_hidden || selected.is_some_and(|sel| sel.len() > 1)) {
             s.push_str(" multipleItemSelectionAllowed=\"1\"");
         }
-        let gc_filter = selected.filter(|_| !page_single && !any_hidden);
+        let gc_filter = selected.filter(|_| !page_single && !(any_hidden && native_exact));
         s.push_str(" showAll=\"0\"");
         let af = axis_field(pt, c, i);
         if let Some(af) = af {
