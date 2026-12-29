@@ -1109,8 +1109,13 @@ fn ensure_child<'a>(parent: &'a mut XmlNode, name: &str) -> &'a mut XmlNode {
     }
 }
 
-/// Prefixes a newly built subtree with the namespace prefix used by its parent element.
+/// Prefixes a newly built subtree with the namespace prefix used by its parent element. An
+/// explicit namespace declaration starts its own scope, so that element and its subtree keep the
+/// names as written (`<Format xmlns="">` is a no-namespace payload inside a prefixed property).
 fn qualify_namespace(node: &mut XmlNode, prefix: Option<&str>) {
+    if node.attrs.iter().any(|(name, _)| name == "xmlns") {
+        return;
+    }
     if let Some(prefix) = prefix {
         if !node.name.contains(':') {
             node.name = format!("{prefix}:{}", node.name);
@@ -1705,6 +1710,21 @@ mod tests {
             let data = vec![0xAB; length];
             let _ = read_measures(&data);
         }
+    }
+
+    #[test]
+    fn namespace_qualification_preserves_an_explicit_empty_namespace() {
+        let payload = XmlNode {
+            name: "Format".to_string(),
+            attrs: vec![("xmlns".to_string(), String::new())],
+            text: String::new(),
+            children: vec![XmlNode { name: "Child".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() }],
+        };
+        let mut property = XmlNode { name: "CalculationProperty".to_string(), attrs: Vec::new(), text: String::new(), children: vec![payload] };
+        qualify_namespace(&mut property, Some("a"));
+        assert_eq!(property.name, "a:CalculationProperty");
+        assert_eq!(property.children[0].name, "Format");
+        assert_eq!(property.children[0].children[0].name, "Child");
     }
 
     #[test]

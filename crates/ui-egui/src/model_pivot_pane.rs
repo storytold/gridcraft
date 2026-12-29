@@ -533,6 +533,13 @@ fn kept_pivot_fingerprint(wb: &Workbook) -> u64 {
             rel.external.hash(&mut hasher);
         }
     }
+    let kept_parts: Vec<_> = wb
+        .preserved
+        .as_deref()
+        .into_iter()
+        .chain(wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_deref()))
+        .flat_map(|preserved| preserved.parts.iter())
+        .collect();
     for preserved in wb.preserved.as_deref().into_iter().chain(wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_deref())) {
         for part in preserved.parts.iter().filter(|part| is_pivot_part(&part.name)) {
             part.name.to_ascii_lowercase().hash(&mut hasher);
@@ -542,12 +549,13 @@ fn kept_pivot_fingerprint(wb: &Workbook) -> u64 {
                 rel.target.hash(&mut hasher);
                 rel.external.hash(&mut hasher);
             }
-            // The fields, hierarchies and measures the answer reports come from this part.
+            // The fields, hierarchies and measures the answer reports come from this part. The
+            // reader resolves the cache across workbook and sheet preservation scopes alike.
             let cache = part
                 .rels
                 .iter()
                 .find(|rel| !rel.external && rel.rel_type.ends_with("/pivotCacheDefinition"))
-                .and_then(|rel| preserved.parts.iter().find(|kept| kept.name.eq_ignore_ascii_case(rel.target.trim_start_matches('/'))));
+                .and_then(|rel| kept_parts.iter().find(|kept| kept.name.eq_ignore_ascii_case(rel.target.trim_start_matches('/'))));
             if let Some(cache) = cache {
                 cache.data.hash(&mut hasher);
             }
@@ -1657,6 +1665,19 @@ mod tests {
         // Which sheet owns the PivotTable is in the answer (`part.sheet`).
         wb.sheet_mut(0).expect("Sheet1").name = "Renamed".to_string();
         assert_ne!(cache, kept_pivot_fingerprint(&wb));
+    }
+
+    #[test]
+    fn field_list_key_covers_a_cache_kept_across_preservation_scopes() {
+        let mut wb = workbook();
+        let workbook_preserved = Arc::make_mut(wb.preserved.as_mut().expect("workbook parts"));
+        let position = workbook_preserved.parts.iter().position(|part| part.name == "xl/pivotTables/pivotTable1.xml").expect("the definition part");
+        let definition = workbook_preserved.parts.remove(position);
+        let sheet_preserved = Arc::make_mut(wb.sheet_mut(0).expect("Sheet1").preserved.as_mut().expect("sheet parts"));
+        sheet_preserved.parts.push(definition);
+        let before = kept_pivot_fingerprint(&wb);
+        part_mut(&mut wb, "xl/pivotCache/pivotCacheDefinition1.xml").data = Arc::from(&b"<pivotCacheDefinition/>"[..]);
+        assert_ne!(before, kept_pivot_fingerprint(&wb), "a workbook-kept cache still keys a sheet-kept definition");
     }
 
     fn model() -> DataModel {

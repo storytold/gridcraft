@@ -157,7 +157,18 @@ fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
 
 /// Takes and draws the active dialog, dispatches its body by name, consumes picture-inbox results, runs OK/confirm commands, handles Esc/close and restores the back-dialog stack.
 pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
-    let Some(mut d) = app.dialog.take() else { return };
+    let Some(d) = app.dialog.take() else { return };
+    #[cfg(not(target_arch = "wasm32"))]
+    let previous = app.rendered_dialog.replace(d.name.clone());
+    show_dialog(app, ctx, d);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.rendered_dialog = previous;
+    }
+}
+
+/// Draws the dialog `show` took out of the app, with its commands carrying that dialog's provenance.
+fn show_dialog(app: &mut SheetApp, ctx: &egui::Context, mut d: Dialog) {
     let home = app.ui_window();
     // The macro step editor is a large resizable window of its own.
     if d.name == "macroEditor" {

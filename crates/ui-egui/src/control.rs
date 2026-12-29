@@ -378,6 +378,9 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                     }
                     let params = crate::dialogs::build_params(&d);
                     let home = app.ui_window();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let r = app.with_rendered_dialog(&d.name, |app| app.run(cmd, params));
+                    #[cfg(target_arch = "wasm32")]
                     let r = app.run(cmd, params);
                     if r.is_err() {
                         app.return_dialog(home, d);

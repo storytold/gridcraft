@@ -798,7 +798,11 @@ fn status(s: &mut Session, _: &Json) -> Result<Json> {
 }
 
 fn model_editable(s: &Session) -> Result<()> {
-    if s.macro_debug.is_some() { Err(EngineError::Other("finish or stop the macro debugger before changing the Data Model".into())) } else { Ok(()) }
+    if s.macro_debug.as_ref().is_some_and(|debugger| !debugger.stepping()) {
+        Err(EngineError::Other("finish or stop the macro debugger before changing the Data Model".into()))
+    } else {
+        Ok(())
+    }
 }
 
 fn load(s: &mut Session, p: &Json) -> Result<Json> {

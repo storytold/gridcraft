@@ -1312,6 +1312,15 @@ fn compare_scores(left: &[Scalar], right: &[Scalar], keys: &[(&BoundExpr, bool)]
     Ordering::Equal
 }
 
+/// Whether every ORDERBY key compares equal under the model's comparison rules (case-insensitive
+/// text, numeric coercion) before the total order's deterministic spelling fallback.
+fn same_model_keys(left: &[Scalar], right: &[Scalar], keys: &[(&BoundExpr, bool)]) -> bool {
+    left.iter().zip(right).zip(keys).all(|((left, right), _)| match left.compare(right) {
+        Some(ordering) => ordering == Ordering::Equal,
+        None => super::super::support::total_order(left, right) == Ordering::Equal,
+    })
+}
+
 fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     if args.len() < 3 {
         return Err(EvalError::new("TOPNSKIP needs Rows, Skip and a table"));
@@ -1369,7 +1378,7 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     let boundary = scored[start + rows.min(remaining) - 1].0.clone();
     let mut selected = Vec::new();
     for (scores, row) in scored.iter().skip(start) {
-        if selected.len() < rows || compare_scores(scores, &boundary, &keys) == Ordering::Equal {
+        if selected.len() < rows || same_model_keys(scores, &boundary, &keys) {
             selected.push(row.clone());
         } else {
             break;

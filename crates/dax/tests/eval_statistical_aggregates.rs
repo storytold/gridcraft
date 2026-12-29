@@ -267,6 +267,35 @@ fn variance_and_deviation_forms_need_two_observations() {
     assert!(eval("VAR.P(Nulls[Value])").is_err());
 }
 
+#[test]
+fn variance_keeps_identical_huge_observations_at_zero() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable { name: "Large".into(), columns: vec![column("Value", "Double")], rows: vec![vec![Scalar::Decimal(1e200)]; 15] },
+            ModelTable {
+                name: "Max".into(),
+                columns: vec![column("Value", "Double")],
+                rows: vec![vec![Scalar::Decimal(1e308)], vec![Scalar::Decimal(1e308)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    for expression in [
+        "VAR.P(Large[Value])",
+        "VAR.S(Large[Value])",
+        "STDEV.P(Large[Value])",
+        "STDEV.S(Large[Value])",
+        "VAR.P(Max[Value])",
+        "VAR.S(Max[Value])",
+        "STDEV.P(Max[Value])",
+        "STDEV.S(Max[Value])",
+    ] {
+        assert_close_to(&eval_in_model(&model, expression).expect(expression), 0.0, expression);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // RANK.EQ
 // ---------------------------------------------------------------------------------------------

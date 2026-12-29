@@ -383,10 +383,27 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 return Err(EvalError::new(format!("{name} requires at least two non-blank numeric values")));
             }
             let count = numbers.len() as f64;
-            // Divide before summing so two values near f64::MAX do not overflow the mean.
-            let mean = numbers.iter().map(|number| number / count).sum::<f64>();
-            let sum_squares: f64 = numbers.iter().map(|number| (number - mean) * (number - mean)).sum();
-            let variance = if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count };
+            // Scale by the largest magnitude so neither the mean nor a squared residual overflows
+            // for observations near f64::MAX, and identical large values keep zero variance.
+            let scale = numbers
+                .iter()
+                .map(|number| number.abs())
+                .reduce(|left, right| if left.is_nan() || right.is_nan() { f64::NAN } else { left.max(right) })
+                .unwrap_or(0.0);
+            let variance = if scale == 0.0 {
+                0.0
+            } else {
+                let mean = numbers.iter().map(|number| number / scale).sum::<f64>() / count;
+                let sum_squares: f64 = numbers
+                    .iter()
+                    .map(|number| {
+                        let scaled = number / scale - mean;
+                        scaled * scaled
+                    })
+                    .sum();
+                let normalized = if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count };
+                if normalized == 0.0 { 0.0 } else { normalized * scale * scale }
+            };
             let result = if statistic.standard_deviation() { variance.sqrt() } else { variance };
             if !result.is_finite() {
                 return Err(EvalError::new(format!("{name} result is not a finite number")));

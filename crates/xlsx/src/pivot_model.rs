@@ -1146,28 +1146,42 @@ fn used_connection_ids(xml: &str) -> BTreeSet<u32> {
 /// Decodes an XML part with its BOM/encoding (UTF-8, UTF-16LE or UTF-16BE) without losing it.
 fn decode_xml_part(data: &[u8]) -> Option<(String, u8)> {
     if let Some(rest) = data.strip_prefix(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|chunk| u16::from_le_bytes(*chunk)).collect();
-        return (rest.len() % 2 == 0).then(|| String::from_utf16(&units).ok().map(|text| (text, 1))).flatten();
+        return utf16_text(rest, true).map(|text| (text, 1));
     }
     if let Some(rest) = data.strip_prefix(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|chunk| u16::from_be_bytes(*chunk)).collect();
-        return (rest.len() % 2 == 0).then(|| String::from_utf16(&units).ok().map(|text| (text, 2))).flatten();
+        return utf16_text(rest, false).map(|text| (text, 2));
+    }
+    // UTF-16 without BOM: the same `<\0?\0` / `\0<\0?` patterns `xml::to_utf8` recognizes.
+    if data.len() >= 4 && data.len().is_multiple_of(2) && data[1] == 0 && data[3] == 0 && data[0] != 0 {
+        return utf16_text(data, true).map(|text| (text, 3));
+    }
+    if data.len() >= 4 && data.len().is_multiple_of(2) && data[0] == 0 && data[2] == 0 && data[1] != 0 {
+        return utf16_text(data, false).map(|text| (text, 4));
     }
     let rest = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);
     String::from_utf8(rest.to_vec()).ok().map(|text| (text, 0))
 }
 
+fn utf16_text(bytes: &[u8], le: bool) -> Option<String> {
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let units: Vec<u16> =
+        bytes.as_chunks::<2>().0.iter().map(|chunk| if le { u16::from_le_bytes(*chunk) } else { u16::from_be_bytes(*chunk) }).collect();
+    String::from_utf16(&units).ok()
+}
+
 fn encode_xml_part(text: &str, encoding: u8) -> Vec<u8> {
     match encoding {
-        1 => {
-            let mut out = vec![0xFF, 0xFE];
+        1 | 3 => {
+            let mut out = if encoding == 1 { vec![0xFF, 0xFE] } else { Vec::new() };
             for unit in text.encode_utf16() {
                 out.extend_from_slice(&unit.to_le_bytes());
             }
             out
         }
-        2 => {
-            let mut out = vec![0xFE, 0xFF];
+        2 | 4 => {
+            let mut out = if encoding == 2 { vec![0xFE, 0xFF] } else { Vec::new() };
             for unit in text.encode_utf16() {
                 out.extend_from_slice(&unit.to_be_bytes());
             }
@@ -2239,6 +2253,25 @@ mod tests {
         let text = String::from_utf8_lossy(&preserved.parts[0].data);
         assert!(text.contains(r#"id="1" name="Source""#), "the worksheet connection survives");
         assert_eq!(model_connection_id(&text), Some(2), "the cache points at its own connection");
+    }
+
+    #[test]
+    fn bomless_utf16_connections_keep_existing_entries() {
+        let text =
+            format!(r#"<?xml version="1.0" encoding="UTF-16"?><connections xmlns="{NS_MAIN}"><connection id="1" name="Source"/></connections>"#);
+        for (le, encoding) in [(true, 3), (false, 4)] {
+            let bytes: Vec<u8> = text.encode_utf16().flat_map(|unit| if le { unit.to_le_bytes() } else { unit.to_be_bytes() }).collect();
+            assert_eq!(decode_xml_part(&bytes), Some((text.clone(), encoding)));
+            let mut preserved = Preserved {
+                parts: vec![PreservedPart { name: "xl/connections.xml".into(), data: Arc::from(bytes), ..Default::default() }],
+                ..Default::default()
+            };
+            assert_eq!(ensure_connections(&mut preserved, 1), 2);
+            let (patched, written) = decode_xml_part(&preserved.parts[0].data).expect("re-decoded");
+            assert_eq!(written, encoding, "the BOM-less UTF-16 encoding is preserved");
+            assert!(patched.contains(r#"id="1" name="Source""#), "the existing worksheet connection survives");
+            assert_eq!(model_connection_id(&patched), Some(2));
+        }
     }
 
     #[test]

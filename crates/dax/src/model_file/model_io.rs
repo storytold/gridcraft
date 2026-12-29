@@ -608,6 +608,13 @@ const MAX_RELATIONSHIP_INDEX_BYTES: usize = 64 * 1024 * 1024;
 /// Upper bound on all scalar values materialized across one model read.
 const MAX_TOTAL_MATERIALIZED_VALUES: usize = 32 * 1024 * 1024;
 
+/// Counts one table's non-row-number stored columns against the reader's cumulative value budget.
+fn reserve_materialized_values(total: &mut usize, rows: usize, columns: usize) -> Result<()> {
+    let values = rows.checked_mul(columns).ok_or(ModelFileError::TooLarge)?;
+    *total = total.checked_add(values).filter(|total| *total <= MAX_TOTAL_MATERIALIZED_VALUES).ok_or(ModelFileError::TooLarge)?;
+    Ok(())
+}
+
 /// Upper bound on string bytes materialized across all rows of a model.
 const MAX_MATERIALIZED_STRING_BYTES: usize = 64 * 1024 * 1024;
 
@@ -1002,6 +1009,7 @@ fn check_type(column: &ColumnMeta, model_column: &ModelColumnData) -> Result<()>
 fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, previous: &ModelData) -> Result<WritePlan> {
     let order = layout.dimensions_in_order()?;
     let mut string_bytes = 0usize;
+    let mut total_values = 0usize;
     for table in &model.tables {
         for column in &table.columns {
             for value in &column.values {
@@ -1071,6 +1079,7 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
         if rows > MAX_MATERIALIZED_ROWS {
             return Err(ModelFileError::TooLarge);
         }
+        reserve_materialized_values(&mut total_values, rows, data_columns.len())?;
         let mut columns = Vec::new();
         for column in &data_columns {
             let model_column = model_column(table_model, &names, &column.storage)
@@ -2112,6 +2121,22 @@ mod tests {
             value_base_id: None,
             hierarchy: None,
         }
+    }
+
+    #[test]
+    fn writer_value_budget_matches_the_reader_boundary() {
+        let mut total = 0usize;
+        for _ in 0..32 {
+            reserve_materialized_values(&mut total, 1_048_576, 1).expect("32 columns fit");
+        }
+        assert_eq!(total, MAX_TOTAL_MATERIALIZED_VALUES);
+        assert!(matches!(reserve_materialized_values(&mut total, 1_048_576, 1), Err(ModelFileError::TooLarge)));
+
+        let mut total = 0usize;
+        reserve_materialized_values(&mut total, 1_048_576, 32).expect("32 columns fit");
+        assert!(matches!(reserve_materialized_values(&mut total, 1_048_576, 1), Err(ModelFileError::TooLarge)));
+        let mut total = 0usize;
+        assert!(matches!(reserve_materialized_values(&mut total, 1_048_576, 33), Err(ModelFileError::TooLarge)));
     }
 
     #[test]

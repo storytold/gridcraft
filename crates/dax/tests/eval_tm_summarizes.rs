@@ -633,6 +633,22 @@ fn topnskip_requires_lineage_when_skipping() {
 }
 
 #[test]
+fn topnskip_includes_model_equal_text_ties_at_the_boundary() {
+    let mut model = DataModel {
+        tables: vec![table("Names", vec![column("Name", "String")], vec![vec![text("A")], vec![text("a")]])],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expression = parse_expression("TOPNSKIP(1, 0, Names, Names[Name], ASC)").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
+    let rows = evaluator.evaluate_table(&bound).expect("TOPNSKIP").rows;
+    assert_eq!(rows.len(), 2, "model-equal text keys tie at the boundary: {rows:?}");
+    assert!(rows.contains(&vec![text("A")]) && rows.contains(&vec![text("a")]));
+}
+
+#[test]
 fn topnperlevel_returns_rows_per_level_with_restart_indicators() {
     let table = eval_table("TOPNPERLEVEL(2, Items, Levels, Nodes, Bounds, \"Restart\")").expect("topnperlevel");
     assert_columns(&table, &["Item", "Rank", "Restart"]);

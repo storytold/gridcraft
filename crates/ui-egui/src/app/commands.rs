@@ -4,14 +4,24 @@ use super::{
 };
 
 impl SheetApp {
+    /// Runs `f` with `name` as the dialog whose provenance commands belong to, while the dialog
+    /// itself is taken out of `self.dialog`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_rendered_dialog<T>(&mut self, name: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = self.rendered_dialog.replace(name.to_string());
+        let out = f(self);
+        self.rendered_dialog = previous;
+        out
+    }
+
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
         #[cfg(not(target_arch = "wasm32"))]
-        let (dialog_roots, dialog_name, model_before) = (
-            self.dialog.as_ref().and_then(|dialog| self.agent_dialog_roots.get(&dialog.name).cloned()),
-            self.dialog.as_ref().map(|dialog| dialog.name.clone()),
-            self.session.dax_model_revision(),
-        );
+        let (dialog_roots, dialog_name, model_before) = {
+            let name = self.rendered_dialog.clone().or_else(|| self.dialog.as_ref().map(|dialog| dialog.name.clone()));
+            let roots = name.as_ref().and_then(|name| self.agent_dialog_roots.get(name).cloned());
+            (roots, name, self.session.dax_model_revision())
+        };
         let r = self.run_command(id, params);
         #[cfg(not(target_arch = "wasm32"))]
         {

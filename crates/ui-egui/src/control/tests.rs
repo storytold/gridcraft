@@ -1467,6 +1467,64 @@ mod agent_writes {
             assert!(app.session.active().unwrap().is_dirty(), "pending={pending}");
         }
     }
+
+    /// A rendered Add in the Power Pivot window keeps the provenance stored for the dialog even
+    /// though `dialogs::show` has taken the dialog out of `SheetApp::dialog`.
+    #[test]
+    fn a_rendered_power_pivot_add_keeps_the_agents_dialog_provenance() {
+        use egui_kittest::kittest::Queryable as _;
+        let dir = temp("dialog-add");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session
+            .execute(
+                "dataModel.load",
+                json!({"json": r#"{
+                    "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+                    "relationships": [],
+                    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+                }"#}),
+            )
+            .unwrap();
+        let uid = session.active().unwrap().uid;
+        session.dax_model_binding = Some(uid);
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.use_prepared_fonts();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1200.0, 800.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                ctx.set_fonts(crate::theme::pinned_font_definitions());
+                crate::theme::apply(ctx, false);
+            })
+            .build_ui_state(|ui, app: &mut SheetApp| crate::dialogs::show(app, ui.ctx()), app);
+        h.state_mut().open_dialog("powerPivot", json!({}));
+        h.state_mut().agent_dialog_roots.insert("powerPivot".into(), roots);
+        {
+            let d = h.state_mut().dialog.as_mut().expect("Power Pivot is open");
+            d.values.insert("overlay".into(), json!("addMeasure"));
+            d.values.insert("measureDialogMode".into(), json!("Add"));
+            d.values.insert("newMeasureName".into(), json!("Double Sales"));
+            d.values.insert("newMeasureTable".into(), json!("Sales"));
+            d.values.insert("newMeasureFormula".into(), json!("SUM(Sales[Amount]) * 2"));
+        }
+        h.run_steps(4);
+        let add = h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Add").last().expect("the measure dialog has an Add button");
+        add.click_accesskit();
+        h.run_steps(3);
+        let app = h.state();
+        assert!(app.agent_changed.contains_key(&uid), "the rendered Add keeps the agent's write confinement");
+        assert!(app.agent_model_changed.contains(&uid), "the model change is attributed to the agent");
+        assert!(!app.agent_dialog_roots.contains_key("powerPivot"), "the committed dialog's roots are consumed");
+        let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+        assert!(
+            status["measures"].as_array().is_some_and(|measures| measures.iter().any(|measure| measure["name"] == json!("Double Sales"))),
+            "{status}"
+        );
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

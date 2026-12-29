@@ -2547,6 +2547,39 @@ fn a_dry_run_restores_a_deleted_data_model_measure() {
 }
 
 #[test]
+fn debugger_steps_may_edit_the_data_model_but_paused_edits_may_not() {
+    let mut s = s();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"},
+                {"name":"Keep","formula":"MAX(Sales[Amount])","table":"Sales"}
+            ]
+        }"#}),
+    )
+    .unwrap();
+    put(
+        &mut s,
+        json!({"name": "Delete Measure", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "dataModel.deleteMeasure", "params": {"name": "Total"}}
+        ]}),
+    );
+    s.execute("macro.debug", json!({"name": "Delete Measure"})).unwrap();
+    let err = s.execute("dataModel.deleteMeasure", json!({"name": "Keep"})).unwrap_err().to_string();
+    assert!(err.contains("Finish or stop the macro first"), "{err}");
+    let r = s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    assert_eq!(r["state"], "finished", "{r}");
+    assert_eq!(r["executed"], 1, "{r}");
+    assert!(s.macro_debug.is_none());
+    let status = s.execute("dataModel.status", json!({})).unwrap();
+    let measures: Vec<&str> = status["measures"].as_array().unwrap().iter().filter_map(|measure| measure["name"].as_str()).collect();
+    assert_eq!(measures, ["Keep"], "only the debugger's own step changed the model");
+}
+
+#[test]
 fn actual_run_rollback_restores_data_model_edits() {
     let mut s = s();
     s.execute(

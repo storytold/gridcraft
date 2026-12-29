@@ -314,6 +314,10 @@ pub struct SheetApp {
     /// dialog keeps the agent's write confinement.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_dialog_roots: std::collections::HashMap<String, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    /// The dialog whose body is running while `dialog` is taken out for rendering or confirmation,
+    /// so commands it runs still see that dialog's agent provenance.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) rendered_dialog: Option<String>,
     /// The session model revision seen for queued agent input, to attribute later queued edits.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_model_seen: Option<u64>,
