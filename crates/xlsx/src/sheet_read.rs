@@ -1573,6 +1573,13 @@ mod tests {
         let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
         assert!(!cx.sheet_background, "unknown bytes are left in passthrough");
         assert!(sheet.background.is_none());
+        let wave = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+        let bytes = background_package("background.bin", "application/octet-stream", wave);
+        let pkg = crate::package::Package::open(&bytes).unwrap();
+        let mut cx = ctx(pkg);
+        let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
+        assert!(!cx.sheet_background, "RIFF non-WebP data stays in passthrough");
+        assert!(sheet.background.is_none());
     }
 
     /// A background part with zero bytes is not adopted: the writer cannot reproduce it, so

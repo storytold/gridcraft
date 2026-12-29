@@ -287,6 +287,15 @@ fn arrow_bounds_include_the_rotated_filled_head() {
     };
     let r = super::objects::shape_bounds(&arrow, (1000.0, 0.0, 130.0, 1.0));
     assert!(r.0 < 1064.0, "the rotated arrowhead reaches left of the frame and stroke: {r:?}");
+    let mut auto = arrow.clone();
+    auto.line = gridcraft_model::Color::Auto;
+    auto.rotation = 0.0;
+    auto.kind = gridcraft_model::ShapeKind::Line;
+    let r = super::objects::shape_bounds(&auto, (0.0, 0.0, 10.0, 10.0));
+    assert!(r.0 < 0.0 && r.1 < 0.0, "an automatic-colour Line still strokes and expands bounds: {r:?}");
+    auto.kind = gridcraft_model::ShapeKind::Rectangle;
+    let r = super::objects::shape_bounds(&auto, (0.0, 0.0, 10.0, 10.0));
+    assert_eq!(r, (0.0, 0.0, 10.0, 10.0), "other auto-colour shapes have no outline");
 }
 
 #[test]

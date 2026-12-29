@@ -922,7 +922,7 @@ fn html_too_big() -> EngineError {
 /// own column widths and row heights so each picture and chart (inline SVG) can sit at its anchor.
 pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
     let Some(sh) = wb.sheet(sheet) else { return Ok(String::new()) };
-    let fixed = !(sh.images.is_empty() && sh.charts.is_empty());
+    let fixed = !(sh.images.iter().all(|im| Some(im.id) == sh.background) && sh.charts.is_empty());
     let used = sh.used_range();
     let mut out = String::new();
     let _ = write!(
@@ -1046,7 +1046,7 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                 a.height.max(0.0)
             )
         };
-        for im in &sh.images {
+        for im in sh.images.iter().filter(|im| Some(im.id) != sh.background) {
             // The base64 text is a third longer than the picture: refused before it is built.
             if out.len().saturating_add(im.data.len().div_ceil(3).saturating_mul(4)) > HTML_EXPORT_MAX_BYTES {
                 return Err(html_too_big());

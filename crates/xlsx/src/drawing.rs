@@ -137,7 +137,7 @@ pub(crate) fn mime_from_bytes(data: &[u8]) -> &'static str {
         "image/gif"
     } else if data.starts_with(b"BM") {
         "image/bmp"
-    } else if data.starts_with(b"RIFF") {
+    } else if data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
         "image/webp"
     } else {
         "application/octet-stream"

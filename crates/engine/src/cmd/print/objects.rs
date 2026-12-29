@@ -153,7 +153,9 @@ fn anchor_rect(sh: &Sheet, a: &Anchor) -> (f64, f64, f64, f64) {
 /// Half the outline's rendered width in sheet pixels: the stroke is centred on the frame and
 /// reaches past it by this much.
 pub(super) fn outline_extent(shp: &gridcraft_model::Shape) -> f64 {
-    if shp.format.no_line || shp.line == gridcraft_model::Color::Auto {
+    // Lines and arrows stroke the fill/black fallback even with automatic line colour.
+    let strokes_auto = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
+    if shp.format.no_line || (shp.line == gridcraft_model::Color::Auto && !strokes_auto) {
         return 0.0;
     }
     let width_px = shp.format.stroke_width_pt().map_or(0.75, |pt| pt / f64::from(super::PX_TO_PT));

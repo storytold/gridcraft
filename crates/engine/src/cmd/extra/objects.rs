@@ -5,6 +5,7 @@ use super::{
     Anchor, CellRef, Color, EngineError, Json, Result, Session, Shape, ShapeKind, Sheet, anchor_mode_name, bad, bool_param, edit, json, str_param,
     u32_param,
 };
+use crate::cmd::PROTECTED;
 
 /// The kind of object a `kind` parameter names: `shape` when the parameter is absent; one that
 /// is present but not one of the names (`null`, a number, an unknown word) is an error, as for
@@ -191,6 +192,9 @@ pub(super) fn align(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn rotate(s: &mut Session, p: &Json) -> Result<Json> {
     if p.get("flip").is_some_and(|f| !f.is_null()) {
         return Err(bad("arrange.rotate", "`flip` is not supported: shapes have no flip state"));
+    }
+    if s.doc()?.wb.active().is_some_and(|sh| sh.is_protected()) {
+        return Err(EngineError::Other(PROTECTED.into()));
     }
     // An equation's output paths are upright: XLSX writes no rotation and reads it back as 0,
     // and the PDF renderer lays an equation out in its frame. Refuse the turn instead of changing

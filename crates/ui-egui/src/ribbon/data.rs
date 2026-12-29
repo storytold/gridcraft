@@ -90,6 +90,7 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     let __k = big_button(ui, Icon::Merge, "Consolidate", "Consolidate", false);
     control_keytip(app, ui, &__k, "data.consolidate");
     if __k.clicked() {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         act(app, "data.consolidate", json!({}));
     }
     let __k = big_button(ui, Icon::Duplicates, "Remove\nDuplicates", "Remove Duplicates", false);

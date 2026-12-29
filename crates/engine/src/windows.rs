@@ -342,6 +342,9 @@ impl Session {
         let Some(back) = back else { return };
         if self.active_window == Some(id) && back != id && self.window(back).is_some() {
             self.activate_window(back);
+            if self.journal_nesting == 0 {
+                self.journal_recording_context();
+            }
         }
     }
 

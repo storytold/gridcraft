@@ -9304,6 +9304,19 @@ fn saving_csv_keeps_leading_empty_columns_and_rows() {
 }
 
 #[test]
+fn rotate_refuses_a_protected_sheet() {
+    let mut s = s();
+    let id = s.execute("insert.shape", json!({"kind": "rectangle"})).unwrap()["shape"].clone();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let r = s.execute("arrange.rotate", json!({"kind": "shape", "id": id}));
+    assert!(r.unwrap_err().to_string().contains(crate::cmd::PROTECTED));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes[0].rotation, 0.0);
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("arrange.rotate", json!({"kind": "shape", "id": id})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes[0].rotation, 90.0);
+}
+
+#[test]
 fn rotate_rejects_flip_param_instead_of_swapping_size() {
     let mut s = s();
     let id = s.execute("insert.shape", json!({"kind": "rectangle"})).unwrap()["shape"].clone();
@@ -9408,6 +9421,15 @@ fn html_export_draws_pie_wedges_as_svg_paths() {
     let html = crate::io::to_html(&s.doc().unwrap().wb, 0).unwrap();
     assert!(html.matches("<path d=\"M").count() >= 2, "one wedge per slice: {html}");
     assert!(html.contains(">North</text>") && html.contains(">South</text>"), "the legend names the slices: {html}");
+}
+
+#[test]
+fn html_export_ignores_sheet_background_as_floating_picture() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Long text that must not be clipped"]]})).unwrap();
+    s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap();
+    let html = crate::io::to_html(&s.doc().unwrap().wb, 0).unwrap();
+    assert!(!html.contains("table-layout") && !html.contains("<img") && !html.contains("position:relative"), "{html}");
 }
 
 #[test]
@@ -9754,7 +9776,15 @@ fn recording_refuses_child_workbook_edits_but_allows_targeted_operations() {
     s.activate_window(w_a);
     // A targeted Stop saves the script in the recording's workbook, not the target workbook.
     let r = s.execute_in(crate::Target::Window(w_b), "automate.recordActions", json!({"stop": true, "name": "Owned"})).unwrap();
-    assert_eq!(r["steps"], json!(0), "{r}");
+    let owned = s
+        .documents()
+        .iter()
+        .find(|d| d.uid == doc_a)
+        .and_then(|d| d.wb.names.iter().find(|n| n.name == "_sc_scripts"))
+        .map(|n| n.formula.clone())
+        .expect("script saved in recording workbook");
+    assert!(owned.contains("Owned"), "{owned}");
+    assert!(!owned.contains("targeted"), "the target edit is not in A's Automate script: {owned} (steps {})", r["steps"]);
     let has_script = |uid: u64| {
         s.documents().iter().find(|d| d.uid == uid).is_some_and(|d| d.wb.names.iter().any(|n| n.name == "_sc_scripts" && n.formula.contains("Owned")))
     };
@@ -9785,7 +9815,35 @@ fn macro_recording_ignores_automate_recording_workbook_filter() {
     let macros_b = s.execute_in(crate::Target::Window(w_b), "macro.list", json!({})).unwrap();
     assert!(macros_b.to_string().contains("On B"), "B's macro recording captured the edit: {macros_b}");
     let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "A script"})).unwrap();
-    assert_eq!(saved["steps"], json!(0), "B's targeted edit is not in A's Automate script: {saved}");
+    let formula = s.doc().unwrap().wb.names.iter().find(|n| n.name == "_sc_scripts").expect("A script").formula.clone();
+    assert!(!formula.contains("B only"), "B's targeted edit is not in A's Automate script: {formula} (steps {})", saved["steps"]);
+}
+
+/// A targeted command that switches windows restores the recording window's context in the
+/// journal, so later replay in the recording window acts on the same sheet and selection.
+#[test]
+fn targeted_window_activation_restores_recording_window_context() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "second"})).unwrap();
+    let first = s.active_window().unwrap();
+    let second = s.execute("view.newWindow", json!({})).unwrap()["window"].as_u64().unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute_in(crate::Target::Window(second), "window.activate", json!({"window": second})).unwrap();
+    s.execute("edit.clearContents", json!({})).unwrap();
+    s.execute("automate.recordActions", json!({"stop": true, "name": "Targeted restore"})).unwrap();
+    // Replaying from the recording window's A1 must clear A1, not the temporary B2 selection.
+    s.execute("cell.set", json!({"cell": "A1", "input": "again"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "two"})).unwrap();
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Targeted restore"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Empty, "replay clears the recording window's A1");
+    assert_eq!(v(&s, "B2"), Value::text("two"), "the temporary B2 is untouched");
 }
 
 /// Same-workbook window activation stays available during Record Actions; the saved script drops
