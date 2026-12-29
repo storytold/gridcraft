@@ -438,6 +438,7 @@ fn download_with_callback(name: &str, bytes: &[u8], done: Option<Box<dyn FnOnce(
         let _ = js_sys::Reflect::set(&picker_opts, &JsValue::from_str("suggestedName"), &JsValue::from_str(name));
         let _ = js_sys::Reflect::set(&picker_opts, &JsValue::from_str("types"), &types_arr);
 
+        let wants_result = done.is_some();
         let mut done = done;
         let prom_val = picker_fn.call1(&window, &picker_opts).map_err(|e| {
             if let Some(done) = done.take() {
@@ -460,9 +461,8 @@ fn download_with_callback(name: &str, bytes: &[u8], done: Option<Box<dyn FnOnce(
             match web_sys::window() {
                 Some(w) => match trigger_anchor_download(&w, &name_owned, bytes) {
                     Ok(()) => {
-                        // An anchor click only starts a browser download: the person confirms that
-                        // they saved the file before the workbook counts as saved.
-                        confirm_saved(&w)
+                        // Only a caller waiting for the save result needs the confirmation prompt.
+                        if wants_result { confirm_saved(&w) } else { true }
                     }
                     Err(e) => {
                         log::error!("download fallback failed: {e}");
@@ -509,9 +509,9 @@ fn download_with_callback(name: &str, bytes: &[u8], done: Option<Box<dyn FnOnce(
     // Fallback for browsers without showSaveFilePicker (e.g. Firefox, Safari):
     match trigger_anchor_download(&window, name, bytes) {
         Ok(()) => {
-            let confirmed = confirm_saved(&window);
             if let Some(done) = done {
                 // An anchor click only starts a browser download: the person confirms the save.
+                let confirmed = confirm_saved(&window);
                 done(confirmed);
             }
             Ok(())

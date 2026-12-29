@@ -106,13 +106,25 @@ pub struct LineDiff {
     pub old_to_new: Vec<Option<u32>>,
     /// Whether every old line kept its position (cached: the rebase asks often).
     pub identity: bool,
+    /// New positions that no old line came from (inserted lines), ascending.
+    pub inserted: Vec<u32>,
+    /// How many materialized old lines were deleted.
+    pub deleted: u32,
 }
 
 impl LineDiff {
     /// A diff from explicit old positions to their new positions.
     pub fn new(old_to_new: Vec<Option<u32>>) -> LineDiff {
         let identity = old_to_new.iter().enumerate().all(|(i, m)| *m == Some(i as u32));
-        LineDiff { old_to_new, identity }
+        let deleted = old_to_new.iter().filter(|m| m.is_none()).count() as u32;
+        let mut used: Vec<u32> = old_to_new.iter().filter_map(|m| *m).collect();
+        used.sort_unstable();
+        used.dedup();
+        let inserted: Vec<u32> = match used.last().copied() {
+            Some(max) => (0..=max).filter(|n| used.binary_search(n).is_err()).collect(),
+            None => Vec::new(),
+        };
+        LineDiff { old_to_new, identity, inserted, deleted }
     }
 
     fn between(old: &Line, new: &Line) -> LineDiff {
@@ -131,7 +143,12 @@ impl LineDiff {
         }
         match self.old_to_new.get(p as usize) {
             Some(m) => *m,
-            None => Some(p),
+            None => {
+                // An implicit line past the materialized prefix still moves with the insertions
+                // and deletions at or before it.
+                let ins = self.inserted.iter().take_while(|i| **i <= p).count() as u32;
+                Some(p.saturating_add(ins).saturating_sub(self.deleted))
+            }
         }
     }
 
@@ -1638,7 +1655,6 @@ impl Replica {
             self.held.push(update.to_vec());
             return Ok(());
         }
-        self.validate_metadata(update)?;
         // An update from a client whose own clocks are in sync can still depend on another
         // client's missing blocks; Yrs keeps those in its own pending store, outside `held`.
         // A repair update must cover every client we already have blocks for (from an overlapping
@@ -1660,6 +1676,8 @@ impl Replica {
             self.rebuild_shadow();
             return Err(CollabError::TooLarge { size: update.len(), limit: MAX_HELD_BYTES });
         }
+        // Only updates that fit the pending budget reach the validation mirror.
+        self.validate_metadata(update)?;
         if let Err(e) = self.integrate(u) {
             self.rebuild_shadow();
             return Err(e);
@@ -2615,7 +2633,7 @@ mod line_diff_tests {
         assert_eq!(d.old_to_new, vec![Some(1), Some(2)]);
         assert!(!d.is_identity());
         assert_eq!(d.map(0), Some(1));
-        assert_eq!(d.map(2), Some(2), "an implicit position keeps its place");
+        assert_eq!(d.map(2), Some(3), "an implicit line after the inserted one shifts down");
         assert!(LineDiff::between(&old, &old).is_identity());
     }
 }

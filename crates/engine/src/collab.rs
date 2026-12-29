@@ -720,6 +720,7 @@ fn flush(s: &mut Session, r: &mut Room) {
             let from = g.struct_ops.min(len);
             if from < len {
                 g.local_struct.extend(log[from..].iter().cloned());
+                g.rollback_struct.extend(log[from..].iter().cloned());
             }
             g.struct_ops = 0;
         }

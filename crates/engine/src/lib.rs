@@ -229,7 +229,13 @@ fn adjust_cell_formula(cell: &mut gridcraft_model::Cell, host: &str, target: &st
         return;
     }
     let Some(f) = cell.formula.as_mut() else { return };
-    let Some(expr) = f.expr.clone() else { return };
+    let expr = match f.expr.clone() {
+        Some(e) => e,
+        None => match gridcraft_formula::parse(f.text.trim_start_matches('=')) {
+            Ok(parsed) => Arc::new(parsed),
+            Err(_) => return,
+        },
+    };
     let mut e = (*expr).clone();
     for ed in edits {
         e = gridcraft_formula::adjust::adjust(e, host, target, ed);
@@ -264,6 +270,9 @@ fn remap_sheet_lines(
     // The lines a range covers, mapped to their new places: a moved line can split a range into
     // several runs, and a deleted one leaves a hole.
     let map_runs = |ax: &AxisRemap<'_>, a: u32, b: u32| -> Vec<(u32, u32)> {
+        if ax.is_identity() {
+            return vec![(a, b)];
+        }
         let mut images: Vec<u32> = Vec::new();
         let mut i = a;
         loop {
@@ -333,19 +342,34 @@ fn remap_sheet_lines(
         er.ranges = before.iter().flat_map(|r| map_ranges(*r)).collect();
     }
     sh.edit_ranges.retain(|er| !er.ranges.is_empty());
-    if let Some(af) = sh.autofilter.as_mut() {
-        match map_range(af.range) {
-            Some(r) => af.range = r,
+    let mapped_af = sh.autofilter.as_ref().and_then(|af| {
+        let rr = map_runs(rows, af.range.start.row, af.range.end.row);
+        let cc = map_runs(cols, af.range.start.col, af.range.end.col);
+        let (Some((r0, _)), Some((_, r1)), Some((c0, _)), Some((_, c1))) = (rr.first(), rr.last(), cc.first(), cc.last()) else {
+            return None;
+        };
+        Some(RangeRef::new(CellRef::new(*r0, *c0), CellRef::new(*r1, *c1)))
+    });
+    if sh.autofilter.is_some() {
+        match mapped_af {
+            Some(r) => {
+                if let Some(af) = sh.autofilter.as_mut() {
+                    af.range = r;
+                }
+            }
             None => sh.autofilter = None,
         }
     }
     // Tables: range and column identities follow their columns.
     for t in sh.tables.iter_mut() {
         let old_start = t.range.start.col;
-        let Some(nr) = map_range(t.range) else {
+        let rr = map_runs(rows, t.range.start.row, t.range.end.row);
+        let cc = map_runs(cols, t.range.start.col, t.range.end.col);
+        let (Some(r0), Some(r1), Some(c0), Some(c1)) = (rr.first(), rr.last(), cc.first(), cc.last()) else {
             t.range = RangeRef::default();
             continue;
         };
+        let nr = RangeRef::new(CellRef::new(r0.0, c0.0), CellRef::new(r1.1, c1.1));
         if !cols.is_identity() {
             let width = (nr.end.col - nr.start.col + 1) as usize;
             let mut slots: Vec<Option<gridcraft_model::TableColumn>> = (0..width).map(|_| None).collect();
@@ -482,6 +506,37 @@ fn merge_rebase_names(
     wb.names = merged;
 }
 
+/// Applies the remote delta of one cell onto the rollback snapshot cell, field by field: a
+/// remote style change does not drag the group's local input into the snapshot (and vice versa).
+fn merge_rebased_cell(sh: &mut gridcraft_model::Sheet, pos: CellRef, old: Option<&gridcraft_model::Cell>, new: Option<&gridcraft_model::Cell>) {
+    let Some(n) = new else {
+        if old.is_some() {
+            let _ = sh.cells.remove(pos);
+        }
+        return;
+    };
+    match (old, sh.cells.get(pos).cloned()) {
+        (Some(o), Some(t)) => {
+            let mut v = t;
+            let input_changed = o.value != n.value || o.formula != n.formula || o.py != n.py;
+            let snap_has_old_input = v.value == o.value && v.formula == o.formula && v.py == o.py;
+            if input_changed && snap_has_old_input {
+                v.value = n.value.clone();
+                v.formula = n.formula.clone();
+                v.py = n.py.clone();
+            }
+            if v.style == o.style && n.style != o.style {
+                v.style = n.style;
+            }
+            sh.cells.set(pos, v);
+        }
+        (None, None) => {
+            sh.cells.set(pos, n.clone());
+        }
+        _ => {}
+    }
+}
+
 fn rebase_open_groups(
     groups: &mut [OpenGroup],
     doc: u64,
@@ -506,6 +561,28 @@ fn rebase_open_groups(
         })
         .collect();
     for g in groups.iter_mut().filter(|g| g.doc == doc) {
+        // Keep the group's published structural ops in the replica's current coordinates: a
+        // remote line change while the group is open moves the lines its inverse must target.
+        let old_sheets = &old.sheets;
+        for op in g.rollback_struct.iter_mut() {
+            let Some(c) = line_changes.iter().find(|c| {
+                if op.sheet_uid != 0 { c.uid == op.sheet_uid } else { old_sheets.iter().any(|s| s.name == op.sheet && s.uid.get() == c.uid) }
+            }) else {
+                continue;
+            };
+            let diff = match op.axis {
+                gridcraft_collab::Axis::Rows => &c.rows,
+                gridcraft_collab::Axis::Cols => &c.cols,
+            };
+            if let Some(at) = diff.map(op.at) {
+                op.at = at;
+            }
+            if let Some(to) = op.move_to
+                && let Some(nt) = diff.map(to)
+            {
+                op.move_to = Some(nt);
+            }
+        }
         let mut wb = (*g.wb).clone();
         let interned = |wb: &mut Workbook, new: &Workbook, cell: &gridcraft_model::Cell| wb.styles.intern(new.styles.get(cell.style).clone());
         for os in &old.sheets {
@@ -577,17 +654,13 @@ fn rebase_open_groups(
                         (None, None) => true,
                         _ => false,
                     };
-                    (!same).then(|| (c, after.cloned()))
-                })
-                .collect();
-            let changes: Vec<(CellRef, Option<gridcraft_model::Cell>)> = changes
-                .into_iter()
-                .map(|(c, cell)| {
-                    let cell = cell.map(|mut cell| {
-                        cell.style = interned(&mut wb, new, &cell);
-                        cell
-                    });
-                    (c, cell)
+                    (!same).then(|| {
+                        let cell = after.cloned().map(|mut cell| {
+                            cell.style = interned(&mut wb, new, &cell);
+                            cell
+                        });
+                        (c, cell)
+                    })
                 })
                 .collect();
             let local_struct = g.local_struct.clone();
@@ -619,13 +692,8 @@ fn rebase_open_groups(
             }
             rebase_sheet_properties(target, os_eff, ns, &new.styles, styles);
             target.name = ns.name.clone();
-            for (c, cell) in changes {
-                match cell {
-                    Some(cell) => target.cells.set(c, cell),
-                    None => {
-                        let _ = target.cells.remove(c);
-                    }
-                }
+            for (c, ns_cell) in changes {
+                merge_rebased_cell(target, c, os_eff.cells.get(c), ns_cell.as_ref());
             }
         }
         // Capture the snapshot's defined names and the sheet uid each scope points at before any
@@ -735,17 +803,41 @@ fn merge_line_map(
     to: &mut gridcraft_model::StyleTable,
 ) {
     for (k, nv) in ns {
-        let apply = match os.get(k) {
-            None => !target.contains_key(k),
-            Some(ov) if ov != nv => target.get(k) == Some(ov),
-            _ => false,
-        };
-        if apply {
-            let mut v = *nv;
-            if let Some(id) = v.style {
-                let st = from.get(id).clone();
-                v.style = Some(to.intern(st));
+        let Some(tv) = target.get(k).copied() else {
+            if os.get(k).is_none() {
+                let mut v = *nv;
+                if let Some(id) = v.style {
+                    let st = from.get(id).clone();
+                    v.style = Some(to.intern(st));
+                }
+                target.insert(*k, v);
             }
+            continue;
+        };
+        let Some(ov) = os.get(k).copied() else { continue };
+        let mut v = tv;
+        if ov.size != nv.size && tv.size == ov.size {
+            v.size = nv.size;
+        }
+        if ov.hidden != nv.hidden && tv.hidden == ov.hidden {
+            v.hidden = nv.hidden;
+        }
+        if ov.outline != nv.outline && tv.outline == ov.outline {
+            v.outline = nv.outline;
+        }
+        if ov.collapsed != nv.collapsed && tv.collapsed == ov.collapsed {
+            v.collapsed = nv.collapsed;
+        }
+        if ov.custom != nv.custom && tv.custom == ov.custom {
+            v.custom = nv.custom;
+        }
+        if ov.style != nv.style && tv.style == ov.style {
+            v.style = nv.style.map(|id| {
+                let st = from.get(id).clone();
+                to.intern(st)
+            });
+        }
+        if v != tv {
             target.insert(*k, v);
         }
     }
@@ -800,6 +892,11 @@ fn rebase_chat_snapshot(snapshot: &gridcraft_model::Chat, old: &gridcraft_model:
     let mut chat = snapshot.clone();
     if old.cleared_at != new.cleared_at {
         chat.cleared_at = new.cleared_at;
+        if let Some(at) = new.cleared_at {
+            // A remote clear drops the snapshot's older messages even when the group's local clear
+            // has already emptied `old.messages`.
+            chat.messages.retain(|m| m.at > at);
+        }
     }
     chat.messages.retain(|m| !(old.get(&m.id).is_some() && new.get(&m.id).is_none()));
     for m in &new.messages {
@@ -842,6 +939,9 @@ struct OpenGroup {
     /// Structural operations this group has already published to the replica (they survive a
     /// flush so rollback can publish their inverse and rebase can compose the identity map).
     local_struct: Vec<gridcraft_collab::StructOp>,
+    /// The same operations with their positions moved through remote line changes seen while
+    /// the group was open: rollback publishes their inverse in the current replica coordinates.
+    rollback_struct: Vec<gridcraft_collab::StructOp>,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -1850,6 +1950,7 @@ impl Session {
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
             struct_ops: d.struct_log.len(),
             local_struct: Vec::new(),
+            rollback_struct: Vec::new(),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1950,7 +2051,8 @@ impl Session {
         // group live in `local_struct`: append their inverse so the next flush reverts them on
         // the replica and on peers too.
         d.struct_log.truncate(g.struct_ops);
-        for op in g.local_struct.iter().rev() {
+        let published = if g.rollback_struct.is_empty() { &g.local_struct } else { &g.rollback_struct };
+        for op in published.iter().rev() {
             let inv = if let Some(to) = op.move_to {
                 gridcraft_collab::StructOp { at: to, count: op.count, insert: true, move_to: Some(op.at), ..op.clone() }
             } else {

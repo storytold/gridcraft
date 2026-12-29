@@ -8809,6 +8809,7 @@ fn rebase_adjusts_group_formulas_for_a_remote_row_insertion() {
         recorded: None,
         struct_ops: 0,
         local_struct: vec![],
+        rollback_struct: vec![],
     }];
     crate::rebase_open_groups(&mut groups, doc, &old, &Arc::new(new), &[change]);
     let rolled = &groups[0].wb;
@@ -8860,6 +8861,7 @@ fn rebase_composes_a_flushed_group_row_insertion_with_a_remote_insertion() {
         recorded: None,
         struct_ops: 0,
         local_struct: vec![StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None }],
+        rollback_struct: vec![],
     }];
     crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
     let rolled = &groups[0].wb;
@@ -8918,6 +8920,7 @@ fn rebase_applies_a_remote_row_insertion_to_the_group_snapshot() {
         recorded: None,
         struct_ops: 0,
         local_struct: vec![],
+        rollback_struct: vec![],
     }];
     crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
     let rolled = &groups[0].wb;
@@ -8949,6 +8952,7 @@ fn rebase_keeps_remote_cell_changes_without_restoring_the_groups_formula() {
         recorded: None,
         struct_ops: 0,
         local_struct: vec![],
+        rollback_struct: vec![],
     }];
     crate::rebase_open_groups(&mut groups, doc, &old, &new, &[]);
     let rolled = &groups[0].wb;
@@ -8991,6 +8995,7 @@ fn rebase_interns_remote_styles_into_the_snapshot_and_keeps_local_membership() {
         recorded: None,
         struct_ops: 0,
         local_struct: vec![],
+        rollback_struct: vec![],
     }];
     crate::rebase_open_groups(&mut groups, doc, &old, &new, &[]);
     let rolled = &groups[0].wb;
@@ -9042,6 +9047,7 @@ fn rebase_applies_remote_chat_edits_and_drops_local_chat_changes() {
         recorded: None,
         struct_ops: 0,
         local_struct: vec![],
+        rollback_struct: vec![],
     }];
     crate::rebase_open_groups(&mut groups, doc, &old_wb, &new_wb, &[]);
     let chat = &groups[0].wb.chat;
