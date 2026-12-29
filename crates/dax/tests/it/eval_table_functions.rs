@@ -828,10 +828,10 @@ fn calculate_filters_a_mixed_table_projection_by_each_mapped_table() {
 }
 
 #[test]
-fn unrelated_date_override_keeps_a_zero_coordinate_proof() {
-    // The inherited TREATAS proof over (A, B) is emptied by T[A] = 3 and T[B] = 30; a
-    // time-intelligence override on an unrelated calendar must not retire that empty proof, so
-    // the surviving (3, 30) row is still rejected instead of counted.
+fn unrelated_date_override_keeps_a_residual_proof() {
+    // T[A] = 3 leaves the inherited pair with its B coordinate and an empty accepted set; a
+    // time-intelligence override on an unrelated calendar must not retire that residual proof,
+    // so the surviving (3, 20) row is still rejected instead of counted.
     let mut model = DataModel {
         tables: vec![
             ModelTable {
@@ -843,7 +843,7 @@ fn unrelated_date_override_keeps_a_zero_coordinate_proof() {
                 rows: vec![
                     vec![Scalar::Integer(1), Scalar::Integer(10)],
                     vec![Scalar::Integer(2), Scalar::Integer(20)],
-                    vec![Scalar::Integer(3), Scalar::Integer(30)],
+                    vec![Scalar::Integer(3), Scalar::Integer(20)],
                 ],
             },
             ModelTable {
@@ -858,9 +858,9 @@ fn unrelated_date_override_keeps_a_zero_coordinate_proof() {
     model.parse_formulas().expect("model parses");
     let error = eval_scalar_in(
         &model,
-        r#"CALCULATE(CALCULATE(COUNTROWS(T), T[A] = 3, T[B] = 30, DATESYTD(Calendar[Date])), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 10}, {2, 20}}), T[A], T[B]))"#,
+        r#"CALCULATE(CALCULATE(COUNTROWS(T), T[A] = 3, DATESYTD(Calendar[Date])), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 10}, {2, 20}}), T[A], T[B]))"#,
     )
-    .expect_err("the emptied proof still guards the selection");
+    .expect_err("the residual proof still guards the selection");
     assert!(error.contains("tuple membership"), "{error}");
 }
 
@@ -1336,4 +1336,420 @@ fn cross_table_projection_keeps_case_sensitive_join_keys() {
     let count = eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "z", INTEGER, {{1, 10}, {2, 20}}), A[X], B[Z]))"#)
         .expect("the join key stays case-sensitive");
     assert_eq!(count.to_number(), Some(0.0));
+}
+
+fn mixed_projection_model_with_observer() -> DataModel {
+    let mut model = mixed_projection_model();
+    model.tables.push(ModelTable {
+        name: "U".into(),
+        columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(1)]],
+    });
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+#[test]
+fn narrowed_cross_table_proof_stays_row_enforced() {
+    // KEEPFILTERS(A[X] = 1) narrows the mixed proof to its B-only residual; the proof must keep
+    // row-enforcing T instead of failing validation on B's other key.
+    let model = mixed_projection_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(CALCULATE(COUNTROWS(T), KEEPFILTERS(A[X] = 1)), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}, {2, 3}}), A[X], B[Y]))"#,
+    )
+    .expect("the narrowed proof stays row-enforced");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
+fn relationship_chain_fallback_reads_a_missing_declared_cell_as_blank() {
+    // A(Id, X) rows [1] and [2, 2]: the short row forces the row-scan fallback, where the missing
+    // X cell is BLANK. The accepted pairs (BLANK, 10) and (2, 20) must count both fact rows; a
+    // full-width blank row exercises the storage path with the same result.
+    let build = |short: bool| {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![
+                        if short { vec![Scalar::Integer(1)] } else { vec![Scalar::Integer(1), Scalar::Blank] },
+                        vec![Scalar::Integer(2), Scalar::Integer(2)],
+                    ],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+                },
+                ModelTable {
+                    name: "T".into(),
+                    columns: vec![
+                        ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+                },
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "AId".into(),
+                    to_table: "A".into(),
+                    to_column: "Id".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "BId".into(),
+                    to_table: "B".into(),
+                    to_column: "Y".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+            ],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for short in [true, false] {
+        let count = eval_scalar_in(
+            &build(short),
+            r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{BLANK(), 10}, {2, 20}}), A[X], B[Y]))"#,
+        )
+        .unwrap_or_else(|error| panic!("short={short}: {error}"));
+        assert_eq!(count.to_number(), Some(2.0), "short={short}");
+    }
+}
+
+#[test]
+fn zero_coordinate_mixed_proof_keeps_matching_rows_in_both_row_contexts() {
+    // Sibling predicates A[X] = 1, B[Y] = 2 project both coordinates of the mixed proof away and
+    // leave its accepted empty tuple; matching rows must be kept, with or without a row iterator
+    // over the unrelated U table.
+    let model = mixed_projection_model_with_observer();
+    let direct = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}, {2, 3}}), A[X], B[Y]), A[X] = 1, B[Y] = 2)"#,
+    )
+    .expect("direct evaluation");
+    let nested = eval_scalar_in(
+        &model,
+        r#"CALCULATE(SUMX(U, CALCULATE(COUNTROWS(T))), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}, {2, 3}}), A[X], B[Y]), A[X] = 1, B[Y] = 2)"#,
+    )
+    .expect("nested evaluation");
+    let exact = eval_scalar_in(
+        &model,
+        r#"CALCULATE(CALCULATE(COUNTROWS(T), A[X] = 1, B[Y] = 2), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}, {2, 3}}), A[X], B[Y]))"#,
+    )
+    .expect("exact nested form");
+    assert_eq!(direct.to_number(), Some(1.0));
+    assert_eq!(nested.to_number(), Some(1.0));
+    assert_eq!(exact.to_number(), Some(1.0));
+}
+
+#[test]
+fn unrelated_row_transition_keeps_an_unsatisfied_zero_coordinate_proof() {
+    // Sibling predicates A[X] = 2, B[Y] = 2 leave the mixed proof with no accepted tuple; a row
+    // transition over the unrelated U iterator must not delete that proof and admit (2, 2).
+    let model = mixed_projection_model_with_observer();
+    for source in [
+        r#"CALCULATE(CALCULATE(COUNTROWS(T)), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}, {2, 3}}), A[X], B[Y]), A[X] = 2, B[Y] = 2)"#,
+        r#"CALCULATE(SUMX(U, CALCULATE(COUNTROWS(T))), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}, {2, 3}}), A[X], B[Y]), A[X] = 2, B[Y] = 2)"#,
+    ] {
+        let count = eval_scalar_in(&model, source).unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(count.to_number(), Some(0.0), "{source}");
+    }
+}
+
+#[test]
+fn inherited_replacements_supersede_the_whole_pair_in_both_forms() {
+    // T[A] = 3 and T[B] = 10 are predicates of the inner CALCULATE: they replace every column of
+    // the inherited TREATAS pair, so the pair no longer constrains the selection whether or not
+    // the expression is nested inside an unrelated row iterator.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "C".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::Integer(0)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20), Scalar::Integer(0)],
+                    vec![Scalar::Integer(3), Scalar::Integer(10), Scalar::Integer(1)],
+                ],
+            },
+            ModelTable {
+                name: "U".into(),
+                columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let direct = eval_scalar_in(
+        &model,
+        r#"CALCULATE(CALCULATE(COUNTROWS(T), T[A] = 3, T[B] = 10, T[C] = 1), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 10}, {2, 20}}), T[A], T[B]))"#,
+    )
+    .expect("inherited replacement predicates supersede the pair");
+    let nested = eval_scalar_in(
+        &model,
+        r#"CALCULATE(SUMX(U, CALCULATE(COUNTROWS(T), T[A] = 3, T[B] = 10, T[C] = 1)), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 10}, {2, 20}}), T[A], T[B]))"#,
+    )
+    .expect("the row iterator agrees");
+    assert_eq!(direct.to_number(), Some(1.0));
+    assert_eq!(nested.to_number(), Some(1.0));
+}
+
+#[test]
+fn complete_reachability_precedes_ambiguity_rejection() {
+    // T reaches Region over two equally short chains but cannot reach the unrelated B[Z]; the
+    // complete proof therefore does not constrain T, and target order must not turn that into an
+    // ambiguity error.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Region".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "R".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Customer".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "RegionId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(101), Scalar::Integer(1)], vec![Scalar::Integer(102), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Store".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "RegionId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(201), Scalar::Integer(1)], vec![Scalar::Integer(202), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "CustomerId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "StoreId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(101), Scalar::Integer(201)], vec![Scalar::Integer(102), Scalar::Integer(202)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "CustomerId".into(),
+                to_table: "Customer".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Customer".into(),
+                from_column: "RegionId".into(),
+                to_table: "Region".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "StoreId".into(),
+                to_table: "Store".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Store".into(),
+                from_column: "RegionId".into(),
+                to_table: "Region".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    for source in [
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("r", INTEGER, "z", INTEGER, {{1, 10}, {2, 20}}), Region[R], B[Z]))"#,
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("z", INTEGER, "r", INTEGER, {{10, 1}, {20, 2}}), B[Z], Region[R]))"#,
+    ] {
+        let count = eval_scalar_in(&model, source).unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(count.to_number(), Some(2.0), "{source}");
+    }
+    // With T → B present, T reaches every target and the two equally short chains stay ambiguous.
+    model.relationships.push(Relationship {
+        from_table: "T".into(),
+        from_column: "StoreId".into(),
+        to_table: "B".into(),
+        to_column: "Z".into(),
+        bidirectional: false,
+        inactive: false,
+    });
+    model.parse_formulas().expect("model parses");
+    let error =
+        eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("r", INTEGER, "z", INTEGER, {{1, 10}, {2, 20}}), Region[R], B[Z]))"#)
+            .expect_err("ambiguous when every target is reachable");
+    assert!(error.contains("ambiguous"), "{error}");
+}
+
+#[test]
+fn relationship_chain_frontier_stays_bounded_by_tables() {
+    // Two tables per level, each linking to both tables of the next level: the number of paths
+    // doubles per level while the table count grows linearly. Resolving an unreachable target
+    // must stay bounded by the table count instead of expanding every path.
+    let levels = 17;
+    let mut tables = vec![ModelTable {
+        name: "T".into(),
+        columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(1)]],
+    }];
+    let mut relationships = Vec::new();
+    for level in 1..=levels {
+        for branch in 0..2 {
+            tables.push(ModelTable {
+                name: format!("L{level}_{branch}"),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)]],
+            });
+        }
+    }
+    for branch in 0..2 {
+        relationships.push(Relationship {
+            from_table: "T".into(),
+            from_column: "Key".into(),
+            to_table: format!("L1_{branch}"),
+            to_column: "Id".into(),
+            bidirectional: false,
+            inactive: false,
+        });
+    }
+    for level in 1..levels {
+        for from_branch in 0..2 {
+            for to_branch in 0..2 {
+                relationships.push(Relationship {
+                    from_table: format!("L{level}_{from_branch}"),
+                    from_column: "Key".into(),
+                    to_table: format!("L{}_{to_branch}", level + 1),
+                    to_column: "Id".into(),
+                    bidirectional: false,
+                    inactive: false,
+                });
+            }
+        }
+    }
+    for target in 0..2 {
+        tables.push(ModelTable {
+            name: format!("Target{target}"),
+            columns: vec![ModelColumn { name: "V".into(), data_type: Some("Int64".into()) }],
+            rows: vec![vec![Scalar::Integer(1)]],
+        });
+    }
+    let mut model = DataModel { tables, relationships, measures: vec![] };
+    model.parse_formulas().expect("model parses");
+    let count =
+        eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 1}}), Target0[V], Target1[V]))"#)
+            .expect("an unreachable target must not explode the search");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
+fn duplicate_one_side_keys_match_complete_related_rows() {
+    // A.Id = 1 repeats with (X, Y) = (1, 2) and (2, 1); the accepted tuples for Z = 10 contain
+    // (1, 1) and (2, 2) — present for Id = 2, not for Id = 1 — so the fact row keyed to Id = 1
+    // must not match through a coordinate-wise union of Id = 1's rows. The short-row variant
+    // forces the row-scan fallback.
+    let build = |short: bool| {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(2)],
+                        vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1)],
+                        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(1)],
+                        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(2)],
+                    ],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+                },
+                ModelTable {
+                    name: "T".into(),
+                    columns: vec![
+                        ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: if short {
+                        vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2)]]
+                    } else {
+                        vec![vec![Scalar::Integer(1), Scalar::Integer(10)]]
+                    },
+                },
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "AId".into(),
+                    to_table: "A".into(),
+                    to_column: "Id".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "T".into(),
+                    from_column: "BId".into(),
+                    to_table: "B".into(),
+                    to_column: "Z".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+            ],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for short in [false, true] {
+        let count = eval_scalar_in(
+            &build(short),
+            r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "y", INTEGER, "z", INTEGER, {{1, 1, 10}, {2, 2, 10}, {1, 2, 20}, {2, 1, 20}}), A[X], A[Y], B[Z]))"#,
+        )
+        .unwrap_or_else(|error| panic!("short={short}: {error}"));
+        assert_eq!(count.to_number(), Some(0.0), "short={short}");
+    }
 }

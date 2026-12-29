@@ -91,6 +91,17 @@ fn growth(rate: f64, nper: f64) -> f64 {
     (nper * rate.ln_1p()).exp()
 }
 
+/// `fv * (1 + rate)^-periods`, formed in the log domain when the discount factor underflows to
+/// subnormal or zero so a representable product with a large future value survives.
+fn discounted_fv(rate: f64, fv: f64, periods: f64) -> f64 {
+    let discount = growth(rate, -periods);
+    if discount < f64::MIN_POSITIVE && fv != 0.0 {
+        discounted_term_parts(fv, periods, rate, TinyTerms::Zero).map(|(mantissa, exponent)| scale_pow2(mantissa, exponent)).unwrap_or(f64::NAN)
+    } else {
+        fv * discount
+    }
+}
+
 fn check_rate(name: &str, rate: f64) -> Result<(), EvalError> {
     if rate <= -1.0 || !rate.is_finite() {
         return Err(invalid(name, "rate must be greater than -1"));
@@ -127,27 +138,23 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         if annuity == 0.0 {
             return Err(division_by_zero(name));
         }
-        Ok(-(rate * (pv * factor + fv)) / (advance_factor * annuity))
+        Ok(-((rate / advance_factor) * (pv * factor + fv)) / annuity)
     } else {
         // Positive accumulated growth uses the inverse (discount) form. The forward numerator
         // `pv * factor` overflows while the factor is still finite (`PMT(1, 1020, 1000)`), while
         // the discount factor underflows to zero safely instead of poisoning the quotient.
-        let discount = growth(rate, -nper);
         let annuity = -growth_minus_one(rate, -nper);
         if annuity == 0.0 {
             return Err(division_by_zero(name));
         }
-        // When the discount factor underflows to zero or stays subnormal, form `fv * discount` in
-        // the log domain so a representable product with a large future value
-        // (`PMT(1, 1100, 0, 1e308)`, `PMT(1, 1074.5, 0, 1e308)`) is not rounded to zero or to the
-        // nearest subnormal; a normal discount keeps the exact direct product.
-        let fv_discount = if discount < f64::MIN_POSITIVE && fv != 0.0 {
-            let (mantissa, exponent) = discounted_term_parts(fv, nper, rate, TinyTerms::Zero).unwrap_or((f64::NAN, 0));
-            scale_pow2(mantissa, exponent)
-        } else {
-            fv * discount
-        };
-        Ok(-(rate * (pv + fv_discount)) / (advance_factor * annuity))
+        // A discount factor that underflows to zero or stays subnormal keeps a representable
+        // `fv * discount` product (`PMT(1, 1100, 0, 1e308)`, `PMT(1, 1074.5, 0, 1e308)`); a normal
+        // discount keeps the exact direct product.
+        let fv_discount = discounted_fv(rate, fv, nper);
+        // Cancel the advance factor against `rate` before multiplying the principal, so
+        // `PMT(2, 1, 1e308, 0, 1)` does not overflow an intermediate while the result `-1e308`
+        // is finite.
+        Ok(-((rate / advance_factor) * (pv + fv_discount)) / annuity)
     }
 }
 
@@ -205,18 +212,11 @@ fn present_value(name: &str, rate: f64, nper: f64, pmt: f64, fv: f64, advance: b
     // Discount with the inverse growth factor instead of forming `(1+rate)^nper` and dividing:
     // a long high-rate schedule underflows the discount to zero safely, while the forward factor
     // overflows and poisons the quotient. `expm1` keeps the annuity factor accurate near zero.
-    let discount = growth(rate, -nper);
     let annuity = -growth_minus_one(rate, -nper) / rate;
     let advance_factor = if advance { 1.0 + rate } else { 1.0 };
-    // When the discount factor underflows to zero or stays subnormal, form `fv * discount` in
-    // the log domain so a representable product with a large future value
-    // (`PV(1, 1100, 0, 1e308)`) is not rounded to zero; a normal discount keeps the direct product.
-    let fv_discount = if discount < f64::MIN_POSITIVE && fv != 0.0 {
-        let (mantissa, exponent) = discounted_term_parts(fv, nper, rate, TinyTerms::Zero).unwrap_or((f64::NAN, 0));
-        scale_pow2(mantissa, exponent)
-    } else {
-        fv * discount
-    };
+    // A discount factor that underflows to zero or stays subnormal keeps a representable
+    // `fv * discount` product (`PV(1, 1100, 0, 1e308)`); a normal discount keeps the direct product.
+    let fv_discount = discounted_fv(rate, fv, nper);
     let result = -(fv_discount + pmt * advance_factor * annuity);
     if result.is_finite() {
         Ok(result)
@@ -316,10 +316,10 @@ fn interest_and_payment(name: &str, rate: f64, per: f64, nper: f64, pv: f64, fv:
         // Interest for period `per` accrues on the balance after the payment at the start of
         // period `per - 1`, leaving `nper - per + 1` periods for the remaining payments.
         let remaining = nper - per + 1.0;
-        pmt * growth_minus_one(rate, -remaining) / rate - fv * growth(rate, -(remaining + 1.0))
+        pmt * growth_minus_one(rate, -remaining) / rate - discounted_fv(rate, fv, remaining + 1.0)
     } else {
         let remaining = nper - (per - 1.0);
-        pmt * growth_minus_one(rate, -remaining) / rate - fv * growth(rate, -remaining)
+        pmt * growth_minus_one(rate, -remaining) / rate - discounted_fv(rate, fv, remaining)
     };
     Ok((pmt, -balance * rate))
 }
@@ -612,7 +612,6 @@ fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool, rate: 
     if rate <= -1.0 || !rate.is_finite() {
         return false;
     }
-    let x = 1.0 + rate;
     let series = if rate == 0.0 { nper } else { growth_minus_one(rate, nper) / rate };
     // The residual vanishes at the excluded boundary `rate = -1` when `fv + pmt == 0` (arrears)
     // or `fv == 0` (advance). A tiny residual near that boundary is then the boundary factor
@@ -625,9 +624,9 @@ fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool, rate: 
         // their magnitudes: an absolute sum such as 2e308 would overflow to infinity even when
         // the terms cancel to zero.
         let (first, second) = if advance {
-            (pv * x.powf(nper - 1.0), pmt * series)
+            (pv * growth(rate, nper - 1.0), pmt * series)
         } else {
-            (-fv * growth_minus_one(rate, nper - 1.0) / rate, pv * x.powf(nper - 1.0))
+            (-fv * growth_minus_one(rate, nper - 1.0) / rate, pv * growth(rate, nper - 1.0))
         };
         let max = first.abs().max(second.abs());
         if max <= 0.0 || !max.is_finite() {
@@ -637,7 +636,9 @@ fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool, rate: 
         let scale = first.abs() / max + second.abs() / max;
         return residual.is_finite() && scale > 0.0 && residual.abs() <= 1e-9 * scale;
     }
-    let factor = x.powf(nper);
+    // Use the same stable growth helper as the iteration: `(1 + rate).powf(nper)` disagrees with
+    // it near the domain edge and would reject a root the iteration accepted.
+    let factor = growth(rate, nper);
     // The residual is the sum of these three terms. A single nonzero term is not a cancellation,
     // so the scale must come from the terms themselves rather than the raw principal: at
     // `RATE(120, 0, 1000, 0, 0, -0.3)` the only term is 1000·0.7^120 ≈ 2.6e-16, which must not

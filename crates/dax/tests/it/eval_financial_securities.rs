@@ -360,6 +360,17 @@ fn tbill_accepts_a_calendar_year_anniversary_in_a_leap_year() {
 }
 
 #[test]
+fn pr3410_tbill_limit_uses_the_calendar_anniversary() {
+    // Feb 28, 2023 + one calendar year is Feb 28, 2024, not Feb 29: the leap-day maturity is
+    // one day past the one-year limit, while the Feb 28 anniversary is allowed.
+    fails("TBILLPRICE(DATE(2023,2,28), DATE(2024,2,29), 0.09)");
+    fails("TBILLYIELD(DATE(2023,2,28), DATE(2024,2,29), 98.0)");
+    fails("TBILLEQ(DATE(2023,2,28), DATE(2024,2,29), 0.09)");
+    let days = date("DATE(2024,2,28)") - date("DATE(2023,2,28)");
+    close(value("TBILLPRICE(DATE(2023,2,28), DATE(2024,2,28), 0.09)"), 100.0 * (1.0 - 0.09 * days / 360.0), 1e-12);
+}
+
+#[test]
 fn price_and_oddfprice_scale_an_overflowing_discount_power() {
     // The discount power is about 1e310 (inf in f64), but the quotient 1e300 / 1e310 is ~1e-10.
     let expected = (1e300_f64.ln() - 2.0 * 1e155_f64.ln()).exp();
@@ -433,6 +444,10 @@ fn pr3410_yield_bracket_and_maturity_price_fractions() {
     // A yield that no representable candidate matches to the required residual is an error, not
     // the invalid midpoint of a converged bracket.
     assert!(eval("YIELD(DATE(2024,1,1), DATE(2026,1,1), 0, 1e22, 100, 1, 0)").is_err(), "an unrepresentable yield must fail");
+
+    // The single-coupon closed form rounds the yield to -1, whose coupon denominator vanishes;
+    // no representable yield reproduces the price 1e22, so evaluation must error.
+    fails("YIELD(DATE(2024,1,1), DATE(2025,1,1), 0, 1e22, 100, 1, 0)");
 
     // A subnormal discount power goes through the scaled fallback instead of a rounded quotient.
     close(value("YIELD(DATE(2024,1,1), DATE(3098,1,1), 0, 1e13, 1e-310, 1, 0)"), -0.4996716395, 1e-6);

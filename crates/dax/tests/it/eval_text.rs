@@ -718,3 +718,13 @@ fn format_scales_a_scientific_mantissa_in_bounded_steps() {
     // A mantissa that really does not fit stays an error.
     assert!(eval_error(r##"FORMAT(1e-309, REPT("0", 310) & ".0E+00")"##).contains("FORMAT"));
 }
+
+#[test]
+fn to_csv_rejects_rows_without_columns() {
+    // SELECTCOLUMNS(Items) has rows but zero columns; that shape must not export to the same
+    // empty string as a zero-row table.
+    let error = eval_error(r##"TOCSV(SELECTCOLUMNS(Items), 1, ",", FALSE)"##);
+    assert!(error.contains("column"), "{error}");
+    // A table with neither rows nor columns is still an empty export.
+    assert_eq!(text(r##"TOCSV(SELECTCOLUMNS(FILTER(Items, FALSE())), 1, ",", FALSE)"##), "");
+}

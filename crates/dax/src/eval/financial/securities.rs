@@ -205,6 +205,16 @@ fn add_months(serial: f64, months: i64) -> f64 {
     support::date_serial(new_year, new_month, new_day, 0, 0, 0)
 }
 
+/// The same month and day one calendar year after `serial`, clamped to the target month's last
+/// day without the coupon month-end convention: Feb 28, 2023 plus one year is Feb 28, 2024, not
+/// Feb 29. A leap-year 366-day anniversary such as Mar 1, 2023 to Mar 1, 2024 stays valid.
+fn calendar_anniversary(serial: f64) -> f64 {
+    let (year, month, day) = support::date_parts(serial);
+    let new_year = year + 1;
+    let new_day = day.min(support::days_in_month(new_year, month));
+    support::date_serial(new_year, month, new_day, 0, 0, 0)
+}
+
 /// Coupon boundary `k` of the schedule anchored on `anchor`: `anchor + months * k`.
 fn boundary(anchor: f64, months: i64, k: i64) -> f64 {
     add_months(anchor, months * k)
@@ -720,8 +730,9 @@ fn tbill_args(a: &support::Args<'_>, value_index: usize) -> Result<(f64, f64, f6
     if settle >= maturity {
         return Err(num_error(a.name, "settlement must be before maturity"));
     }
-    // The limit is one calendar year, so a leap-year 366-day interval is valid.
-    if maturity > add_months(settle, 12) {
+    // The limit is one calendar anniversary, so a leap-year 366-day interval is valid while a
+    // February month-end does not stretch the cutoff to Feb 29 of a leap year.
+    if maturity > calendar_anniversary(settle) {
         return Err(num_error(a.name, "maturity cannot be more than one year after settlement"));
     }
     Ok((settle, maturity, value))
@@ -840,7 +851,18 @@ fn yield_from_price(settle: f64, maturity: f64, rate: f64, price: f64, redemptio
         if second == 0.0 || to_next == 0.0 {
             return Err(num_error(name, "the price is out of range"));
         }
-        return Ok((first - second) / second * frequency * period / to_next);
+        let yield_value = (first - second) / second * frequency * period / to_next;
+        // The closed form can round a boundary yield (for example -1 for a huge price) whose
+        // coupon denominator vanishes or whose price does not match the target; only a candidate
+        // that reproduces the input price is a yield.
+        let denominator = 1.0 + yield_value / frequency * to_next / period;
+        if !yield_value.is_finite() || denominator <= 0.0 {
+            return Err(num_error(name, "no yield reproduces the price"));
+        }
+        if !price_matches(price_value(settle, maturity, rate, yield_value, redemption, freq, basis)?, price) {
+            return Err(num_error(name, "no yield reproduces the price"));
+        }
+        return Ok(yield_value);
     }
     solve_yield(name, -frequency_of(freq), |candidate| price_value(settle, maturity, rate, candidate, redemption, freq, basis), price)
 }

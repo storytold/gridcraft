@@ -73,7 +73,10 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
     // These functions are CALCULATE sugar: the row context transitions to filters first, and the
     // expression then runs without row frames, so a measure argument cannot re-transition the
     // window away.
-    let base = ev.transitioned_filters(ctx);
+    let mut base = ev.transitioned_filters(ctx);
+    // A total's filter argument is a fresh CALCULATE scope: proofs inherited from an enclosing
+    // call are superseded by the columns it replaces.
+    base.tuple_scope += 1;
     let dates = date_column(ev, &args[1])?;
     let visible = visible_dates(ev, dates, &base);
     let Some(last) = visible.last().copied() else {
@@ -115,7 +118,10 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
     if args.len() < 2 || args.len() > max {
         return Err(EvalError::new(format!("{name} expects between 2 and {max} arguments")));
     }
-    let base = ev.transitioned_filters(ctx);
+    let mut base = ev.transitioned_filters(ctx);
+    // A balance's filter argument is a fresh CALCULATE scope: proofs inherited from an enclosing
+    // call are superseded by the columns it replaces.
+    base.tuple_scope += 1;
     let dates = date_column(ev, &args[1])?;
     let visible = visible_dates(ev, dates, &base);
     let Some(last) = visible.last().copied() else {
@@ -393,7 +399,7 @@ fn apply_filter_arg_with(
                 keys = fold_intersect(existing, &keys);
             }
             filters.set(table, column, keys.clone());
-            filters.restrict_tuple_proofs(table, column, &keys, intersection)?;
+            filters.restrict_tuple_proofs(table, column, &keys, intersection, false)?;
             Ok(())
         }
         BoundExpr::Call { spec, args } if spec.name.eq_ignore_ascii_case("ALL") || spec.name.eq_ignore_ascii_case("REMOVEFILTERS") => {
@@ -458,13 +464,20 @@ fn apply_filter_arg_with(
                 .collect();
             let targets: Vec<(usize, usize, usize)> =
                 resolved.iter().enumerate().filter_map(|(position, target)| target.map(|(table, column)| (position, table, column))).collect();
+            // A table filter replaces the columns it emits; KEEPFILTERS intersects instead, so
+            // only a plain replacement retires every inherited coordinate it covers.
+            if !intersection {
+                for (_, target_table, model_column) in &targets {
+                    filters.remove_inherited_tuple_column(*target_table, *model_column);
+                }
+            }
             for (position, target_table, model_column) in &targets {
                 let mut keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
                 if intersection && let Some(existing) = filters.filters.get(&(*target_table, *model_column)) {
                     keys = fold_intersect(existing, &keys);
                 }
                 filters.set(*target_table, *model_column, keys.clone());
-                filters.restrict_tuple_proofs(*target_table, *model_column, &keys, intersection)?;
+                filters.restrict_tuple_proofs(*target_table, *model_column, &keys, intersection, false)?;
             }
             ev.record_tuple_filter(&targets, &table.rows, filters);
             Ok(())

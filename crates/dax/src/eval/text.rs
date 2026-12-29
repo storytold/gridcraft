@@ -1515,6 +1515,11 @@ fn csv_field(text: &str, needs_quotes: bool) -> String {
 fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let table_arg = args.first().ok_or_else(|| EvalError::new("TOCSV needs a table"))?;
     let table = eval_table(ev, table_arg, ctx)?;
+    // A zero-column table with rows would export to an empty string, indistinguishable from a
+    // zero-row export; reject the shape instead of writing an unrepresentable record.
+    if !table.rows.is_empty() && table.columns.is_empty() {
+        return Err(EvalError::new("TOCSV needs at least one column when the table has rows"));
+    }
     let max_rows = max_rows_argument(ev, args, 1, ctx)?;
     let delimiter = match args.get(2) {
         Some(expr) => ev.eval(expr, ctx)?.to_text(),

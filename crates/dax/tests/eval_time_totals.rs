@@ -423,6 +423,38 @@ fn total_and_balance_intersect_a_mapped_date_serial_with_the_window() {
 }
 
 #[test]
+fn total_and_balance_replace_an_inherited_tuple_pair_filter() {
+    // T(A, B) holds (1, 10), (2, 20), (1, 30). An outer TREATAS selects (1, 10)/(2, 20); the
+    // total/balance optional filter selects (1, 30) on both columns, replacing both inherited
+    // coordinates instead of intersecting them to an empty proof.
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "T".into(),
+        columns: vec![
+            ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::Integer(1), Scalar::Integer(10)],
+            vec![Scalar::Integer(2), Scalar::Integer(20)],
+            vec![Scalar::Integer(1), Scalar::Integer(30)],
+        ],
+    });
+    for (name, function) in [("Total T", "TOTALYTD"), ("Balance T", "CLOSINGBALANCEMONTH")] {
+        model.measures.push(measure(
+            name,
+            &format!(
+                "CALCULATE({function}(COUNTROWS(T), 'Date'[Date], TREATAS(DATATABLE(\"a\", INTEGER, \"b\", INTEGER, {{{{1, 30}}}}), T[A], T[B])), TREATAS(DATATABLE(\"a\", INTEGER, \"b\", INTEGER, {{{{1, 10}}, {{2, 20}}}}), T[A], T[B]))"
+            ),
+        ));
+    }
+    model.parse_formulas().expect("model formulas parse");
+    let january = date_filter(&model, &[date(2024, 1, 12)]);
+    assert_number(eval_measure(&model, "Total T", january.clone()), 1.0);
+    assert_number(eval_measure(&model, "Balance T", january), 1.0);
+}
+
+#[test]
 fn related_dimension_filters_reach_the_visible_date_range() {
     // Snowflaked calendar: `Date` is many-to-one against a `Year` dimension on its one side.
     // Filtering `Year` propagates to `Date`, so the dates visible to the range functions narrow

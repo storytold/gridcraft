@@ -72,6 +72,30 @@ fn assert_error(source: &str) {
 }
 
 #[test]
+fn pr3410_pmt_cancels_advance_factor_and_ipmt_keeps_discounted_fv() {
+    // PMT(2, 1, 1e308, 0, 1) has one immediate payment of -1e308; cancel the advance factor
+    // against the rate before multiplying the principal so no intermediate overflows.
+    assert_relative_close(number("PMT(2, 1, 1e308, 0, 1)"), -1e308, "PMT advance overflow");
+    assert_relative_close(number("PMT(2, 1, 1000, 0, 1)"), -1000.0, "PMT advance control");
+
+    // A high-rate future value discounted over 1100 periods is representable (~7.36e-24); the
+    // balance formula must form it without underflowing the discount factor first.
+    assert_relative_close(number("IPMT(1, 2, 1100, 0, 1e308)"), 7.362151829022863e-24, "IPMT discounted future value");
+    assert_relative_close(number("PPMT(1, 2, 1100, 0, 1e308)"), -1.4724303658045726e-23, "PPMT discounted future value");
+    assert_relative_close(number("IPMT(1, 2, 1100, 0, 1e308, 1)"), 3.6810759145114315e-24, "IPMT advance discounted future value");
+    // Ordinary ten-period values stay unchanged.
+    assert_close(number("IPMT(0.1/12, 2, 36, 8000)"), -65.07107640929972, "IPMT control");
+    assert_close(number("PPMT(0.1/12, 2, 36, 8000)"), -193.0664211414009, "PPMT control");
+}
+
+#[test]
+fn pr3410_rate_validates_candidates_with_the_stable_growth_helper() {
+    // growth(1e9 * ln1p(r)) is exactly 2 here, giving a zero residual; the former powf expression
+    // disagreed with the iteration and rejected the valid supplied root.
+    assert_relative_close(number("RATE(1e9, 0, 1, -2, 0, 6.931471808001718e-10)"), 6.931471808001718e-10, "RATE stable growth");
+}
+
+#[test]
 fn payment_and_present_future_values() {
     // Closed forms: pmt = -(r*(pv*(1+r)^n + fv)) / ((1+r*type)*((1+r)^n - 1)).
     assert_close(number("PMT(0.05/12, 60, -10000)"), 188.7123364401099, "PMT");
