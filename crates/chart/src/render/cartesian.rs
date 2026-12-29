@@ -454,6 +454,69 @@ fn val_pos(v: f64, sc: &Scale, g: &SeriesGeom) -> f32 {
     if g.horizontal { g.plot.x + f * g.plot.w } else { g.plot.bottom() - f * g.plot.h }
 }
 
+/// Unclamped value position: area geometry uses the raw fraction and is clipped to the plot
+/// afterwards, so a boundary crossing keeps the segment's true slope instead of flattening at
+/// the first out-of-range category. The fraction is bounded so wild values stay finite.
+fn val_pos_raw(v: f64, sc: &Scale, g: &SeriesGeom) -> f32 {
+    let v = if sc.logarithmic && v <= 0.0 { f64::NAN } else { v };
+    let f = sc.frac_raw(v).clamp(-1e6, 1e6) as f32;
+    if g.horizontal { g.plot.x + f * g.plot.w } else { g.plot.bottom() - f * g.plot.h }
+}
+
+/// Clips an area run's top/base polylines (x-monotone, same x positions) to the horizontal band
+/// `[ymin, ymax]`, inserting the crossing points so the visible edge keeps its slope. Points outside
+/// are clamped onto the band boundary.
+fn clip_area_run(top: &mut Vec<[f32; 2]>, base: &mut Vec<[f32; 2]>, ymin: f32, ymax: f32) {
+    let n = top.len().min(base.len());
+    top.truncate(n);
+    base.truncate(n);
+    if n == 0 {
+        return;
+    }
+    let lo = f64::from(ymin);
+    let hi = f64::from(ymax);
+    let mut samples: Vec<(f32, f64, f64)> = (0..n).map(|i| (top[i][0], f64::from(top[i][1]), f64::from(base[i][1]))).collect();
+    samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if samples.iter().all(|s| (lo..=hi).contains(&s.1) && (lo..=hi).contains(&s.2)) {
+        return;
+    }
+    let mut xs: Vec<f32> = samples.iter().map(|s| s.0).collect();
+    for seg in samples.windows(2) {
+        for (y0, y1) in [(seg[0].1, seg[1].1), (seg[0].2, seg[1].2)] {
+            for bound in [lo, hi] {
+                if (y0 - bound) * (y1 - bound) < 0.0 {
+                    let t = (bound - y0) / (y1 - y0);
+                    xs.push((f64::from(seg[0].0) + t * f64::from(seg[1].0 - seg[0].0)) as f32);
+                }
+            }
+        }
+    }
+    xs.sort_by(|a, b| a.total_cmp(b));
+    xs.dedup_by(|a, b| (*a - *b).abs() <= 1e-4);
+    let sample_at = |x: f32, col: usize| -> f64 {
+        if samples.len() == 1 {
+            let s = &samples[0];
+            return if col == 1 { s.1 } else { s.2 };
+        }
+        let pos = samples.partition_point(|s| s.0 < x).min(samples.len() - 1);
+        let k = pos.saturating_sub(1);
+        let (a, b) = (&samples[k], &samples[(k + 1).min(samples.len() - 1)]);
+        let (ya, yb) = if col == 1 { (a.1, b.1) } else { (a.2, b.2) };
+        if (b.0 - a.0).abs() <= f32::EPSILON {
+            ya
+        } else {
+            let t = f64::from((x - a.0) / (b.0 - a.0));
+            ya + t * (yb - ya)
+        }
+    };
+    top.clear();
+    base.clear();
+    for &x in &xs {
+        top.push([x, sample_at(x, 1).clamp(lo, hi) as f32]);
+        base.push([x, sample_at(x, 2).clamp(lo, hi) as f32]);
+    }
+}
+
 /// Draws an area run with the series picture when it has one, else its pattern, else the
 /// gradient/solid run.
 #[allow(clippy::too_many_arguments)]
@@ -461,6 +524,7 @@ fn draw_area_run_pattern(
     ctx: &mut Ctx,
     mut top: Vec<[f32; 2]>,
     mut base: Vec<[f32; 2]>,
+    clip_y: Option<(f32, f32)>,
     cw: f32,
     color: Rgba,
     fill: Rgba,
@@ -475,6 +539,9 @@ fn draw_area_run_pattern(
     {
         top = vec![[t[0] - cw * 0.3, t[1]], [t[0] + cw * 0.3, t[1]]];
         base = vec![[b[0] - cw * 0.3, b[1]], [b[0] + cw * 0.3, b[1]]];
+    }
+    if let Some((lo, hi)) = clip_y {
+        clip_area_run(&mut top, &mut base, lo, hi);
     }
     let mut outline = top.clone();
     outline.extend(base.iter().rev().copied());
@@ -558,6 +625,7 @@ fn draw_area_series<'a>(
                 ctx,
                 std::mem::take(&mut top),
                 std::mem::take(&mut base),
+                (!g.horizontal).then_some((g.plot.y, g.plot.bottom())),
                 g.cw,
                 effect_fill,
                 fill,
@@ -570,10 +638,10 @@ fn draw_area_series<'a>(
             continue;
         }
         let c = cat_center(g, j);
-        let ty = val_pos(t, sc, g);
+        let ty = if g.horizontal { val_pos(t, sc, g) } else { val_pos_raw(t, sc, g) };
         top.push([c, ty]);
         let baseline = if sc.logarithmic && b <= 0.0 { sc.min } else { b };
-        let by = val_pos(baseline, sc, g);
+        let by = if g.horizontal { val_pos(baseline, sc, g) } else { val_pos_raw(baseline, sc, g) };
         base.push([c, by]);
         // Source values (not stack totals), just above the top edge like the line labels.
         if g.labels_on
@@ -581,17 +649,31 @@ fn draw_area_series<'a>(
             && let Some(v) = s.values.get(j).copied().flatten()
             && let Some(label) = point_label(chart, series_index, j, v, (s.source_number_format(j), &s.name, Some(&cat_label(data, j)), None))
         {
+            let (lty, lby) = (val_pos(t, sc, g), val_pos(baseline, sc, g));
             let (y, valign) = match label.position {
-                Some("center") => ((ty + by) / 2.0, VAlign::Middle),
-                Some("insideEnd") => (ty + (by - ty) * 0.15, VAlign::Middle),
-                Some("insideBase") => (by + (ty - by) * 0.15, VAlign::Middle),
-                Some("below") => (by + 5.0, VAlign::Top),
-                _ => (ty - 5.0, VAlign::Bottom),
+                Some("center") => ((lty + lby) / 2.0, VAlign::Middle),
+                Some("insideEnd") => (lty + (lby - lty) * 0.15, VAlign::Middle),
+                Some("insideBase") => (lby + (lty - lby) * 0.15, VAlign::Middle),
+                Some("below") => (lby + 5.0, VAlign::Top),
+                _ => (lty - 5.0, VAlign::Bottom),
             };
             area_labels.push((c, y, label, valign, effect_fill));
         }
     }
-    draw_area_run_pattern(ctx, top, base, g.cw, effect_fill, fill, stroke, picture, pattern, gradient, fx);
+    draw_area_run_pattern(
+        ctx,
+        top,
+        base,
+        (!g.horizontal).then_some((g.plot.y, g.plot.bottom())),
+        g.cw,
+        effect_fill,
+        fill,
+        stroke,
+        picture,
+        pattern,
+        gradient,
+        fx,
+    );
     // The series style pass must not recolour any flushed run's shadow, overlay or fill.
     ctx.pattern_ranges.push((protect_from, ctx.out.len()));
 }

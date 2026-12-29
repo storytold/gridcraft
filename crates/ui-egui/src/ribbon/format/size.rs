@@ -127,7 +127,9 @@ fn field(
         }
 
         let mut dirty = ui.data_mut(|d| d.get_temp::<bool>(dirty_id)).unwrap_or(false);
-        if resp.changed() {
+        // A committed text edit counts even when it parses back to the current value (re-entering
+        // the displayed hundredths keeps the exact points but is still an explicit edit).
+        if resp.changed() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
             dirty = true;
             ui.data_mut(|d| d.insert_temp(dirty_id, true));
         }
