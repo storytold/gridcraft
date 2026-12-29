@@ -371,7 +371,7 @@ fn caller_set_tuple_constraints_are_validated_on_entry() {
     filters.tuple_filters.push(TupleFilter {
         targets: vec![(0, 0), (0, 1)],
         table: 0,
-        projection: false,
+        enforced: false,
         tuples: [
             vec![ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(10))],
             vec![ScalarKey::from(&Scalar::Integer(2)), ScalarKey::from(&Scalar::Integer(20))],
@@ -1116,4 +1116,224 @@ fn cross_table_projection_resolves_relationship_chains() {
     )
     .expect("the chain resolves the complete cross-table filter");
     assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn cross_table_projection_survives_a_row_iterator() {
+    // The outer TREATAS accepts (1,10) and (2,20); iterating ALL(A[X]) replaces the X coordinate
+    // and must keep the remaining correlation to B[Z], while the row value 3 disjoint from the
+    // proof must yield no rows rather than the widened per-column selection.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2)],
+                    vec![Scalar::Integer(3), Scalar::Integer(3)],
+                ],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(1), Scalar::Integer(20)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20)],
+                    vec![Scalar::Integer(3), Scalar::Integer(20)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "AId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "BId".into(),
+                to_table: "B".into(),
+                to_column: "Z".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(SUMX(ALL(A[X]), CALCULATE(COUNTROWS(T))), TREATAS(DATATABLE("x", INTEGER, "z", INTEGER, {{1, 10}, {2, 20}}), A[X], B[Z]))"#,
+    )
+    .expect("the remaining correlation survives the row value");
+    assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn cross_table_projection_rejects_an_ambiguous_chain() {
+    // T reaches Region over two equally short chains (T -> Customer -> Region and
+    // T -> Store -> Region): neither may be chosen by declaration order.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Region".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "R".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Customer".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "RegionId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(101), Scalar::Integer(1)], vec![Scalar::Integer(102), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Store".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "RegionId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(201), Scalar::Integer(1)], vec![Scalar::Integer(202), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "CustomerId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "StoreId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(101), Scalar::Integer(201), Scalar::Integer(10)],
+                    vec![Scalar::Integer(102), Scalar::Integer(202), Scalar::Integer(20)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "CustomerId".into(),
+                to_table: "Customer".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Customer".into(),
+                from_column: "RegionId".into(),
+                to_table: "Region".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "StoreId".into(),
+                to_table: "Store".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Store".into(),
+                from_column: "RegionId".into(),
+                to_table: "Region".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "BId".into(),
+                to_table: "B".into(),
+                to_column: "Z".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let error =
+        eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("r", INTEGER, "z", INTEGER, {{1, 10}, {2, 20}}), Region[R], B[Z]))"#)
+            .expect_err("two equally short chains are ambiguous");
+    assert!(error.contains("ambiguous"), "{error}");
+}
+
+#[test]
+fn cross_table_projection_keeps_case_sensitive_join_keys() {
+    // A[Id] holds both "a" and "A"; the join key must not fold them together, so the T row joining
+    // "a" tens X = 1 and does not match the accepted pair (2, 20).
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("a".into()), Scalar::Integer(1)], vec![Scalar::String("A".into()), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "AId".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "BId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("a".into()), Scalar::Integer(20)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "AId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "BId".into(),
+                to_table: "B".into(),
+                to_column: "Z".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let count = eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "z", INTEGER, {{1, 10}, {2, 20}}), A[X], B[Z]))"#)
+        .expect("the join key stays case-sensitive");
+    assert_eq!(count.to_number(), Some(0.0));
 }
