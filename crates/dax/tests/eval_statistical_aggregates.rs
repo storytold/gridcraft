@@ -179,7 +179,7 @@ fn median_and_medianx() {
     assert_eq!(eval("MEDIAN(Sparse[Value])").expect("MEDIAN blanks"), Scalar::Decimal(3.0));
     // MEDIANX includes blanks: sorted [BLANK, BLANK, 2, 4] has 1.0 as its median.
     assert_eq!(eval("MEDIANX(Sparse, Sparse[Value])").expect("MEDIANX blanks"), Scalar::Decimal(1.0));
-    assert_eq!(eval("MEDIAN(Single[Value])").expect("MEDIAN single"), Scalar::Decimal(5.0));
+    assert_eq!(eval("MEDIAN(Single[Value])").expect("MEDIAN single"), Scalar::Integer(5), "an exact integer observation keeps its value");
     assert_eq!(eval("MEDIANX(Sales, Sales[Amount] / 2)").expect("MEDIANX expression"), Scalar::Decimal(12.5));
 }
 

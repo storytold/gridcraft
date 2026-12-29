@@ -1888,32 +1888,34 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
     h.state_mut().open_dialog("powerPivot", json!({}));
     h.run_steps(3);
     power_pivot_walkthrough_views(&mut h, &path);
+    power_pivot_walkthrough_table_tabs_and_formula(&mut h);
+    power_pivot_walkthrough_ribbons_and_views(&mut h);
     power_pivot_walkthrough_measures(&mut h);
     power_pivot_walkthrough_relationships(&mut h);
 }
-fn power_pivot_walkthrough_views(mut h: &mut egui_kittest::Harness<'static, SheetApp>, path: &std::path::Path) {
+fn power_pivot_walkthrough_views(h: &mut egui_kittest::Harness<'static, SheetApp>, path: &std::path::Path) {
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("powerPivot"));
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["tab"], json!("Home"), "Excel's Power Pivot opens on Home");
         assert_eq!(d.values["view"], json!("Data"), "the Data View is the default canvas");
     }
-    assert!(seen(&h, "Load a model and choose a table tab to see its rows."), "the Data View starts empty");
-    assert!(seen(&h, "No table tabs"));
-    assert!(seen(&h, "Add Measure"), "the Calculation Area is part of the Data View");
+    assert!(seen(h, "Load a model and choose a table tab to see its rows."), "the Data View starts empty");
+    assert!(seen(h, "No table tabs"));
+    assert!(seen(h, "Add Measure"), "the Calculation Area is part of the Data View");
     for tab in ["File", "Home", "Design", "Advanced"] {
         assert!(h.query_all_by_role_and_label(Role::Button, tab).next().is_some(), "the {tab} tab is in the strip");
     }
-    assert!(!seen(&h, "Diagram"), "Diagram View is not a tab");
-    assert!(!seen(&h, "Pivot Preview"), "the old Pivot Preview surface is gone");
-    assert!(!seen(&h, "Pivot Result"));
+    assert!(!seen(h, "Diagram"), "Diagram View is not a tab");
+    assert!(!seen(h, "Pivot Preview"), "the old Pivot Preview surface is gone");
+    assert!(!seen(h, "Pivot Result"));
 
     // Load through Home › Existing Connections: the model path now lives in the overlay.
-    click_button(&mut h, "Existing Connections");
+    click_button(h, "Existing Connections");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["overlay"], json!("existingConnections"));
     h.state_mut().dialog.as_mut().unwrap().values.insert("path".into(), json!(path.to_string_lossy()));
     h.run_steps(1);
-    click_button(&mut h, "Load");
+    click_button(h, "Load");
     h.run_steps(3);
     {
         let d = h.state().dialog.as_ref().unwrap();
@@ -1925,90 +1927,95 @@ fn power_pivot_walkthrough_views(mut h: &mut egui_kittest::Harness<'static, Shee
         assert_eq!(d.values["tableData"]["rows"].as_array().map(Vec::len), Some(3), "the Data View fetched the first table's rows");
     }
     for label in ["Data View", "Sales", "Regions", "Region", "Amount", "Add Measure", "Total Sales"] {
-        assert!(seen(&h, label), "{label} is visible in the loaded Data View");
+        assert!(seen(h, label), "{label} is visible in the loaded Data View");
     }
     let name_box = h.get_all_by_role(Role::ComboBox).last().expect("the Data View formula bar has a name box");
     assert_eq!(name_box.value().as_deref(), Some("[Region]"), "the formula bar's name box names the selected column");
-    assert!(!seen(&h, "Pivot Preview"));
+    assert!(!seen(h, "Pivot Preview"));
+}
 
+fn power_pivot_walkthrough_table_tabs_and_formula(h: &mut egui_kittest::Harness<'static, SheetApp>) {
     // Each table tab runs a table evaluation (`Table` + `table: true`) behind the Data View grid.
-    click_button(&mut h, "Regions");
+    click_button(h, "Regions");
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["tableIndex"], json!(1));
         assert_eq!(d.values["tableData"]["columns"], json!(["Region", "Manager"]));
         assert_eq!(d.values["tableData"]["rows"].as_array().map(Vec::len), Some(2));
     }
-    assert!(seen(&h, "Manager"), "the new table's headers replace the old ones");
-    click_button(&mut h, "Sales");
+    assert!(seen(h, "Manager"), "the new table's headers replace the old ones");
+    click_button(h, "Sales");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["tableData"]["rows"].as_array().map(Vec::len), Some(3));
 
     // Scalar evaluation through the formula bar (Enter, not an Evaluate button).
-    enter_formula(&mut h, "SUM(Sales[Amount])");
+    enter_formula(h, "SUM(Sales[Amount])");
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["resultKind"], json!("Scalar"));
         assert_eq!(d.values["resultText"], json!("60"));
         assert_eq!(d.result.as_ref().and_then(|r| r.get("value")).and_then(|v| v.as_f64()), Some(60.0));
     }
-    assert!(seen(&h, "Scalar: 60"), "the formula bar renders the result");
+    assert!(seen(h, "Scalar: 60"), "the formula bar renders the result");
+}
 
+fn power_pivot_walkthrough_ribbons_and_views(h: &mut egui_kittest::Harness<'static, SheetApp>) {
     // Design and Advanced keep the Data View canvas below their ribbons.
-    click_button(&mut h, "Design");
+    click_button(h, "Design");
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["tab"], json!("Design"));
         assert_eq!(d.values["view"], json!("Data"));
     }
-    assert!(seen(&h, "Region") && seen(&h, "Add Measure"), "Design keeps the grid and Calculation Area");
+    assert!(seen(h, "Region") && seen(h, "Add Measure"), "Design keeps the grid and Calculation Area");
     assert_eq!(h.get_all_by_role(Role::ComboBox).last().and_then(|node| node.value()).as_deref(), Some("[Region]"), "Design keeps the formula bar");
-    assert!(!seen(&h, "Diagram"));
-    click_button(&mut h, "Advanced");
+    assert!(!seen(h, "Diagram"));
+    click_button(h, "Advanced");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["tab"], json!("Advanced"));
-    assert!(seen(&h, "Region") && seen(&h, "Add Measure"), "Advanced keeps the Data View canvas");
+    assert!(seen(h, "Region") && seen(h, "Add Measure"), "Advanced keeps the Data View canvas");
     assert_eq!(h.get_all_by_role(Role::ComboBox).last().and_then(|node| node.value()).as_deref(), Some("[Region]"), "Advanced keeps the formula bar");
-    assert!(seen(&h, "Show Implicit Measures"), "the Advanced ribbon is active");
+    assert!(seen(h, "Show Implicit Measures"), "the Advanced ribbon is active");
 
     // File is a backstage inside the window: its entries replace the canvas.
-    click_button(&mut h, "File");
+    click_button(h, "File");
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["tab"], json!("File"));
         assert_eq!(d.tab, "File", "the generic dialog tab mirrors the in-window strip");
     }
     for entry in ["Open Model…", "Existing Connections", "Switch to Advanced Mode", "Close", "Exit"] {
-        assert!(seen(&h, entry), "File lists {entry}");
+        assert!(seen(h, entry), "File lists {entry}");
     }
-    assert!(!seen(&h, "Add Measure"), "the File menu replaces the Data View canvas");
-    click_button(&mut h, "Switch to Advanced Mode");
+    assert!(!seen(h, "Add Measure"), "the File menu replaces the Data View canvas");
+    click_button(h, "Switch to Advanced Mode");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["tab"], json!("Advanced"));
-    assert!(seen(&h, "Add Measure"), "leaving File restores the canvas");
+    assert!(seen(h, "Add Measure"), "leaving File restores the canvas");
 
     // Home › Diagram View is a view, not a tab; the footer switches back.
-    click_button(&mut h, "Home");
-    click_first_button(&mut h, "Diagram View");
+    click_button(h, "Home");
+    click_first_button(h, "Diagram View");
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["tab"], json!("Home"));
         assert_eq!(d.values["view"], json!("Diagram"));
-        assert!(!seen(&h, "Add Measure"), "the Diagram View replaces the Data View canvas");
+        assert!(!seen(h, "Add Measure"), "the Diagram View replaces the Data View canvas");
     }
-    assert!(seen(&h, "Model Diagram"));
+    assert!(seen(h, "Model Diagram"));
     assert!(h.query_all_by_role_and_label(Role::Label, "Sales").next().is_some(), "the diagram draws a card for Sales");
     assert!(h.query_all_by_role_and_label(Role::Label, "Regions").next().is_some(), "the diagram draws a card for Regions");
-    assert!(seen(&h, "Manager"), "the cards list their columns");
-    assert!(seen(&h, "This model exposes no relationships; showing table cards only."));
-    click_button(&mut h, "Data View");
+    assert!(seen(h, "Manager"), "the cards list their columns");
+    assert!(seen(h, "This model exposes no relationships; showing table cards only."));
+    click_button(h, "Data View");
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["view"], json!("Data"));
-        assert!(!seen(&h, "Model Diagram"));
-        assert!(seen(&h, "Add Measure"));
+        assert!(!seen(h, "Model Diagram"));
+        assert!(seen(h, "Add Measure"));
     }
 }
-fn power_pivot_walkthrough_measures(mut h: &mut egui_kittest::Harness<'static, SheetApp>) {
+
+fn power_pivot_walkthrough_measures(h: &mut egui_kittest::Harness<'static, SheetApp>) {
     // Add Measure writes through dataModel.addMeasure; the Calculation Area lists the result.
-    click_button(&mut h, "Add Measure");
+    click_button(h, "Add Measure");
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["overlay"], json!("addMeasure"));
@@ -2022,7 +2029,7 @@ fn power_pivot_walkthrough_measures(mut h: &mut egui_kittest::Harness<'static, S
         }
         panic!("the measure dialog has a table selector");
     };
-    assert!(!table_selector_disabled(&h), "Add mode keeps the table selector enabled");
+    assert!(!table_selector_disabled(h), "Add mode keeps the table selector enabled");
     {
         let d = h.state_mut().dialog.as_mut().unwrap();
         d.values.insert("newMeasureName".into(), json!("Double Sales"));
@@ -2031,7 +2038,7 @@ fn power_pivot_walkthrough_measures(mut h: &mut egui_kittest::Harness<'static, S
         d.values.insert("newMeasureFormat".into(), json!("Currency"));
     }
     h.run_steps(1);
-    click_button(&mut h, "Add");
+    click_button(h, "Add");
     h.run_steps(2);
     {
         let d = h.state().dialog.as_ref().unwrap();
@@ -2044,8 +2051,8 @@ fn power_pivot_walkthrough_measures(mut h: &mut egui_kittest::Harness<'static, S
         assert_eq!(d.values["measureIndex"], json!(1), "the new measure is selected in the Calculation Area");
         assert_eq!(d.values["formula"], json!("[Double Sales]"));
     }
-    assert!(seen(&h, "Double Sales") && seen(&h, "Currency"), "the Calculation Area lists the new measure");
-    enter_formula(&mut h, "[Double Sales]");
+    assert!(seen(h, "Double Sales") && seen(h, "Currency"), "the Calculation Area lists the new measure");
+    enter_formula(h, "[Double Sales]");
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["resultKind"], json!("Measure"));
@@ -2053,21 +2060,21 @@ fn power_pivot_walkthrough_measures(mut h: &mut egui_kittest::Harness<'static, S
     }
 
     // Update Measure edits the same engine measure and clears a blank format.
-    click_button(&mut h, "Update");
+    click_button(h, "Update");
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["overlay"], json!("addMeasure"));
         assert_eq!(d.values["measureDialogMode"], json!("Update"));
     }
-    assert!(table_selector_disabled(&h), "Update mode disables the table selector itself, not only its popup");
-    assert!(seen(&h, "Update Measure"), "the overlay title says Update Measure");
+    assert!(table_selector_disabled(h), "Update mode disables the table selector itself, not only its popup");
+    assert!(seen(h, "Update Measure"), "the overlay title says Update Measure");
     {
         let d = h.state_mut().dialog.as_mut().unwrap();
         d.values.insert("newMeasureFormula".into(), json!("SUM(Sales[Amount]) * 3"));
         d.values.insert("newMeasureFormat".into(), json!(""));
     }
     h.run_steps(1);
-    click_button(&mut h, "Update");
+    click_button(h, "Update");
     h.run_steps(2);
     {
         let d = h.state().dialog.as_ref().unwrap();
@@ -2076,11 +2083,11 @@ fn power_pivot_walkthrough_measures(mut h: &mut egui_kittest::Harness<'static, S
         assert_eq!(measures[1]["formula"], json!("SUM(Sales[Amount]) * 3"));
         assert!(measures[1]["format"].is_null(), "a blank format clears the measure format");
     }
-    enter_formula(&mut h, "[Double Sales]");
+    enter_formula(h, "[Double Sales]");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["resultText"], json!("180"));
 
     // Delete Measure removes it through dataModel.deleteMeasure.
-    click_button(&mut h, "Delete");
+    click_button(h, "Delete");
     h.run_steps(2);
     {
         let d = h.state().dialog.as_ref().unwrap();
@@ -2090,12 +2097,12 @@ fn power_pivot_walkthrough_measures(mut h: &mut egui_kittest::Harness<'static, S
         assert_eq!(d.values["measureIndex"], json!(-1));
         assert_eq!(d.values["formula"], json!(""));
     }
-    assert!(!seen(&h, "Double Sales"), "the Calculation Area dropped the deleted measure");
+    assert!(!seen(h, "Double Sales"), "the Calculation Area dropped the deleted measure");
 }
-fn power_pivot_walkthrough_relationships(mut h: &mut egui_kittest::Harness<'static, SheetApp>) {
+fn power_pivot_walkthrough_relationships(h: &mut egui_kittest::Harness<'static, SheetApp>) {
     // Create Relationship writes through dataModel.addRelationship; Manage Relationships lists it.
-    click_button(&mut h, "Design");
-    click_button(&mut h, "Create Relationship");
+    click_button(h, "Design");
+    click_button(h, "Create Relationship");
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["overlay"], json!("createRelationship"));
@@ -2111,7 +2118,7 @@ fn power_pivot_walkthrough_relationships(mut h: &mut egui_kittest::Harness<'stat
         d.values.insert("relBidirectional".into(), json!(true));
     }
     h.run_steps(1);
-    click_button(&mut h, "Create");
+    click_button(h, "Create");
     h.run_steps(2);
     {
         let d = h.state().dialog.as_ref().unwrap();
@@ -2125,37 +2132,37 @@ fn power_pivot_walkthrough_relationships(mut h: &mut egui_kittest::Harness<'stat
         assert_eq!(relationships[0]["bidirectional"], json!(true));
     }
 
-    click_button(&mut h, "Manage Relationships");
+    click_button(h, "Manage Relationships");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["overlay"], json!("manageRelationships"));
     for label in ["Relationships", "1 defined", "Sales[Region]", "Regions[Region]", "Both"] {
-        assert!(seen(&h, label), "Manage Relationships lists {label}");
+        assert!(seen(h, label), "Manage Relationships lists {label}");
     }
-    click_button(&mut h, "Sales[Region]");
+    click_button(h, "Sales[Region]");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["relIndex"], json!(0), "selecting a row enables Delete");
-    click_button(&mut h, "Delete");
+    click_button(h, "Delete");
     h.run_steps(2);
     {
         let d = h.state().dialog.as_ref().unwrap();
         assert_eq!(d.values["overlay"], json!("manageRelationships"), "Manage Relationships stays open after Delete");
         assert_eq!(d.values["model"]["relationships"].as_array().map(Vec::len), Some(0));
     }
-    assert!(seen(&h, "No relationships are exposed by this model."), "the list is empty after Delete");
-    click_button(&mut h, "Close");
+    assert!(seen(h, "No relationships are exposed by this model."), "the list is empty after Delete");
+    click_button(h, "Close");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["overlay"], json!(""));
 
     // Table Properties: the table name, row/column counts, and each column's model type.
-    click_button(&mut h, "Table Properties");
+    click_button(h, "Table Properties");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["overlay"], json!("tableProperties"));
     for label in ["Table name", "Sales", "Rows", "3", "Columns", "2", "Column", "Type", "String", "Double"] {
-        assert!(seen(&h, label), "Table Properties shows {label}");
+        assert!(seen(h, label), "Table Properties shows {label}");
     }
-    click_button(&mut h, "Close");
+    click_button(h, "Close");
 
     // Engine errors replace the result and leave the dialog open.
-    click_button(&mut h, "Home");
-    enter_formula(&mut h, "60");
-    assert!(seen(&h, "Scalar: 60"), "the valid formula displays its result first");
-    enter_formula(&mut h, "SUM(Missing[Amount])");
+    click_button(h, "Home");
+    enter_formula(h, "60");
+    assert!(seen(h, "Scalar: 60"), "the valid formula displays its result first");
+    enter_formula(h, "SUM(Missing[Amount])");
     let error = {
         let d = h.state().dialog.as_ref().unwrap();
         assert!(d.result.is_none());
@@ -2163,8 +2170,8 @@ fn power_pivot_walkthrough_relationships(mut h: &mut egui_kittest::Harness<'stat
         d.values.get("error").and_then(|e| e.as_str()).unwrap_or("").to_string()
     };
     assert!(!error.is_empty(), "the engine's error is recorded");
-    assert!(seen(&h, &error), "the Data View renders the error");
-    assert!(!seen(&h, "Scalar: 60"), "a failed evaluation clears the previous result");
+    assert!(seen(h, &error), "the Data View renders the error");
+    assert!(!seen(h, "Scalar: 60"), "a failed evaluation clears the previous result");
 
     h.state_mut().dialog = None;
 }

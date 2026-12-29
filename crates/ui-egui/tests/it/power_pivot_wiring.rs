@@ -164,60 +164,60 @@ fn sort_filter_find_and_hide_wire_the_data_view_to_engine_commands() {
     data_view_sort_filter_find(&mut h);
     data_view_show_hidden_and_hide_columns(&mut h);
 }
-fn data_view_sort_filter_find(mut h: &mut Harness) {
-    assert!(click(&mut h, "Region"), "select the Region column");
-    assert!(click(&mut h, "Sort Z to A"), "the ribbon sorts the view");
+fn data_view_sort_filter_find(h: &mut Harness) {
+    assert!(click(h, "Region"), "select the Region column");
+    assert!(click(h, "Sort Z to A"), "the ribbon sorts the view");
     {
-        let data = values(&h)["tableData"].clone();
+        let data = values(h)["tableData"].clone();
         assert_eq!(data["rows"][0][0], json!("West"), "descending puts West first: {data}");
         assert_eq!(data["sort"]["column"], json!("Region"));
     }
-    assert!(click(&mut h, "Clear Sort"));
-    assert_eq!(values(&h)["tableData"]["rows"][0][0], json!("East"));
+    assert!(click(h, "Clear Sort"));
+    assert_eq!(values(h)["tableData"]["rows"][0][0], json!("East"));
 
     // The header menu filters through `dataModel.setFilter`; Clear All Filters clears it.
-    assert!(click_first(&mut h, "▾"), "the first header filter menu opens");
-    assert!(click(&mut h, "West"), "choose one allowed value");
+    assert!(click_first(h, "▾"), "the first header filter menu opens");
+    assert!(click(h, "West"), "choose one allowed value");
     {
-        let data = values(&h)["tableData"].clone();
+        let data = values(h)["tableData"].clone();
         assert_eq!(data["visible_rows"], json!(1), "{data}");
         assert_eq!(data["rows"][0][0], json!("West"));
         assert_eq!(data["filters"], json!([{"column": "Region", "values": ["West"]}]));
     }
-    assert!(click(&mut h, "Clear All Filters"));
-    assert_eq!(values(&h)["tableData"]["visible_rows"], json!(3));
+    assert!(click(h, "Clear All Filters"));
+    assert_eq!(values(h)["tableData"]["visible_rows"], json!(3));
 
     // Find searches the model and jumps the grid to the row it found.
-    assert!(click(&mut h, "Find"), "the Find command opens its overlay");
-    set_value(&mut h, "findQuery", json!("West"));
-    assert!(click(&mut h, "Find"), "the overlay's Find runs dataModel.find");
-    assert!(seen(&h, "Sales · Region · row 2 · West"), "the match names table, column and row");
-    assert!(click(&mut h, "Sales · Region · row 2 · West"));
+    assert!(click(h, "Find"), "the Find command opens its overlay");
+    set_value(h, "findQuery", json!("West"));
+    assert!(click(h, "Find"), "the overlay's Find runs dataModel.find");
+    assert!(seen(h, "Sales · Region · row 2 · West"), "the match names table, column and row");
+    assert!(click(h, "Sales · Region · row 2 · West"));
     {
-        let v = values(&h);
+        let v = values(h);
         assert_eq!(v["overlay"], json!(""));
         assert_eq!(v["findRow"], json!(1));
         assert_eq!(v["findColumnIndex"], json!(0));
     }
 }
-fn data_view_show_hidden_and_hide_columns(mut h: &mut Harness) {
+fn data_view_show_hidden_and_hide_columns(h: &mut Harness) {
     // Show Hidden re-reads the grid with the hidden column visible.
-    assert_eq!(values(&h)["tableData"]["columns"], json!(["Region", "Amount"]), "the hidden column is not in the grid");
-    assert!(click(&mut h, "Show Hidden"));
-    assert_eq!(values(&h)["showHidden"], json!(true));
-    assert_eq!(values(&h)["tableData"]["columns"], json!(["Region", "Amount", "Secret"]));
-    assert!(seen(&h, "Secret"), "the grid now paints the hidden column");
+    assert_eq!(values(h)["tableData"]["columns"], json!(["Region", "Amount"]), "the hidden column is not in the grid");
+    assert!(click(h, "Show Hidden"));
+    assert_eq!(values(h)["showHidden"], json!(true));
+    assert_eq!(values(h)["tableData"]["columns"], json!(["Region", "Amount", "Secret"]));
+    assert!(seen(h, "Secret"), "the grid now paints the hidden column");
 
     // Design ▸ Columns hides and shows the selected column (`dataModel.setColumnHidden`). The
     // model already marks Secret hidden, so the control offers Unhide; Show Hidden was a view
     // setting and did not change the metadata.
-    assert!(click(&mut h, "Secret"), "select the now-visible column");
-    assert!(click(&mut h, "Design"));
-    assert!(click(&mut h, "Unhide Column"), "the control follows the model's hidden flag");
-    assert_eq!(values(&h)["model"]["tables"][0]["columns"][2]["hidden"], json!(false), "unhide is model metadata");
-    assert!(seen(&h, "Hide Column"), "the control flips once the column is visible");
-    assert!(click(&mut h, "Hide Column"));
-    assert_eq!(values(&h)["model"]["tables"][0]["columns"][2]["hidden"], json!(true));
+    assert!(click(h, "Secret"), "select the now-visible column");
+    assert!(click(h, "Design"));
+    assert!(click(h, "Unhide Column"), "the control follows the model's hidden flag");
+    assert_eq!(values(h)["model"]["tables"][0]["columns"][2]["hidden"], json!(false), "unhide is model metadata");
+    assert!(seen(h, "Hide Column"), "the control flips once the column is visible");
+    assert!(click(h, "Hide Column"));
+    assert_eq!(values(h)["model"]["tables"][0]["columns"][2]["hidden"], json!(true));
 }
 
 #[test]
