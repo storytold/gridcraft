@@ -2079,6 +2079,31 @@ fn table_has_virtual_blank(ev: &Evaluator<'_>, table: usize, filters: &FilterCon
     let model = ev.model();
     let tables = model.tables.len();
     let mut blank = vec![false; tables];
+    // Only tables that can reach `table` as a one side contribute to its virtual BLANK member:
+    // walk the many-to-one edges backwards so unrelated tables are never materialized.
+    let mut ancestors: BTreeSet<usize> = BTreeSet::new();
+    ancestors.insert(table);
+    let mut stack = vec![table];
+    while let Some(current) = stack.pop() {
+        for (index, relationship) in model.relationships.iter().enumerate() {
+            let flow = filters
+                .relationships
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| crate::eval::RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+            if flow == crate::eval::RelationshipFlow::NONE {
+                continue;
+            }
+            let Some(to) = model.table_index(&relationship.to_table) else { continue };
+            if to != current {
+                continue;
+            }
+            let Some(from) = model.table_index(&relationship.from_table) else { continue };
+            if ancestors.insert(from) {
+                stack.push(from);
+            }
+        }
+    }
     // (many side, one side, whether the one side has a physical BLANK key)
     let mut edges: Vec<(usize, usize, bool)> = Vec::new();
     for (index, relationship) in model.relationships.iter().enumerate() {
@@ -2091,6 +2116,9 @@ fn table_has_virtual_blank(ev: &Evaluator<'_>, table: usize, filters: &FilterCon
             continue;
         }
         let Some(to) = model.table_index(&relationship.to_table) else { continue };
+        if !ancestors.contains(&to) {
+            continue;
+        }
         let Some(from) = model.table_index(&relationship.from_table) else { continue };
         let Some(to_column) = model.column_index(to, &relationship.to_column) else { continue };
         let Some(from_column) = model.column_index(from, &relationship.from_column) else { continue };

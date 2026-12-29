@@ -540,6 +540,10 @@ pub struct TableValue {
     /// table function carry different cleared columns (`GENERATE`'s right operand). `None` when
     /// `cleared_filters` applies to every row.
     pub row_cleared_filters: Option<Vec<Vec<(usize, usize)>>>,
+    /// Per-row unavailable computed columns, parallel to `rows`: positions whose cell holds a
+    /// placeholder because the source axis could not supply that computed value. A lookup of such a
+    /// column fails instead of reading an enclosing row's value.
+    pub row_unavailable: Vec<Vec<usize>>,
 }
 
 impl TableValue {
@@ -554,6 +558,7 @@ impl TableValue {
             row_position_axis: None,
             cleared_filters: Vec::new(),
             row_cleared_filters: None,
+            row_unavailable: Vec::new(),
         }
     }
 
@@ -580,6 +585,7 @@ impl TableValue {
             row_position_axis: None,
             cleared_filters: Vec::new(),
             row_cleared_filters: None,
+            row_unavailable: Vec::new(),
         }
     }
 
@@ -606,6 +612,17 @@ impl TableValue {
         self.row_positions = Some(positions);
         self.row_position_axis = Some((axis_fingerprint, axis_rows));
         self
+    }
+
+    /// Records which column positions hold no available computed value per row (parallel to `rows`).
+    pub fn with_row_unavailable(mut self, rows: Vec<Vec<usize>>) -> Self {
+        self.row_unavailable = rows;
+        self
+    }
+
+    /// The column positions of `row` that hold no available computed value.
+    pub fn unavailable_in_row(&self, row: usize) -> &[usize] {
+        self.row_unavailable.get(row).map(Vec::as_slice).unwrap_or(&[])
     }
 
     /// Projects the source table's RANGE row-position map through the selected row indexes, so a
@@ -686,6 +703,8 @@ impl TableValue {
             .row_cleared_filters
             .as_ref()
             .map(|cleared| kept.iter().map(|&index| cleared.get(index).cloned().unwrap_or_default()).collect::<Vec<Vec<(usize, usize)>>>());
+        let row_unavailable =
+            if self.row_unavailable.is_empty() { Vec::new() } else { kept.iter().map(|&index| self.unavailable_in_row(index).to_vec()).collect() };
         TableValue {
             columns: self.columns.clone(),
             rows,
@@ -695,6 +714,7 @@ impl TableValue {
             row_position_axis,
             cleared_filters: self.cleared_filters.clone(),
             row_cleared_filters,
+            row_unavailable,
         }
     }
 }

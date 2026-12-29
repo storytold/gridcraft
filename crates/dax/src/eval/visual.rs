@@ -942,11 +942,7 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     let highest = end.min(axis.rows.len() as i64 - 1);
     let positions: Vec<usize> = if lowest > highest { Vec::new() } else { (lowest as usize..=highest as usize).collect() };
     let source_positions: Vec<usize> = positions.iter().filter_map(|&position| axis.source_positions.get(position).copied()).collect();
-    // The aligned computed columns travel with the RANGE rows only when every selected row supplies
-    // them; a partial alignment keeps the model columns alone so later table operations append
-    // their columns at the declared positions instead of shifting short rows.
-    let supplied = !axis.extra_columns.is_empty() && positions.iter().all(|&position| axis.extra_rows.get(position).is_some_and(Option::is_some));
-    if !supplied {
+    if axis.extra_columns.is_empty() {
         let rows: Vec<Vec<Scalar>> = positions.iter().filter_map(|&position| axis.rows.get(position).cloned()).collect();
         return Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table).with_row_positions(
             source_positions,
@@ -955,27 +951,37 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
         ));
     }
     // The aligned computed columns travel with the RANGE rows so a visual calculation over the
-    // range reads the navigated row's computed value, not the caller's.
+    // range reads the navigated row's computed value, not the caller's. Rows stay rectangular; a
+    // row the axis cannot supply keeps placeholder cells and marks those columns unavailable, so a
+    // lookup fails instead of reading the enclosing row's value.
     let mut columns = axis.columns.clone();
     columns.extend(axis.extra_columns.iter().map(|name| TableColumn { name: name.clone() }));
     let mut origins: Vec<Option<(usize, usize)>> = (0..axis.columns.len()).map(|index| Some((axis.table, index))).collect();
     origins.extend(axis.extra_columns.iter().map(|_| None));
-    let rows: Vec<Vec<Scalar>> = positions
-        .iter()
-        .filter_map(|&position| {
-            let row = axis.rows.get(position)?;
-            let mut combined = row.clone();
-            if let Some(Some(extra)) = axis.extra_rows.get(position) {
+    let missing_slots: Vec<usize> = (axis.columns.len()..columns.len()).collect();
+    let mut rows = Vec::with_capacity(positions.len());
+    let mut row_unavailable = Vec::with_capacity(positions.len());
+    for &position in &positions {
+        let Some(row) = axis.rows.get(position) else { continue };
+        let mut combined = row.clone();
+        match axis.extra_rows.get(position) {
+            Some(Some(extra)) => {
                 combined.extend(extra.iter().cloned());
+                row_unavailable.push(Vec::new());
             }
-            Some(combined)
-        })
-        .collect();
-    Ok(TableValue::new(columns, rows).with_lineage(axis.table).with_column_origins(origins).with_row_positions(
+            _ => {
+                combined.resize(columns.len(), Scalar::Blank);
+                row_unavailable.push(missing_slots.clone());
+            }
+        }
+        rows.push(combined);
+    }
+    let result = TableValue::new(columns, rows).with_lineage(axis.table).with_column_origins(origins).with_row_positions(
         source_positions,
         axis.model_fingerprint,
         axis.rows.len(),
-    ))
+    );
+    Ok(if row_unavailable.iter().any(|row| !row.is_empty()) { result.with_row_unavailable(row_unavailable) } else { result })
 }
 
 pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {

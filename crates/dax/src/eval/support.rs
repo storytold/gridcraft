@@ -108,7 +108,7 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
     let recorded_origins = table.origins.iter().any(Option::is_some);
     // A derived column (no recorded origin) that a row cannot supply is unavailable for that row,
     // so a lookup fails instead of falling through to an enclosing iterator's computed value.
-    let unavailable_columns: Vec<String> = if recorded_origins {
+    let mut unavailable_columns: Vec<String> = if recorded_origins {
         table
             .columns
             .iter()
@@ -119,6 +119,16 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
     } else {
         Vec::new()
     };
+    if let Some(position) = position {
+        for &column in table.unavailable_in_row(position) {
+            if table.column_origin(column).is_none()
+                && let Some(column) = table.columns.get(column)
+                && !unavailable_columns.iter().any(|existing| existing.eq_ignore_ascii_case(&column.name))
+            {
+                unavailable_columns.push(column.name.clone());
+            }
+        }
+    }
     let model_columns: Vec<Option<(usize, usize)>> = table
         .columns
         .iter()

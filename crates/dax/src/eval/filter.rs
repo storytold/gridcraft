@@ -979,12 +979,12 @@ fn disambiguated_clause(
         })
     };
     if has_expression_key {
-        // An expression key keeps its position first; deterministic ordering needs every relation
-        // column not already used as a tie-breaker appended, and the extended order must still
-        // identify every row.
-        let mut positions = Vec::with_capacity(columns.len());
+        // Evaluate the ordering expressions once per row first: when their values (together with
+        // any partition columns) already identify every row, no tie-breaker is appended and a
+        // derived column never becomes an identity constraint.
+        let mut base_positions = Vec::with_capacity(columns.len());
         for (table, column) in &columns {
-            positions.push(relation_position(ev, relation, *table, *column)?);
+            base_positions.push(relation_position(ev, relation, *table, *column)?);
         }
         let mut excluded: Vec<(usize, usize)> = columns.clone();
         excluded.extend(clause.partitions.iter().copied());
@@ -992,9 +992,32 @@ fn disambiguated_clause(
         // are not appended as sort keys; a related-table partition has no physical position.
         for (table, column) in &clause.partitions {
             if let Ok(position) = relation_position(ev, relation, *table, *column) {
-                positions.push(position);
+                base_positions.push(position);
             }
         }
+        let mut precomputed_order = Vec::with_capacity(relation.rows.len());
+        for (row_position, row) in relation.rows.iter().enumerate() {
+            ctx.rows.push(frame_for_index(ev, relation, row, row_position));
+            let computed: Result<Vec<Scalar>, EvalError> = clause.order.iter().map(|order| ev.eval(&order.expr, ctx)).collect();
+            ctx.rows.pop();
+            precomputed_order.push(computed?);
+        }
+        let unique_with = |positions: &[usize]| -> bool {
+            let mut seen = BTreeSet::new();
+            relation.rows.iter().enumerate().all(|(row_position, row)| {
+                let mut key: Vec<ScalarKey> = precomputed_order.get(row_position).into_iter().flatten().map(identity_key).collect();
+                for &position in positions {
+                    key.push(identity_key(row.get(position).unwrap_or(&Scalar::Blank)));
+                }
+                seen.insert(key)
+            })
+        };
+        if unique_with(&base_positions) {
+            return Ok((clause, Some(precomputed_order)));
+        }
+        // The ordering alone is ambiguous: append every relation column not already used as a
+        // tie-breaker (model columns by origin, derived columns by unique name).
+        let mut positions = base_positions;
         let mut appended: Vec<TieBreaker> = Vec::new();
         for (breaker, position) in tie_breaker_candidates(relation, &origins) {
             if positions.contains(&position) {
@@ -1008,29 +1031,10 @@ fn disambiguated_clause(
             appended.push(breaker);
             positions.push(position);
         }
-        let mut seen = BTreeSet::new();
-        let mut precomputed_order = Vec::with_capacity(relation.rows.len());
-        for (row_position, row) in relation.rows.iter().enumerate() {
-            ctx.rows.push(frame_for_index(ev, relation, row, row_position));
-            let computed = (|| -> Result<(Vec<Scalar>, Vec<ScalarKey>), EvalError> {
-                let mut values = Vec::with_capacity(clause.order.len());
-                for order in &clause.order {
-                    values.push(ev.eval(&order.expr, ctx)?);
-                }
-                let mut key: Vec<ScalarKey> = values.iter().map(identity_key).collect();
-                for &position in &positions {
-                    key.push(identity_key(row.get(position).unwrap_or(&Scalar::Blank)));
-                }
-                Ok((values, key))
-            })();
-            ctx.rows.pop();
-            let (values, key) = computed?;
-            if !seen.insert(key) {
-                return Err(EvalError::new(
-                    "the window function cannot identify every relation row from its ORDERBY and PARTITIONBY columns; add a MATCHBY clause",
-                ));
-            }
-            precomputed_order.push(values);
+        if !unique_with(&positions) {
+            return Err(EvalError::new(
+                "the window function cannot identify every relation row from its ORDERBY and PARTITIONBY columns; add a MATCHBY clause",
+            ));
         }
         return Ok((extended_clause(clause, &appended), Some(precomputed_order)));
     }

@@ -1887,6 +1887,9 @@ impl RowFrame {
     }
 
     fn get_name(&self, name: &str) -> Option<Scalar> {
+        if self.unavailable_columns.iter().any(|column| column.eq_ignore_ascii_case(name)) {
+            return None;
+        }
         self.names.iter().rposition(|candidate| candidate.eq_ignore_ascii_case(name)).and_then(|index| self.values.get(index)).cloned()
     }
 }
@@ -3879,6 +3882,11 @@ impl<'a> Evaluator<'a> {
                 selected.push(position);
             }
         }
+        let row_unavailable = if table.row_unavailable.is_empty() {
+            None
+        } else {
+            Some(selected.iter().map(|&position| table.unavailable_in_row(position).to_vec()).collect::<Vec<_>>())
+        };
         // Keep the source lineage and its column origins: CALCULATE table filters and
         // downstream iterators need to map each output column back to its model column.
         let mut result = TableValue::new(table.columns, rows)
@@ -3892,6 +3900,9 @@ impl<'a> Evaluator<'a> {
         if let Some((positions, (axis_fingerprint, axis_rows))) = metadata {
             let projected = selected.iter().filter_map(|position| positions.get(*position).copied()).collect();
             result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
+        }
+        if let Some(row_unavailable) = row_unavailable {
+            result = result.with_row_unavailable(row_unavailable);
         }
         Ok(result)
     }
@@ -4136,6 +4147,7 @@ impl<'a> Evaluator<'a> {
                 if !select {
                     result.cleared_filters = table.cleared_filters.clone();
                     result.row_cleared_filters = table.row_cleared_filters.clone();
+                    result.row_unavailable = table.row_unavailable.clone();
                 }
                 if let Some(positions) = table.row_positions.clone() {
                     result.row_positions = Some(positions);
