@@ -616,7 +616,7 @@ enum NumericToken {
     Comma,
     Percent,
     Literal(String),
-    Exponent { sign: char, places: usize },
+    Exponent { marker: char, sign: char, places: usize },
 }
 
 fn scan_numeric_format(format: &str) -> Vec<NumericToken> {
@@ -677,7 +677,7 @@ fn scan_numeric_format(format: &str) -> Vec<NumericToken> {
                         cursor += 1;
                     }
                     if cursor > start {
-                        tokens.push(NumericToken::Exponent { sign: sign.unwrap_or('+'), places: cursor - start });
+                        tokens.push(NumericToken::Exponent { marker: chars[index], sign: sign.unwrap_or('+'), places: cursor - start });
                         index = cursor;
                         continue;
                     }
@@ -727,14 +727,15 @@ fn assemble_number(integer: &str, fraction: &str, integer_pattern: &str, fractio
     out
 }
 
-fn exponent_text(sign: char, places: usize, exponent: i32) -> String {
+fn exponent_text(marker: char, sign: char, places: usize, exponent: i32) -> String {
     let magnitude = exponent.unsigned_abs();
     let width = places;
+    // The pattern keeps the case of the scientific marker it asked for.
     match (sign, exponent < 0) {
-        ('-', true) => format!("E-{magnitude:0width$}"),
-        ('-', false) => format!("E{magnitude:0width$}"),
-        (_, true) => format!("E-{magnitude:0width$}"),
-        (_, false) => format!("E+{magnitude:0width$}"),
+        ('-', true) => format!("{marker}-{magnitude:0width$}"),
+        ('-', false) => format!("{marker}{magnitude:0width$}"),
+        (_, true) => format!("{marker}-{magnitude:0width$}"),
+        (_, false) => format!("{marker}+{magnitude:0width$}"),
     }
 }
 
@@ -776,7 +777,12 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
         add_sign = false;
     }
     if section.trim().eq_ignore_ascii_case("general") {
-        return Ok(general_number(magnitude));
+        let mut out = general_number(magnitude);
+        // A negative value that falls back to the positive section keeps its sign.
+        if add_sign && value < 0.0 {
+            out.insert(0, '-');
+        }
+        return Ok(out);
     }
 
     let tokens = scan_numeric_format(section);
@@ -855,10 +861,10 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
     let has_dot = dot_index.is_some();
     let fraction_len = fraction_pattern.chars().count();
     let (blob, exponent) = match tokens.iter().find_map(|token| match token {
-        NumericToken::Exponent { sign, places } => Some((*sign, *places)),
+        NumericToken::Exponent { marker, sign, places } => Some((*marker, *sign, *places)),
         _ => None,
     }) {
-        Some((sign, places)) => {
+        Some((marker, sign, places)) => {
             if places > 32 {
                 return Err(EvalError::new("FORMAT exponent width is too large"));
             }
@@ -869,7 +875,7 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
             let (integer, fraction) = round_decimal(&mantissa.0, &mantissa.1, fraction_len as i32);
             (
                 assemble_number(&integer, &fraction, &integer_pattern, &fraction_pattern, grouping, has_dot),
-                Some(exponent_text(sign, places, exponent)),
+                Some(exponent_text(marker, sign, places, exponent)),
             )
         }
         None => {
@@ -969,7 +975,14 @@ fn scientific_parts(magnitude: f64, integer_len: usize, fraction_len: usize) -> 
     // `10^-324` underflows to zero, so divide in two steps through the lowest normal exponent:
     // `(m / 1e-308) * 1e16` keeps the mantissa of a subnormal such as 4.94E-324.
     let shift = (-308 - exponent).max(0);
-    let mut mantissa = (magnitude / 10f64.powi(exponent + shift)) * 10f64.powi(shift);
+    let mut mantissa = magnitude / 10f64.powi(exponent + shift);
+    // Scale in bounded steps: `10^shift` can overflow even when the scaled mantissa fits.
+    let mut remaining = shift;
+    while remaining > 0 {
+        let step = remaining.min(16);
+        mantissa *= 10f64.powi(step);
+        remaining -= step;
+    }
     // A nonzero value whose scaled mantissa overflows or underflows the requested width cannot
     // be formatted: report it instead of silently printing zero.
     if !mantissa.is_finite() || mantissa == 0.0 {

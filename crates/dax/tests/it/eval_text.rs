@@ -698,3 +698,23 @@ fn pr3410_format_keeps_literal_placeholders_and_honors_quoted_meridiem() {
     assert!(eval_error(r#"TOCSV(Items, 1, UNICHAR(13) & UNICHAR(10), FALSE)"#).contains("Delimiter"));
     assert!(text(r#"TOCSV(Items, 1, "||", FALSE)"#).contains("||"));
 }
+
+#[test]
+fn format_keeps_the_scientific_marker_case_and_the_general_sign() {
+    // A lowercase scientific marker keeps its case.
+    assert_eq!(text(r##"FORMAT(1234, "0.0e+00")"##), "1.2e+03");
+    assert_eq!(text(r##"FORMAT(1234, "0.0E+00")"##), "1.2E+03");
+    // A negative value that falls back to the positive section keeps its sign.
+    assert_eq!(text(r##"FORMAT(-5, "General;;0")"##), "-5");
+    assert_eq!(text(r##"FORMAT(5, "General;;0")"##), "5");
+}
+
+#[test]
+fn format_scales_a_scientific_mantissa_in_bounded_steps() {
+    // The mantissa of 1e-309 at width 309 is about 1e308 and fits, but the intermediate 10^309
+    // does not: the scaling must stay in bounded steps.
+    let wide = text(r##"FORMAT(1e-309, REPT("0", 309) & ".0E+00")"##);
+    assert!(wide.ends_with(".0E-617"), "unexpected mantissa: {wide}");
+    // A mantissa that really does not fit stays an error.
+    assert!(eval_error(r##"FORMAT(1e-309, REPT("0", 310) & ".0E+00")"##).contains("FORMAT"));
+}
