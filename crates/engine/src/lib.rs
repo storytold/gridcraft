@@ -103,7 +103,142 @@ impl GroupToken {
 
 /// Rebases open undo-group snapshots on remote collaboration changes so a rollback keeps the
 /// collaborators' edits while still undoing the group's local edits.
-fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, new: &Arc<Workbook>) {
+/// Remaps every position-bearing feature of `sh` through remote row/column identity changes.
+fn remap_sheet_lines(sh: &mut gridcraft_model::Sheet, change: &gridcraft_collab::SheetLineChange) {
+    let rows = &change.rows;
+    let cols = &change.cols;
+    let map_cell = |c: CellRef| -> Option<CellRef> { Some(CellRef::new(rows.map(c.row)?, cols.map(c.col)?)) };
+    let map_range = |r: RangeRef| -> Option<RangeRef> {
+        let a = map_cell(r.start)?;
+        let b = map_cell(r.end)?;
+        (a.row <= b.row && a.col <= b.col).then(|| RangeRef::new(a, b))
+    };
+    // Cells.
+    let cells: Vec<(CellRef, gridcraft_model::Cell)> = sh.cells.iter().map(|(p, c)| (p, c.clone())).collect();
+    sh.cells = Default::default();
+    for (p, c) in cells {
+        if let Some(np) = map_cell(p) {
+            sh.cells.set(np, c);
+        }
+    }
+    // Row and column properties.
+    for (lines, diff) in [(&mut sh.rows, rows), (&mut sh.cols, cols)] {
+        let old = std::mem::take(lines);
+        for (k, v) in old {
+            if let Some(n) = diff.map(k) {
+                lines.insert(n, v);
+            }
+        }
+    }
+    // Ranges: merges, conditional formats, validations, edit ranges, auto-filter.
+    sh.merges = sh.merges.iter().filter_map(|m| map_range(*m)).filter(|m| !m.is_single()).collect();
+    for cf in sh.cond_formats.iter_mut() {
+        cf.ranges = cf.ranges.iter().filter_map(|r| map_range(*r)).collect();
+    }
+    sh.cond_formats.retain(|cf| !cf.ranges.is_empty());
+    for dv in sh.validations.iter_mut() {
+        dv.ranges = dv.ranges.iter().filter_map(|r| map_range(*r)).collect();
+    }
+    sh.validations.retain(|dv| !dv.ranges.is_empty());
+    for er in sh.edit_ranges.iter_mut() {
+        er.ranges = er.ranges.iter().filter_map(|r| map_range(*r)).collect();
+    }
+    sh.edit_ranges.retain(|er| !er.ranges.is_empty());
+    if let Some(af) = sh.autofilter.as_mut() {
+        match map_range(af.range) {
+            Some(r) => af.range = r,
+            None => sh.autofilter = None,
+        }
+    }
+    // Tables: range and column identities follow their columns.
+    for t in sh.tables.iter_mut() {
+        let old_start = t.range.start.col;
+        let Some(nr) = map_range(t.range) else {
+            t.range = RangeRef::default();
+            continue;
+        };
+        if !cols.is_identity() {
+            let width = (nr.end.col - nr.start.col + 1) as usize;
+            let mut slots: Vec<Option<gridcraft_model::TableColumn>> = (0..width).map(|_| None).collect();
+            for (i, col) in t.columns.iter().enumerate() {
+                let old_abs = old_start.saturating_add(i as u32);
+                if let Some(nc) = cols.map(old_abs)
+                    && nc >= nr.start.col
+                    && nc <= nr.end.col
+                    && let Some(slot) = slots.get_mut((nc - nr.start.col) as usize)
+                {
+                    *slot = Some(col.clone());
+                }
+            }
+            t.columns = slots
+                .into_iter()
+                .enumerate()
+                .map(|(i, slot)| {
+                    slot.unwrap_or_else(|| gridcraft_model::TableColumn {
+                        name: format!("Column{}", i + 1),
+                        totals: gridcraft_model::TotalsFn::None,
+                        totals_label: None,
+                        formula: None,
+                        unique_name: None,
+                        query_field_id: None,
+                        xml: None,
+                    })
+                })
+                .collect();
+            t.filter = t
+                .filter
+                .iter()
+                .filter_map(|(off, crit)| {
+                    let old_abs = old_start.saturating_add(*off);
+                    let nc = cols.map(old_abs)?;
+                    (nc >= nr.start.col && nc <= nr.end.col).then(|| (nc - nr.start.col, crit.clone()))
+                })
+                .collect();
+        }
+        t.range = nr;
+    }
+    sh.tables.retain(|t| t.range != RangeRef::default() && !t.columns.is_empty());
+    // Cell maps.
+    sh.comments = std::mem::take(&mut sh.comments).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
+    sh.hyperlinks = std::mem::take(&mut sh.hyperlinks).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
+    sh.cell_pictures = std::mem::take(&mut sh.cell_pictures).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
+    // Floating objects follow their anchor cell.
+    for a in sh.object_anchors_mut() {
+        a.cell = CellRef::new(rows.map(a.cell.row).unwrap_or(a.cell.row), cols.map(a.cell.col).unwrap_or(a.cell.col));
+    }
+    sh.sparklines.retain_mut(|sp| match map_cell(sp.cell) {
+        Some(c) => {
+            sp.cell = c;
+            true
+        }
+        None => false,
+    });
+    sh.print.print_area = sh.print.print_area.and_then(map_range);
+    if let Some((a, b)) = sh.print.title_rows {
+        sh.print.title_rows = rows.map(a).zip(rows.map(b));
+    }
+    if let Some((a, b)) = sh.print.title_cols {
+        sh.print.title_cols = cols.map(a).zip(cols.map(b));
+    }
+    for pt in sh.pivots.iter_mut() {
+        if let Some(c) = map_cell(pt.anchor) {
+            pt.anchor = c;
+        }
+        pt.last_range = pt.last_range.and_then(map_range);
+    }
+    sh.view_active = map_cell(sh.view_active).unwrap_or(sh.view_active);
+    sh.view_top_left = map_cell(sh.view_top_left).unwrap_or(sh.view_top_left);
+    sh.spill.clear();
+    sh.spill_ranges.clear();
+}
+
+fn rebase_open_groups(
+    groups: &mut [OpenGroup],
+    doc: u64,
+    old: &Arc<Workbook>,
+    new: &Arc<Workbook>,
+    line_changes: &[gridcraft_collab::SheetLineChange],
+) {
     for g in groups.iter_mut().filter(|g| g.doc == doc) {
         let mut wb = (*g.wb).clone();
         let interned = |wb: &mut Workbook, new: &Workbook, cell: &gridcraft_model::Cell| wb.styles.intern(new.styles.get(cell.style).clone());
@@ -119,22 +254,31 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
             else {
                 continue;
             };
+            // Remote row/column changes move positions: compare the old sheet through the
+            // same identity map, so a group's own edit is not copied into the snapshot.
+            let change = line_changes.iter().find(|c| c.uid == os.uid.get());
+            let os_mapped = change.map(|c| {
+                let mut sh = (**os).clone();
+                remap_sheet_lines(&mut sh, c);
+                sh
+            });
+            let os_eff = os_mapped.as_ref().unwrap_or(os.as_ref());
             // A formula's cached result is not content the group owns: comparing cells without it
             // avoids copying the group's own formula back into the rollback snapshot.
-            let changes: Vec<(CellRef, Option<gridcraft_model::Cell>)> = os
+            let changes: Vec<(CellRef, Option<gridcraft_model::Cell>)> = os_eff
                 .cells
                 .diff(&ns.cells)
                 .into_iter()
                 .filter_map(|c| {
-                    let (before, after) = (os.cells.get(c), ns.cells.get(c));
+                    let (before, after) = (os_eff.cells.get(c), ns.cells.get(c));
                     let same = match (before, after) {
-                        (None, None) => true,
-                        (Some(b), Some(a)) => {
-                            b.style == a.style
-                                && b.formula == a.formula
-                                && b.py == a.py
-                                && (b.formula.is_some() || b.py.is_some() || b.value == a.value)
+                        (Some(o), Some(n)) => {
+                            o.style == n.style
+                                && o.formula == n.formula
+                                && o.py == n.py
+                                && (o.formula.is_some() || o.py.is_some() || o.value == n.value)
                         }
+                        (None, None) => true,
                         _ => false,
                     };
                     (!same).then(|| (c, after.cloned()))
@@ -152,7 +296,10 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
                 .collect();
             let (sheets, styles) = (&mut wb.sheets, &mut wb.styles);
             let target = Arc::make_mut(&mut sheets[ti]);
-            rebase_sheet_properties(target, os, ns, &new.styles, styles);
+            if let Some(c) = change {
+                remap_sheet_lines(target, c);
+            }
+            rebase_sheet_properties(target, os_eff, ns, &new.styles, styles);
             target.name = ns.name.clone();
             for (c, cell) in changes {
                 match cell {

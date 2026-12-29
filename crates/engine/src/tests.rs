@@ -8770,6 +8770,64 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
 }
 
 #[test]
+fn rebase_applies_a_remote_row_insertion_to_the_group_snapshot() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{LineDiff, SheetLineChange};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    // The snapshot: A1 holds "original" and row 1 has height 10.
+    s.execute("cell.set", json!({"cell": "A1", "input": "original"})).unwrap();
+    let mut snap = (*s.doc().unwrap().wb).clone();
+    {
+        let sh = Arc::make_mut(&mut snap.sheets[0]);
+        sh.rows.insert(1, gridcraft_model::LineInfo { size: Some(10.0), ..Default::default() });
+    }
+    // The group changes A1 to "local" and the row height to 20; both are flushed.
+    s.execute("cell.set", json!({"cell": "A1", "input": "local"})).unwrap();
+    let mut old = (*s.doc().unwrap().wb).clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        if let Some(info) = sh.rows.get_mut(&1) {
+            info.size = Some(20.0);
+        }
+    }
+    // A peer inserts a row at the top: the edited cell and the row property move down.
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let cell = sh.cells.get(CellRef::new(0, 0)).cloned();
+        let _ = sh.cells.remove(CellRef::new(0, 0));
+        if let Some(cell) = cell {
+            sh.cells.set(CellRef::new(1, 0), cell);
+        }
+        let info = sh.rows.remove(&1);
+        if let Some(info) = info {
+            sh.rows.insert(2, info);
+        }
+    }
+    let change = SheetLineChange { uid: old.sheets[0].uid.get(), rows: LineDiff { old_to_new: vec![Some(1), Some(2)] }, cols: LineDiff::default() };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: Arc::new(snap),
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
+    let rolled = &groups[0].wb;
+    let sh = rolled.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Empty, "the inserted row stays empty");
+    assert_eq!(sh.value(CellRef::new(1, 0)), Value::text("original"), "the original value is restored on the moved row");
+    assert_eq!(sh.rows.get(&2).and_then(|i| i.size), Some(10.0), "the original row height is restored on the moved row");
+}
+
+#[test]
 fn rebase_keeps_remote_cell_changes_without_restoring_the_groups_formula() {
     use crate::OpenGroup;
     let mut s = Session::new();
@@ -8791,7 +8849,7 @@ fn rebase_keeps_remote_cell_changes_without_restoring_the_groups_formula() {
         recorded: None,
         struct_ops: 0,
     }];
-    crate::rebase_open_groups(&mut groups, doc, &old, &new);
+    crate::rebase_open_groups(&mut groups, doc, &old, &new, &[]);
     let rolled = &groups[0].wb;
     let sh = rolled.active().unwrap();
     assert_eq!(sh.value(CellRef::new(0, 0)), Value::Empty, "the group's formula is undone");
@@ -8832,7 +8890,7 @@ fn rebase_interns_remote_styles_into_the_snapshot_and_keeps_local_membership() {
         recorded: None,
         struct_ops: 0,
     }];
-    crate::rebase_open_groups(&mut groups, doc, &old, &new);
+    crate::rebase_open_groups(&mut groups, doc, &old, &new, &[]);
     let rolled = &groups[0].wb;
     let sh = rolled.active().unwrap();
     assert!(rolled.styles.get(sh.cells.get(CellRef::new(0, 0)).unwrap().style).font.bold, "the remote style is interned");
@@ -8882,7 +8940,7 @@ fn rebase_applies_remote_chat_edits_and_drops_local_chat_changes() {
         recorded: None,
         struct_ops: 0,
     }];
-    crate::rebase_open_groups(&mut groups, doc, &old_wb, &new_wb);
+    crate::rebase_open_groups(&mut groups, doc, &old_wb, &new_wb, &[]);
     let chat = &groups[0].wb.chat;
     assert_eq!(chat.get("aaaaaaaa").and_then(|m| m.text.as_deref()), Some("edited remotely"));
     assert!(chat.get("bbbbbbbb").is_none(), "the group's own chat change is not kept");

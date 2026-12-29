@@ -95,6 +95,42 @@ pub struct Refreshed {
     pub structural: bool,
     /// The document chat changed (others' messages, a clear).
     pub chat: bool,
+    /// Remote row/column identity changes per sheet (old position -> new position).
+    pub line_changes: Vec<SheetLineChange>,
+}
+
+/// Maps old line positions to their new positions after remote structural edits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LineDiff {
+    /// Old explicit position -> new position; `None` when the line was deleted.
+    pub old_to_new: Vec<Option<u32>>,
+}
+
+impl LineDiff {
+    fn between(old: &Line, new: &Line) -> LineDiff {
+        LineDiff { old_to_new: old.ids.iter().map(|id| new.ix.get(id).copied()).collect() }
+    }
+
+    /// The new position of old position `p`, if that line still exists.
+    pub fn map(&self, p: u32) -> Option<u32> {
+        if self.is_identity() {
+            return Some(p);
+        }
+        self.old_to_new.get(p as usize).copied().flatten()
+    }
+
+    /// Whether every old line is at the same position in the new sheet.
+    pub fn is_identity(&self) -> bool {
+        self.old_to_new.iter().enumerate().all(|(i, m)| *m == Some(i as u32))
+    }
+}
+
+/// Remote row/column changes for one sheet, keyed by the sheet's runtime uid.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SheetLineChange {
+    pub uid: u64,
+    pub rows: LineDiff,
+    pub cols: LineDiff,
 }
 
 #[derive(Default, Debug)]
@@ -1667,7 +1703,7 @@ impl Replica {
             *lock(&self.changes) = Changes::default();
             let wb = self.build_all(cur);
             self.base = Some(Arc::new(wb.clone()));
-            return Ok(Some(Refreshed { wb, changed: vec![], structural: true, chat: true }));
+            return Ok(Some(Refreshed { wb, changed: vec![], structural: true, chat: true, line_changes: vec![] }));
         }
         let mut ch = std::mem::take(&mut *lock(&self.changes));
         if ch.meta {
@@ -1692,10 +1728,11 @@ impl Replica {
         if normal_changed {
             let wb = self.build_all(cur);
             self.base = Some(Arc::new(wb.clone()));
-            return Ok(Some(Refreshed { wb, changed: vec![], structural: true, chat: ch.chat }));
+            return Ok(Some(Refreshed { wb, changed: vec![], structural: true, chat: ch.chat, line_changes: vec![] }));
         }
         let txn = doc.transact();
         let mut wb: Workbook = (**cur).clone();
+        let old_proj = self.proj.clone();
         let list = self.sheet_list(&txn);
         let old_index: HashMap<String, usize> = self.proj.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
         let mut sheets = Vec::with_capacity(list.len());
@@ -1803,6 +1840,15 @@ impl Replica {
             }
             taken.insert(name.to_lowercase());
         }
+        let mut line_changes = Vec::new();
+        for (ni, p) in proj.iter().enumerate() {
+            let Some(op) = old_proj.iter().find(|o| o.id == p.id) else { continue };
+            let rows = LineDiff::between(&op.rows, &p.rows);
+            let cols = LineDiff::between(&op.cols, &p.cols);
+            if !rows.is_identity() || !cols.is_identity() {
+                line_changes.push(SheetLineChange { uid: sheets[ni].uid.get(), rows, cols });
+            }
+        }
         let active_id = self.proj.get(cur.active_sheet.get()).map(|p| p.id.clone());
         wb.sheets = sheets;
         wb.active_sheet.set(active_id.and_then(|a| proj.iter().position(|p| p.id == a)).unwrap_or(0).min(wb.sheets.len().saturating_sub(1)));
@@ -1811,7 +1857,7 @@ impl Replica {
         }
         self.proj = proj;
         self.base = Some(Arc::new(wb.clone()));
-        Ok(Some(Refreshed { wb, changed, structural, chat: ch.chat }))
+        Ok(Some(Refreshed { wb, changed, structural, chat: ch.chat, line_changes }))
     }
 
     /// The room's sheet ids in order, without duplicates (never empty).
@@ -2522,5 +2568,22 @@ mod sheet_matching_tests {
         assert_eq!(match_sheets(&base, &cur), vec![None, Some(1)]);
         let renamed = Workbook { sheets: vec![kept], ..Default::default() };
         assert_eq!(match_sheets(&base, &renamed), vec![Some(1)]);
+    }
+}
+
+#[cfg(test)]
+mod line_diff_tests {
+    use super::*;
+
+    #[test]
+    fn line_diff_maps_shifted_rows_and_marks_inserted_positions() {
+        let old = Line::from_ids([Arc::from("a"), Arc::from("b")], MAX_ROWS);
+        let new = Line::from_ids([Arc::from("fresh"), Arc::from("a"), Arc::from("b")], MAX_ROWS);
+        let d = LineDiff::between(&old, &new);
+        assert_eq!(d.old_to_new, vec![Some(1), Some(2)]);
+        assert!(!d.is_identity());
+        assert_eq!(d.map(0), Some(1));
+        assert_eq!(d.map(2), None);
+        assert!(LineDiff::between(&old, &old).is_identity());
     }
 }

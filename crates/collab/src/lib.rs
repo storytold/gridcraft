@@ -23,7 +23,7 @@ pub mod crypto;
 pub mod input;
 mod replica;
 
-pub use replica::{Axis, Refreshed, Replica, StructOp, fingerprint};
+pub use replica::{Axis, LineDiff, Refreshed, Replica, SheetLineChange, StructOp, fingerprint};
 
 /// The wire format (`host.collab.formats`).
 pub const FORMAT: &str = "yjs-v1";

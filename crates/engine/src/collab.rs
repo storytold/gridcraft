@@ -773,9 +773,10 @@ pub(crate) fn after_command(s: &mut Session) {
 
 /// Puts a refreshed workbook (remote changes, an undo) into its document, recalculated.
 #[allow(clippy::needless_option_as_deref)] // borrowed twice without moving the Option
-fn apply_refreshed(s: &mut Session, uid: u64, out: gridcraft_collab::Refreshed, mut room: Option<&mut Room>) {
+fn apply_refreshed(s: &mut Session, uid: u64, mut out: gridcraft_collab::Refreshed, mut room: Option<&mut Room>) {
     let local_author = room.as_ref().map(|r| r.user.id.clone());
     let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid) else { return };
+    let line_changes = std::mem::take(&mut out.line_changes);
     let mut wb = out.wb;
     let doc = d.calling_document();
     let calc = &mut d.calc;
@@ -801,7 +802,7 @@ fn apply_refreshed(s: &mut Session, uid: u64, out: gridcraft_collab::Refreshed, 
     let scripts_changed = crate::cmd::extra::scripts_snapshot(&d.wb) != crate::cmd::extra::scripts_snapshot(&wb);
     let dirty = d.is_dirty();
     d.wb = wb.clone();
-    crate::rebase_open_groups(&mut s.groups, uid, &old_wb, &wb);
+    crate::rebase_open_groups(&mut s.groups, uid, &old_wb, &wb, &line_changes);
     if scripts_changed {
         // Consent was for the scripts the person saw; a remote replacement needs a new trust.
         d.scripts_trusted = false;
