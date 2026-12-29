@@ -314,7 +314,11 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     } else if let Some(ch) = sh.charts.iter().find(|ch| app.selected_chart() == Some(ch.id))
         && anchor_rect(geo, sh, &ch.anchor).intersects(p.clip_rect())
     {
-        let (values, x) = separate_series(sh, ch);
+        let (mut values, x) = separate_series(sh, ch);
+        // Only visible Y outlines can cover X in the separated-series path.
+        if !x.is_empty() {
+            values.retain(|&range| geo.range_rect(sh, range).intersects(p.clip_rect()));
+        }
         paint_chart_data(p, geo, sh, None, &values, x);
     }
     let mut done = |start: egui::layers::ShapeIdx, rect: Rect| painted.push(PaintedObject { shapes: start.0..p.add(egui::Shape::Noop).0, rect });
@@ -632,10 +636,15 @@ fn separate_series(sh: &Sheet, chart: &Chart) -> (Vec<RangeRef>, Vec<RangeRef>) 
 /// its own part, so frozen panes show the block once.
 fn paint_chart_data(p: &Painter, geo: &Geo, sh: &Sheet, data: Option<&ChartData>, values: &[RangeRef], x: Vec<RangeRef>) {
     let t = Tokens::get(p.ctx());
-    let outline = |range: RangeRef, index, coincident: bool, handles: bool| {
+    let outline = |range: RangeRef, index, is_x: bool, handles: bool| {
         let color = t.ref_color(index, true);
         let mut rr = geo.range_rect(sh, range);
-        if coincident {
+        // Even a partial overlap can hide three sides of X. Compare cells, since
+        // adjacent ranges touch on screen but their inside strokes stay distinct.
+        if is_x && !rr.intersects(p.clip_rect()) {
+            return;
+        }
+        if is_x && values.iter().any(|y| y.intersects(&range)) {
             rr = rr.shrink(2.0_f32.min(rr.width() * 0.25).min(rr.height() * 0.25));
         }
         for pane in geo.range_panes(range) {
@@ -655,13 +664,8 @@ fn paint_chart_data(p: &Painter, geo: &Geo, sh: &Sheet, data: Option<&ChartData>
     if let Some(categories) = data.and_then(|d| d.categories) {
         outline(categories, 2, false, false);
     }
-    // A coincident X sits just inside Y. Keep the blue edge on the cell boundary
-    // so the handles remain at their hit targets, above both strokes.
-    if !x.is_empty() {
-        let separate: HashSet<_> = if values.len() > 1 { values.iter().copied().collect() } else { HashSet::new() };
-        for range in x {
-            outline(range, 2, values == [range] || separate.contains(&range), false);
-        }
+    for range in x {
+        outline(range, 2, true, false);
     }
     for &range in values {
         outline(range, 0, false, data.is_some());

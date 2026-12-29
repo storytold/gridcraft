@@ -331,7 +331,17 @@ fn separate_scatter_series_outline_shared_and_independent_x_without_handles() {
     h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 1, "xRange": "B2:B4"})).unwrap();
     h.run_steps(2);
     assert_eq!(outline_count(&h, "A2:A4", purple), 1);
-    assert_coincident_outlines(&h, "B2:B4", false);
+    assert_overlapping_outlines(&h, "B2:B4", "B2:B4", false);
+    // A horizontal X crosses both separated columns. Its endpoint shares D4 with Y.
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 1, "xRange": "B4:D4"})).unwrap();
+    h.run_steps(2);
+    assert_overlapping_outlines(&h, "B4:D4", "D2:D4", false);
+    assert_eq!(outline_count(&h, "B2:B4", blue), 1);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 1, "adjacent columns stay flush");
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 0, "xRange": "D3:D5"})).unwrap();
+    h.run_steps(2);
+    assert_overlapping_outlines(&h, "D3:D5", "D2:D4", false);
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 0, "xRange": "A2:A4"})).unwrap();
     h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 1, "xRange": "Other!E2:E4"})).unwrap();
     h.run_steps(2);
     assert_eq!(outline_count(&h, "E2:E4", purple), 0);
@@ -340,8 +350,8 @@ fn separate_scatter_series_outline_shared_and_independent_x_without_handles() {
     assert_eq!(outline_count(&h, "D2:D4", blue), 1);
 }
 
-fn assert_coincident_outlines(h: &Harness, range: &str, draggable: bool) {
-    let block = rect(h, range);
+fn assert_overlapping_outlines(h: &Harness, x_range: &str, y_range: &str, draggable: bool) {
+    let block = rect(h, y_range);
     let purple = Tokens::get(&h.ctx).ref_color(2, true);
     let blue = Tokens::get(&h.ctx).ref_color(0, true);
     let shapes = &h.output().shapes;
@@ -351,7 +361,7 @@ fn assert_coincident_outlines(h: &Harness, range: &str, draggable: bool) {
             .position(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == bounds && r.stroke.color == color && r.stroke.width == 1.5))
             .unwrap()
     };
-    let x = stroke(block.shrink(2.0), purple);
+    let x = stroke(rect(h, x_range).shrink(2.0), purple);
     let y = stroke(block, blue);
     assert!(x < y);
     let corner = block.right_bottom();
@@ -375,18 +385,52 @@ fn coincident_scatter_x_stays_visible_while_the_y_handle_moves_away() {
     let mut h = crate::support::stepped_harness(session);
     h.state_mut().select_object_id(Some(id));
     h.run_steps(2);
-    assert_coincident_outlines(&h, "B1:B3", true);
+    assert_overlapping_outlines(&h, "B1:B3", "B1:B3", true);
     let start = rect(&h, "B3").right_bottom();
     let end = rect(&h, "B4").right_bottom();
-    let purple = Tokens::get(&h.ctx).ref_color(2, true);
     press_and_move(&mut h, start, end);
-    assert!(values_outline_at(&h, "B1:B4"));
-    assert_eq!(outline_count(&h, "B1:B3", purple), 1);
+    assert_overlapping_outlines(&h, "B1:B3", "B1:B4", true);
     button(&mut h, end, false);
     assert_eq!(values(&h), "Sheet1!$B$1:$B$4");
-    assert_eq!(outline_count(&h, "B1:B3", purple), 1);
+    assert_overlapping_outlines(&h, "B1:B3", "B1:B4", true);
     let chart = &h.state().session.doc().unwrap().wb.active().unwrap().charts[0];
     assert_eq!(chart.series[0].categories.as_deref(), Some("Sheet1!$B$1:$B$3"));
+}
+
+#[test]
+fn a_shorter_scatter_x_keeps_both_sides_of_the_frozen_split_during_resize() {
+    let mut session = crate::support::blank_session();
+    session.execute("range.setValues", json!({"range": "A4", "values": [[1, 10], [2, 11], [3, 12], [4, 13], [5, 14]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"type": "scatter", "range": "A4:B6", "at": "F2"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    session.execute("chart.setValuesRange", json!({"chart": id, "range": "A4:A6"})).unwrap();
+    session.execute("view.freezePanes", json!({"cell": "A5"})).unwrap();
+    let mut h = crate::support::stepped_harness(session);
+    h.state_mut().select_object_id(Some(id));
+    h.run_steps(2);
+    let start = rect(&h, "A6").right_bottom();
+    let end = rect(&h, "A8").right_bottom();
+    press_and_move(&mut h, start, end);
+    assert_overlapping_outlines(&h, "A4:A6", "A4:A8", true);
+    button(&mut h, end, false);
+    assert_eq!(values(&h), "Sheet1!$A$4:$A$8");
+    assert_overlapping_outlines(&h, "A4:A6", "A4:A8", true);
+    let app = h.state();
+    let sheet = app.session.doc().unwrap().wb.active().unwrap();
+    let geo = app.grid.geo.as_ref().unwrap();
+    assert!(gridcraft_ui_egui::chartview::chart_data_handle(app, geo, sheet, start).is_none());
+    let purple = Tokens::get(&h.ctx).ref_color(2, true);
+    let inside = rect(&h, "A4:A6").shrink(2.0);
+    let split = rect(&h, "A5").top();
+    let mut clips = Vec::new();
+    for s in &h.output().shapes {
+        if matches!(&s.shape, Shape::Rect(r) if r.rect == inside && r.stroke.color == purple && r.stroke.width == 1.5) {
+            clips.push(s.clip_rect);
+        }
+    }
+    assert_eq!(clips.len(), 2);
+    assert!(clips.iter().any(|r| r.bottom() == split && r.top() < split));
+    assert!(clips.iter().any(|r| r.top() == split && r.bottom() > split));
 }
 
 #[test]
