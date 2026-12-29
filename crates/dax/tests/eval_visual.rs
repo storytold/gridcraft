@@ -301,6 +301,21 @@ fn visual_functions_require_a_model_row() {
 }
 
 #[test]
+fn running_sum_skips_blanks_and_is_blank_until_the_first_number() {
+    let mut model = model();
+    model.tables[0].rows[0][1] = Scalar::Blank;
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("ADDCOLUMNS(Sales, \"Result\", RUNNINGSUM(Sales[Amount]))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("table");
+    let index = table.column_index("Result").expect("Result column");
+    let values: Vec<Option<f64>> =
+        table.rows.iter().map(|row| row.get(index).and_then(|value| if value.is_blank() { None } else { value.to_number() })).collect();
+    assert_eq!(values, vec![None, Some(20.0), Some(50.0)]);
+}
+
+#[test]
 fn aggregate_windows_skip_blank_values() {
     // Replace the second row's amount with BLANK and verify the running window ignores it.
     let mut model = model();

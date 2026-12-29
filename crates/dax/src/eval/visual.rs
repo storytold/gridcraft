@@ -13,6 +13,7 @@
 //! in ascending order by default", <https://learn.microsoft.com/dax/range-function-dax>).
 
 use std::cmp::Ordering;
+use std::sync::{Arc, Mutex};
 
 use super::support::model_row_frame;
 use super::*;
@@ -27,6 +28,28 @@ struct Axis {
     columns: Vec<TableColumn>,
     rows: std::sync::Arc<Vec<Vec<Scalar>>>,
     current: usize,
+}
+
+/// Prefix sums and non-blank counts for one column of the current visual axis. Entry `i` covers
+/// `axis.rows[..i]`, so a running total through row `current` is entry `current + 1`.
+struct ColumnPrefix {
+    column: usize,
+    sums: Vec<f64>,
+    counts: Vec<usize>,
+}
+
+/// Cumulative column values scoped to one axis (table and effective filter context).
+struct CumulativeAxis {
+    table: usize,
+    filters: FilterContext,
+    columns: Vec<ColumnPrefix>,
+}
+
+const CUMULATIVE_MEMO_TAG: &str = "visual-cumulative-axis";
+
+#[cfg(test)]
+thread_local! {
+    static EVAL_AT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Resolves the model table of the innermost row frame, rejecting callers without one.
@@ -81,6 +104,8 @@ fn same_value(left: &Scalar, right: &Scalar) -> bool {
 
 /// Evaluates an expression with the axis row at `position` as the row context.
 fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis, position: usize) -> Result<Scalar, EvalError> {
+    #[cfg(test)]
+    EVAL_AT_CALLS.with(|calls| calls.set(calls.get() + 1));
     let Some(row) = axis.rows.get(position) else { return Ok(Scalar::Blank) };
     ctx.rows.push(model_row_frame(ev, axis.table, row.clone()));
     let result = ev.eval(expr, ctx);
@@ -152,10 +177,60 @@ fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut C
     }
 }
 
+/// `RUNNINGSUM` of a plain column of the axis table from cached prefix sums. Returns `None` when
+/// the expression is not such a column, so the generic window evaluation runs instead.
+fn running_column_sum(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &Context, axis: &Axis) -> Option<Option<f64>> {
+    let BoundExpr::Column { table, column } = expr else { return None };
+    if *table != axis.table {
+        return None;
+    }
+    let column = *column;
+    let cache = ev.memoized(CUMULATIVE_MEMO_TAG, || Arc::new(Mutex::new(None::<CumulativeAxis>)), Arc::clone);
+    let mut slot = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+    let matches = slot.as_ref().is_some_and(|cached| cached.table == axis.table && cached.filters == ctx.filters);
+    if !matches {
+        *slot = Some(CumulativeAxis { table: axis.table, filters: ctx.filters.clone(), columns: Vec::new() });
+    }
+    let Some(cumulative) = slot.as_mut() else { return Some(None) };
+    let position = match cumulative.columns.iter().position(|prefix| prefix.column == column) {
+        Some(position) => position,
+        None => {
+            let mut sums = Vec::with_capacity(axis.rows.len() + 1);
+            let mut counts = Vec::with_capacity(axis.rows.len() + 1);
+            let mut sum = 0.0;
+            let mut count = 0usize;
+            sums.push(sum);
+            counts.push(count);
+            for row in axis.rows.iter() {
+                if let Some(value) = row.get(column)
+                    && !value.is_blank()
+                    && let Some(number) = value.to_number()
+                {
+                    sum += number;
+                    count += 1;
+                }
+                sums.push(sum);
+                counts.push(count);
+            }
+            cumulative.columns.push(ColumnPrefix { column, sums, counts });
+            cumulative.columns.len() - 1
+        }
+    };
+    let prefix = &cumulative.columns[position];
+    let end = axis.current + 1;
+    if prefix.counts.get(end).copied().unwrap_or(0) == 0 {
+        return Some(None);
+    }
+    Some(prefix.sums.get(end).copied())
+}
+
 /// `RUNNINGSUM`: the cumulative sum from the first axis row through the current row.
 fn running_sum(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let axis = axis(ev, ctx)?;
     let expr = args.first().ok_or_else(|| EvalError::new("RUNNINGSUM needs a column"))?;
+    if let Some(value) = running_column_sum(ev, expr, ctx, &axis) {
+        return Ok(value.map_or(Scalar::Blank, Scalar::Decimal));
+    }
     let values = window(ev, expr, ctx, &axis, 0, axis.current)?;
     if values.is_empty() { Ok(Scalar::Blank) } else { Ok(Scalar::Decimal(values.iter().sum())) }
 }
@@ -237,5 +312,40 @@ pub(crate) fn call_table(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx
     match name.to_ascii_uppercase().as_str() {
         "RANGE" => Some(range_table(ev, args, ctx)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{DataModel, ModelColumn, ModelTable};
+    use crate::{Binder, parse_expression};
+
+    #[test]
+    fn running_sum_column_uses_prefix_cache_instead_of_reevaluating_prefixes() {
+        const ROWS: usize = 500;
+        let rows: Vec<Vec<Scalar>> = (0..ROWS).map(|index| vec![Scalar::String(format!("M{index}")), Scalar::Integer(index as i64 + 1)]).collect();
+        let model = DataModel {
+            tables: vec![ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "Month".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows,
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Sales, \"Result\", RUNNINGSUM(Sales[Amount]))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        EVAL_AT_CALLS.with(|calls| calls.set(0));
+        let table = evaluator.evaluate_table(&bound).expect("table");
+        let calls = EVAL_AT_CALLS.with(|calls| calls.get());
+        assert_eq!(calls, 0, "the column fast path must not evaluate a row frame per prefix");
+        let result = table.column_index("Result").expect("Result column");
+        let total = (1..=ROWS as i64).sum::<i64>() as f64;
+        assert_eq!(table.rows.last().and_then(|row| row.get(result)), Some(&Scalar::Decimal(total)));
     }
 }

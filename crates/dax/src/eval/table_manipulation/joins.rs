@@ -243,15 +243,59 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     Ok(TableValue::new(columns, rows))
 }
 
+/// Whether two same-named columns of different model tables share lineage through an active
+/// relationship key pair: the expanded table of the many side carries the one side's key column.
+fn related_key_lineage(
+    ev: &Evaluator<'_>,
+    filters: &FilterContext,
+    left_table: usize,
+    left_column: &str,
+    right_table: usize,
+    right_column: &str,
+) -> bool {
+    let model = ev.model();
+    for (index, relationship) in model.relationships.iter().enumerate() {
+        let flow = filters
+            .relationships
+            .get(&index)
+            .copied()
+            .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+        if !flow.one_to_many {
+            continue;
+        }
+        let (Some(from), Some(to)) = (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) else {
+            continue;
+        };
+        let direct = from == left_table
+            && to == right_table
+            && relationship.from_column.eq_ignore_ascii_case(left_column)
+            && relationship.to_column.eq_ignore_ascii_case(right_column);
+        let reverse = from == right_table
+            && to == left_table
+            && relationship.from_column.eq_ignore_ascii_case(right_column)
+            && relationship.to_column.eq_ignore_ascii_case(left_column);
+        if direct || reverse {
+            return true;
+        }
+    }
+    false
+}
+
 /// Matches the natural-join columns and returns the matched pairs plus the right-only columns.
 ///
 /// The engine compares columns with the same name, the same data type and a compatible lineage,
-/// using strict (no coercion) semantics. Lineage is tracked per table here: two model tables with
-/// a same-named column have different lineage and therefore raise an error, while a column with
-/// lineage and one without are ignored as join keys (as documented for the natural joins).
+/// using strict (no coercion) semantics. A column whose model lineages differ joins only when the
+/// tables are linked by an active relationship on exactly those key columns (the expanded-table
+/// lineage rule); an unrelated same-named column raises an error, while a column with lineage and
+/// one without are ignored as join keys (as documented for the natural joins).
 #[allow(clippy::type_complexity)]
 // The pair is (matching column index pairs, ones holding a common column on the right).
-fn natural_join_columns(left: &TableValue, right: &TableValue) -> Result<(Vec<(usize, usize)>, Vec<usize>), EvalError> {
+fn natural_join_columns(
+    ev: &Evaluator<'_>,
+    filters: &FilterContext,
+    left: &TableValue,
+    right: &TableValue,
+) -> Result<(Vec<(usize, usize)>, Vec<usize>), EvalError> {
     let mut common = Vec::new();
     let mut right_common = vec![false; right.columns.len()];
     for (left_index, left_column) in left.columns.iter().enumerate() {
@@ -259,7 +303,7 @@ fn natural_join_columns(left: &TableValue, right: &TableValue) -> Result<(Vec<(u
             continue;
         };
         match (left.lineage, right.lineage) {
-            (Some(a), Some(b)) if a == b => {}
+            (Some(a), Some(b)) if a == b || related_key_lineage(ev, filters, a, &left_column.name, b, &right.columns[right_index].name) => {}
             (Some(_), Some(_)) => {
                 return Err(EvalError::new(format!("natural join column `{}` has a different lineage on each side", left_column.name)));
             }
@@ -283,7 +327,7 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
     let right_expr = args.get(1).ok_or_else(|| EvalError::new("natural join needs two tables"))?;
     let left = ev.eval_table(left_expr, ctx)?;
     let right = ev.eval_table(right_expr, ctx)?;
-    let (common, right_only) = natural_join_columns(&left, &right)?;
+    let (common, right_only) = natural_join_columns(ev, &ctx.filters, &left, &right)?;
 
     let mut columns = left.columns.clone();
     columns.extend(right_only.iter().map(|index| right.columns[*index].clone()));
@@ -553,7 +597,7 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
         _ => return Err(EvalError::new("SUBSTITUTEWITHINDEX needs a literal index column name")),
     };
     let index_table = ev.eval_table(&args[2], ctx)?;
-    let (common, _) = natural_join_columns(&table, &index_table)?;
+    let (common, _) = natural_join_columns(ev, &ctx.filters, &table, &index_table)?;
 
     // The remaining arguments alternate an order expression and an optional order flag.
     let mut order_specs: Vec<(&BoundExpr, bool)> = Vec::new();

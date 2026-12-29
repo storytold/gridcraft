@@ -347,6 +347,87 @@ fn summarize_resolves_related_columns_through_effective_relationships() {
 }
 
 #[test]
+fn summarize_rejects_an_unrelated_qualified_column_with_a_same_named_source_column() {
+    let mut custom = DataModel {
+        tables: vec![
+            table(
+                "Sales",
+                vec![column("Region", "String"), column("Amount", "Int64")],
+                vec![vec![text("East"), int(10)], vec![text("West"), int(20)]],
+            ),
+            table("Other", vec![column("Region", "String"), column("Amount", "Int64")], vec![vec![text("West"), int(99)]]),
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    custom.parse_formulas().expect("model parses");
+    let message = eval_table_with(&custom, "SUMMARIZE(Sales, Other[Region])").expect_err("unrelated table column").to_string();
+    assert!(message.contains("not available"), "{message}");
+    let own = eval_table_with(&custom, "SUMMARIZE(Sales, Sales[Region])").expect("own column");
+    assert_eq!(own.rows, vec![vec![text("East")], vec![text("West")]]);
+    let other = eval_table_with(&custom, "SUMMARIZE(Other, Other[Region])").expect("other table column");
+    assert_eq!(other.rows, vec![vec![text("West")]]);
+}
+
+#[test]
+fn summarize_follows_relationship_chains_and_guards_cycles() {
+    let mut custom = DataModel {
+        tables: vec![
+            table(
+                "Sales",
+                vec![column("Product", "String"), column("Amount", "Int64")],
+                vec![vec![text("Widget"), int(10)], vec![text("Widget"), int(5)], vec![text("Gadget"), int(20)]],
+            ),
+            table(
+                "Products",
+                vec![column("Product", "String"), column("CategoryKey", "String")],
+                vec![vec![text("Widget"), text("Hardware")], vec![text("Gadget"), text("Devices")]],
+            ),
+            table(
+                "Categories",
+                vec![column("CategoryKey", "String"), column("Category", "String")],
+                vec![vec![text("Hardware"), text("Hardware")], vec![text("Devices"), text("Devices")]],
+            ),
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "Product".into(),
+                to_table: "Products".into(),
+                to_column: "Product".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            // Bidirectional so the search also sees a Products <-> Categories cycle.
+            Relationship {
+                from_table: "Products".into(),
+                from_column: "CategoryKey".into(),
+                to_table: "Categories".into(),
+                to_column: "CategoryKey".into(),
+                bidirectional: true,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    custom.parse_formulas().expect("model parses");
+    let result = eval_table_with(&custom, "SUMMARIZE(Sales, Categories[Category], \"Amount\", SUM(Sales[Amount]))").expect("chained grouping");
+    assert_eq!(result.rows, vec![vec![text("Devices"), money(20.0)], vec![text("Hardware"), money(15.0)]]);
+
+    // An inactive link in the chain needs USERELATIONSHIP to participate.
+    custom.relationships[1].inactive = true;
+    custom.parse_formulas().expect("model parses");
+    let message = eval_table_with(&custom, "SUMMARIZE(Sales, Categories[Category])").expect_err("inactive chain").to_string();
+    assert!(message.contains("not available"), "{message}");
+    let overridden = eval_table_with(
+        &custom,
+        "CALCULATETABLE(SUMMARIZE(Sales, Categories[Category], \"Amount\", SUM(Sales[Amount])), USERELATIONSHIP(Products[CategoryKey], Categories[CategoryKey]))",
+    )
+    .expect("USERELATIONSHIP activates the chain");
+    assert_eq!(overridden.rows.len(), 2);
+}
+
+#[test]
 fn topnskip_consumes_asc_and_desc_keywords() {
     let ascending = eval_table("TOPNSKIP(1, 0, Sales, Sales[Amount], ASC)").expect("TOPNSKIP ASC");
     assert_eq!(ascending.rows[0][2], money(5.0));

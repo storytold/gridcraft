@@ -384,13 +384,22 @@ fn info_storage_tables_has_the_documented_schema() {
             "RIViolation_Count",
         ]
     );
-    assert!(table.rows.is_empty());
+    assert_eq!(table.rows.len(), 2, "one row per model table");
+    assert_eq!(table.rows[0][4], Scalar::String("Sales".into()));
+    assert_eq!(table.rows[0][5], Scalar::Integer(1));
+    assert_eq!(table.rows[0][7], Scalar::Integer(5));
+    assert_eq!(table.rows[1][4], Scalar::String("Points".into()));
+    assert_eq!(table.rows[1][7], Scalar::Integer(3));
 
-    let restricted = eval_table("INFO.STORAGETABLES(\"DATABASE_NAME\", \"Sales\")").expect("restricted storage tables");
+    let restricted = eval_table("INFO.STORAGETABLES(\"TABLE_ID\", \"Sales\")").expect("restricted storage tables");
     assert_eq!(restricted.columns, table.columns);
-    assert!(restricted.rows.is_empty());
+    assert_eq!(restricted.rows.len(), 1);
+    assert_eq!(restricted.rows[0][4], Scalar::String("Sales".into()));
+    let unmatched = eval_table("INFO.STORAGETABLES(\"DATABASE_NAME\", \"Sales\")").expect("unmatched restriction");
+    assert!(unmatched.rows.is_empty());
 
-    assert!(eval_table("INFO.STORAGETABLES(\"DATABASE_NAME\")").is_err());
+    assert!(eval_table("INFO.STORAGETABLES(\"TABLE_ID\")").is_err());
+    assert!(eval_table("INFO.STORAGETABLES(\"NOT_A_COLUMN\", \"x\")").is_err());
 }
 
 #[test]

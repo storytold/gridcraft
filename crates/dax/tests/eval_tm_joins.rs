@@ -1,6 +1,6 @@
 //! Evaluator tests for the table-manipulation join/generation family.
 
-use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable};
+use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable, Relationship};
 use gridcraft_dax::value::{Scalar, TableValue};
 use gridcraft_dax::{Binder, Evaluator, parse_expression};
 
@@ -61,6 +61,26 @@ fn eval_table(src: &str) -> Result<TableValue, String> {
     let expr = parse_expression(src).map_err(|error| error.to_string())?;
     let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string())?;
     evaluator.evaluate_table(&bound).map_err(|error| error.message)
+}
+
+fn eval_table_with(model: &DataModel, src: &str) -> Result<TableValue, String> {
+    let evaluator = Evaluator::new(model).map_err(|error| error.to_string())?;
+    let expr = parse_expression(src).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate_table(&bound).map_err(|error| error.message)
+}
+
+fn related_model() -> DataModel {
+    let mut model = model();
+    model.relationships.push(Relationship {
+        from_table: "Sales".into(),
+        from_column: "ProductKey".into(),
+        to_table: "Product".into(),
+        to_column: "ProductKey".into(),
+        bidirectional: false,
+        inactive: false,
+    });
+    model
 }
 
 fn table(src: &str) -> TableValue {
@@ -164,6 +184,41 @@ fn natural_join_uses_strict_comparison() {
     // Integer 2 and Decimal 2.0 are different types in DAX, so they do not match.
     let result = table("NATURALINNERJOIN ( ROW ( \"K\", 2 ), ROW ( \"K\", 2.0 ) )");
     assert!(result.rows.is_empty());
+}
+
+#[test]
+fn natural_join_resolves_expanded_table_key_lineage() {
+    let model = related_model();
+    let inner = eval_table_with(&model, "NATURALINNERJOIN(Sales, Product)").expect("related model tables join on their key");
+    assert_eq!(names(&inner), vec!["Region", "Amount", "ProductKey", "Category"]);
+    assert_eq!(inner.rows.len(), 4);
+    assert_eq!(inner.rows[0], vec![Scalar::String("East".into()), Scalar::Integer(10), Scalar::Integer(1), Scalar::String("Audio".into())]);
+    assert_eq!(inner.rows[1], vec![Scalar::String("West".into()), Scalar::Integer(20), Scalar::Integer(2), Scalar::String("Video".into())]);
+
+    // The expanded lineage rule is symmetric for the two join arguments.
+    let reversed = eval_table_with(&model, "NATURALINNERJOIN(Product, Sales)").expect("reversed argument order");
+    assert_eq!(names(&reversed), vec!["ProductKey", "Category", "Region", "Amount"]);
+    assert_eq!(reversed.rows.len(), 4);
+
+    // A left-outer join keeps a fact row whose key has no related row.
+    let mut outer_model = related_model();
+    outer_model.tables[0].rows[0][2] = Scalar::Integer(99);
+    let outer = eval_table_with(&outer_model, "NATURALLEFTOUTERJOIN(Sales, Product)").expect("left outer join");
+    assert_eq!(outer.rows.len(), 4);
+    assert_eq!(outer.rows[0][3], Scalar::Blank);
+
+    // A same-named column that is not the relationship key still has incompatible lineage.
+    let mut extra = related_model();
+    extra.tables[0].columns.push(ModelColumn { name: "Category".into(), data_type: Some("String".into()) });
+    for row in &mut extra.tables[0].rows {
+        row.push(Scalar::String("Other".into()));
+    }
+    let message = eval_table_with(&extra, "NATURALINNERJOIN(Sales, Product)").expect_err("non-key same-named column").to_string();
+    assert!(message.contains("different lineage"), "{message}");
+
+    // The original model has no relationship, so the same-named key columns stay incompatible.
+    let message = error("NATURALINNERJOIN(Sales, Product)");
+    assert!(message.contains("different lineage"), "{message}");
 }
 
 #[test]

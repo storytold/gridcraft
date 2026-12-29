@@ -213,15 +213,21 @@ fn compare_values(left: &[Scalar], right: &[Scalar]) -> Ordering {
 /// table order, so a lookup can still apply `strict_eq` and take the first matching row.
 type RelatedKeyMap = BTreeMap<ScalarKey, Vec<usize>>;
 
-/// One active relationship that can carry a projected column from the summarized table to the
-/// related table, with its key column indices resolved once up front.
-struct RelatedLink {
-    /// Index of the relationship in the model; it identifies its key map in the cache.
+/// One active relationship hop while resolving a related grouping column. `source_key` indexes
+/// the current row (a projection position for the first hop, a model column afterwards);
+/// `target_key` indexes the target table's model row.
+#[derive(Clone)]
+struct RelatedHop {
+    /// Index of the relationship in the model; with `target_table` it identifies the key map.
     relationship: usize,
-    /// Index of the base key column in the summarized table.
-    base_key: usize,
+    source_key: usize,
     target_table: usize,
     target_key: usize,
+}
+
+/// An active relationship chain from the summarized table to the column's table.
+struct RelatedPath {
+    hops: Vec<RelatedHop>,
     target_column: usize,
 }
 
@@ -230,64 +236,94 @@ struct ColumnAccess {
     name: String,
     /// The model column index when the table has the full model layout for this column.
     direct: Option<usize>,
-    /// Active relationships that can reach the column's table, in model order.
-    related: Vec<RelatedLink>,
-    /// Index of a column of the table with the same name, tried last.
+    /// Active relationship chains that can reach the column's table, in model order.
+    related: Vec<RelatedPath>,
+    /// Index of a column with the same name carried by the input's own lineage (a projection
+    /// that keeps the lineage but not the model column order) or by a derived projection that has
+    /// no lineage to conflict with.
     by_name: Option<usize>,
 }
 
 /// Resolves how to read `column` for every row of `table`: the direct model index, the active
-/// relationships that reach a related table, and the same-named fallback.
+/// relationship chains that reach a related table, and the same-named fallback for projections
+/// that keep the column's lineage.
 fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef, filters: &FilterContext) -> ColumnAccess {
     // Only a table with the full model layout can be read at the model index; a projection
-    // (`VALUES(Sales[Region])`, `ALL(Sales[Region])`) is read by column name instead.
+    // (`VALUES(Sales[Region])`, `ALL(Sales[Region])`) is read by column name instead, but only
+    // when the projection keeps the column's own table lineage. A derived table has no lineage to
+    // conflict with, so its projection columns stay addressable by name.
     let direct = (table.lineage == Some(column.table) && table.column_index(&column.name) == Some(column.column)).then_some(column.column);
     ColumnAccess {
         name: column.name.clone(),
         direct,
-        related: related_links(ev, table, column.table, column.column, filters),
-        by_name: table.column_index(&column.name),
+        related: related_paths(ev, table, column.table, column.column, filters),
+        by_name: table.lineage.is_none_or(|lineage| lineage == column.table).then(|| table.column_index(&column.name)).flatten(),
     }
 }
 
-/// The active relationships that can supply `target_column` of `target` from a row of `table`.
-/// Relationship overrides in `filters` (`USERELATIONSHIP`/`CROSSFILTER`) take precedence over the
-/// model's static `inactive` and `bidirectional` flags.
-fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_column: usize, filters: &FilterContext) -> Vec<RelatedLink> {
+/// The active relationship chains that can supply `target_column` of `target` from a row of
+/// `table`. Relationship overrides in `filters` (`USERELATIONSHIP`/`CROSSFILTER`) take precedence
+/// over the model's static `inactive` and `bidirectional` flags. Traversal follows every active
+/// edge and keeps each path simple, so cycles cannot loop and a chain such as
+/// `Sales -> Products -> Categories` resolves to the related grouping column.
+fn related_paths(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_column: usize, filters: &FilterContext) -> Vec<RelatedPath> {
     let Some(base) = table.lineage else { return Vec::new() };
-    let model = ev.model();
-    let mut links = Vec::new();
-    for (index, relationship) in model.relationships.iter().enumerate() {
-        let flow = filters
-            .relationships
-            .get(&index)
-            .copied()
-            .unwrap_or_else(|| super::super::RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-        let Some(from) = model.table_index(&relationship.from_table) else { continue };
-        let Some(to) = model.table_index(&relationship.to_table) else { continue };
-        let (base_key, target_key) = if from == base && to == target && flow.one_to_many {
-            (&relationship.from_column, &relationship.to_column)
-        } else if from == target && to == base && flow.many_to_one {
-            (&relationship.to_column, &relationship.from_column)
-        } else {
-            continue;
-        };
-        // The table may be a projection that keeps the lineage but not the model layout, so the
-        // key is read by name; a projection without the key skips the relationship.
-        let Some(base_column) = table.column_index(base_key) else { continue };
-        let Some(target_key_column) = model.column_index(target, target_key) else { continue };
-        links.push(RelatedLink { relationship: index, base_key: base_column, target_table: target, target_key: target_key_column, target_column });
+    if base == target {
+        return Vec::new();
     }
-    links
+    let model = ev.model();
+    let mut paths = Vec::new();
+    let mut frontier: Vec<(usize, BTreeSet<usize>, Vec<RelatedHop>)> = vec![(base, BTreeSet::from([base]), Vec::new())];
+    let mut cursor = 0;
+    while cursor < frontier.len() {
+        let (current, visited, path) = frontier[cursor].clone();
+        cursor += 1;
+        for (index, relationship) in model.relationships.iter().enumerate() {
+            let flow = filters
+                .relationships
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| super::super::RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+            let Some(from) = model.table_index(&relationship.from_table) else { continue };
+            let Some(to) = model.table_index(&relationship.to_table) else { continue };
+            let (neighbor, source_column, target_key_column) = if from == current && flow.one_to_many {
+                (to, &relationship.from_column, &relationship.to_column)
+            } else if to == current && flow.many_to_one {
+                (from, &relationship.to_column, &relationship.from_column)
+            } else {
+                continue;
+            };
+            if neighbor == current || visited.contains(&neighbor) {
+                continue;
+            }
+            // The first hop reads its key from the summarized table's projection; later hops read
+            // the intermediate table's model row.
+            let Some(source_key) = (if current == base { table.column_index(source_column) } else { model.column_index(current, source_column) })
+            else {
+                continue;
+            };
+            let Some(target_key) = model.column_index(neighbor, target_key_column) else { continue };
+            let mut hops = path.clone();
+            hops.push(RelatedHop { relationship: index, source_key, target_table: neighbor, target_key });
+            if neighbor == target {
+                paths.push(RelatedPath { hops, target_column });
+            } else {
+                let mut next_visited = visited.clone();
+                next_visited.insert(neighbor);
+                frontier.push((neighbor, next_visited, hops));
+            }
+        }
+    }
+    paths
 }
 
-/// The target key column of a relationship indexed by [`ScalarKey`]. The map is built once per
-/// relationship and reused for every source row and every projected column of the same table.
-fn related_key_map(model: &crate::model::DataModel, link: &RelatedLink) -> RelatedKeyMap {
+/// The target key column of one relationship hop indexed by [`ScalarKey`]. The map is built once
+/// per relationship and target table and reused for every source row and projected column.
+fn related_key_map(model: &crate::model::DataModel, hop: &RelatedHop) -> RelatedKeyMap {
     let mut map: RelatedKeyMap = BTreeMap::new();
-    let Some(target_table) = model.tables.get(link.target_table) else { return map };
+    let Some(target_table) = model.tables.get(hop.target_table) else { return map };
     for (index, target_row) in target_table.rows.iter().enumerate() {
-        if let Some(value) = target_row.get(link.target_key) {
+        if let Some(value) = target_row.get(hop.target_key) {
             map.entry(ScalarKey::from(value)).or_default().push(index);
         }
     }
@@ -295,10 +331,14 @@ fn related_key_map(model: &crate::model::DataModel, link: &RelatedLink) -> Relat
 }
 
 /// The value of a group-by column for one row: the row itself when the column belongs to the
-/// table, a related-table value when the column is on a table reachable through a relationship,
-/// otherwise a column with the same name (SUMMARIZE accepts columns of the summarized table and
-/// of its related tables; derived tables keep their columns by name).
-fn group_value(ev: &Evaluator<'_>, row: &[Scalar], access: &ColumnAccess, cache: &mut BTreeMap<usize, RelatedKeyMap>) -> Result<Scalar, EvalError> {
+/// table, a related-table value when the column is on a table reachable through active
+/// relationships, otherwise a same-named column of the input's own lineage.
+fn group_value(
+    ev: &Evaluator<'_>,
+    row: &[Scalar],
+    access: &ColumnAccess,
+    cache: &mut BTreeMap<(usize, usize), RelatedKeyMap>,
+) -> Result<Scalar, EvalError> {
     if let Some(index) = access.direct {
         return row.get(index).cloned().ok_or_else(|| EvalError::new("row is out of range"));
     }
@@ -311,22 +351,30 @@ fn group_value(ev: &Evaluator<'_>, row: &[Scalar], access: &ColumnAccess, cache:
     Err(EvalError::new(format!("column [{}] is not available in this table", access.name)))
 }
 
-/// Follows the resolved active relationships for one row, reusing the key map each relationship
-/// built on first use. The relationships are tried in model order and the map's bucket is
-/// re-checked with `strict_eq`, matching the original row-by-row linear scan.
-fn related_value(ev: &Evaluator<'_>, row: &[Scalar], links: &[RelatedLink], cache: &mut BTreeMap<usize, RelatedKeyMap>) -> Option<Scalar> {
+/// Follows the resolved active relationship chains for one row, reusing the key map each hop
+/// built on first use. Paths are tried in model order and each hop's bucket is re-checked with
+/// `strict_eq`, matching the original row-by-row linear scan.
+fn related_value(ev: &Evaluator<'_>, row: &[Scalar], paths: &[RelatedPath], cache: &mut BTreeMap<(usize, usize), RelatedKeyMap>) -> Option<Scalar> {
     let model = ev.model();
-    for link in links {
-        let Some(key) = row.get(link.base_key) else { continue };
-        let map = cache.entry(link.relationship).or_insert_with(|| related_key_map(model, link));
-        let Some(indices) = map.get(&ScalarKey::from(key)) else { continue };
-        let Some(target_table) = model.tables.get(link.target_table) else { continue };
-        for index in indices {
-            let Some(target_row) = target_table.rows.get(*index) else { continue };
-            if target_row.get(link.target_key).is_some_and(|value| value.strict_eq(key)) {
-                return target_row.get(link.target_column).cloned();
+    'paths: for path in paths {
+        let mut current = row;
+        for hop in &path.hops {
+            let Some(key) = current.get(hop.source_key) else { continue 'paths };
+            let map = cache.entry((hop.relationship, hop.target_table)).or_insert_with(|| related_key_map(model, hop));
+            let Some(indices) = map.get(&ScalarKey::from(key)) else { continue 'paths };
+            let Some(target_table) = model.tables.get(hop.target_table) else { continue 'paths };
+            let mut matched = None;
+            for index in indices {
+                let Some(target_row) = target_table.rows.get(*index) else { continue };
+                if target_row.get(hop.target_key).is_some_and(|value| value.strict_eq(key)) {
+                    matched = Some(target_row);
+                    break;
+                }
             }
+            let Some(target_row) = matched else { continue 'paths };
+            current = target_row;
         }
+        return current.get(path.target_column).cloned();
     }
     None
 }
@@ -432,7 +480,7 @@ fn group_details(
     // Resolve every column and the related-table key maps once, then read them per row instead of
     // re-resolving relationships and scanning the related table for each row.
     let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column, filters)).collect();
-    let mut related_keys: BTreeMap<usize, RelatedKeyMap> = BTreeMap::new();
+    let mut related_keys: BTreeMap<(usize, usize), RelatedKeyMap> = BTreeMap::new();
     let mut groups: BTreeMap<Vec<ScalarKey>, (Vec<Scalar>, Vec<Vec<Scalar>>)> = BTreeMap::new();
     for row in &table.rows {
         let mut values = Vec::with_capacity(accesses.len());

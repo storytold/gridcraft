@@ -179,6 +179,21 @@ fn student_t_distribution_and_inverse() {
 }
 
 #[test]
+fn extreme_finite_arguments_do_not_overflow_intermediates() {
+    // Interval width `hi - lo` overflows to infinity for opposite bounds near f64::MAX.
+    close(number("BETA.DIST(0, 1, 1, TRUE, -1e308, 1e308)"), 0.5);
+    close(number("BETA.DIST(0, 1, 1, FALSE, -1e308, 1e308)"), 5e-309);
+    close(number("BETA.INV(0.5, 1, 1, -1e308, 1e308)"), 0.0);
+    assert_eq!(number("BETA.INV(1, 1, 1, -1e308, 1e308)"), 1e308);
+
+    // `1 - alpha / 2` rounds to 1 for an alpha below the binary64 spacing; use the lower tail.
+    close(number("CONFIDENCE.NORM(1e-16, 1, 100)"), 0.830_478_542_519_411_2);
+
+    // `x - mean` overflows for opposite bounds near f64::MAX; the standardized value is 2.
+    close(number("NORM.DIST(1e308, -1e308, 1e308, TRUE)"), 0.977_249_868_051_820_8);
+}
+
+#[test]
 fn confidence_intervals_exponential_and_poisson() {
     close(number("CONFIDENCE.NORM(0.05, 2.5, 50)"), 0.692_951_912_174_838_9);
     close(number("CONFIDENCE.T(0.05, 2.5, 50)"), 0.710_492_138_739_324_6);

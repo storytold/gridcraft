@@ -861,7 +861,7 @@ fn values_match(left: &Scalar, right: &Scalar) -> bool {
 // ---------------------------------------------------------------------------------------------
 
 /// The documented columns of `INFO.STORAGETABLES` (the `DISCOVER_STORAGE_TABLES` view). The
-/// in-memory evaluator has no storage layer, so the table carries the schema with no rows.
+/// in-memory evaluator has one storage table per model table; metadata it does not track is BLANK.
 pub(crate) const STORAGE_TABLES_COLUMNS: [&str; 9] = [
     "Database_Name",
     "Cube_Name",
@@ -878,17 +878,42 @@ fn storage_tables(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut
     if !exprs.len().is_multiple_of(2) {
         return Err(EvalError::new(format!("{name} restrictions must be name/value pairs")));
     }
+    let mut restrictions = Vec::with_capacity(exprs.len() / 2);
     for pair in exprs.chunks(2) {
         let restriction = ev.eval(&pair[0], ctx)?;
         if !matches!(restriction, Scalar::String(_) | Scalar::Blank) {
             return Err(EvalError::new(format!("{name} restriction names must be text")));
         }
-        // Restriction values are evaluated for their side effects and errors; there are no rows
-        // to restrict in an empty storage table.
-        ev.eval(&pair[1], ctx)?;
+        let wanted = ev.eval(&pair[1], ctx)?;
+        restrictions.push((restriction.to_text(), wanted));
     }
-    let columns = STORAGE_TABLES_COLUMNS.iter().map(|name| TableColumn { name: (*name).to_string() }).collect();
-    Ok(TableValue::new(columns, Vec::new()))
+    let columns: Vec<TableColumn> = STORAGE_TABLES_COLUMNS.iter().map(|name| TableColumn { name: (*name).to_string() }).collect();
+    let mut rows: Vec<Vec<Scalar>> = ev
+        .model()
+        .tables
+        .iter()
+        .map(|table| {
+            let table_name = Scalar::String(table.name.clone());
+            vec![
+                Scalar::String("Model".into()),
+                Scalar::String("Model".into()),
+                table_name.clone(),
+                table_name.clone(),
+                table_name,
+                Scalar::Integer(1),
+                Scalar::Blank,
+                Scalar::Integer(table.rows.len() as i64),
+                Scalar::Integer(0),
+            ]
+        })
+        .collect();
+    for (restriction_name, wanted) in restrictions {
+        let Some(position) = columns.iter().position(|column| column.name.eq_ignore_ascii_case(&restriction_name)) else {
+            return Err(EvalError::new(format!("{name} restriction column `{restriction_name}` does not exist")));
+        };
+        rows.retain(|row| row.get(position).is_some_and(|value| value.compare(&wanted) == Some(Ordering::Equal)));
+    }
+    Ok(TableValue::new(columns, rows))
 }
 
 // ---------------------------------------------------------------------------------------------

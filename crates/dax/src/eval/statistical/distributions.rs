@@ -91,6 +91,35 @@ fn decimal(name: &str, value: f64) -> Result<Scalar, EvalError> {
     if value.is_finite() { Ok(Scalar::Decimal(value)) } else { Err(EvalError::new(format!("{name} produced a non-finite result"))) }
 }
 
+/// Normalizes `value` into `[0, 1]` over `[lo, hi]` without overflowing a wide finite interval.
+fn normalize_interval(value: f64, lo: f64, hi: f64) -> f64 {
+    let width = hi - lo;
+    if width.is_finite() {
+        (value - lo) / width
+    } else {
+        // `hi - lo` overflowed: halving the bounds keeps their difference finite, and scaling by
+        // a power of two preserves the normalized value for every non-subnormal input.
+        (value * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5)
+    }
+}
+
+/// Divides `value` by the interval width `hi - lo` without overflowing wide finite bounds.
+fn scale_by_interval(value: f64, lo: f64, hi: f64) -> f64 {
+    let width = hi - lo;
+    if width.is_finite() { value / width } else { (value / (hi * 0.5 - lo * 0.5)) * 0.5 }
+}
+
+/// Interpolates `z` between `lo` and `hi` without overflowing the interval width.
+fn interpolate_interval(z: f64, lo: f64, hi: f64) -> f64 {
+    let width = hi - lo;
+    if width.is_finite() {
+        lo + z * width
+    } else {
+        // A convex combination never leaves `[lo, hi]`, and the endpoints stay exact.
+        lo * (1.0 - z) + hi * z
+    }
+}
+
 /// Recognizes the optional `const` argument of `LINEST`/`LINESTX` (`TRUE`, `FALSE`, `TRUE()`,
 /// `FALSE()`). Anything else is an X expression/column.
 fn const_flag(expr: &BoundExpr) -> Option<bool> {
@@ -135,21 +164,22 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     if x < lo || x > hi {
         return Err(domain("BETA.DIST", "X must lie between A and B"));
     }
-    let z = (x - lo) / (hi - lo);
+    let z = normalize_interval(x, lo, hi);
     let value = if cumulative {
         reg_inc_beta(z, alpha, beta)
     } else if z <= 0.0 {
         if alpha < 1.0 {
             return Err(domain("BETA.DIST", "the density is unbounded at A"));
         }
-        if alpha > 1.0 { 0.0 } else { (-ln_beta(alpha, beta)).exp() / (hi - lo) }
+        if alpha > 1.0 { 0.0 } else { scale_by_interval((-ln_beta(alpha, beta)).exp(), lo, hi) }
     } else if z >= 1.0 {
         if beta < 1.0 {
             return Err(domain("BETA.DIST", "the density is unbounded at B"));
         }
-        if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta)).exp() / (hi - lo) }
+        if beta > 1.0 { 0.0 } else { scale_by_interval((-ln_beta(alpha, beta)).exp(), lo, hi) }
     } else {
-        ((alpha - 1.0) * z.ln() + (beta - 1.0) * (1.0 - z).ln() - ln_beta(alpha, beta)).exp() / (hi - lo)
+        let density = ((alpha - 1.0) * z.ln() + (beta - 1.0) * (1.0 - z).ln() - ln_beta(alpha, beta)).exp();
+        scale_by_interval(density, lo, hi)
     };
     decimal("BETA.DIST", value)
 }
@@ -180,7 +210,7 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         }
         z
     };
-    decimal("BETA.INV", lo + z * (hi - lo))
+    decimal("BETA.INV", interpolate_interval(z, lo, hi))
 }
 
 fn chisq_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -279,7 +309,10 @@ fn confidence_norm(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     if size < 1.0 {
         return Err(domain("CONFIDENCE.NORM", "Size must be at least 1"));
     }
-    decimal("CONFIDENCE.NORM", norm_inv(1.0 - alpha / 2.0) * standard_deviation / size.sqrt())
+    // `norm_cdf` is symmetric: the upper-tail quantile at `1 - alpha / 2` equals the negative of
+    // the lower-tail quantile at `alpha / 2`. Using the small tail directly avoids rounding
+    // `1 - alpha / 2` to exactly 1 for an extremely small alpha.
+    decimal("CONFIDENCE.NORM", (-norm_inv(alpha / 2.0)) * standard_deviation / size.sqrt())
 }
 
 fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -328,7 +361,10 @@ fn norm_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     if standard_deviation <= 0.0 {
         return Err(domain("NORM.DIST", "Standard_dev must be positive"));
     }
-    let z = (x - mean) / standard_deviation;
+    let offset = x - mean;
+    // For bounds near `f64::MAX` of opposite sign `x - mean` overflows. Dividing both operands
+    // first keeps the standardized offset finite when the quotient itself is representable.
+    let z = if offset.is_finite() { offset / standard_deviation } else { x / standard_deviation - mean / standard_deviation };
     decimal("NORM.DIST", if cumulative { norm_cdf(z) } else { norm_pdf(z) / standard_deviation })
 }
 
