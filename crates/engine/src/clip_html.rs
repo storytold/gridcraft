@@ -82,7 +82,7 @@ pub(crate) fn table_cells_with_class_formats(
         rest = rest.get(gt + 1..).unwrap_or_default();
         let closing = tag.starts_with('/');
         let body = tag.trim_start_matches('/');
-        let name_end = body.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(body.len());
+        let name_end = body.find(|c: char| html_space(c) || c == '/').unwrap_or(body.len());
         let name = body.get(..name_end).unwrap_or_default().to_ascii_lowercase();
         let attrs = body.get(name_end..).unwrap_or_default();
         if ignored_depth > 0 {
@@ -151,7 +151,7 @@ pub(crate) fn table_cells_with_class_formats(
                     let literal_text = !class_formats.is_empty()
                         && attr(attrs, "class").is_some_and(|classes| {
                             craft_html::unescape_attr(classes)
-                                .split_ascii_whitespace()
+                                .split(html_space)
                                 .filter_map(|class| class_formats.get(class))
                                 .max_by_key(|(important, order, _)| (*important, *order))
                                 .is_some_and(|(_, _, text)| *text)
@@ -263,7 +263,7 @@ pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
         let Some(end) = tag_end(rest) else { return false };
         let tag = rest.get(1..end).unwrap_or_default();
         rest = rest.get(end + 1..).unwrap_or_default();
-        let name_end = tag.find(char::is_whitespace).unwrap_or(tag.len());
+        let name_end = tag.find(html_space).unwrap_or(tag.len());
         let (name, attrs) = tag.split_at(name_end);
         if name.eq_ignore_ascii_case("template") {
             template_depth += 1;
@@ -298,7 +298,7 @@ pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
         } else if in_head && name.eq_ignore_ascii_case("link") {
             linked |= decoded("rel").is_some_and(|v| v.eq_ignore_ascii_case("stylesheet"))
                 && decoded("href").is_some_and(|v| v == "stylesheet.css")
-                && decoded("media").is_none_or(|v| v.trim().is_empty() || v.trim().eq_ignore_ascii_case("all"));
+                && decoded("media").is_none_or(|v| v.trim_matches(html_space).is_empty() || v.trim_matches(html_space).eq_ignore_ascii_case("all"));
         }
     }
     false
@@ -453,6 +453,11 @@ fn find_ci(hay: &str, needle: &str) -> Option<usize> {
     (0..=h.len() - n.len()).find(|&i| h.get(i..i + n.len()).is_some_and(|w| w.eq_ignore_ascii_case(n)))
 }
 
+// HTML separates tokens on ASCII whitespace, including form feed but not NBSP.
+fn html_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
+}
+
 /// Byte index of the end tag `</name>` in `hay`: the name must end there (whitespace, `/` or `>`
 /// follows, or the input ends), so `</scripture>` does not end a `<script>`.
 fn find_end_tag(hay: &str, name: &str) -> Option<usize> {
@@ -463,7 +468,7 @@ fn find_end_tag(hay: &str, name: &str) -> Option<usize> {
         let after = at.saturating_add(needle.len());
         match hay.as_bytes().get(after) {
             None => return Some(at),
-            Some(b) if b.is_ascii_whitespace() || *b == b'/' || *b == b'>' => return Some(at),
+            Some(b) if html_space(char::from(*b)) || *b == b'/' || *b == b'>' => return Some(at),
             Some(_) => from = after,
         }
     }
@@ -475,16 +480,16 @@ fn find_end_tag(hay: &str, name: &str) -> Option<usize> {
 fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
     let mut s = attrs;
     loop {
-        s = s.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        s = s.trim_start_matches(|c: char| html_space(c) || c == '/');
         if s.is_empty() {
             return None;
         }
-        let key_end = s.find(|c: char| c.is_whitespace() || c == '=' || c == '/').unwrap_or(s.len());
+        let key_end = s.find(|c: char| html_space(c) || c == '=' || c == '/').unwrap_or(s.len());
         let key = s.get(..key_end).unwrap_or_default();
-        s = s.get(key_end..).unwrap_or_default().trim_start();
+        s = s.get(key_end..).unwrap_or_default().trim_start_matches(html_space);
         let mut value = None;
         if let Some(after) = s.strip_prefix('=') {
-            let after = after.trim_start();
+            let after = after.trim_start_matches(html_space);
             let (v, next) = match after.chars().next() {
                 Some(q @ ('"' | '\'')) => {
                     let inner = after.get(1..).unwrap_or_default();
@@ -492,7 +497,7 @@ fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
                     (inner.get(..end).unwrap_or_default(), inner.get(end + 1..).unwrap_or_default())
                 }
                 _ => {
-                    let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                    let end = after.find(html_space).unwrap_or(after.len());
                     (after.get(..end).unwrap_or_default(), after.get(end..).unwrap_or_default())
                 }
             };

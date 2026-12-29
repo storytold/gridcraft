@@ -425,6 +425,21 @@ fn worksheet_html_companion_preserves_error_literals_through_xlsx_reopen() {
         std::fs::write(&source, html.replace("class=literal", &format!("class='{names}'"))).unwrap();
         check(&open_file(), is_text);
     }
+
+    // A literal nonbreaking space belongs to the bare value, just as it does inside quotes.
+    for other in [
+        html.replace("class=literal", "class=literal\u{a0}other"),
+        html.replace("class=literal", "class='literal\u{a0}other'"),
+        html.replace("href=stylesheet.css", "href=stylesheet.css\u{a0}other"),
+        html.replace("rel=Stylesheet", "rel=Stylesheet media='\u{a0}all'"),
+    ] {
+        std::fs::write(&source, other).unwrap();
+        check(&open_file(), false);
+    }
+    // Form feed separates attributes and class tokens.
+    let separated = html.replace("class=literal", "class='other\x0cliteral'").replace("href=stylesheet.css", "href=stylesheet.css\x0cmedia=all");
+    std::fs::write(&source, separated).unwrap();
+    check(&open_file(), true);
     std::fs::write(&source, html).unwrap();
 
     // The last applicable format wins, regardless of the order of classes on a cell.
