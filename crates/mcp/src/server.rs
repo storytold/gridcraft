@@ -5,6 +5,7 @@ use std::io::{BufRead, Write};
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
+use crate::odbc_access::{OdbcAccess, OdbcGate};
 use crate::tools::{call_tool, check_arguments, tool_definitions};
 
 /// The MCP revision we implement.
@@ -50,8 +51,14 @@ fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
 }
 
 impl Server {
+    /// A server whose agents can't reach ODBC data sources ([`Server::with_odbc_access`] grants some).
     pub fn new(backend: Box<dyn Backend>) -> Self {
-        Self { backend, initialized: false }
+        Self::with_odbc_access(backend, OdbcAccess::none())
+    }
+
+    /// A server whose agents may query the ODBC data sources `access` names, and no others.
+    pub fn with_odbc_access(backend: Box<dyn Backend>, access: OdbcAccess) -> Self {
+        Self { backend: Box::new(OdbcGate::new(backend, access)), initialized: false }
     }
 
     pub fn backend(&mut self) -> &mut dyn Backend {

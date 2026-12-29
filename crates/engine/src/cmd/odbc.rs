@@ -10,6 +10,20 @@ fn other(message: impl Into<String>) -> EngineError {
     EngineError::Other(message.into())
 }
 
+/// ODBC commands that reach the machine's ODBC configuration or a database (`data.odbcSources`
+/// lists the data sources and drivers; the others connect). Automation runs them only where it
+/// was granted access: stored scripts never do, and an MCP server only for the data sources it
+/// was started with (`gridcraft-cli mcp --allow-odbc-dsn NAME`).
+pub const CONNECTING: &[&str] = &["data.odbcSources", "data.odbcTest", "data.odbcPreview", "data.fromOdbc"];
+
+/// ODBC commands that act on a job started by one of [`CONNECTING`], by its `jobId`.
+pub const JOBS: &[&str] = &["data.odbcStatus", "data.odbcCancel", "data.odbcApply"];
+
+/// Whether `id` is one of the ODBC commands ([`CONNECTING`] or [`JOBS`]).
+pub fn is_odbc_command(id: &str) -> bool {
+    CONNECTING.contains(&id) || JOBS.contains(&id)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     let mut apply = cmd!(query "data.odbcApply", "Apply ODBC Results", [], None, "{jobId} → one undoable edit", has_doc, apply);
     apply.undoable = true;

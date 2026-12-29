@@ -1201,6 +1201,23 @@ fn scripts_written_in_this_session_run_without_a_trust_step() {
 }
 
 #[test]
+fn scripts_never_reach_a_database() {
+    // A script stored in a workbook could name any data source and query: the ODBC commands are
+    // the caller's to run, like `file.*`, and the refusal comes before any step runs.
+    for id in crate::cmd::odbc::CONNECTING.iter().chain(crate::cmd::odbc::JOBS) {
+        let mut s = s();
+        let steps = json!([
+            {"command": "cell.set", "params": {"cell": "B1", "input": "ran"}},
+            {"command": id, "params": {"dsn": "Reporting", "sql": "SELECT 1", "jobId": "1"}}
+        ]);
+        s.execute("automate.newScript", json!({"name": "Query", "commands": steps})).unwrap();
+        let err = s.execute("automate.runScript", json!({"name": "Query", "trusted": true})).unwrap_err().to_string();
+        assert!(err.contains("reaches outside the workbook") && err.contains(id), "{id}: {err}");
+        assert_eq!(v(&s, "B1"), Value::Empty, "{id}: no step runs");
+    }
+}
+
+#[test]
 fn untrusted_workbook_scripts_are_refused_until_trusted() {
     let mut s = opened_with_script();
     s.ui_requests.clear();

@@ -9,7 +9,7 @@
 //! gridcraft-cli run [--in FILE | --sample NAME] [--cmd 'id={json}']... [--script FILE.jsonl] [--out FILE] [--print RANGE] [--quiet]
 //! gridcraft-cli commands [--json] [--search X]
 //! gridcraft-cli functions [--json] [--search X] [--category C]
-//! gridcraft-cli mcp [--connect PORT] [--in FILE | --sample NAME]
+//! gridcraft-cli mcp [--connect PORT] [--in FILE | --sample NAME] [--allow-odbc-dsn NAME]...
 //! gridcraft-cli send <port> <method> [json]
 //! gridcraft-cli version | --version
 //! ```
@@ -47,7 +47,9 @@ const USAGE: &str = "usage:
                      blank lines and lines starting with # or // are skipped
   gridcraft-cli commands [--json] [--search X]
   gridcraft-cli functions [--json] [--search X] [--category C]
-  gridcraft-cli mcp [--connect PORT] [--in FILE | --sample NAME]
+  gridcraft-cli mcp [--connect PORT] [--in FILE | --sample NAME] [--allow-odbc-dsn NAME]...
+                     --allow-odbc-dsn lets agents query that ODBC data source (repeatable);
+                     without it the ODBC commands are refused
   gridcraft-cli send <port> <method> [json]
   gridcraft-cli version";
 
@@ -132,6 +134,10 @@ impl Args {
             }
         }
         Ok(out)
+    }
+    /// Every value of a repeatable option, in order.
+    fn opts(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.opts.iter().filter(move |(n, _)| n == name).map(|(_, v)| v.as_str())
     }
     fn opt(&self, name: &str) -> Option<&str> {
         self.opts.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
@@ -548,11 +554,13 @@ fn functions(args: &[String]) -> Result<(), String> {
 }
 
 /// `mcp` (headless, in-process engine) or `mcp --connect PORT|HOST:PORT` (drive a running app
-/// started with `gridcraft --control PORT`). JSON-RPC on stdin/stdout; logs on stderr.
+/// started with `gridcraft --control PORT`). JSON-RPC on stdin/stdout; logs on stderr. Agents
+/// reach only the ODBC data sources named with `--allow-odbc-dsn` (none by default).
 fn mcp(args: &[String]) -> Result<(), String> {
-    use gridcraft_mcp::{Backend, Headless, Remote, Server, control_addr};
-    let a = Args::parse(args, &["connect", "in", "sample"], &[])?;
+    use gridcraft_mcp::{Backend, Headless, OdbcAccess, Remote, Server, control_addr};
+    let a = Args::parse(args, &["connect", "in", "sample", "allow-odbc-dsn"], &[])?;
     a.no_extra(0)?;
+    let odbc = OdbcAccess::data_sources(a.opts("allow-odbc-dsn")).map_err(|e| format!("--allow-odbc-dsn: {e}"))?;
     let backend: Box<dyn Backend> = match a.opt("connect") {
         Some(c) => {
             let addr = control_addr(c);
@@ -577,7 +585,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
     eprintln!("gridcraft-cli: MCP server on stdio ({})", backend.describe());
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    Server::new(backend).serve(stdin.lock(), stdout.lock()).map_err(|e| e.to_string())
+    Server::with_odbc_access(backend, odbc).serve(stdin.lock(), stdout.lock()).map_err(|e| e.to_string())
 }
 
 /// `send PORT METHOD [JSON]`: one control-channel request to a running app.

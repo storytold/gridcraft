@@ -35,6 +35,27 @@ JSON config (`.mcp.json`, Claude Desktop, other clients):
 Use `"args": ["mcp", "--connect", "7979"]` for the desktop app, or `["mcp", "--in", "/path/book.xlsx"]` to start
 with a file open.
 
+## ODBC data sources
+
+An agent reaches a database only through the data sources the server was started with:
+
+```sh
+claude mcp add gridcraft -- gridcraft-cli mcp --allow-odbc-dsn Reporting
+```
+
+`--allow-odbc-dsn NAME` may be repeated. Without it every ODBC command (`data.odbcSources`, `data.odbcTest`,
+`data.odbcPreview`, `data.fromOdbc` and the job commands) is refused, whichever tool runs it (`execute_command`
+included). With it:
+
+- Test, Preview and Load must name an allowed `dsn` (any ASCII case). A `connectionString` is always refused: it
+  picks its own driver, server and files.
+- `data.odbcSources` lists only the allowed data sources that exist, and no drivers.
+- `data.odbcStatus`, `data.odbcCancel` and `data.odbcApply` act only on jobs this server started, so an agent can't
+  read or apply a job started in the app.
+
+Point the DSN at a read-only database account. Stored scripts (`automate.runScript`) never run ODBC commands, so a
+script can't carry a query past this check. The server's `initialize` instructions say which data sources are allowed.
+
 ## Tools
 
 | Tool | Arguments | Does |

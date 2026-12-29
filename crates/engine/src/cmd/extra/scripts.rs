@@ -50,13 +50,14 @@ pub(crate) fn has_scripts(wb: &Workbook) -> bool {
 
 /// Why a script step is refused, whatever the workbook's trust: scripts stay inside the
 /// workbook. Anything that reads or writes files (`file.*`, or any `path` parameter: Get Data,
-/// From Text/CSV, Insert Picture) or leaves the app (`link.*` opens URLs) is the caller's to run
-/// directly, not a stored script's. (Nested `automate.*` steps are skipped.) This check goes by
+/// From Text/CSV, Insert Picture), leaves the app (`link.*` opens URLs) or reaches a database
+/// (the ODBC commands: a script written into a workbook could name any DSN and query) is the
+/// caller's to run directly, not a stored script's. (Nested `automate.*` steps are skipped.) This check goes by
 /// command id and parameter name, so it is only the up-front refusal: the steps also run inside
 /// an [`crate::io::ScriptSandbox`] (file access refused whatever the parameter is called) and
 /// [`run_script`] drops any `OpenUrl` request a step raises.
 fn denied_script_step(id: &str, params: &Json) -> Option<String> {
-    if id.starts_with("file.") || id.starts_with("link.") {
+    if id.starts_with("file.") || id.starts_with("link.") || crate::cmd::odbc::is_odbc_command(id) {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }
     // Scripts are scoped to their workbook: a step that switches the active window would

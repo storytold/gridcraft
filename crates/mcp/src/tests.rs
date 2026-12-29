@@ -624,3 +624,39 @@ fn a_window_argument_routes_tools_to_that_window() {
         ok(&mut s, "list_windows", json!({})).as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap().to_string()).collect();
     assert_eq!(titles, ["Book1:1", "Book2", "Book1:2"]);
 }
+
+#[test]
+fn odbc_is_off_unless_the_server_grants_a_data_source() {
+    let mut s = server();
+    // The instructions tell the agent where it stands.
+    let init =
+        rpc(&mut s, 1, "initialize", json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}));
+    assert!(init["result"]["instructions"].as_str().unwrap().contains("ODBC off"), "{init}");
+    for (id, params) in [
+        ("data.odbcSources", json!({})),
+        ("data.odbcTest", json!({"dsn": "Reporting"})),
+        ("data.odbcPreview", json!({"dsn": "Reporting", "sql": "SELECT 1"})),
+        ("data.fromOdbc", json!({"connectionString": "Driver={SQLite3};Database=/etc/passwd", "sql": "SELECT 1"})),
+        ("data.odbcStatus", json!({"jobId": "1"})),
+    ] {
+        let err = cmd_fails(&mut s, id, params);
+        assert!(err.contains("not granted"), "{id}: {err}");
+    }
+    // A stored script can't carry a query past the gate.
+    ok(
+        &mut s,
+        "execute_command",
+        json!({"command": "automate.newScript", "params": {"name": "Q", "commands": [{"command": "data.fromOdbc", "params": {"dsn": "Reporting", "sql": "SELECT 1"}}]}}),
+    );
+    let err = cmd_fails(&mut s, "automate.runScript", json!({"name": "Q", "trusted": true}));
+    assert!(err.contains("reaches outside the workbook"), "{err}");
+
+    // A granted data source passes the gate; a connection string never does.
+    let mut s = Server::with_odbc_access(Box::new(Headless::new()), crate::OdbcAccess::data_sources(["Reporting"]).unwrap());
+    let err = cmd_fails(&mut s, "data.fromOdbc", json!({"dsn": "Payroll", "sql": "SELECT 1"}));
+    assert!(err.contains("not allowed"), "{err}");
+    let err = cmd_fails(&mut s, "data.fromOdbc", json!({"connectionString": "DSN=Reporting", "sql": "SELECT 1"}));
+    assert!(err.contains("connectionString"), "{err}");
+    let r = call(&mut s, "execute_command", json!({"command": "data.fromOdbc", "params": {"dsn": "Reporting", "sql": "SELECT 1"}}));
+    assert!(!text_of(&r).contains("not allowed") && !text_of(&r).contains("not granted"), "{r}");
+}

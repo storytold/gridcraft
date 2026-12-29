@@ -63,7 +63,9 @@ Login/statement timeouts are 15/60 seconds where supported by the driver.
 | `data.odbcApply` | `{jobId}` → preview values or imported table summary |
 | `data.odbcCancel` | `{jobId}` → cancellation request |
 
-MCP `execute_command` and control `engine.execute` can invoke these commands.
+Control `engine.execute` and the CLI can invoke these commands. MCP `execute_command` runs them only for
+the data sources the server was started with (`gridcraft-cli mcp --allow-odbc-dsn NAME`, see
+[mcp.md](mcp.md#odbc-data-sources)), never with a `connectionString`. Stored scripts never run them.
 Poll until `ready`, then apply. Test ends as `completed`; other terminal states
 are `failed` and `cancelled`. Apply/cancel the current ready job before starting
 another. These commands never open dialogs programmatically. Import operations
