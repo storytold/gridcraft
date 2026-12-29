@@ -752,6 +752,8 @@ mod inner {
         near(number("BETA.DIST(3e-10, 0.3, 1e10, FALSE)"), 77_131_655.611_986_44);
         near(number("BETA.DIST(1e-13, 0.7, 1e12, TRUE)"), 0.210_824_075_753_292_15);
         near(number("BETA.DIST(1e-13, 0.7, 1e12, FALSE)"), 1_390_840_556_618.294_3);
+        close(number("BETA.DIST(1e-100, 1e306, 1e308, TRUE, 0, 1e300)"), 0.0);
+        close(number("BETA.DIST(1e-100, 1e306, 1.79e308, TRUE, 0, 1e300)"), 0.0);
     }
 
     #[test]

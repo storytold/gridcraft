@@ -1437,33 +1437,41 @@ fn ln_beta(a: f64, b: f64) -> f64 {
         let terms: f64 = (0..b as usize).map(|k| (a + k as f64).ln()).sum();
         return ln_gamma(b) - terms;
     }
+    let (small, big) = if a <= b { (a, b) } else { (b, a) };
+    let x = small / big;
+    let ln_1px = x.ln_1p();
+    let inv_small = 1.0 / small;
+    let inv_big = 1.0 / big;
+    let inv_sum = inv_big / (1.0 + x);
+    // For two large shapes combine the Stirling expansions directly; the log-sum and ratios are
+    // computed from `big * (1 + x)` so `a + b` cannot overflow near the f64 maximum.
+    if a >= 1.0e4 && b >= 1.0e4 {
+        let inv_small3 = inv_small * inv_small * inv_small;
+        let inv_big3 = inv_big * inv_big * inv_big;
+        let inv_sum3 = inv_sum * inv_sum * inv_sum;
+        let inv_small5 = inv_small3 * inv_small * inv_small;
+        let inv_big5 = inv_big3 * inv_big * inv_big;
+        let inv_sum5 = inv_sum3 * inv_sum * inv_sum;
+        return 0.5 * (2.0 * PI).ln()
+            + small * (x.ln() - ln_1px)
+            + big * (-ln_1px)
+            + 0.5 * (ln_1px - small.ln())
+            + (inv_small + inv_big - inv_sum) / 12.0
+            - (inv_small3 + inv_big3 - inv_sum3) / 360.0
+            + (inv_small5 + inv_big5 - inv_sum5) / 1260.0;
+    }
     // When one shape is small and the other is huge, factor the large gamma ratio with the
     // Stirling correction so nearly equal log-gamma values never subtract.
-    let (small, big) = if a <= b { (a, b) } else { (b, a) };
     if big >= 1.0e6 && small * 64.0 <= big {
-        let x = small / big;
-        let sum = big + small;
-        let inv_big = 1.0 / big;
-        let inv_sum = 1.0 / sum;
+        let ln_sum = big.ln() + ln_1px;
         let inv_big3 = inv_big * inv_big * inv_big;
         let inv_sum3 = inv_sum * inv_sum * inv_sum;
         let inv_big5 = inv_big3 * inv_big * inv_big;
         let inv_sum5 = inv_sum3 * inv_sum * inv_sum;
         let correction = (inv_big - inv_sum) / 12.0 - (inv_big3 - inv_sum3) / 360.0 + (inv_big5 - inv_sum5) / 1260.0;
-        return ln_gamma(small) - big * ln1p_minus_x(x) - small * sum.ln() + 0.5 * x.ln_1p() + correction;
+        return ln_gamma(small) - big * ln1p_minus_x(x) - small * ln_sum + 0.5 * ln_1px + correction;
     }
-    // For large shapes both gamma arguments are huge; combine the Stirling expansions so the
-    // leading terms do not cancel.
     let sum = a + b;
-    if a >= 1.0e4 && b >= 1.0e4 && sum.is_finite() {
-        let p = a / sum;
-        let q = b / sum;
-        let inv_a = 1.0 / a;
-        let inv_b = 1.0 / b;
-        let inv_s = 1.0 / sum;
-        return 0.5 * (2.0 * PI).ln() + a * p.ln() + b * q.ln() + 0.5 * (sum.ln() - a.ln() - b.ln()) + (inv_a + inv_b - inv_s) / 12.0
-            - (inv_a * inv_a * inv_a + inv_b * inv_b * inv_b - inv_s * inv_s * inv_s) / 360.0;
-    }
     ln_gamma(a) + ln_gamma(b) - ln_gamma(sum)
 }
 
