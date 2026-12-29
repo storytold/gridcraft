@@ -333,6 +333,48 @@ mod tests {
     }
 
     #[test]
+    fn late_ink_to_math_readiness_error_does_not_target_another_workbook() {
+        struct DelayedError {
+            entered: std::sync::mpsc::Sender<()>,
+            release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl MathRecognizer for DelayedError {
+            fn model_name(&self) -> String {
+                "Delayed".into()
+            }
+            fn status(&self) -> MathModelStatus {
+                MathModelStatus::ready("Delayed", None)
+            }
+            fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+                let _ = self.entered.send(());
+                let _ = self.release.lock().unwrap().recv();
+                Err(MathRecognizeError::ModelNotReady { folder: "/models/qwen3-vl".into(), problem: "late readiness failure".into() })
+            }
+        }
+
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let ink =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let services = crate::Services {
+            math_recognizer: Some(std::sync::Arc::new(DelayedError { entered: entered_tx, release: std::sync::Mutex::new(release_rx) })),
+            ..Default::default()
+        };
+        let mut app = SheetApp::new(session, services);
+        app.select_object_id(Some(ink));
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("worker entered recognition");
+        app.session.new_workbook();
+        release_tx.send(()).unwrap();
+        finish_math(&mut app);
+
+        assert!(app.dialog.is_none(), "the model panel does not open for another workbook");
+        assert!(app.message.as_ref().is_some_and(|(_, m)| m.contains("could not run for the workbook")), "{:?}", app.message);
+    }
+
+    #[test]
     fn menu_ink_to_math_discards_a_result_after_the_selection_changes() {
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();

@@ -241,6 +241,11 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
 /// Prepares an Ink to Math conversion without recognizing: validates the target, script and
 /// access rules, and rasterises the stroke for a UI worker.
 impl Session {
+    /// Whether a prepared job still belongs to the currently active workbook.
+    pub fn ink_math_target_is_active(&self, job: &ink_math::InkMathJob) -> bool {
+        self.active().is_some_and(|d| d.uid == job.doc)
+    }
+
     /// Whether Ink to Math may run now: a macro debugger that locks the workbook must finish
     /// first, like any other command the lock does not allow.
     pub fn ink_math_admitted(&self) -> Result<()> {

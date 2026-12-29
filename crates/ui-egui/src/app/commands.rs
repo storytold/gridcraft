@@ -288,12 +288,18 @@ impl SheetApp {
                     Err(error) => self.show_command_error("draw.inkToMath", command_error(error)),
                 }
             }
-            Err(MathRecognizeError::ModelNotReady { folder, problem }) => match self.dialog.as_ref().map(|d| d.name()) {
-                None | Some("inkMathModel") => {
-                    self.open_dialog("inkMathModel", json!({"folder": folder, "reason": problem}));
+            Err(MathRecognizeError::ModelNotReady { folder, problem }) => {
+                if !self.session.ink_math_target_is_active(&pending.job) {
+                    self.alert(format!("Ink to Math could not run for the workbook it started in: {problem}"));
+                    return;
                 }
-                Some(_) => self.alert(format!("Ink to Math could not run: {problem}")),
-            },
+                match self.dialog.as_ref().map(|d| d.name()) {
+                    None | Some("inkMathModel") => {
+                        self.open_dialog("inkMathModel", json!({"folder": folder, "reason": problem}));
+                    }
+                    Some(_) => self.alert(format!("Ink to Math could not run: {problem}")),
+                }
+            }
             Err(MathRecognizeError::Unavailable(message)) => {
                 self.alert(format!("the handwriting math recognizer is unavailable: {message}"));
             }
