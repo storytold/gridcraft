@@ -397,11 +397,11 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
     f.rtl = ppr.is_some_and(|p| p.flag("rtl", false));
     f.no_wrap = body.child("bodyPr").is_some_and(|b| b.attr("wrap") == Some("none"));
     let has_visible_runs = body.kids("p").flat_map(|p| p.kids("r")).any(|r| r.kids("t").any(|t| !t.text.trim().is_empty()));
-    let rpr = body
-        .kids("p")
-        .flat_map(|p| p.kids("r"))
-        .find_map(|r| r.child("rPr"))
-        .or_else(|| if has_visible_runs { None } else { body.kids("p").find_map(|p| p.child("endParaRPr")) });
+    let rpr = if has_visible_runs {
+        body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr"))
+    } else {
+        body.kids("p").find_map(|p| p.child("endParaRPr")).or_else(|| body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr")))
+    };
     if let Some(r) = rpr {
         // `sz` is in hundredths of a point (100..=400000 in the schema).
         f.font_size = r.attr_f64("sz").filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(1.0, 4000.0) as f32);
@@ -487,7 +487,7 @@ fn read_camera(e: &El) -> Camera3d {
             .attr("zoom")
             .and_then(|v| v.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
-            .map(|v| (v / 100_000.0).clamp(1e-6, 1000.0)),
+            .map(|v| (v / 100_000.0).clamp(1e-5, 1000.0)),
         rotation: e.child("rot").map(read_rotation),
     }
 }
@@ -506,8 +506,36 @@ fn read_scene3d(e: &El) -> Scene3d {
         light: e.child("lightRig").map(read_light_rig).unwrap_or_default(),
         // Keep only a complete, schema-valid backdrop: a partial/empty fragment would be
         // rejected by `shape.set3D` when the pane sends it back.
-        backdrop: e.child("backdrop").and_then(|b| sanitize_backdrop(&backdrop_xml(b))),
+        backdrop: e.child("backdrop").and_then(backdrop_el_xml),
     }
+}
+
+/// Validates the parsed `a:backdrop` element itself (before canonical normalization drops or
+/// reorders children) and returns its saved child fragment.
+fn backdrop_el_xml(b: &El) -> Option<String> {
+    if b.children.iter().any(|c| !matches!(c.name.as_str(), "anchor" | "norm" | "up")) {
+        return None;
+    }
+    for (name, attrs) in [("anchor", ["x", "y", "z"]), ("norm", ["dx", "dy", "dz"]), ("up", ["dx", "dy", "dz"])] {
+        if b.kids(name).count() != 1 {
+            return None;
+        }
+        let child = b.child(name)?;
+        if !child.children.is_empty() || child.attrs.len() != 3 {
+            return None;
+        }
+        for attr in attrs {
+            let coord = child.attr(attr)?.trim().parse::<i64>().ok()?;
+            if !(-27_273_042_329_600..=27_273_042_316_900).contains(&coord) {
+                return None;
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        if !child.attrs.iter().all(|(k, _)| seen.insert(k.as_str())) {
+            return None;
+        }
+    }
+    Some(backdrop_xml(b))
 }
 
 /// A backdrop's children re-emitted for saving: the schema allows only `a:anchor`, `a:norm` and
@@ -646,7 +674,7 @@ fn scene3d_xml(s: &Scene3d) -> String {
     }
     if let Some(zoom) = s.camera.zoom {
         // ST_PositivePercentage: 100000 = 100%.
-        let _ = write!(x, " zoom=\"{}\"", (f64::from(zoom) * 100_000.0).round().max(0.0) as i64);
+        let _ = write!(x, " zoom=\"{}\"", (f64::from(zoom) * 100_000.0).round().max(1.0) as i64);
     }
     x.push('>');
     if let Some(r) = &s.camera.rotation {

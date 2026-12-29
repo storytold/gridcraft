@@ -557,6 +557,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         })
         .and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
     let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
+    let copies = reserved_copies(shp);
     for (li, l) in lines.iter().take(500).enumerate() {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction);
         let lx = match align {
@@ -574,7 +575,6 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             // page's content budget on depth copies of this line. Later lines of this shape are
             // still owed their runs, so their room stays held while this line extrudes.
             let per_copy = text_room(&l.text).max(1);
-            let copies = reserved_copies(shp);
             let line_room = per_copy.saturating_mul(copies);
             let kept_later: usize = lines.iter().take(500).skip(li + 1).map(|later| text_room(&later.text).max(1).saturating_mul(copies)).sum();
             let affordable = pg.content_room().saturating_sub(*reserve).saturating_sub(kept_later).saturating_sub(line_room) / per_copy;

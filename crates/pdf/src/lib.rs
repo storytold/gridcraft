@@ -1011,8 +1011,18 @@ impl Page {
         }
         if arabic::shaping(font, text).shaped {
             // Shaped text paints through Type 3 glyph procedures, which `1 Tr` does not turn
-            // into an outline. Use offset filled copies (artifact-marked) so the hollow letters
-            // still outline for shaped scripts; standard fonts keep the single stroke below.
+            // into an outline. Stroke the shaped glyph outlines directly as vector paths when the
+            // layout is wholly glyphs: that keeps the interior transparent even with no card.
+            let Affine { linear: [l00, l01, l10, l11], origin } = at;
+            if extent(size) && finite(&[origin.x, origin.y]) && [l00, l01, l10, l11].iter().all(|v| v.is_finite()) {
+                let matrix =
+                    format!("{} {} {} {} {} {}", n(l00 as f32), n(-(l10 as f32)), n(-(l01 as f32)), n(l11 as f32), n(origin.x), n(self.y(origin.y)));
+                if let Ok(Some(body)) = self.arabic.outline_paths(font, text, size, direction, (color, width), &matrix) {
+                    self.text_op(&body);
+                    return;
+                }
+            }
+            // Mixed shaped/Latin layouts fall back to offset filled copies (artifact-marked).
             let d = width / 2.0;
             for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
                 let moved = Affine { linear: at.linear, origin: Point::new(at.origin.x + dx * d, at.origin.y + dy * d) };

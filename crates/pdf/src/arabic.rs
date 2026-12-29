@@ -18,7 +18,7 @@ use skrifa::{
 };
 use unicode_bidi::BidiInfo;
 
-use crate::{CID_FONT, EXT_FONT, Error, FONT_COUNT, Font, Run, TextDirection, n, pdf_ext_string, pdf_string, pdf_utf16_string, run_kind};
+use crate::{CID_FONT, EXT_FONT, Error, FONT_COUNT, Font, Rgb, Run, TextDirection, n, pdf_ext_string, pdf_string, pdf_utf16_string, run_kind};
 
 include!(concat!(env!("OUT_DIR"), "/shaped_fonts.rs"));
 
@@ -887,6 +887,37 @@ impl Subset {
         }
         out.push_str("ET\nEMC");
         Ok(out)
+    }
+
+    /// Outlines a wholly shaped label directly as stroked glyph paths (no glyph interiors), or
+    /// returns `None` when the layout contains non-glyph runs that must use the text path.
+    pub(crate) fn outline_paths(
+        &mut self,
+        font: Font,
+        text: &str,
+        size: f32,
+        direction: TextDirection,
+        stroke: (Rgb, f32),
+        matrix: &str,
+    ) -> Result<Option<String>, Error> {
+        let (color, width) = stroke;
+        let layout = layout(font, text, direction)?;
+        if layout.items.iter().any(|item| !matches!(item, Item::Glyph { .. })) {
+            return Ok(None);
+        }
+        let scale = size / 1000.0;
+        let mut out = format!("q\n{matrix} cm\n/Artifact BMC\n");
+        crate::push_rgb(&mut out, color, true);
+        let _ = writeln!(out, " {} w 1 j 1 J", n(width / scale.max(1e-6)));
+        for item in layout.items {
+            if let Item::Glyph { script, id, x, y, source } = item {
+                let index = self.insert(font, script, id, source)?;
+                let glyph = &self.glyphs[index];
+                let _ = writeln!(out, "q {} 0 0 {} {} {} cm\n{}S\nQ", n(scale), n(scale), n(x * scale), n(y * scale), glyph.path);
+            }
+        }
+        out.push_str("EMC\nQ");
+        Ok(Some(out))
     }
 
     /// Writes the subset fonts into `out` and returns their page resource entries.
