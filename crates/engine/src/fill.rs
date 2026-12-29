@@ -51,6 +51,10 @@ impl FillMode {
     fn extends_series(self) -> bool {
         matches!(self, FillMode::Series | FillMode::Extend | FillMode::ValuesOnly | FillMode::Dates(_))
     }
+
+    fn copies_sparklines(self) -> bool {
+        !matches!(self, FillMode::Formats | FillMode::ValuesOnly)
+    }
 }
 
 /// Whether a fill from `src` to `target` runs down or up the sheet rather than across it.
@@ -319,6 +323,9 @@ pub fn fill_except(
             }
             writes.push((*t, if cell.is_blank() { None } else { Some(cell) }));
         }
+    }
+    if mode.copies_sparklines() {
+        crate::cmd::edit::fill_sparklines(cx, sheet, (src, target), writes.iter().map(|(c, _)| *c))?;
     }
     let sh = cx.sheet_mut(sheet)?;
     for (c, cell) in &writes {

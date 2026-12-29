@@ -7,7 +7,7 @@ pub(super) fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Js
     let mut r = target_range(s, p)?;
     // Whole rows or columns fill only where the sheet has content (nothing on an empty sheet).
     if r.is_full_cols() || r.is_full_rows() {
-        match s.doc()?.wb.sheet(sheet).and_then(|sh| sh.used_range()).and_then(|u| r.intersection(&u)) {
+        match s.doc()?.wb.sheet(sheet).and_then(|sh| super::used_range_of(sh, r)).and_then(|u| r.intersection(&u)) {
             Some(u) => r = u,
             None => return Ok(Json::Null),
         }

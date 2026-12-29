@@ -18,6 +18,7 @@ mod find;
 mod go_to;
 mod paste_special;
 mod selection;
+mod sparklines;
 
 use cell::{cell_set, range_fill, range_set_values};
 pub(crate) use cell::{check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula};
@@ -37,6 +38,7 @@ use go_to::{GO_TO_MAX_AREAS, GO_TO_RECENT, reference_parts};
 use paste_special::paste_special;
 pub(crate) use paste_special::{place_moved_rules, rewrite_all_formulas_many, rewrite_python_refs};
 use selection::{select_all, select_col, select_region, select_row, selection_move, selection_next, selection_next_corner, selection_set};
+pub(crate) use sparklines::fill_sparklines;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -257,6 +259,12 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 // ---------------------------------------------------------------- clear
+
+/// The sheet's used range, stretched to the sparklines in `range`: they show in cells that hold nothing.
+fn used_range_of(sh: &gridcraft_model::Sheet, range: RangeRef) -> Option<RangeRef> {
+    let sparklines = sh.sparklines.iter().map(|sp| sp.cell).filter(|c| range.contains(*c)).map(RangeRef::cell);
+    sh.used_range().into_iter().chain(sparklines).reduce(|a, b| a.union(&b))
+}
 
 /// The rows of `range` an applied filter hides (rows hidden by hand are not among them).
 fn filtered_rows(sh: &gridcraft_model::Sheet, range: RangeRef) -> std::collections::BTreeSet<u32> {

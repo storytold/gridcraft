@@ -11,7 +11,7 @@ use super::{
 
 fn trim_clipboard_range(sh: &gridcraft_model::Sheet, range: RangeRef) -> RangeRef {
     if range.is_full_cols() || range.is_full_rows() {
-        let used = sh.used_range().unwrap_or(RangeRef::cell(range.start));
+        let used = super::used_range_of(sh, range).unwrap_or(RangeRef::cell(range.start));
         range.intersection(&used.union(&RangeRef::cell(range.start))).unwrap_or(range)
     } else {
         range

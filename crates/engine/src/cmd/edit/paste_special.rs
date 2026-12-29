@@ -1,4 +1,5 @@
 use super::clipboard::{What, update_pasted_hyperlink};
+use super::sparklines::paste_sparklines;
 use super::{
     Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
     target_sheet,
@@ -449,6 +450,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         if !link && !cut_move && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
             paste_validations(cx, src_sheet, src, dest_sheet, pasted, PasteMode { transpose, skip_blanks, skip_rows: &skip_rows })?;
         }
+        // As a cell's notes, its sparkline is left alone by a linked paste or one with an operation.
+        if !link && !cut_move && op == "none" && matches!(what, What::All | What::AllExceptBorders) {
+            paste_sparklines(cx, &clip, src, (dest_sheet, pasted), PasteMode { transpose, skip_blanks, skip_rows: &skip_rows })?;
+        }
         if what == What::ColumnWidths {
             // Each pasted column takes the width of the column copied to it (transposed, the
             // copied rows land in columns and all take the last copied column's width).
@@ -573,13 +578,13 @@ const MAX_PASTE_LINK_CELLS: u64 = 1_048_576;
 /// selection makes one range per tile).
 const MAX_PASTE_VALIDATION_RANGES: usize = 100_000;
 
-/// How a validation paste lays the rules out: transposed or not, keeping the destination's rule under
-/// blank source cells, and leaving the rows a filter hides as they are.
+/// How a paste lays out what sits beside the cells (validation rules, sparklines): transposed or not,
+/// keeping the destination's under blank source cells, and leaving the rows a filter hides as they are.
 #[derive(Clone, Copy)]
-struct PasteMode<'a> {
-    transpose: bool,
-    skip_blanks: bool,
-    skip_rows: &'a std::collections::BTreeSet<u32>,
+pub(super) struct PasteMode<'a> {
+    pub(super) transpose: bool,
+    pub(super) skip_blanks: bool,
+    pub(super) skip_rows: &'a std::collections::BTreeSet<u32>,
 }
 
 /// Merged areas a paste places, which never overlap one another, sorted by their top-left cell so
