@@ -1256,10 +1256,38 @@ fn an_expired_edit_is_downloaded_instead_of_closed_away() {
     assert_eq!(c.live.phase(), Phase::Ended, "the document stays open while unsaved edits remain");
     assert!(!shell_types(c).contains(&"craft-live:close".to_string()));
     c.live.save_now(&mut c.s);
-    assert!(
-        c.live.take_actions().iter().any(|a| matches!(a, Action::Download { .. })),
-        "saving after expiry offers the edits as a local workbook download"
-    );
+    let request = c
+        .live
+        .take_actions()
+        .iter()
+        .find_map(|a| if let Action::Download { request, .. } = a { Some(*request) } else { None })
+        .expect("saving after expiry offers the edits as a local workbook download");
+    // Until the host confirms the local write, the close guard still holds.
     c.live.close(&mut c.s, true);
-    assert_eq!(c.live.phase(), Phase::Closed, "after the local download the close proceeds");
+    assert_eq!(c.live.phase(), Phase::Ended, "unconfirmed download keeps the document open");
+    c.live.download_finished(&mut c.s, request, true);
+    c.live.close(&mut c.s, true);
+    assert_eq!(c.live.phase(), Phase::Closed, "after the confirmed local download the close proceeds");
+}
+
+#[test]
+fn a_cancelled_recovery_download_keeps_the_document_open() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A1", "unsaved before expiry");
+    w.drop_conn(ada, 4401);
+    w.settle();
+    let c = w.c(ada);
+    c.live.take_actions();
+    c.live.save_now(&mut c.s);
+    let request = c
+        .live
+        .take_actions()
+        .iter()
+        .find_map(|a| if let Action::Download { request, .. } = a { Some(*request) } else { None })
+        .expect("a download request");
+    c.live.download_finished(&mut c.s, request, false);
+    c.live.close(&mut c.s, true);
+    assert_eq!(c.live.phase(), Phase::Ended, "a cancelled/failed download must not let the close discard the edits");
 }

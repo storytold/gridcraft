@@ -123,25 +123,57 @@ fn button(b: &El, id: &str, large: bool) -> Option<RibbonButton> {
 /// The macro buttons of any ribbon part, wherever they sit in a group (menus and split buttons
 /// included), for showing a ribbon that isn't modelled. Buttons without a fixed label are named
 /// by their id; built-in commands (`idMso`) and buttons without `onAction` are left out.
+/// Namespace bindings in scope for `el` (its own declarations override inherited prefixes).
+fn scoped(base: &[(String, String)], el: &El) -> Vec<(String, String)> {
+    let mut v = base.to_vec();
+    for (p, u) in &el.namespaces {
+        if let Some(slot) = v.iter_mut().find(|(k, _)| k == p) {
+            slot.1 = u.clone();
+        } else {
+            v.push((p.clone(), u.clone()));
+        }
+    }
+    v
+}
+
+/// The control's identity for dispatch: `id` as written, or an `idQ` QName expanded with the
+/// namespace URI bound to its prefix (so two local prefixes bound to different URIs stay distinct).
+fn control_id(el: &El, ns: &[(String, String)]) -> String {
+    if let Some(id) = el.attr("id") {
+        return id.to_string();
+    }
+    let Some(idq) = el.attr("idQ") else { return String::new() };
+    let (prefix, local) = idq.split_once(':').map_or(("", idq), |(p, l)| (p, l));
+    match ns.iter().rev().find(|(k, _)| k == prefix) {
+        Some((_, uri)) => format!("{{{uri}}}{local}"),
+        None => idq.to_string(),
+    }
+}
+
+/// The raw control id (for a fallback label), without expansion.
+fn display_id(el: &El) -> String {
+    el.attr("id").or(el.attr("idQ")).unwrap_or("").to_string()
+}
+
 pub fn parse_buttons(bytes: &[u8]) -> Ribbon {
     let mut out = Ribbon::default();
     let Ok(root) = xml::parse(bytes) else { return out };
+    let root_ns = scoped(&[], &root);
     let tabs = root.path(&["ribbon", "tabs"]).map(|t| t.children.as_slice()).unwrap_or(&[]);
     for tab in tabs.iter().filter(|t| t.name == "tab").take(MAX_RIBBON_ITEMS) {
         if tab.flag("visible", true) {
+            let tab_ns = scoped(&root_ns, tab);
             let mut t = RibbonTab {
-                id: tab.attr("id").or(tab.attr("idQ")).unwrap_or("").to_string(),
+                id: control_id(tab, &tab_ns),
                 builtin: tab.attr("idMso").map(str::to_string),
                 label: tab.attr("label").unwrap_or("").to_string(),
                 groups: Vec::new(),
             };
             for group in tab.kids("group").filter(|g| g.flag("visible", true)).take(MAX_RIBBON_ITEMS) {
-                let mut g = RibbonGroup {
-                    id: group.attr("id").or(group.attr("idQ")).unwrap_or("").to_string(),
-                    label: group.attr("label").unwrap_or("").to_string(),
-                    buttons: Vec::new(),
-                };
-                collect(group, &mut g.buttons, 0);
+                let group_ns = scoped(&tab_ns, group);
+                let mut g =
+                    RibbonGroup { id: control_id(group, &group_ns), label: group.attr("label").unwrap_or("").to_string(), buttons: Vec::new() };
+                collect(group, &mut g.buttons, 0, &group_ns);
                 if !g.buttons.is_empty() {
                     t.groups.push(g);
                 }
@@ -154,7 +186,7 @@ pub fn parse_buttons(bytes: &[u8]) -> Ribbon {
     out
 }
 
-fn collect(e: &El, out: &mut Vec<RibbonButton>, depth: usize) {
+fn collect(e: &El, out: &mut Vec<RibbonButton>, depth: usize, ns: &[(String, String)]) {
     if depth > 8 {
         return;
     }
@@ -162,16 +194,18 @@ fn collect(e: &El, out: &mut Vec<RibbonButton>, depth: usize) {
         if out.len() >= MAX_RIBBON_ITEMS {
             return;
         }
+        let here = scoped(ns, c);
         if c.name == "button" && c.attr("idMso").is_none() && c.flag("visible", true) && c.flag("enabled", true) {
             let large = c.attr("size") == Some("large");
-            if let Some(mut b) = button(c, c.attr("id").or(c.attr("idQ")).unwrap_or(""), large) {
+            let id = control_id(c, &here);
+            if let Some(mut b) = button(c, &id, large) {
                 if b.label.is_empty() {
-                    b.label = b.id.clone();
+                    b.label = display_id(c);
                 }
                 out.push(b);
             }
         } else if c.flag("visible", true) && c.flag("enabled", true) {
-            collect(c, out, depth + 1);
+            collect(c, out, depth + 1, &here);
         }
     }
 }
@@ -248,5 +282,26 @@ mod namespace_tests {
         assert!(is_v14(prefixed));
         let attribute_only = br#"<customUI xmlns="http://schemas.microsoft.com/office/2007/relationships/ui/extensibility"><button tag="http://schemas.microsoft.com/office/2009/07/customui"/></customUI>"#;
         assert!(!is_v14(attribute_only));
+    }
+}
+
+#[cfg(test)]
+mod idq_namespace_tests {
+    use super::*;
+
+    #[test]
+    fn idq_controls_with_different_namespace_bindings_stay_distinct() {
+        let xml = br#"<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui"><ribbon><tabs><tab id="t" label="T">
+            <group id="g" label="G">
+                <button xmlns:x="urn:one" idQ="x:run" label="One" onAction="Macro1"/>
+                <button xmlns:x="urn:two" idQ="x:run" label="Two" onAction="Macro2"/>
+            </group></tab></tabs></ribbon></customUI>"#;
+        let ribbon = parse_buttons(xml);
+        let buttons: Vec<&RibbonButton> = ribbon.tabs.iter().flat_map(|t| &t.groups).flat_map(|g| &g.buttons).collect();
+        assert_eq!(buttons.len(), 2);
+        assert_eq!(buttons[0].id, "{urn:one}run");
+        assert_eq!(buttons[1].id, "{urn:two}run");
+        assert_eq!((buttons[0].label.as_str(), buttons[1].label.as_str()), ("One", "Two"));
+        assert_eq!((buttons[0].on_action.as_str(), buttons[1].on_action.as_str()), ("Macro1", "Macro2"));
     }
 }

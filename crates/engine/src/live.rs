@@ -394,9 +394,11 @@ pub enum Action {
     /// A message box: something the person must know (the session ended).
     Alert(String),
     /// A local workbook download (the editing session expired before unsaved edits were saved).
+    /// `request` is echoed back to [`LiveClient::download_finished`] with the outcome.
     Download {
         name: String,
         bytes: Vec<u8>,
+        request: u64,
     },
 }
 
@@ -457,6 +459,9 @@ pub struct LiveClient {
     modified: Option<bool>,
     /// The document revision a local recovery download covered while the session was ended.
     recovered_revision: Option<u64>,
+    /// Next local recovery download request id, and the one waiting for host confirmation.
+    next_download: u64,
+    recovery_request: Option<u64>,
     /// The local workbook has edits the room has not received.
     local_dirty: bool,
     /// The person (or Nextcloud) asked for a save: report its outcome to the shell.
@@ -522,6 +527,8 @@ impl LiveClient {
             loaded: false,
             modified: None,
             recovered_revision: None,
+            next_download: 1,
+            recovery_request: None,
             local_dirty: false,
             save_asked: false,
             uploading: false,
@@ -1213,14 +1220,20 @@ impl LiveClient {
                 self.notice("warning", "The editing session ended; close to discard your changes");
                 return;
             };
+            if self.recovery_request.is_some() {
+                self.notice("info", "The local save dialog is already open");
+                return;
+            }
             let name = self.cfg.name.clone();
             let format = self.cfg.format.clone();
-            match crate::io::live_file_bytes(&d.wb, &name, &format) {
+            let wb = d.wb.clone();
+            match crate::io::live_file_bytes(&wb, &name, &format) {
                 Ok((filename, _written, bytes)) => {
-                    d.saved = d.wb.clone();
-                    self.recovered_revision = self.doc_state(s).map(|d| d.revision);
-                    self.actions.push(Action::Download { name: filename, bytes });
-                    self.notice("warning", "The editing session ended: your changes were downloaded locally instead of saved to Nextcloud");
+                    let request = self.next_download;
+                    self.next_download = self.next_download.wrapping_add(1).max(1);
+                    self.recovery_request = Some(request);
+                    self.actions.push(Action::Download { name: filename, bytes, request });
+                    self.notice("info", "Choose where to save a local copy of your changes");
                 }
                 Err(e) => self.notice("error", format!("The editing session ended and your changes couldn't be written locally: {e}")),
             }
@@ -1238,6 +1251,27 @@ impl LiveClient {
             self.notice("info", "Saving in Nextcloud…");
         } else {
             self.notice("warning", "Offline: your changes are saved when the connection is back");
+        }
+    }
+
+    /// The host reports whether a recovery download requested with `request` was saved locally.
+    /// The recovery marker is only set on success, so a cancelled/failed download keeps the
+    /// document dirty and the expired-session close guard refuses.
+    pub fn download_finished(&mut self, s: &mut Session, request: u64, saved: bool) {
+        if self.recovery_request != Some(request) {
+            return;
+        }
+        self.recovery_request = None;
+        if saved {
+            if let Some(uid) = self.doc
+                && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
+            {
+                d.saved = d.wb.clone();
+                self.recovered_revision = Some(d.revision);
+            }
+            self.notice("warning", "The editing session ended: your changes were downloaded locally instead of saved to Nextcloud");
+        } else {
+            self.notice("warning", "The local download was cancelled or failed; your changes are still open. Save again before closing.");
         }
     }
 

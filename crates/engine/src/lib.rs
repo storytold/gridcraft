@@ -163,6 +163,10 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
                 }
             }
         }
+        // Capture worksheet-scoped defined names by the sheet uid they belong to before any
+        // membership change or reorder, so their indices can be remapped afterwards.
+        let scoped_names: Vec<(usize, Option<u64>)> =
+            wb.names.iter().enumerate().map(|(i, n)| (i, n.scope.and_then(|si| wb.sheets.get(si).map(|sh| sh.uid.get())))).collect();
         // Apply only the sheets whose room membership changed between `old` and `new`; local
         // group insertions and deletions in the snapshot must stay reversible by the rollback.
         let removed: Vec<u64> = old.sheets.iter().filter(|os| !new.sheets.iter().any(|n| n.uid.get() == os.uid.get())).map(|s| s.uid.get()).collect();
@@ -179,17 +183,19 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
                 cell.style = interned(&mut wb, new, &cell);
                 sh.cells.set(pos, cell);
             }
+            let mut cols = sh.cols;
+            remap_line_styles(&mut cols, &new.styles, &mut wb.styles);
+            sh.cols = cols;
+            let mut rows = sh.rows;
+            remap_line_styles(&mut rows, &new.styles, &mut wb.styles);
+            sh.rows = rows;
             wb.sheets.push(Arc::new(sh));
         }
-        // Reconcile the snapshot's sheet order with the peer's (inserts and moves), while
-        // keeping sheets whose membership did not change and the rollback must restore.
+        // Reconcile the snapshot's sheet order with the peer's only when the remote order
+        // differs, keeping sheets whose membership did not change and the rollback must restore.
         let remote_order: Vec<u64> = old.sheets.iter().map(|s| s.uid.get()).collect();
         let new_order: Vec<u64> = new.sheets.iter().map(|s| s.uid.get()).collect();
         if remote_order != new_order {
-            // Capture worksheet-scoped defined names by the sheet uid they belong to before
-            // reordering, so their indices can be remapped afterwards.
-            let scoped: Vec<(usize, u64)> =
-                wb.names.iter().enumerate().filter_map(|(i, n)| n.scope.and_then(|si| wb.sheets.get(si).map(|sh| (i, sh.uid.get())))).collect();
             let mut ordered: Vec<Arc<gridcraft_model::Sheet>> = Vec::new();
             for ns in &new.sheets {
                 if let Some(sh) = wb.sheets.iter().find(|sh| sh.uid.get() == ns.uid.get()) {
@@ -202,13 +208,21 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
                 }
             }
             wb.sheets = ordered;
-            for (ni, uid) in scoped {
-                if let Some(pos) = wb.sheets.iter().position(|sh| sh.uid.get() == uid)
-                    && let Some(n) = wb.names.get_mut(ni)
-                {
-                    n.scope = Some(pos);
+        }
+        let mut drop_names = Vec::new();
+        for (ni, uid) in scoped_names {
+            if let Some(uid) = uid {
+                if let Some(pos) = wb.sheets.iter().position(|sh| sh.uid.get() == uid) {
+                    if let Some(n) = wb.names.get_mut(ni) {
+                        n.scope = Some(pos);
+                    }
+                } else {
+                    drop_names.push(ni);
                 }
             }
+        }
+        for i in drop_names.into_iter().rev() {
+            wb.names.remove(i);
         }
         // A rollback snapshot must always keep a visible worksheet: if the peer's deletion
         // removed the snapshot's last visible sheet, bring in the current visible sheet.

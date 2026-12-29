@@ -4,6 +4,7 @@ type PickSave = Box<dyn Fn(&str) -> Option<String>>;
 type OpenUrl = Box<dyn Fn(&str)>;
 type CopyHtml = Box<dyn FnMut(&str, &str) -> Result<(), String>>;
 type Download = Box<dyn Fn(&str, &[u8])>;
+type DownloadResult = Box<dyn Fn(&str, &[u8], Box<dyn FnOnce(bool)>)>;
 type PrintPdf = Box<dyn Fn(&[u8])>;
 
 /// Host services the platform shell provides (file pickers, opening URLs).
@@ -37,6 +38,8 @@ pub struct Services {
     pub paste_image: Option<Box<dyn FnMut() -> Option<image::RgbaImage>>>,
     /// Web: deliver a file to the user (name, bytes).
     pub download: Option<Download>,
+    /// Web: deliver a file and report whether the user saved it (`true`) or cancelled/failed (`false`).
+    pub download_result: Option<DownloadResult>,
     /// Web: start an asynchronous file pick; the bytes arrive later in `inbox`.
     pub open_async: Option<Box<dyn Fn()>>,
     /// Files delivered asynchronously (name, bytes), opened on the next frame.

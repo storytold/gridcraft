@@ -269,8 +269,13 @@ fn unpack_keep_old_with_source(zip_bytes: &[u8], root: &Path, source: Option<&Js
         return Err(e);
     }
     if let Some(source) = source {
-        let bytes = serde_json::to_vec_pretty(source).map_err(|e| e.to_string())?;
-        std::fs::write(staging.join(SOURCE_FILE), bytes).map_err(|e| format!("{SOURCE_FILE}: {e}"))?;
+        let written = serde_json::to_vec_pretty(source)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| std::fs::write(staging.join(SOURCE_FILE), bytes).map_err(|e| format!("{SOURCE_FILE}: {e}")));
+        if let Err(e) = written {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
     }
     // Swap it in for an earlier install of the same plugin, but keep the old files until the
     // caller says the replacement loaded. The lock covers the move/publish window so discovery

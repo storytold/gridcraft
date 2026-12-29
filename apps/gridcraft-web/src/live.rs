@@ -69,6 +69,8 @@ pub struct Live {
     save_asked: Rc<Cell<bool>>,
     /// The client's current phase, so the xlsx download route only saves to Nextcloud while live.
     phase: Rc<Cell<gridcraft_engine::live::Phase>>,
+    /// Completion reports of recovery downloads: `(request, saved)`.
+    download_ack: Rc<std::cell::RefCell<Vec<(u64, bool)>>>,
 }
 
 /// The page's fragment, when it is craft-live's.
@@ -104,6 +106,7 @@ impl Live {
             close_asked: Rc::default(),
             save_asked: Rc::default(),
             phase: Rc::new(Cell::new(gridcraft_engine::live::Phase::Starting)),
+            download_ack: Rc::default(),
         };
         live.listen();
         live.post(&LiveClient::hello());
@@ -264,7 +267,15 @@ impl Live {
         for a in actions {
             self.act(app, a);
         }
-        if changed {
+        let acks: Vec<(u64, bool)> = std::mem::take(&mut *self.download_ack.borrow_mut());
+        if !acks.is_empty()
+            && let Some(client) = self.client.as_mut()
+        {
+            for (request, ok) in acks {
+                client.download_finished(&mut app.session, request, ok);
+            }
+        }
+        if changed || busy {
             app.after_engine();
         }
         if busy && let Some(c) = self.ctx.borrow().as_ref() {
@@ -292,8 +303,21 @@ impl Live {
             Action::Shell(m) => self.post(&m),
             Action::Notice { text, .. } => app.status_message = Some((text, gridcraft_ui_egui::now_ms())),
             Action::Alert(text) => app.message = Some(("GridCraft".into(), text)),
-            Action::Download { name, bytes } => {
-                if let Some(d) = &app.services.download {
+            Action::Download { name, bytes, request } => {
+                if let Some(dl) = &app.services.download_result {
+                    let ack = self.download_ack.clone();
+                    let ctx = self.ctx.clone();
+                    dl(
+                        &name,
+                        &bytes,
+                        Box::new(move |ok| {
+                            ack.borrow_mut().push((request, ok));
+                            if let Some(c) = ctx.borrow().as_ref() {
+                                c.request_repaint();
+                            }
+                        }),
+                    );
+                } else if let Some(d) = &app.services.download {
                     d(&name, &bytes);
                 }
             }

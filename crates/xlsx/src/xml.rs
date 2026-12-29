@@ -39,6 +39,8 @@ pub struct El {
     pub text_gap_before: bool,
     /// A shared string lost text after its last retained child.
     pub(crate) pending_text_gap: bool,
+    /// `xmlns` declarations on this element: `(prefix, uri)` (`""` for the default namespace).
+    pub namespaces: Vec<(String, String)>,
 }
 
 /// The bit in [`El::cut`] of the caller's listed child name at place `i`.
@@ -213,14 +215,18 @@ fn start_el(e: &BytesStart<'_>) -> El {
     let mut el = El { name: local(e.name().as_ref()), ..Default::default() };
     for a in e.attributes().with_checks(false).flatten() {
         let key = a.key.as_ref();
-        // Namespace declarations carry no data for us.
-        if key == "xmlns" || key.starts_with("xmlns:") {
-            continue;
-        }
         let v = match a.normalized_value(XmlVersion::Explicit1_0) {
             Ok(v) => v.into_owned(),
             Err(_) => a.value.to_string(),
         };
+        if key == "xmlns" {
+            el.namespaces.push((String::new(), v));
+            continue;
+        }
+        if let Some(prefix) = key.strip_prefix("xmlns:") {
+            el.namespaces.push((prefix.to_string(), v));
+            continue;
+        }
         el.attrs.push((local(key), v));
     }
     el

@@ -245,6 +245,11 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 log::error!("download of {name} failed: {e}");
             }
         })),
+        download_result: Some(Box::new(|name: &str, bytes: &[u8], done: Box<dyn FnOnce(bool)>| {
+            if let Err(e) = download_with_callback(name, bytes, Some(done)) {
+                log::error!("download of {name} failed: {e}");
+            }
+        })),
         print: Some(Box::new(|bytes: &[u8]| {
             if let Err(e) = print_pdf(bytes) {
                 log::error!("print failed: {e}");
@@ -386,6 +391,10 @@ fn mime_for(name: &str) -> &'static str {
 
 /// Trigger a browser save dialog or download of `bytes` named after `name`.
 fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
+    download_with_callback(name, bytes, None)
+}
+
+fn download_with_callback(name: &str, bytes: &[u8], done: Option<Box<dyn FnOnce(bool)>>) -> Result<(), String> {
     let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     let window = web_sys::window().ok_or("no window")?;
 
@@ -429,46 +438,81 @@ fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
         let _ = js_sys::Reflect::set(&picker_opts, &JsValue::from_str("suggestedName"), &JsValue::from_str(name));
         let _ = js_sys::Reflect::set(&picker_opts, &JsValue::from_str("types"), &types_arr);
 
-        let prom_val = picker_fn.call1(&window, &picker_opts).map_err(js)?;
-        let prom: js_sys::Promise = prom_val.dyn_into().map_err(|_| "not a promise".to_string())?;
+        let prom_val = picker_fn.call1(&window, &picker_opts).map_err(|e| {
+            if let Some(done) = done {
+                done(false);
+            }
+            js(e)
+        })?;
+        let prom: js_sys::Promise = prom_val.dyn_into().map_err(|_| {
+            if let Some(done) = done {
+                done(false);
+            }
+            "not a promise".to_string()
+        })?;
 
         let bytes_vec = bytes.to_vec();
         let name_owned = name.to_string();
         // Anything but the user cancelling (no user gesture, a denied permission, a failed write)
         // falls back to an ordinary download, so a save never fails silently.
-        let fallback = move |bytes: &[u8]| {
-            if let Some(w) = web_sys::window()
-                && let Err(e) = trigger_anchor_download(&w, &name_owned, bytes)
-            {
-                log::error!("download fallback failed: {e}");
+        let fallback = move |bytes: &[u8]| -> bool {
+            match web_sys::window() {
+                Some(w) => match trigger_anchor_download(&w, &name_owned, bytes) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::error!("download fallback failed: {e}");
+                        false
+                    }
+                },
+                None => false,
             }
         };
         wasm_bindgen_futures::spawn_local(async move {
-            match wasm_bindgen_futures::JsFuture::from(prom).await {
-                Ok(handle_val) => {
-                    if let Err(e) = write_file_handle(&handle_val, &bytes_vec).await {
-                        log::error!("failed writing to file handle: {e}");
-                        fallback(&bytes_vec);
-                    } else {
+            let mut done = done;
+            let saved = match wasm_bindgen_futures::JsFuture::from(prom).await {
+                Ok(handle_val) => match write_file_handle(&handle_val, &bytes_vec).await {
+                    Ok(()) => {
                         log::info!("Successfully saved file through save file picker");
+                        true
                     }
-                }
+                    Err(e) => {
+                        log::error!("failed writing to file handle: {e}");
+                        fallback(&bytes_vec)
+                    }
+                },
                 Err(e) => {
                     let err_name = js_sys::Reflect::get(&e, &JsValue::from_str("name")).ok().and_then(|v| v.as_string()).unwrap_or_default();
                     if err_name == "AbortError" {
                         log::info!("Save file dialog cancelled by user");
+                        false
                     } else {
                         log::warn!("showSaveFilePicker refused ({err_name}); downloading instead");
-                        fallback(&bytes_vec);
+                        fallback(&bytes_vec)
                     }
                 }
+            };
+            if let Some(done) = done.take() {
+                done(saved);
             }
         });
         return Ok(());
     }
 
     // Fallback for browsers without showSaveFilePicker (e.g. Firefox, Safari):
-    trigger_anchor_download(&window, name, bytes)
+    match trigger_anchor_download(&window, name, bytes) {
+        Ok(()) => {
+            if let Some(done) = done {
+                done(true);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if let Some(done) = done {
+                done(false);
+            }
+            Err(e)
+        }
+    }
 }
 
 async fn write_file_handle(handle: &JsValue, bytes: &[u8]) -> Result<(), String> {

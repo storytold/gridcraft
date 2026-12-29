@@ -164,6 +164,12 @@ fn macro_label(m: &Json) -> String {
 
 /// Whether the active workbook has unsaved module text in its open or parked editor.
 fn editor_has_drafts(app: &SheetApp) -> bool {
+    app.session.active().is_some_and(|d| workbook_has_drafts(app, d.uid))
+}
+
+/// Drafts in the workbook a Stop Recording save will target (the recording's starting workbook,
+/// or the active one when recording started before a target was recorded).
+fn recording_has_drafts(app: &SheetApp) -> bool {
     let uid = app.session.recording_doc.or_else(|| app.session.active().map(|d| d.uid));
     uid.is_some_and(|uid| workbook_has_drafts(app, uid))
 }
@@ -197,7 +203,7 @@ pub fn ribbon(app: &mut SheetApp, ui: &mut Ui) {
         if named(small_button(ui, if recording { Icon::Close } else { Icon::Plus }, label, "Record what you do as a macro in Module1", false), label)
             .clicked()
         {
-            if recording && editor_has_drafts(app) {
+            if recording && recording_has_drafts(app) {
                 app.message =
                     Some(("Record Macro".into(), "Save or discard the module edits in the Visual Basic editor before recording a macro.".into()));
             } else {

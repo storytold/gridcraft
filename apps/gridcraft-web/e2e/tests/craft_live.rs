@@ -131,7 +131,7 @@ impl Tab {
         self.live.poll(&mut self.s, now);
         for a in self.live.take_actions() {
             match a {
-                Action::Download { name, bytes } => self.downloads.push((name, bytes.len())),
+                Action::Download { name, bytes, .. } => self.downloads.push((name, bytes.len())),
                 Action::Connect { conn, url } => match tokio_tungstenite::connect_async(url.as_str()).await {
                     Ok((ws, _)) => {
                         self.ws = Some((conn, ws));
