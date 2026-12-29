@@ -464,12 +464,17 @@ fn a_groups_beginning_takes_little_room_in_the_journal() {
     let huge = "x".repeat(1_000_000);
     assert!(s.execute("history.beginGroup", json!({"label": huge})).is_err());
     assert_eq!(grouping(&mut s), json!(false));
-    let g = s.execute("history.beginGroup", json!({"label": "Named", "note": huge})).unwrap()["group"].clone();
-    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
-    end(&mut s, &g);
-    let begun = s.journal.iter().find(|(id, _)| id == "history.beginGroup").unwrap();
-    assert!(begun.1.to_string().len() < huge.len(), "only what a replay needs is kept");
-    assert_eq!(undo_labels(&mut replay(&s))[0], "Named");
+    let padded = format!("{0}Named{0}", " ".repeat(huge.len()));
+    for (params, name) in [(json!({"label": padded, "note": huge}), Some("Named")), (json!({"label": [huge]}), None)] {
+        let g = s.execute("history.beginGroup", params).unwrap()["group"].clone();
+        s.execute("cell.set", json!({"cell": "A1", "input": g})).unwrap();
+        end(&mut s, &g);
+        let begun = s.journal.iter().rfind(|(id, _)| id == "history.beginGroup").unwrap();
+        assert!(begun.1.to_string().len() < huge.len(), "only what a replay needs is kept");
+        let label = undo_labels(&mut s)[0].clone();
+        assert!(name.is_none_or(|name| label == name));
+        assert_eq!(undo_labels(&mut replay(&s))[0], label);
+    }
 }
 
 /// A cut that a rolled-back group pasted is waiting again, as its cells are: live and in a replay.

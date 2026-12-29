@@ -1097,7 +1097,8 @@ impl Session {
             if id == "history.beginGroup"
                 && let Ok(r) = result
             {
-                params = serde_json::json!({"label": params.get("label"), "group": r["group"]});
+                let label = params.get("label").and_then(Json::as_str).map(str::trim);
+                params = serde_json::json!({"label": label, "group": r["group"]});
             }
             // Which workbook a command was sent to isn't journaled: the id finds the group.
             if id == "history.endGroup" {
