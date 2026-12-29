@@ -2,7 +2,7 @@
 //! a button that collapses the dialog to the box while the person selects.
 
 use gridcraft_engine::DocState;
-use gridcraft_engine::core::split_areas;
+use gridcraft_engine::core::{RangeRef, split_areas};
 use gridcraft_engine::model::{Sheet, SheetUid, Workbook};
 
 use super::data::abs;
@@ -151,20 +151,37 @@ fn takes_several_areas(dialog: &str, key: &str) -> bool {
     dialog == "solver" && key == "variables"
 }
 
-/// The grid selection as a reference, with the sheet name when the selection is on another sheet
-/// than the one the dialog was opened on: every area joined by commas when `several`, otherwise
-/// only the area being selected (the last one).
-fn selection_ref(app: &SheetApp, home: Option<&Home>, several: bool) -> String {
+/// Whether the reference box `key` of dialog `dialog` writes `B2:E2` rather than `$B$2:$E$2`:
+/// a sparkline's data has to move along when the sparkline is copied or filled.
+fn writes_relative(dialog: &str, key: &str) -> bool {
+    dialog == "sparkline" && key == "range"
+}
+
+/// Whether the reference box `key` of dialog `dialog` takes a cell, so that picking a merged cell
+/// writes its first cell rather than the whole area.
+fn takes_merged_as_cell(dialog: &str, key: &str) -> bool {
+    dialog == "sparkline" && key == "location"
+}
+
+/// What the grid selection writes into the reference box `key` of `d`: every area joined by commas
+/// when the box takes several, otherwise only the area being selected (the last one), with the
+/// sheet name when the selection is on another sheet than the one the dialog was opened on.
+fn selection_ref(app: &SheetApp, d: &Dialog, key: &str) -> String {
     let Some(doc) = app.session.active() else { return String::new() };
-    let current = [doc.selection.current()];
-    let areas = if several { doc.selection.ranges.as_slice() } else { &current[..] }.iter().map(abs);
-    match doc.wb.active() {
-        // Once the dialog's own sheet is deleted, every reference carries its sheet's name.
-        Some(sh) if home.is_some_and(|h| h.uid.get() != sh.uid.get()) => {
-            let sheet = gridcraft_engine::formula::quote_sheet(&sh.name);
-            areas.map(|a| format!("{sheet}!{a}")).collect::<Vec<_>>().join(",")
-        }
-        _ => areas.collect::<Vec<_>>().join(","),
+    let Some(sheet) = doc.wb.active() else { return String::new() };
+    let mut current = [doc.selection.current()];
+    if takes_merged_as_cell(&d.name, key) && doc.selection.is_one_merged_cell(sheet) {
+        current = [RangeRef::cell(current[0].start)];
+    }
+    let several = takes_several_areas(&d.name, key);
+    let areas = if several { doc.selection.ranges.as_slice() } else { &current[..] };
+    let areas = areas.iter().map(if writes_relative(&d.name, key) { RangeRef::a1 } else { abs });
+    // Once the dialog's own sheet is deleted, every reference carries its sheet's name.
+    if d.refs.home.as_ref().is_some_and(|home| home.uid.get() != sheet.uid.get()) {
+        let name = gridcraft_engine::formula::quote_sheet(&sheet.name);
+        areas.map(|a| format!("{name}!{a}")).collect::<Vec<_>>().join(",")
+    } else {
+        areas.collect::<Vec<_>>().join(",")
     }
 }
 
@@ -317,7 +334,7 @@ pub(super) fn begin_pick(app: &SheetApp, d: &mut Dialog, key: &str) {
     d.refs.refocus = false;
     // Focusing the box keeps its text: only a press after this one picks.
     d.refs.pressed = false;
-    d.refs.seen = selection_ref(app, d.refs.home.as_ref(), takes_several_areas(&d.name, key));
+    d.refs.seen = selection_ref(app, d, key);
     d.refs.seen_sheet = active_sheet_key(app);
 }
 
@@ -390,7 +407,7 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
         if r.gained_focus() {
             begin_pick(app, d, key);
         } else if d.refs.target.as_deref() == Some(key) {
-            let sel = selection_ref(app, d.refs.home.as_ref(), takes_several_areas(&d.name, key));
+            let sel = selection_ref(app, d, key);
             let sheet = active_sheet_key(app);
             let pressed = std::mem::take(&mut d.refs.pressed);
             if sheet != d.refs.seen_sheet && !pressed {

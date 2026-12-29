@@ -2775,3 +2775,67 @@ fn cancelling_ref_edit_restores_shift_selection_anchor_1388() {
     assert_eq!(sel.active, c4);
     assert_eq!(sel.anchor, c4);
 }
+
+/// #3094: the data of a sparkline is picked on the sheet and moves along when the cell is filled down.
+#[test]
+fn create_sparklines_picks_its_data_and_location() {
+    let mut s = workbook();
+    s.execute("range.setValues", json!({"range": "B2", "values": [[3, 5, 2, 8], [9, 4, 6, 1], [2, 7, 7, 3]]})).unwrap();
+    s.execute("selection.set", json!({"range": "H9"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("sparkline", json!({"type": "line"}));
+    h.run_steps(4);
+    assert_eq!(h.get_all_by_label("Collapse dialog").count(), 2, "Data Range and Location Range are reference boxes");
+    drag(&mut h, "B2", "E2");
+    assert_eq!(field(&h, "range"), "B2:E2", "Data Range picks as soon as the dialog opens");
+    click_button(&mut h, "Collapse dialog", 1);
+    drag(&mut h, "F2", "F2");
+    assert_eq!(field(&h, "location"), "$F$2");
+    assert_eq!(field(&h, "range"), "B2:E2");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    h.state_mut().run("edit.fillDown", json!({"range": "F2:F4"})).unwrap();
+    assert_eq!(sparklines(&h), [("F2".into(), "B2:E2".into()), ("F3".into(), "B3:E3".into()), ("F4".into(), "B4:E4".into())]);
+}
+
+#[test]
+fn create_sparklines_names_the_sheet_its_data_is_picked_on() {
+    let mut s = workbook();
+    s.execute("home.insertSheet", json!({"name": "Rates $", "before": 1})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("selection.set", json!({"range": "B5"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("sparkline", json!({"type": "line"}));
+    h.run_steps(4);
+    let grid = h.state().grid.rect.unwrap();
+    click_at(&mut h, egui::pos2(grid.left() + 44.0, grid.bottom() + 16.0));
+    drag(&mut h, "A2", "A4");
+    assert_eq!(field(&h, "range"), "'Rates $'!A2:A4");
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert_eq!(selection(&h).0, 0, "OK goes back to the sheet the dialog was opened on");
+    assert_eq!(sparklines(&h), [("B5".into(), "'Rates $'!A2:A4".into())]);
+}
+
+#[test]
+fn create_sparklines_takes_a_merged_cell_as_its_location() {
+    let mut s = workbook();
+    s.execute("home.mergeCells", json!({"range": "F2:G3"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("sparkline", json!({"type": "line"}));
+    h.run_steps(4);
+    click_button(&mut h, "Collapse dialog", 1);
+    drag(&mut h, "F2", "F2");
+    assert_eq!(field(&h, "location"), "$F$2");
+    drag(&mut h, "D8", "E8");
+    assert_eq!(field(&h, "location"), "$D$8:$E$8", "a range that isn't a merged cell stays as picked");
+}
+
+/// The sparklines of the sheet shown, as (cell, data range).
+fn sparklines(h: &H) -> Vec<(String, String)> {
+    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+    sheet.sparklines.iter().map(|s| (s.cell.a1(), s.source.clone())).collect()
+}
