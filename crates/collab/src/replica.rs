@@ -2609,7 +2609,7 @@ mod line_diff_tests {
         assert_eq!(d.old_to_new, vec![Some(1), Some(2)]);
         assert!(!d.is_identity());
         assert_eq!(d.map(0), Some(1));
-        assert_eq!(d.map(2), None);
+        assert_eq!(d.map(2), Some(2), "an implicit position keeps its place");
         assert!(LineDiff::between(&old, &old).is_identity());
     }
 }
