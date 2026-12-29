@@ -2606,6 +2606,10 @@ fn a_stored_script_cannot_reach_ink_to_math_through_wrappers() {
     let err = s.execute("automate.runScript", json!({"name": "ViaMacro", "trusted": true})).unwrap_err().to_string();
     assert!(err.contains("outside the workbook"), "{err}");
     assert_eq!(calls.0.load(Ordering::SeqCst), 0, "macro wrapper must not call the recognizer");
+    // The script's approval does not outlive it: the next run asks again and sends nothing.
+    let err = s.execute("macro.run", json!({"name": "Math"})).unwrap_err().to_string();
+    assert!(err.contains("recognizer"), "the macro asks for approval again: {err}");
+    assert_eq!(calls.0.load(Ordering::SeqCst), 0, "confirmation is required before recognition");
 
     // A control.press wrapper (with approve: true) inside a script stays in the script scope.
     let mut s = super::s();
@@ -2621,6 +2625,10 @@ fn a_stored_script_cannot_reach_ink_to_math_through_wrappers() {
     let err = s.execute("automate.runScript", json!({"name": "ViaButton", "trusted": true})).unwrap_err().to_string();
     assert!(err.contains("outside the workbook"), "{err}");
     assert_eq!(calls.0.load(Ordering::SeqCst), 0, "button wrapper must not call the recognizer");
+    // The script's button approval does not outlive it either.
+    let err = s.execute("control.press", json!({"id": button})).unwrap_err().to_string();
+    assert!(err.contains("draw.inkToMath") || err.contains("recognizer"), "the button asks for approval again: {err}");
+    assert_eq!(calls.0.load(Ordering::SeqCst), 0, "confirmation is required before recognition");
 }
 
 #[test]

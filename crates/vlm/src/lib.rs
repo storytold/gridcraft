@@ -212,12 +212,11 @@ impl VlmMath {
     fn verify(&self, budget: Option<Duration>) -> MathModelStatus {
         let started = web_time::Instant::now();
         if budget.is_some_and(|budget| budget.is_zero()) {
-            return MathModelStatus {
-                name: self.local.manifest().name.clone(),
-                folder: Some(self.local.dir().to_path_buf()),
-                ready: true,
-                problem: None,
-            };
+            return MathModelStatus::expired(
+                self.local.manifest().name.clone(),
+                Some(self.local.dir().to_path_buf()),
+                "the macro deadline expired before the model could be checked",
+            );
         }
         let status = self.local.status();
         let mut problem = status.problem.unwrap_or_else(|| match status.state {
@@ -230,7 +229,11 @@ impl VlmMath {
         if ready {
             let remaining = budget.map(|budget| budget.saturating_sub(started.elapsed()));
             if remaining.is_some_and(|remaining| remaining.is_zero()) {
-                // No time for the probe: recognition reports the expired deadline instead.
+                return MathModelStatus::expired(
+                    self.local.manifest().name.clone(),
+                    Some(self.local.dir().to_path_buf()),
+                    "the macro deadline expired before the local math server could be checked",
+                );
             } else {
                 let timeout = remaining.map_or(Duration::from_millis(500), |remaining| remaining.min(Duration::from_millis(500)));
                 if !endpoint_reachable_within(self.local.endpoint(), timeout) {
@@ -244,6 +247,7 @@ impl VlmMath {
             folder: Some(self.local.dir().to_path_buf()),
             ready,
             problem: (!problem.is_empty()).then_some(problem),
+            expired: false,
         }
     }
 }
@@ -259,6 +263,9 @@ impl VlmMath {
         }
         let status = self.verify(budget);
         if !status.ready {
+            if status.expired {
+                return Err(MathRecognizeError::Refused(status.problem_text()));
+            }
             return Err(MathRecognizeError::ModelNotReady { folder: status.folder_display(), problem: status.problem_text() });
         }
         let png = ink.to_png().map_err(|error| MathRecognizeError::Refused(error.into()))?;
@@ -489,7 +496,9 @@ mod tests {
         let local = LocalVlm::new(manifest, &root, endpoint, "Tiny", client.clone()).expect("local adapter");
         let vlm = VlmMath { local };
         assert!(vlm.status().ready, "the model starts ready");
-        assert!(vlm.status_within(Some(Duration::ZERO)).ready, "an exhausted budget skips readiness work");
+        let expired = vlm.status_within(Some(Duration::ZERO));
+        assert!(!expired.ready && expired.expired, "an exhausted budget is an explicit expiration, not ready");
+        assert!(expired.problem.as_deref().is_some_and(|problem| problem.contains("deadline")), "{:?}", expired.problem);
 
         // Preparation consumes a tiny budget: refuse with a deadline error before contacting the
         // server rather than starting a request after the macro deadline.

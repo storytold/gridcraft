@@ -112,6 +112,9 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let _sandbox = crate::io::ScriptSandbox::enter();
+    // Approvals a stored script grants (a wrapper's `approve: true`) do not outlive the script:
+    // otherwise a later manual run would skip the confirmation the person never saw.
+    let approvals_before = s.macro_approvals.clone();
     s.script_depth = s.script_depth.saturating_add(1);
     let run = (|| -> Result<(usize, Vec<(String, Json)>)> {
         let mut n = 0;
@@ -151,6 +154,7 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         Ok((n, ran_steps))
     })();
     s.script_depth = s.script_depth.saturating_sub(1);
+    s.macro_approvals = approvals_before;
     let (n, ran_steps) = run?;
     if s.recorder.is_some() {
         s.script_ran = Some(ran_steps);

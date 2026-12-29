@@ -227,17 +227,24 @@ pub struct MathModelStatus {
     pub ready: bool,
     /// Why it is not ready (missing files, a wrong digest, an unreachable runtime).
     pub problem: Option<String>,
+    /// True when the readiness check stopped because the caller's deadline expired.
+    pub expired: bool,
 }
 
 impl MathModelStatus {
     /// A verified model.
     pub fn ready(name: impl Into<String>, folder: Option<PathBuf>) -> Self {
-        Self { name: name.into(), folder, ready: true, problem: None }
+        Self { name: name.into(), folder, ready: true, problem: None, expired: false }
     }
 
     /// A model that is absent, incomplete or corrupt.
     pub fn not_ready(name: impl Into<String>, folder: Option<PathBuf>, problem: impl Into<String>) -> Self {
-        Self { name: name.into(), folder, ready: false, problem: Some(problem.into()) }
+        Self { name: name.into(), folder, ready: false, problem: Some(problem.into()), expired: false }
+    }
+
+    /// A readiness check that stopped because the caller's deadline expired before it could run.
+    pub fn expired(name: impl Into<String>, folder: Option<PathBuf>, problem: impl Into<String>) -> Self {
+        Self { name: name.into(), folder, ready: false, problem: Some(problem.into()), expired: true }
     }
 
     /// The folder to name in an error or the model panel.

@@ -213,6 +213,9 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
     #[cfg(target_arch = "wasm32")]
     let step_started: Option<std::time::Instant> = None;
     let status = recognizer.status_within(s.math_deadline_ms.map(|ms| std::time::Duration::from_secs_f64((ms / 1000.0).max(0.0))));
+    if status.expired {
+        return Err(EngineError::Other("the macro deadline expired before the handwriting model could be checked".into()));
+    }
     if !status.ready {
         let folder = status.folder_display();
         let problem = status.problem_text();
