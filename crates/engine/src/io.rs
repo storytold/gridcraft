@@ -1067,21 +1067,26 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     script_sandbox_check(path)?;
     let roots = crate::file_access::current();
-    let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
+    let parent = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
+    let (dir, name) = (&parent.dir, &parent.name);
     #[cfg(test)]
     run_after_write_parent();
-    let metadata = dir.metadata(&name).or_else(|err| {
+    let metadata = dir.metadata(name).or_else(|err| {
         // A desktop save may replace a symlink to a file outside its immediate parent. Only
         // follow that link with ambient authority when no automation roots are active; under
         // roots `write_parent` already resolved and checked the leaf inside the write root, so
         // its metadata must come through the pinned directory handle.
-        if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
+        if roots.is_none() && dir.symlink_metadata(name).is_ok_and(|m| m.file_type().is_symlink()) {
             std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
         } else {
             Err(err)
         }
     });
-    atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    #[cfg(windows)]
+    let ambient = Some(parent.ambient.as_path());
+    #[cfg(not(windows))]
+    let ambient = None;
+    atomic_write(dir, name, ambient, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
 #[cfg(test)]
@@ -1103,12 +1108,65 @@ pub(crate) fn after_write_parent(hook: impl FnOnce() + 'static) {
     AFTER_WRITE_PARENT.with(|cell| *cell.borrow_mut() = Some(Box::new(hook)));
 }
 
+/// True when `path` names a Windows UNC directory (either `\\server\share` or its
+/// `\\?\UNC\server\share` canonical form). cap-std strips the extended prefix from a
+/// directory handle's path and turns that into the relative `UNC\server\share`, so UNC
+/// replacement and cleanup must use the checked absolute parent instead.
+#[cfg(windows)]
+fn is_unc_dir(path: &std::path::Path) -> bool {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return !rest.is_empty();
+    }
+    if let Some(rest) = text.strip_prefix(r"\\") {
+        return !rest.starts_with(r"?\") && !rest.starts_with(r".\") && !rest.is_empty();
+    }
+    false
+}
+
+#[cfg(windows)]
+fn rename_unc_temp(parent: &std::path::Path, tmp: &str, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    std::fs::rename(parent.join(tmp), parent.join(name))
+}
+
+#[cfg(windows)]
+fn remove_unc_temp(parent: &std::path::Path, tmp: &str) {
+    let _ = std::fs::remove_file(parent.join(tmp));
+}
+
+/// Replaces the temporary file through the pinned directory, except on Windows UNC roots where
+/// cap-std's path reconstruction breaks; there the already-checked absolute parent is used.
+#[cfg(not(target_arch = "wasm32"))]
+fn rename_temp(dir: &cap_std::fs::Dir, tmp: &str, name: &std::ffi::OsStr, ambient: Option<&std::path::Path>) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if let Some(parent) = ambient.filter(|parent| is_unc_dir(parent)) {
+        return rename_unc_temp(parent, tmp, name);
+    }
+    #[cfg(not(windows))]
+    let _ = ambient;
+    dir.rename(tmp, dir, name)
+}
+
+/// Removes a temporary file when the save failed, using the same UNC-safe parent decision.
+#[cfg(not(target_arch = "wasm32"))]
+fn remove_temp(dir: &cap_std::fs::Dir, tmp: &str, ambient: Option<&std::path::Path>) {
+    #[cfg(windows)]
+    if let Some(parent) = ambient.filter(|parent| is_unc_dir(parent)) {
+        remove_unc_temp(parent, tmp);
+        return;
+    }
+    #[cfg(not(windows))]
+    let _ = ambient;
+    let _ = dir.remove_file(tmp);
+}
+
 /// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
 /// file never blocks a later save; creation, cleanup and rename stay on the pinned directory.
 #[cfg(not(target_arch = "wasm32"))]
 fn atomic_write(
     dir: &cap_std::fs::Dir,
     name: &std::ffi::OsStr,
+    ambient: Option<&std::path::Path>,
     bytes: &[u8],
     metadata: std::io::Result<cap_std::fs::Metadata>,
 ) -> std::io::Result<()> {
@@ -1183,9 +1241,9 @@ fn atomic_write(
         .and_then(|()| file.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }));
     // Close before rename, including on Windows; no other attempt ever owns this name.
     drop(file);
-    let result = result.and_then(|()| dir.rename(&tmp, dir, name));
+    let result = result.and_then(|()| rename_temp(dir, &tmp, name, ambient));
     if result.is_err() {
-        let _ = dir.remove_file(&tmp);
+        remove_temp(dir, &tmp, ambient);
     }
     // The held directory remains the authority for the best-effort directory flush.
     #[cfg(unix)]

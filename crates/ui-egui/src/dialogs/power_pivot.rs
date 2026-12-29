@@ -953,7 +953,7 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     d.values.insert("formatInput".into(), json!(input));
                 }
                 if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    let value = if input.trim().is_empty() { Json::Null } else { json!(input.trim()) };
+                    let value = if input.trim().is_empty() { Json::Null } else { json!(input) };
                     power_pivot_run(app, d, "dataModel.setFormat", json!({"name": measure_name, "format": value}));
                 }
                 ui.horizontal(|ui| {
@@ -2311,12 +2311,14 @@ fn power_pivot_open_measure_dialog(d: &mut Dialog, mode: &str) {
         d.values.insert("newMeasureTable".into(), json!(measure_table));
         d.values.insert("measureDialogTarget".into(), json!(name));
         d.values.insert("measureDialogModel".into(), d.values.get("model").cloned().unwrap_or(Json::Null));
+        d.values.insert("measureDialogOriginalFormat".into(), json!(format));
     } else {
         d.values.insert("newMeasureName".into(), json!(""));
         d.values.insert("newMeasureFormula".into(), json!(""));
         d.values.insert("newMeasureFormat".into(), json!(""));
         d.values.insert("newMeasureTable".into(), json!(table));
         d.values.insert("measureDialogTarget".into(), json!(""));
+        d.values.insert("measureDialogOriginalFormat".into(), json!(""));
     }
     d.values.insert("measureDialogMode".into(), json!(mode));
     d.values.insert("measureDialogRevision".into(), model.get("revision").cloned().unwrap_or(Json::Null));
@@ -2426,9 +2428,11 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
                 if function.clicked() {
                     functions = true;
                 }
+                let formula_label = ui.label(egui::RichText::new(tr(ui, "Formula")).small().color(t.text_dim));
                 let width = ui.available_width();
                 let response =
                     ui.add_sized([width, 22.0], egui::TextEdit::singleline(&mut formula).frame(egui::Frame::NONE).hint_text("SUM(Sales[Amount])"));
+                let response = response.labelled_by(formula_label.id);
                 if response.changed() {
                     d.values.insert("formula".into(), json!(formula));
                     d.values.insert("implicitMeasure".into(), json!(""));
@@ -2545,7 +2549,21 @@ fn power_pivot_diagram(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
     let total_w = available.max(used_w);
     let total_h = row_count as f32 * card_h + row_count.saturating_sub(1) as f32 * gap;
     egui::ScrollArea::both().id_salt("pp_diagram").max_height(480.0).auto_shrink([false, false]).show(ui, |ui| {
-        let (canvas, _) = ui.allocate_exact_size(vec2(total_w, total_h.max(80.0)), Sense::hover());
+        let (canvas, canvas_response) = ui.allocate_exact_size(vec2(total_w, total_h.max(80.0)), Sense::hover());
+        let relation_text: Vec<String> = relationships
+            .iter()
+            .filter_map(|relationship| {
+                let from = relationship.get("from_table").and_then(Json::as_str)?;
+                let to = relationship.get("to_table").and_then(Json::as_str)?;
+                Some(format!("{from} → {to}"))
+            })
+            .collect();
+        let diagram_name = if relation_text.is_empty() {
+            tr(ui, "Model diagram: no relationships").to_string()
+        } else {
+            format!("{}: {}", tr(ui, "Model diagram relationships"), relation_text.join(", "))
+        };
+        canvas_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &diagram_name));
         let cards: Vec<(String, Rect)> = tables
             .iter()
             .enumerate()
@@ -2561,8 +2579,8 @@ fn power_pivot_diagram(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
             for relationship in &relationships {
                 let from = relationship.get("from_table").and_then(Json::as_str).unwrap_or("");
                 let to = relationship.get("to_table").and_then(Json::as_str).unwrap_or("");
-                let Some(from_card) = cards.iter().find(|(name, _)| name == from) else { continue };
-                let Some(to_card) = cards.iter().find(|(name, _)| name == to) else { continue };
+                let Some(from_card) = cards.iter().find(|(name, _)| name.eq_ignore_ascii_case(from)) else { continue };
+                let Some(to_card) = cards.iter().find(|(name, _)| name.eq_ignore_ascii_case(to)) else { continue };
                 let start = pos2(from_card.1.right(), from_card.1.center().y);
                 let end = pos2(to_card.1.left(), to_card.1.center().y);
                 let mid = (start.x + end.x) / 2.0;
@@ -3504,7 +3522,10 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
                 if !formula.trim().is_empty() {
                     params.insert("formula".into(), json!(formula.trim()));
                 }
-                params.insert("format".into(), if format.trim().is_empty() { Json::Null } else { json!(format.trim()) });
+                let original_format = d.values.get("measureDialogOriginalFormat").and_then(Json::as_str).unwrap_or("");
+                if format != original_format {
+                    params.insert("format".into(), if format.trim().is_empty() { Json::Null } else { json!(format) });
+                }
                 app.session.run("dataModel.updateMeasure", Json::Object(params))
             }
         } else {
@@ -3515,7 +3536,7 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
                 params.insert("table".into(), json!(table));
             }
             if !format.trim().is_empty() {
-                params.insert("format".into(), json!(format.trim()));
+                params.insert("format".into(), json!(format));
             }
             if let Some(revision) = d.values.get("measureDialogRevision").and_then(Json::as_u64) {
                 params.insert("revision".into(), json!(revision));

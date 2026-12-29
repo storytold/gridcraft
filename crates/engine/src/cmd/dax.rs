@@ -689,7 +689,7 @@ fn preset_code(name: &str) -> Option<&'static str> {
 /// A model value as the window shows it under a measure's format. Text and BLANK are unchanged;
 /// a number goes through the workbook's number-format engine, which is what the grid uses.
 fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
-    let Some(format) = format.map(str::trim).filter(|format| !format.is_empty()) else {
+    let Some(format) = format.filter(|format| !format.trim().is_empty()) else {
         return scalar_text(value);
     };
     let number_format = NumberFormat::parse(preset_code(format).unwrap_or(format));
@@ -1284,8 +1284,7 @@ fn measure_format(p: &Json, cmd: &str) -> Result<Option<String>> {
     match p.get("format") {
         None | Some(Json::Null) => Ok(None),
         Some(Json::String(text)) => {
-            let text = text.trim();
-            if text.is_empty() {
+            if text.trim().is_empty() {
                 return Ok(None);
             }
             if text.chars().count() > MAX_FORMAT_LEN {
@@ -1378,7 +1377,11 @@ fn references_measure(expr: &Expr, name: &str, model: &DataModel) -> bool {
                 }
                 model.measure_index(&reference.name.text).is_some()
             }
-            ExprKind::Call(call) => call.args.iter().any(|arg| walk(arg, name, model, vars)),
+            ExprKind::Call(call) => {
+                // DATATABLE's odd arguments are type keywords (`INTEGER`, `TEXT`), not measure names.
+                let datatable = call.name.text.eq_ignore_ascii_case("DATATABLE");
+                call.args.iter().enumerate().any(|(index, arg)| !(datatable && index % 2 == 1) && walk(arg, name, model, vars))
+            }
             ExprKind::Unary { expr, .. } => walk(expr, name, model, vars),
             ExprKind::Binary { left, right, .. } => walk(left, name, model, vars) || walk(right, name, model, vars),
             ExprKind::Table(items) | ExprKind::Tuple(items) => items.iter().any(|item| walk(item, name, model, vars)),
@@ -1690,6 +1693,10 @@ fn related_sort_map(
     let rows = &model.tables[by_index].rows;
     for (row_index, row) in rows.iter().enumerate() {
         let Some(key) = row.get(by_key) else { continue };
+        // Relationship joins refuse NaN keys, so a NaN related key is an unmatched BLANK key here.
+        if matches!(key, Scalar::Decimal(value) | Scalar::DateTime(value) if value.is_nan()) {
+            continue;
+        }
         let value = cell(rows, row_index, by_column);
         map.insert(ScalarKey::from(key).relationship(), ScalarKey::from(&value));
     }
@@ -1951,8 +1958,7 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
     let next = if let Some(format) = p.get("format") {
         match format.as_str() {
             Some(text) => {
-                let text = text.trim();
-                if text.is_empty() {
+                if text.trim().is_empty() {
                     None
                 } else {
                     if text.chars().count() > MAX_FORMAT_LEN {
@@ -2795,6 +2801,28 @@ mod tests {
         s.execute("dataModel.markDateTable", json!({"table": "Times", "column": "Stamp"})).expect("a valid one-day table still marks");
     }
 
+    /// Significant trailing whitespace in format codes survives add/update/set and rendering.
+    #[test]
+    fn format_codes_keep_significant_whitespace() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[5]]}],
+            "relationships": [],
+            "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let code = r"0\ ";
+        let status = s.execute("dataModel.addMeasure", json!({"name":"Extra","formula":"1","table":"Sales","format": code})).expect("add");
+        assert_eq!(measure(&status, "Extra")["format"], json!(code), "add keeps trailing whitespace");
+        let status = s.execute("dataModel.updateMeasure", json!({"name":"Extra","format": code})).expect("update");
+        assert_eq!(measure(&status, "Extra")["format"], json!(code), "update keeps trailing whitespace");
+        let status = s.execute("dataModel.setFormat", json!({"name":"Total","format": code})).expect("set");
+        assert_eq!(measure(&status, "Total")["format"], json!(code), "set keeps trailing whitespace");
+        assert_eq!(display_scalar(&Scalar::Decimal(5.0), Some(code)), "5 ", "rendering keeps the literal space");
+        let status = s.execute("dataModel.setFormat", json!({"name":"Total","format":"   "})).expect("blank clears");
+        assert!(measure(&status, "Total")["format"].is_null(), "blank input still means no format");
+    }
+
     /// Decimal adjustments leave the exponent section alone and a too-long result is rejected.
     #[test]
     fn decimal_adjustments_stop_at_the_exponent_and_enforce_the_format_limit() {
@@ -3378,6 +3406,24 @@ mod tests {
         assert_eq!(view["row_numbers"], json!([0, 1]), "{view}");
     }
 
+    /// NaN related keys never join (relationship lookups refuse them) and sort as BLANK.
+    #[test]
+    fn a_nan_related_sort_key_maps_to_blank() {
+        let json = r#"{
+            "tables": [
+                {"name":"A","columns":[{"name":"K"}],"rows":[[{"$decimal":"NaN"}],[1]]},
+                {"name":"B","columns":[{"name":"K"},{"name":"Sort"}],"rows":[[{"$decimal":"NaN"},"z"],[1,"a"]]}
+            ],
+            "relationships": [{"from_table":"A","from_column":"K","to_table":"B","to_column":"K"}],
+            "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.sortByColumn", json!({"table":"A","by_table":"B","by_column":"Sort"})).expect("sort");
+        let view = s.execute("dataModel.view", json!({"table":"A"})).expect("view");
+        assert_eq!(view["row_numbers"], json!([0, 1]), "{view}");
+    }
+
     /// An orphan related key also sorts as BLANK, matching the repository's RELATED rule.
     #[test]
     fn an_unmatched_related_sort_key_maps_to_blank() {
@@ -3408,6 +3454,34 @@ mod tests {
         s.execute("dataModel.sortTable", json!({"table": "T", "column": "Value"})).expect("sort");
         let view = s.execute("dataModel.view", json!({"table": "T"})).expect("view");
         assert_eq!(view["row_numbers"], json!([0, 1]), "{view}");
+    }
+
+    /// DATATABLE type keywords in a broken formula are not measure references; bracketed ones are.
+    #[test]
+    fn a_broken_formula_datatable_type_does_not_block_measure_edit() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"INTEGER","formula":"1","table":"Sales"},
+                {"name":"Broken","formula":"Missing[Value] + COUNTROWS(DATATABLE(\"N\", INTEGER, {{1}}))","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.deleteMeasure", json!({"name":"INTEGER"})).expect("the type keyword is not a reference");
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"INTEGER","formula":"1","table":"Sales"},
+                {"name":"Broken","formula":"Missing[Value] + [INTEGER]","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let error = s.execute("dataModel.deleteMeasure", json!({"name":"INTEGER"})).expect_err("bracketed reference still blocks");
+        assert!(error.to_string().contains("INTEGER"), "{error}");
     }
 
     /// A broken formula whose bare name is a local VAR does not reference the measure.

@@ -181,8 +181,9 @@ gridcraft-cli commands --search chart                          # every command a
 
 The MCP server offers tools such as `read_range`, `write_range`, `set_cell`, `evaluate_formula`,
 `format_range`, `insert_chart`, `create_table`, `sort_range`, `filter` and `execute_command`
-(which reaches every one of GridCraft's commands), with file access confined to the required
-`--automation-read-root` and `--automation-write-root` folders. `gridcraft-cli send` reaches the
+(which reaches every one of GridCraft's commands), with document I/O confined to the required
+`--automation-read-root` and `--automation-write-root` folders; those roots restrict document I/O
+and are not a process sandbox. `gridcraft-cli send` reaches the
 desktop app's control channel for pointer and keyboard input, dialogs and screenshots. See
 [`docs/mcp.md`](docs/mcp.md),
 [`docs/cli.md`](docs/cli.md) and [`docs/control-protocol.md`](docs/control-protocol.md).

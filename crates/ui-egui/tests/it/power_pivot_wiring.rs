@@ -747,3 +747,44 @@ fn ambiguous_relationship_rows_are_not_silently_rebound_or_deleted() {
     assert!(click(&mut h, "Show Hidden"));
     assert_eq!(values(&h)["relIndex"], json!(-1), "no unique endpoint match, so no row is retained");
 }
+
+#[test]
+fn update_measure_keeps_an_untouched_imported_format_and_significant_spaces() {
+    let model = r#"{
+        "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+        "relationships": [],
+        "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales","format":"0\\ "}]
+    }"#;
+    let mut h = open_with(model);
+    assert!(click(&mut h, "Total Sales"));
+    assert!(click(&mut h, "Update"), "open Update Measure");
+    assert_eq!(values(&h)["newMeasureFormat"], json!(r"0\ "), "the draft shows the imported code");
+    click(&mut h, "Update");
+    assert_eq!(values(&h)["model"]["measures"][0]["format"], json!(r"0\ "), "submitting unchanged preserves the imported format");
+    assert!(click(&mut h, "Total Sales"));
+    assert!(click(&mut h, "Update"));
+    set_value(&mut h, "newMeasureFormat", json!(r"0\  "));
+    click(&mut h, "Update");
+    assert_eq!(values(&h)["model"]["measures"][0]["format"], json!(r"0\  "), "an edited format keeps its trailing spaces");
+}
+
+#[test]
+fn the_formula_bar_has_a_translated_accessible_name() {
+    let h = open();
+    assert!(h.query_all_by_role_and_label(Role::TextInput, "Formula").next().is_some(), "the Power Pivot formula input is named Formula");
+}
+
+#[test]
+fn the_diagram_exposes_relationships_case_insensitively() {
+    let model = r#"{
+        "tables": [
+            {"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10]]},
+            {"name":"Regions","columns":[{"name":"Region","data_type":"String"}],"rows":[["East"]]}
+        ],
+        "relationships": [{"from_table":"sales","from_column":"Region","to_table":"Regions","to_column":"Region"}],
+        "measures": []
+    }"#;
+    let mut h = open_with(model);
+    assert!(click(&mut h, "Diagram View"));
+    assert!(h.query_all_by_label_contains("Model diagram relationships: ").next().is_some(), "the diagram names both endpoints");
+}

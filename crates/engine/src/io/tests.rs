@@ -19,6 +19,29 @@ fn copied(wb: &Workbook, range: &str) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(windows)]
+#[test]
+fn windows_unc_save_uses_the_absolute_parent_for_replacement_and_cleanup() {
+    use std::path::Path;
+    assert!(is_unc_dir(Path::new(r"\\server\share\dir")), "plain UNC path");
+    assert!(is_unc_dir(Path::new(r"\\?\UNC\server\share\dir")), "extended UNC path");
+    assert!(!is_unc_dir(Path::new(r"\\?\C:\dir")), "extended drive path");
+    assert!(!is_unc_dir(Path::new(r"C:\dir")), "drive path");
+    let dir = std::env::temp_dir().join(format!("gridcraft-unc-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = ".gridcraft-unc-test.sctmp";
+    let name = std::ffi::OsStr::new("book.xlsx");
+    std::fs::write(dir.join(tmp), b"new").unwrap();
+    rename_unc_temp(dir.as_path(), tmp, name).unwrap();
+    assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"new", "UNC branch replaces the destination");
+    std::fs::write(dir.join(tmp), b"orphan").unwrap();
+    remove_unc_temp(dir.as_path(), tmp);
+    assert!(!dir.join(tmp).exists(), "UNC branch cleans up a failed temporary file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(unix)]
 #[test]
 fn planted_temporary_symlink_does_not_block_save_or_modify_its_target() {

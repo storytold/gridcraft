@@ -255,10 +255,20 @@ pub(crate) fn open_read(path: &str) -> Result<std::fs::File, String> {
     result.map_err(|e| format!("{path}: {e}"))
 }
 
+/// The pinned parent of a save. On Windows, `ambient` keeps the checked absolute parent so a
+/// UNC save can replace and clean up its temporary file without cap-std's lossy `\\?\` strip.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct WriteParent {
+    pub(crate) dir: cap_std::fs::Dir,
+    pub(crate) name: OsString,
+    #[cfg(windows)]
+    pub(crate) ambient: PathBuf,
+}
+
 /// Pin the save's parent directory before creating its temporary file. Both creation and
 /// rename are relative to this same handle, even if its ambient path is replaced meanwhile.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_parent(path: &str, roots: Option<&AutomationRoots>) -> Result<(cap_std::fs::Dir, OsString), String> {
+pub(crate) fn write_parent(path: &str, roots: Option<&AutomationRoots>) -> Result<WriteParent, String> {
     // Path::file_name normalizes these final components before splitting off the parent.
     if matches!(path.rsplit(std::path::is_separator).next(), Some("" | "." | "..")) {
         return Err(format!("{path}: not a file path"));
@@ -277,13 +287,23 @@ pub(crate) fn write_parent(path: &str, roots: Option<&AutomationRoots>) -> Resul
             if !inside(&parent, &root.resolved) {
                 return Err(format!("automation path rejected: outside the write root {}: {path}", root.shown.display()));
             }
-            parent_in(&root.dir, &relative)
+            parent_in(&root.dir, &relative).map(|(dir, name)| WriteParent {
+                dir,
+                name,
+                #[cfg(windows)]
+                ambient: parent,
+            })
         }
         None => {
             let absolute = std::path::absolute(path).map_err(|e| format!("{path}: {e}"))?;
             let name = absolute.file_name().ok_or_else(|| format!("{path}: not a file path"))?.to_os_string();
             let parent = absolute.parent().ok_or_else(|| format!("{path}: no parent directory"))?;
-            cap_std::fs::Dir::open_ambient_dir(parent, cap_std::ambient_authority()).map(|dir| (dir, name))
+            cap_std::fs::Dir::open_ambient_dir(parent, cap_std::ambient_authority()).map(|dir| WriteParent {
+                dir,
+                name,
+                #[cfg(windows)]
+                ambient: parent.to_path_buf(),
+            })
         }
     };
     result.map_err(|e| format!("{path}: {e}"))
