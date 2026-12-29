@@ -221,7 +221,9 @@ mod tests {
         ] {
             assert_eq!(target_sheet(&s, &params).unwrap(), expected);
         }
-        for index in [2, u64::from(u32::MAX), u64::MAX] {
+        // On 32-bit targets, max32 + 1 and max32 + 2 would truncate to valid sheets 0 and 1.
+        let max32 = u64::from(u32::MAX);
+        for index in [2, max32, max32 + 1, max32 + 2, u64::MAX] {
             let params = json!({"sheet": index, "cell": "A1"});
             for result in [
                 target_sheet(&s, &params).map(|_| ()),
