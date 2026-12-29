@@ -1757,3 +1757,74 @@ fn duplicate_one_side_keys_match_complete_related_rows() {
         assert_eq!(count.to_number(), Some(0.0), "short={short}");
     }
 }
+
+#[test]
+fn reachable_cross_table_projection_survives_an_unreachable_target() {
+    // T reaches A[X] and C[W] uniquely but cannot reach Unrelated[Z]; the accepted triples
+    // project onto (A[X], C[W]) = {(1, 10), (2, 20)}, so the cross pair (1, 20) must be
+    // rejected in either target order instead of the whole proof being dropped.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "C".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "W".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "Unrelated".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(100)], vec![Scalar::Integer(200)]],
+            },
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "CId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(1), Scalar::Integer(2)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "T".into(),
+                from_column: "AId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "T".into(),
+                from_column: "CId".into(),
+                to_table: "C".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    for source in [
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("x", INTEGER, "w", INTEGER, "z", INTEGER, {{1, 10, 100}, {2, 20, 200}}), A[X], C[W], Unrelated[Z]))"#,
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("z", INTEGER, "x", INTEGER, "w", INTEGER, {{100, 1, 10}, {200, 2, 20}}), Unrelated[Z], A[X], C[W]))"#,
+    ] {
+        let count = eval_scalar_in(&model, source).unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(count.to_number(), Some(2.0), "{source}");
+    }
+}

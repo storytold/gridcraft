@@ -219,6 +219,14 @@ enum CrossTupleSource {
     Chain { positions: Vec<usize>, hops: Vec<ChainHop>, value_columns: Vec<usize> },
 }
 
+/// The row-enforced sources for one table of a tuple proof: `sources` read the proof's
+/// reachable coordinates compactly at `0..coordinates.len()`, and `coordinates` are the
+/// original target positions kept in the projected accepted tuples.
+struct CrossTupleSources {
+    sources: Vec<CrossTupleSource>,
+    coordinates: Vec<usize>,
+}
+
 /// One hop of a relationship chain: `(from_column, to_table, to_column)`.
 type ChainHop = (usize, usize, usize);
 
@@ -264,43 +272,52 @@ fn row_tuple_candidates<'a>(
     Some(candidates)
 }
 
-/// Whether a row's candidate values match an accepted tuple. A row whose sources each have one
-/// candidate builds the tuple and uses the indexed set lookup; a source with several candidates
-/// (a duplicate one-side key) scans the accepted tuples, comparing whole related-row tuples so
-/// coordinates from different related rows never combine.
+/// Whether a row's candidate values match an accepted tuple. Single-valued sources fill the
+/// tuple directly; multi-valued chain sources (a duplicate one-side key) expand depth-first and
+/// check each complete related-row tuple with the indexed accepted set, so per-row work is
+/// bounded by the candidate tuples instead of the accepted tuple count.
 fn tuple_proof_allows(allowed: &BTreeSet<Vec<ScalarKey>>, width: usize, candidates: &[RowCandidate<'_>]) -> bool {
-    let single = candidates.iter().all(|candidate| match candidate {
-        RowCandidate::Own { .. } => true,
-        RowCandidate::Chain { values, .. } => values.len() == 1,
-    });
-    if single {
-        let mut tuple = vec![ScalarKey::Blank; width];
-        for candidate in candidates {
-            match candidate {
-                RowCandidate::Own { position, value } => tuple[*position] = value.clone(),
-                RowCandidate::Chain { positions, values } => {
-                    let Some(values) = values.iter().next() else { return false };
-                    for (position, value) in positions.iter().zip(values) {
+    let mut tuple = vec![ScalarKey::Blank; width];
+    let mut multiple: Vec<(&[usize], &BTreeSet<Vec<ScalarKey>>)> = Vec::new();
+    for candidate in candidates {
+        match candidate {
+            RowCandidate::Own { position, value } => tuple[*position] = value.clone(),
+            RowCandidate::Chain { positions, values } => {
+                let mut iter = values.iter();
+                let Some(first) = iter.next() else { return false };
+                if values.len() == 1 {
+                    for (position, value) in positions.iter().zip(first) {
                         tuple[*position] = value.clone();
                     }
+                } else {
+                    multiple.push((positions, values));
                 }
             }
         }
+    }
+    if multiple.is_empty() {
         return allowed.contains(&tuple);
     }
-    allowed.iter().any(|tuple| {
-        tuple.len() == width
-            && candidates.iter().all(|candidate| match candidate {
-                RowCandidate::Own { position, value } => tuple[*position] == *value,
-                RowCandidate::Chain { positions, values } => {
-                    // Project the accepted tuple onto this chain's coordinates and use the
-                    // indexed membership of the complete related-row tuples, preserving the
-                    // correlation across the related-row columns without a linear scan.
-                    let projected: Vec<ScalarKey> = positions.iter().map(|position| tuple[*position].clone()).collect();
-                    values.contains(&projected)
-                }
-            })
-    })
+    fill_candidates(allowed, &mut tuple, &multiple, 0)
+}
+
+/// Depth-first expansion of a row's multi-valued chain sources against the accepted tuple set.
+fn fill_candidates<'a>(
+    allowed: &BTreeSet<Vec<ScalarKey>>,
+    tuple: &mut [ScalarKey],
+    multiple: &[(&'a [usize], &'a BTreeSet<Vec<ScalarKey>>)],
+    index: usize,
+) -> bool {
+    let Some((positions, values)) = multiple.get(index) else { return allowed.contains(tuple) };
+    for option in *values {
+        for (position, value) in positions.iter().zip(option) {
+            tuple[*position] = value.clone();
+        }
+        if fill_candidates(allowed, tuple, multiple, index + 1) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A set of column-value filters. A column with several keys is an OR; different columns are
@@ -1060,11 +1077,12 @@ impl<'a> Evaluator<'a> {
             }
             rows = retained;
         }
-        // A mixed-table tuple proof restricts the rows of a table that reaches every target
-        // column (its own column or a many-to-one relationship's target column).
+        // A mixed-table tuple proof restricts the rows of a table that reaches the proof's
+        // target columns (its own column or a many-to-one relationship's target column),
+        // preserving the projected correlation of every reachable target.
         for proof in &filters.tuple_filters {
-            let sources = match self.cross_tuple_sources(proof, table, filters) {
-                Ok(Some(sources)) => sources,
+            let projected = match self.cross_tuple_sources(proof, table, filters) {
+                Ok(Some(projected)) => projected,
                 Ok(None) => continue,
                 // Validation rejects an ambiguous chain before rows are filtered; if one is
                 // reached anyway, drop every row rather than widening the filter.
@@ -1073,7 +1091,12 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
             };
-            let allowed: BTreeSet<Vec<ScalarKey>> = proof.tuples.iter().map(|tuple| tuple.iter().map(folded_key).collect()).collect();
+            let CrossTupleSources { sources, coordinates } = projected;
+            let allowed: BTreeSet<Vec<ScalarKey>> = proof
+                .tuples
+                .iter()
+                .map(|tuple| coordinates.iter().map(|position| tuple.get(*position).map(folded_key).unwrap_or(ScalarKey::Blank)).collect())
+                .collect();
             if allowed.is_empty() {
                 rows.clear();
                 continue;
@@ -1092,7 +1115,7 @@ impl<'a> Evaluator<'a> {
                     CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &row_count, &read),
                 })
                 .collect();
-            let width = proof.targets.len();
+            let width = coordinates.len();
             let mut retained = Vec::with_capacity(rows.len());
             for &row in &rows {
                 let candidates = row_tuple_candidates(
@@ -1110,30 +1133,41 @@ impl<'a> Evaluator<'a> {
         Some(rows)
     }
 
-    /// How a cross-table tuple proof reads each coordinate from a row of `table`: its own column,
-    /// or coordinates of a related row reached by following a chain of active many-to-one
-    /// relationships from the row's foreign key. `None` when the proof does not constrain this
-    /// table (a single-table proof, or a target column no chain of active relationships reaches).
-    /// Every target is checked for reachability before an ambiguous chain is reported, so target
-    /// order cannot decide whether evaluation errors.
-    fn cross_tuple_sources(&self, proof: &TupleFilter, table: usize, filters: &FilterContext) -> Result<Option<Vec<CrossTupleSource>>, EvalError> {
+    /// How a cross-table tuple proof reads the coordinates reachable from `table`: its own
+    /// column, or coordinates of a related row reached by following a chain of active
+    /// many-to-one relationships from the row's foreign key. `None` when the proof does not
+    /// constrain this table (a single-table proof, no reachable target, or only ambiguous
+    /// targets with no constraint left to project). Unreachable targets are dropped while the
+    /// reachable projection is preserved; an ambiguous reachable target is refused when a
+    /// reachable constraint would otherwise be dropped.
+    fn cross_tuple_sources(&self, proof: &TupleFilter, table: usize, filters: &FilterContext) -> Result<Option<CrossTupleSources>, EvalError> {
         if !proof.enforced {
             // A single-table proof is validated against its table's rows instead of row-filtered.
             return Ok(None);
         }
+        if proof.targets.is_empty() {
+            // A zero-coordinate proof is either satisfied by the accepted empty tuple or rejects
+            // every row when no tuple is accepted; the row filter distinguishes the two.
+            return Ok(Some(CrossTupleSources { sources: Vec::new(), coordinates: Vec::new() }));
+        }
         let mut sources: Vec<CrossTupleSource> = Vec::with_capacity(proof.targets.len());
+        let mut coordinates: Vec<usize> = Vec::with_capacity(proof.targets.len());
         let mut ambiguous: Option<(usize, usize)> = None;
-        for (position, &(target_table, target_column)) in proof.targets.iter().enumerate() {
+        for (target_position, &(target_table, target_column)) in proof.targets.iter().enumerate() {
             if target_table == table {
+                let position = coordinates.len();
+                coordinates.push(target_position);
                 sources.push(CrossTupleSource::Own { position, column: target_column });
                 continue;
             }
             match self.relationship_chain(filters, table, target_table) {
-                ChainSearch::Unreachable => return Ok(None),
+                ChainSearch::Unreachable => continue,
                 ChainSearch::Ambiguous => {
                     ambiguous.get_or_insert((table, target_table));
                 }
                 ChainSearch::Unique(hops) => {
+                    let position = coordinates.len();
+                    coordinates.push(target_position);
                     let grouped = sources.iter_mut().find_map(|source| match source {
                         CrossTupleSource::Chain { positions, value_columns, hops: existing } if *existing == hops => Some((positions, value_columns)),
                         _ => None,
@@ -1149,12 +1183,20 @@ impl<'a> Evaluator<'a> {
             }
         }
         if let Some((from, to)) = ambiguous {
+            // With no other reachable coordinate there is no correlated constraint to preserve,
+            // and a single coordinate's projection is already the per-column filter set.
+            if coordinates.is_empty() {
+                return Ok(None);
+            }
             return Err(EvalError::new(format!(
                 "the cross-table tuple filter is ambiguous: {} reaches {} over several equally short relationship chains",
                 self.model.tables[from].name, self.model.tables[to].name
             )));
         }
-        Ok(Some(sources))
+        if coordinates.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(CrossTupleSources { sources, coordinates }))
     }
 
     /// The shortest chain of active many-to-one relationships leading from `from` to `to`, as
@@ -1348,10 +1390,11 @@ impl<'a> Evaluator<'a> {
             });
         }
         // Mixed-table tuple proofs restrict the fallback row scan the same way as the storage
-        // path: a row must match one accepted tuple across its own columns and related rows.
+        // path: a row must match one accepted tuple across its own columns and related rows,
+        // preserving the projected correlation of every reachable target.
         for proof in &filters.tuple_filters {
-            let sources = match self.cross_tuple_sources(proof, table, filters) {
-                Ok(Some(sources)) => sources,
+            let projected = match self.cross_tuple_sources(proof, table, filters) {
+                Ok(Some(projected)) => projected,
                 Ok(None) => continue,
                 // Validation rejects an ambiguous chain before rows are filtered; if one is
                 // reached anyway, drop every row rather than widening the filter.
@@ -1360,7 +1403,12 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
             };
-            let allowed: BTreeSet<Vec<ScalarKey>> = proof.tuples.iter().map(|tuple| tuple.iter().map(folded_key).collect()).collect();
+            let CrossTupleSources { sources, coordinates } = projected;
+            let allowed: BTreeSet<Vec<ScalarKey>> = proof
+                .tuples
+                .iter()
+                .map(|tuple| coordinates.iter().map(|position| tuple.get(*position).map(folded_key).unwrap_or(ScalarKey::Blank)).collect())
+                .collect();
             if allowed.is_empty() {
                 rows.clear();
                 continue;
@@ -1387,7 +1435,7 @@ impl<'a> Evaluator<'a> {
                     CrossTupleSource::Chain { hops, value_columns, .. } => Self::chain_lookup(hops, value_columns, &row_count, &read),
                 })
                 .collect();
-            let width = proof.targets.len();
+            let width = coordinates.len();
             let mut retained = Vec::with_capacity(rows.len());
             for row in &rows {
                 let candidates = row_tuple_candidates(
