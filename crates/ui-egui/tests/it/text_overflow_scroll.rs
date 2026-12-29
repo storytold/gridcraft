@@ -576,6 +576,72 @@ fn first_wrapped_line_visible_in_row_lower_than_its_line_box() {
     assert!(clip.bottom() <= second_top, "nothing of the second line may be visible: clip={clip:?}, second line from {second_top:.2}");
 }
 
+/// A centered fallback can sit above or below the letters it shares a line with.
+/// Moving it to the front must not change when the line becomes visible.
+#[test]
+fn first_wrapped_line_clips_at_the_letters_baseline_even_with_a_leading_symbol() {
+    const ALONE: &str = "😀\nNext";
+    const LEADING: &str = "😀Hello\nNext";
+    const TRAILING: &str = "Hello😀\nNext";
+    let mut h = harness(|s| {
+        s.execute("home.columnWidth", json!({"cols": "A:C", "chars": 30})).unwrap();
+        s.execute("range.setValues", json!({"range": "A3:C3", "values": [[ALONE, LEADING, TRAILING]]})).unwrap();
+        let style = json!({"font": {"name": "Monospace", "size": 24}, "align": {"wrap": true, "v": "Top"}});
+        s.execute("home.formatCells", json!({"range": "A3:C3", "style": style})).unwrap();
+    });
+
+    // With no letters on the first line, the symbol's own baseline still counts.
+    let (probe, _) = painted_in(&h, "A3", ALONE);
+    let first = &probe.galley.rows[0];
+    let baseline = first.pos.y + first.glyphs[0].pos.y;
+    let height = probe.pos.y + (baseline + first.rect().bottom()) / 2.0 - cell_rect(&h, "A3").top();
+    set_row_3_height(&mut h, height);
+    let (text, clip) = painted_in(&h, "A3", ALONE);
+    let [row, _] = text.galley.rows.as_slice() else { panic!("expected two lines") };
+    let [symbol] = row.glyphs.as_slice() else { panic!("expected a single symbol") };
+    assert_eq!(symbol.font_face_align, egui::epaint::text::FallbackAlign::Center);
+    assert_ne!((symbol.font_face_ascent, symbol.font_face_height), (symbol.font_ascent, symbol.font_height));
+    let y = text.pos.y + row.pos.y + symbol.pos.y;
+    let edge = cell_rect(&h, "A3").bottom();
+    assert!(y <= edge && edge + 0.01 < text.pos.y + row.rect().bottom());
+    assert!(clip.top() <= y && y <= clip.bottom() && clip.bottom() <= edge, "A3: symbol={y}, clip={clip:?}");
+
+    let (probe, _) = painted_in(&h, "B3", LEADING);
+    let first = &probe.galley.rows[0];
+    let symbol = &first.glyphs[0];
+    let letter = &first.glyphs[1];
+    assert_eq!(symbol.chr, '😀');
+    assert_eq!(symbol.font_face_align, egui::epaint::text::FallbackAlign::Center);
+    assert_ne!((symbol.font_face_ascent, symbol.font_face_height), (symbol.font_ascent, symbol.font_height));
+    assert_eq!(letter.chr, 'H');
+    assert_eq!((letter.font_face_ascent, letter.font_face_height), (letter.font_ascent, letter.font_height));
+    let baseline = probe.pos.y + first.pos.y + letter.pos.y - cell_rect(&h, "B3").top();
+    let offset = symbol.pos.y - letter.pos.y;
+    assert!(offset.abs() > 0.0, "the symbol must sit off the primary baseline");
+
+    // Put the edge halfway between the two baselines, then the same distance on the other side of H.
+    for delta in [offset / 2.0, -offset / 2.0] {
+        let height = baseline + delta;
+        let visible = delta > 0.0;
+        set_row_3_height(&mut h, height);
+        for (cell, value) in [("C3", TRAILING), ("B3", LEADING)] {
+            let rect = cell_rect(&h, cell);
+            let (text, clip) = painted_in(&h, cell, value);
+            let [row, _] = text.galley.rows.as_slice() else { panic!("expected two lines") };
+            let primary = row.glyphs.iter().find(|g| g.chr == 'H').unwrap();
+            let y = text.pos.y + row.pos.y + primary.pos.y;
+            let symbol_y = text.pos.y + row.pos.y + row.glyphs.iter().find(|g| g.chr == '😀').unwrap().pos.y;
+            assert!(text.pos.y + row.rect().bottom() > rect.bottom() + 0.01, "the first line box must not fit");
+            assert_eq!(y <= rect.bottom(), visible, "{cell}: baseline={y}, cell={rect:?}");
+            assert_eq!(symbol_y <= rect.bottom(), offset < 0.0, "{cell}: symbol={symbol_y}, cell={rect:?}");
+            assert_eq!(clip.is_positive(), visible, "{cell}: baseline={y}, symbol={symbol_y}, cell={rect:?}, clip={clip:?}");
+            if visible {
+                assert!(clip.top() <= y && y <= clip.bottom() && clip.bottom() <= rect.bottom());
+            }
+        }
+    }
+}
+
 const JOLLY: &str = "Jolly gypsy";
 
 /// Row 3 is lower than the line box of its text. Besides the grid's insets

@@ -1,7 +1,7 @@
 use super::active_row::paint_active_row;
 use super::cell_paint::{
     Look, MergedArea, cell_job, cell_text_y, center_across_end, col32, display_text, galley_baseline_bounds, look, merged_edges, paint_border,
-    paint_cell_galley, paint_cf_icon, paint_worksheet_edge, painted_halign, rotated_text_pos, shrink_font, wrapped_cell_text_y,
+    paint_cell_galley, paint_cf_icon, paint_worksheet_edge, painted_halign, rotated_text_pos, row_baseline_glyph, shrink_font, wrapped_cell_text_y,
 };
 use super::geo::Geo;
 use super::tables::{filter_button_rect, paint_filter_button};
@@ -103,7 +103,7 @@ fn wrapped_text_clip(p: &Painter, rect: Rect, galley: &egui::Galley, y: f32, val
     // inside the cell. A row lower than that shows nothing (#2752).
     if last_full_bottom.is_none()
         && let Some(first) = galley.rows.first()
-        && let Some(glyph) = first.glyphs.first()
+        && let Some(glyph) = row_baseline_glyph(first).or_else(|| first.glyphs.first())
         && y + first.pos.y + glyph.pos.y <= rect.bottom()
     {
         return clip;
