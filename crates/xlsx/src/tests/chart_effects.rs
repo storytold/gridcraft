@@ -304,9 +304,9 @@ fn an_automatic_effect_exports_its_required_colour_child() {
     assert!(glow.contains("<a:srgbClr"), "a glow without a colour is invalid: <a:glow{glow}");
     let back = read(&xml);
     let shadow = back.format.chart_area.effects.outer_shadow.expect("round-tripped shadow");
-    assert_eq!(shadow.color, Some([0, 0, 0, 255]), "the automatic shadow keeps its default colour");
+    assert_eq!(shadow.color, None, "the automatic shadow stays automatic on reopen");
     let glow = back.format.chart_area.effects.glow.expect("round-tripped glow");
-    assert_eq!(glow.color, Some([89, 89, 89, 255]), "the automatic glow keeps its default colour");
+    assert_eq!(glow.color, None, "the automatic glow stays automatic on reopen");
 }
 
 #[test]
@@ -402,7 +402,7 @@ fn an_unchanged_native_effect_list_keeps_the_stored_surface_flag() {
     let back = read(&xml);
     let shadow = back.format.chart_area.effects.outer_shadow.expect("outer shadow");
     assert_eq!(shadow.blur, Some(2.0));
-    assert_eq!(shadow.alpha, Some(100));
+    assert_eq!(shadow.alpha, None, "the stored automatic opacity stays in the model");
     assert!(!back.format.chart_area.effects_explicit, "an unchanged native list keeps the stored partial-overlay flag: {xml}");
 }
 
@@ -444,8 +444,25 @@ fn an_externally_restated_opacity_keeps_the_point_overlay_partial() {
     let options = back.format.data_label_options.as_ref().expect("label options");
     assert!(options.fill.effects.glow.is_some(), "the chart-wide label glow survives: {xml}");
     let label = options.points.get(&0).expect("point 0");
-    assert_eq!(label.fill.effects.outer_shadow.as_ref().and_then(|shadow| shadow.alpha), Some(100));
+    assert_eq!(label.fill.effects.outer_shadow.as_ref().and_then(|shadow| shadow.alpha), None);
     assert!(!label.fill.effects_explicit, "the restated opacity keeps the partial overlay inheriting the label glow: {xml}");
+}
+
+#[test]
+fn a_reproduced_native_glow_keeps_the_stored_automatic_colour() {
+    let mut ch = chart();
+    ch.format.chart_area = ChartSurface {
+        fill: Some([10, 20, 30, 255]),
+        effects: ChartEffects { glow: Some(ChartGlow { radius: Some(4.0), ..Default::default() }), ..Default::default() },
+        ..Default::default()
+    };
+    let xml = write(&ch);
+    // The writer states the fill colour as the glow's required colour child.
+    assert!(xml.contains(r#"<a:glow rad="50800"><a:srgbClr val="0A141E"/></a:glow>"#), "{xml}");
+    let back = read(&xml);
+    let glow = back.format.chart_area.effects.glow.as_ref().expect("glow");
+    assert_eq!(glow.radius, Some(4.0));
+    assert_eq!(glow.color, None, "the stored automatic glow stays automatic: {xml}");
 }
 
 #[test]

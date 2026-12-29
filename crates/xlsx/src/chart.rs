@@ -1277,7 +1277,9 @@ fn merge_point_surface(
         // flag; a changed list is a stated replacement. An explicit empty list below always is.
         let fallback = stored.fill.or(stored.border);
         let reproduces = effects_equivalent(&stored.effects, &native.effects, fallback);
-        merged.effects = native.effects.clone();
+        // Keep the stored model values when the native list reproduces them: the writer states
+        // fallback colours and rounded lengths that the model keeps automatic and exact.
+        merged.effects = if reproduces { stored.effects.clone() } else { native.effects.clone() };
         if !reproduces {
             merged.effects_explicit = true;
         }
@@ -2412,7 +2414,7 @@ pub(crate) fn merge_native_surface_with(target: &mut gridcraft_model::ChartSurfa
         // the stored overlay keeps its partial-inheritance flag, while a changed list is a stated
         // replacement.
         let reproduces = effects_equivalent(&stored_effects, &native.effects, stored_fallback);
-        target.effects = native.effects.clone();
+        target.effects = if reproduces { stored_effects.clone() } else { native.effects.clone() };
         if !reproduces || native.effects.is_default() {
             target.effects_explicit = true;
         }
