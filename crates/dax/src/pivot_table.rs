@@ -691,7 +691,9 @@ impl<'a> Plan<'a> {
                 continue;
             }
             if let Some(hop) = field.hops.last() {
-                context.set(field.field.table, hop.to_column, std::iter::empty());
+                // Tied to the grouped label as its origin, so removing or replacing the label
+                // releases the restriction and restores the dimension rows.
+                context.set_membership(field.field.table, hop.to_column, key, &BTreeSet::new(), &ScalarKey::Blank, &BTreeSet::new());
             }
         }
     }

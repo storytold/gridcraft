@@ -2213,7 +2213,7 @@ fn a_multi_hop_blank_leaf_excludes_keyed_dimension_rows_from_dimension_measures(
     let blank_leaf = table.rows.iter().find(|row| row[0].is_blank()).expect("BLANK leaf");
     assert_eq!(blank_leaf[1], Scalar::Decimal(60.0), "BLANK leaf total: {blank_leaf:?}");
     // The keyed category row stays in its own leaf, so the BLANK leaf counts no category row.
-    assert!(blank_leaf[2] != Scalar::Integer(1), "the keyed category row stays in its own leaf: {blank_leaf:?}");
+    assert_eq!(blank_leaf[2], Scalar::Blank, "the BLANK leaf counts no category row: {blank_leaf:?}");
     let keyed_leaf = table.rows.iter().find(|row| row[0] == Scalar::String("Y".into())).expect("Y leaf");
     assert_eq!(keyed_leaf[1], Scalar::Decimal(10.0), "Y leaf total: {keyed_leaf:?}");
     assert_eq!(keyed_leaf[2], Scalar::Integer(1), "the Y leaf counts its own category row: {keyed_leaf:?}");
