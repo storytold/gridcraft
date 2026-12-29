@@ -156,7 +156,8 @@ fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2
     let hpos = ring.iter().position(|&v| points[v] == from).unwrap_or(0);
     let next = points[ring[(hpos + 1) % ring.len()]];
     let previous = points[ring[(hpos + ring.len() - 1) % ring.len()]];
-    if side(from, q, next).abs() <= 1e-6 || side(from, q, previous).abs() <= 1e-6 {
+    let distinct = |p: [f32; 2]| (p[0] - from[0]).abs() > eps || (p[1] - from[1]).abs() > eps;
+    if (distinct(next) && side(from, q, next).abs() <= 1e-6) || (distinct(previous) && side(from, q, previous).abs() <= 1e-6) {
         return false;
     }
     let clear = |contour: &[usize]| {
@@ -537,6 +538,17 @@ mod tests {
             let filled = area(&points, &tris);
             assert!((filled - 9_200.0).abs() < 1e-3, "filled {filled}, expected 10000 minus two 400-area holes");
         }
+    }
+
+    #[test]
+    fn a_hole_with_a_repeated_closing_point_keeps_its_area() {
+        let outer = [[0.0f32, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let hole = [[75.0f32, 25.0], [75.0, 75.0], [25.0, 75.0], [25.0, 25.0], [75.0, 25.0]];
+        let holes = [&hole[..]];
+        let points = joined(&outer, &holes);
+        let tris = region_indices(&outer, &holes);
+        let filled = area(&points, &tris);
+        assert!((filled - 7_500.0).abs() < 1e-3, "filled {filled}, expected 10000 minus the 50x50 hole");
     }
 
     #[test]
