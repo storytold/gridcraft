@@ -117,9 +117,38 @@ const MAX_PICTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Most reduced-picture bytes kept for reuse across tiles and pages of one call. A reduction past
 /// this is returned once without being kept.
 const MAX_REDUCED_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// Most polygon-edge tests the picture masks of one draw call may perform. Side-by-side tiles of
+/// one fill share their clipped polygon and y box, so their scanlines are scanned once and reused;
+/// a tile whose rows would pass this allowance falls back to masking to the polygon's bounding
+/// box, which scans no edges. Keeps a workbook-chosen clip from multiplying work across tiles.
+const MAX_MASK_WORK: u64 = 16_000_000;
+/// Most scanline crossings kept for reuse across the tiles of one fill. A tile past this is still
+/// masked, but its rows are not retained and the work allowance bounds the repeated scans.
+const MAX_MASK_SCANLINE_BYTES: usize = 16 * 1024 * 1024;
 
 /// One reduced picture's cache key: payload identity, normalized crop, target size, alpha.
 type ReductionKey = (usize, usize, Option<image::ImageFormat>, [u32; 4], u32, u32, u32);
+
+/// Polygon-clip scanlines and mask work shared by the pictures of one draw call.
+struct MaskCache {
+    /// Identity (address and length) of the clip polygon the cached rows belong to.
+    clip: Option<(usize, usize)>,
+    /// Bounding box `(x0, y0, x1, y1)` of that polygon, for the bounded fallback mask.
+    bounds: (f32, f32, f32, f32),
+    /// Chart box `(y bits, h bits, pixel height)` the retained rows were scanned for.
+    box_key: (u32, u32, u32),
+    /// Sorted crossings of the polygon with each output row's scanline.
+    rows: Vec<Vec<f32>>,
+    rows_bytes: usize,
+    /// Polygon-edge tests left for this draw call.
+    work: u64,
+}
+
+impl Default for MaskCache {
+    fn default() -> Self {
+        Self { clip: None, bounds: (0.0, 0.0, 0.0, 0.0), box_key: (0, 0, 0), rows: Vec::new(), rows_bytes: 0, work: MAX_MASK_WORK }
+    }
+}
 
 /// Decoded chart pictures shared by the primitives of one call, bounded by the RGBA bytes kept.
 struct PictureCache {
@@ -129,11 +158,20 @@ struct PictureCache {
     /// Reduced crops reused across the tiles and pages that share a payload, crop and size.
     reduced: HashMap<ReductionKey, (Vec<u8>, u32, u32)>,
     reduced_bytes: usize,
+    /// Clipped-picture scanlines and aggregate mask work for this draw call.
+    mask: MaskCache,
 }
 
 impl Default for PictureCache {
     fn default() -> Self {
-        Self { decoded: HashMap::new(), bytes: 0, max_bytes: MAX_PICTURE_CACHE_BYTES, reduced: HashMap::new(), reduced_bytes: 0 }
+        Self {
+            decoded: HashMap::new(),
+            bytes: 0,
+            max_bytes: MAX_PICTURE_CACHE_BYTES,
+            reduced: HashMap::new(),
+            reduced_bytes: 0,
+            mask: MaskCache::default(),
+        }
     }
 }
 
@@ -472,7 +510,7 @@ fn draw_chart_picture(
         computed
     };
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
-        mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
+        mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly, &mut cache.mask);
     }
     // Genuine picture fills are content, not optional decoration: they may use the full document
     // image room. Generated effects stay on the worksheet-reserved path.
@@ -495,42 +533,119 @@ fn draw_chart_picture(
     }
 }
 
+/// Sorted even-odd crossings of the `clip` polygon edges with one horizontal scanline.
+fn polygon_spans(clip: &[[f32; 2]], scan_y: f32) -> Vec<f32> {
+    let mut spans: Vec<f32> = Vec::with_capacity(clip.len());
+    for (k, p) in clip.iter().enumerate() {
+        let q = clip.get((k + 1) % clip.len()).copied().unwrap_or(*p);
+        if (p[1] > scan_y) != (q[1] > scan_y) {
+            let t = (scan_y - p[1]) / (q[1] - p[1]);
+            let at = p[0] + t * (q[0] - p[0]);
+            if at.is_finite() {
+                spans.push(at);
+            }
+        }
+    }
+    spans.sort_by(f32::total_cmp);
+    spans
+}
+
+/// Zeroes the alpha of one picture row whose pixel centres fall outside the even-odd spans.
+fn mask_row(row: &mut [u8], spans: &[f32], pw: usize, x: f32, w: f32) {
+    let mut crossings = 0;
+    for col in 0..pw {
+        let scan_x = x + (col as f32 + 0.5) / pw as f32 * w;
+        while crossings < spans.len() && spans[crossings] <= scan_x {
+            crossings += 1;
+        }
+        if crossings % 2 == 0 {
+            row[col * 4 + 3] = 0;
+        }
+    }
+}
+
+/// Bounded fallback when the mask allowance is spent: zeroes pixels whose centre lies outside the
+/// polygon's bounding box. It costs no polygon-edge tests and is exact for rectangular clips.
+fn mask_picture_to_bounds(rgba: &mut [u8], pw: usize, ph: usize, (x, y, w, h): (f32, f32, f32, f32), (x0, y0, x1, y1): (f32, f32, f32, f32)) {
+    for row in 0..ph {
+        let scan_y = y + (row as f32 + 0.5) / ph as f32 * h;
+        let base = row * pw * 4;
+        let in_y = scan_y >= y0 && scan_y <= y1;
+        for col in 0..pw {
+            if in_y {
+                let scan_x = x + (col as f32 + 0.5) / pw as f32 * w;
+                if scan_x >= x0 && scan_x <= x1 {
+                    continue;
+                }
+            }
+            rgba[base + col * 4 + 3] = 0;
+        }
+    }
+}
+
 /// Zeroes the alpha of every pixel of a `pw`×`ph` picture whose centre, mapped back onto the
 /// `x`/`y`/`w`/`h` chart box, falls outside the even-odd `clip` polygon in chart coordinates.
-/// Pixels only ever lose opacity, so the picture can be embedded with a soft mask.
-fn mask_picture_to_polygon(rgba: &mut [u8], pw: u32, ph: u32, (x, y, w, h): (f32, f32, f32, f32), clip: &[[f32; 2]]) {
+/// Pixels only ever lose opacity, so the picture can be embedded with a soft mask. The edge tests
+/// are charged against the draw call's [`MAX_MASK_WORK`], and tiles sharing a clip and y box reuse
+/// one scanned set of scanlines instead of rescanning the polygon edges per tile.
+fn mask_picture_to_polygon(rgba: &mut [u8], pw: u32, ph: u32, (x, y, w, h): (f32, f32, f32, f32), clip: &[[f32; 2]], cache: &mut MaskCache) {
     let (pw, ph) = (pw as usize, ph as usize);
     if pw == 0 || ph == 0 || rgba.len() < pw * ph * 4 || !(w > 0.0 && h > 0.0) {
         return;
     }
-    // One scanline at a time, as the chart crate's rasteriser: the crossings of the polygon edges
-    // are sorted once per row, then each pixel only asks whether an odd number lie to its left.
-    let mut spans: Vec<f32> = Vec::with_capacity(clip.len());
-    for row in 0..ph {
-        let scan_y = y + (row as f32 + 0.5) / ph as f32 * h;
-        spans.clear();
-        for (k, p) in clip.iter().enumerate() {
-            let q = clip.get((k + 1) % clip.len()).copied().unwrap_or(*p);
-            if (p[1] > scan_y) != (q[1] > scan_y) {
-                let t = (scan_y - p[1]) / (q[1] - p[1]);
-                let at = p[0] + t * (q[0] - p[0]);
-                if at.is_finite() {
-                    spans.push(at);
+    let clip_key = (clip.as_ptr() as usize, clip.len());
+    if cache.clip != Some(clip_key) {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for p in clip {
+            x0 = x0.min(p[0]);
+            y0 = y0.min(p[1]);
+            x1 = x1.max(p[0]);
+            y1 = y1.max(p[1]);
+        }
+        cache.clip = Some(clip_key);
+        cache.bounds = (x0, y0, x1, y1);
+        cache.box_key = (0, 0, 0);
+        cache.rows.clear();
+        cache.rows_bytes = 0;
+    }
+    let box_key = (y.to_bits(), h.to_bits(), ph as u32);
+    if cache.box_key != box_key || cache.rows.len() != ph {
+        // Charge every row's edge tests before scanning any of them.
+        let cost = ph as u64 * clip.len() as u64;
+        if cost > cache.work {
+            mask_picture_to_bounds(rgba, pw, ph, (x, y, w, h), cache.bounds);
+            return;
+        }
+        cache.work -= cost;
+        cache.box_key = box_key;
+        cache.rows.clear();
+        cache.rows_bytes = 0;
+        let mut keep = true;
+        for row in 0..ph {
+            let spans = polygon_spans(clip, y + (row as f32 + 0.5) / ph as f32 * h);
+            mask_row(&mut rgba[row * pw * 4..(row + 1) * pw * 4], &spans, pw, x, w);
+            if keep {
+                cache.rows_bytes += spans.len() * std::mem::size_of::<f32>();
+                if cache.rows_bytes <= MAX_MASK_SCANLINE_BYTES {
+                    cache.rows.push(spans);
+                } else {
+                    cache.rows.clear();
+                    cache.rows_bytes = 0;
+                    keep = false;
                 }
             }
         }
-        spans.sort_by(f32::total_cmp);
-        let base = row * pw * 4;
-        let mut crossings = 0;
-        for col in 0..pw {
-            let scan_x = x + (col as f32 + 0.5) / pw as f32 * w;
-            while crossings < spans.len() && spans[crossings] <= scan_x {
-                crossings += 1;
-            }
-            if crossings % 2 == 0 {
-                rgba[base + col * 4 + 3] = 0;
-            }
+        if cache.rows.len() != ph {
+            // An incomplete row cache cannot be reused: make the next tile scan its rows again.
+            cache.box_key = (0, 0, 0);
+            cache.rows.clear();
+            cache.rows_bytes = 0;
         }
+        return;
+    }
+    // Side-by-side tiles of one fill share the clip and y box: reuse their scanline crossings.
+    for row in 0..ph {
+        mask_row(&mut rgba[row * pw * 4..(row + 1) * pw * 4], &cache.rows[row], pw, x, w);
     }
 }
 
@@ -1143,6 +1258,47 @@ mod image_tests {
         let text = String::from_utf8_lossy(&render(&[covered])).into_owned();
         assert_eq!(text.matches("/Subtype /Image").count(), 1, "no pixel loses opacity: {text}");
         assert!(!text.contains("/SMask"), "{text}");
+    }
+
+    #[test]
+    fn side_by_side_picture_tiles_share_one_polygon_scan() {
+        let clip = vec![[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]];
+        let mut cache = MaskCache::default();
+        let mut left = vec![255u8; 10 * 10 * 4];
+        mask_picture_to_polygon(&mut left, 10, 10, (0.0, 0.0, 10.0, 10.0), &clip, &mut cache);
+        let spent = MAX_MASK_WORK - cache.work;
+        assert_eq!(spent, 10 * 3, "one tile scans every polygon edge once per row");
+        assert_eq!(cache.rows.len(), 10, "the tile's scanlines are retained for reuse");
+        assert_eq!(left[3], 255, "the top-left pixel is inside the triangle");
+        assert_eq!(left[(9 * 10 + 9) * 4 + 3], 0, "the bottom-right pixel is outside the triangle");
+        for k in 1..256 {
+            let mut tile = vec![255u8; 10 * 10 * 4];
+            mask_picture_to_polygon(&mut tile, 10, 10, (k as f32 * 10.0, 0.0, 10.0, 10.0), &clip, &mut cache);
+            assert_eq!(MAX_MASK_WORK - cache.work, spent, "tile {k} reuses the scanlines without scanning edges again");
+            assert!(tile.as_chunks::<4>().0.iter().all(|p| p[3] == 0), "tile {k} lies outside the triangle");
+        }
+    }
+
+    #[test]
+    fn polygon_mask_falls_back_to_bounds_when_the_work_allowance_is_spent() {
+        let clip = vec![[2.0, 2.0], [8.0, 2.0], [2.0, 8.0]];
+        let mut exact = vec![255u8; 10 * 10 * 4];
+        let mut exact_cache = MaskCache::default();
+        mask_picture_to_polygon(&mut exact, 10, 10, (0.0, 0.0, 10.0, 10.0), &clip, &mut exact_cache);
+        assert_eq!(exact_cache.work, MAX_MASK_WORK - 30, "ten rows test three edges each");
+        assert_eq!(exact[(7 * 10 + 7) * 4 + 3], 0, "the exact mask clears a point inside the bounds but outside the triangle");
+        assert_eq!(exact[(2 * 10 + 2) * 4 + 3], 255, "the exact mask keeps a point inside the triangle");
+        let mut bounded = vec![255u8; 10 * 10 * 4];
+        let mut spent = MaskCache { work: 1, ..Default::default() };
+        mask_picture_to_polygon(&mut bounded, 10, 10, (0.0, 0.0, 10.0, 10.0), &clip, &mut spent);
+        assert_eq!(spent.work, 1, "the fallback scans no polygon edges");
+        assert_eq!(bounded[3], 0, "a pixel outside the polygon bounds is cleared");
+        assert_eq!(bounded[(7 * 10 + 7) * 4 + 3], 255, "the bounded fallback keeps pixels inside the bounding box");
+        // A later tile with another y box cannot pay for an exact scan either, so the allowance holds.
+        let mut next = vec![255u8; 10 * 10 * 4];
+        mask_picture_to_polygon(&mut next, 10, 10, (0.0, 10.0, 10.0, 10.0), &clip, &mut spent);
+        assert_eq!(spent.work, 1, "aggregate work stays bounded across tiles");
+        assert!(next.as_chunks::<4>().0.iter().all(|p| p[3] == 0), "the next tile lies outside the polygon bounds");
     }
 
     #[test]

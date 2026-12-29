@@ -258,8 +258,13 @@ fn block(s: &Session, p: &Json) -> Result<RangeRef> {
 /// Rejects invalid formatting before a command mutates chart state or consumes undo history.
 /// Bounds on optional values and collection sizes also protect rendering and serialized output.
 fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&ChartFormat>) -> Result<()> {
-    if f.alt_title.as_ref().is_some_and(|title| title.chars().count() > 255)
-        || f.alt_description.as_ref().is_some_and(|description| description.chars().count() > 32_767)
+    // The XLSX reader keeps frame alt text up to file limits rather than these command limits, so
+    // an unchanged imported value stays editable; a new or changed over-limit value is rejected.
+    let alt_text_ok = |value: &Option<String>, stored: Option<&str>, limit: usize| {
+        value.as_deref().is_none_or(|text| text.chars().count() <= limit || stored == Some(text))
+    };
+    if !alt_text_ok(&f.alt_title, existing.and_then(|e| e.alt_title.as_deref()), 255)
+        || !alt_text_ok(&f.alt_description, existing.and_then(|e| e.alt_description.as_deref()), 32_767)
     {
         return Err(bad(cmd, "Alt text title is limited to 255 characters and description to 32767."));
     }
@@ -268,12 +273,36 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&Chart
     if f.alt_decorative {
         f.alt_description = None;
     }
-    // Reflection alpha endpoints are percentages (0–100), as the renderer and XLSX writer both
-    // assume; reject values the model cannot render instead of clamping them silently.
-    fn reflection_alpha_ok(effects: &gridcraft_model::ChartEffects) -> bool {
-        effects.reflection.as_ref().is_none_or(|r| r.start_alpha.is_none_or(|a| a <= 100) && r.end_alpha.is_none_or(|a| a <= 100))
+    // Effect lengths are non-negative finite points (blur, shadow blur/distance, glow and soft-edge
+    // radius, reflection blur/distance) or percentages (reflection positions and sizes): the
+    // renderer ignores invalid lengths and the XLSX writer omits them, so reject them here instead
+    // of storing effects that render and reopen differently. Reflection alpha endpoints are
+    // percentages (0–100), as the renderer and XLSX writer both assume.
+    fn length_ok(value: Option<f32>) -> bool {
+        value.is_none_or(|value| value.is_finite() && value >= 0.0)
     }
-    let effects_ok = |effects: &gridcraft_model::ChartEffects| reflection_alpha_ok(effects);
+    fn radius_ok(value: f32) -> bool {
+        value.is_finite() && value >= 0.0
+    }
+    fn effects_ok(effects: &gridcraft_model::ChartEffects) -> bool {
+        let shadow_ok = |shadow: &gridcraft_model::ChartShadow| length_ok(shadow.blur) && length_ok(shadow.distance);
+        let reflection_ok = |reflection: &gridcraft_model::ChartReflection| {
+            length_ok(reflection.blur)
+                && length_ok(reflection.distance)
+                && length_ok(reflection.start_pos)
+                && length_ok(reflection.end_pos)
+                && length_ok(reflection.size_x)
+                && length_ok(reflection.size_y)
+                && reflection.start_alpha.is_none_or(|alpha| alpha <= 100)
+                && reflection.end_alpha.is_none_or(|alpha| alpha <= 100)
+        };
+        effects.blur.as_ref().is_none_or(|blur| radius_ok(blur.radius))
+            && effects.outer_shadow.as_ref().is_none_or(shadow_ok)
+            && effects.inner_shadow.as_ref().is_none_or(shadow_ok)
+            && effects.glow.as_ref().is_none_or(|glow| length_ok(glow.radius))
+            && effects.soft_edge.as_ref().is_none_or(|edge| radius_ok(edge.radius))
+            && effects.reflection.as_ref().is_none_or(reflection_ok)
+    }
     let label_effects_ok = f.data_label_options.as_ref().is_none_or(|options| {
         effects_ok(&options.fill.effects)
             && effects_ok(&options.text.effects)
@@ -287,7 +316,7 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&Chart
         || !label_effects_ok
         || !series_effects_ok
     {
-        return Err(bad(cmd, "Reflection alpha must be between 0 and 100"));
+        return Err(bad(cmd, "Effect lengths must be finite and non-negative; reflection alpha must be between 0 and 100"));
     }
     // One opacity source per gradient stop: fold a stop's colour alpha into its percent alpha so
     // the renderer, the format pane and the XLSX writer agree.
@@ -600,6 +629,91 @@ mod tests {
             assert!(s.execute("chart.set", params).is_err());
             assert_eq!(s.active().unwrap().wb, before);
             assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+        }
+    }
+
+    #[test]
+    fn unchanged_imported_alt_text_does_not_block_unrelated_chart_edits() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Q", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+        // Simulate a chart imported from XLSX whose frame alt text exceeds the command limits.
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        let active = wb.active_sheet();
+        let imported = &mut wb.sheet_mut(active).unwrap().charts[0].format;
+        imported.alt_title = Some("t".repeat(256));
+        imported.alt_description = Some("d".repeat(32_768));
+        let current = s.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+        // An unrelated edit resubmits the complete format and succeeds, keeping the imported text.
+        let mut edited = current.clone();
+        edited.border_width = Some(1.0);
+        s.execute("chart.set", json!({"format": serde_json::to_value(&edited).unwrap()})).unwrap();
+        let after = s.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+        assert_eq!(after.alt_title, current.alt_title);
+        assert_eq!(after.alt_description, current.alt_description);
+        assert_eq!(after.border_width, Some(1.0));
+        // Changing either value to another over-limit string is still rejected.
+        let changes: [fn(&mut ChartFormat); 2] = [|f| f.alt_title = Some("u".repeat(256)), |f| f.alt_description = Some("e".repeat(32_768))];
+        for change in changes {
+            let mut replaced = after.clone();
+            change(&mut replaced);
+            assert!(s.execute("chart.set", json!({"format": serde_json::to_value(&replaced).unwrap()})).is_err());
+        }
+    }
+
+    #[test]
+    fn chart_effect_lengths_must_be_finite_and_non_negative() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Q", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+        let before = s.active().unwrap().wb.clone();
+        for effect in [
+            json!({"blur": {"radius": -1}}),
+            json!({"outer_shadow": {"blur": -0.5}}),
+            json!({"outer_shadow": {"distance": -1}}),
+            json!({"inner_shadow": {"blur": -1}}),
+            json!({"inner_shadow": {"distance": -1}}),
+            json!({"glow": {"radius": -1}}),
+            json!({"soft_edge": {"radius": -1}}),
+            json!({"reflection": {"blur": -1}}),
+            json!({"reflection": {"distance": -1}}),
+            json!({"reflection": {"start_pos": -1}}),
+            json!({"reflection": {"end_pos": -1}}),
+            json!({"reflection": {"size_x": -1}}),
+            json!({"reflection": {"size_y": -1}}),
+        ] {
+            let result = s.execute("chart.set", json!({"format": {"chart_area": {"effects": effect}}}));
+            assert!(result.is_err(), "{effect} must be rejected");
+            assert_eq!(s.active().unwrap().wb, before, "{effect} changed the workbook");
+        }
+        // Zero and positive lengths stay accepted.
+        s.execute(
+            "chart.set",
+            json!({"format": {"chart_area": {"effects": {
+                "blur": {"radius": 0},
+                "outer_shadow": {"blur": 0, "distance": 0},
+                "inner_shadow": {"blur": 2, "distance": 1.5},
+                "glow": {"radius": 3},
+                "soft_edge": {"radius": 0},
+                "reflection": {"blur": 1, "distance": 2, "start_pos": 0, "end_pos": 100, "size_x": 50, "size_y": 0}
+            }}}}),
+        )
+        .unwrap();
+        // Non-finite lengths are rejected even when they bypass JSON parsing.
+        let non_finite: [fn(&mut gridcraft_model::ChartEffects); 6] = [
+            |e| e.blur = Some(gridcraft_model::ChartBlur { radius: f32::INFINITY }),
+            |e| e.outer_shadow = Some(gridcraft_model::ChartShadow { blur: Some(f32::NAN), ..Default::default() }),
+            |e| e.inner_shadow = Some(gridcraft_model::ChartShadow { distance: Some(f32::NEG_INFINITY), ..Default::default() }),
+            |e| e.glow = Some(gridcraft_model::ChartGlow { radius: Some(f32::NAN), ..Default::default() }),
+            |e| e.soft_edge = Some(gridcraft_model::ChartSoftEdge { radius: f32::INFINITY }),
+            |e| e.reflection = Some(gridcraft_model::ChartReflection { size_x: Some(f32::NAN), ..Default::default() }),
+        ];
+        for mutate in non_finite {
+            let mut format = ChartFormat::default();
+            mutate(&mut format.chart_area.effects);
+            assert!(validate_chart_format("chart.set", &mut format, None).is_err());
         }
     }
 
