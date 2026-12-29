@@ -150,8 +150,9 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
                     (c, cell)
                 })
                 .collect();
-            let target = Arc::make_mut(&mut wb.sheets[ti]);
-            rebase_sheet_properties(target, os, ns);
+            let (sheets, styles) = (&mut wb.sheets, &mut wb.styles);
+            let target = Arc::make_mut(&mut sheets[ti]);
+            rebase_sheet_properties(target, os, ns, &new.styles, styles);
             target.name = ns.name.clone();
             for (c, cell) in changes {
                 match cell {
@@ -182,30 +183,55 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
         }
         // Reconcile the snapshot's sheet order with the peer's (inserts and moves), while
         // keeping sheets whose membership did not change and the rollback must restore.
-        let mut ordered: Vec<Arc<gridcraft_model::Sheet>> = Vec::new();
-        for ns in &new.sheets {
-            if let Some(sh) = wb.sheets.iter().find(|sh| sh.uid.get() == ns.uid.get()) {
-                ordered.push(sh.clone());
+        let remote_order: Vec<u64> = old.sheets.iter().map(|s| s.uid.get()).collect();
+        let new_order: Vec<u64> = new.sheets.iter().map(|s| s.uid.get()).collect();
+        if remote_order != new_order {
+            // Capture worksheet-scoped defined names by the sheet uid they belong to before
+            // reordering, so their indices can be remapped afterwards.
+            let scoped: Vec<(usize, u64)> =
+                wb.names.iter().enumerate().filter_map(|(i, n)| n.scope.and_then(|si| wb.sheets.get(si).map(|sh| (i, sh.uid.get())))).collect();
+            let mut ordered: Vec<Arc<gridcraft_model::Sheet>> = Vec::new();
+            for ns in &new.sheets {
+                if let Some(sh) = wb.sheets.iter().find(|sh| sh.uid.get() == ns.uid.get()) {
+                    ordered.push(sh.clone());
+                }
+            }
+            for sh in &wb.sheets {
+                if !ordered.iter().any(|o| o.uid.get() == sh.uid.get()) {
+                    ordered.push(sh.clone());
+                }
+            }
+            wb.sheets = ordered;
+            for (ni, uid) in scoped {
+                if let Some(pos) = wb.sheets.iter().position(|sh| sh.uid.get() == uid)
+                    && let Some(n) = wb.names.get_mut(ni)
+                {
+                    n.scope = Some(pos);
+                }
             }
         }
-        for sh in &wb.sheets {
-            if !ordered.iter().any(|o| o.uid.get() == sh.uid.get()) {
-                ordered.push(sh.clone());
-            }
-        }
-        wb.sheets = ordered;
         // A rollback snapshot must always keep a visible worksheet: if the peer's deletion
         // removed the snapshot's last visible sheet, bring in the current visible sheet.
         if !wb.sheets.iter().any(|s| s.visibility == gridcraft_model::Visibility::Visible)
             && let Some(ns) = new.sheets.iter().find(|n| n.visibility == gridcraft_model::Visibility::Visible)
         {
-            let mut sh = (**ns).clone();
-            let cells: Vec<(CellRef, gridcraft_model::Cell)> = sh.cells.iter().map(|(p, c)| (p, c.clone())).collect();
-            for (pos, mut cell) in cells {
-                cell.style = interned(&mut wb, new, &cell);
-                sh.cells.set(pos, cell);
+            if let Some(existing) = wb.sheets.iter_mut().find(|sh| sh.uid.get() == ns.uid.get()) {
+                Arc::make_mut(existing).visibility = gridcraft_model::Visibility::Visible;
+            } else {
+                let mut sh = (**ns).clone();
+                let cells: Vec<(CellRef, gridcraft_model::Cell)> = sh.cells.iter().map(|(p, c)| (p, c.clone())).collect();
+                for (pos, mut cell) in cells {
+                    cell.style = interned(&mut wb, new, &cell);
+                    sh.cells.set(pos, cell);
+                }
+                let mut cols = sh.cols;
+                remap_line_styles(&mut cols, &new.styles, &mut wb.styles);
+                sh.cols = cols;
+                let mut rows = sh.rows;
+                remap_line_styles(&mut rows, &new.styles, &mut wb.styles);
+                sh.rows = rows;
+                wb.sheets.push(Arc::new(sh));
             }
-            wb.sheets.push(Arc::new(sh));
         }
         if !wb.sheets.is_empty() {
             wb.active_sheet.set(wb.active_sheet.get().min(wb.sheets.len() - 1));
@@ -220,7 +246,56 @@ fn rebase_open_groups(groups: &mut [OpenGroup], doc: u64, old: &Arc<Workbook>, n
 
 /// Three-way merges sheet properties from `os`→`ns` into the rollback snapshot `target`, keeping
 /// properties the group changed from `old` locally.
-fn rebase_sheet_properties(target: &mut gridcraft_model::Sheet, os: &gridcraft_model::Sheet, ns: &gridcraft_model::Sheet) {
+fn remap_line_styles(
+    lines: &mut std::collections::BTreeMap<u32, gridcraft_model::LineInfo>,
+    from: &gridcraft_model::StyleTable,
+    to: &mut gridcraft_model::StyleTable,
+) {
+    for li in lines.values_mut() {
+        if let Some(id) = li.style {
+            let st = from.get(id).clone();
+            li.style = Some(to.intern(st));
+        }
+    }
+}
+
+/// Merges `old`→`new` line-map changes into `target` entry by entry, keeping local changes.
+fn merge_line_map(
+    target: &mut std::collections::BTreeMap<u32, gridcraft_model::LineInfo>,
+    os: &std::collections::BTreeMap<u32, gridcraft_model::LineInfo>,
+    ns: &std::collections::BTreeMap<u32, gridcraft_model::LineInfo>,
+    from: &gridcraft_model::StyleTable,
+    to: &mut gridcraft_model::StyleTable,
+) {
+    for (k, nv) in ns {
+        let apply = match os.get(k) {
+            None => !target.contains_key(k),
+            Some(ov) if ov != nv => target.get(k) == Some(ov),
+            _ => false,
+        };
+        if apply {
+            let mut v = *nv;
+            if let Some(id) = v.style {
+                let st = from.get(id).clone();
+                v.style = Some(to.intern(st));
+            }
+            target.insert(*k, v);
+        }
+    }
+    for (k, ov) in os {
+        if !ns.contains_key(k) && target.get(k) == Some(ov) {
+            target.remove(k);
+        }
+    }
+}
+
+fn rebase_sheet_properties(
+    target: &mut gridcraft_model::Sheet,
+    os: &gridcraft_model::Sheet,
+    ns: &gridcraft_model::Sheet,
+    from: &gridcraft_model::StyleTable,
+    to: &mut gridcraft_model::StyleTable,
+) {
     macro_rules! merge_prop {
         ($f:ident) => {
             if os.$f != ns.$f && target.$f == os.$f {
@@ -248,8 +323,8 @@ fn rebase_sheet_properties(target: &mut gridcraft_model::Sheet, os: &gridcraft_m
     merge_prop!(view_top_left);
     merge_prop!(merges);
     merge_prop!(protection);
-    merge_prop!(cols);
-    merge_prop!(rows);
+    merge_line_map(&mut target.cols, &os.cols, &ns.cols, from, to);
+    merge_line_map(&mut target.rows, &os.rows, &ns.rows, from, to);
 }
 
 /// Applies only the remote chat changes between `old` and `new` to a rollback snapshot, preserving

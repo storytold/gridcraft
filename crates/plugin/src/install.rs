@@ -203,6 +203,10 @@ pub fn zip_manifest(zip_bytes: &[u8]) -> Result<Manifest, String> {
 /// Unpacks the plugin in a zip into `root/<id>/`, leaving any replaced installation in a backup
 /// folder. The caller restores the backup if loading the new files fails.
 pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option<PathBuf>, String), String> {
+    unpack_keep_old_with_source(zip_bytes, root, None)
+}
+
+fn unpack_keep_old_with_source(zip_bytes: &[u8], root: &Path, source: Option<&Json>) -> Result<(PathBuf, Option<PathBuf>, String), String> {
     let (mut zip, manifest, prefix) = open_zip(zip_bytes)?;
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let staging = root.join(format!(".installing-{}-{}", manifest.id, std::process::id()));
@@ -217,6 +221,9 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
         let Ok(rel) = path.strip_prefix(&prefix) else { continue };
         if rel.as_os_str().is_empty() || f.is_symlink() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
             continue;
+        }
+        if rel == std::path::Path::new(SOURCE_FILE) {
+            return Err(format!("the plugin archive contains reserved `{SOURCE_FILE}`"));
         }
         let key = rel.to_string_lossy().to_ascii_lowercase();
         if !outputs.insert(rel.to_path_buf()) || !folded.insert(key) {
@@ -260,6 +267,10 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
     if let Err(e) = unpacked {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
+    }
+    if let Some(source) = source {
+        let bytes = serde_json::to_vec_pretty(source).map_err(|e| e.to_string())?;
+        std::fs::write(staging.join(SOURCE_FILE), bytes).map_err(|e| format!("{SOURCE_FILE}: {e}"))?;
     }
     // Swap it in for an earlier install of the same plugin, but keep the old files until the
     // caller says the replacement loaded. The lock covers the move/publish window so discovery
@@ -391,16 +402,19 @@ pub struct Fetched {
 impl Fetched {
     /// Unpacks it into `root/<id>/` (replacing an earlier install) and records where it came from.
     pub fn unpack(&self, root: &Path) -> Result<PathBuf, String> {
-        let dir = unpack(&self.bytes, root)?;
-        let _ = std::fs::write(dir.join(SOURCE_FILE), serde_json::to_vec_pretty(&self.source).unwrap_or_default());
+        let (dir, old, _token) = unpack_keep_old_with_source(&self.bytes, root, Some(&self.source))?;
+        if let Some(old) = old {
+            let _ = std::fs::remove_dir_all(old);
+            if let Some(id) = dir.file_name().and_then(|n| n.to_str()) {
+                crate::release_install_lease(root, id);
+            }
+        }
         Ok(dir)
     }
 
     /// [`Fetched::unpack`] with the replaced installation kept until the caller commits it.
     pub fn unpack_keep_old(&self, root: &Path) -> Result<(PathBuf, Option<PathBuf>, String), String> {
-        let (dir, old, token) = unpack_keep_old(&self.bytes, root)?;
-        let _ = std::fs::write(dir.join(SOURCE_FILE), serde_json::to_vec_pretty(&self.source).unwrap_or_default());
-        Ok((dir, old, token))
+        unpack_keep_old_with_source(&self.bytes, root, Some(&self.source))
     }
 }
 

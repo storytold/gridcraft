@@ -566,12 +566,20 @@ fn record_macro(s: &mut Session, p: &Json) -> Result<Json> {
         .map(|(id, p)| json!({"command": id, "params": p}))
         .collect();
     // Save into the workbook where recording started, even if the person switched windows since.
+    let was_active = s.active().map(|d| d.uid) == s.recording_doc;
+    let mut before_target = None;
     let guard = match s.recording_doc {
         Some(uid) => {
-            if !s.documents().iter().any(|d| d.uid == uid) {
+            let Some(doc) = s.documents().iter().find(|d| d.uid == uid) else {
                 s.recording = None;
                 s.recording_doc = None;
                 return Err(bad(ID, "the workbook where recording started was closed; the recording was discarded"));
+            };
+            if !was_active {
+                before_target = Some((doc.wb.clone(), doc.selection.clone()));
+            }
+            if s.macro_debug.as_ref().is_some_and(|m| m.locks(uid) && !m.stepping()) {
+                return Err(bad(ID, "that workbook is paused in the macro debugger; finish or stop the debugger, then stop recording"));
             }
             s.enter_target(crate::windows::Target::Doc(uid)).map_err(|e| bad(ID, e.to_string()))?
         }
@@ -594,6 +602,18 @@ fn record_macro(s: &mut Session, p: &Json) -> Result<Json> {
         call(s, ID, &plugin, "macros/saveModule", json!({"name": module, "source": format!("{before}{source}")}))?;
         Ok(json!({"recording": false, "module": module, "source": source, "steps": steps.len()}))
     })();
+    if result.is_ok()
+        && let (Some(uid), Some((wb_before, sel_before))) = (s.recording_doc, before_target)
+        && !s.in_group(uid)
+        && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
+        && !std::sync::Arc::ptr_eq(&d.wb, &wb_before)
+    {
+        // The command captured the previously active workbook for history; the recording target
+        // still needs its own undo step for the saved module.
+        crate::push_entry(&mut d.undo, "Record Macro".into(), wb_before, &d.wb, sel_before);
+        d.redo.clear();
+        d.revision += 1;
+    }
     s.leave_target(guard);
     if result.is_ok() {
         s.recording = None;

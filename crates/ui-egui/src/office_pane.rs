@@ -604,15 +604,6 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
         return;
     }
-    if app.office.open.is_empty() {
-        return;
-    }
-    if let Some(msg) = app.services.office.as_ref().and_then(|h| h.unavailable()) {
-        if app.message.as_ref().is_none_or(|(_, m)| m != &msg) {
-            app.alert(msg);
-        }
-        return;
-    }
     // Plugins that were unloaded or turned off take their panes with them.
     let gone: Vec<usize> = app
         .office
@@ -643,6 +634,14 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         app.office.ready.remove(&k);
         app.office.calls.retain(|c| c.key != k);
         app.office.function_pages.retain(|(fk, _, _, _)| *fk != k);
+    }
+    if !app.office.open.is_empty()
+        && let Some(msg) = app.services.office.as_ref().and_then(|h| h.unavailable())
+    {
+        if app.message.as_ref().is_none_or(|(_, m)| m != &msg) {
+            app.alert(msg);
+        }
+        return;
     }
     let covered = app.backstage.is_some()
         || app.dialog.is_some()

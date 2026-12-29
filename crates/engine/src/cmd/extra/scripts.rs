@@ -3,6 +3,7 @@ use super::{EngineError, Json, Result, SCRIPTS_NAME, Session, Workbook, bad, boo
 pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "stop").unwrap_or(false) || s.recording.is_some() {
         let Some(start) = s.recording.take() else { return Ok(json!({"recording": false})) };
+        s.recording_doc = None;
         let cmds: Vec<Json> = s
             .journal
             .iter()
@@ -15,6 +16,7 @@ pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"recording": false, "saved": name, "steps": cmds.len()}));
     }
     s.recording = Some(s.journal.len());
+    s.recording_doc = s.active().map(|d| d.uid);
     Ok(json!({"recording": true}))
 }
 

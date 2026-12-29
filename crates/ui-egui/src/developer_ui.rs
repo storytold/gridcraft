@@ -164,7 +164,8 @@ fn macro_label(m: &Json) -> String {
 
 /// Whether the active workbook has unsaved module text in its open or parked editor.
 fn editor_has_drafts(app: &SheetApp) -> bool {
-    app.session.active().is_some_and(|d| workbook_has_drafts(app, d.uid))
+    let uid = app.session.recording_doc.or_else(|| app.session.active().map(|d| d.uid));
+    uid.is_some_and(|uid| workbook_has_drafts(app, uid))
 }
 
 /// Whether any Developer window is open.
@@ -775,9 +776,9 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
     // Module edits run through `app.run` (after the window closure) so queued host requests are
     // drained even when the edit succeeds.
     enum DevAct {
-        Save { params: Json, source: String },
+        Save { params: Json, source: String, module: String },
         Insert { params: Json, name: String, source: String },
-        Delete(Json),
+        Delete { params: Json, module: String },
     }
     let mut action: Option<DevAct> = None;
     egui::Window::new(title)
@@ -791,7 +792,7 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 if ui.add_enabled(e.dirty && bound, egui::Button::new(&save)).on_hover_text(&save_hint).clicked() {
                     let name = e.modules.get(e.current).map(|module| module.name.clone()).unwrap_or_else(|| "Module1".into());
                     let params = plugin_params(json!({"name": name, "source": e.text.clone()}), e.plugin.as_deref());
-                    action = Some(DevAct::Save { params, source: e.text.clone() });
+                    action = Some(DevAct::Save { params, source: e.text.clone(), module: name });
                 }
                 if ui.button(&run_macro).clicked() {
                     open_macros(app);
@@ -810,8 +811,8 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 if ui.add_enabled(standard && bound, egui::Button::new(&remove_module)).clicked()
                     && let Some(name) = e.modules.get(e.current).map(|m| m.name.clone())
                 {
-                    let params = plugin_params(json!({"name": name}), e.plugin.as_deref());
-                    action = Some(DevAct::Delete(params));
+                    let params = plugin_params(json!({"name": name.clone()}), e.plugin.as_deref());
+                    action = Some(DevAct::Delete { params, module: name });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.weak(language());
@@ -858,13 +859,21 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
         });
     if let Some(act) = action {
         match act {
-            DevAct::Save { params, source } => match app.run("developer.saveModule", params) {
+            DevAct::Save { params, source, module } => match app.run("developer.saveModule", params) {
                 Ok(_) => {
-                    if let Some(m) = e.modules.get_mut(e.current) {
-                        m.source = source;
-                        m.dirty = false;
+                    if let Some(idx) = e.modules.iter().position(|m| m.name == module) {
+                        if e.current == idx {
+                            let unchanged = e.text == source;
+                            if let Some(m) = e.modules.get_mut(idx) {
+                                m.source = source;
+                                m.dirty = !unchanged;
+                            }
+                            e.dirty = !unchanged;
+                        } else if let Some(m) = e.modules.get_mut(idx) {
+                            m.source = source;
+                            m.dirty = false;
+                        }
                     }
-                    e.dirty = false;
                     e.error = None;
                 }
                 Err(err) => e.error = Some(err),
@@ -877,12 +886,14 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 Err(err) => e.error = Some(err),
             },
-            DevAct::Delete(params) => match app.run("developer.deleteModule", params) {
+            DevAct::Delete { params, module } => match app.run("developer.deleteModule", params) {
                 Ok(_) => {
-                    e.modules.remove(e.current);
-                    e.current = 0;
-                    e.text = e.modules.first().map(|m| m.source.clone()).unwrap_or_default();
-                    e.dirty = e.modules.first().is_some_and(|m| m.dirty);
+                    if let Some(idx) = e.modules.iter().position(|m| m.name == module) {
+                        e.modules.remove(idx);
+                        e.current = e.current.min(e.modules.len().saturating_sub(1));
+                        e.text = e.modules.get(e.current).map(|m| m.source.clone()).unwrap_or_default();
+                        e.dirty = e.modules.get(e.current).is_some_and(|m| m.dirty);
+                    }
                     e.error = None;
                 }
                 Err(err) => e.error = Some(err),

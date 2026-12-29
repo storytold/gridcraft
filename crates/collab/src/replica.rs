@@ -1571,11 +1571,19 @@ impl Replica {
         self.validate_metadata(update)?;
         // An update from a client whose own clocks are in sync can still depend on another
         // client's missing blocks; Yrs keeps those in its own pending store, outside `held`.
-        // A repair update (one overlapping blocks we already have, e.g. a full sync or the
-        // missing predecessor) must be allowed through even when the pending store is full.
+        // A repair update must cover every client we already have blocks for (from an overlapping
+        // earlier clock up to at least our clock), e.g. a full sync or the missing predecessor.
+        // A single-client update that merely overlaps one known clock is not a repair.
         let have = self.doc.transact().state_vector();
-        let repairs = u.state_vector_lower().iter().any(|(c, clock)| have.get(c) > *clock);
-        if self.doc.transact().has_missing_updates() && self.pending_bytes.saturating_add(update.len()) > MAX_HELD_BYTES && !repairs {
+        let lower = u.state_vector_lower();
+        let upper = u.state_vector();
+        let known: Vec<(yrs::ClientID, u32)> = have.iter().filter(|(_, clock)| **clock > 0).map(|(c, clk)| (*c, *clk)).collect();
+        let repairs = !known.is_empty() && known.iter().all(|(c, clock)| lower.get(c) < *clock && upper.get(c) >= *clock);
+        let hard_limit = MAX_HELD_BYTES.saturating_mul(2);
+        if self.doc.transact().has_missing_updates()
+            && (self.pending_bytes.saturating_add(update.len()) > hard_limit
+                || (self.pending_bytes.saturating_add(update.len()) > MAX_HELD_BYTES && !repairs))
+        {
             self.repair.merge(end_clocks(update));
             return Err(CollabError::TooLarge { size: update.len(), limit: MAX_HELD_BYTES });
         }

@@ -160,6 +160,9 @@ fn main() -> ExitCode {
         let _ = gridcraft_engine::plugin::events::wait_idle(std::time::Duration::from_secs(35));
     }
     let pending = gridcraft_engine::plugin::events::pending();
+    if let Err(e) = &r {
+        eprintln!("gridcraft-cli: {e}");
+    }
     if pending > 0 {
         eprintln!("gridcraft-cli: {pending} plugin event(s) were not delivered before the deadline");
         return ExitCode::FAILURE;
@@ -167,13 +170,7 @@ fn main() -> ExitCode {
     if let Some(code) = check_code {
         return code;
     }
-    match r {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("gridcraft-cli: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    if r.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 // ---------------------------------------------------------------- argument parsing

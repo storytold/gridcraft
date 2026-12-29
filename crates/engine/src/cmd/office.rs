@@ -692,6 +692,7 @@ fn check_size(r: RangeRef) -> R<()> {
 
 fn read_rows(s: &mut Session, sheet: usize, r: RangeRef, how: Json) -> R<Json> {
     check_size(r)?;
+    let pad = if how.get("formatted").and_then(Json::as_bool) == Some(true) { Json::String(String::new()) } else { Json::Null };
     let mut params = json!({"range": address(s, sheet, r)});
     if let (Some(p), Json::Object(extra)) = (params.as_object_mut(), how) {
         p.extend(extra);
@@ -707,7 +708,7 @@ fn read_rows(s: &mut Session, sheet: usize, r: RangeRef, how: Json) -> R<Json> {
     {
         // `sheet.read` clips full rows/columns to the used range; Excel's Office.js returns the
         // requested grid with empty cells where nothing is stored.
-        let mut full = vec![vec![Json::Null; r.width() as usize]; r.height() as usize];
+        let mut full = vec![vec![pad.clone(); r.width() as usize]; r.height() as usize];
         for (ri, row) in data.iter().enumerate() {
             let Json::Array(cols) = row else { continue };
             for (ci, v) in cols.iter().enumerate() {

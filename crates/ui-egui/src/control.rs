@@ -343,6 +343,9 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
     if method.starts_with("office.")
         && let Some(out) = office_control(app, method, p)
     {
+        if matches!(out, Outcome::Done(_)) {
+            ctx.request_repaint();
+        }
         return out;
     }
     let out = match method {

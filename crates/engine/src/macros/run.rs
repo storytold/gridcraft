@@ -1062,6 +1062,7 @@ struct Saved {
     /// of the person's is evicted, and the length puts back exactly what was there.
     journal: usize,
     recording: Option<usize>,
+    recording_doc: Option<u64>,
     ui_requests: usize,
     format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
     last_find: Option<Json>,
@@ -1091,6 +1092,7 @@ impl Saved {
             mode: s.mode,
             journal: s.journal.len(),
             recording: s.recording,
+            recording_doc: s.recording_doc,
             ui_requests: s.ui_requests.len(),
             format_painter: s.format_painter.clone(),
             last_find: s.last_find.clone(),
@@ -1125,6 +1127,7 @@ impl Saved {
         s.mode = self.mode;
         s.truncate_journal(self.journal);
         s.recording = self.recording;
+        s.recording_doc = self.recording_doc;
         s.journal_paused = s.journal_paused.saturating_sub(1);
         s.ui_requests.truncate(self.ui_requests);
         s.format_painter = self.format_painter;
