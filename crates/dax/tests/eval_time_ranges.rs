@@ -364,6 +364,14 @@ fn previous_month_overrides_the_month_slicer_through_a_filter_wrapper() {
 }
 
 #[test]
+fn previous_month_overrides_the_month_slicer_through_a_topn_wrapper() {
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = eval_with("CALCULATE(COUNTROWS('Date'), TOPN(1, PREVIOUSMONTH('Date'[Date]), 'Date'[Date]))", filters);
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "TOPN-wrapped date table must override the Month slicer, got {count:?}");
+}
+
+#[test]
 fn previous_month_overrides_a_month_slicer_on_a_standalone_calendar() {
     let mut model = model();
     model.relationships.clear();

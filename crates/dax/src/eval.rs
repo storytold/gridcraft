@@ -3505,9 +3505,11 @@ fn contains_time_intelligence(expr: &BoundExpr) -> bool {
             // Only the table-producing position of wrappers counts (for example
             // `FILTER(PREVIOUSMONTH(Date[Date]), TRUE())`): a date call inside a FILTER predicate
             // is a scalar expression and must not turn the whole table filter into a date
-            // override that drops inherited filters on other columns.
+            // override that drops inherited filters on other columns. `TOPN` takes its source
+            // table as the second argument (after the row count).
+            let table_argument = if name == "TOPN" { args.get(1) } else { args.first() };
             (spec.category == crate::functions::FunctionCategory::TimeIntelligence && date_window)
-                || args.first().is_some_and(contains_time_intelligence)
+                || table_argument.is_some_and(contains_time_intelligence)
         }
         BoundExpr::VarReturn { body, .. } => contains_time_intelligence(body),
         _ => false,
