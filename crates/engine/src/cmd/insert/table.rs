@@ -1,6 +1,6 @@
 use super::{
-    Axis, Cell, CellRef, Edit, EngineError, Formula, Json, MAX_ROWS, RangeRef, Result, Session, Sheet, Style, Table, TableColumn, TotalsFn, bad,
-    block, bool_param, edit, json, rewrite, shift_cell_features, str_param, target_range, target_sheet, with,
+    Axis, Cell, CellRef, Edit, EngineError, Formula, Json, MAX_ROWS, RangeRef, Result, Session, Sheet, Style, Table, TableColumn, TotalsFn, Workbook,
+    bad, block, bool_param, edit, json, rewrite, shift_cell_features, str_param, target_range, target_sheet, with,
 };
 
 #[cfg(test)]
@@ -202,6 +202,7 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
                         }
                     }
                     write_totals(sh, ti);
+                    totals_formats(&mut cx.wb, si, ti, None);
                     cx.structural = true;
                 }
             }
@@ -219,6 +220,35 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
         }
         Ok(Json::Null)
     })
+}
+
+/// Gives a total the number format of its column when it has none of its own and is an amount of
+/// the same kind: not a count, nor a variance. `only` is the column to look at, all of them
+/// without one.
+fn totals_formats(wb: &mut Workbook, si: usize, ti: usize, only: Option<usize>) {
+    let Some(sh) = wb.sheet(si) else { return };
+    let Some(t) = sh.tables.get(ti).filter(|t| t.totals_row) else { return };
+    let first = t.range.start.row + u32::from(t.header_row);
+    let mut found = vec![];
+    for (i, col) in t.columns.iter().enumerate().filter(|(i, _)| only.is_none_or(|o| o == *i)) {
+        if !matches!(col.totals, TotalsFn::Sum | TotalsFn::Average | TotalsFn::Max | TotalsFn::Min | TotalsFn::StdDev) || first >= t.range.end.row {
+            continue;
+        }
+        let x = t.range.start.col + i as u32;
+        let total = CellRef::new(t.range.end.row, x);
+        let format = |c: CellRef| &wb.styles.get(sh.style_id(c)).num_fmt;
+        // The row above, the last of the data.
+        let above = format(CellRef::new(t.range.end.row - 1, x));
+        if format(total).as_str() == "General" && above.as_str() != "General" {
+            found.push((total, sh.style_id(total), above.clone()));
+        }
+    }
+    for (c, style, format) in found {
+        let style = wb.styles.derive(style, |s| s.num_fmt = format);
+        if let Some(sh) = wb.sheet_mut(si) {
+            sh.set_style(c, style);
+        }
+    }
 }
 
 /// Writes the totals row cells (labels and SUBTOTAL formulas).
@@ -265,8 +295,9 @@ pub(super) fn table_total_fn(s: &mut Session, p: &Json) -> Result<Json> {
             && let Some(c) = t.columns.get_mut(i)
         {
             c.totals = f;
+            write_totals(sh, ti);
+            totals_formats(&mut cx.wb, si, ti, Some(i));
         }
-        write_totals(sh, ti);
         cx.structural = true;
         Ok(Json::Null)
     })
