@@ -297,8 +297,12 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     // no fill), which Excel writes for text effects and never for a plain box. A plain rectangle
     // with a no-warp warp and 3-D format stays a rectangle.
     let no_warp = prst == "rect" && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
+    // A run outline alone is not WordArt evidence: an ordinary filled rectangle with `textNoShape`,
+    // `a:sp3d` and an authored run outline stays a rectangle. Excel's text effects have no shape
+    // fill and this writer names every WordArt, so `none_fill` and `named_wordart` cover both
+    // supported producers.
     let word_art = prst == "rect"
-        && ((no_warp && (tx_box_attr == Some(true) || none_fill || named_wordart || (sp.child("sp3d").is_some() && text_effect)))
+        && ((no_warp && (tx_box_attr == Some(true) || none_fill || named_wordart))
             // Excel's warp-less text effects: a run outline alone cannot tell a text box from
             // WordArt; Excel names the object, and this writer does too, so the display name is
             // the evidence. An ordinary outlined text box keeps its TextBox kind.

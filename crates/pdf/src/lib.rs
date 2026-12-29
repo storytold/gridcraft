@@ -1009,6 +1009,17 @@ impl Page {
         if text.is_empty() || !width.is_finite() || width <= 0.0 {
             return;
         }
+        if arabic::shaping(font, text).shaped {
+            // Shaped text paints through Type 3 glyph procedures, which `1 Tr` does not turn
+            // into an outline. Use offset filled copies (artifact-marked) so the hollow letters
+            // still outline for shaped scripts; standard fonts keep the single stroke below.
+            let d = width / 2.0;
+            for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                let moved = Affine { linear: at.linear, origin: Point::new(at.origin.x + dx * d, at.origin.y + dy * d) };
+                self.text_transformed_artifact(moved, size, font, color, text, direction);
+            }
+            return;
+        }
         let mut s = String::new();
         self.set_stroke(&mut s, color, width, "", JOIN_ROUND);
         self.op(&s);

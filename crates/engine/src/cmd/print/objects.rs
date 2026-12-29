@@ -968,16 +968,28 @@ pub(super) fn painted_bounds(
 /// Rotates a card corner around `center` by the camera rotation, foreshortening the axes the
 /// camera turns away from (the shared extruder projects nothing itself).
 pub(super) fn rotate_card([px, py]: [f32; 2], [cx, cy]: [f32; 2], (rx, ry, rz): (f32, f32, f32)) -> [f32; 2] {
-    if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
-        return [px, py];
+    let m = rotate_card_linear(&gridcraft_model::Rotation3d { x: rx, y: ry, z: rz });
+    let (dx, dy) = (f64::from(px - cx), f64::from(py - cy));
+    [(f64::from(cx) + m[0] * dx + m[1] * dy) as f32, (f64::from(cy) + m[2] * dx + m[3] * dy) as f32]
+}
+
+const MIN_PROJECTION_DET: f64 = 0.01;
+
+/// Clamps the shear terms so the combined camera map stays non-singular, matching the canvas
+/// `wordart_glyphs::project`.
+fn bounded_shear(a: f64, d: f64, b: f64, c: f64) -> (f64, f64) {
+    let base = a * d;
+    let limit = base - MIN_PROJECTION_DET;
+    if limit <= 0.0 {
+        return (0.0, 0.0);
     }
-    let (_, cxr) = rx.to_radians().sin_cos();
-    let (_, cyr) = ry.to_radians().sin_cos();
-    let (sz, cz) = rz.to_radians().sin_cos();
-    let (sx, sy) = (px - cx, py - cy);
-    let (sx, sy) = (sx * cz - sy * sz, sx * sz + sy * cz);
-    let (sinx, siny) = (rx.to_radians().sin(), ry.to_radians().sin());
-    [cx + sx * cyr.abs().max(0.1) + sy * siny * 0.35, cy + sy * cxr.abs().max(0.1) - sx * sinx * 0.35]
+    let bc = b * c;
+    if bc > limit && bc > 0.0 {
+        let t = (limit / bc).max(0.0).sqrt();
+        (b * t, c * t)
+    } else {
+        (b, c)
+    }
 }
 
 /// The linear part `[l00, l01, l10, l11]` of [`rotate_card`]: rotation about the depth axis,
@@ -992,8 +1004,9 @@ fn rotate_card_linear(r: &gridcraft_model::Rotation3d) -> [f64; 4] {
     let (siny, cosy) = ry.to_radians().sin_cos();
     let (sinz, cosz) = rz.to_radians().sin_cos();
     let (sx, sy) = (cosy.abs().max(0.1), cosx.abs().max(0.1));
+    let (b, c) = bounded_shear(sx, sy, siny * 0.35, -sinx * 0.35);
     // S · R with S the scale/shear and R the z rotation, matching `rotate_card` point for point.
-    [sx * cosz + siny * 0.35 * sinz, -sx * sinz + siny * 0.35 * cosz, -sinx * 0.35 * cosz + sy * sinz, sinx * 0.35 * sinz + sy * cosz]
+    [sx * cosz + b * sinz, -sx * sinz + b * cosz, c * cosz + sy * sinz, c * sinz + sy * cosz]
 }
 
 /// A fill-less WordArt's letters extruded as a short stack of the same text (the PDF writer has

@@ -267,14 +267,37 @@ pub(crate) fn contains(contour: &[[f32; 2]], point: [f32; 2]) -> bool {
 /// side up, matching Excel's lon axis). The glyph outlines, the card outline and the front text
 /// all go through this function, so the parts cannot drift apart; rotations that would collapse
 /// the letters are clamped.
+/// Minimum determinant of the combined camera map, matching the diagonal clamp's non-collapse
+/// guarantee.
+const MIN_PROJECTION_DET: f64 = 0.01;
+
+/// Clamps the shear terms so the combined camera map stays non-singular: the diagonal clamps alone
+/// can be cancelled by opposite shear terms at e.g. `(70.71°, 289.29°, 0°)`.
+fn bounded_shear(a: f64, d: f64, b: f64, c: f64) -> (f64, f64) {
+    let base = a * d;
+    let limit = base - MIN_PROJECTION_DET;
+    if limit <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let bc = b * c;
+    if bc > limit && bc > 0.0 {
+        let t = (limit / bc).max(0.0).sqrt();
+        (b * t, c * t)
+    } else {
+        (b, c)
+    }
+}
+
 pub(crate) fn project([px, py]: [f64; 2], [cx, cy]: [f64; 2], (rx, ry, rz): (f32, f32, f32)) -> [f64; 2] {
     let (sx, sy) = (f64::from(rx).to_radians().sin(), f64::from(ry).to_radians().sin());
     let (_, cxr) = f64::from(rx).to_radians().sin_cos();
     let (_, cyr) = f64::from(ry).to_radians().sin_cos();
     let (sz, cz) = f64::from(rz).to_radians().sin_cos();
+    let (a, d) = (cyr.abs().max(0.1), cxr.abs().max(0.1));
+    let (b, c) = bounded_shear(a, d, sy * 0.35, -sx * 0.35);
     let (dx, dy) = (px - cx, py - cy);
     let (dx, dy) = (dx * cz - dy * sz, dx * sz + dy * cz);
-    [cx + dx * cyr.abs().max(0.1) + dy * sy * 0.35, cy + dy * cxr.abs().max(0.1) - dx * sx * 0.35]
+    [cx + dx * a + dy * b, cy + dx * c + dy * d]
 }
 
 /// Projects every contour around `center` through [`project`]. The shared extruder has no
@@ -488,6 +511,21 @@ mod tests {
         let inner = vec![[20.0, 20.0], [80.0, 20.0], [80.0, 80.0], [20.0, 80.0]];
         let shape = GlyphShape::classify(vec![outer, inner]).unwrap();
         assert_eq!(shape.hole, [false, true]);
+    }
+
+    #[test]
+    fn pathological_camera_angles_keep_a_minimum_area() {
+        let rot = (70.709_95, 289.290_04, 0.0);
+        let p0 = project([0.0, 0.0], [0.0, 0.0], rot);
+        let p1 = project([1.0, 0.0], [0.0, 0.0], rot);
+        let p2 = project([0.0, 1.0], [0.0, 0.0], rot);
+        let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+        assert!(area.abs() >= 0.009, "the combined projection must not collapse: area={area}");
+        let control = (12.0, 340.0, 0.0);
+        let c1 = project([1.0, 0.0], [0.0, 0.0], control);
+        let c2 = project([0.0, 1.0], [0.0, 0.0], control);
+        let carea = c1[0] * c2[1] - c2[0] * c1[1];
+        assert!(carea.abs() >= 0.009, "control area stays non-collapsed: {carea}");
     }
 
     #[test]

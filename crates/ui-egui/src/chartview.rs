@@ -412,7 +412,7 @@ fn paint_wordart_extrusion(
     for glyph in &shapes {
         for (i, contour) in glyph.contours.iter().enumerate() {
             let hole = glyph.hole.get(i).copied().unwrap_or(false);
-            if rotation.is_none() {
+            if rotation.is_none() && sp.rotation == 0.0 {
                 // The unprojected front text is clipped to the local frame; clip the extruded
                 // contours too, so glyphs below/outside the frame leave no side faces. The depth
                 // extrusion itself still extends outward from the clipped contour.
@@ -622,6 +622,17 @@ fn paint_textbox_3d(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     let rot = rot.map_or((0.0, 0.0, 0.0), |rot| (rot.x, rot.y, rot.z));
     rim.push(projected_frame(r, rot, Stroke::new(paint.stroke_w, paint.line)));
     rim
+}
+
+/// A WordArt card with an explicit frame line paints its border above the card faces; glyph-only
+/// WordArt (transparent fill with a text frame) and Auto/no_line shapes add no frame.
+fn wordart_card_frame(sp: &gridcraft_engine::model::Shape, r: Rect, fill: Color32, line: Color32, stroke_w: f32) -> Option<egui::Shape> {
+    let card = fill != Color32::TRANSPARENT || !sp.format.text_box_frame(sp.kind);
+    if !card || sp.format.no_line || matches!(sp.line, gridcraft_engine::model::Color::Auto) {
+        return None;
+    }
+    let rot = crate::chartview::camera_rotation(sp).map_or((0.0, 0.0, 0.0), |rot| (rot.x, rot.y, rot.z));
+    Some(projected_frame(r, rot, Stroke::new(stroke_w, line)))
 }
 
 /// A frame stroke for a camera-projected shape: the anchor corners through the same projection
@@ -860,6 +871,9 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
             ShapeKind::WordArt => {
                 if sp.format.three_d.is_some() {
                     rim = paint_wordart_extrusion(p, wb, sp, r, geo.z, fill, !editing);
+                    if let Some(frame) = wordart_card_frame(sp, r, fill, line, stroke_w) {
+                        rim.push(frame);
+                    }
                 }
             }
             ShapeKind::Rectangle | ShapeKind::TextBox => {

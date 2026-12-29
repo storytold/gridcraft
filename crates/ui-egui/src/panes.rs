@@ -22,11 +22,19 @@ fn wordart_draft(tag: &str, target: DraftTarget, side: Option<&str>) -> egui::Id
     }
 }
 
+/// The id holding the value the draft was based on, so an external update invalidates stale drafts.
+fn draft_base(id: egui::Id) -> egui::Id {
+    id.with("stored_base")
+}
+
 /// Drops a bevel side's width and height drafts without touching the other side.
 fn clear_bevel_drafts(ui: &mut Ui, target: DraftTarget, side: &'static str) {
     ui.data_mut(|d| {
-        d.remove::<f32>(wordart_draft("wordart_3d_bevel_w", target, Some(side)));
-        d.remove::<f32>(wordart_draft("wordart_3d_bevel_h", target, Some(side)));
+        for tag in ["wordart_3d_bevel_w", "wordart_3d_bevel_h"] {
+            let id = wordart_draft(tag, target, Some(side));
+            d.remove::<f32>(id);
+            d.remove::<f32>(draft_base(id));
+        }
     });
 }
 
@@ -36,9 +44,13 @@ fn clear_wordart_drafts(ui: &mut Ui, target: DraftTarget) {
         clear_bevel_drafts(ui, target, side);
     }
     ui.data_mut(|d| {
-        d.remove::<f32>(wordart_draft("wordart_3d_depth", target, None));
+        let depth = wordart_draft("wordart_3d_depth", target, None);
+        d.remove::<f32>(depth);
+        d.remove::<f32>(draft_base(depth));
         for key in ["wordart_3d_rx", "wordart_3d_ry", "wordart_3d_rz"] {
-            d.remove::<i32>(wordart_draft(key, target, None));
+            let id = wordart_draft(key, target, None);
+            d.remove::<i32>(id);
+            d.remove::<i32>(draft_base(id));
         }
     });
 }
@@ -676,8 +688,38 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
 
 /// A float DragValue whose edit lives in temp data while the interaction runs, returning the
 /// committed value once the drag stops or focus leaves so one drag is one command and one undo.
+fn fresh_draft_f32(ui: &mut Ui, draft: egui::Id, stored: f32) -> Option<f32> {
+    let (v, base) = ui.data_mut(|d| (d.get_temp::<f32>(draft), d.get_temp::<f32>(draft_base(draft))));
+    match (v, base) {
+        (Some(v), Some(base)) if base == stored => Some(v),
+        (Some(_), Some(_)) => {
+            ui.data_mut(|d| {
+                d.remove::<f32>(draft);
+                d.remove::<f32>(draft_base(draft));
+            });
+            None
+        }
+        _ => None,
+    }
+}
+
+fn fresh_draft_i32(ui: &mut Ui, draft: egui::Id, stored: i32) -> Option<i32> {
+    let (v, base) = ui.data_mut(|d| (d.get_temp::<i32>(draft), d.get_temp::<i32>(draft_base(draft))));
+    match (v, base) {
+        (Some(v), Some(base)) if base == stored => Some(v),
+        (Some(_), Some(_)) => {
+            ui.data_mut(|d| {
+                d.remove::<i32>(draft);
+                d.remove::<i32>(draft_base(draft));
+            });
+            None
+        }
+        _ => None,
+    }
+}
+
 fn drag_commit_f32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::RangeInclusive<f32>, prefix: String, suffix: &str) -> Option<f32> {
-    let mut v = ui.data_mut(|d| d.get_temp::<f32>(draft)).unwrap_or(stored);
+    let mut v = fresh_draft_f32(ui, draft, stored).unwrap_or(stored);
     let (lo, hi) = drag_range_f32(stored, &range);
     let resp = ui
         .push_id(("drag_value", draft), |ui| {
@@ -685,15 +727,24 @@ fn drag_commit_f32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::R
         })
         .inner;
     if resp.lost_focus() || resp.drag_stopped() {
-        ui.data_mut(|d| d.remove::<f32>(draft));
+        ui.data_mut(|d| {
+            d.remove::<f32>(draft);
+            d.remove::<f32>(draft_base(draft));
+        });
         if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_f32(v, stored, &range) }
     } else if resp.changed() && !resp.has_focus() && !resp.dragged() {
         // An accessibility value change arrives without focus; commit it immediately.
-        ui.data_mut(|d| d.remove::<f32>(draft));
+        ui.data_mut(|d| {
+            d.remove::<f32>(draft);
+            d.remove::<f32>(draft_base(draft));
+        });
         if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_f32(v, stored, &range) }
     } else {
         if resp.has_focus() || resp.dragged() {
-            ui.data_mut(|d| d.insert_temp(draft, v));
+            ui.data_mut(|d| {
+                d.insert_temp(draft, v);
+                d.insert_temp(draft_base(draft), stored);
+            });
         }
         None
     }
@@ -727,21 +778,30 @@ fn commit_i32(v: i32, stored: i32, range: &std::ops::RangeInclusive<i32>) -> Opt
 }
 
 fn drag_commit_i32(ui: &mut Ui, draft: egui::Id, stored: i32, range: std::ops::RangeInclusive<i32>, suffix: &str) -> Option<i32> {
-    let mut v = ui.data_mut(|d| d.get_temp::<i32>(draft)).unwrap_or(stored);
+    let mut v = fresh_draft_i32(ui, draft, stored).unwrap_or(stored);
     let (lo, hi) = drag_range_i32(stored, &range);
     let resp = ui
         .push_id(("drag_value", draft), |ui| ui.add(egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).suffix(suffix)))
         .inner;
     if resp.lost_focus() || resp.drag_stopped() {
-        ui.data_mut(|d| d.remove::<i32>(draft));
+        ui.data_mut(|d| {
+            d.remove::<i32>(draft);
+            d.remove::<i32>(draft_base(draft));
+        });
         if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_i32(v, stored, &range) }
     } else if resp.changed() && !resp.has_focus() && !resp.dragged() {
         // An accessibility value change arrives without focus; commit it immediately.
-        ui.data_mut(|d| d.remove::<i32>(draft));
+        ui.data_mut(|d| {
+            d.remove::<i32>(draft);
+            d.remove::<i32>(draft_base(draft));
+        });
         if crate::framework::escape_pressed(ui.ctx()) { None } else { commit_i32(v, stored, &range) }
     } else {
         if resp.has_focus() || resp.dragged() {
-            ui.data_mut(|d| d.insert_temp(draft, v));
+            ui.data_mut(|d| {
+                d.insert_temp(draft, v);
+                d.insert_temp(draft_base(draft), stored);
+            });
         }
         None
     }
@@ -851,6 +911,23 @@ mod tests {
         assert_eq!(value, 600.0, "the imported stored value is not clamped by focus or blur");
         assert_eq!(commit_f32(599.0, 600.0, &(0.0..=400.0)), Some(400.0), "an edit is clamped to the command limit");
         assert_eq!(commit_f32(600.0, 600.0, &(0.0..=400.0)), None, "an untouched imported value is preserved");
+    }
+
+    #[test]
+    fn a_stale_draft_is_invalidated_when_the_stored_value_changes() {
+        let ctx = egui::Context::default();
+        let draft = egui::Id::unique(("stale_draft_test", 1));
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.data_mut(|d| {
+                d.insert_temp(draft, 6.0f32);
+                d.insert_temp(draft_base(draft), 6.0f32);
+            });
+            assert_eq!(fresh_draft_f32(ui, draft, 6.0), Some(6.0), "a matching base keeps the draft");
+            assert_eq!(fresh_draft_f32(ui, draft, 10.0), None, "an external update discards the stale draft");
+            assert!(ui.data_mut(|d| d.get_temp::<f32>(draft)).is_none());
+            assert!(ui.data_mut(|d| d.get_temp::<f32>(draft_base(draft))).is_none());
+        });
+        out.textures_delta.clear();
     }
 
     #[test]
