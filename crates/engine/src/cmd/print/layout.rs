@@ -330,22 +330,33 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
     r
 }
 
+/// Grows the painted range with a sheet-pixel box.
+fn grow(sh: &Sheet, r: &mut Option<RangeRef>, x0: f64, y0: f64, x1: f64, y1: f64) {
+    let ar = RangeRef::new(CellRef::new(sh.row_at(y0), sh.col_at(x0)), CellRef::new(sh.row_at(y1.max(y0)), sh.col_at(x1.max(x0))));
+    *r = Some(r.map_or(ar, |u| u.union(&ar)));
+}
+
+/// Grows the painted range with an object's anchor box.
+fn grow_anchor(sh: &Sheet, r: &mut Option<RangeRef>, a: &Anchor) {
+    let x = sh.col_left(a.cell.col) + a.dx as f64;
+    let y = sh.row_top(a.cell.row) + a.dy as f64;
+    let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64), sh.col_at(x + a.width.max(0.0) as f64));
+    let ar = RangeRef::new(a.cell, end);
+    *r = Some(r.map_or(ar, |u| u.union(&ar)));
+}
+
+/// Grows the painted range with a flat (non-3-D) shape: its anchor and its measured text.
+fn grow_flat_shape(sh: &Sheet, r: &mut Option<RangeRef>, s: &gridcraft_model::Shape, rect: (f64, f64, f64, f64), k: f64, fit_to_page: bool) {
+    grow_anchor(sh, r, &s.anchor);
+    if let Some((x0, y0, x1, y1)) = flat_text_bounds(s, rect, k, fit_to_page, sh.right_to_left) {
+        grow(sh, r, x0, y0, x1, y1);
+    }
+}
+
 /// The painted bounds of every floating object (charts, pictures and shapes, including text
 /// overflow, projection and extrusion reach), without the sheet's data cells.
 fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
     let mut r: Option<RangeRef> = None;
-    fn grow(sh: &Sheet, r: &mut Option<RangeRef>, x0: f64, y0: f64, x1: f64, y1: f64) {
-        let ar = RangeRef::new(CellRef::new(sh.row_at(y0), sh.col_at(x0)), CellRef::new(sh.row_at(y1.max(y0)), sh.col_at(x1.max(x0))));
-        *r = Some(r.map_or(ar, |u| u.union(&ar)));
-    }
-
-    fn grow_anchor(sh: &Sheet, r: &mut Option<RangeRef>, a: &Anchor) {
-        let x = sh.col_left(a.cell.col) + a.dx as f64;
-        let y = sh.row_top(a.cell.row) + a.dy as f64;
-        let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64), sh.col_at(x + a.width.max(0.0) as f64));
-        let ar = RangeRef::new(a.cell, end);
-        *r = Some(r.map_or(ar, |u| u.union(&ar)));
-    }
     for c in &sh.charts {
         grow_anchor(sh, &mut r, &c.anchor);
     }
@@ -367,10 +378,7 @@ fn object_bounds(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             continue;
         }
         let Some(td) = &s.format.three_d else {
-            grow_anchor(sh, &mut r, &s.anchor);
-            if let Some((x0, y0, x1, y1)) = flat_text_bounds(s, (x, y, w, h), k, fit_to_page, sh.right_to_left) {
-                grow(sh, &mut r, x0, y0, x1, y1);
-            }
+            grow_flat_shape(sh, &mut r, s, (x, y, w, h), k, fit_to_page);
             continue;
         };
         // A projected zero-depth card without a bevel replaces the flat face: the anchor itself
