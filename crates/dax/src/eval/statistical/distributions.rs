@@ -172,7 +172,8 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             1.0
         } else if z <= 0.0 {
             // Interior with an underflowed normalized coordinate: I_z(a, b) ~ z^a / (a B(a, b)).
-            (alpha * log_z - alpha.ln() - ln_beta(alpha, beta)).exp().clamp(0.0, 1.0)
+            let scaled = alpha * log_z;
+            if scaled == f64::NEG_INFINITY { 0.0 } else { (scaled - alpha.ln() - ln_beta(alpha, beta)).exp().clamp(0.0, 1.0) }
         } else if alpha == 1.0 {
             let log_tail = beta * log_one_minus_z;
             if log_tail.is_nan() || log_tail > 0.0 {
@@ -217,37 +218,46 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
         if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_scale).exp() }
     } else {
-        let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() && z > 0.0 && z < 1.0 {
-            let (sum_hi, sum_lo) = two_sum(alpha, beta);
-            let sum = sum_hi + sum_lo;
-            let total_sum = sum;
-            // The displacement `z * sum - alpha` is `beta - (1 - z) * sum`: with a rounded
-            // coordinate the complementary one carries it exactly.
+        let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && z > 0.0 && z < 1.0 {
+            let big = alpha.max(beta);
+            let small = alpha.min(beta);
+            let ratio = small / big;
+            let ln_1pratio = ratio.ln_1p();
+            let ln_sum = big.ln() + ln_1pratio;
+            let inv_a = 1.0 / alpha;
+            let inv_b = 1.0 / beta;
+            let inv_sum = (1.0 / big) / (1.0 + ratio);
             let use_complement = complement_z > 0.0 && complement_z < 1.0 && z > 0.5;
-            let (coordinate, target, sign) = if use_complement { (complement_z, beta, -1.0) } else { (z, -alpha, 1.0) };
-            let product_hi = coordinate * sum_hi;
-            let product_lo = coordinate.mul_add(sum_hi, -product_hi);
-            let correction_hi = coordinate * sum_lo;
-            let correction_lo = coordinate.mul_add(sum_lo, -correction_hi);
-            let (product_hi, product_lo) = double_double_sum(product_hi, product_lo, correction_hi, correction_lo);
-            let (residual_hi, residual_lo) = double_double_sum(sign * product_hi, sign * product_lo, target, 0.0);
-            let displacement = (residual_hi + residual_lo) / total_sum;
             let (ln_z, ln_one_minus_z) = if use_complement { (log_z, log_one_minus_z) } else { (z.ln(), (-z).ln_1p()) };
-            let ratio_a = displacement * total_sum / alpha;
-            let ratio_b = -displacement * total_sum / beta;
+            // delta = z * (alpha + beta) - alpha = z*beta - (1-z)*alpha, without forming the sum.
+            let product = |left: f64, right: f64| {
+                let high = left * right;
+                (high, left.mul_add(right, -high))
+            };
+            let (delta_hi, delta_lo) = if use_complement {
+                let (pa_hi, pa_lo) = product(complement_z, alpha);
+                let (pb_hi, pb_lo) = product(complement_z, beta);
+                let (sum_hi, sum_lo) = double_double_sum(pa_hi, pa_lo, pb_hi, pb_lo);
+                double_double_sum(beta, 0.0, -sum_hi, -sum_lo)
+            } else {
+                let om = 1.0 - z;
+                let (zb_hi, zb_lo) = product(z, beta);
+                let (oa_hi, oa_lo) = product(om, alpha);
+                double_double_sum(zb_hi, zb_lo, -oa_hi, -oa_lo)
+            };
+            let delta = delta_hi + delta_lo;
+            let ratio_a = delta / alpha;
+            let ratio_b = -delta / beta;
             // Near the mean, use f(x)=ln(1+x)-x for both ratios; the linear terms cancel
             // analytically so only the stable quadratic (and higher) terms are multiplied by the
-            // large shapes. Away from the mean use ln z/ln1p(-z) plus the shape ratio.
+            // large shapes. Away from the mean use ln z/ln1p(-z) plus the stable shape ratio.
             let log_center = if ratio_a.abs() < 0.25 && ratio_b.abs() < 0.25 {
                 alpha * ln1p_minus_x(ratio_a) + beta * ln1p_minus_x(ratio_b)
             } else {
-                alpha * (ln_z + (sum / alpha).ln()) + beta * (ln_one_minus_z + (sum / beta).ln())
+                alpha * (ln_z + (beta / alpha).ln_1p()) + beta * (ln_one_minus_z + (alpha / beta).ln_1p())
             };
-            let inv_a = 1.0 / alpha;
-            let inv_b = 1.0 / beta;
-            let inv_s = 1.0 / sum;
-            log_center - ln_z - ln_one_minus_z - 0.5 * (2.0 * PI).ln() - 0.5 * (sum.ln() - alpha.ln() - beta.ln()) - (inv_a + inv_b - inv_s) / 12.0
-                + (inv_a * inv_a * inv_a + inv_b * inv_b * inv_b - inv_s * inv_s * inv_s) / 360.0
+            log_center - ln_z - ln_one_minus_z - 0.5 * (2.0 * PI).ln() - 0.5 * (ln_sum - alpha.ln() - beta.ln()) - (inv_a + inv_b - inv_sum) / 12.0
+                + (inv_a * inv_a * inv_a + inv_b * inv_b * inv_b - inv_sum * inv_sum * inv_sum) / 360.0
         } else {
             (alpha - 1.0) * log_z + (beta - 1.0) * log_one_minus_z - ln_beta(alpha, beta)
         };
