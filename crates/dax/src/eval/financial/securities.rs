@@ -865,7 +865,9 @@ fn yield_from_price(settle: f64, maturity: f64, rate: f64, price: f64, redemptio
         let accrued_term = 100.0 * rate / frequency * accrued / period;
         let reproduced = price_value(settle, maturity, rate, yield_value, redemption, freq, basis)?;
         let tolerance = YIELD_TOLERANCE * price.abs().max(accrued_term.abs());
-        if (reproduced - price).abs() > tolerance {
+        // An overflowing coupon makes the repriced value or the cancelled-term tolerance
+        // non-finite; a NaN comparison would otherwise accept the candidate.
+        if !reproduced.is_finite() || !tolerance.is_finite() || (reproduced - price).abs() > tolerance {
             return Err(num_error(name, "no yield reproduces the price"));
         }
         return Ok(yield_value);

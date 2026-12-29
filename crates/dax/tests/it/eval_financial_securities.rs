@@ -455,6 +455,11 @@ fn pr3410_yield_bracket_and_maturity_price_fractions() {
     let cancelled = value("PRICE(DATE(2024,2,1), DATE(2025,1,1), 0.05, 273.8, 100, 1, 0)");
     close(value(&format!("YIELD(DATE(2024,2,1), DATE(2025,1,1), 0.05, {cancelled:e}, 100, 1, 0)")), 273.8, 1e-12);
 
+    // An overflowing coupon makes the repriced value NaN or infinite; the residual check must
+    // reject those results instead of accepting them through a NaN comparison.
+    fails("YIELD(DATE(2024,2,1), DATE(2025,1,1), 1e307, 100, 100, 1, 0)");
+    fails("YIELD(DATE(2024,2,1), DATE(2025,1,1), 1e306, 100, 1.7e308, 1, 0)");
+
     // A subnormal discount power goes through the scaled fallback instead of a rounded quotient.
     close(value("YIELD(DATE(2024,1,1), DATE(3098,1,1), 0, 1e13, 1e-310, 1, 0)"), -0.4996716395, 1e-6);
 }
