@@ -284,7 +284,7 @@ pub(crate) fn paint(
     if let Some(reflection) = effects.reflection.as_ref() {
         // The reflection mirrors the glyph itself (so its fade spans the glyph bounds) and is
         // expanded with transparent margin only for the blur to reach through.
-        if let Some(refl) = reflection_layer(&glyph, glyph_origin, text_rect, reflection, color, scale, zoom, border) {
+        if let Some(refl) = reflection_layer(&base, glyph_origin, text_rect, reflection, color, scale, zoom, border) {
             images.push(refl);
         }
     }
@@ -322,7 +322,9 @@ fn effect_padding(effects: &ChartEffects) -> f32 {
     if let Some(reflection) = &effects.reflection {
         pad = pad.max(reflection.distance.unwrap_or(0.0) + reflection.blur.unwrap_or(0.0));
     }
-    (pad * 2.0 + 2.0).clamp(0.0, 256.0)
+    // Keep the full Gaussian support; `fit_effect_scale` lowers the sampling density until the
+    // padded mask fits the pixel and work budgets instead of clipping the padding here.
+    (pad * 2.0 + 2.0).max(0.0)
 }
 
 /// The mirrored reflection image below the text: the glyph mirrored and faded over its own

@@ -196,29 +196,28 @@ fn moon(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn cloud(w: f32, h: f32) -> Vec<Path> {
-    // Union of four puffs over a flat base, sampled radially from the middle.
-    let circles = [(0.22f32, 0.58f32, 0.20f32), (0.40, 0.42, 0.24), (0.62, 0.40, 0.23), (0.80, 0.58, 0.19)];
-    let inside = |x: f32, y: f32| {
-        circles.iter().any(|&(cx, cy, r)| (x - cx).powi(2) + (y - cy).powi(2) <= r * r) || (0.10..=0.88).contains(&x) && (0.42..=0.80).contains(&y)
-    };
-    let (cx, cy) = (0.5f32, 0.55f32);
-    let samples = 56;
-    let points = (0..samples)
-        .map(|i| {
-            let angle = TAU * i as f32 / samples as f32;
-            let (dx, dy) = (angle.cos(), angle.sin());
-            let (mut low, mut high) = (0.0f32, 0.55f32);
-            for _ in 0..20 {
-                let mid = (low + high) / 2.0;
-                if inside(cx + dx * mid, cy + dy * mid) {
-                    low = mid;
-                } else {
-                    high = mid;
-                }
-            }
-            [(cx + dx * low) * w, (cy + dy * low) * h]
-        })
-        .collect();
+    // Native `cloud`: a closed contour of eleven arcs laid out in the preset's 43200-unit path
+    // box, scaled to the requested box.
+    const UNITS: f32 = 43_200.0;
+    const ARCS: [(f32, f32, f32, f32); 11] = [
+        (6753.0, 9190.0, -11_429_249.0, 7_426_832.0),
+        (5333.0, 7267.0, -8_646_143.0, 5_396_714.0),
+        (4365.0, 5945.0, -8_748_475.0, 5_983_381.0),
+        (4857.0, 6595.0, -7_859_164.0, 7_034_504.0),
+        (5333.0, 7273.0, -4_722_533.0, 6_541_615.0),
+        (6775.0, 9220.0, -2_776_035.0, 7_816_140.0),
+        (5785.0, 7867.0, 37_501.0, 6_842_000.0),
+        (6752.0, 9215.0, 1_347_096.0, 6_910_353.0),
+        (7720.0, 10_543.0, 3_974_558.0, 4_542_661.0),
+        (4360.0, 5918.0, -16_496_525.0, 8_804_134.0),
+        (4345.0, 5945.0, -14_809_710.0, 9_151_131.0),
+    ];
+    let (sx, sy) = (w / UNITS, h / UNITS);
+    let mut points = vec![[3900.0 * sx, 14_370.0 * sy]];
+    for (wr, hr, start, sweep) in ARCS {
+        let from = *points.last().unwrap_or(&[0.0, 0.0]);
+        arc_to(&mut points, from, wr * sx, hr * sy, start / 60_000.0, sweep / 60_000.0, 14);
+    }
     polygon(points)
 }
 
@@ -433,20 +432,28 @@ fn donut(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn no_smoking(w: f32, h: f32) -> Vec<Path> {
+    // Native `noSmoking`: the outer ellipse with two circular-segment holes cut from the inner
+    // ellipse, leaving the ring and a diagonal slash whose edges are the holes' own chords.
     let ss = w.min(h);
+    let dr = ss * 0.1875;
     let (cx, cy) = (w / 2.0, h / 2.0);
-    let (rx, ry) = (w / 2.0, h / 2.0);
-    let t = 0.11 * ss;
-    let outer = closed(ellipse_points(cx, cy, rx, ry, 40));
-    let inner = holed(ellipse_points(cx, cy, (rx - t).max(rx * 0.05), (ry - t).max(ry * 0.05), 40));
-    let p0 = [cx - 0.62 * rx, cy - 0.62 * ry];
-    let p1 = [cx + 0.62 * rx, cy + 0.62 * ry];
-    let (dx, dy) = (p1[0] - p0[0], p1[1] - p0[1]);
-    let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
-    let half = 0.12 * ss / 2.0;
-    let (nx, ny) = (-dy / len * half, dx / len * half);
-    let bar = closed(vec![[p0[0] + nx, p0[1] + ny], [p1[0] + nx, p1[1] + ny], [p1[0] - nx, p1[1] - ny], [p0[0] - nx, p0[1] - ny]]);
-    vec![outer, inner, bar]
+    let (rw, rh) = ((w / 2.0 - dr).max(1e-3), (h / 2.0 - dr).max(1e-3));
+    let ang = h.atan2(w);
+    let (ct, st) = (rh * ang.cos(), rw * ang.sin());
+    let m = (ct * ct + st * st).sqrt().max(f32::EPSILON);
+    let n = rw * rh / m;
+    let dang = (dr * 0.5).atan2(n);
+    let sweep = -std::f32::consts::PI + 2.0 * dang;
+    let st1 = ang - dang;
+    let st2 = st1 - std::f32::consts::PI;
+    let start = |a: f32| [cx + rw * a.cos(), cy + rh * a.sin()];
+    let mut seg1 = vec![start(st1)];
+    let from1 = seg1[0];
+    arc_to(&mut seg1, from1, rw, rh, st1.to_degrees(), sweep.to_degrees(), 20);
+    let mut seg2 = vec![start(st2)];
+    let from2 = seg2[0];
+    arc_to(&mut seg2, from2, rw, rh, st2.to_degrees(), sweep.to_degrees(), 20);
+    vec![closed(ellipse_points(cx, cy, w / 2.0, h / 2.0, 48)), holed(seg1), holed(seg2)]
 }
 
 fn folded_corner(w: f32, h: f32) -> Vec<Path> {
@@ -579,8 +586,34 @@ fn gear(w: f32, h: f32, teeth: usize) -> Vec<Path> {
 }
 
 fn funnel(w: f32, h: f32) -> Vec<Path> {
-    let neck = 0.18 * w;
-    polygon(vec![[0.0, 0.0], [w, 0.0], [w / 2.0 + neck, 0.72 * h], [w / 2.0 + neck, h], [w / 2.0 - neck, h], [w / 2.0 - neck, 0.72 * h]])
+    // Native `funnel`: outer contour with the curved mouth, slanted sides and curved outlet,
+    // plus the holed ellipse opening at the mouth.
+    let (wd2, hd4) = (w / 2.0, h / 4.0);
+    let d = w.min(h) / 20.0;
+    let (rw2, rh2) = ((wd2 - d).max(1e-3), (hd4 - d).max(1e-3));
+    let a8 = 8.0f32.to_radians();
+    let t1 = wd2 * a8.cos();
+    let t2 = hd4 * a8.sin();
+    let da = t2.atan2(t1);
+    let st1 = std::f32::consts::PI - da;
+    let sw1 = std::f32::consts::PI + 2.0 * da;
+    let sw3 = std::f32::consts::PI - 2.0 * da;
+    let (rw3, rh3) = (wd2 / 4.0, hd4 / 4.0);
+    let (ct1, s1) = (hd4 * st1.cos(), wd2 * st1.sin());
+    let m1 = (ct1 * ct1 + s1 * s1).sqrt().max(f32::EPSILON);
+    let n1 = wd2 * hd4 / m1;
+    let x1 = wd2 + n1 * st1.cos();
+    let y1 = hd4 + n1 * st1.sin();
+    let (ct3, s3) = (rh3 * da.cos(), rw3 * da.sin());
+    let m3 = (ct3 * ct3 + s3 * s3).sqrt().max(f32::EPSILON);
+    let n3 = rw3 * rh3 / m3;
+    let x3 = wd2 + n3 * da.cos();
+    let y2 = h - rh3 + n3 * da.sin();
+    let mut outer = vec![[x1, y1]];
+    arc_to(&mut outer, [x1, y1], wd2, hd4, st1.to_degrees(), sw1.to_degrees(), 20);
+    outer.push([x3, y2]);
+    arc_to(&mut outer, [x3, y2], rw3, rh3, da.to_degrees(), sw3.to_degrees(), 20);
+    vec![closed(outer), holed(ellipse_points(wd2, hd4, rw2, rh2, 40))]
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -723,15 +756,12 @@ fn action_button_sound(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn chart_x(w: f32, h: f32) -> Vec<Path> {
-    let thickness = 0.16 * w.min(h);
-    let half = thickness / 2.0;
-    let bar = |p0: [f32; 2], p1: [f32; 2]| {
-        let (dx, dy) = (p1[0] - p0[0], p1[1] - p0[1]);
-        let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
-        let (nx, ny) = (-dy / len * half, dx / len * half);
-        closed(vec![[p0[0] + nx, p0[1] + ny], [p1[0] + nx, p1[1] + ny], [p1[0] - nx, p1[1] - ny], [p0[0] - nx, p0[1] - ny]])
-    };
-    vec![bar([0.20 * w, 0.20 * h], [0.80 * w, 0.80 * h]), bar([0.20 * w, 0.80 * h], [0.80 * w, 0.20 * h])]
+    // Native `chartX`: a full-box fill-only rectangle plus two open corner-to-corner diagonals.
+    vec![
+        Path { points: vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], closed: true, hole: false, shade: 1.0, stroke: false },
+        open(vec![[0.0, 0.0], [w, h]]),
+        open(vec![[0.0, h], [w, 0.0]]),
+    ]
 }
 
 pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {

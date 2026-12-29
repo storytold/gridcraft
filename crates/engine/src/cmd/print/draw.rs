@@ -364,22 +364,22 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
         let yt = &y_taps[dy as usize];
         for dx in 0..tw {
             let xt = &x_taps[dx as usize];
+            // Average RGB weighted by alpha (premultiplied), then divide by the averaged alpha:
+            // averaging invisible pixels' RGB directly would darken translucent edges.
             let mut acc = [0.0f32; 4];
             for &(y, wy) in yt {
                 for &(x, wx) in xt {
                     let p = image.get_pixel(x, y);
-                    let weight = wx * wy;
-                    for c in 0..4 {
-                        acc[c] += f32::from(p[c]) * weight;
+                    let aw = f32::from(p[3]) * wx * wy;
+                    acc[3] += aw;
+                    for c in 0..3 {
+                        acc[c] += f32::from(p[c]) * aw;
                     }
                 }
             }
-            let px = [
-                acc[0].round().clamp(0.0, 255.0) as u8,
-                acc[1].round().clamp(0.0, 255.0) as u8,
-                acc[2].round().clamp(0.0, 255.0) as u8,
-                acc[3].round().clamp(0.0, 255.0) as u8,
-            ];
+            let a = acc[3];
+            let unpremultiply = |c: f32| if a > 0.0 { (c / a).round().clamp(0.0, 255.0) as u8 } else { 0 };
+            let px = [unpremultiply(acc[0]), unpremultiply(acc[1]), unpremultiply(acc[2]), a.round().clamp(0.0, 255.0) as u8];
             out.put_pixel(dx, dy, image::Rgba(px));
         }
     }
@@ -1057,10 +1057,21 @@ mod image_tests {
         let (pixels, w, h) = picture_pixels(&image, None, 3, 1, 1.0).expect("three output pixels");
         assert_eq!((w, h), (3, 1));
         assert!(pixels[0] < 64, "left edge stays dark: {}", pixels[0]);
-        assert!((i32::from(pixels[4]) - 128).abs() <= 2, "the middle has equal weights: {}", pixels[4]);
+        assert!((i32::from(pixels[4]) - 125).abs() <= 2, "the middle weights colour by alpha: {}", pixels[4]);
         assert!(pixels[8] > 240, "right edge stays light: {}", pixels[8]);
         assert_eq!(pixels[3], 255, "alpha stays at the left pixel's 255");
         assert!((i32::from(pixels[7]) - 250).abs() <= 2, "alpha interpolates too: {}", pixels[7]);
+    }
+
+    #[test]
+    fn resampling_weights_colour_by_alpha_so_transparent_pixels_do_not_darken_edges() {
+        let opaque = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba(if x == 0 { [255, 0, 0, 255] } else { [0, 0, 0, 0] }));
+        let tinted = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba(if x == 0 { [255, 0, 0, 255] } else { [255, 0, 0, 0] }));
+        let (a, ..) = picture_pixels(&opaque, None, 1, 1, 1.0).expect("reduced pixel");
+        let (b, ..) = picture_pixels(&tinted, None, 1, 1, 1.0).expect("reduced pixel");
+        assert!((i32::from(a[0]) - 255).abs() <= 2, "transparent black does not darken the red edge: {a:?}");
+        assert_eq!(a, b, "transparent pixel colour does not matter");
+        assert!((i32::from(a[3]) - 128).abs() <= 2, "alpha is the weighted average: {a:?}");
     }
 
     #[test]

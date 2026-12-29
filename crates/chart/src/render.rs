@@ -280,6 +280,8 @@ struct Ctx<'a> {
     /// Convolution work left for this drawing's raster shape effects; past it effects keep their
     /// cheaper vector approximation or crisp fill.
     raster: rasterfx::Budget,
+    /// Picture tiles left for this drawing across all fills.
+    image_tiles: usize,
 }
 
 #[cfg(test)]
@@ -463,7 +465,7 @@ impl Ctx<'_> {
         });
         if let Some(surface) = surface {
             let w = self.tw_weight_font(&text, size, bold, style.name.as_deref()) + 4.0;
-            let h = size * 1.3 + 2.0;
+            let h = size * 1.3 * text.lines().count().max(1) as f32 + 2.0;
             let x0 = x - match align {
                 HAlign::Left => 0.0,
                 HAlign::Center => w / 2.0,
@@ -548,7 +550,7 @@ impl Ctx<'_> {
         stroke: Option<(Rgba, f32)>,
     ) {
         if let Some(picture) = picture
-            && let Some(prims) = fill::picture_prims(rect, picture, None)
+            && let Some(prims) = fill::picture_prims(rect, picture, None, &mut self.image_tiles)
         {
             // An empty result is a valid picture fill that paints nothing (zero tile scale);
             // only `None` means the picture is invalid and falls through to the solid fill.
@@ -579,7 +581,7 @@ impl Ctx<'_> {
         if w <= 0.0 {
             return;
         }
-        let h = size * 1.3;
+        let h = size * 1.3 * s.lines().count().max(1) as f32;
         let x0 = x - match align {
             HAlign::Left => 0.0,
             HAlign::Center => w / 2.0,
@@ -590,7 +592,8 @@ impl Ctx<'_> {
             VAlign::Middle => h / 2.0,
             VAlign::Bottom => h,
         };
-        self.extend_tiles(fill::picture_prims(Bx { x: x0, y: y0, w, h }, picture, None).unwrap_or_default());
+        let tiles = fill::picture_prims(Bx { x: x0, y: y0, w, h }, picture, None, &mut self.image_tiles).unwrap_or_default();
+        self.extend_tiles(tiles);
     }
     /// Paints a picture fill into the vertical box a rotated (y-axis) title occupies. The image
     /// primitive is axis-aligned, but the box follows the title's height instead of extending
@@ -602,9 +605,10 @@ impl Ctx<'_> {
             return;
         }
         let thickness = size * 1.3;
-        self.extend_tiles(
-            fill::picture_prims(Bx { x: x - thickness / 2.0, y: y - length / 2.0, w: thickness, h: length }, picture, None).unwrap_or_default(),
-        );
+        let tiles =
+            fill::picture_prims(Bx { x: x - thickness / 2.0, y: y - length / 2.0, w: thickness, h: length }, picture, None, &mut self.image_tiles)
+                .unwrap_or_default();
+        self.extend_tiles(tiles);
     }
     /// Appends one filled datum's picture tiles and records their range, so selection treats
     /// them as that datum's box without comparing them with other datums' tiles.
@@ -751,6 +755,7 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         label_ranges: Vec::new(),
         legend_ranges: Vec::new(),
         raster: rasterfx::Budget::default(),
+        image_tiles: fill::MAX_DRAWING_IMAGE_TILES,
     };
     let area_style = &chart.format.chart_area;
     let border = area_style.border_width.or(chart.format.border_width).unwrap_or(1.0);

@@ -1103,6 +1103,8 @@ fn read_format(
             // while a property whose native element is missing keeps its stored value.
             if let Some(custom) = custom {
                 merge_stored_series(&mut spec, custom, ser, bar_area);
+                // Restore the stored smoothing base from the extension entry selected by c:idx.
+                spec.smooth_base = custom.smooth_base;
             }
             spec.points = read_series_points(ser, custom);
             spec.label_points = custom.map(|style| style.label_points.clone()).unwrap_or_default();
@@ -1127,11 +1129,8 @@ fn read_format(
     merge_native_text(&mut format, root, plot, pictures, primary, scatter_axes);
     // `base_fill_color` is a persistence marker for the base series colour, consumed while
     // reading; the in-memory series format only carries the active override.
-    for (index, style) in format.series.iter_mut() {
+    for style in format.series.values_mut() {
         style.base_fill_color = None;
-        // Native smoothing merges into a rebuilt spec; keep the base recorded beside the
-        // override so clearing the override can restore it.
-        style.smooth_base = custom_series.get(index).and_then(|stored| stored.smooth_base);
     }
     sanitize_chart_format(&mut format);
     format

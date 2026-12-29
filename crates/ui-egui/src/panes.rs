@@ -106,15 +106,16 @@ fn chart_series_controls(
         ui.ctx().data_mut(|d| d.insert_temp(marker_id, marker));
         if !marker {
             chart_section(ui, "Chart|Line", |ui| {
-                let mut visible = !spec.no_line && (kind != ChartKind::Scatter || spec.line_width.is_some());
+                let mut visible =
+                    !spec.no_line && spec.line_width.is_none_or(|w| w > 0.0) && (kind != ChartKind::Scatter || spec.line_width.is_some());
                 if ui.checkbox(&mut visible, crate::widgets::tr(ui, "Show Line")).changed() {
                     spec.no_line = !visible;
-                    if visible {
-                        spec.line_width.get_or_insert(2.25);
+                    if visible && spec.line_width.is_none_or(|w| w <= 0.0) {
+                        spec.line_width = Some(2.25);
                     }
                     changed = true;
                 }
-                changed |= chart_number_f32(ui, "Line Width (pt)", &mut spec.line_width);
+                changed |= chart_number_f32_default(ui, "Line Width (pt)", &mut spec.line_width, 2.25);
                 changed |= ui.checkbox(&mut spec.dashed, crate::widgets::tr(ui, "Dashed Line")).changed();
                 let mut smooth = spec.smooth.unwrap_or_else(|| chart.series.get(i).is_some_and(|s| s.smooth));
                 if ui.checkbox(&mut smooth, crate::widgets::tr(ui, "Smoothed Line")).changed() {
@@ -180,7 +181,7 @@ fn chart_point_controls(ui: &mut Ui, format: &mut gridcraft_engine::model::Chart
                 changed |= chart_fill(ui, &mut spec.fill_color);
             });
             chart_section(ui, "Chart|Line", |ui| {
-                changed |= chart_number_f32(ui, "Line Width (pt)", &mut spec.line_width);
+                changed |= chart_number_f32_default(ui, "Line Width (pt)", &mut spec.line_width, 2.25);
                 changed |= chart_color(ui, "Line Color & Transparency", &mut spec.line_color);
             });
             chart_section(ui, "Marker Options", |ui| {
@@ -2847,6 +2848,10 @@ fn chart_color(ui: &mut Ui, label: &str, value: &mut Option<[u8; 4]>) -> bool {
 
 /// Optional numeric override: blank/Reset restores inheritance, while stepping starts from the role's default.
 fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
+    chart_number_default(ui, label, value, None)
+}
+
+fn chart_number_default(ui: &mut Ui, label: &str, value: &mut Option<f64>, default_override: Option<f64>) -> bool {
     let mut changed = false;
     ui.push_id(label, |ui| {
         ui.horizontal(|ui| {
@@ -2881,7 +2886,9 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
                     changed = true;
                 }
             }
-            let (default, min, max, step) = if label == "Marker Size (2–72 pt)" {
+            let (default, min, max, step) = if let Some(default) = default_override {
+                (default, 0.0, 20.0, 0.25)
+            } else if label == "Marker Size (2–72 pt)" {
                 (5.0, 2.0, 72.0, 1.0)
             } else if label.ends_with("Angle (0–359°)") {
                 (90.0, 0.0, 359.0, 1.0)
@@ -2933,9 +2940,14 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
 
 /// Uses the shortest f32 spelling so controls do not display binary-conversion noise.
 fn chart_number_f32(ui: &mut Ui, label: &str, value: &mut Option<f32>) -> bool {
+    chart_number_f32_default(ui, label, value, None)
+}
+
+/// [`chart_number_f32`] with an explicit fallback the stepper starts from when `value` is unset.
+fn chart_number_f32_default(ui: &mut Ui, label: &str, value: &mut Option<f32>, default: impl Into<Option<f64>>) -> bool {
     // Preserve the shortest f32 spelling when the shared f64 editor builds its text.
     let mut n = value.and_then(|v| v.to_string().parse::<f64>().ok());
-    if chart_number(ui, label, &mut n) {
+    if chart_number_default(ui, label, &mut n, default.into()) {
         match n {
             Some(v) if !v.is_finite() || !(v as f32).is_finite() => false,
             _ => {

@@ -295,7 +295,8 @@ fn intersection(a: ([f32; 2], [f32; 2]), b: ([f32; 2], [f32; 2])) -> Option<(f32
     let r = [p2[0] - p[0], p2[1] - p[1]];
     let s = [q2[0] - q[0], q2[1] - q[1]];
     let den = r[0] * s[1] - r[1] * s[0];
-    if den.abs() < 1e-6 {
+    let scale = r[0].hypot(r[1]) * s[0].hypot(s[1]);
+    if den.abs() <= 1e-6 * scale.max(f32::MIN_POSITIVE) {
         return None;
     }
     let qp = [q[0] - p[0], q[1] - p[1]];
@@ -379,6 +380,15 @@ mod tests {
         let paths = geometry(ShapePreset::MathNotEqual, 1024.0, 768.0);
         assert_eq!(paths.len(), 1);
         assert!(paths[0].points.len() > 8);
+    }
+
+    #[test]
+    fn not_equal_is_scale_invariant_when_tiny() {
+        let tiny = geometry(ShapePreset::MathNotEqual, 0.001, 0.001);
+        let small = geometry(ShapePreset::MathNotEqual, 0.01, 0.01);
+        assert_eq!(tiny.len(), 1);
+        assert_eq!(tiny[0].points.len(), small[0].points.len(), "tiny NotEqual keeps both bar-slash crossings");
+        assert!(tiny[0].points.len() >= 20, "outline has the joined points: {}", tiny[0].points.len());
     }
 
     #[test]

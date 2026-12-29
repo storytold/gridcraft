@@ -369,7 +369,7 @@ fn wedge(
         clip.pop();
         let rect = fill::polygon_rect(&clip)?;
         // A valid crop at a zero tile scale yields an empty picture layer, not a fallback fill.
-        fill::picture_prims(rect, p, Some(&clip))
+        fill::picture_prims(rect, p, Some(&clip), &mut ctx.image_tiles)
     });
     let pattern = pattern.filter(|p| pattern::renderable(p));
     let pattern_prims =

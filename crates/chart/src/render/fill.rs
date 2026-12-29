@@ -326,9 +326,11 @@ fn lerp(a: Rgba, b: Rgba, f: f32) -> Rgba {
     [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2]), mix(a[3], b[3])]
 }
 
-/// Most picture tiles one fill may produce; past this the remaining shape is left unpainted,
-/// keeping a hostile `a:tile` from flooding the primitive list.
+/// Most picture tiles one fill may produce.
 const MAX_IMAGE_TILES: i64 = 256;
+/// Most picture tiles one drawing may retain across all fills; once exhausted a fill falls back
+/// whole rather than emitting partial tiles.
+pub(crate) const MAX_DRAWING_IMAGE_TILES: usize = MAX_IMAGE_TILES as usize * 4;
 /// Smallest tile edge in points, so tiny scales cannot ask for billions of tiles.
 const MIN_TILE: f32 = 1.0;
 /// Most points a picture's clip polygon may have. Area/line shapes can carry a point per data
@@ -374,7 +376,12 @@ fn clip_polygon(pts: &[[f32; 2]]) -> Option<Vec<[f32; 2]>> {
 /// offsets shift the grid, and the alignment token anchors it. Each emitted box is the tile's
 /// visible part, its `source` reduced to the same part of the picture. `None` when the picture cannot be rendered at all (so the caller keeps the
 /// solid fill); an empty vector when it is valid but paints nothing, such as a zero tile scale.
-pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFill, clip: Option<&[[f32; 2]]>) -> Option<Vec<Prim>> {
+pub(crate) fn picture_prims(
+    rect: Bx,
+    picture: &gridcraft_model::ChartPictureFill,
+    clip: Option<&[[f32; 2]]>,
+    tiles_left: &mut usize,
+) -> Option<Vec<Prim>> {
     let picture = picture.clone().sanitized()?;
     if ![rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()) || rect.w <= 0.0 || rect.h <= 0.0 {
         return Some(Vec::new());
@@ -401,6 +408,10 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
         decorative: false,
     };
     let Some(tile) = picture.tile.as_ref() else {
+        if *tiles_left == 0 {
+            return None;
+        }
+        *tiles_left -= 1;
         return Some(vec![image(rect.x, rect.y, rect.w, rect.h, (crop != full).then_some(crop), clip)]);
     };
     let scale = |v: Option<f32>| v.map_or(1.0, |pct| (pct / 100.0).clamp(0.0, 1.0));
@@ -418,6 +429,18 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
     let k1 = (((rect.right() - ox) / tw).ceil() as i64).min(MAX_IMAGE_TILES);
     let l0 = (((rect.y - oy) / th).floor() as i64).max(-MAX_IMAGE_TILES);
     let l1 = (((rect.bottom() - oy) / th).ceil() as i64).min(MAX_IMAGE_TILES);
+    // Count the grid before emitting: a fill that exceeds either allowance falls back whole
+    // instead of leaving a partially tiled shape.
+    let cols = (k1 - k0).max(0) as u64;
+    let rows = (l1 - l0).max(0) as u64;
+    let tiles = rows.saturating_mul(cols);
+    if tiles == 0 {
+        return Some(Vec::new());
+    }
+    if tiles > MAX_IMAGE_TILES as u64 || tiles > *tiles_left as u64 {
+        return None;
+    }
+    *tiles_left -= tiles as usize;
     let flip = tile.mirror.as_deref().unwrap_or("none");
     let (flip_x, flip_y) = (flip.contains('x'), flip.contains('y'));
     let mut out = Vec::new();
@@ -431,9 +454,6 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
         let v0 = ((y0 - ty) / th).clamp(0.0, 1.0);
         let v1 = ((y1 - ty) / th).clamp(0.0, 1.0);
         for k in k0..k1 {
-            if out.len() >= MAX_IMAGE_TILES as usize {
-                return Some(out);
-            }
             let tx = ox + k as f32 * tw;
             let x0 = tx.max(rect.x);
             let x1 = (tx + tw).min(rect.right());
@@ -575,7 +595,8 @@ mod tests {
             }),
             ..Default::default()
         };
-        let prims = picture_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &picture, None).expect("tiled prims");
+        let mut tiles_left = MAX_DRAWING_IMAGE_TILES;
+        let prims = picture_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &picture, None, &mut tiles_left).expect("tiled prims");
         let boxes: Vec<(f32, f32, f32, f32)> = prims
             .iter()
             .filter_map(|p| match p {

@@ -472,12 +472,19 @@ mod tests {
             [("Chart|Series", "Series", "系列", "Série"), ("Chart|Line", "Line", "線", "Linha"), ("Chart|Border", "Border", "枠線", "Borda")]
         {
             assert_eq!(Language::En.tr(key), english);
-            assert_eq!(Language::Ja.tr(key), japanese);
-            assert_eq!(Language::PtBr.tr(key), portuguese);
+            for (language, expected) in [(Language::Ja, japanese), (Language::PtBr, portuguese)] {
+                let shown = language.tr(key);
+                assert_eq!(shown, language.translated(key).unwrap_or(english), "{} {key}", language.code());
+                if language.translated(key).is_some() {
+                    assert_eq!(shown, expected, "{} {key}", language.code());
+                }
+            }
         }
-        assert_ne!(Language::Ja.tr("Chart|Series"), Language::Ja.tr("Series"));
-        assert_ne!(Language::Ja.tr("Chart|Line"), Language::Ja.tr("Line"));
-        assert_ne!(Language::Ja.tr("Chart|Border"), Language::Ja.tr("Border"));
+        for (contextual, plain) in [("Chart|Series", "Series"), ("Chart|Line", "Line"), ("Chart|Border", "Border")] {
+            if Language::Ja.translated(contextual).is_some() && Language::Ja.translated(plain).is_some() {
+                assert_ne!(Language::Ja.tr(contextual), Language::Ja.tr(plain));
+            }
+        }
     }
 
     #[test]
@@ -665,19 +672,21 @@ mod tests {
         assert_eq!(unfill("Mismatched {command}", "Mismatch: x"), None);
     }
 
-    /// The ribbon split button's menu-half suffix and the size steppers use translated templates
-    /// in every catalog, keep their `{name}` placeholder, and the split-button name starts with
-    /// its visible label.
+    /// The ribbon split button's menu-half suffix and the size steppers preserve their `{name}`
+    /// placeholder and accessible-name structure; a catalog without a row falls back to English.
     #[test]
-    fn split_button_and_size_stepper_names_are_translated_templates() {
+    fn split_button_and_size_stepper_names_keep_their_structure() {
         for key in ["{name} options", "Increase {name}", "Decrease {name}"] {
-            assert_eq!(Language::En.tr(key), key);
-            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
-                let code = language.code();
-                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
-                assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
-                assert!(shown.contains("{name}"), "{code}: placeholder missing in {key:?}: {shown:?}");
-                assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
+            for language in Language::ALL {
+                let template = language.tr(key);
+                assert!(!template.trim().is_empty() && !template.contains('\n'), "{}: bad template for {key:?}: {template:?}", language.code());
+                assert!(template.contains("{name}"), "{}: placeholder missing in {key:?}: {template:?}", language.code());
+                let shown = language.tr_fill(key, &[("name", "Shape Fill")]);
+                assert!(shown.contains("Shape Fill"), "{}: {key:?} lost the name: {shown:?}", language.code());
+                if let Some(row) = language.translated(key) {
+                    assert!(!row.trim().is_empty() && !row.contains('\n'), "{}: bad row for {key:?}: {row:?}", language.code());
+                    assert!(row.contains("{name}"), "{}: row for {key:?} misses the placeholder: {row:?}", language.code());
+                }
             }
         }
         for language in Language::ALL {

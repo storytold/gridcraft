@@ -100,9 +100,11 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
             ring.reverse();
         }
     }
+    let mut used_targets: Vec<usize> = Vec::new();
     for ring in rings {
         let hinge = rightmost(&points, &ring);
-        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps, len_eps) else { continue };
+        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps, len_eps, &used_targets) else { continue };
+        used_targets.push(outline[at]);
         let h = ring.iter().position(|&v| v == hinge).unwrap_or(0);
         let back = outline[at];
         // The ring walked from its hinge and back to it, then the slit back onto the outline vertex
@@ -119,7 +121,7 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
 
 /// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
 /// with a clear line of sight, then (when none is to the right) the nearest one anywhere.
-fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: usize, eps: f32, len_eps: f32) -> Option<usize> {
+fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: usize, eps: f32, len_eps: f32, used: &[usize]) -> Option<usize> {
     let from = points[hinge];
     let mut candidates: Vec<(u8, f32, usize)> = outline
         .iter()
@@ -131,7 +133,16 @@ fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: 
         })
         .collect();
     candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    candidates.into_iter().find(|&(_, _, at)| visible(points, outline, ring, from, outline[at], eps, len_eps)).map(|(_, _, at)| at)
+    // Prefer a target no earlier hole used: several holes can otherwise all bridge to the same
+    // corner, leaving repeated bridge vertices on the joined outline.
+    let pick = |candidates: &[(u8, f32, usize)], skip_used: bool| {
+        candidates
+            .iter()
+            .copied()
+            .find(|&(_, _, at)| (!skip_used || !used.contains(&outline[at])) && visible(points, outline, ring, from, outline[at], eps, len_eps))
+            .map(|(_, _, at)| at)
+    };
+    pick(&candidates, true).or_else(|| pick(&candidates, false))
 }
 
 /// The ring's rightmost vertex, uppermost on a tie: a slit from it to the right leaves the hole at
@@ -301,7 +312,7 @@ fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, us
             }
             cross(pa, pb, p) >= -local_eps && cross(pb, pc, p) >= -local_eps && cross(pc, pa, p) >= -local_eps
         } else {
-            point_in_triangle(p, pa, pb, pc, eps)
+            point_in_triangle(p, pa, pb, pc, local_eps)
         }
     };
     remaining.iter().all(|&j| j == a || j == b || j == c || !covers(j))
@@ -485,6 +496,29 @@ mod tests {
     fn ring_area(points: &[[f32; 2]]) -> f32 {
         signed_area(points, &(0..points.len()).collect::<Vec<_>>()).abs()
     }
+}
+
+#[test]
+fn multiple_holes_sharing_a_bridge_vertex_keep_their_region() {
+    let outer = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+    let a = [[5.0, 5.0], [15.0, 5.0], [15.0, 15.0], [5.0, 15.0]];
+    let b = [[5.0, 25.0], [15.0, 25.0], [15.0, 35.0], [5.0, 35.0]];
+    let tris = region_indices(&outer, &[&a, &b]);
+    let mut points = outer.to_vec();
+    points.extend_from_slice(&a);
+    points.extend_from_slice(&b);
+    let in_tri = |p: [f32; 2], t: [[f32; 2]; 3]| {
+        let d = |u: [f32; 2], v: [f32; 2]| (u[0] - p[0]) * (v[1] - p[1]) - (u[1] - p[1]) * (v[0] - p[0]);
+        let (d1, d2, d3) = (d(t[0], t[1]), d(t[1], t[2]), d(t[2], t[0]));
+        (d1 > 1e-4 && d2 > 1e-4 && d3 > 1e-4) || (d1 < -1e-4 && d2 < -1e-4 && d3 < -1e-4)
+    };
+    let mut area = 0.0;
+    for tri in &tris {
+        let t = [points[tri[0] as usize], points[tri[1] as usize], points[tri[2] as usize]];
+        assert!(!in_tri([10.0, 10.0], t) && !in_tri([10.0, 30.0], t), "triangle covers a hole: {t:?}");
+        area += cross(t[0], t[1], t[2]).abs() * 0.5;
+    }
+    assert!((area - 9800.0).abs() < 1e-2, "area is outer minus both holes, got {area}");
 }
 
 #[test]

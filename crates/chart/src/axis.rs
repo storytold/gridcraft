@@ -42,7 +42,15 @@ impl Scale {
         }
         // Thin in floating point before casting: a huge manual range would otherwise saturate
         // the interval count at `u64::MAX` and leave the upper range without ticks.
-        let intervals = (span / self.step + 1e-9).floor().max(0.0);
+        let mut intervals = (span / self.step + 1e-9).floor().max(0.0);
+        // Subtraction can put span / step just below an exact integer; keep the next tick when
+        // it still lies at or below max.
+        if intervals.is_finite() {
+            let next = intervals + 1.0;
+            if next.is_finite() && self.min + next * self.step <= self.max {
+                intervals = next;
+            }
+        }
         if !intervals.is_finite() {
             // A finite span with a tiny step can overflow the interval count; sample the range
             // directly instead of dropping every interior tick.
@@ -363,6 +371,14 @@ mod override_tests {
 
         let non_divisible = Scale { max: 101.0, ..scale };
         assert_eq!(non_divisible.ticks().last(), Some(&101.0));
+    }
+
+    #[test]
+    fn upper_automatic_tick_survives_precision_loss() {
+        let scale = nice_scale(1e10, 1e10 + 0.0001, false);
+        let ticks = scale.ticks();
+        assert!(ticks.len() <= 51, "at most 51 ticks: {ticks:?}");
+        assert!(ticks.last().is_some_and(|tick| (tick - scale.max).abs() <= scale.step * 1e-6), "the upper tick at max is kept: {ticks:?}");
     }
 
     #[test]

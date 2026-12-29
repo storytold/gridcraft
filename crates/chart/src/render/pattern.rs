@@ -97,18 +97,40 @@ pub(crate) fn area_prims(top: &[[f32; 2]], base: &[[f32; 2]], pattern: &ChartPat
     if outline.len() < 3 {
         return None;
     }
-    // Two triangles per top/base quad: each is convex, so the motif clip always applies.
-    let mut pieces = Vec::with_capacity((n - 1) * 2);
-    for i in 0..n - 1 {
-        triangle(&mut pieces, top[i], top[i + 1], base[i + 1]);
-        triangle(&mut pieces, top[i], base[i + 1], base[i]);
-    }
+    let pieces = area_pieces(top, base, n);
     if pieces.is_empty() {
         return None;
     }
     let mut out = vec![Prim::Polygon { pts: outline, fill: p.background, stroke: None }];
     motifs(&pieces, &p, &mut out);
     Some(out)
+}
+
+/// Non-crossing triangles between paired top/base polylines; a segment whose top and base cross
+/// is split at the crossing first so no piece spills outside the strip.
+fn area_pieces(top: &[[f32; 2]], base: &[[f32; 2]], n: usize) -> Vec<Vec<[f32; 2]>> {
+    let mut pieces = Vec::with_capacity((n - 1) * 2);
+    for i in 0..n - 1 {
+        let (t0, t1, b0, b1) = (top[i], top[i + 1], base[i], base[i + 1]);
+        let (d0, d1) = (t0[1] - b0[1], t1[1] - b1[1]);
+        let mut cuts = Vec::with_capacity(3);
+        cuts.push(0.0f32);
+        if (d0 > 0.0 && d1 < 0.0) || (d0 < 0.0 && d1 > 0.0) {
+            let t = d0 / (d0 - d1);
+            if t > 0.0 && t < 1.0 {
+                cuts.push(t);
+            }
+        }
+        cuts.push(1.0);
+        let lerp = |a: [f32; 2], b: [f32; 2], s: f32| [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s];
+        for w in cuts.windows(2) {
+            let (ta, tb) = (lerp(t0, t1, w[0]), lerp(t0, t1, w[1]));
+            let (ba, bb) = (lerp(b0, b1, w[0]), lerp(b0, b1, w[1]));
+            triangle(&mut pieces, ta, tb, bb);
+            triangle(&mut pieces, ta, bb, ba);
+        }
+    }
+    pieces
 }
 
 /// The pattern's background and motifs clipped to the annular sector of `r_inner..r_outer`

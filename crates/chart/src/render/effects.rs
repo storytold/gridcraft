@@ -485,21 +485,29 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, budget: &mut rasterfx::
 /// soft edge's three bands, an inner-shadow ring and backdrop copies stay bounded.
 const MAX_VECTOR_OUTLINE_POINTS: usize = 512;
 
+/// Most edge visits one outline-fill scan may perform. Past it the check is inconclusive and the
+/// caller keeps the crisp fill instead of performing unbounded fallback work.
+const OUTLINE_FILL_WORK: u64 = 1 << 20;
+
 /// Whether a closed contour actually fills any area under the non-zero or even-odd rules.
 /// A retraced contour (out and back along the same path) has zero winding everywhere and no
 /// rendered fill, while baseline-crossing lobes with opposite orientation still fill their own
-/// interiors.
-fn outline_has_fill(pts: &[[f32; 2]]) -> bool {
+/// interiors. `None` means the work allowance ran out before a conclusion.
+fn outline_has_fill(pts: &[[f32; 2]], work: &mut u64) -> Option<bool> {
     if pts.len() < 3 {
-        return false;
+        return Some(false);
     }
     let mut ys: Vec<f32> = pts.iter().map(|p| p[1]).filter(|y| y.is_finite()).collect();
     ys.sort_by(f32::total_cmp);
     ys.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
     if ys.len() < 2 {
-        return false;
+        return Some(false);
     }
     for band in ys.windows(2) {
+        if *work < pts.len() as u64 {
+            return None;
+        }
+        *work -= pts.len() as u64;
         let y = (band[0] + band[1]) * 0.5;
         let mut crossings: Vec<(f32, i32)> = Vec::new();
         for i in 0..pts.len() {
@@ -522,11 +530,11 @@ fn outline_has_fill(pts: &[[f32; 2]]) -> bool {
             // Non-zero winding fills when the winding sum is non-zero; even-odd fills between
             // odd and even crossings. Only a positive span is a drawn interval.
             if span > 1e-4 && (winding != 0 || (pair + 1) % 2 == 1) {
-                return true;
+                return Some(true);
             }
         }
     }
-    false
+    Some(false)
 }
 
 /// Simplifies a closed outline to at most [`MAX_VECTOR_OUTLINE_POINTS`] vertices while preserving
@@ -566,8 +574,19 @@ fn bounded_outline(pts: &[[f32; 2]]) -> Option<std::borrow::Cow<'_, [[f32; 2]]>>
             }
         }
     }
-    if kept.len() < 3 || (!outline_has_fill(&kept) && outline_has_fill(pts)) {
+    if kept.len() < 3 {
         return None;
+    }
+    let mut work = OUTLINE_FILL_WORK;
+    match outline_has_fill(&kept, &mut work) {
+        Some(true) => {}
+        Some(false) => match outline_has_fill(pts, &mut work) {
+            // Inconclusive or a replaced empty contour that originally rendered fill: retain the
+            // crisp geometry.
+            Some(false) => {}
+            _ => return None,
+        },
+        None => return None,
     }
     Some(std::borrow::Cow::Owned(kept))
 }
@@ -1195,11 +1214,12 @@ mod tests {
         let bounded = bounded_outline(&pts).expect("the peak keeps the fill nonempty");
         assert!(bounded.len() <= MAX_VECTOR_OUTLINE_POINTS, "bounded length {}", bounded.len());
         assert!(bounded.iter().any(|q| (q[1] - 10.0).abs() < 1e-3), "the isolated peak survives simplification");
-        assert!(outline_has_fill(&bounded), "the sampled outline still renders a fill");
+        let mut work = OUTLINE_FILL_WORK;
+        assert_eq!(outline_has_fill(&bounded, &mut work), Some(true), "the sampled outline still renders a fill");
         let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 1.0 }), ..Default::default() };
         let out = fallback_fill(&Shape::Polygon(&pts), FILL, &soft).expect("nonempty area keeps its soft-edge fallback");
         match &out[0] {
-            Prim::Polygon { pts, .. } => assert!(outline_has_fill(pts), "the fallback interior keeps visible fill"),
+            Prim::Polygon { pts, .. } => assert_eq!(outline_has_fill(pts, &mut work), Some(true), "the fallback interior keeps visible fill"),
             other => panic!("expected the interior polygon first, got {other:?}"),
         }
     }
@@ -1213,14 +1233,28 @@ mod tests {
         let mut pts: Vec<[f32; 2]> = offsets.iter().enumerate().map(|(i, &o)| [i as f32, 100.0 + o]).collect();
         pts[1][1] += 0.25;
         pts.extend((0..600).rev().map(|i| [i as f32, 100.0]));
-        assert!(outline_has_fill(&pts), "the original outline has two filled lobes");
+        let mut work = OUTLINE_FILL_WORK;
+        assert_eq!(outline_has_fill(&pts, &mut work), Some(true), "the original outline has two filled lobes");
         let bounded = bounded_outline(&pts).expect("baseline-crossing lobes are not a collapsed fill");
-        assert!(outline_has_fill(&bounded), "both lobes survive simplification");
+        assert_eq!(outline_has_fill(&bounded, &mut work), Some(true), "both lobes survive simplification");
         let mut out = Vec::new();
         let mut budget = rasterfx::Budget::default();
         let shadow = ChartShadow { alpha: Some(100), distance: Some(2.0), direction: Some(0.0), ..Default::default() };
         outer_shadow(&Shape::Polygon(&pts), &shadow, &mut budget, &mut out);
         assert!(!out.is_empty(), "the sharp outer shadow survives baseline-crossing simplification");
+    }
+
+    #[test]
+    fn outline_fill_scan_is_work_bounded_on_a_huge_retraced_contour() {
+        // 16,384-category rising series with an all-zero second series: top and reversed baseline
+        // coincide, so the scan cannot find fill and must stop at the work allowance instead of
+        // visiting hundreds of millions of edges.
+        let base: Vec<[f32; 2]> = (0..16_384).map(|i| [i as f32, i as f32 * 0.01]).collect();
+        let mut pts = base.clone();
+        pts.extend(base.iter().rev().copied());
+        let mut work = OUTLINE_FILL_WORK;
+        assert_eq!(outline_has_fill(&pts, &mut work), None, "the quadratic scan reports inconclusive at the allowance");
+        assert!(bounded_outline(&pts).is_none(), "an inconclusive fill check retains the crisp fill");
     }
 
     #[test]
@@ -1233,7 +1267,8 @@ mod tests {
         top[4][1] -= 16.0;
         let mut pts = top.clone();
         pts.extend(base.iter().rev().copied());
-        assert!(outline_has_fill(&pts), "the unsimplified outline contains the lobe");
+        let mut work = OUTLINE_FILL_WORK;
+        assert_eq!(outline_has_fill(&pts, &mut work), Some(true), "the unsimplified outline contains the lobe");
         assert!(bounded_outline(&pts).is_none(), "a simplified retrace with no rendered fill is refused");
         let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 1.0 }), ..Default::default() };
         assert!(

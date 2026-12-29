@@ -595,6 +595,7 @@ mod smooth_tests {
             legend_ranges: Vec::new(),
             label_ranges: Vec::new(),
             raster: Default::default(),
+            image_tiles: fill::MAX_DRAWING_IMAGE_TILES,
         };
         draw_runs(&mut ctx, &pts, WHITE, 1.0, Some(plot));
         let total: usize = ctx.out.iter().map(|p| if let Prim::Line { pts, .. } = p { pts.len() } else { 0 }).sum();

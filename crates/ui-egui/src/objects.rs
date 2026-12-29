@@ -86,7 +86,8 @@ pub fn handle_at(r: Rect, p: Pos2) -> Option<Handle> {
 /// The smallest size (points) a resize leaves: lines and arrows may lie flat, every other object
 /// keeps some body.
 pub fn min_size(sh: &Sheet, o: ObjRef) -> Vec2 {
-    let flat = o.kind == ObjKind::Shape && sh.shapes.iter().any(|s| s.id == o.id && matches!(s.kind, ShapeKind::Line | ShapeKind::Arrow));
+    let flat = o.kind == ObjKind::Shape
+        && sh.shapes.iter().any(|s| s.id == o.id && (s.kind == ShapeKind::Line || (s.kind == ShapeKind::Arrow && s.preset.is_none())));
     if flat { Vec2::new(1.0, 0.0) } else { Vec2::new(8.0, 8.0) }
 }
 

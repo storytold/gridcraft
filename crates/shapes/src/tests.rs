@@ -107,12 +107,15 @@ fn only_the_holed_presets_mark_a_hole() {
             for &i in &holes(&paths, 0) {
                 assert!(paths[i].closed, "{}: hole {i} is not a closed contour", preset.xml_name());
             }
-            if matches!(preset, ShapePreset::Donut | ShapePreset::Frame | ShapePreset::NoSmoking) {
-                assert_eq!(holed, vec![1], "{}: the inner contour is the hole", preset.xml_name());
-                assert_eq!(holes(&paths, 0), vec![1], "{}: the hole belongs to the outline", preset.xml_name());
-            } else {
-                assert!(holed.is_empty(), "{} marks a hole {holed:?}", preset.xml_name());
-                assert!(holes(&paths, 0).is_empty(), "{}: no hole to group", preset.xml_name());
+            let expected: &[usize] = match preset {
+                ShapePreset::Donut | ShapePreset::Frame | ShapePreset::Funnel => &[1],
+                ShapePreset::NoSmoking => &[1, 2],
+                _ => &[],
+            };
+            assert_eq!(holed, expected, "{}: holed contours", preset.xml_name());
+            assert_eq!(holes(&paths, 0), expected, "{}: the holes belong to the outline", preset.xml_name());
+            for &i in &holes(&paths, 0) {
+                assert!(paths[i].closed, "{}: hole {i} is not a closed contour", preset.xml_name());
             }
         }
     }
@@ -149,6 +152,22 @@ fn legacy_kinds_keep_their_geometry() {
     let arrow = geometry(ShapePreset::RightArrow, 100.0, 50.0);
     assert!(arrow[0].closed);
     assert!(arrow[0].points.iter().any(|&[x, y]| x == 100.0 && y == 25.0), "arrow tip missing: {:?}", arrow[0].points);
+}
+
+fn winding_number(p: [f32; 2], poly: &[[f32; 2]]) -> i32 {
+    let mut winding = 0;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        let side = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+        if a[1] <= p[1] {
+            if b[1] > p[1] && side > 0.0 {
+                winding += 1;
+            }
+        } else if b[1] <= p[1] && side < 0.0 {
+            winding -= 1;
+        }
+    }
+    winding
 }
 
 fn point_in_polygon(p: [f32; 2], poly: &[[f32; 2]]) -> bool {
@@ -191,6 +210,23 @@ fn native_arrow_and_basic_presets_follow_their_definitions() {
         assert!(paths.iter().any(|p| p.closed && !p.stroke), "{preset:?}: fill-only body");
         assert_eq!(paths.iter().filter(|p| !p.closed).count(), 2, "{preset:?}: two open outlines");
     }
+    // Native Cloud includes (50,90), which the old four-circle union excluded as a bottom dent.
+    let cloud = geometry(ShapePreset::Cloud, 100.0, 100.0);
+    assert!(cloud[0].closed && cloud[0].points.len() > 100);
+    assert_ne!(winding_number([50.0, 90.0], &cloud[0].points), 0, "the native cloud fills the bottom middle");
+    // Native No Smoking carries two segment-shaped holes (the diagonal slash is the fill left
+    // between them), not strokes ending inside the ring at (19, 19).
+    let no_smoking = geometry(ShapePreset::NoSmoking, 100.0, 100.0);
+    assert_eq!(no_smoking.len(), 3);
+    assert!(no_smoking[0].closed && !no_smoking[0].hole);
+    assert!(no_smoking[1].hole && no_smoking[2].hole);
+    assert!(no_smoking[1].points.len() > 4 && no_smoking[2].points.len() > 4, "segment holes keep their curved arc");
+    // Native Funnel has a holed elliptical opening centered at (w/2, h/4).
+    let funnel = geometry(ShapePreset::Funnel, 100.0, 100.0);
+    assert_eq!(funnel.len(), 2);
+    assert!(funnel[1].hole);
+    assert!(point_in_polygon([50.0, 25.0], &funnel[1].points), "the mouth opening covers the center");
+    assert!(point_in_polygon([50.0, 25.0], &funnel[0].points), "the outer contour still bounds it");
     // The left brace pair outline includes its upper-left arc up to the top edge (x2 = 2*x1).
     let pair = geometry(ShapePreset::BracePair, 100.0, 100.0);
     let left = pair.iter().find(|p| !p.closed).expect("left outline");

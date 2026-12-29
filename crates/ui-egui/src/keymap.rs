@@ -373,7 +373,7 @@ fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate
 /// Whether focus currently sits on chart `id`'s Current Selection combo.
 pub(crate) fn chart_selection_focused(ctx: &egui::Context, id: u32) -> bool {
     let target = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id))));
-    target.is_some_and(|target| ctx.memory(|memory| memory.focused() == Some(target)))
+    target.is_some_and(|target| ctx.memory(|memory| memory.focused() == Some(target)) && !egui::ComboBox::is_open(ctx, target))
 }
 
 /// The pane's Current Selection combo is the accessible control for the chosen chart element:

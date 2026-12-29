@@ -553,7 +553,7 @@ fn draw_area_run_pattern(
     // a sloping baseline never spills outside the area.
     if let Some(picture) = picture
         && let Some(rect) = fill::polygon_rect(&outline)
-        && let Some(prims) = fill::picture_prims(rect, picture, Some(&outline))
+        && let Some(prims) = fill::picture_prims(rect, picture, Some(&outline), &mut ctx.image_tiles)
     {
         let shape = effects::Shape::Polygon(&outline);
         let fx = fx.filter(|e| !e.is_default());
@@ -686,6 +686,7 @@ fn draw_bar_series(
     for (j, sp) in row.iter().enumerate() {
         let Some((b, t)) = sp else { continue };
         let (fill, stroke) = if per_point { points::fill(chart, opts.series, Some(j), s.color, base_stroke) } else { (series_fill, series_stroke) };
+        let mut label_fill = fill;
         let point = per_point.then(|| points::point(chart, opts.series, j)).flatten();
         // Point pattern > point gradient > point solid fill > series pattern/gradient > series
         // solid > default.
@@ -719,6 +720,7 @@ fn draw_bar_series(
             } else {
                 (None, None, None, fill)
             };
+            label_fill = gradient.map(fill::mid_color).or_else(|| bar_pattern.and_then(pattern::mid_color)).unwrap_or(fill);
             let rect = if g.horizontal {
                 let y = c + g.group_width / 2.0 - g.bw - opts.slot * g.separation * g.bw;
                 Bx { x: lo, y, w: len, h: g.bw }
@@ -780,25 +782,25 @@ fn draw_bar_series(
         if g.horizontal {
             let y = c + g.group_width / 2.0 - g.bw / 2.0 - opts.slot * g.separation * g.bw;
             let (x, color, align, valign) = match label.position {
-                Some("center") => (mid, on(fill), inside.0, inside.1),
-                Some("insideEnd") => (pt + (pb - pt) * 0.15, on(fill), inside.0, inside.1),
-                Some("insideBase") => (pb + (pt - pb) * 0.15, on(fill), inside.0, inside.1),
+                Some("center") => (mid, on(label_fill), inside.0, inside.1),
+                Some("insideEnd") => (pt + (pb - pt) * 0.15, on(label_fill), inside.0, inside.1),
+                Some("insideBase") => (pb + (pt - pb) * 0.15, on(label_fill), inside.0, inside.1),
                 Some("left") => (lo - 3.0, TEXT, HAlign::Right, VAlign::Middle),
                 Some("right") => (lo + len + 3.0, TEXT, HAlign::Left, VAlign::Middle),
-                _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
+                _ if opts.stacked => (mid, on(label_fill), inside.0, inside.1),
                 _ if pt >= pb => (lo + len + 3.0, TEXT, HAlign::Left, VAlign::Middle),
                 _ => (lo - 3.0, TEXT, HAlign::Right, VAlign::Middle),
             };
-            ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, fill);
+            ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, label_fill);
         } else {
             let x = c - g.group_width / 2.0 + g.bw / 2.0 + opts.slot * g.separation * g.bw;
             let (y, color, align, valign) = match label.position {
-                Some("center") => (mid, on(fill), inside.0, inside.1),
-                Some("insideEnd") => (pt + (pb - pt) * 0.15, on(fill), inside.0, inside.1),
-                Some("insideBase") => (pb + (pt - pb) * 0.15, on(fill), inside.0, inside.1),
+                Some("center") => (mid, on(label_fill), inside.0, inside.1),
+                Some("insideEnd") => (pt + (pb - pt) * 0.15, on(label_fill), inside.0, inside.1),
+                Some("insideBase") => (pb + (pt - pb) * 0.15, on(label_fill), inside.0, inside.1),
                 Some("left") => (mid, TEXT, HAlign::Right, VAlign::Middle),
                 Some("right") => (mid, TEXT, HAlign::Left, VAlign::Middle),
-                _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
+                _ if opts.stacked => (mid, on(label_fill), inside.0, inside.1),
                 _ if pt <= pb => (lo - 2.0, TEXT, HAlign::Center, VAlign::Bottom),
                 _ => (lo + len + 2.0, TEXT, HAlign::Center, VAlign::Top),
             };
@@ -807,7 +809,7 @@ fn draw_bar_series(
                 Some("right") => x + g.bw / 2.0 + 2.0,
                 _ => x,
             };
-            ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, fill);
+            ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, label_fill);
         }
     }
     sink.finish(ctx);

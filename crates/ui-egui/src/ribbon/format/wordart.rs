@@ -100,12 +100,12 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
         });
         ui.add_space(2.0);
         ui.allocate_ui_with_layout(vec2(50.0, ROW_H), Layout::left_to_right(Align::Center), |ui| {
-            disabled_wide_h(ui, Icon::WordArt, "", "Text Effects", "Text effects are not modelled yet", true, vec2(50.0, ROW_H));
+            disabled_wide_h(ui, Icon::WordArt, "", "Text Effects", "Use the Format pane's Text Effects page", true, vec2(50.0, ROW_H));
         });
         ui.add_space(4.0);
         // The dialog launcher sits in Excel's fourth, 20 px row at the group's right edge.
         ui.allocate_ui_with_layout(vec2(COL_W, 20.0), Layout::right_to_left(Align::Center), |ui| {
-            disabled_wide_h(ui, Icon::TextBox, "", "Format Text Effects", "Text effects are not modelled yet", false, vec2(20.0, 20.0));
+            disabled_wide_h(ui, Icon::TextBox, "", "Format Text Effects", "Use the Format pane's Text Effects page", false, vec2(20.0, 20.0));
         });
     });
 }

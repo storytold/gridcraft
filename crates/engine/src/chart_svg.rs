@@ -52,21 +52,29 @@ fn prims_svg(prims: &[Prim], w: f32, h: f32, style: &str) -> String {
     prims_svg_within(prims, w, h, style, "", usize::MAX).unwrap_or_default()
 }
 
-/// The distinct picture payloads in `prims`, in first-use order. Tiles that share an allocation
-/// share one entry, so a patterned picture fill is encoded once rather than once per tile.
-fn shared_pictures(prims: &[Prim]) -> Vec<(&std::sync::Arc<Vec<u8>>, &str)> {
-    let mut pictures: Vec<(&std::sync::Arc<Vec<u8>>, &str)> = Vec::new();
+/// The distinct picture payloads in `prims`, in first-use order, with an allocation-and-MIME
+/// index for O(1) lookup. Tiles that share an allocation share one entry, so a patterned picture
+/// fill is encoded once rather than once per tile.
+type PictureIndex<'a> = std::collections::HashMap<(usize, &'a str), usize>;
+type SharedPicture<'a> = (&'a std::sync::Arc<Vec<u8>>, &'a str);
+
+fn shared_pictures<'a>(prims: &'a [Prim]) -> (Vec<SharedPicture<'a>>, PictureIndex<'a>) {
+    let mut pictures: Vec<SharedPicture<'a>> = Vec::new();
+    let mut index = PictureIndex::default();
     for p in prims {
         if let Prim::Image { data, mime, alpha, .. } = p
             && !data.is_empty()
             && alpha.is_finite()
             && *alpha > 0.0
-            && !pictures.iter().any(|(seen, seen_mime)| std::sync::Arc::ptr_eq(*seen, data) && *seen_mime == mime.as_str())
         {
-            pictures.push((data, mime.as_str()));
+            let key = (std::sync::Arc::as_ptr(data) as usize, mime.as_str());
+            if let std::collections::hash_map::Entry::Vacant(entry) = index.entry(key) {
+                entry.insert(pictures.len());
+                pictures.push((data, mime.as_str()));
+            }
         }
     }
-    pictures
+    (pictures, index)
 }
 
 /// The `<svg>` element, or `None` as soon as it grows past `budget` bytes. Every generated id is
@@ -80,7 +88,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
     // A tiled picture fill repeats one payload across many primitives; encode each payload once
     // in `<defs>` so the base64 text does not multiply by the tile count and exhaust the page
     // budget. Tiles that share an allocation share the symbol.
-    let pictures = shared_pictures(prims);
+    let (pictures, picture_index) = shared_pictures(prims);
     let ids: Vec<String> = (0..pictures.len()).map(|i| format!("{key}chart-pic-{i}")).collect();
     if !pictures.is_empty() {
         let mut defs = String::from("<defs>");
@@ -144,9 +152,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
                 if alpha <= 0.0 {
                     continue;
                 }
-                let Some(id) =
-                    pictures.iter().position(|(seen, seen_mime)| std::sync::Arc::ptr_eq(*seen, data) && *seen_mime == mime.as_str()).map(|i| &ids[i])
-                else {
+                let Some(id) = picture_index.get(&(std::sync::Arc::as_ptr(data) as usize, mime.as_str())).map(|&i| &ids[i]) else {
                     continue;
                 };
                 let crop = source.and_then(full_crop);
