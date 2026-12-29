@@ -85,9 +85,10 @@ original chart part on save, with its style, colour and user-shape parts (#1668)
 model doesn't hold (axis scaling, label options, error bars, per-point formats, text boxes in the
 chart) survives. Moving or resizing a chart is not an edit. The original part is not used, and
 the chart is written from the model as before, when the chart was edited (title, series, kind,
-legend…), when a sheet its formulas name was renamed or deleted (including references the model
-doesn't hold, such as a title taken from a cell), or after a row or column insert that moved its
-series. Then only the fields the model holds survive. Not kept: histogram, waterfall and other
+legend…) or when an edit left one of its references without a place, such as a deleted sheet. Then
+only the fields the model holds survive. A row or column insert, or a sheet that is renamed, only
+changes the references in the original part, including those the model doesn't hold, such as a title
+taken from a cell (#1676). Not kept: histogram, waterfall and other
 chartex charts (their data goes through `_xlchart` defined names GridCraft renumbers on save),
 and charts GridCraft can't read. The kept part's cached series values (`c:numCache`) are not
 refreshed when cells change (#1677). That is the main reason charts are **~30% ready**: a user who

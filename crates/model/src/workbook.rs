@@ -682,7 +682,8 @@ impl Workbook {
     /// place: cell formulas (keeping their array and spill kind), defined names, conditional
     /// formats and data validation (written for their range's top-left cell, so they move as
     /// a cell formula there does), chart series (a chart's source block
-    /// the edit breaks is dropped; one already broken is kept), sparklines, PivotTable sources
+    /// the edit breaks is dropped; one already broken is kept) with the original
+    /// parts kept for saving embedded charts, sparklines, PivotTable sources
     /// (not one that is a table's name alone, which reads the table first) and form controls'
     /// linked cells. The engine's reference-moving edits (renaming sheets and names, deleting sheets,
     /// renaming tables, inserting and deleting lines and cells, cut-moves) go through it. Not
@@ -758,41 +759,41 @@ impl Workbook {
                     hit
                 })
             };
-            let charts = sh
-                .charts
-                .iter()
-                .any(|ch| {
-                    ch.source.as_deref().is_some_and(changes)
-                        || ch.series.iter().any(|se| {
-                            changes(&se.values)
-                                || [&se.categories, &se.bubble_sizes].into_iter().flatten().any(|t| changes(t))
-                                || se.name.as_deref().is_some_and(|t| !label(t, si) && changes(t))
-                        })
-                })
-                .then(|| {
-                    let mut v = sh.charts.clone();
-                    for ch in &mut v {
-                        for se in &mut ch.series {
-                            rewrite_text(&mut se.values, &f);
-                            for t in [&mut se.categories, &mut se.bubble_sizes].into_iter().flatten() {
-                                rewrite_text(t, &f);
-                            }
-                            if let Some(t) = se.name.as_mut().filter(|t| !label(t, si)) {
-                                rewrite_text(t, &f);
-                            }
-                        }
-                        // A source this edit breaks is dropped; one already broken before it
-                        // (from a file, or an earlier edit) is kept as it was.
-                        let was_dead = dead(ch.source.as_deref());
-                        if let Some(src) = &mut ch.source {
-                            rewrite_text(src, &f);
-                        }
-                        if !was_dead && dead(ch.source.as_deref()) {
-                            ch.source = None;
-                        }
+            let chart_changes = |ch: &crate::Chart| {
+                ch.source.as_deref().is_some_and(changes)
+                    || ch.series.iter().any(|se| {
+                        changes(&se.values)
+                            || [&se.categories, &se.bubble_sizes].into_iter().flatten().any(|t| changes(t))
+                            || se.name.as_deref().is_some_and(|t| !label(t, si) && changes(t))
+                    })
+            };
+            let rewrite_chart = |ch: &mut crate::Chart| {
+                for se in &mut ch.series {
+                    rewrite_text(&mut se.values, &f);
+                    for t in [&mut se.categories, &mut se.bubble_sizes].into_iter().flatten() {
+                        rewrite_text(t, &f);
                     }
-                    v
-                });
+                    if let Some(t) = se.name.as_mut().filter(|t| !label(t, si)) {
+                        rewrite_text(t, &f);
+                    }
+                }
+                // A source this edit breaks is dropped; one already broken before it
+                // (from a file, or an earlier edit) is kept as it was.
+                let was_dead = dead(ch.source.as_deref());
+                if let Some(src) = &mut ch.source {
+                    rewrite_text(src, &f);
+                }
+                if !was_dead && dead(ch.source.as_deref()) {
+                    ch.source = None;
+                }
+            };
+            let charts = sh.charts.iter().any(chart_changes).then(|| {
+                let mut v = sh.charts.clone();
+                v.iter_mut().for_each(rewrite_chart);
+                v
+            });
+            // The charts' original parts, kept for saving, follow the model's charts.
+            let preserved = sh.preserved.as_deref().and_then(|p| p.rewrite_charts(&chart_changes, &rewrite_chart, &|t| rewrite_text(t, &f)));
             let sparklines = sh.sparklines.iter().any(|sp| changes(&sp.source)).then(|| {
                 let mut v = sh.sparklines.clone();
                 v.iter_mut().for_each(|sp| {
@@ -819,6 +820,7 @@ impl Workbook {
                 && cond_formats.is_none()
                 && validations.is_none()
                 && charts.is_none()
+                && preserved.is_none()
                 && sparklines.is_none()
                 && pivots.is_none()
                 && controls.is_none()
@@ -839,6 +841,9 @@ impl Workbook {
             }
             if let Some(v) = charts {
                 sh.charts = v;
+            }
+            if let Some(v) = preserved {
+                sh.preserved = Some(Arc::new(v));
             }
             if let Some(v) = sparklines {
                 sh.sparklines = v;

@@ -2118,6 +2118,40 @@ fn a_kept_chart_naming_a_renamed_or_deleted_sheet_is_written_from_the_model() {
 }
 
 #[test]
+fn kept_charts_follow_a_reference_edit() {
+    let rename = |wb: &mut gridcraft_model::Workbook| {
+        wb.sheet_mut(0).unwrap().name = "R & D".into();
+        wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, "Data", "R & D"));
+    };
+    // Only the references change in the chart's part, the title's included.
+    let chart = formatted_chart_xml();
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    rename(&mut wb);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    assert_eq!(u.text(&written_chart(&u)), chart.replace("<c:f>Data!", "<c:f>'R &amp; D'!"));
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    wb.sheet_mut(1).unwrap().name = "Titles".into();
+    wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, "Notes", "Titles"));
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    assert_eq!(u.text(&written_chart(&u)), chart.replace("Notes!", "Titles!"));
+    // A row inserted above the data.
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    let insert = gridcraft_formula::adjust::Edit::Insert { axis: gridcraft_formula::adjust::Axis::Rows, at: 0, count: 1 };
+    wb.rewrite_references(&|host, e| gridcraft_formula::adjust::adjust(e, host.name, "Data", &insert));
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    let moved = chart.replace("Data!$A$2:$A$4", "Data!$A$3:$A$5").replace("Data!$B$1<", "Data!$B$2<").replace("Data!$B$2:$B$4", "Data!$B$3:$B$5");
+    assert_eq!(u.text(&written_chart(&u)), moved);
+    // A part that can't be rewritten isn't kept with its old references.
+    let escaped = chart.replace("<c:f>Data!", "<c:f>&#68;ata!");
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&escaped, CHART_RELS)).unwrap();
+    rename(&mut wb);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    let written = u.text(&written_chart(&u));
+    assert!(written.contains("'R &amp; D'!") && !written.contains("ata!"), "{written}");
+}
+
+#[test]
 fn damaged_or_oversized_kept_charts_fall_back_to_the_model() {
     let chart = formatted_chart_xml();
     let check = |wb: &gridcraft_model::Workbook, what: &str| {

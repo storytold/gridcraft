@@ -231,6 +231,72 @@ impl Preserved {
     }
 }
 
+impl Preserved {
+    /// The same content with the references of its embedded charts rewritten: `rewrite` for the
+    /// formulas of their parts, `rewrite_chart` for each chart as it was read that `changes`.
+    /// `None` when nothing changes. A chart with a part that can't be rewritten is left as it was,
+    /// so it no longer equals the model's and a save writes it from the model.
+    pub(crate) fn rewrite_charts(
+        &self,
+        changes: &dyn Fn(&Chart) -> bool,
+        rewrite_chart: &dyn Fn(&mut Chart),
+        rewrite: &dyn Fn(&mut String) -> bool,
+    ) -> Option<Preserved> {
+        let mut out: Option<Preserved> = None;
+        for (i, c) in self.charts.iter().enumerate() {
+            let formulas = |p: &PreservedPart| if p.content_type.contains("chart") { rewrite_formulas(&p.data, rewrite) } else { Some(None) };
+            let Some(parts) = c.parts.iter().map(formulas).collect::<Option<Vec<_>>>() else { continue };
+            let moved = changes(&c.chart);
+            if !moved && parts.iter().all(Option::is_none) {
+                continue;
+            }
+            let Some(kept) = out.get_or_insert_with(|| self.clone()).charts.get_mut(i) else { continue };
+            if moved {
+                rewrite_chart(&mut kept.chart);
+            }
+            for (part, data) in kept.parts.iter_mut().zip(parts) {
+                if let Some(data) = data {
+                    part.data = data.into();
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A chart part with `rewrite` applied to the text of its formulas (`c:f`, and `c15:f` and
+/// `c15:sqref` in its extensions), the rest byte for byte. `Some(None)` when nothing changes;
+/// `None` when the part isn't UTF-8 or a formula is written in a way this doesn't read (a numeric
+/// character reference, CDATA or a comment).
+fn rewrite_formulas(data: &[u8], rewrite: &dyn Fn(&mut String) -> bool) -> Option<Option<Vec<u8>>> {
+    let xml = std::str::from_utf8(data).ok()?;
+    let (mut out, mut done, mut at) = (String::new(), 0, 0);
+    while let Some((tag, text)) = xml.get(at..).and_then(|rest| rest.split_once('<')?.1.split_once('>')) {
+        let start = xml.len() - text.len();
+        at = start;
+        let name = tag.split(|c: char| c.is_ascii_whitespace()).next().unwrap_or_default();
+        if tag.starts_with('/') || tag.ends_with('/') || !matches!(name.rsplit(':').next(), Some("f" | "sqref")) {
+            continue;
+        }
+        let (text, end) = text.split_once('<')?;
+        if text.contains("&#") || !end.starts_with('/') {
+            return None;
+        }
+        let mut formula = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+        if rewrite(&mut formula) {
+            out.push_str(xml.get(done..start)?);
+            out.push_str(&formula.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
+            done = start + text.len();
+        }
+        at = start + text.len();
+    }
+    if done == 0 {
+        return Some(None);
+    }
+    out.push_str(xml.get(done..)?);
+    Some(Some(out.into_bytes()))
+}
+
 /// A kept part the reader could not keep: its package name, its unpacked size and why it was
 /// dropped.
 ///
