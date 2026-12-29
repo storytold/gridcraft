@@ -49,6 +49,9 @@ pub struct InkMathJob {
     pub(crate) sheet_name: String,
     pub(crate) selection: crate::Selection,
     pub(crate) ink_id: Option<u32>,
+    /// The stroke's points as they were prepared, so the applied result cannot land on a
+    /// different stroke that took the same id.
+    pub(crate) stroke: Vec<[f32; 2]>,
     pub(crate) anchor: gridcraft_model::Anchor,
     pub(crate) line: gridcraft_model::Color,
     pub(crate) model_name: String,

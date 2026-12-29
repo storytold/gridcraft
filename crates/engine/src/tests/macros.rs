@@ -2784,6 +2784,7 @@ fn macro_time_limit_reaches_recognition_and_is_checked_after_a_slow_step() {
             "Slow".into()
         }
         fn status(&self) -> MathModelStatus {
+            std::thread::sleep(Duration::from_millis(100));
             MathModelStatus::ready("Slow", None)
         }
         fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
@@ -2791,7 +2792,7 @@ fn macro_time_limit_reaches_recognition_and_is_checked_after_a_slow_step() {
         }
         fn recognize_within(&self, _ink: &InkRaster, budget: Option<Duration>) -> Result<String, MathRecognizeError> {
             *self.0.lock().unwrap() = budget;
-            std::thread::sleep(budget.unwrap_or(Duration::from_secs(5)));
+            std::thread::sleep(budget.unwrap_or(Duration::from_secs(5)) + Duration::from_millis(50));
             Err(MathRecognizeError::Refused("timed out".into()))
         }
     }
@@ -2807,7 +2808,7 @@ fn macro_time_limit_reaches_recognition_and_is_checked_after_a_slow_step() {
     let elapsed = start.elapsed();
     assert!(elapsed < Duration::from_secs(2), "recognition returned near the macro deadline: {elapsed:?}");
     let budget = seen.lock().unwrap().expect("the recognizer receives the macro deadline");
-    assert!(!budget.is_zero() && budget <= Duration::from_secs(1), "budget {budget:?}");
+    assert!(!budget.is_zero() && budget <= Duration::from_millis(950), "the readiness check is charged to the budget: {budget:?}");
     assert!(err.contains("ran longer than"), "{err}");
     assert!(err.contains("recognizer was invoked"), "{err}");
     assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "the slow step is rolled back");

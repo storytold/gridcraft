@@ -283,13 +283,17 @@ impl SheetApp {
                     self.alert("Ink to Math was cancelled because the selection changed".into());
                     return;
                 }
-                if let Err(error) = self.session.apply_ink_math(&pending.job, &latex) {
-                    self.show_command_error("draw.inkToMath", command_error(error));
+                match self.session.apply_ink_math(&pending.job, &latex) {
+                    Ok(_) => self.after_engine(),
+                    Err(error) => self.show_command_error("draw.inkToMath", command_error(error)),
                 }
             }
-            Err(MathRecognizeError::ModelNotReady { folder, problem }) => {
-                self.open_dialog("inkMathModel", json!({"folder": folder, "reason": problem}));
-            }
+            Err(MathRecognizeError::ModelNotReady { folder, problem }) => match self.dialog.as_ref().map(|d| d.name()) {
+                None | Some("inkMathModel") => {
+                    self.open_dialog("inkMathModel", json!({"folder": folder, "reason": problem}));
+                }
+                Some(_) => self.alert(format!("Ink to Math could not run: {problem}")),
+            },
             Err(MathRecognizeError::Unavailable(message)) => {
                 self.alert(format!("the handwriting math recognizer is unavailable: {message}"));
             }

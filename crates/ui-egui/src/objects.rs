@@ -282,6 +282,54 @@ mod tests {
         assert_eq!(shapes.len(), 1);
         assert_eq!(shapes[0].kind, ShapeKind::Equation);
         assert_eq!(shapes[0].text, "x + y");
+        assert!(app.selected_object.is_none(), "the removed ink is pruned from the object selection");
+        app.session.execute("edit.undo", json!({})).unwrap();
+        let shapes = sheet_shapes(&app);
+        assert_eq!(shapes.len(), 1, "one undo restores the ink instead of the equation");
+        assert_eq!(shapes[0].kind, ShapeKind::Ink);
+        assert_eq!(shapes[0].id, ink);
+    }
+
+    #[test]
+    fn late_ink_to_math_readiness_error_keeps_a_newer_dialog() {
+        struct DelayedError {
+            entered: std::sync::mpsc::Sender<()>,
+            release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl MathRecognizer for DelayedError {
+            fn model_name(&self) -> String {
+                "Delayed".into()
+            }
+            fn status(&self) -> MathModelStatus {
+                MathModelStatus::ready("Delayed", None)
+            }
+            fn recognize(&self, _ink: &InkRaster) -> Result<String, MathRecognizeError> {
+                let _ = self.entered.send(());
+                let _ = self.release.lock().unwrap().recv();
+                Err(MathRecognizeError::ModelNotReady { folder: "/models/qwen3-vl".into(), problem: "late readiness failure".into() })
+            }
+        }
+
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let ink =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let services = crate::Services {
+            math_recognizer: Some(std::sync::Arc::new(DelayedError { entered: entered_tx, release: std::sync::Mutex::new(release_rx) })),
+            ..Default::default()
+        };
+        let mut app = SheetApp::new(session, services);
+        app.select_object_id(Some(ink));
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("worker entered recognition");
+        app.open_dialog("about", json!({}));
+        release_tx.send(()).unwrap();
+        finish_math(&mut app);
+
+        assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("about"), "the newer dialog stays open");
+        assert!(app.message.as_ref().is_some_and(|(_, m)| m.contains("late readiness failure")), "{:?}", app.message);
     }
 
     #[test]

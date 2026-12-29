@@ -61,6 +61,42 @@ fn draw_ink(session: &mut Session) -> u32 {
 }
 
 #[test]
+fn applying_a_prepared_job_refuses_an_ink_stroke_that_moved() {
+    let mut session = workbook();
+    let id = draw_ink(&mut session);
+    install_fake(&mut session, "x + y");
+    let job = session.prepare_ink_math(&json!({"id": id})).unwrap();
+    session.execute("object.move", json!({"kind": "shape", "id": id, "at": "D5"})).unwrap();
+    let err = session.apply_ink_math(&job, "x + y").unwrap_err().to_string();
+    assert!(err.contains("changed while the model was reading it"), "{err}");
+}
+
+#[test]
+fn ink_math_prepare_and_apply_obey_the_debugger_lock() {
+    let mut session = workbook();
+    let id = draw_ink(&mut session);
+    install_fake(&mut session, "x + y");
+    let job = session.prepare_ink_math(&json!({"id": id})).unwrap();
+    session
+        .execute(
+            "macro.save",
+            json!({"name": "Lock", "steps": [
+                {"command": "cell.set", "params": {"cell": "B1", "input": "1"}},
+                {"command": "cell.set", "params": {"cell": "B2", "input": "2"}}
+            ]}),
+        )
+        .unwrap();
+    session.execute("macro.debug", json!({"action": "start", "name": "Lock"})).unwrap();
+    let err = session.prepare_ink_math(&json!({"id": id})).unwrap_err().to_string();
+    assert!(err.contains("Finish or stop the macro first"), "{err}");
+    let err = session.apply_ink_math(&job, "x + y").unwrap_err().to_string();
+    assert!(err.contains("Finish or stop the macro first"), "{err}");
+    session.execute("automate.stopAction", json!({})).unwrap();
+    let out = session.apply_ink_math(&job, "x + y").unwrap();
+    assert_eq!(out["latex"], "x + y");
+}
+
+#[test]
 fn a_rootless_automation_session_needs_the_inference_grant() {
     let mut session = workbook();
     let id = draw_ink(&mut session);

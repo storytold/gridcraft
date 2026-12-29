@@ -205,6 +205,11 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
         let folder = ink_math::session_model_folder(s);
         return Err(EngineError::MathRecognizerUnavailable { folder });
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::disallowed_methods)] // never on wasm (see `elapsed_ms`)
+    let step_started = Some(std::time::Instant::now());
+    #[cfg(target_arch = "wasm32")]
+    let step_started: Option<std::time::Instant> = None;
     let status = recognizer.status();
     if !status.ready {
         let folder = status.folder_display();
@@ -213,7 +218,9 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let raster = ink_math::rasterise(&source.points).map_err(|e| bad(CMD, e))?;
     const SENT: &str = " (the handwriting was sent to the local recognizer)";
-    let budget = s.math_deadline_ms.map(|ms| std::time::Duration::from_secs_f64((ms / 1000.0).max(0.0)));
+    // Verification and rasterising are part of the step: they come out of the macro's budget.
+    let spent = elapsed_ms(step_started);
+    let budget = s.math_deadline_ms.map(|ms| std::time::Duration::from_secs_f64(((ms - spent) / 1000.0).max(0.0)));
     s.math_inference_calls = s.math_inference_calls.saturating_add(1);
     let latex = match recognizer.recognize_within(&raster, budget) {
         Ok(latex) => latex,
@@ -234,8 +241,19 @@ fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
 /// Prepares an Ink to Math conversion without recognizing: validates the target, script and
 /// access rules, and rasterises the stroke for a UI worker.
 impl Session {
+    /// Whether Ink to Math may run now: a macro debugger that locks the workbook must finish
+    /// first, like any other command the lock does not allow.
+    pub fn ink_math_admitted(&self) -> Result<()> {
+        let locked = self.active().is_some_and(|d| self.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid) && !m.stepping()));
+        if locked {
+            return Err(EngineError::Disabled("draw.inkToMath".into(), crate::macros::debug::BUSY.into()));
+        }
+        Ok(())
+    }
+
     pub fn prepare_ink_math(&self, p: &Json) -> Result<ink_math::InkMathJob> {
         const CMD: &str = "draw.inkToMath";
+        self.ink_math_admitted()?;
         {
             let d = self.doc()?;
             let sheet = d.wb.active_sheet();
@@ -269,6 +287,7 @@ impl Session {
             sheet_name,
             selection: d.selection.clone(),
             ink_id: source.id,
+            stroke: source.points.clone(),
             anchor: source.anchor,
             line: source.line,
             model_name: recognizer.model_name(),
@@ -279,6 +298,7 @@ impl Session {
     /// workbook, sheet, selection and ink stroke. The removal and insertion stay one undo step.
     pub fn apply_ink_math(&mut self, job: &ink_math::InkMathJob, latex: &str) -> Result<Json> {
         const CMD: &str = "draw.inkToMath";
+        self.ink_math_admitted()?;
         let (doc, sheet, sheet_name, selection) = {
             let d = self.doc()?;
             let sheet = d.wb.active_sheet();
@@ -290,15 +310,32 @@ impl Session {
         if let Some(ink) = job.ink_id {
             let d = self.doc()?;
             let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
-            if !sh.shapes.iter().any(|x| x.id == ink && x.kind == ShapeKind::Ink) {
+            let Some(stroke) = sh.shapes.iter().find(|x| x.id == ink && x.kind == ShapeKind::Ink) else {
                 return Err(bad(CMD, "the ink stroke is gone"));
+            };
+            if ink_points(stroke) != job.stroke || stroke.anchor != job.anchor {
+                return Err(bad(CMD, "the ink stroke changed while the model was reading it"));
             }
         }
         if self.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
             return Err(EngineError::Other(PROTECTED.into()));
         }
         const SENT: &str = " (the handwriting was sent to the local recognizer)";
-        commit_ink_math(self, CMD, job.ink_id, job.anchor, job.line, latex, &job.model_name, SENT)
+        // One undo step: removing the ink and inserting the equation undo together.
+        self.grouped("Ink to Math", |s| commit_ink_math(s, CMD, job.ink_id, job.anchor, job.line, latex, &job.model_name, SENT))
+    }
+}
+
+/// Milliseconds since `t0`, or 0 where there is no clock (wasm).
+fn elapsed_ms(t0: Option<std::time::Instant>) -> f64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        t0.map_or(0.0, |t0| t0.elapsed().as_secs_f64() * 1000.0)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = t0;
+        0.0
     }
 }
 
