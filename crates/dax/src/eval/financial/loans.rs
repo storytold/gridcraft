@@ -168,6 +168,18 @@ fn future_value(name: &str, rate: f64, nper: f64, pmt: f64, pv: f64, advance: bo
     }
     let factor = growth(rate, nper);
     let advance_factor = if advance { 1.0 + rate } else { 1.0 };
+    let exponent = nper * rate.ln_1p();
+    if exponent > 30.0 {
+        // For large growth `(1 + rate)^nper - 1` rounds to `(1 + rate)^nper`, so `pv * factor`
+        // and the payment's `C * factor` cancel without the constant `C`: regroup as
+        // `(pv + C) * factor - C` with `C = pmt * advance_factor / rate` (a zero coefficient
+        // then keeps the constant `C` alone). Small rates keep the accurate `expm1` path.
+        let coefficient = pmt * advance_factor / rate;
+        let result = -(pv + coefficient) * factor + coefficient;
+        if result.is_finite() {
+            return Ok(result);
+        }
+    }
     Ok(-(pv * factor + pmt * advance_factor * growth_minus_one(rate, nper) / rate))
 }
 
@@ -544,7 +556,9 @@ fn rate_bracket(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool) -> Option<
     if nper == 1.0 && pv == 0.0 && !advance && fv + pmt != 0.0 {
         return None;
     }
-    let mut rates = vec![-1.0 + 1e-9, -0.999, -0.99, -0.9, -0.5, -0.1, 0.0];
+    // Start at the first representable rate above -1 so roots just above the boundary are
+    // bracketed; the boundary-only root is still rejected by `rate_is_solution`.
+    let mut rates = vec![-1.0 + f64::EPSILON / 2.0, -1.0 + 1e-9, -0.999, -0.99, -0.9, -0.5, -0.1, 0.0];
     let mut step = 0.1;
     for _ in 0..14 {
         rates.push(step);

@@ -287,7 +287,7 @@ fn date_table_filters(ev: &Evaluator<'_>, filters: &FilterContext, dates: DateCo
     let mut filters = filters.clone();
     if is_dimension_key {
         filters.filters.retain(|(table, _), _| *table != dates.table);
-        filters.tuple_filters.retain(|tuple| tuple.table != dates.table);
+        filters.retire_table_proofs(dates.table);
     } else {
         filters.filters.remove(&(dates.table, dates.column));
         filters.remove_tuple_column(dates.table, dates.column);

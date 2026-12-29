@@ -682,4 +682,14 @@ fn pr3410_format_keeps_literal_placeholders_and_honors_quoted_meridiem() {
     // Only `m`/`mm` are minutes: `mmm`/`mmmm` after an hour token stay month names.
     assert_eq!(text(&format!(r#"FORMAT(DATE(2019, 3, 28) + {afternoon}, "hh mmm")"#)), "13 Mar");
     assert_eq!(text(&format!(r#"FORMAT(DATE(2019, 3, 28) + {afternoon}, "hh mmmm")"#)), "13 March");
+    // `#` is an optional scientific exponent placeholder; it never pads the exponent.
+    assert_eq!(text(r##"FORMAT(1234, "0.0E+#")"##), "1.2E+3");
+    // The mantissa carries as many integer digits as the pattern has integer placeholders.
+    assert_eq!(text(r##"FORMAT(1234, "00.0E+00")"##), "12.3E+02");
+    // A percent inside the digit placeholders is emitted at its position; a trailing one stays.
+    assert_eq!(text(r##"FORMAT(0.123, "0%0")"##), "1%2");
+    assert_eq!(text(r##"FORMAT(0.123, "00%")"##), "12%");
+    // A delimiter containing CR or LF would collide with the record separator.
+    assert!(eval_error(r#"TOCSV(Items, 1, UNICHAR(13) & UNICHAR(10), FALSE)"#).contains("Delimiter"));
+    assert!(text(r#"TOCSV(Items, 1, "||", FALSE)"#).contains("||"));
 }

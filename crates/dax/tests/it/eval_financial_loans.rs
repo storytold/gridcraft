@@ -403,7 +403,8 @@ fn rate_keeps_the_advance_payment_term_at_a_tiny_root() {
     // zero, while `pmt*(1+rate)*series` keeps it.
     let expected = -1.0 + 2f64.powi(-53);
     let actual = number("RATE(1, 1, 0, -1.1102230246251565e-16, 1, -0.9999999999999999)");
-    assert!((actual - expected).abs() < 1e-15, "RATE expected {expected}, got {actual}");
+    // The adjacent representable rate (-1 + 2^-52) doubles the payment term and must not pass.
+    assert_eq!(1.0 + actual, 2f64.powi(-53), "RATE expected the exact root {expected}, got {actual}");
 }
 
 #[test]
@@ -723,6 +724,10 @@ fn pr3410_boundary_amounts_survive_underflow_and_subnormals() {
     assert_relative_close(number("PV(1, 1100, 0, 1e308)"), -7.362151829022863e-24, "PV underflowing discount");
     // A long schedule discards the negligible future value instead of failing on its exponent.
     assert_close(number("PV(1, 1e10, 1000, 1)"), -1000.0, "PV long schedule");
+    // FV: at a large growth factor the two large products cancel and must keep the constant.
+    assert_close(number("FV(1, 60, -1000, 1000)"), -1000.0, "FV constant balance");
+    // RATE: the fallback bracket starts at the first representable rate above -1.
+    assert_relative_close(number("RATE(0.5, 0, 1, -0.00000095367431640625, 0, 0)"), -1.0 + 2f64.powi(-40), "RATE root just above -1");
     // RRI and PDURATION: `fv / pv` underflows/overflows, while the log ratio stays finite.
     assert_close(number("RRI(1000, 1e300, 1e-300)"), -0.7488113568, "RRI underflowing ratio");
     assert_close(number("PDURATION(0.1, 1e-300, 1e300)"), 14495.31476, "PDURATION overflowing ratio");

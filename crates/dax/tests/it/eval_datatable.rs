@@ -169,10 +169,13 @@ fn datatable_validates_the_schema_and_normalizes_aliases() {
     assert_eq!(table.columns[1].name, "B");
     assert_eq!(table.rows[0][0], Scalar::Integer(2));
     assert_eq!(table.rows[0][1], Scalar::Boolean(true));
-    // CURRENCY and DECIMAL return the fixed-point currency value rounded to four decimals.
-    let table = eval_table(r#"DATATABLE("A", CURRENCY, "B", DECIMAL, {{1.23456, 1.23456}})"#).expect("currency conversion");
+    // CURRENCY, DECIMAL and its FIXEDDECIMAL alias return the fixed-point currency value rounded
+    // to four decimals.
+    let table =
+        eval_table(r#"DATATABLE("A", CURRENCY, "B", DECIMAL, "C", FIXEDDECIMAL, {{1.23456, 1.23456, 1.23456}})"#).expect("currency conversion");
     assert_eq!(table.rows[0][0], Scalar::Currency(12_346));
     assert_eq!(table.rows[0][1], Scalar::Currency(12_346));
+    assert_eq!(table.rows[0][2], Scalar::Currency(12_346));
     // DOUBLE stays on the floating-point path.
     let table = eval_table(r#"DATATABLE("A", DOUBLE, {{1.23456}})"#).expect("double conversion");
     assert_eq!(table.rows[0][0], Scalar::Decimal(1.23456));

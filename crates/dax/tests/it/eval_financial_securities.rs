@@ -429,4 +429,11 @@ fn pr3410_yield_bracket_and_maturity_price_fractions() {
     // coupon is positive (1/180), not 180 - 181.
     let near_coupon = value("ODDFPRICE(DATE(2023,8,29), DATE(2024,2,29), DATE(2023,2,28), DATE(2023,8,31), 0, 0.1, 100, 2, 4)");
     close(near_coupon, 100.0 / 1.05_f64.powf(1.0 + 1.0 / 180.0), 1e-9);
+
+    // A yield that no representable candidate matches to the required residual is an error, not
+    // the invalid midpoint of a converged bracket.
+    assert!(eval("YIELD(DATE(2024,1,1), DATE(2026,1,1), 0, 1e22, 100, 1, 0)").is_err(), "an unrepresentable yield must fail");
+
+    // A subnormal discount power goes through the scaled fallback instead of a rounded quotient.
+    close(value("YIELD(DATE(2024,1,1), DATE(3098,1,1), 0, 1e13, 1e-310, 1, 0)"), -0.4996716395, 1e-6);
 }

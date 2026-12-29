@@ -764,7 +764,9 @@ fn discounted_value(value: f64, factor: f64, exponent: f64) -> f64 {
         return 0.0;
     }
     let power = factor.powf(exponent);
-    if power > 0.0 && power.is_finite() {
+    // A subnormal power has lost most of its significant digits, so the direct quotient is
+    // inaccurate: only a normal power takes the fast path.
+    if power >= f64::MIN_POSITIVE && power.is_finite() {
         return value / power;
     }
     (value.abs().ln() - exponent * factor.ln()).exp().copysign(value)
@@ -910,7 +912,15 @@ fn solve_yield(name: &str, lower: f64, value_at: impl Fn(f64) -> Result<f64, Eva
             high = middle;
         }
     }
-    Ok(0.5 * (low + high))
+    // Adjacent floats or an exhausted budget: the candidate is only a yield when its price still
+    // matches the target, so never return an unvalidated value.
+    let candidate = 0.5 * (low + high);
+    for probe in [candidate, low, high] {
+        if price_matches(value_at(probe)?, target) {
+            return Ok(probe);
+        }
+    }
+    Err(num_error(name, "no yield reproduces the price"))
 }
 
 fn yield_(a: &support::Args<'_>) -> Result<Scalar, EvalError> {

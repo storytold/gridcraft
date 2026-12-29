@@ -369,8 +369,8 @@ fn caller_set_tuple_constraints_are_validated_on_entry() {
     filters.set(0, 0, [ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(2))]);
     filters.set(0, 1, [ScalarKey::from(&Scalar::Integer(10)), ScalarKey::from(&Scalar::Integer(20))]);
     filters.tuple_filters.push(TupleFilter {
+        targets: vec![(0, 0), (0, 1)],
         table: 0,
-        columns: vec![0, 1],
         tuples: [
             vec![ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(10))],
             vec![ScalarKey::from(&Scalar::Integer(2)), ScalarKey::from(&Scalar::Integer(20))],
@@ -819,8 +819,9 @@ fn calculate_filters_a_mixed_table_projection_by_each_mapped_table() {
         eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), FILTER(TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}}), A[X], B[Y]), TRUE()))"#)
             .expect("a mixed-table projection is a valid CALCULATE filter");
     assert_eq!(filtered.to_number(), Some(1.0));
-    // Both mapped tables filter at once: A[X] = {1, 2} and B[Y] = {2, 3} admit every T row.
+    // The selected pairs are preserved: only the T rows pairing (1, 2) and (2, 3) count; the
+    // unselected combinations (1, 3) and (2, 2) of the per-column keys are excluded.
     let both = eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 2}, {2, 3}}), A[X], B[Y]))"#)
         .expect("the two-table filter applies");
-    assert_eq!(both.to_number(), Some(4.0));
+    assert_eq!(both.to_number(), Some(2.0));
 }

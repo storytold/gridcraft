@@ -616,7 +616,7 @@ enum NumericToken {
     Comma,
     Percent,
     Literal(String),
-    Exponent { sign: char, places: usize },
+    Exponent { sign: char, places: usize, zeros: usize },
 }
 
 fn scan_numeric_format(format: &str) -> Vec<NumericToken> {
@@ -671,11 +671,12 @@ fn scan_numeric_format(format: &str) -> Vec<NumericToken> {
                 if sign.is_some() {
                     cursor += 1;
                     let start = cursor;
-                    while cursor < chars.len() && chars[cursor] == '0' {
+                    while cursor < chars.len() && (chars[cursor] == '0' || chars[cursor] == '#') {
                         cursor += 1;
                     }
                     if cursor > start {
-                        tokens.push(NumericToken::Exponent { sign: sign.unwrap_or('+'), places: cursor - start });
+                        let zeros = chars[start..cursor].iter().filter(|ch| **ch == '0').count();
+                        tokens.push(NumericToken::Exponent { sign: sign.unwrap_or('+'), places: cursor - start, zeros });
                         index = cursor;
                         continue;
                     }
@@ -725,14 +726,16 @@ fn assemble_number(integer: &str, fraction: &str, integer_pattern: &str, fractio
     out
 }
 
-fn exponent_text(sign: char, places: usize, exponent: i32) -> String {
+fn exponent_text(sign: char, zeros: usize, exponent: i32) -> String {
     let magnitude = exponent.unsigned_abs();
-    let width = places;
+    // `0` placeholders pad the exponent to their count; `#` placeholders never add digits.
+    let width = zeros.max(1);
+    let digits = format!("{magnitude:0width$}");
     match (sign, exponent < 0) {
-        ('-', true) => format!("E-{magnitude:0width$}"),
-        ('-', false) => format!("E{magnitude:0width$}"),
-        (_, true) => format!("E-{magnitude:0width$}"),
-        (_, false) => format!("E+{magnitude:0width$}"),
+        ('-', true) => format!("E-{digits}"),
+        ('-', false) => format!("E{digits}"),
+        (_, true) => format!("E-{digits}"),
+        (_, false) => format!("E+{digits}"),
     }
 }
 
@@ -853,19 +856,18 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
     let has_dot = dot_index.is_some();
     let fraction_len = fraction_pattern.chars().count();
     let (blob, exponent) = match tokens.iter().find_map(|token| match token {
-        NumericToken::Exponent { sign, places } => Some((*sign, *places)),
+        NumericToken::Exponent { sign, places, zeros } => Some((*sign, *places, *zeros)),
         _ => None,
     }) {
-        Some((sign, places)) => {
+        Some((sign, places, zeros)) => {
             if places > 32 {
                 return Err(EvalError::new("FORMAT exponent width is too large"));
             }
-            let (mantissa, exponent) = scientific_parts(magnitude, fraction_len);
+            // The mantissa carries as many integer digits as the pattern has integer placeholders.
+            let integer_len = integer_pattern.chars().count().max(1);
+            let (mantissa, exponent) = scientific_parts(magnitude, integer_len, fraction_len);
             let (integer, fraction) = round_decimal(&mantissa.0, &mantissa.1, fraction_len as i32);
-            (
-                assemble_number(&integer, &fraction, &integer_pattern, &fraction_pattern, grouping, has_dot),
-                Some(exponent_text(sign, places, exponent)),
-            )
+            (assemble_number(&integer, &fraction, &integer_pattern, &fraction_pattern, grouping, has_dot), Some(exponent_text(sign, zeros, exponent)))
         }
         None => {
             let parts = decimal_parts(magnitude);
@@ -885,8 +887,8 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
             _ => {}
         }
     }
-    let interior_literals = tokens[first..=last].iter().any(|token| matches!(token, NumericToken::Literal(_)));
-    if interior_literals && !grouping && exponent.is_none() {
+    let interior_tokens = tokens[first..=last].iter().any(|token| matches!(token, NumericToken::Literal(_) | NumericToken::Percent));
+    if interior_tokens && !grouping && exponent.is_none() {
         let rendered = render_placeholder_digits(&tokens, first, last, &blob, dot_index)?;
         push_checked(&mut out, &rendered)?;
     } else {
@@ -954,11 +956,13 @@ fn render_placeholder_digits(tokens: &[NumericToken], first: usize, last: usize,
     Ok(out)
 }
 
-fn scientific_parts(magnitude: f64, fraction_len: usize) -> ((String, String), i32) {
+fn scientific_parts(magnitude: f64, integer_len: usize, fraction_len: usize) -> ((String, String), i32) {
     if magnitude == 0.0 {
         return (decimal_parts(0.0), 0);
     }
-    let mut exponent = magnitude.log10().floor() as i32;
+    // The mantissa keeps `integer_len` integer digits, matching the integer placeholders.
+    let width = integer_len.max(1) as i32;
+    let mut exponent = magnitude.log10().floor() as i32 - (width - 1);
     // `10^-324` underflows to zero, so divide in two steps through the lowest normal exponent:
     // `(m / 1e-308) * 1e16` keeps the mantissa of a subnormal such as 4.94E-324.
     let shift = (-308 - exponent).max(0);
@@ -968,7 +972,8 @@ fn scientific_parts(magnitude: f64, fraction_len: usize) -> ((String, String), i
     }
     let mut parts = decimal_parts(mantissa);
     let (mut integer, mut fraction) = round_decimal(&parts.0, &parts.1, fraction_len as i32);
-    if integer.parse::<f64>().is_ok_and(|value| value >= 10.0) {
+    // Rounding can carry the mantissa into the next power of ten: renormalize once.
+    if integer.parse::<f64>().is_ok_and(|value| value >= 10f64.powi(width)) {
         mantissa /= 10.0;
         exponent += 1;
         parts = decimal_parts(mantissa);
@@ -1503,6 +1508,10 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     // A quote in the delimiter cannot be distinguished from the field's doubled quote escapes.
     if delimiter.contains('"') {
         return Err(EvalError::new("TOCSV Delimiter must not contain a double quote"));
+    }
+    // CR or LF in the delimiter cannot be told apart from the record separator.
+    if delimiter.contains(['\r', '\n']) {
+        return Err(EvalError::new("TOCSV Delimiter must not contain CR or LF"));
     }
     let include_headers = match args.get(3) {
         Some(expr) => ev.eval(expr, ctx)?.to_bool().ok_or_else(|| EvalError::new("TOCSV IncludeHeaders must be Boolean"))?,
