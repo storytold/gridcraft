@@ -666,6 +666,8 @@ pub struct Session {
     derived_groups: std::collections::BTreeMap<u64, Vec<u64>>,
     /// Group ids that have already rolled back (ids are never reused).
     rolled_back_groups: std::collections::BTreeSet<u64>,
+    /// Documents whose undo history contains a command whose journal record is not replayable.
+    history_unsafe: std::collections::BTreeSet<u64>,
     pub prefs: Prefs,
     pub mode: Mode,
     /// Commands run so far, without their passwords ([`cmd::journal_params`]); each entry keeps
@@ -953,6 +955,12 @@ impl Session {
             self.clipboard_groups = output_groups.clone();
             self.clipboard_discarded = inherited_rolled_back;
         }
+        if !requires.is_empty()
+            && crate::find_command(id).is_some_and(|spec| spec.undoable)
+            && let Some(doc) = doc_uid
+        {
+            self.history_unsafe.insert(doc);
+        }
         self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_groups);
         if consumes_clipboard
             && !self.clipboard_groups.is_empty()
@@ -1002,6 +1010,9 @@ impl Session {
             requires.push("wrapper".to_string());
         } else if id == "control.press" && self.wrapper_journal_depth == Some(self.depth + 1) {
             requires.push("control".to_string());
+        }
+        if matches!(id, "edit.undo" | "edit.redo") && self.active().is_some_and(|d| self.history_unsafe.contains(&d.uid)) {
+            requires.push("history".to_string());
         }
         (journal_params, requires)
     }

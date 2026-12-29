@@ -2986,6 +2986,33 @@ fn a_paste_tracks_clipboard_source_groups_across_workbooks_and_journal_clear() {
     );
 }
 
+/// Undo and redo after a discarded paste record are audit-only, so replay never applies them to
+/// an earlier history entry.
+#[test]
+fn undo_after_a_discarded_paste_is_not_replayable() {
+    let mut session = s();
+    session.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
+    session.execute("cell.set", json!({"cell": "B1", "input": "keep"})).unwrap();
+    let group = session.group_begin("G").unwrap();
+    session.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    session.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    session.group_rollback(group).unwrap();
+    session.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    session.execute("edit.undo", json!({})).unwrap();
+    let record = session.journal_records().into_iter().rev().find(|r| r["command"] == "edit.undo").expect("undo record");
+    assert!(
+        record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "undo after a discarded paste must not replay: {record}"
+    );
+    assert_eq!(session.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"], json!("keep"));
+
+    let mut independent = s();
+    independent.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    independent.execute("edit.undo", json!({})).unwrap();
+    let record = independent.journal_records().into_iter().rev().find(|r| r["command"] == "edit.undo").expect("undo record");
+    assert_eq!(record["replayable"], json!(true), "an ordinary undo stays replayable: {record}");
+}
+
 /// Reacquiring a released model snapshot keeps the group's first revision marker.
 #[test]
 fn reacquiring_a_model_snapshot_keeps_the_first_revision_marker() {
