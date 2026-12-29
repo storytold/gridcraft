@@ -113,6 +113,19 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn region_flag_reaches_datevalue_and_conflicts_with_live_mcp() {
+        let output = |args: &[&str]| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let rc = run(args.iter().copied(), &mut out, &mut err);
+            (rc, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned())
+        };
+        let (rc, text, err) = output(&["eval", "=DATEVALUE(\"13/01/2026\")", "--region", "en-GB"]);
+        assert_eq!((rc, text.trim()), (0, "46035"), "{err}");
+        assert_eq!(output(&["eval", "=DATEVALUE(\"13/01/2026\")"]).1.trim(), "#VALUE!");
+        assert_eq!(output(&["mcp", "--connect", "1234", "--region", "en-GB"]).0, 2);
+    }
+
     /// The Launcher's nightly selector belongs to the desktop app; the CLI says so and exits 2 rather than acting on
     /// whatever it thinks the file list is.
     #[test]

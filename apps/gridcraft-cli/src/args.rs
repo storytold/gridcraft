@@ -74,6 +74,9 @@ pub(crate) enum Command {
 
 #[derive(Args, Debug)]
 pub(crate) struct InfoArgs {
+    /// The region for date-text calculation (en-US by default)
+    #[arg(long, value_name = "TAG", value_parser = region_arg)]
+    pub(crate) region: Option<&'static gridcraft_engine::core::Region>,
     /// The workbook
     pub(crate) file: PathBuf,
     /// JSON alone on stdout
@@ -83,6 +86,9 @@ pub(crate) struct InfoArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct ConvertArgs {
+    /// The region for date-text calculation (en-US by default)
+    #[arg(long, value_name = "TAG", value_parser = region_arg)]
+    pub(crate) region: Option<&'static gridcraft_engine::core::Region>,
     /// The workbook to read
     pub(crate) input: PathBuf,
     /// The file to write (.xlsx, .csv, .tsv, .json, .html or .pdf)
@@ -97,6 +103,9 @@ pub(crate) struct ConvertArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct EvalArgs {
+    /// The region for date-text calculation (en-US by default)
+    #[arg(long, value_name = "TAG", value_parser = region_arg)]
+    pub(crate) region: Option<&'static gridcraft_engine::core::Region>,
     /// The formula; a leading `=` is optional
     #[arg(allow_hyphen_values = true)]
     pub(crate) formula: String,
@@ -116,6 +125,9 @@ pub(crate) struct EvalArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct CatArgs {
+    /// The region for date-text calculation (en-US by default)
+    #[arg(long, value_name = "TAG", value_parser = region_arg)]
+    pub(crate) region: Option<&'static gridcraft_engine::core::Region>,
     /// The workbook
     pub(crate) file: PathBuf,
     /// The range to print (default: the used range)
@@ -134,6 +146,9 @@ pub(crate) struct CatArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct CheckArgs {
+    /// The region for date-text calculation (en-US by default)
+    #[arg(long, value_name = "TAG", value_parser = region_arg)]
+    pub(crate) region: Option<&'static gridcraft_engine::core::Region>,
     /// Files to check, or folders to scan for .xlsx and .xlsm files
     #[arg(required = true, value_name = "FILE_OR_DIR")]
     pub(crate) inputs: Vec<PathBuf>,
@@ -146,6 +161,10 @@ pub(crate) struct CheckArgs {
     /// How many mismatches to list per file
     #[arg(long = "max-report", value_name = "N")]
     pub(crate) max_report: Option<usize>,
+}
+
+fn region_arg(text: &str) -> Result<&'static gridcraft_engine::core::Region, gridcraft_engine::EngineError> {
+    gridcraft_engine::find_region(text)
 }
 
 fn tolerance(text: &str) -> Result<f64, UsageError> {
@@ -163,6 +182,9 @@ pub(crate) enum RunStep {
 
 #[derive(Args, Debug)]
 pub(crate) struct RunArgs {
+    /// The region for date-text calculation (en-US by default)
+    #[arg(long, value_name = "TAG", value_parser = region_arg)]
+    pub(crate) region: Option<&'static gridcraft_engine::core::Region>,
     /// Start from this workbook
     #[arg(long = "in", value_name = "FILE", conflicts_with = "sample")]
     pub(crate) input: Option<PathBuf>,
@@ -250,6 +272,9 @@ pub(crate) struct FunctionsArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct McpArgs {
+    /// The region for date-text calculation; implies a headless session
+    #[arg(long, value_name = "TAG", value_parser = region_arg, conflicts_with_all = ["connect", "when_closed"])]
+    pub(crate) region: Option<&'static gridcraft_engine::core::Region>,
     /// Drive the app started with `gridcraft --control PORT` (deprecated: plain `mcp` finds the open window itself)
     #[arg(long, value_name = "PORT", conflicts_with_all = ["input", "sample", "headless", "when_closed", "read_root", "write_root"])]
     pub(crate) connect: Option<String>,
