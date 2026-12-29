@@ -3351,6 +3351,7 @@ name = "gridcraft-office-js"
 version = "0.20.0"
 dependencies = [
  "gridcraft-engine",
+ "gridcraft-office-js",
  "gridcraft-plugin",
  "js-sys",
  "serde_json",
