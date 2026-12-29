@@ -995,13 +995,18 @@ fn disambiguated_clause(
                 positions.push(position);
             }
         }
-        let mut appended: Vec<(usize, usize)> = Vec::new();
-        for origin in origins.iter().flatten() {
-            if excluded.contains(origin) || appended.contains(origin) {
+        let mut appended: Vec<TieBreaker> = Vec::new();
+        for (breaker, position) in tie_breaker_candidates(relation, &origins) {
+            if positions.contains(&position) {
                 continue;
             }
-            appended.push(*origin);
-            positions.push(relation_position(ev, relation, origin.0, origin.1)?);
+            if let TieBreaker::Model(origin) = &breaker
+                && excluded.contains(origin)
+            {
+                continue;
+            }
+            appended.push(breaker);
+            positions.push(position);
         }
         let mut seen = BTreeSet::new();
         let mut precomputed_order = Vec::with_capacity(relation.rows.len());
@@ -1050,26 +1055,36 @@ fn disambiguated_clause(
     if unique(&positions) {
         return Ok((clause, None));
     }
-    // The candidates that can still be appended, in recorded schema order.
-    let mut candidates: Vec<(usize, usize)> = Vec::new();
-    for origin in origins.iter().flatten() {
-        if !columns.contains(origin) && !candidates.contains(origin) {
-            candidates.push(*origin);
+    // The candidates that can still be appended, in recorded schema order. A model column is
+    // identified by its recorded origin; a derived relation column (no origin) by its unique name,
+    // so an origin-preserving relation can still disambiguate rows.
+    let mut candidates: Vec<(TieBreaker, usize)> = Vec::new();
+    for (breaker, position) in tie_breaker_candidates(relation, &origins) {
+        match &breaker {
+            TieBreaker::Model(origin) => {
+                if columns.contains(origin) || clause.partitions.contains(origin) {
+                    continue;
+                }
+            }
+            TieBreaker::Derived(_) => {
+                if positions.contains(&position) {
+                    continue;
+                }
+            }
         }
+        candidates.push((breaker, position));
     }
-    let candidate_positions: Vec<usize> =
-        candidates.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;
     // A single distinguishing column beats a longer prefix: try each one before combining.
-    for (index, position) in candidate_positions.iter().enumerate() {
+    for (index, (_, position)) in candidates.iter().enumerate() {
         let mut probe = positions.clone();
         probe.push(*position);
         if unique(&probe) {
-            return Ok((extended_clause(clause, std::slice::from_ref(&candidates[index])), None));
+            return Ok((extended_clause(clause, std::slice::from_ref(&candidates[index].0)), None));
         }
     }
     // No single column suffices: start from every candidate and drop each column the ordering does
     // not need, so the extension is irredundant.
-    let mut chosen: Vec<((usize, usize), usize)> = candidates.iter().copied().zip(candidate_positions.iter().copied()).collect();
+    let mut chosen: Vec<(TieBreaker, usize)> = candidates;
     let mut probe = positions.clone();
     probe.extend(chosen.iter().map(|(_, position)| *position));
     if !unique(&probe) {
@@ -1087,14 +1102,51 @@ fn disambiguated_clause(
             index += 1;
         }
     }
-    let columns: Vec<(usize, usize)> = chosen.iter().map(|(column, _)| *column).collect();
-    Ok((extended_clause(clause, &columns), None))
+    let keys: Vec<TieBreaker> = chosen.into_iter().map(|(breaker, _)| breaker).collect();
+    Ok((extended_clause(clause, &keys), None))
+}
+
+/// One relation column that can be appended as an ordering tie-breaker: a model column (resolved
+/// by its recorded origin) or a derived column (resolved by its unique relation name).
+#[derive(Clone, Debug, PartialEq)]
+enum TieBreaker {
+    Model((usize, usize)),
+    Derived(String),
+}
+
+/// The relation columns that can serve as ordering tie-breakers, in schema order: model columns
+/// by their recorded origins (deduplicated), and derived columns without an origin when their name
+/// is unique in the relation.
+fn tie_breaker_candidates(relation: &TableValue, origins: &[Option<(usize, usize)>]) -> Vec<(TieBreaker, usize)> {
+    let mut candidates: Vec<(TieBreaker, usize)> = Vec::new();
+    for (position, origin) in origins.iter().enumerate() {
+        match origin {
+            Some(origin) => {
+                if candidates.iter().any(|(existing, _)| existing == &TieBreaker::Model(*origin)) {
+                    continue;
+                }
+                candidates.push((TieBreaker::Model(*origin), position));
+            }
+            None => {
+                let Some(column) = relation.columns.get(position) else { continue };
+                let unique = relation.columns.iter().filter(|other| other.name.eq_ignore_ascii_case(&column.name)).count() == 1;
+                if unique {
+                    candidates.push((TieBreaker::Derived(column.name.clone()), position));
+                }
+            }
+        }
+    }
+    candidates
 }
 
 /// The clause with the chosen relation columns appended as ascending `ORDERBY` keys.
-fn extended_clause(mut clause: WindowClause, columns: &[(usize, usize)]) -> WindowClause {
-    for (table, column) in columns {
-        clause.order.push(OrderKey { expr: BoundExpr::Column { table: *table, column: *column }, desc: false });
+fn extended_clause(mut clause: WindowClause, keys: &[TieBreaker]) -> WindowClause {
+    for key in keys {
+        let expr = match key {
+            TieBreaker::Model((table, column)) => BoundExpr::Column { table: *table, column: *column },
+            TieBreaker::Derived(name) => BoundExpr::UnqualifiedColumn { name: name.clone() },
+        };
+        clause.order.push(OrderKey { expr, desc: false });
     }
     clause
 }
