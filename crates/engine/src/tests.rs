@@ -6752,6 +6752,20 @@ fn editing_a_note_or_a_comment_keeps_its_thread() {
 }
 
 #[test]
+fn comments_and_replies_written_here_keep_their_dates_in_the_file() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("review.newComment", json!({"cell": "B2", "text": "one", "author": "Ann"})).unwrap();
+    s.execute("review.replyComment", json!({"cell": "B2", "text": "two", "author": "Bob"})).unwrap();
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "a.xlsx").unwrap();
+    let (wb, _) = crate::io::open_bytes("a.xlsx", &bytes).unwrap();
+    let c = wb.sheets[0].comments[&CellRef::parse("B2").unwrap()].clone();
+    assert_eq!(c.dates.len(), 2);
+    let year = |d: &String| d.split('-').next().and_then(|y| y.parse::<i32>().ok());
+    assert!(c.dates.iter().all(|d| year(d) >= Some(2026) && d.len() == 22 && d.contains('T')), "{:?}", c.dates);
+}
+
+#[test]
 fn deleting_the_primary_comment_keeps_earlier_threads_and_is_undoable() {
     let mut s = s();
     let cell = CellRef::parse("B2").unwrap();

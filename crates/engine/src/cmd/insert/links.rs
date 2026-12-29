@@ -100,6 +100,13 @@ pub(in crate::cmd) fn check_notes_unlocked(s: &Session, sheet: usize) -> Result<
     Ok(())
 }
 
+/// The time now as files write a comment's, in UTC (`2026-03-05T10:20:30.00`); empty without a clock.
+fn now_iso() -> String {
+    use gridcraft_core::date;
+    let now = date::unix_now_ms().and_then(|ms| date::datetime_from_serial(date::DateSystem::D1900, date::serial_from_unix_ms(ms)));
+    now.map_or_else(String::new, |d| format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.00", d.year, d.month, d.day, d.hour, d.minute, d.second))
+}
+
 pub(super) fn comment(s: &mut Session, p: &Json, threaded: bool) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
@@ -132,7 +139,7 @@ pub(super) fn comment(s: &mut Session, p: &Json, threaded: bool) -> Result<Json>
                 threaded,
                 resolved: false,
                 visible: false,
-                dates: vec![],
+                dates: if threaded { vec![now_iso()] } else { vec![] },
                 note_box: None,
                 preserved_note_text: None,
             },
@@ -149,6 +156,9 @@ pub(super) fn reply_comment(s: &mut Session, p: &Json) -> Result<Json> {
     check_notes_unlocked(s, sheet)?;
     edit(s, |cx| {
         let c = cx.sheet_mut(sheet)?.comments.get_mut(&at).ok_or_else(|| EngineError::Other("There's no comment in this cell.".into()))?;
+        // Dates are the comment's and then each reply's, blank when unknown.
+        c.dates.resize(c.replies.len() + 1, String::new());
+        c.dates.push(now_iso());
         c.replies.push((author.clone(), text.clone()));
         c.preserved_note_text = None;
         Ok(Json::Null)
