@@ -77,6 +77,17 @@ fn a_prepared_job_is_refused_after_its_sheet_is_replaced() {
 }
 
 #[test]
+fn applying_a_prepared_job_refuses_a_recolored_ink_stroke() {
+    let mut session = workbook();
+    let id = draw_ink(&mut session);
+    install_fake(&mut session, "x + y");
+    let job = session.prepare_ink_math(&json!({"id": id})).unwrap();
+    session.execute("chart.shapeOutline", json!({"id": id, "color": "#FF0000"})).unwrap();
+    let err = session.apply_ink_math(&job, "x + y").unwrap_err().to_string();
+    assert!(err.contains("changed while the model was reading it"), "{err}");
+}
+
+#[test]
 fn applying_a_prepared_job_refuses_an_ink_stroke_that_moved() {
     let mut session = workbook();
     let id = draw_ink(&mut session);

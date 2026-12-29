@@ -59,6 +59,9 @@ pub struct InkMathJob {
     pub(crate) stroke: Vec<[f32; 2]>,
     pub(crate) anchor: gridcraft_model::Anchor,
     pub(crate) line: gridcraft_model::Color,
+    /// The source stroke's own line colour, so a recolour while recognition runs cancels the
+    /// apply even when the requested equation colour differs.
+    pub(crate) stroke_line: Option<gridcraft_model::Color>,
     pub(crate) model_name: String,
     /// The invocation parameters kept for the journal entry added after a successful apply.
     pub(crate) journal_params: Json,

@@ -179,6 +179,8 @@ struct InkSource {
     points: Vec<[f32; 2]>,
     anchor: Anchor,
     line: Color,
+    /// The stored stroke's own colour for a stroke-derived source; `None` for `{points}`.
+    stroke_line: Option<Color>,
 }
 
 fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
@@ -298,6 +300,7 @@ impl Session {
             anchor: source.anchor,
             line: source.line,
             model_name: recognizer.model_name(),
+            stroke_line: source.stroke_line,
             journal_params: p.clone(),
         })
     }
@@ -327,7 +330,7 @@ impl Session {
             let Some(stroke) = sh.shapes.iter().find(|x| x.id == ink && x.kind == ShapeKind::Ink) else {
                 return Err(bad(CMD, "the ink stroke is gone"));
             };
-            if ink_points(stroke) != job.stroke || stroke.anchor != job.anchor {
+            if ink_points(stroke) != job.stroke || stroke.anchor != job.anchor || job.stroke_line.is_some_and(|line| stroke.line != line) {
                 return Err(bad(CMD, "the ink stroke changed while the model was reading it"));
             }
         }
@@ -425,7 +428,7 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
         if points.len() < 2 {
             return Err(bad(cmd, "the ink stroke has no points to recognize"));
         }
-        return Ok(InkSource { id: Some(id), points, anchor: ink.anchor, line: ink_line(p, cmd, ink.line)? });
+        return Ok(InkSource { id: Some(id), points, anchor: ink.anchor, line: ink_line(p, cmd, ink.line)?, stroke_line: Some(ink.line) });
     }
     if let Some(points) = points_param(p, cmd)? {
         let (min_x, min_y, max_x, max_y) = bounds(&points);
@@ -442,6 +445,7 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
             points: local,
             anchor: Anchor { cell, dx, dy, width: (max_x - origin_x).max(1.0), height: (max_y - origin_y).max(1.0), mode: AnchorMode::Absolute },
             line,
+            stroke_line: None,
         });
     }
     let ink = sh.shapes.iter().rfind(|x| x.kind == ShapeKind::Ink).ok_or_else(|| bad(cmd, "select an ink stroke to convert to an equation"))?;
@@ -452,7 +456,7 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
     if points.len() < 2 {
         return Err(bad(cmd, "the ink stroke has no points to recognize"));
     }
-    Ok(InkSource { id: Some(ink.id), points, anchor: ink.anchor, line: ink_line(p, cmd, ink.line)? })
+    Ok(InkSource { id: Some(ink.id), points, anchor: ink.anchor, line: ink_line(p, cmd, ink.line)?, stroke_line: Some(ink.line) })
 }
 
 /// The equation's line colour: an explicit `color` (hex or `auto`) overrides the default, which

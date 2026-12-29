@@ -768,12 +768,19 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
 fn ink_math_model_panel(app: &SheetApp, ui: &mut egui::Ui, d: &Dialog, open: &mut bool) {
     let dialog_folder = d.values.get("folder").and_then(Json::as_str).unwrap_or_default().to_string();
     let payload_folder = !dialog_folder.is_empty() && !dialog_folder.starts_with("models (set ");
-    let folder = if payload_folder { dialog_folder } else { app.session.math_model_dir().map(|p| p.display().to_string()).unwrap_or_default() };
     let reason = d.values.get("reason").and_then(Json::as_str).unwrap_or_default().to_string();
     // A host that supplies local repair steps (the desktop adapter), names a model folder, or
     // receives a folder from the recognizer shows it; install steps stay conditional on the adapter.
     let setup = app.session.math_recognizer().and_then(|recognizer| recognizer.setup_help());
     let has_folder = app.session.math_model_dir().is_some() || setup.is_some() || payload_folder;
+    // Desktop with no resolvable config folder and no env override: name the variable to set,
+    // without showing the placeholder as a filesystem path. The web host keeps its own panel.
+    let missing_root_hint = !cfg!(target_arch = "wasm32")
+        && dialog_folder.starts_with("models (set ")
+        && setup.is_none()
+        && app.session.math_model_dir().is_none()
+        && !payload_folder;
+    let folder = if payload_folder { dialog_folder } else { app.session.math_model_dir().map(|p| p.display().to_string()).unwrap_or_default() };
     if setup.is_some() {
         ui.label(app.ui.language.tr("Ink to Math uses a local handwriting math model. GridCraft never downloads model weights at startup; the recognizer only talks to a loopback server on this machine."));
         ui.add_space(6.0);
@@ -788,6 +795,10 @@ fn ink_math_model_panel(app: &SheetApp, ui: &mut egui::Ui, d: &Dialog, open: &mu
         if !folder.is_empty() && ui.button(app.ui.language.tr("Copy Folder Path")).clicked() {
             ui.ctx().copy_text(folder.clone());
         }
+        ui.add_space(6.0);
+    }
+    if missing_root_hint {
+        ui.label(app.ui.language.tr("Set GRIDCRAFT_INK_MATH_MODEL_DIR to the models folder and restart GridCraft to enable Ink to Math."));
         ui.add_space(6.0);
     }
     if let Some(setup) = setup {
@@ -876,8 +887,15 @@ mod tests {
 
         let web = panel(None, "models (set GRIDCRAFT_INK_MATH_MODEL_DIR)", None);
         assert!(web.query_by_label("the model folder is empty").is_some(), "the host's reason is shown");
-        assert!(web.query_by_label("Model folder").is_none(), "no desktop folder instructions without a model folder");
+        assert!(web.query_by_label("Model folder").is_none(), "no desktop folder path without a model folder");
         assert!(web.query_by_label_contains("Install Qwen3VL").is_none(), "no desktop install steps on the web");
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(
+            web.query_by_label_contains("GRIDCRAFT_INK_MATH_MODEL_DIR").is_some(),
+            "desktop explains the model-folder environment variable when no config root resolved"
+        );
+        #[cfg(target_arch = "wasm32")]
+        assert!(web.query_by_label_contains("GRIDCRAFT_INK_MATH_MODEL_DIR").is_none(), "the web panel keeps its existing message");
 
         let folder_only = panel(Some("/models/qwen3-vl"), "/models/qwen3-vl", None);
         assert!(folder_only.query_by_label("Model folder").is_some(), "a host that names a model folder shows it");
