@@ -423,3 +423,29 @@ fn escaping_a_resize_drag_keeps_a_pending_copy_and_format_painter() {
         }
     }
 }
+
+#[test]
+fn a_rejected_size_after_a_preview_is_reported_on_release() {
+    for rows in [false, true] {
+        let mut h = harness(if rows { "2:2" } else { "B:B" });
+        let before = sizes(&h, rows);
+        let (start, zoom) = edge(&h, rows, 1);
+        let axis = if rows { vec2(0.0, zoom) } else { vec2(zoom, 0.0) };
+        button(&mut h, start, true);
+        for delta in [15.0, 30.0] {
+            h.input_mut().events.push(Event::PointerMoved(start + axis * delta));
+            h.step();
+        }
+        let preview = sizes(&h, rows);
+        assert!(preview[1] > before[1]);
+        let end = start + axis * if rows { 600.0 } else { 1900.0 };
+        h.input_mut().events.push(Event::PointerMoved(end));
+        h.step();
+        assert!(h.state().message.is_none());
+        button(&mut h, end, false);
+        h.run_steps(2);
+        assert!(h.state().message.is_some(), "rows={rows}");
+        assert_eq!(sizes(&h, rows), preview);
+        assert_eq!(h.state().session.active().unwrap().undo.len(), 1);
+    }
+}

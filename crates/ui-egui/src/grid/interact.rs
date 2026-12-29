@@ -961,16 +961,17 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 app.toast = Some((column_width_tip(app.ui.language, w), crate::now_ms()));
                 // Preview on the dragged column only; the release applies it to the selection. A
                 // rejected size leaves the last shown preview (and `to`) as it was.
-                let ok = app.session.run("home.columnWidth", json!({"cols": RangeRef::cols(col, col).a1(), "width": w.round()})).is_ok();
+                app.grid.resize_error = app.session.run("home.columnWidth", json!({"cols": RangeRef::cols(col, col).a1(), "width": w.round()})).err();
                 coalesce_resize_undo(app);
-                app.grid.drag = Drag::ResizeCol { col, start, orig, to: if ok { Some(w) } else { to } };
+                app.grid.drag = Drag::ResizeCol { col, start, orig, to: if app.grid.resize_error.is_none() { Some(w) } else { to } };
             }
             Drag::ResizeRow { row, start, orig, to } => {
                 let h = nan_safe_size(orig + (p.y - start) / geo.z);
                 app.toast = Some((row_height_tip(app.ui.language, h), crate::now_ms()));
-                let ok = app.session.run("home.rowHeight", json!({"rows": format!("{}:{}", row + 1, row + 1), "height": h.round()})).is_ok();
+                app.grid.resize_error =
+                    app.session.run("home.rowHeight", json!({"rows": format!("{}:{}", row + 1, row + 1), "height": h.round()})).err();
                 coalesce_resize_undo(app);
-                app.grid.drag = Drag::ResizeRow { row, start, orig, to: if ok { Some(h) } else { to } };
+                app.grid.drag = Drag::ResizeRow { row, start, orig, to: if app.grid.resize_error.is_none() { Some(h) } else { to } };
             }
             Drag::Freeze { cols, .. } => {
                 app.grid.drag = Drag::Freeze { cols, to: Some(freeze_boundary(geo, sh, p, cols)) };
@@ -1004,6 +1005,12 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
         (input.geo, input.sheet, input.workbook, &input.selection, input.position, input.modifiers, input.response);
     let ctx = input.context.clone();
     if resp.drag_stopped() || (!input.any_pointer_down && app.grid.drag != Drag::None && !resp.dragged()) {
+        if resp.drag_stopped()
+            && matches!(app.grid.drag, Drag::ResizeCol { to: Some(_), .. } | Drag::ResizeRow { to: Some(_), .. })
+            && let Some(error) = app.grid.resize_error.take()
+        {
+            app.message = Some(("GridCraft".into(), crate::clean_error(&error)));
+        }
         match std::mem::take(&mut app.grid.drag) {
             Drag::Select => {
                 if resp.drag_stopped()
@@ -1279,6 +1286,7 @@ fn coalesce_last_undo(app: &mut SheetApp) {
 
 /// Starts a header resize drag: remembers the workbook and the redo stack it began with.
 fn begin_resize(app: &mut SheetApp) {
+    app.grid.resize_error = None;
     app.grid.resize_base = app.session.active().map(|d| d.wb.clone());
     app.grid.resize_redo = app.session.active().map(|d| d.redo.clone()).unwrap_or_default();
 }
