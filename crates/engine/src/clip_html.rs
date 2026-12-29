@@ -37,8 +37,21 @@ pub(crate) struct HtmlCell {
 /// the first column; they get no `rowspan` padding, and outer rowspans count outer rows only.
 /// Empty when there is no table.
 pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<Vec<HtmlCell>> {
+    read_table(html, max_rows, max_cols, MAX_HTML_CELLS).0
+}
+
+/// [`table_cells`] for opening a file, where the table is the only source and must not be cut short:
+/// reads up to `max_cells` cells, and is `None` when the table holds more.
+pub(crate) fn whole_table_cells(html: &str, max_rows: usize, max_cols: usize, max_cells: usize) -> Option<Vec<Vec<HtmlCell>>> {
+    // One cell of room past the limit tells a table that just fits from one that goes over it.
+    let (rows, used) = read_table(html, max_rows, max_cols, max_cells.saturating_add(1));
+    (used <= max_cells).then_some(rows)
+}
+
+/// The first table's rows, reading at most `budget` cells, and how many of them it took.
+fn read_table(html: &str, max_rows: usize, max_cols: usize, budget: usize) -> (Vec<Vec<HtmlCell>>, usize) {
     if html.len() > MAX_HTML {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let mut frames: Vec<TableFrame> = Vec::new();
     let mut ignored_depth = 0usize;
@@ -113,14 +126,14 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
                     let budget = parent.grid.budget.saturating_sub(reserve);
                     frames.push(TableFrame::new(rem_rows, max_cols, budget));
                 } else {
-                    frames.push(TableFrame::new(max_rows, max_cols, MAX_HTML_CELLS));
+                    frames.push(TableFrame::new(max_rows, max_cols, budget));
                 }
             }
             ("table", true) => {
                 let Some(frame) = frames.pop() else { continue };
-                let rows = close_frame(frame, frames.last_mut());
+                let (rows, used) = close_frame(frame, frames.last_mut());
                 if frames.is_empty() && !rows.is_empty() {
-                    return rows;
+                    return (rows, used);
                 }
             }
             ("tr", false) => {
@@ -162,17 +175,17 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
         }
     }
     while let Some(frame) = frames.pop() {
-        let rows = close_frame(frame, frames.last_mut());
+        let (rows, used) = close_frame(frame, frames.last_mut());
         if frames.is_empty() {
-            return rows;
+            return (rows, used);
         }
     }
-    Vec::new()
+    (Vec::new(), 0)
 }
 
 /// Closes `frame` and either merges its rows into `parent.pending_nested` (charging its cell
-/// budget against `parent`) or returns the finished outer-table rows.
-fn close_frame(mut frame: TableFrame, parent: Option<&mut TableFrame>) -> Vec<Vec<HtmlCell>> {
+/// budget against `parent`) or returns the finished outer-table rows; also the cells `frame` took.
+fn close_frame(mut frame: TableFrame, parent: Option<&mut TableFrame>) -> (Vec<Vec<HtmlCell>>, usize) {
     frame.finish_cell();
     frame.flush_nested();
     let used_budget = frame.initial_budget.saturating_sub(frame.grid.budget);
@@ -182,9 +195,9 @@ fn close_frame(mut frame: TableFrame, parent: Option<&mut TableFrame>) -> Vec<Ve
             parent.grid.full = true;
         }
         parent.pending_nested.extend(frame.grid.rows);
-        Vec::new()
+        (Vec::new(), used_budget)
     } else {
-        frame.grid.rows
+        (frame.grid.rows, used_budget)
     }
 }
 
@@ -257,7 +270,7 @@ impl Grid {
     fn new(max_rows: usize, max_cols: usize, max_budget: usize) -> Self {
         let max_rows = max_rows.min(MAX_ROW_SPAN);
         let max_cols = max_cols.min(MAX_SPAN);
-        let budget = max_budget.min(MAX_HTML_CELLS).min(max_rows.saturating_mul(max_cols));
+        let budget = max_budget.min(max_rows.saturating_mul(max_cols));
         Grid { rows: Vec::new(), max_rows, max_cols, budget, covered_until: Vec::new(), nested_rows: 0, full: false }
     }
 
@@ -718,6 +731,16 @@ mod tests {
         assert_eq!(texts(&rows[..2]), [vec!["first"], vec!["HOST"]]);
         assert_eq!(rows[2][0].text, "n");
         assert!(rows.iter().map(Vec::len).sum::<usize>() <= MAX_HTML_CELLS);
+    }
+
+    #[test]
+    fn a_table_read_whole_is_refused_rather_than_cut_short() {
+        let spanned = "<table><tr><td>a</td><td>b</td></tr><tr><td colspan=2>c</td></tr></table>";
+        let nested = "<table><tr><td>O<table><tr><td>x</td><td>y</td></tr></table></td></tr></table>";
+        for (html, cells) in [(spanned, 4), (nested, 3)] {
+            assert_eq!(whole_table_cells(html, MAX_ROW_SPAN, MAX_SPAN, cells), Some(table_cells(html, MAX_ROW_SPAN, MAX_SPAN)));
+            assert_eq!(whole_table_cells(html, MAX_ROW_SPAN, MAX_SPAN, cells - 1), None);
+        }
     }
 
     #[test]

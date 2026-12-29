@@ -1473,6 +1473,14 @@ fn a_web_page_saved_as_xls_opens_its_table() {
 }
 
 #[test]
+fn a_web_page_table_larger_than_a_paste_reads_opens_whole() {
+    // 62 sheet-wide rows are over a million cells; the row after them was silently left out.
+    let page = format!("<table>{}<tr><td>end</td></tr></table>", "<tr><td colspan=\"16384\">a</td></tr>".repeat(62));
+    let (wb, _) = open_bytes("wide.xls", page.as_bytes()).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().value(CellRef::parse("A63").unwrap()), gridcraft_core::Value::text("end"));
+}
+
+#[test]
 fn a_web_page_table_keeps_its_characters_text_and_header_formats() {
     // A page saved in Windows-1252 keeps its accented letters (it read as replacement characters).
     let mut page = b"<html><body><table><tr><th>Caf".to_vec();

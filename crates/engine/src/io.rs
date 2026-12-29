@@ -20,6 +20,7 @@ pub const XLSX_FUNCTIONS: gridcraft_xlsx::FunctionInfo = gridcraft_xlsx::Functio
 /// Most cells (rows × columns, blanks included) a delimited-text or HTML-table file open, or a Get Data
 /// import, accepts. Parsing stops with `TooLarge` past it, so a hostile file cannot allocate without bound
 /// and a few sparse records or one far-away CSV cell cannot expand into a rectangle of billions of slots.
+/// An HTML table that holds more cells than this, spanned ones included, is refused too.
 /// Pasting clipboard text does not go through this limit.
 pub(crate) const MAX_IMPORT_CELLS: u64 = 10_000_000;
 
@@ -510,7 +511,11 @@ fn read_html_table(name: &str, kind: Option<FileKind>, bytes: &[u8], csv_as_text
             encoding.decode_without_bom_handling_and_without_replacement(bytes)
         })
         .map_or_else(|| gridcraft_xlsx::decode_text(bytes), std::borrow::Cow::into_owned);
-    let rows = crate::clip_html::table_cells(&text, gridcraft_core::MAX_ROWS as usize, gridcraft_core::MAX_COLS as usize);
+    let max_cells = usize::try_from(MAX_IMPORT_CELLS).unwrap_or(usize::MAX);
+    let Some(rows) = crate::clip_html::whole_table_cells(&text, gridcraft_core::MAX_ROWS as usize, gridcraft_core::MAX_COLS as usize, max_cells)
+    else {
+        return Some(Err(EngineError::Other(format!("We can't open '{name}': its table is over the limit of {MAX_IMPORT_CELLS} cells."))));
+    };
     if rows.iter().all(Vec::is_empty) {
         return None;
     }
