@@ -1669,14 +1669,18 @@ fn relationship_chain_frontier_stays_bounded_by_tables() {
         tables.push(ModelTable {
             name: format!("Target{target}"),
             columns: vec![ModelColumn { name: "V".into(), data_type: Some("Int64".into()) }],
-            rows: vec![vec![Scalar::Integer(1)]],
+            rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
         });
     }
     let mut model = DataModel { tables, relationships, measures: vec![] };
     model.parse_formulas().expect("model parses");
-    let count =
-        eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 1}}), Target0[V], Target1[V]))"#)
-            .expect("an unreachable target must not explode the search");
+    // Two non-Cartesian tuples record the enforced proof whose unreachable targets drive the
+    // chain search from every model table.
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(T), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{1, 1}, {2, 2}}), Target0[V], Target1[V]))"#,
+    )
+    .expect("an unreachable target must not explode the search");
     assert_eq!(count.to_number(), Some(1.0));
 }
 

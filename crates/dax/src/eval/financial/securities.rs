@@ -859,7 +859,13 @@ fn yield_from_price(settle: f64, maturity: f64, rate: f64, price: f64, redemptio
         if !yield_value.is_finite() || denominator <= 0.0 {
             return Err(num_error(name, "no yield reproduces the price"));
         }
-        if !price_matches(price_value(settle, maturity, rate, yield_value, redemption, freq, basis)?, price) {
+        // Repricing subtracts the accrued coupon from the discounted cash flow; near a large
+        // yield those terms cancel, so scale the tolerance with the cancelled accrued term as
+        // well as the price itself while keeping the finite-value, denominator and price guards.
+        let accrued_term = 100.0 * rate / frequency * accrued / period;
+        let reproduced = price_value(settle, maturity, rate, yield_value, redemption, freq, basis)?;
+        let tolerance = YIELD_TOLERANCE * price.abs().max(accrued_term.abs());
+        if (reproduced - price).abs() > tolerance {
             return Err(num_error(name, "no yield reproduces the price"));
         }
         return Ok(yield_value);

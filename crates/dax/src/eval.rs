@@ -293,7 +293,11 @@ fn tuple_proof_allows(allowed: &BTreeSet<Vec<ScalarKey>>, width: usize, candidat
             && candidates.iter().all(|candidate| match candidate {
                 RowCandidate::Own { position, value } => tuple[*position] == *value,
                 RowCandidate::Chain { positions, values } => {
-                    values.iter().any(|values| positions.iter().zip(values).all(|(position, value)| tuple[*position] == *value))
+                    // Project the accepted tuple onto this chain's coordinates and use the
+                    // indexed membership of the complete related-row tuples, preserving the
+                    // correlation across the related-row columns without a linear scan.
+                    let projected: Vec<ScalarKey> = positions.iter().map(|position| tuple[*position].clone()).collect();
+                    values.contains(&projected)
                 }
             })
     })

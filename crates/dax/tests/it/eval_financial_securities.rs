@@ -449,6 +449,12 @@ fn pr3410_yield_bracket_and_maturity_price_fractions() {
     // no representable yield reproduces the price 1e22, so evaluation must error.
     fails("YIELD(DATE(2024,1,1), DATE(2025,1,1), 0, 1e22, 100, 1, 0)");
 
+    // A single-coupon bond near a huge yield cancels the discounted cash flow against the
+    // accrued coupon; the closed-form yield must still be accepted when the repricing residual
+    // is dominated by that cancellation.
+    let cancelled = value("PRICE(DATE(2024,2,1), DATE(2025,1,1), 0.05, 273.8, 100, 1, 0)");
+    close(value(&format!("YIELD(DATE(2024,2,1), DATE(2025,1,1), 0.05, {cancelled:e}, 100, 1, 0)")), 273.8, 1e-12);
+
     // A subnormal discount power goes through the scaled fallback instead of a rounded quotient.
     close(value("YIELD(DATE(2024,1,1), DATE(3098,1,1), 0, 1e13, 1e-310, 1, 0)"), -0.4996716395, 1e-6);
 }
