@@ -660,6 +660,8 @@ pub struct Session {
     clipboard_groups: Vec<u64>,
     /// Whether a rollback discarded edits captured by the current clipboard.
     clipboard_discarded: bool,
+    /// Per document, group ids whose state arrived through pasted content.
+    derived_groups: std::collections::BTreeMap<u64, Vec<u64>>,
     pub prefs: Prefs,
     pub mode: Mode,
     /// Commands run so far, without their passwords ([`cmd::journal_params`]); each entry keeps
@@ -928,7 +930,13 @@ impl Session {
             self.clipboard_groups.clone()
         } else if copy_captured || is_external_output(id) {
             let groups: Vec<u64> = doc_uid
-                .map(|doc| self.groups.iter().filter(|group| group.doc == doc && group.edited).map(|group| group.id).collect())
+                .map(|doc| {
+                    let mut groups: Vec<u64> = self.derived_groups.get(&doc).cloned().unwrap_or_default();
+                    groups.extend(self.groups.iter().filter(|group| group.doc == doc && group.edited).map(|group| group.id));
+                    groups.sort_unstable();
+                    groups.dedup();
+                    groups
+                })
                 .unwrap_or_default();
             if copy_captured {
                 // The live clipboard keeps its source groups even if this journal entry is later
@@ -941,6 +949,15 @@ impl Session {
             Vec::new()
         };
         self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_groups);
+        if consumes_clipboard
+            && !self.clipboard_groups.is_empty()
+            && let Some(doc) = doc_uid
+        {
+            let derived = self.derived_groups.entry(doc).or_default();
+            derived.extend(self.clipboard_groups.iter().copied());
+            derived.sort_unstable();
+            derived.dedup();
+        }
         if self.clipboard.is_none() {
             self.clipboard_groups.clear();
             self.clipboard_discarded = false;
@@ -1049,7 +1066,8 @@ impl Session {
                 // debugger can roll them back after a consumer has exported the journal.
                 let sequence = self.journal.sequence(index);
                 let doc = self.journal.doc(index);
-                let pending = self.groups.iter().any(|g| Some(g.doc) == doc && sequence.is_some_and(|sequence| sequence >= g.journal_start));
+                let pending = self.journal.output_groups(index).iter().any(|id| self.groups.iter().any(|g| g.id == *id))
+                    || self.groups.iter().any(|g| Some(g.doc) == doc && sequence.is_some_and(|sequence| sequence >= g.journal_start));
                 if pending && !requires.iter().any(|r| r == "pending") {
                     requires.push("pending".to_string());
                 }

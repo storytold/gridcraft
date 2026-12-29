@@ -3236,9 +3236,11 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
             let params = json!({"query": query, "table": table_scope, "column": column_scope, "case": case});
             match app.session.run("dataModel.find", params) {
                 Ok(result) => {
+                    let revision = app.session.run("dataModel.status", json!({})).ok().and_then(|status| status.get("revision").cloned());
                     d.values.insert("findMatches".into(), result.get("matches").cloned().unwrap_or(json!([])));
                     d.values.insert("findTruncated".into(), result.get("truncated").cloned().unwrap_or(json!(false)));
                     d.values.insert("findSearched".into(), json!(true));
+                    d.values.insert("findRevision".into(), revision.unwrap_or(Json::Null));
                     d.values.insert("error".into(), json!(""));
                 }
                 Err(e) => {
@@ -3288,6 +3290,11 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
                     return;
                 }
             };
+            let live_revision = status.get("revision").cloned().unwrap_or(Json::Null);
+            if d.values.get("findRevision").cloned().unwrap_or(Json::Null) != live_revision {
+                d.values.insert("error".into(), json!(tr(ui, "The model changed since these matches were found. Search again.")));
+                return;
+            }
             let live_tables: Vec<String> = status
                 .get("tables")
                 .and_then(Json::as_array)

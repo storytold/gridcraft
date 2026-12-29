@@ -1732,7 +1732,8 @@ fn related_sort_map(
             continue;
         }
         let value = cell(rows, row_index, by_column);
-        map.insert(ScalarKey::from(&key).relationship(), ScalarKey::from(&value));
+        // RELATED returns the first matching row, so keep the first sort key for a repeated key.
+        map.entry(ScalarKey::from(&key).relationship()).or_insert_with(|| ScalarKey::from(&value));
     }
     Some(map)
 }
@@ -3502,6 +3503,24 @@ mod tests {
         s.execute("dataModel.sortByColumn", json!({"table":"A","by_table":"B","by_column":"Sort"})).expect("sort");
         let view = s.execute("dataModel.view", json!({"table":"A"})).expect("view");
         assert_eq!(view["row_numbers"], json!([1, 0]), "{view}");
+    }
+
+    /// A repeated related key uses the first matching row, as RELATED does.
+    #[test]
+    fn a_related_sort_keeps_the_first_row_for_a_duplicate_key() {
+        let json = r#"{
+            "tables": [
+                {"name":"A","columns":[{"name":"K"}],"rows":[[1],[2]]},
+                {"name":"B","columns":[{"name":"K"},{"name":"Sort"}],"rows":[[1,"a"],[2,"b"],[1,"z"]]}
+            ],
+            "relationships": [{"from_table":"A","from_column":"K","to_table":"B","to_column":"K"}],
+            "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.sortByColumn", json!({"table":"A","by_table":"B","by_column":"Sort"})).expect("sort");
+        let view = s.execute("dataModel.view", json!({"table":"A"})).expect("view");
+        assert_eq!(view["row_numbers"], json!([0, 1]), "{view}");
     }
 
     /// A related row whose sort column cell is missing maps to BLANK instead of skipping the row.

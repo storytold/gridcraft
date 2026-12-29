@@ -19,6 +19,9 @@ for control-channel requests to a running app. Existing desktop-connected MCP cl
 on `--connect` should migrate to the control channel for live-session operations or run the
 headless server with explicit roots for an isolated session.
 
+Replace `/path/to/work` in these examples with an existing directory the server may read and write;
+both roots must already exist when the server starts.
+
 ## Claude Code
 
 ```sh

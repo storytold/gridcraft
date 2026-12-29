@@ -2986,6 +2986,42 @@ fn a_paste_tracks_clipboard_source_groups_across_workbooks_and_journal_clear() {
     );
 }
 
+/// A paste dependency inherited on another workbook is carried to later exports, and pending
+/// while the source group stays open.
+#[test]
+fn a_paste_dependency_is_inherited_by_later_exports_and_is_pending() {
+    let dir = std::env::temp_dir().join(format!("gc-export-inherited-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    let group = s.group_begin("Edit").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.new_workbook();
+    s.execute("edit.paste", json!({"at": "A1"})).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let records = s.journal_records();
+    let export = records.iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert!(
+        export.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("pending"))),
+        "the source group is still open: {export}"
+    );
+    s.group_rollback(group).unwrap();
+    let records = s.journal_records();
+    let export = records.iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert!(
+        export.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "the export inherited the discarded dependency: {export}"
+    );
+    let paste = records.iter().rev().find(|r| r["command"] == "edit.paste").expect("paste record");
+    assert!(
+        paste.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "the paste dependency was discarded: {paste}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A model load recorded in a macro recording is omitted with an ID-only marker so the stop
 /// report names it as skipped while the saved macro retains no model rows.
 #[test]
