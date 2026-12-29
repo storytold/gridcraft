@@ -2399,10 +2399,10 @@ fn simplex_scaled_bound_cannot_hide_a_unit_contradiction() {
     // The row check itself, which Phase I and the final point share.
     let row = |sense, rhs| [(vec![1.0, -1.0], sense, rhs)];
     let (ge, le) = (super::lp::Sense::Ge, super::lp::Sense::Le);
-    assert!(super::lp::violates_rows(&row(ge, 1.0), &[], &[1e12, 1e12]));
-    assert!(super::lp::violates_rows(&row(le, 0.0), &[], &[1e12 + 1.0, 1e12]));
+    assert!(super::lp::violates_rows(&row(ge, 1.0), &[], &[1e12, 1e12], &[]));
+    assert!(super::lp::violates_rows(&row(le, 0.0), &[], &[1e12 + 1.0, 1e12], &[]));
     // One unit in the last place of a value that large is rounding, not a violation.
-    assert!(!super::lp::violates_rows(&row(le, 0.0), &[], &[1e12 + 0.0001220703125, 1e12]));
+    assert!(!super::lp::violates_rows(&row(le, 0.0), &[], &[1e12 + 0.0001220703125, 1e12], &[]));
 }
 
 #[test]
@@ -2732,4 +2732,72 @@ fn simplex_cleanup_work_is_bounded_and_charged_to_the_budget() {
     let mut budget = used / 2;
     let out = solve_lp(&c, &rows, &[], &lo, &hi, &mut budget);
     assert!(matches!(out, Outcome::Limit), "{out:?}");
+}
+
+#[test]
+fn simplex_large_one_sided_bound_keeps_a_feasible_model_feasible() {
+    // A1 <= 1e10 (or >= -1e10) moves into the tableau as an offset, so A1 is rebuilt from numbers
+    // of 1e10 and misses 0.3 by their rounding (about 8e-7). That is not a contradiction.
+    let mut s = s();
+    for bound in ["A1 <= 10000000000", "A1 >= -10000000000"] {
+        for goal in ["max", "min"] {
+            set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+            let r = s
+                .execute(
+                    "data.solver",
+                    json!({
+                        "objective": "B1",
+                        "goal": goal,
+                        "variables": "A1",
+                        "constraints": ["B1 = 0.3", bound],
+                        "nonNegative": false,
+                        "method": "simplex",
+                    }),
+                )
+                .unwrap();
+            assert_eq!(r["status"], "optimal", "{bound}, {goal}: {r}");
+            assert!((n(&s, "A1") - 0.3).abs() < 1e-5, "{bound}, {goal}: {r}");
+        }
+    }
+
+    // Pivots carry that rounding to y, which has no offset of its own: x = y = 0.3 is the only
+    // point, whatever way the rows on y read.
+    use super::lp::{Outcome, Sense, solve_lp};
+    let inf = f64::INFINITY;
+    for sense in [Sense::Ge, Sense::Le, Sense::Eq] {
+        let link = (vec![1.0, -1.0], Sense::Eq, 0.0);
+        let (x_is, y_is) = ((vec![1.0, 0.0], Sense::Eq, 0.3), (vec![0.0, 1.0], sense, 0.3));
+        for rows in [[link.clone(), x_is.clone(), y_is.clone()], [y_is, link, x_is]] {
+            for (lo, hi) in [(-inf, 1e10), (-1e10, inf)] {
+                for c in [1.0, -1.0] {
+                    let mut budget = 1_000_000;
+                    let out = solve_lp(&[0.0, c], &rows, &[], &[lo, 0.0], &[hi, inf], &mut budget);
+                    let Outcome::Solved(x, _, true) = out else { panic!("{rows:?} {lo} {hi} {c}: {out:?}") };
+                    assert!(x.iter().all(|v| (v - 0.3).abs() < 1e-5), "{rows:?} {lo} {hi} {c}: {x:?}");
+                }
+            }
+        }
+    }
+
+    // Phase I leaves a surplus at about -2e-6 here, zero but for that rounding: Phase II must not
+    // pivot on it, which would move the point far enough to break a row.
+    let rows = [
+        (vec![1.0, 1.0, -0.5, 3.0], Sense::Eq, 1.15),
+        (vec![-0.5, 3.0, 0.0, 0.0], Sense::Ge, 0.7),
+        (vec![1.0, 1.0, -0.5, 2.0], Sense::Ge, 0.95),
+        (vec![1.0, 3.0, 2.0, -0.5], Sense::Eq, 1.8),
+        (vec![2.0, 3.0, 0.0, 1.0], Sense::Eq, 1.9),
+    ];
+    let mut budget = 1_000_000;
+    let out = solve_lp(&[-1.0, -1.0, 1.0, 0.0], &rows, &[], &[-1e10, 0.0, -1e10, -inf], &[inf, inf, inf, 1e10], &mut budget);
+    let Outcome::Solved(x, _, true) = out else { panic!("{out:?}") };
+    assert!(x.iter().zip([0.4, 0.3, 0.3, 0.2]).all(|(v, want)| (v - want).abs() < 1e-5), "{x:?}");
+
+    // A miss of 1 beside the same bounds is still a contradiction.
+    for (lo, hi) in [(-inf, 1e10), (-1e10, inf)] {
+        let rows = [(vec![1.0, -1.0], Sense::Eq, 0.0), (vec![1.0, 0.0], Sense::Eq, 0.3), (vec![0.0, 1.0], Sense::Ge, 1.3)];
+        let mut budget = 1_000_000;
+        let out = solve_lp(&[0.0, 1.0], &rows, &[], &[lo, 0.0], &[hi, inf], &mut budget);
+        assert!(matches!(out, Outcome::Infeasible), "{lo} {hi}: {out:?}");
+    }
 }

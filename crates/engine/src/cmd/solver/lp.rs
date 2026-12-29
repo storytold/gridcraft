@@ -8,7 +8,8 @@ const FEAS_TOL: f64 = 1e-7;
 
 /// Extra allowance relative to the row's terms `Σ|a_j y_j|`: only floating-point error of the dot
 /// product and the pivots (a few units in the last place), so large variables forced by other rows
-/// cannot hide a violation. At 1e-12, terms of 1e12 already hid a miss of 1.
+/// cannot hide a violation. At 1e-12, terms of 1e12 already hid a miss of 1. The same share of an
+/// offset is the rounding allowed for moving a bound into it (see [`linked_offsets`]).
 const TERM_TOL: f64 = 16.0 * f64::EPSILON;
 
 /// A tableau coefficient at or below this is elimination noise, not a way to close a row.
@@ -218,10 +219,15 @@ fn build_tableau(normalized: &[(Vec<f64>, Sense, f64)], decision_cols: usize, sl
 /// from, `cell_size` (at most 1; a row without one has none). The size is the row's own, so an
 /// unrelated large row cannot hide a violation, and a miss that is a unit of a variable counts
 /// however small the coefficients are: `1e-7·x ≥ 1.5e-7` cannot be missed by `5e-8`.
-pub(super) fn violates_rows(rows: &[LpRow], cell_size: &[f64], point: &[f64]) -> bool {
+///
+/// `rebuilt` is, per variable, the size of the numbers its value was worked out from: a point
+/// near zero that is the difference of two values of `1e10` carries their rounding, not its own.
+/// Each row may also miss by `TERM_TOL * Σ|a_j rebuilt_j|`; it is empty for a point taken as given.
+pub(super) fn violates_rows(rows: &[LpRow], cell_size: &[f64], point: &[f64], rebuilt: &[f64]) -> bool {
     rows.iter().enumerate().any(|(k, (coeffs, sense, rhs))| {
         let lhs: f64 = coeffs.iter().zip(point).map(|(a, v)| a * v).sum();
         let terms: f64 = coeffs.iter().zip(point).map(|(a, v)| (a * v).abs()).sum();
+        let substituted: f64 = coeffs.iter().zip(rebuilt).map(|(a, m)| (a * m).abs()).sum();
         let viol = match sense {
             Sense::Le => lhs - rhs,
             Sense::Ge => rhs - lhs,
@@ -229,19 +235,22 @@ pub(super) fn violates_rows(rows: &[LpRow], cell_size: &[f64], point: &[f64]) ->
         };
         let cell = cell_size.get(k).copied().filter(|s| s.is_finite()).map_or(0.0, |s| s.min(1.0));
         let size = coeffs.iter().fold(rhs.abs().max(cell), |size, a| size.max(a.abs()));
-        viol > FEAS_TOL * size + TERM_TOL * terms
+        viol > FEAS_TOL * size + TERM_TOL * (terms + substituted)
     })
 }
 
 /// What a point over the tableau's decision columns `y` must satisfy, shared by Phase I, its
 /// cleanup and the final point. The rows are checked as given, over the variables themselves
-/// (`x = offset + Σ sign·y`), so a lower bound moved into the offset does not change a row's size
-/// or its allowance. The variables' bounds are checked on their own, over the columns.
+/// (`x = offset + Σ sign·y`), so a bound moved into the offset does not change a row's size. It
+/// widens the allowances only by the rounding the substitution leaves (`TERM_TOL` of
+/// [`linked_offsets`]). The variables' bounds are checked on their own, over the columns.
 struct Feasible<'a> {
     rows: &'a [LpRow],
     cell_size: &'a [f64],
     cols: &'a [Map],
     offset: &'a [f64],
+    /// Per variable, [`linked_offsets`].
+    carried: Vec<f64>,
     /// The columns with an upper bound (over `y ≥ 0`) and that bound.
     caps: Vec<(usize, f64)>,
 }
@@ -249,11 +258,17 @@ struct Feasible<'a> {
 impl Feasible<'_> {
     /// Whether a column is negative or over its bound.
     fn breaks_bounds(&self, y: &[f64]) -> bool {
-        y.iter().any(|&v| v < -FEAS_TOL)
+        self.cols.iter().zip(y).any(|(map, &v)| v < -(FEAS_TOL + self.rounding(map.var)))
             || self.caps.iter().any(|&(c, cap)| {
                 let v = y.get(c).copied().unwrap_or(0.0);
-                v - cap > FEAS_TOL * 1.0_f64.max(cap.abs()) + TERM_TOL * v.abs()
+                let rounding = self.cols.get(c).map_or(0.0, |map| self.rounding(map.var));
+                v - cap > FEAS_TOL * 1.0_f64.max(cap.abs()) + TERM_TOL * v.abs() + rounding
             })
+    }
+
+    /// The rounding the offsets leave in a column of variable `var`.
+    fn rounding(&self, var: usize) -> f64 {
+        TERM_TOL * self.carried.get(var).copied().unwrap_or(0.0)
     }
 
     /// The variables at the point `y`.
@@ -268,7 +283,40 @@ impl Feasible<'_> {
     }
 
     fn violates(&self, y: &[f64]) -> bool {
-        self.breaks_bounds(y) || violates_rows(self.rows, self.cell_size, &self.variables(y))
+        if self.breaks_bounds(y) {
+            return true;
+        }
+        let mut rebuilt = self.carried.clone();
+        for (map, v) in self.cols.iter().zip(y) {
+            if let Some(slot) = rebuilt.get_mut(map.var) {
+                *slot += v.abs();
+            }
+        }
+        violates_rows(self.rows, self.cell_size, &self.variables(y), &rebuilt)
+    }
+}
+
+/// Per variable, the largest offset among it and the variables that rows link it to. A bound moved
+/// into an offset leaves rounding of that size in the right sides (`rhs − Σ a·offset`), and pivots
+/// carry it to every linked column, also to one whose own offset is zero. Variables no row links
+/// to a large offset keep their tight allowance.
+fn linked_offsets(rows: &[LpRow], offset: &[f64]) -> Vec<f64> {
+    let mut size: Vec<f64> = offset.iter().map(|o| o.abs()).collect();
+    loop {
+        let mut grew = false;
+        // Both ways round, so a chain of rows in either order is followed in one pass.
+        for (coeffs, _, _) in rows.iter().chain(rows.iter().rev()) {
+            let most = coeffs.iter().zip(&size).filter(|(a, _)| **a != 0.0).fold(0.0, |most: f64, (_, s)| most.max(*s));
+            for (a, s) in coeffs.iter().zip(&mut size) {
+                if *a != 0.0 && *s < most {
+                    *s = most;
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            return size;
+        }
     }
 }
 
@@ -318,18 +366,25 @@ fn phase_one(tableau: &mut Tableau, check: &Feasible, scale: &[f64], budget: &mu
     }
     let open = tableau.decision_cols + tableau.slack_cols;
     let rows = tableau.rows.len() as u64;
+    // Per input row, the size of what the offsets took from its right side.
+    let shifted: Vec<f64> = check.rows.iter().map(|(coeffs, _, _)| coeffs.iter().zip(&check.carried).map(|(a, c)| (a * c).abs()).sum()).collect();
+    // The rounding that leaves in a tableau row's right side. The row is `Σ_k m_k · input_k`, with
+    // `m_k` its entry in input row `k`'s unit column.
+    let rounding = |row: &[f64]| TERM_TOL * unit.iter().zip(&shifted).map(|(&u, s)| row.get(u).copied().unwrap_or(0.0).abs() * s).sum::<f64>();
     for i in 0..tableau.rows.len() {
         if tableau.basis.get(i).is_none_or(|basic| *basic < open) {
             continue;
         }
         let Some(row) = tableau.rows.get(i) else { continue };
         let residual = row.get(tableau.width).copied().unwrap_or(0.0);
+        // A residual this small is zero: `EPS`, or the offsets' rounding.
+        let zero = EPS + rounding(row);
         // The columns that take the artificial out without making a value negative: either sign at
         // a zero residual, otherwise the residual's sign. A coefficient at or below `EPS` counts
         // too when it is more than rounding, or Phase II could grow the artificial left basic.
         let mut closers: Vec<(usize, f64)> = Vec::new();
         for (c, &v) in row.iter().take(open).enumerate() {
-            if residual.abs() > EPS && (v > 0.0) != (residual > 0.0) {
+            if residual.abs() > zero && (v > 0.0) != (residual > 0.0) {
                 continue;
             }
             if v.abs() > EPS {
@@ -364,11 +419,22 @@ fn phase_one(tableau: &mut Tableau, check: &Feasible, scale: &[f64], budget: &mu
         if pivoted {
             continue;
         }
-        // The row still reads `a + Σ c_j v_j = r`. With r > 0, unless some column has a positive
+        // The row still reads `a + Σ c_j v_j = r`. With r above zero, unless some column has a positive
         // coefficient, no point with v ≥ 0 brings the artificial to zero, so the rows contradict
         // each other. A row with no coefficient above `EPS` is left to the final point check.
-        if largest.is_some() && residual > EPS && tableau.rows.get(i).is_some_and(|row| !row.iter().take(open).any(|&c| c > ROW_NOISE)) {
+        if largest.is_some() && residual > zero && tableau.rows.get(i).is_some_and(|row| !row.iter().take(open).any(|&c| c > ROW_NOISE)) {
             return Err(Outcome::Infeasible);
+        }
+    }
+    // A basic value below zero by rounding alone is zero: Phase II would pick its row to leave
+    // first and divide it by the pivot, moving the point by many times the rounding.
+    for row in &mut tableau.rows {
+        let zero = rounding(row);
+        if let Some(value) = row.get_mut(tableau.width)
+            && *value < 0.0
+            && *value >= -zero
+        {
+            *value = 0.0;
         }
     }
     Ok(())
@@ -681,7 +747,7 @@ pub(super) fn solve_lp_tableau(
             row.2.abs().max(rows.get(k).map_or(0.0, |r| r.2.abs())).max(cell_size.get(k).copied().filter(|s| s.is_finite()).unwrap_or(0.0))
         })
         .collect();
-    let check = Feasible { rows, cell_size, cols: &cols, offset: &offset, caps };
+    let check = Feasible { rows, cell_size, cols: &cols, offset: &offset, carried: linked_offsets(rows, &offset), caps };
     if let Err(outcome) = phase_one(&mut tableau, &check, &scale, budget) {
         return (outcome, None);
     }
