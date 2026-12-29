@@ -877,9 +877,24 @@ fn set_fmt(s: &mut Session, p: &Json, code: &str) -> Result<Json> {
 fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
+    widen_columns(s, sheet, &ranges)
+}
+
+/// After a value is entered in `at`: a number whose format doesn't round to fit (a date, a time, a
+/// currency) widens its column by the rules of [`widen_for_numbers`]. A protected sheet that
+/// doesn't allow formatting columns keeps its widths.
+pub(crate) fn widen_for_entry(s: &mut Session, sheet: usize, at: CellRef) -> Result<()> {
+    if s.doc()?.wb.sheet(sheet).and_then(|sh| sh.protection.as_ref()).is_some_and(|p| !p.format_columns) {
+        return Ok(());
+    }
+    widen_columns(s, sheet, &[RangeRef::cell(at)]).map(|_| ())
+}
+
+fn widen_columns(s: &mut Session, sheet: usize, ranges: &[RangeRef]) -> Result<Json> {
     let measure = s.text_width.clone();
-    edit(s, |cx| {
-        let Some(sh) = cx.wb.sheet(sheet) else { return Ok(Json::Null) };
+    let widen: Vec<(u32, f32)> = {
+        let wb = &s.doc()?.wb;
+        let Some(sh) = wb.sheet(sheet) else { return Ok(Json::Null) };
         let Some(used) = sh.used_range() else { return Ok(Json::Null) };
         if sh.show_formulas {
             return Ok(Json::Null);
@@ -925,11 +940,11 @@ fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
                     continue;
                 }
                 let id = sh.style_id(c);
-                let st = cx.wb.styles.get(id);
+                let st = wb.styles.get(id);
                 if st.num_fmt.as_str() == "General" || st.align.shrink || st.align.h == HAlign::Fill {
                     continue;
                 }
-                let text = crate::display::cell_text(&cx.wb, sh, c);
+                let text = crate::display::cell_text(wb, sh, c);
                 let exact = measured.len() < EXACT_TEXT_WIDTHS;
                 let w = *measured.entry((id, text)).or_insert_with_key(|(_, t)| match &measure {
                     Some(m) => m(t, &st.font, exact),
@@ -940,7 +955,12 @@ fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
                 *e = e.max(w);
             }
         }
-        let widen: Vec<(u32, f32)> = need.into_iter().filter(|&(c, w)| w > sh.col_width(c)).collect();
+        need.into_iter().filter(|&(c, w)| w > sh.col_width(c)).collect()
+    };
+    if widen.is_empty() {
+        return Ok(Json::Null);
+    }
+    edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         for (c, w) in widen {
             sh.cols.entry(c).or_default().set_size(Some(w.ceil().min(1785.0)));
@@ -1129,6 +1149,45 @@ mod tests {
         s.new_workbook();
         let (default, _) = col(&s, 0);
         (s, default)
+    }
+
+    /// A typed date turned into #### in a column a little too narrow for it.
+    #[test]
+    fn a_typed_date_widens_a_column_nobody_sized() {
+        let (mut s, default) = book();
+        let narrow = default / 2.0;
+        s.execute("home.defaultWidth", json!({"width": narrow})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "B:B", "width": narrow})).unwrap();
+        for a in ["A1", "B1"] {
+            s.execute("cell.set", json!({"cell": a, "input": "2026-12-29"})).unwrap();
+        }
+        s.execute("cell.set", json!({"cell": "C1", "input": "1234567.891234"})).unwrap();
+        s.execute("cell.set", json!({"cell": "D1", "input": "a long piece of text"})).unwrap();
+        let text = s.execute("cell.get", json!({"cell": "A1"})).unwrap()["text"].as_str().unwrap().to_string();
+        let (w, custom) = col(&s, 0);
+        assert!(w >= approx_text_width(&text, gridcraft_model::DEFAULT_FONT_SIZE, false), "A fits {text}: {w}");
+        assert!(!custom, "it isn't a width set by hand");
+        assert_eq!(col(&s, 1), (narrow, true), "a width set by hand stays");
+        assert_eq!((col(&s, 2).0, col(&s, 3).0), (narrow, narrow), "General numbers round and text overflows");
+        for _ in 0..4 {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+        let sh = s.active().unwrap().wb.active().unwrap();
+        assert!(sh.cell(CellRef::new(0, 0)).is_none(), "one Undo per entry");
+        assert_eq!(col(&s, 0).0, narrow, "which takes back the width too");
+    }
+
+    #[test]
+    fn a_typed_date_keeps_the_widths_of_a_protected_sheet() {
+        for allowed in [false, true] {
+            let (mut s, default) = book();
+            let narrow = default / 2.0;
+            s.execute("home.defaultWidth", json!({"width": narrow})).unwrap();
+            s.execute("home.formatCells", json!({"range": "A1", "style": {"protection": {"locked": false}}})).unwrap();
+            s.execute("review.protectSheet", json!({"formatColumns": allowed})).unwrap();
+            s.execute("cell.set", json!({"cell": "A1", "input": "2026-12-29"})).unwrap();
+            assert_eq!(col(&s, 0).0 > narrow, allowed, "formatting columns allowed: {allowed}");
+        }
     }
 
     /// Whole columns as tall as the sheet with two numbers: the cells are looked at, not the area.
