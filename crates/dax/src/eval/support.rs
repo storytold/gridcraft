@@ -113,7 +113,13 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
             .columns
             .iter()
             .enumerate()
-            .filter(|(index, _)| table.column_origin(*index).is_none() && row.get(*index).is_none())
+            .filter(|(index, column)| {
+                // A lookup selects the last matching column: an unavailable namesake before an
+                // available column of the same name does not hide that column.
+                table.column_origin(*index).is_none()
+                    && row.get(*index).is_none()
+                    && table.columns.iter().rposition(|candidate| candidate.name.eq_ignore_ascii_case(&column.name)) == Some(*index)
+            })
             .map(|(_, column)| column.name.clone())
             .collect()
     } else {
@@ -122,10 +128,11 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
     if let Some(position) = position {
         for &column in table.unavailable_in_row(position) {
             if table.column_origin(column).is_none()
-                && let Some(column) = table.columns.get(column)
-                && !unavailable_columns.iter().any(|existing| existing.eq_ignore_ascii_case(&column.name))
+                && let Some(definition) = table.columns.get(column)
+                && table.columns.iter().rposition(|candidate| candidate.name.eq_ignore_ascii_case(&definition.name)) == Some(column)
+                && !unavailable_columns.iter().any(|existing| existing.eq_ignore_ascii_case(&definition.name))
             {
-                unavailable_columns.push(column.name.clone());
+                unavailable_columns.push(definition.name.clone());
             }
         }
     }

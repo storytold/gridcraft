@@ -1756,6 +1756,11 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
             selected.drop_column_from_tuples(*table, *column, false);
             selected.set_argument(&selected_inherited, *table, *column, [ScalarKey::from(value)]);
         }
+        // A search coordinate replaces its column's filter, so a deferred correlation on that
+        // column no longer applies to the saved selection: retire it before a nested window
+        // relation validates the selection, as CALCULATE retires its replaced columns.
+        let replaced: BTreeSet<(usize, usize)> = pairs.iter().map(|(table, column, _)| (*table, *column)).collect();
+        selected.retire_deferred_correlations(&replaced);
         selected
     });
     // The visual coordinates are the search pairs plus every filter the call did not override, so

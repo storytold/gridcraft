@@ -663,6 +663,13 @@ fn join_key(value: &Scalar) -> ScalarKey {
     }
 }
 
+/// Whether a row cannot supply one of its key columns: an unavailable computed cell holds a
+/// placeholder BLANK, which must not join or index a genuine BLANK key.
+fn key_cell_unavailable(table: &TableValue, row_index: usize, columns: impl IntoIterator<Item = usize>) -> bool {
+    let unavailable = table.unavailable_in_row(row_index);
+    !unavailable.is_empty() && columns.into_iter().any(|column| unavailable.contains(&column))
+}
+
 /// `NATURALINNERJOIN`/`NATURALLEFTOUTERJOIN`. The result keeps every left column and appends the
 /// right columns that did not take part in the join.
 fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer: bool) -> Result<TableValue, EvalError> {
@@ -679,6 +686,11 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
 
     let mut matches: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
     for (index, row) in right.rows.iter().enumerate() {
+        // A key cell the row cannot supply holds a placeholder BLANK: it must not join a genuine
+        // BLANK key.
+        if key_cell_unavailable(&right, index, common.iter().map(|(_, right_column)| *right_column)) {
+            continue;
+        }
         let key: Vec<ScalarKey> = common.iter().map(|(_, right_column)| row.get(*right_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
         // A NaN key never joins, so it must not match a left row carrying the same bits.
         if key.iter().any(crate::value::is_nan_key) {
@@ -706,7 +718,9 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
         let key: Vec<ScalarKey> =
             common.iter().map(|(left_column, _)| left_row.get(*left_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
         let left_bytes = crate::eval::row_bytes(left_row);
-        match matches.get(&key) {
+        let matched =
+            if key_cell_unavailable(&left, left_index, common.iter().map(|(left_column, _)| *left_column)) { None } else { matches.get(&key) };
+        match matched {
             Some(indices) => {
                 if rows.len() + indices.len() > MAX_GENERATED_ROWS {
                     return Err(EvalError::new("natural join result is too large"));
@@ -940,6 +954,11 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     // ignored, matching the chart behavior of dropping empty points.
     let mut point_rows: Vec<Option<AxisPoint>> = Vec::with_capacity(table.rows.len());
     for (row_index, row) in table.rows.iter().enumerate() {
+        // A cell the row cannot supply is unavailable, not BLANK: report it instead of treating
+        // the point as an empty axis value and dropping it.
+        if table.unavailable_in_row(row_index).contains(&axis_index) {
+            return Err(EvalError::new("SAMPLEAXISWITHLOCALMINMAX axis value is unavailable"));
+        }
         let axis = row.get(axis_index).filter(|value| !value.is_blank()).and_then(Scalar::to_number);
         let Some(axis) = axis else {
             point_rows.push(None);
@@ -960,6 +979,9 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
         let Some(point) = point else { continue };
         let key = match dynamic_series {
             Some(column) => {
+                if table.unavailable_in_row(row_index).contains(&column) {
+                    return Err(EvalError::new("SAMPLEAXISWITHLOCALMINMAX dynamic series value is unavailable"));
+                }
                 table.rows.get(row_index).and_then(|row| row.get(column)).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
             }
             None => ScalarKey::Blank,
@@ -1126,6 +1148,11 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let mut positions: BTreeMap<Vec<ScalarKey>, usize> = BTreeMap::new();
     for (position, row_index) in order.iter().enumerate() {
         let Some(row) = index_table.rows.get(*row_index) else { continue };
+        // A key cell the index table row cannot supply holds a placeholder BLANK: it must not
+        // receive an index.
+        if key_cell_unavailable(&index_table, *row_index, common.iter().map(|(_, right_column)| *right_column)) {
+            continue;
+        }
         let key: Vec<ScalarKey> = common.iter().map(|(_, right_column)| row.get(*right_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
         // A NaN key never joins, so it must not receive an index.
         if key.iter().any(crate::value::is_nan_key) {
@@ -1148,6 +1175,10 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let mut rows = Vec::new();
     let mut kept_indices = Vec::new();
     for (row_index, row) in table.rows.iter().enumerate() {
+        // A key cell the row cannot supply holds a placeholder BLANK: it must not match an index.
+        if key_cell_unavailable(&table, row_index, common.iter().map(|(left_column, _)| *left_column)) {
+            continue;
+        }
         let key: Vec<ScalarKey> = common.iter().map(|(left_column, _)| row.get(*left_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
         let Some(position) = positions.get(&key) else { continue };
         let mut output: Vec<Scalar> = table

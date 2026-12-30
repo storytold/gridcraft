@@ -1141,34 +1141,68 @@ fn current_row_index(
     if wanted.is_empty() {
         return Ok(CurrentRow::Missing);
     }
-    // A derived relation column (no model origin) narrows the candidates further when the current
-    // row context supplies its value: `CROSSJOIN(T, {2, 1})` keeps T's model identity and adds a
-    // derived `Value` column that still distinguishes the relation's rows. Only origin-less columns
-    // take part, so a derived namesake never replaces a model column the identity resolved by
-    // origin.
-    let derived: Vec<(usize, Scalar)> = relation_frame
-        .map(|frame| {
-            table
-                .columns
-                .iter()
-                .enumerate()
-                .filter(|(position, _)| table.column_origin(*position).is_none())
-                .filter_map(|(position, column)| frame.get_name(&column.name).map(|value| (position, value)))
-                .collect()
-        })
-        .unwrap_or_default();
     let mut matches = table
         .rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| {
-            wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| identity_match(candidate, value)))
-                && derived.iter().all(|(position, value)| row.get(*position).is_some_and(|candidate| identity_match(candidate, value)))
-        })
+        .filter(|(_, row)| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| identity_match(candidate, value))))
         .map(|(index, _)| index);
     let Some(first) = matches.next() else { return Ok(CurrentRow::Missing) };
-    let candidates: Vec<usize> = std::iter::once(first).chain(matches).collect();
-    Ok(if candidates.len() > 1 { CurrentRow::Ambiguous(candidates) } else { CurrentRow::Unique(first) })
+    let mut candidates: Vec<usize> = std::iter::once(first).chain(matches).collect();
+    // A derived relation column tells apart the rows the model columns leave equal:
+    // `CROSSJOIN(T, {2, 1})` keeps T's model identity and adds a derived `Value` column that
+    // still distinguishes the relation's rows. The constraint applies only where the model
+    // identity is ambiguous: a row the model columns already identify keeps its identity, and
+    // `MATCHBY` names the identity itself. The frame's value must come from a computed cell of
+    // the same name: a model column that happens to share the name describes another column.
+    if candidates.len() > 1
+        && match_by.is_empty()
+        && let Some(frame) = relation_frame
+    {
+        for (position, column) in table.columns.iter().enumerate() {
+            if !relation_column_is_derived(ev, table, position) {
+                continue;
+            }
+            let Some(value) = frame_derived_value(frame, &column.name) else { continue };
+            let matching: Vec<usize> = candidates
+                .iter()
+                .copied()
+                .filter(|&index| table.rows.get(index).and_then(|row| row.get(position)).is_some_and(|candidate| identity_match(candidate, &value)))
+                .collect();
+            if !matching.is_empty() {
+                candidates = matching;
+            }
+        }
+    }
+    Ok(if candidates.len() > 1 { CurrentRow::Ambiguous(candidates) } else { CurrentRow::Unique(candidates[0]) })
+}
+
+/// Whether the relation column at `position` is derived: it carries no recorded origin, and the
+/// relation's lineage table holds no model column of the same name. A plain model table has
+/// lineage but no recorded origins, so its model columns are not derived.
+fn relation_column_is_derived(ev: &Evaluator<'_>, table: &TableValue, position: usize) -> bool {
+    if table.column_origin(position).is_some() {
+        return false;
+    }
+    let Some(column) = table.columns.get(position) else { return false };
+    if table.origins.iter().any(Option::is_some) {
+        // The relation records the origin of its other columns: this one is computed.
+        return true;
+    }
+    let Some(lineage) = table.lineage else { return true };
+    ev.model().column_index(lineage, &column.name).is_none()
+}
+
+/// The value of the frame's computed cell named `name`: a model-backed cell that happens to share
+/// the name describes another column, so it does not answer.
+fn frame_derived_value(frame: &RowFrame, name: &str) -> Option<Scalar> {
+    frame
+        .names
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(index, column)| column.eq_ignore_ascii_case(name) && frame.model_columns.get(*index).is_some_and(Option::is_none))
+        .and_then(|(index, _)| frame.values.get(index).cloned())
 }
 
 /// The relation row a relation without model lineage identifies: the current row context's values

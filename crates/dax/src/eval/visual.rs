@@ -551,6 +551,7 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
         .unwrap_or_default();
     for extra_index in &unavailable_extras {
         if let Some(name) = axis.extra_columns.get(*extra_index)
+            && !supplied.iter().any(|extra| extra.eq_ignore_ascii_case(name))
             && !unavailable.iter().any(|existing| existing.eq_ignore_ascii_case(name))
         {
             unavailable.push(name.clone());

@@ -1395,7 +1395,8 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
             .with_lineage_if(table.lineage)
             .with_column_origins(table.origins.clone())
             .with_cleared_filters(table.cleared_filters.iter().copied())
-            .with_projected_row_cleared_filters(&table, &(0..table.rows.len()).collect::<Vec<_>>());
+            .with_projected_row_cleared_filters(&table, &(0..table.rows.len()).collect::<Vec<_>>())
+            .with_projected_row_unavailable(&table, &(0..table.rows.len()).collect::<Vec<_>>());
         let _guard = CurrentGroupGuard::push(current);
         // `GROUPBY` does not perform an implicit `CALCULATE` for its extension columns, including
         // in the no-group form: the outer filter context is what they see, and only
@@ -1428,7 +1429,8 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
             .with_lineage_if(table.lineage)
             .with_column_origins(table.origins.clone())
             .with_cleared_filters(table.cleared_filters.iter().copied())
-            .with_projected_row_cleared_filters(&table, group_rows);
+            .with_projected_row_cleared_filters(&table, group_rows)
+            .with_projected_row_unavailable(&table, group_rows);
         let mut row = values.clone();
         {
             let _guard = CurrentGroupGuard::push(current);
@@ -3377,12 +3379,20 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     }
     missing.sort_by(|left, right| compare_values(left, right));
     let original_rows = table.rows.len();
+    let restored = missing.len();
     let mut rows = table.rows.clone();
     rows.extend(missing);
-    let result = TableValue::new(table.columns.clone(), rows)
+    let mut result = TableValue::new(table.columns.clone(), rows)
         .with_lineage_if(table.lineage)
         .with_column_origins(table.origins.clone())
         .with_cleared_filters(table.cleared_filters.iter().copied());
+    // The restored rows are new: their BLANK cells are available. The retained rows keep the
+    // unavailable computed-cell markers of the rows they came from.
+    if !table.row_unavailable.is_empty() {
+        let mut unavailable: Vec<Vec<usize>> = (0..original_rows).map(|index| table.unavailable_in_row(index).to_vec()).collect();
+        unavailable.extend((0..restored).map(|_| Vec::new()));
+        result = result.with_row_unavailable(unavailable);
+    }
     if table.row_cleared_filters.is_none() {
         return Ok(result);
     }
@@ -3571,7 +3581,8 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
         .with_column_origins(table.origins.clone())
         .with_cleared_filters(table.cleared_filters.iter().copied())
         .with_projected_row_positions(&table, &indices)
-        .with_projected_row_cleared_filters(&table, &indices))
+        .with_projected_row_cleared_filters(&table, &indices)
+        .with_projected_row_unavailable(&table, &indices))
 }
 
 fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -3738,7 +3749,8 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
         .with_column_origins(origins)
         .with_cleared_filters(table.cleared_filters.iter().copied())
         .with_projected_row_positions(&table, &output_indices)
-        .with_projected_row_cleared_filters(&table, &output_indices))
+        .with_projected_row_cleared_filters(&table, &output_indices)
+        .with_projected_row_unavailable(&table, &output_indices))
 }
 
 /// The model origin of one output column, resolved from its recorded origin or table lineage.

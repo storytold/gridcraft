@@ -4574,8 +4574,9 @@ mod inner {
         assert!(error.message.contains("model-backed"), "{}", error.message);
     }
 
-    #[test]
-    fn a_window_relation_refuses_a_widened_saved_selection() {
+    /// A diagonal TREATAS filter over `A[K]` and `B[J]` correlated with `Fact[AK, BJ]`: exact in the
+    /// `(1, 1)` Fact row, widening in a wider selection.
+    fn treatas_model() -> DataModel {
         let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
         let pair = |a: i64, b: i64| vec![Scalar::Integer(a), Scalar::Integer(b)];
         let mut model = DataModel {
@@ -4605,6 +4606,12 @@ mod inner {
             measures: Vec::new(),
         };
         model.parse_formulas().expect("model parses");
+        model
+    }
+
+    #[test]
+    fn a_window_relation_refuses_a_widened_saved_selection() {
+        let model = treatas_model();
         let evaluator = evaluator(&model);
         // Inside the Fact row context the effective filters keep only the current row, so the
         // diagonal TREATAS projection is exact there. The saved window selection lacks the row
@@ -4615,6 +4622,21 @@ mod inner {
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let error = evaluator.evaluate_table(&bound).expect_err("the window relation must not read the widened selection");
         assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+    }
+
+    #[test]
+    fn lookup_retires_the_deferred_correlation_of_a_replaced_coordinate() {
+        // `LOOKUP` replaces its `A[K]` coordinate, so the diagonal correlation no longer applies
+        // to the saved selection it hands to the nested `INDEX`: the lookup returns the matched
+        // row count instead of refusing the obsolete correlation.
+        let model = treatas_model();
+        let evaluator = evaluator(&model);
+        let source = r#"ADDCOLUMNS(FILTER(Fact, Fact[AK] = 1 && Fact[BJ] = 1), "Pick", CALCULATE(LOOKUP(COUNTROWS(INDEX(1, ORDERBY(Fact[AK], ASC, Fact[BJ], ASC))), A[K], 1), TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[K], B[J])))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {}", error.message));
+        let pick = table.column_index("Pick").expect("Pick column");
+        assert_eq!(table.rows[0][pick].to_number(), Some(1.0));
     }
 
     #[test]

@@ -1539,4 +1539,116 @@ mod inner {
         let error = evaluator.evaluate_table(&bound).expect_err("the sampled unavailable row must keep its marker");
         assert!(error.message.contains("cannot supply computed column `[X]`"), "{}", error.message);
     }
+
+    #[test]
+    fn rank_and_rownumber_keep_the_identity_the_row_context_selects() {
+        // A computed relation column only tells apart the rows the model columns leave equal: a
+        // row the model identity already names keeps its identity, `MATCHBY` names the identity
+        // itself, and a model column that shares the name of a computed relation column describes
+        // another column.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "A".into(),
+                columns: vec![column("Id"), column("Amount")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{src}: {}", error.message))
+        };
+        // `MATCHBY(A[Id])` names the identity, so the relation's computed `Tag` adds no
+        // constraint of its own: the row keeps its identity and the number is 1.
+        let matched = run(r#"ADDCOLUMNS(ADDCOLUMNS(A, "Tag", 999), "N", ROWNUMBER(ADDCOLUMNS(A, "Tag", 10), ORDERBY(A[Id]), MATCHBY(A[Id])))"#);
+        let number = matched.column_index("N").expect("N column");
+        assert_eq!(matched.rows[0][number], Scalar::Integer(1));
+        // The current row's `Amount` is a model column; the relation's computed `Amount` is
+        // another column, so it cannot narrow the identity away.
+        let named = run(r#"ADDCOLUMNS(A, "R", RANK(SKIP, ADDCOLUMNS(SUMMARIZE(A, A[Id]), "Amount", 999), ORDERBY(A[Id])))"#);
+        let rank = named.column_index("R").expect("R column");
+        assert_eq!(named.rows[0][rank], Scalar::Integer(1));
+    }
+
+    #[test]
+    fn currentgroup_keeps_the_unavailable_markers_of_its_rows() {
+        // The `X` column of the ranged axis exists only for the iterated row, so the group's rows
+        // hold a placeholder for it. `CURRENTGROUP()` keeps that marker, so reading `[X]` reports
+        // the unavailable cell instead of an available BLANK.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Axis".into(),
+                columns: vec![column("V")],
+                rows: vec![vec![Scalar::Integer(9)], vec![Scalar::Integer(1)], vec![Scalar::Integer(5)], vec![Scalar::Integer(5)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = r#"ADDCOLUMNS(ADDCOLUMNS(FILTER(Axis, Axis[V] = 9), "X", 1), "N", COUNTROWS(GROUPBY(RANGE(3, TRUE, ROWS, ORDERBY(Axis[V], DESC)), "G", 1, "N", SUMX(CURRENTGROUP(), [X]))))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("the group's unavailable cell must be reported");
+        assert!(error.message.contains("cannot supply computed column `[X]`"), "{}", error.message);
+    }
+
+    fn two_row_model() -> DataModel {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable { name: "T".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    }
+
+    #[test]
+    fn sampled_available_namesake_is_read_by_position() {
+        // The ranged axis marks the earlier `X` unavailable on the second row; ADDCOLUMNS appends
+        // an available `X`. The name lookup selects the last matching column, so `[X]` reads 7
+        // instead of rejecting the name for its unavailable namesake.
+        let model = two_row_model();
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = r#"ADDCOLUMNS(ADDCOLUMNS(FILTER(T, T[K] = 1), "X", 99), "R", SUMX(SAMPLE(2, ADDCOLUMNS(RANGE(1), "X", 7), T[K], ASC), [X]))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {}", error.message));
+        let index = table.column_index("R").expect("R column");
+        assert_eq!(table.rows[0][index].to_number(), Some(14.0));
+    }
+
+    #[test]
+    fn natural_join_does_not_match_an_unavailable_key() {
+        // The ranged axis row for K = 2 cannot supply `X`; its placeholder BLANK must not join
+        // ROW("X", BLANK()), so the inner join keeps no row and COUNTROWS is BLANK.
+        let model = two_row_model();
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = r#"ADDCOLUMNS(ADDCOLUMNS(FILTER(T, T[K] = 1), "X", 99), "R", COUNTROWS(NATURALINNERJOIN(ROW("X", BLANK()), RANGE(1))))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {}", error.message));
+        let index = table.column_index("R").expect("R column");
+        assert_eq!(table.rows[0][index], Scalar::Blank);
+    }
+
+    #[test]
+    fn sample_axis_reports_an_unavailable_axis_value() {
+        // The ranged axis row for K = 2 cannot supply `X`: the sample reports the unavailable
+        // axis value instead of reading the placeholder as BLANK and dropping the point.
+        let model = two_row_model();
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = r#"ADDCOLUMNS(ADDCOLUMNS(FILTER(T, T[K] = 1), "X", 99), "R", COUNTROWS(SAMPLEAXISWITHLOCALMINMAX(10, RANGE(1), [X], 1, 1)))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("the unavailable axis value must be reported");
+        assert!(error.message.contains("unavailable"), "{}", error.message);
+    }
 }

@@ -133,12 +133,29 @@ fn period_selection(
     window: &BTreeSet<ScalarKey>,
 ) -> Result<FilterContext, EvalError> {
     let mut selected = date_table_filters(ev, source, dates);
-    apply_filter_ops(ev, filter_ops, &mut selected)?;
+    let inherited = apply_filter_ops(ev, filter_ops, &mut selected)?;
+    // The period replaces the date column's filter and the call's own filter arguments replace
+    // theirs: a deferred correlation on a replaced column no longer applies to the saved
+    // selection (the effective context retires the same columns).
+    let mut replaced: BTreeSet<(usize, usize)> = BTreeSet::from([(dates.table, dates.column)]);
+    for op in filter_ops {
+        match op {
+            FilterOp::Scalar { table, column, .. } => {
+                replaced.insert((*table, *column));
+            }
+            FilterOp::Tuples { table, columns, .. } => replaced.extend(columns.iter().map(|column| (*table, *column))),
+            _ => {}
+        }
+    }
+    selected.retire_deferred_correlations(&replaced);
     let keys = match selected.filters.get(&(dates.table, dates.column)) {
         Some(existing) => crate::value::fold_intersect(existing, window),
         None => window.clone(),
     };
     selected.set(dates.table, dates.column, keys);
+    // Register the call's correlated filter checks on the saved selection too, so a window
+    // relation that reads it refuses a widened read the way the effective context does.
+    ev.apply_correlation_checks(filter_ops, &mut selected, &inherited, false)?;
     Ok(selected)
 }
 
