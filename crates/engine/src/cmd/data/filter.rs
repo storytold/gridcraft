@@ -854,26 +854,9 @@ pub(crate) fn grow_autofilter(sh: &mut Sheet, at: CellRef) {
 
 /// Hides rows of the autofilter range that fail any criterion.
 pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
-    let Some(af) = wb.sheet(sheet).and_then(|sh| sh.autofilter.clone()) else { return };
-    apply_criteria_range(wb, sheet, af.range, &af.criteria);
-}
-
-/// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.
-fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
-    let hide: Vec<(u32, bool)> = if let Some(sh) = wb.sheet(sheet) {
-        let prepared = PreparedFilter::new(wb, sh, af_range, criteria);
-        (prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).map(|row| (row, !prepared.row_passes(wb, sh, row, false))).collect()
-    } else {
-        return;
-    };
-    let Some(shm) = wb.sheet_mut(sheet) else { return };
-    for (row, h) in hide {
-        if h {
-            shm.rows.entry(row).or_default().hidden = true;
-        } else if let Some(e) = shm.rows.get_mut(&row) {
-            e.hidden = false;
-        }
-    }
+    // A table's own filter can hide rows of the same range, so every filter has its say.
+    let Some(range) = wb.sheet(sheet).and_then(|sh| sh.autofilter.as_ref()).map(|af| af.range) else { return };
+    apply_all_filters_in(wb, sheet, range);
 }
 
 /// The filters a sort of `body` can change: the sheet's AutoFilter and every filtered table with a

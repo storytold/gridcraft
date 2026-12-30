@@ -193,8 +193,10 @@ pub(super) fn align(s: &mut Session, p: &Json) -> Result<Json> {
             "distributeV" => spread(false),
             _ => Vec::new(),
         };
-        // Objects too large for the space between the outer two would have to start off the sheet.
-        if spread.iter().any(|s| s.1 < -0.001) {
+        // Objects too large for the space between the outer two would have to start off the sheet,
+        // or pass each other. `spread` lists them in the order they are in now.
+        let reordered = spread.iter().zip(spread.iter().skip(1)).any(|(a, b)| b.1 < a.1 - 0.001);
+        if reordered || spread.iter().any(|s| s.1 < -0.001) {
             return Err(bad("arrange.align", "there is not enough room to distribute these objects"));
         }
         let spread_at = |id: u32| spread.iter().find(|s| s.0 == id).map(|s| s.1);

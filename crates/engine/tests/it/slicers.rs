@@ -208,7 +208,8 @@ fn distributing_keeps_the_first_and_last_objects_in_place() {
     let mut s = sales();
     let made = ids(&s.execute("insert.slicer", json!({"fields": ["Region", "Product", "Qty"]})).unwrap());
     // The first one reaches further right than the last.
-    s.execute("slicer.set", json!({"slicer": made[0], "width": 400.0})).unwrap();
+    s.execute("slicer.set", json!({"ids": [made[0], made[1]], "width": 200.0})).unwrap();
+    s.execute("slicer.set", json!({"slicer": made[2], "width": 100.0})).unwrap();
     let lefts = |s: &Session| {
         let sh = s.doc().unwrap().wb.active().unwrap();
         sh.slicers.iter().map(|x| sh.col_left(x.anchor.cell.col) + f64::from(x.anchor.dx)).collect::<Vec<_>>()
@@ -275,4 +276,36 @@ fn a_slicer_beside_the_sheet_filter_keeps_its_choice_when_saved() {
     assert!(sheet.autofilter.as_ref().is_none_or(|af| af.criteria.is_empty()), "{warnings:?}");
     assert_eq!(selection(wb, 0, &sheet.slicers[0]), Some(vec!["East".to_string()]));
     assert!(sheet.is_row_hidden(2));
+}
+
+#[test]
+fn changing_the_header_filter_keeps_the_rows_a_slicer_hides() {
+    let mut s = sales();
+    s.execute("insert.slicer", json!({"fields": ["Region"]})).unwrap();
+    s.execute("slicer.toggle", json!({"value": "East"})).unwrap();
+    assert_eq!(hidden(&s), [2, 4]);
+    // The table's own filter holds the choice, and a sheet filter covers the same rows.
+    let doc = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut doc.wb);
+    let range = gridcraft_engine::core::RangeRef::parse("A1:C5").unwrap();
+    let sheet = wb.sheet_mut(0).unwrap();
+    let chosen = sheet.autofilter.take().map(|af| af.criteria).unwrap_or_default();
+    if !chosen.is_empty() {
+        sheet.tables[0].filter = chosen;
+    }
+    assert!(!sheet.tables[0].filter.is_empty());
+    sheet.autofilter = Some(gridcraft_engine::model::AutoFilter { range, criteria: vec![] });
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Pen", "Ink"]})).unwrap();
+    assert_eq!(hidden(&s), [2, 4]);
+    s.execute("data.clearFilter", json!({})).unwrap();
+    assert_eq!(hidden(&s), [2, 4]);
+}
+
+#[test]
+fn distributing_never_makes_objects_pass_each_other() {
+    let mut s = sales();
+    let made = ids(&s.execute("insert.slicer", json!({"fields": ["Region", "Product", "Qty"]})).unwrap());
+    s.execute("slicer.set", json!({"slicer": made[0], "width": 400.0})).unwrap();
+    s.execute("slicer.set", json!({"ids": [made[1], made[2]], "width": 168.0})).unwrap();
+    assert!(s.execute("arrange.align", json!({"kind": "slicer", "ids": made, "align": "distributeH"})).is_err());
 }
