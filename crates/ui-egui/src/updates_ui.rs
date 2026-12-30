@@ -158,7 +158,7 @@ pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
         }
         Some(DialogResult::Ok(CheckChoice::Download)) => open_url(app, &crate::UPDATE_APP.releases_url()),
         // Closing the dialog dismisses the outcome it showed.
-        Some(_) => app.updates_rt.updater.dismiss_status(),
+        Some(_) => dismiss_result_outcome(app),
         None => {}
     }
     let action = app.updates_rt.updater.run(&mut app.framework_dialogs, clean);
@@ -172,6 +172,19 @@ pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let (status, installing, message) = (updater.status().clone(), updater.is_installing(), updater.status_message());
     let prompt_open = updater.prompt_open();
     present_update_state(app, ctx, &status, installing, prompt_open, message);
+}
+
+/// Dismisses a result outcome, abandoning a deferred quit when the dismissed
+/// outcome was Ready. `take_close(true)` only drains the outstanding restart
+/// request (and stops pending saves); its return value is discarded, so no
+/// quit is synthesized and the following `run` still uses the real clean
+/// state. Non-Ready dismissals leave any close request untouched.
+fn dismiss_result_outcome(app: &mut SheetApp) {
+    let updater = &mut app.updates_rt.updater;
+    if matches!(updater.status(), Status::Ready) {
+        let _ = updater.take_close(true);
+    }
+    updater.dismiss_status();
 }
 
 fn open_url(app: &SheetApp, url: &str) {
@@ -318,6 +331,37 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ready_update_app() -> SheetApp {
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), crate::Services::default());
+        app.updates_rt.updater = Updater::ready_for_tests(&crate::UPDATE_APP, VERSION, Release::default(), || Ok(()));
+        app.updates_rt.updater.check_now();
+        assert_eq!(app.updates_rt.updater.status(), &Status::Ready, "an installed update reports Ready");
+        app.updates_rt.updater.restart_to_update();
+        app
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn dismissing_ready_abandons_deferred_quit_but_explicit_restart_asks_to_quit() {
+        let mut app = ready_update_app();
+        assert!(!app.updates_rt.updater.take_close(false), "dirty work defers the pending close");
+        app.framework_dialogs.open(UpdateCheckDialog::new(VERSION));
+        app.framework_dialogs.cancel::<UpdateCheckDialog>(&egui::Context::default());
+        show(&mut app, &egui::Context::default());
+        assert_eq!(app.updates_rt.updater.status(), &Status::Idle, "dismissal clears the Ready outcome");
+        assert!(!app.allow_close, "dismissal must not quit, even once clean");
+        assert!(!app.updates_rt.updater.take_close(true), "dismissal abandoned the deferred close");
+        let mut control = ready_update_app();
+        assert!(!control.updates_rt.updater.take_close(false), "dirty work defers the pending close");
+        assert_eq!(
+            control.updates_rt.updater.run(&mut control.framework_dialogs, true),
+            Action::Close,
+            "an undismissed pending restart asks to quit once clean"
+        );
+        assert_eq!(control.updates_rt.updater.status(), &Status::Ready, "explicit restart does not dismiss Ready");
+    }
+
     #[test]
     fn result_window_shows_every_status_but_idle() {
         let shown = [
@@ -357,6 +401,8 @@ mod tests {
         assert_eq!(app.toast.as_ref().map(|(text, _)| text.as_str()), Some("Copied"));
         show_install_progress(&mut app, false, None);
         assert_eq!(app.toast.as_ref().map(|(text, _)| text.as_str()), Some("Copied"));
+        app.toast = None;
+        app.updates_rt.install_toast = None;
         // Progress clears itself on the terminal frame.
         show_install_progress(&mut app, true, Some("Installing update…".into()));
         assert_eq!(app.toast.as_ref().map(|(text, _)| text.as_str()), Some("Installing update…"));
@@ -427,8 +473,8 @@ mod tests {
         // Edit the selected cell through UI input while the install is presented.
         for text in ["4", "2"] {
             harness.input_mut().events.push(Event::Text(text.into()));
+            harness.run_steps(2);
         }
-        harness.run_steps(2);
         for pressed in [true, false] {
             harness.input_mut().events.push(Event::Key {
                 key: egui::Key::Enter,
