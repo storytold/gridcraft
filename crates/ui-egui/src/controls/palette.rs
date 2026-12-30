@@ -79,12 +79,13 @@ pub(crate) fn environment(dark: bool) -> RootEnv {
 #[cfg(test)]
 mod tests {
     use craft_theme::{Rgba, contrast_ratio};
+    use egui_kittest::kittest::Queryable as _;
 
     fn collect_painted(shape: &egui::Shape, btn_rect: egui::Rect, fills: &mut Vec<egui::Color32>, text_colors: &mut Vec<egui::Color32>) {
         match shape {
             egui::Shape::Rect(rect) => {
                 if rect.fill != egui::Color32::TRANSPARENT
-                    && rect.rect.intersects(btn_rect)
+                    && rect.rect.contains(btn_rect.center())
                     && rect.rect.width() >= btn_rect.width() - 4.0
                     && rect.rect.height() >= btn_rect.height() - 4.0
                 {
@@ -92,7 +93,7 @@ mod tests {
                 }
             }
             egui::Shape::Text(text) => {
-                if text.galley.job.text.contains("OK") {
+                if btn_rect.contains(text.galley.rect.translate(text.pos.to_vec2()).center()) {
                     let color = text
                         .override_text_color
                         .or_else(|| text.galley.job.sections.first().map(|s| s.format.color))
@@ -122,42 +123,51 @@ mod tests {
     }
 
     fn render_primary_ok(dark: bool, hovered: bool, pressed: bool) -> (egui::Color32, egui::Color32) {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = crate::SheetApp::new(session, Default::default());
+        app.open_dialog("zoom", serde_json::json!({}));
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
-        let env = super::environment(dark);
-        let mut rect = egui::Rect::NOTHING;
-        let mut out = egui::FullOutput::default();
-        for step in 0..4 {
-            craft_ui::runtime::frame::set_input(&ctx, craft_ui::runtime::frame::FrameInput::new(env.clone()));
-            let mut input = egui::RawInput::default();
-            if step >= 1 && (hovered || pressed) {
-                let pos = rect.center();
-                input.events.push(egui::Event::PointerMoved(pos));
-                if pressed && step == 2 {
-                    input.events.push(egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::NONE,
-                    });
-                }
-            }
-            out.textures_delta.clear();
-            out = ctx.run_ui(input, |ui| {
-                rect = ui.add(crate::controls::Action::primary("   OK   ")).rect;
+        crate::theme::apply(&ctx, dark);
+        craft_ui::runtime::frame::set_input(&ctx, craft_ui::runtime::frame::FrameInput::new(super::environment(dark)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_context(ctx)
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(|ui, app: &mut crate::SheetApp| crate::dialogs::show(app, ui.ctx()), app);
+        h.run_steps(6);
+        let button = egui::accesskit::Role::Button;
+        let pos = h.get_by_role_and_label(button, "   OK   ").rect().center();
+        if hovered || pressed {
+            h.input_mut().events.push(egui::Event::PointerMoved(pos));
+            h.run_steps(2);
+        }
+        if pressed {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
             });
+            h.run_steps(2);
         }
-        out.textures_delta.clear();
-        let mut fills = Vec::new();
-        let mut text_colors = Vec::new();
-        for clipped in &out.shapes {
-            collect_painted(&clipped.shape, rect, &mut fills, &mut text_colors);
+        let colors = |label: &str| {
+            let rect = h.get_by_role_and_label(button, label).rect();
+            let mut fills = Vec::new();
+            let mut text_colors = Vec::new();
+            for clipped in &h.output().shapes {
+                collect_painted(&clipped.shape, rect, &mut fills, &mut text_colors);
+            }
+            let base = if dark { crate::theme::Tokens::dark().window } else { crate::theme::Tokens::light().window };
+            let bg = fills.into_iter().fold(base, |acc, layer| blend_over(layer, acc));
+            let fg = text_colors.into_iter().last().expect("dialog button text");
+            (blend_over(fg, bg), bg)
+        };
+        let ok = colors("   OK   ");
+        if !hovered && !pressed {
+            assert_ne!(ok.1, colors(" Cancel ").1, "OK and Cancel must have different fills at rest");
         }
-        let base_bg = if dark { crate::theme::Tokens::dark().window } else { crate::theme::Tokens::light().window };
-        let bg = fills.into_iter().fold(base_bg, |acc, layer| blend_over(layer, acc));
-        let fg = text_colors.into_iter().last().expect("rendered primary OK button paints OK text");
-        let fg = blend_over(fg, bg);
-        (fg, bg)
+        ok
     }
 
     #[test]
