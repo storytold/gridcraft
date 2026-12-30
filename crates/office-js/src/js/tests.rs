@@ -27,9 +27,21 @@ const MANIFEST: &str = r#"<OfficeApp xmlns="http://schemas.microsoft.com/office/
   <DefaultSettings><SourceLocation DefaultValue="https://tests.example/pane.html"/></DefaultSettings>
   <Permissions>ReadWriteDocument</Permissions></OfficeApp>"#;
 
+/// A manifest with write-only permission: it may change the workbook but not read it.
+const WRITE_MANIFEST: &str = r#"<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="TaskPaneApp">
+  <Id>bbbbbbbb-0000-4000-8000-000000000002</Id><Version>1.0</Version><ProviderName>Tests</ProviderName><DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="Write-only Test"/><Hosts><Host Name="Workbook"/></Hosts>
+  <DefaultSettings><SourceLocation DefaultValue="https://tests.example/pane.html"/></DefaultSettings>
+  <Permissions>WriteDocument</Permissions></OfficeApp>"#;
+
 /// A fresh workbook, the test add-in loaded, and the library installed with the engine as its host.
 fn setup() {
-    let m = gridcraft_plugin::office::parse_manifest(MANIFEST, "gridcraft").unwrap();
+    setup_with(MANIFEST);
+}
+
+/// [`setup`] with `manifest`'s add-in as the active task pane.
+fn setup_with(manifest: &str) {
+    let m = gridcraft_plugin::office::parse_manifest(manifest, "gridcraft").unwrap();
     let id = m.id.clone();
     if gridcraft_plugin::get(&id).is_none() {
         gridcraft_plugin::install(m, std::path::PathBuf::from("/addin")).unwrap();
@@ -223,6 +235,23 @@ async fn a_failing_sync_rejects_with_the_code() {
     .await
     .unwrap();
     assert_eq!(engine("sheet.read", json!({"range": "C3"}))["values"], json!([["queued"]]));
+}
+
+#[wasm_bindgen_test]
+async fn a_write_only_add_in_writes_through_the_active_worksheet() {
+    setup_with(WRITE_MANIFEST);
+    excel_run(|ctx| async move {
+        let sheets = g(&g(&ctx, "workbook"), "worksheets");
+        let active = call(&sheets, "getActiveWorksheet", &[]);
+        let range = call(&active, "getRange", &[s("A1")]);
+        set(&range, "values", json!([["written"]]));
+        sync(&ctx).await?;
+        assert_eq!(from_js(&g(&range, "values")), json!([["written"]]), "the retained proxy reads its assigned value");
+        Ok(JsValue::UNDEFINED)
+    })
+    .await
+    .unwrap();
+    assert_eq!(engine("sheet.read", json!({"range": "A1"}))["values"], json!([["written"]]));
 }
 
 #[wasm_bindgen_test]

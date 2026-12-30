@@ -665,6 +665,43 @@ fn a_failed_sync_keeps_the_redo_stack() {
 }
 
 #[test]
+fn a_sync_reports_the_active_worksheet_each_action_that_uses_it_resolved() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000c", "ReadWriteDocument");
+    let mut s = session();
+    let active_range = json!([{"p": "workbook"}, {"p": "worksheets"}, {"m": "getActiveWorksheet"}, {"m": "getRange", "a": ["A1"]}]);
+    let active_sheet = json!([{"p": "workbook"}, {"p": "worksheets"}, {"m": "getActiveWorksheet"}]);
+    let out = sync(
+        &mut s,
+        &id,
+        json!([
+            {"op": "set", "path": active_range, "prop": "values", "value": [[1]]},
+            {"op": "set", "path": range("Sheet1", "A1"), "prop": "values", "value": [[2]]},
+            {"op": "set", "path": active_sheet, "prop": "name", "value": "Archive"},
+            {"op": "set", "path": active_range, "prop": "values", "value": [[3]]},
+        ]),
+    );
+    assert_eq!(out["active"], json!(["Sheet1", null, "Sheet1", "Archive"]), "{out}");
+    assert_eq!(out["results"], json!([null, null, null, null]), "{out}");
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
+fn a_write_only_add_in_can_write_through_the_active_worksheet() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000d", "WriteDocument");
+    let mut s = session();
+    let active_range = json!([{"p": "workbook"}, {"p": "worksheets"}, {"m": "getActiveWorksheet"}, {"m": "getRange", "a": ["A1"]}]);
+    let out = sync(&mut s, &id, json!([{"op": "set", "path": active_range, "prop": "values", "value": [[5]]}]));
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(out["results"], json!([null]));
+    assert_eq!(out["active"], json!(["Sheet1"]), "the host reports the resolved active worksheet without a workbook read");
+    let cell = s.active().unwrap().wb.sheets[0].value(crate::core::CellRef::new(0, 0));
+    assert_eq!(cell, crate::core::Value::Number(5.0));
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
 fn a_failed_office_batch_does_not_evict_journal_history() {
     let _g = serial();
     let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000b", "ReadWriteDocument");

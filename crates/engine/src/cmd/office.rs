@@ -178,6 +178,10 @@ thread_local! {
     /// Worksheet renames resolved by the engine in this batch, including proxies whose path
     /// has no worksheet name (`getActiveWorksheet`).
     static RENAMES_IN_SYNC: std::cell::RefCell<Vec<(String, String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Per action, the active worksheet's name before it runs, when its path names the active
+    /// worksheet (`getActiveWorksheet`); `None` otherwise. An add-in resolves active proxies from
+    /// this without needing a workbook read permission.
+    static ACTIVE_IN_SYNC: std::cell::RefCell<Vec<Option<String>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Whether a token can be registered without evicting another workbook's alias.
@@ -337,7 +341,15 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
         None => {
             let renames: Vec<Json> =
                 RENAMES_IN_SYNC.with(|b| b.borrow().iter().map(|(old, new, active)| json!({"old": old, "new": new, "active": active})).collect());
-            if renames.is_empty() { Ok(json!({"results": results})) } else { Ok(json!({"results": results, "renames": renames})) }
+            let active: Vec<Json> = ACTIVE_IN_SYNC.with(|b| b.borrow().iter().map(|n| n.as_ref().map_or(Json::Null, |s| json!(s))).collect());
+            let mut out = json!({"results": results});
+            if !renames.is_empty() {
+                out["renames"] = json!(renames);
+            }
+            if active.iter().any(Json::is_string) {
+                out["active"] = Json::Array(active);
+            }
+            Ok(out)
         }
     }
 }
@@ -349,8 +361,15 @@ pub(crate) fn run_actions(s: &mut Session, addin: &str, perm: Permission, action
     RENAMED_IN_BATCH.with(|b| b.borrow_mut().clear());
     SETTINGS_IN_BATCH.with(|b| *b.borrow_mut() = None);
     RENAMES_IN_SYNC.with(|b| b.borrow_mut().clear());
+    ACTIVE_IN_SYNC.with(|b| b.borrow_mut().clear());
     let mut results = Vec::with_capacity(actions.len());
     for (i, a) in actions.iter().enumerate() {
+        let active = if action_uses_active_worksheet(a) {
+            s.active().and_then(|d| d.wb.sheets.get(d.wb.active_sheet.get()).map(|sh| sh.name.clone()))
+        } else {
+            None
+        };
+        ACTIVE_IN_SYNC.with(|b| b.borrow_mut().push(active));
         match run_action(s, addin, perm, a) {
             Ok(v) => results.push(v),
             Err(OfficeError(code, message)) => {
@@ -374,6 +393,14 @@ pub(crate) fn run_actions(s: &mut Session, addin: &str, perm: Permission, action
         }
     }
     Ok(results)
+}
+
+/// Whether an action's path resolves the active worksheet (`worksheets.getActiveWorksheet()`).
+fn action_uses_active_worksheet(a: &Action) -> bool {
+    let path = match a {
+        Action::Load { path, .. } | Action::Set { path, .. } | Action::Call { path, .. } => path,
+    };
+    path.iter().any(|step| matches!(step, Step::Method { m, .. } if m == "getActiveWorksheet"))
 }
 
 fn need_read(perm: Permission) -> R<()> {
