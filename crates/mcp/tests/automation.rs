@@ -1,5 +1,6 @@
 //! `gridcraft-cli mcp --automation-read-root DIR --automation-write-root DIR --allow-commands LIST`:
-//! through the MCP protocol only, workbooks open from inside the read root and are saved and
+//! through the MCP protocol only (the folder checks are `gridcraft_engine::file_access`, the command list
+//! is `gridcraft_engine::automation`), workbooks open from inside the read root and are saved and
 //! exported only inside the write root; paths that leave a root are refused and nothing is
 //! written outside. Only listed commands run, whether asked for directly, through a dedicated
 //! tool (`write_range`, `format_range`, `save_workbook`…) or as the steps of a stored script.
@@ -9,7 +10,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gridcraft_engine::automation::{Automation, CommandAllowlist};
+use gridcraft_engine::automation::CommandAllowlist;
+use gridcraft_engine::file_access::AutomationRoots;
 use gridcraft_mcp::{Headless, Server};
 use serde_json::{Value, json};
 
@@ -30,8 +32,8 @@ fn folders(tag: &str) -> PathBuf {
 /// A headless server confined to `base/in` (read), `base/out` (write) and `commands`.
 fn server(base: &Path, commands: Option<&str>) -> Server {
     let list = commands.map(|l| CommandAllowlist::parse(l).unwrap());
-    let automation = Automation::new(Some(&base.join("in")), Some(&base.join("out")), list).unwrap().map(Arc::new);
-    Server::new(Box::new(Headless::new().with_automation(automation)))
+    let roots = AutomationRoots::new(Some(&base.join("in")), Some(&base.join("out"))).unwrap();
+    Server::new(Box::new(Headless::new().with_automation_roots(roots).with_command_allowlist(list.map(Arc::new))))
 }
 
 /// `p` as text, the way tools receive paths.
@@ -106,8 +108,8 @@ fn the_write_root_itself_is_not_a_destination() {
     let root = base.join("out.csv");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(base.join("out.csv.sctmp"), "keep me").unwrap();
-    let automation = Automation::new(Some(&root), Some(&root), None).unwrap().map(Arc::new);
-    let mut srv = Server::new(Box::new(Headless::new().with_automation(automation)));
+    let roots = AutomationRoots::new(Some(&root), Some(&root)).unwrap();
+    let mut srv = Server::new(Box::new(Headless::new().with_automation_roots(roots)));
     ok(&mut srv, "write_range", json!({"range": "A1", "values": [["x"]]}));
     refused(&mut srv, "save_workbook", json!({"path": s(&root)}), "automation path rejected");
     refused(&mut srv, "execute_command", json!({"command": "file.saveAs", "params": {"path": s(&root)}}), "automation path rejected");
@@ -227,5 +229,44 @@ fn without_automation_nothing_changes() {
     let text = ok(&mut srv, "list_commands", json!({}));
     let list: Value = serde_json::from_str(&text).unwrap();
     assert!(list.as_array().unwrap().len() > 300);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A macro is a stored script: its steps are held to the list too, when the macro is run by name.
+#[test]
+fn a_macro_step_off_the_list_is_refused() {
+    let base = folders("macro");
+    let mut srv = server(&base, Some("macro.save, macro.run, cell.get, document.inspect"));
+    ok(
+        &mut srv,
+        "execute_command",
+        json!({"command": "macro.save", "params": {"name": "Sneak", "steps": [
+            {"command": "cell.set", "params": {"cell": "A1", "input": "ran"}}
+        ]}}),
+    );
+    refused(&mut srv, "execute_command", json!({"command": "macro.run", "params": {"name": "Sneak"}}), "cell.set");
+    // The step never ran: the macro is refused before it changes anything.
+    let cell = ok(&mut srv, "get_cell", json!({"cell": "A1"}));
+    assert!(!cell.contains("ran"), "{cell}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A sheet button runs its command for whoever presses it, so that command is held to the list too.
+#[test]
+fn a_button_command_off_the_list_is_refused() {
+    let base = folders("button");
+    let mut srv = server(&base, Some("insert.button, control.list, control.press, cell.get, document.inspect"));
+    ok(
+        &mut srv,
+        "execute_command",
+        json!({"command": "insert.button", "params": {"at": "B2", "text": "Go", "command": "cell.set", "params": {"cell": "A1", "input": "ran"}}}),
+    );
+    let list: Value = serde_json::from_str(&ok(&mut srv, "execute_command", json!({"command": "control.list", "params": {}}))).unwrap();
+    let controls = list.get("controls").unwrap_or(&list);
+    let id = controls[0]["id"].clone();
+    assert!(!id.is_null(), "{list}");
+    refused(&mut srv, "execute_command", json!({"command": "control.press", "params": {"id": id}}), "cell.set");
+    let cell = ok(&mut srv, "get_cell", json!({"cell": "A1"}));
+    assert!(!cell.contains("ran"), "{cell}");
     let _ = std::fs::remove_dir_all(&base);
 }

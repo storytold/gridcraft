@@ -107,7 +107,8 @@ const BORDER_PRESETS: &[&str] = &[
 ];
 
 /// Tools that don't act on one workbook, so they take no `window`/`doc` target.
-const UNTARGETED: &[&str] = &["list_commands", "list_functions", "list_windows", "new_workbook", "open_workbook", "screenshot"];
+const UNTARGETED: &[&str] =
+    &["list_commands", "list_functions", "list_windows", "new_workbook", "open_workbook", "screenshot", craft_control::agents::FOLDERS_TOOL];
 
 /// All tools, in `tools/list` order. Tools that act on a workbook take an optional `window` or
 /// `doc` id (from list_windows) and default to the active window.
@@ -190,11 +191,13 @@ fn base_tool_definitions() -> Vec<Value> {
             "Write range",
             "Write a 2-D array of values starting at the top-left cell of `range` (rows of cells). Numbers, booleans, null (clears) \
              and strings are accepted; strings starting with = are formulas (\"=SUM(B2:B4)\"), other strings are parsed like typed \
-             input (\"12%\", \"1/2/2024\", \"$5\"). One undo step. Example: {\"range\":\"A1\",\"values\":[[\"Item\",\"Cost\"],[\"Rent\",1200]]}.",
+             input (\"12%\", \"1/2/2024\", \"$5\") unless `parse` is false, which stores them as the text they are. The result's \
+             `converted` lists the strings that were read as something else. One undo step. Example: {\"range\":\"A1\",\"values\":[[\"Item\",\"Cost\"],[\"Rent\",1200]]}.",
             obj(
                 json!({
                     "range": string("Top-left cell or range, e.g. \"A1\" or \"Sheet2!B3\""),
                     "values": {"type": "array", "description": "Rows of cell values", "items": {"type": "array", "items": {"type": ["string", "number", "boolean", "null"]}}},
+                    "parse": boolean("Read strings not starting with = like typed input, so \"05.04.2026\" becomes a date (default true); false stores them as the text they are, and \"\" clears the cell"),
                 }),
                 &["range", "values"],
             ),
@@ -286,7 +289,7 @@ fn base_tool_definitions() -> Vec<Value> {
                 json!({
                     "range": string("Source data range including headers, e.g. \"A1:C6\""),
                     "type": enumeration("Chart type", CHART_TYPES),
-                    "subtype": enumeration("Variant (optional)", &["clustered", "stacked", "stacked100", "markers"]),
+                    "subtype": enumeration("Variant (optional)", &["clustered", "stacked", "stacked100", "markers", "stacked100Markers"]),
                     "title": string("Chart title"),
                     "at": string("Top-left anchor cell (default: right of the data)"),
                 }),
@@ -364,7 +367,7 @@ fn base_tool_definitions() -> Vec<Value> {
             "save_workbook",
             "Save workbook",
             "Save the active workbook. The format follows the extension (.xlsx default; .csv/.tsv save the active sheet; .json; .html). \
-             Without `path` saves to the workbook's current file.",
+             Without `path` saves to the workbook's current file. Check `warnings` in the result: it lists what the format could not keep.",
             obj(json!({"path": string("Destination path")}), &[]),
             false,
         ),
@@ -386,7 +389,7 @@ fn base_tool_definitions() -> Vec<Value> {
         tool(
             "screenshot",
             "Screenshot",
-            "Save a PNG screenshot of the GridCraft window to `path`. Desktop app only (`gridcraft-cli mcp --connect 7979`).",
+            "Save a PNG screenshot of the GridCraft window to `path` (inside the agent folders: see agent_folders). Needs the open              window: AI agents on in ArtCraft Launcher › Settings › AI agents.",
             obj(json!({"path": string("Output PNG path")}), &["path"]),
             true,
         ),
@@ -400,6 +403,7 @@ fn base_tool_definitions() -> Vec<Value> {
             ),
             true,
         ),
+        tool(craft_control::agents::FOLDERS_TOOL, "Agent folders", craft_control::agents::FOLDERS_TOOL_DESCRIPTION, obj(json!({}), &[]), true),
     ]
 }
 
@@ -637,7 +641,7 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> 
         "list_windows" => exec(b, "window.list", json!({})),
         "inspect_workbook" => b.call("document.inspect", json!({})),
         "read_range" => b.call("sheet.read", pick(a, &["range", "sheet", "formulas", "formatted"])),
-        "write_range" => exec(b, "range.setValues", pick(a, &["range", "values"])),
+        "write_range" => exec(b, "range.setValues", pick(a, &["range", "values", "parse"])),
         "set_cell" => exec(b, "cell.set", pick(a, &["cell", "input"])),
         "get_cell" => exec(b, "cell.get", pick(a, &["cell"])),
         "evaluate_formula" => {
@@ -661,6 +665,7 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> 
         "redo" => exec(b, "edit.redo", pick(a, &["steps"])),
         "screenshot" => screenshot(b, a),
         "list_functions" => exec(b, "formulas.functions", pick(a, &["search", "category"])),
+        craft_control::agents::FOLDERS_TOOL => b.call(crate::agents::FOLDERS_METHOD, json!({})),
         other => Err(format!("unknown tool `{other}`")),
     }
 }

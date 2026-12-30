@@ -821,6 +821,91 @@ fn a_call_that_only_opens_a_dialog_is_not_recorded() {
 }
 
 #[test]
+fn stop_action_runs_only_on_its_own_and_is_not_recorded() {
+    // A step of an action in progress may not stop the action: nested, the command is refused
+    // and the action's group stays. Nor is Stop Action a step of the person's work: a recording
+    // leaves it out, so playing the recording back never stops the run it is part of.
+    let mut s = s();
+    s.start_recording();
+    let r: crate::Result<()> = s.grouped("Outer", |s| {
+        set(s, "A1", "one");
+        let err = s.execute_nested("automate.stopAction", json!({})).unwrap_err().to_string();
+        assert!(err.contains("on its own"), "{err}");
+        set(s, "A2", "two");
+        Ok(())
+    });
+    r.unwrap();
+    assert_eq!(v(&s, "A2").display(), "two");
+    assert_eq!(undo_labels(&s), ["Outer"], "the action kept its group");
+    // On its own it stops a group left open; the recording keeps neither the stop nor the edits
+    // the stop rolled back, so playing it back makes only the edits the workbook has.
+    let _left = s.group_begin("Left open").unwrap();
+    set(&mut s, "A3", "three");
+    assert_eq!(s.execute("automate.stopAction", json!({})).unwrap(), json!({"stopped": true}));
+    assert!(v(&s, "A3").is_empty());
+    assert_eq!(recorded_ids(&s), ["cell.set", "cell.set"]);
+    // An edit recorded in another workbook while the group was open stays, as its edit does.
+    let first = s.active_index();
+    let _left = s.group_begin("Left open").unwrap();
+    set(&mut s, "A4", "four");
+    s.new_workbook();
+    set(&mut s, "B1", "other");
+    s.set_active(first);
+    assert_eq!(s.execute("automate.stopAction", json!({})).unwrap(), json!({"stopped": true}));
+    assert_eq!(recorded_ids(&s), ["cell.set", "cell.set", "cell.set"], "the other workbook's edit stays");
+    assert_eq!(s.recorder.as_ref().unwrap().steps.last().map(|st| st.params["cell"].clone()), Some(json!("B1")));
+    assert_eq!(s.stop_recording().unwrap().dropped, 0);
+}
+
+#[test]
+fn rollbacks_take_back_their_own_recorded_steps_in_any_order() {
+    // Groups open on two workbooks, each with a recorded edit: rolling back the first takes out
+    // only its edit, and the second's mark still finds its own after that.
+    let mut s = s();
+    s.start_recording();
+    let a = s.active_index();
+    let _in_a = s.group_begin("A").unwrap();
+    set(&mut s, "A1", "a");
+    s.new_workbook();
+    let b = s.active_index();
+    let _in_b = s.group_begin("B").unwrap();
+    set(&mut s, "B1", "b");
+    s.set_active(a);
+    s.execute("automate.stopAction", json!({})).unwrap();
+    let cells = |s: &Session| s.recorder.as_ref().unwrap().steps.iter().map(|st| st.params["cell"].clone()).collect::<Vec<_>>();
+    assert_eq!(cells(&s), [json!("B1")]);
+    s.set_active(b);
+    s.execute("automate.stopAction", json!({})).unwrap();
+    assert!(cells(&s).is_empty());
+    // A recording started again inside a group: every step of it came after the group began.
+    let _again = s.group_begin("Again").unwrap();
+    s.start_recording();
+    set(&mut s, "C1", "c");
+    s.execute("automate.stopAction", json!({})).unwrap();
+    assert!(cells(&s).is_empty(), "{:?}", cells(&s));
+}
+
+#[test]
+fn a_run_that_edits_and_opens_a_dialog_is_recorded() {
+    // A script with an edit before a menu-style step: the edit happened, so the run is a step of
+    // the recording (the person's confirming call is another). Only a call that opened a dialog
+    // and changed nothing is left out.
+    let mut s = s();
+    let edit_then_dialog = json!([{"command": "cell.set", "params": {"cell": "B1", "input": "1"}}, {"command": "home.formatCells", "params": {}}]);
+    let dialog_only = json!([{"command": "home.formatCells", "params": {}}]);
+    s.execute("automate.newScript", json!({"name": "Edit", "commands": edit_then_dialog})).unwrap();
+    s.execute("automate.newScript", json!({"name": "Ask", "commands": dialog_only})).unwrap();
+    s.start_recording();
+    s.execute("automate.runScript", json!({"name": "Ask"})).unwrap();
+    assert!(s.take_ui_requests().iter().any(|q| matches!(q, crate::UiRequest::Dialog(..))));
+    assert!(recorded_ids(&s).is_empty(), "{:?}", recorded_ids(&s));
+    s.execute("automate.runScript", json!({"name": "Edit"})).unwrap();
+    assert!(s.take_ui_requests().iter().any(|q| matches!(q, crate::UiRequest::Dialog(..))));
+    assert_eq!(recorded_ids(&s), ["automate.runScript"], "the edit happened, so the run is a step");
+    assert_eq!(s.stop_recording().unwrap().dropped, 0);
+}
+
+#[test]
 fn the_recorder_keeps_top_level_calls_with_where_they_ran() {
     let mut s = s();
     s.execute("home.insertSheet", json!({})).unwrap();
@@ -1049,4 +1134,155 @@ fn a_linked_paste_carries_the_files_trust_whatever_it_pastes() {
     s.execute("edit.pasteSpecial", json!({"what": "formats", "link": true, "at": "B1"})).unwrap();
     assert!(sheet(&s).cell(b1).is_some_and(|c| c.formula.is_some()), "a linked paste of formats writes a formula");
     assert_eq!(trust(&s), Trust::FromFile);
+}
+
+/// A failed undoable command rolls back its unclosed group before comparing regional snapshots.
+#[test]
+fn failed_command_with_open_group_keeps_region_and_saved_state() {
+    crate::cmd::register_undoable_test_command("test.regionGroupThenFail", |s, _| {
+        let _group = s.group_begin("Temporary regional edits")?;
+        s.execute("cell.set", json!({"cell":"B1","input":5}))?;
+        s.execute("app.region", json!({"region":"it-IT"}))?;
+        Err(EngineError::Other("synthetic failed step".into()))
+    });
+    let mut s = s();
+    set(&mut s, "A1", "=DATEVALUE(\"02/01/2026\")");
+    let d = s.doc_mut().unwrap();
+    d.saved = d.wb.clone();
+    d.undo.clear();
+    assert!(s.execute("test.regionGroupThenFail", json!({})).is_err());
+    assert_eq!(s.region().tag, "it-IT");
+    assert_eq!(s.doc().unwrap().wb.region.tag, "it-IT");
+    assert_eq!(v(&s, "A1"), crate::core::Value::Number(46024.0));
+    assert_eq!(v(&s, "B1"), crate::core::Value::Empty);
+    assert!(!s.doc().unwrap().is_dirty());
+    assert!(s.doc().unwrap().undo.is_empty());
+    assert!(s.groups.is_empty());
+    assert!(s.region_frames.is_empty());
+}
+
+/// Panic recovery restores the current regional identity and drops all temporary command frames.
+#[test]
+fn panicking_region_command_preserves_clean_state_and_releases_frames() {
+    crate::cmd::register_undoable_test_command("test.regionThenPanic", |s, _| {
+        s.execute("app.region", json!({"region":"it-IT"}))?;
+        panic!("synthetic panic after a regional option change");
+    });
+    let mut s = s();
+    set(&mut s, "A1", "=DATEVALUE(\"02/01/2026\")");
+    let d = s.doc_mut().unwrap();
+    d.saved = d.wb.clone();
+    d.undo.clear();
+    assert!(s.execute("test.regionThenPanic", json!({})).is_err());
+    assert_eq!(s.doc().unwrap().wb.region.tag, "it-IT");
+    assert_eq!(v(&s, "A1"), crate::core::Value::Number(46024.0));
+    assert!(!s.doc().unwrap().is_dirty());
+    assert!(s.doc().unwrap().undo.is_empty());
+    assert!(s.region_frames.is_empty());
+    s.execute("cell.set", json!({"cell":"B1","input":5})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+}
+
+/// After content edits, panic recovery keeps the effective Region and original content/history.
+#[test]
+fn panicking_edit_then_region_keeps_current_region_and_history() {
+    crate::cmd::register_undoable_test_command("test.editRegionThenPanic", |s, _| {
+        s.execute("cell.set", json!({"cell":"B1","input":5}))?;
+        s.execute("app.region", json!({"region":"it-IT"}))?;
+        panic!("synthetic panic after an edit and a regional option change");
+    });
+    for dirty in [false, true] {
+        let mut s = s();
+        set(&mut s, "A1", "=DATEVALUE(\"02/01/2026\")");
+        let d = s.doc_mut().unwrap();
+        d.saved = d.wb.clone();
+        d.undo.clear();
+        if dirty {
+            set(&mut s, "D1", "preserved edit");
+        }
+        set(&mut s, "E1", "redo content");
+        s.execute("edit.undo", json!({})).unwrap();
+        let history = (s.doc().unwrap().undo.len(), s.doc().unwrap().redo.len());
+        assert!(s.execute("test.editRegionThenPanic", json!({})).is_err());
+        assert_eq!(s.region().tag, "it-IT");
+        assert_eq!(s.doc().unwrap().wb.region.tag, "it-IT");
+        assert_eq!(v(&s, "A1"), crate::core::Value::Number(46024.0));
+        assert_eq!(v(&s, "B1"), crate::core::Value::Empty);
+        assert_eq!(s.doc().unwrap().is_dirty(), dirty);
+        assert_eq!((s.doc().unwrap().undo.len(), s.doc().unwrap().redo.len()), history);
+        assert!(s.region_frames.is_empty());
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(v(&s, "E1").display(), "redo content");
+        assert_eq!(s.doc().unwrap().wb.region.tag, "it-IT");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().is_dirty(), dirty);
+        assert_eq!(v(&s, "D1").display(), if dirty { "preserved edit" } else { "" });
+    }
+}
+
+#[test]
+fn a_sheet_keeps_its_identity_until_it_is_copied_or_read_from_a_file() {
+    let mut s = s();
+    let uids = |s: &Session| s.doc().unwrap().wb.sheets.iter().map(|sh| sh.uid.get()).collect::<Vec<_>>();
+    let first = uids(&s)[0];
+    // Renamed, moved, deleted and brought back by undo: the same sheet.
+    s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Data"})).unwrap();
+    s.execute("sheet.move", json!({"sheet": "Data", "to": 1})).unwrap();
+    let data = s.doc().unwrap().wb.sheet_index("Data").unwrap();
+    assert_eq!(uids(&s)[data], first);
+    s.execute("home.deleteSheet", json!({"sheet": "Data"})).unwrap();
+    assert!(!uids(&s).contains(&first));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(uids(&s).contains(&first), "undo brings the same sheet back");
+    // A copy, or a new sheet of the same name, is another sheet.
+    s.execute("sheet.move", json!({"sheet": "Data", "to": 0, "copy": true})).unwrap();
+    let all = uids(&s);
+    assert_eq!(all.len(), 3);
+    assert_eq!(all.iter().collect::<std::collections::BTreeSet<_>>().len(), 3, "{all:?}");
+    // Read from a file: new sheets.
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "book.xlsx").unwrap();
+    let (read, _) = crate::io::open_bytes("book.xlsx", &bytes).unwrap();
+    assert!(read.sheets.iter().all(|sh| !all.contains(&sh.uid.get())));
+}
+
+/// Idle rollback does no graph work; restoration rebuilds once unless Region recalculation did it.
+#[test]
+fn rollback_rebuilds_only_for_a_restored_snapshot_without_region_recalculation() {
+    for changed in [false, true] {
+        for region_changed in [false, true] {
+            let mut s = s();
+            set(&mut s, "A1", "2");
+            set(&mut s, "B1", "=A1*3");
+            set(&mut s, "Z1", "redo");
+            s.execute("edit.undo", json!({})).unwrap();
+            let original = s.doc().unwrap().wb.clone();
+            let saved = s.doc().unwrap().saved.clone();
+            let dirty = s.doc().unwrap().is_dirty();
+            let undo = s.doc().unwrap().undo.len();
+            let redo = s.doc().unwrap().redo.len();
+            let token = s.group_begin("Fictional rollback").unwrap();
+            if changed {
+                set(&mut s, "B1", "=A1*7");
+            }
+            if region_changed {
+                s.execute("app.region", json!({"region":"it-IT"})).unwrap();
+            }
+            crate::GROUP_ROLLBACK_REBUILDS.with(|count| count.set(0));
+            s.group_rollback(token).unwrap();
+            assert_eq!(crate::GROUP_ROLLBACK_REBUILDS.with(|count| count.get()), usize::from(changed && !region_changed));
+            assert_eq!(v(&s, "B1").display(), "6");
+            assert_eq!(s.doc().unwrap().undo.len(), undo);
+            assert_eq!(s.doc().unwrap().redo.len(), redo);
+            assert_eq!(s.doc().unwrap().is_dirty(), dirty);
+            assert!(std::sync::Arc::ptr_eq(&saved, &s.doc().unwrap().saved));
+            if !region_changed {
+                assert!(std::sync::Arc::ptr_eq(&original, &s.doc().unwrap().wb));
+            }
+            assert_eq!(s.execute("app.region", json!({})).unwrap()["region"], if region_changed { "it-IT" } else { "en-US" });
+            set(&mut s, "A1", "4");
+            assert_eq!(v(&s, "B1").display(), "12", "restored dependency graph follows the original formula");
+        }
+    }
 }

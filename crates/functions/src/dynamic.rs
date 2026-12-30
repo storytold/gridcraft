@@ -6,8 +6,11 @@
 //! SUBTOTAL-style code (1–11): the host resolves eta-reduced lambdas such as `SUM` to the name
 //! text before calling. Custom LAMBDA aggregations are not supported here.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::hash::{BuildHasher, RandomState};
 
 use gridcraft_core::{Array, CellError, Value, sort_compare};
 
@@ -24,6 +27,37 @@ fn arr_arg(args: &[Arg], i: usize) -> R<Array> {
         return Err(*e);
     }
     Ok(as_array(v).into_owned())
+}
+
+/// Argument `i` as an array, borrowed when it is one; error values propagate.
+fn arr_ref(args: &[Arg], i: usize) -> R<Cow<'_, Array>> {
+    let v = &arg(args, i)?.value;
+    if let Value::Error(e) = v {
+        return Err(*e);
+    }
+    Ok(as_array(v))
+}
+
+/// Appends row `r` of `a` to `out` (blank where the array has no value).
+fn push_row(a: &Array, r: usize, out: &mut Vec<Value>) {
+    match a.data.get(r * a.cols..(r + 1) * a.cols) {
+        Some(cells) => out.extend_from_slice(cells),
+        None => out.extend((0..a.cols).map(|c| a.get(r, c).cloned().unwrap_or(Value::Empty))),
+    }
+}
+
+/// `a`'s rows in the stable order of their keys: `keys` holds `orders.len()` key values per row,
+/// row after row, and the rows are moved once, by index, instead of sorting row copies.
+fn sort_rows(a: &Array, keys: &[Value], orders: &[i64]) -> R<Array> {
+    let k = orders.len();
+    let key = |r: usize| keys.get(r * k..(r + 1) * k).unwrap_or_default();
+    let mut order: Vec<usize> = (0..a.rows).collect();
+    order.sort_by(|&x, &y| cmp_keys(key(x), key(y), orders));
+    let mut data = Vec::with_capacity(a.rows * a.cols);
+    for r in order {
+        push_row(a, r, &mut data);
+    }
+    Array::new(a.rows, a.cols, data).ok_or(CellError::Calc)
 }
 
 fn rows_of(a: &Array) -> Vec<Vec<Value>> {
@@ -71,28 +105,52 @@ fn pad_arg(args: &[Arg], i: usize) -> Value {
     }
 }
 
-/// Hashable key for case-insensitive equality of values.
-fn key_of(v: &Value) -> String {
+/// Appends the hashable key for case-insensitive equality of `v` to `out`.
+fn push_key(v: &Value, out: &mut String) {
     match v {
-        Value::Empty => "e".into(),
-        Value::Number(n) => format!("n{}", if *n == 0.0 { 0u64 } else { n.to_bits() }),
-        Value::Text(t) => format!("t{}", t.to_lowercase()),
-        Value::Bool(b) => format!("b{b}"),
-        Value::Error(e) => format!("x{}", e.code()),
-        Value::Array(a) => key_of(a.data.first().unwrap_or(&Value::Empty)),
+        Value::Empty => out.push('e'),
+        Value::Number(n) => {
+            let _ = write!(out, "n{}", if *n == 0.0 { 0u64 } else { n.to_bits() });
+        }
+        Value::Text(t) => {
+            out.push('t');
+            if t.is_ascii() {
+                let start = out.len();
+                out.push_str(t);
+                if let Some(added) = out.get_mut(start..) {
+                    added.make_ascii_lowercase();
+                }
+            } else {
+                out.push_str(&t.to_lowercase());
+            }
+        }
+        Value::Bool(b) => {
+            let _ = write!(out, "b{b}");
+        }
+        Value::Error(e) => {
+            let _ = write!(out, "x{}", e.code());
+        }
+        Value::Array(a) => push_key(a.data.first().unwrap_or(&Value::Empty), out),
     }
 }
 
 fn row_key(r: &[Value]) -> String {
     let mut s = String::new();
-    for v in r {
-        let k = key_of(v);
-        // Length prefix keeps the encoding unambiguous even when a text value contains the separator.
-        s.push_str(&k.len().to_string());
-        s.push(':');
-        s.push_str(&k);
-    }
+    row_key_into(r, &mut s, &mut String::new());
     s
+}
+
+/// Writes the key of row `r` into `s` (cleared first); `k` is scratch space for one cell's key.
+/// Lets a caller that keys many rows reuse both buffers.
+fn row_key_into(r: &[Value], s: &mut String, k: &mut String) {
+    s.clear();
+    for v in r {
+        k.clear();
+        push_key(v, k);
+        // Length prefix keeps the encoding unambiguous even when a text value contains the separator.
+        let _ = write!(s, "{}:", k.len());
+        s.push_str(k);
+    }
 }
 
 fn truthy(v: &Value) -> R<bool> {
@@ -108,27 +166,34 @@ fn truthy(v: &Value) -> R<bool> {
 // FILTER / SORT / SORTBY / UNIQUE
 
 fn filter(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let a = arr_arg(args, 0)?;
-    let inc = arr_arg(args, 1)?;
+    let a = arr_ref(args, 0)?;
+    let inc = arr_ref(args, 1)?;
     let keep_rows = inc.cols == 1 && inc.rows == a.rows;
     let keep_cols = !keep_rows && inc.rows == 1 && inc.cols == a.cols;
     if !keep_rows && !keep_cols {
         return Err(CellError::Value);
     }
-    let flags: Vec<bool> = inc.data.iter().map(truthy).collect::<R<_>>()?;
-    let grid = rows_of(&a);
-    let out: Vec<Vec<Value>> = if keep_rows {
-        grid.into_iter().zip(flags.iter()).filter(|(_, f)| **f).map(|(r, _)| r).collect()
-    } else {
-        grid.into_iter().map(|r| r.into_iter().zip(flags.iter()).filter(|(_, f)| **f).map(|(v, _)| v).collect::<Vec<_>>()).collect()
-    };
-    if out.is_empty() || out.iter().all(Vec::is_empty) {
+    let mut flags: Vec<bool> = inc.data.iter().map(truthy).collect::<R<_>>()?;
+    flags.truncate(if keep_rows { a.rows } else { a.cols });
+    let kept = flags.iter().filter(|f| **f).count();
+    if kept == 0 {
         if has(args, 2) {
             return Ok(arg(args, 2)?.value.clone());
         }
         return Err(CellError::Calc);
     }
-    from_rows(out, &Value::Empty)
+    let mut data = Vec::with_capacity(kept * if keep_rows { a.cols } else { a.rows });
+    if keep_rows {
+        for (r, _) in flags.iter().enumerate().filter(|(_, f)| **f) {
+            push_row(&a, r, &mut data);
+        }
+        array_val(kept, a.cols, data)
+    } else {
+        for r in 0..a.rows {
+            data.extend(flags.iter().enumerate().filter(|(_, f)| **f).map(|(c, _)| a.get(r, c).cloned().unwrap_or(Value::Empty)));
+        }
+        array_val(a.rows, kept, data)
+    }
 }
 
 /// Compares two key vectors with per-key orders (1 ascending, -1 descending).
@@ -166,32 +231,37 @@ fn int_list(v: &Value) -> R<Vec<i64>> {
 }
 
 fn sort(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let a = arr_arg(args, 0)?;
+    let a = arr_ref(args, 0)?;
     let by_col = opt_bool(args, 3, false)?;
-    let a = if by_col { a.transpose() } else { a };
+    let a = if by_col { Cow::Owned(a.transpose()) } else { a };
     let idx = if has(args, 1) { int_list(&arg(args, 1)?.value)? } else { vec![1] };
     let ord = if has(args, 2) { int_list(&arg(args, 2)?.value)? } else { vec![1] };
-    if idx.is_empty() || idx.iter().any(|&i| i < 1 || i as usize > a.cols) || ord.iter().any(|&o| o != 1 && o != -1) {
+    if idx.is_empty() || idx.iter().any(|&i| i < 1 || i > a.cols as i64) || ord.iter().any(|&o| o != 1 && o != -1) {
         return Err(CellError::Value);
     }
     if ord.len() > 1 && ord.len() != idx.len() {
         return Err(CellError::Value);
     }
     let orders: Vec<i64> = (0..idx.len()).map(|i| *ord.get(i).or(ord.first()).unwrap_or(&1)).collect();
-    let mut lines: Vec<(Vec<Value>, Vec<Value>)> =
-        rows_of(&a).into_iter().map(|r| (idx.iter().map(|&i| r.get(i as usize - 1).cloned().unwrap_or(Value::Empty)).collect(), r)).collect();
-    lines.sort_by(|x, y| cmp_keys(&x.0, &y.0, &orders));
-    let out = Array::new(a.rows, a.cols, lines.into_iter().flat_map(|(_, r)| r).collect()).ok_or(CellError::Calc)?;
+    // A column repeated in sort_index can't break a tie its first use left, so only first uses
+    // stay: the keys copied per row are then at most the row itself, however long sort_index is.
+    let mut seen = std::collections::HashSet::new();
+    let (idx, orders): (Vec<i64>, Vec<i64>) = idx.into_iter().zip(orders).filter(|(i, _)| seen.insert(*i)).unzip();
+    let mut keys = Vec::with_capacity(a.rows * idx.len());
+    for r in 0..a.rows {
+        keys.extend(idx.iter().map(|&i| a.get(r, i as usize - 1).cloned().unwrap_or(Value::Empty)));
+    }
+    let out = sort_rows(&a, &keys, &orders)?;
     Ok(Value::from(if by_col { out.transpose() } else { out }))
 }
 
 fn sortby(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let a = arr_arg(args, 0)?;
-    let mut keys: Vec<Array> = Vec::new();
+    let a = arr_ref(args, 0)?;
+    let mut keys: Vec<Cow<'_, Array>> = Vec::new();
     let mut orders: Vec<i64> = Vec::new();
     let mut i = 1;
     while i < args.len() {
-        keys.push(arr_arg(args, i)?);
+        keys.push(arr_ref(args, i)?);
         let o = if has(args, i + 1) { num(args, i + 1)?.trunc() as i64 } else { 1 };
         if o != 1 && o != -1 {
             return Err(CellError::Value);
@@ -211,47 +281,83 @@ fn sortby(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
             return Err(CellError::Value);
         }
     }
-    let base = if by_rows { a } else { a.transpose() };
-    let mut lines: Vec<(Vec<Value>, Vec<Value>)> = rows_of(&base)
-        .into_iter()
-        .enumerate()
-        .map(|(r, row)| (keys.iter().map(|k| k.data.get(r).cloned().unwrap_or(Value::Empty)).collect(), row))
-        .collect();
-    lines.sort_by(|x, y| cmp_keys(&x.0, &y.0, &orders));
-    let out = Array::new(base.rows, base.cols, lines.into_iter().flat_map(|(_, r)| r).collect()).ok_or(CellError::Calc)?;
+    let base = if by_rows { a } else { Cow::Owned(a.transpose()) };
+    let mut flat = Vec::with_capacity(base.rows * keys.len());
+    for r in 0..base.rows {
+        flat.extend(keys.iter().map(|k| k.data.get(r).cloned().unwrap_or(Value::Empty)));
+    }
+    let out = sort_rows(&base, &flat, &orders)?;
     Ok(Value::from(if by_rows { out } else { out.transpose() }))
 }
 
+/// One set of equal rows of an array: the first row that has these values, how many rows do, and
+/// the key they share. `next` links groups whose keys have the same hash.
+struct RowGroup {
+    first: usize,
+    count: usize,
+    key: String,
+    next: Option<usize>,
+}
+
+/// Groups the rows of `base` by value, in the order their first rows appear. Each distinct row keeps
+/// its key once and no key is kept for the other rows, so memory follows the number of distinct rows
+/// even when long text repeats. Every row is hashed once; the table holds hashes, so growing it does
+/// not rehash the keys.
+fn unique_groups(base: &Array) -> Vec<RowGroup> {
+    let row = |r: usize| {
+        base.data
+            .get(r * base.cols..(r + 1) * base.cols)
+            .map_or_else(|| Cow::Owned((0..base.cols).map(|c| base.get(r, c).cloned().unwrap_or(Value::Empty)).collect()), Cow::Borrowed)
+    };
+    let hasher = RandomState::new();
+    let mut groups: Vec<RowGroup> = Vec::new();
+    let mut heads: HashMap<u64, usize> = HashMap::new();
+    let (mut key, mut cell) = (String::new(), String::new());
+    for r in 0..base.rows {
+        row_key_into(&row(r), &mut key, &mut cell);
+        let hash = hasher.hash_one(key.as_str());
+        let mut at = heads.get(&hash).copied();
+        let mut found = None;
+        while let Some(i) = at {
+            let Some(g) = groups.get(i) else { break };
+            if g.key == key {
+                found = Some(i);
+                break;
+            }
+            at = g.next;
+        }
+        if let Some(g) = found.and_then(|i| groups.get_mut(i)) {
+            g.count += 1;
+        } else {
+            let next = heads.insert(hash, groups.len());
+            groups.push(RowGroup { first: r, count: 1, key: key.clone(), next });
+        }
+    }
+    groups
+}
+
 fn unique(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let a = arr_arg(args, 0)?;
+    let a = arr_ref(args, 0)?;
     let by_col = opt_bool(args, 1, false)?;
     let once = opt_bool(args, 2, false)?;
-    let base = if by_col { a.transpose() } else { a };
-    let lines = rows_of(&base);
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for l in &lines {
-        *counts.entry(row_key(l)).or_insert(0) += 1;
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for l in lines {
-        let k = row_key(&l);
-        let c = counts.get(&k).copied().unwrap_or(0);
-        if once && c != 1 {
-            continue;
-        }
-        if seen.insert(k) {
-            out.push(l);
+    let base = if by_col { Cow::Owned(a.transpose()) } else { a };
+    let groups = unique_groups(&base);
+    let mut kept = 0;
+    let mut data = Vec::new();
+    for g in &groups {
+        if !once || g.count == 1 {
+            push_row(&base, g.first, &mut data);
+            kept += 1;
         }
     }
-    if out.is_empty() {
+    if kept == 0 {
         return Err(CellError::Calc);
     }
-    let v = from_rows(out, &Value::Empty)?;
-    if by_col && let Value::Array(arr) = &v {
-        return Ok(Value::from(arr.transpose()));
+    let out = array_val(kept, base.cols, data)?;
+    match out {
+        Value::Array(arr) if by_col => Ok(Value::from(arr.transpose())),
+        other => Ok(other),
     }
-    Ok(v)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -760,6 +866,13 @@ fn groupby(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let total = opt_count(args, 4)?.unwrap_or(1);
     let sort = opt_count(args, 5)?.unwrap_or(1);
     let filter = opt_arr(args, 6)?;
+    let relationship = opt_count(args, 7)?.unwrap_or(0);
+    // A total depth of N adds subtotals for the first N - 1 key columns, so it can't exceed the
+    // key columns, and a flat table (field_relationship 1) has no levels to subtotal.
+    let depth = total.unsigned_abs() as usize;
+    if depth > rf.cols.max(1) || (depth > 1 && relationship == 1) {
+        return Err(CellError::Value);
+    }
     let p = prepare(&[&rf], &vals, fh, filter.as_ref())?;
     let keys: Vec<Vec<Value>> = p.rows.iter().map(|&r| key_row(&rf, r)).collect();
     let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
@@ -791,13 +904,22 @@ fn groupby(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         lines
             .sort_by(|a, b| cmp_keys(&[a.get(ci).cloned().unwrap_or(Value::Empty)], &[b.get(ci).cloned().unwrap_or(Value::Empty)], &[sort.signum()]));
     }
+    if depth > 1 {
+        let mut rows_of = |keys: &[Value]| groups.get(&row_key(keys)).cloned().unwrap_or_default();
+        // The header and total lines count too, so the whole result is checked before it is built.
+        let around = usize::from(p.show_headers) + usize::from(total != 0);
+        let width = rf.cols.saturating_add(vals.cols);
+        let fits = |n: usize| check_output_size(n.saturating_add(around), width);
+        lines = with_subtotals(lines, depth, rf.cols, total < 0, &fits, &mut rows_of, &mut agg_row)?;
+    }
     let mut out = Vec::new();
     if p.show_headers {
         let mut h = p.field_headers.clone();
         h.extend(p.value_headers.iter().cloned());
         out.push(h);
     }
-    let mut total_line = vec![Value::from("Total")];
+    // With subtotals Excel calls the last line "Grand Total".
+    let mut total_line = vec![Value::from(if depth > 1 { "Grand Total" } else { "Total" })];
     total_line.resize(rf.cols, Value::Empty);
     total_line.extend(agg_row(&p.rows));
     if total < 0 {
@@ -812,10 +934,114 @@ fn groupby(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     from_rows(out, &Value::Empty)
 }
 
+/// GROUPBY's subtotals: `lines` (`key_cols` keys, then values) with the lines of each group of a
+/// key level kept together in the order the groups first appear, and for every key level above
+/// `depth` a line after the group (before it when `before`): the group's keys, blanks for the deeper
+/// keys, and the values aggregated over the group's source rows (`rows_of` maps a line's keys to them).
+///
+/// No recursion, so a deep total depth can't exhaust the stack: each line gets the id of its key
+/// prefix at every level (ids count up as prefixes first appear), a stable sort by those ids brings
+/// each group together, and one walk adds a subtotal where a group starts or ends. `fits` gets the
+/// line count as the groups are found, so an oversized result is refused before it is built.
+fn with_subtotals(
+    mut lines: Vec<Vec<Value>>,
+    depth: usize,
+    key_cols: usize,
+    before: bool,
+    fits: &dyn Fn(usize) -> R<()>,
+    rows_of: &mut dyn FnMut(&[Value]) -> Vec<usize>,
+    agg: &mut dyn FnMut(&[usize]) -> Vec<Value>,
+) -> R<Vec<Vec<Value>>> {
+    let levels = depth.saturating_sub(1);
+    if levels == 0 {
+        return Ok(lines);
+    }
+    let mut ids: HashMap<(usize, String), usize> = HashMap::new();
+    let mut paths: Vec<Vec<usize>> = Vec::with_capacity(lines.len());
+    for line in &lines {
+        let mut parent = usize::MAX;
+        let mut path = Vec::with_capacity(levels);
+        for level in 0..levels {
+            let next = ids.len();
+            parent = *ids.entry((parent, row_key(line.get(level..=level).unwrap_or_default()))).or_insert(next);
+            path.push(parent);
+        }
+        fits(lines.len().saturating_add(ids.len()))?;
+        paths.push(path);
+    }
+    let mut group_rows: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
+    for (line, path) in lines.iter().zip(&paths) {
+        let rows = rows_of(line.get(..key_cols).unwrap_or_default());
+        for &id in path {
+            if let Some(g) = group_rows.get_mut(id) {
+                g.extend_from_slice(&rows);
+            }
+        }
+    }
+    let mut subtotal = |keys: &[Value], level: usize, id: usize| -> Vec<Value> {
+        let mut line: Vec<Value> = keys.iter().take(level + 1).cloned().collect();
+        line.resize(key_cols, Value::Empty);
+        line.extend(agg(group_rows.get(id).map(Vec::as_slice).unwrap_or_default()));
+        line
+    };
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_by(|&a, &b| paths.get(a).cmp(&paths.get(b)));
+    let mut out = Vec::with_capacity(lines.len().saturating_add(ids.len()));
+    let mut prev: Option<(Vec<Value>, &[usize])> = None;
+    for &i in &order {
+        let (Some(line), Some(path)) = (lines.get_mut(i).map(std::mem::take), paths.get(i)) else { continue };
+        // The first level at which this line leaves the previous line's groups.
+        let split = prev.as_ref().map_or(0, |(_, p)| p.iter().zip(path).take_while(|(a, b)| a == b).count());
+        if before {
+            for (level, &id) in path.iter().enumerate().skip(split) {
+                out.push(subtotal(&line, level, id));
+            }
+        } else if let Some((keys, p)) = &prev {
+            for (level, &id) in p.iter().enumerate().skip(split).rev() {
+                out.push(subtotal(keys, level, id));
+            }
+        }
+        prev = Some((line.get(..key_cols).unwrap_or_default().to_vec(), path));
+        out.push(line);
+    }
+    if !before && let Some((keys, p)) = &prev {
+        for (level, &id) in p.iter().enumerate().rev() {
+            out.push(subtotal(keys, level, id));
+        }
+    }
+    Ok(out)
+}
+
 /// Height and width of a PIVOTBY grid: `header_rows` (one per column field, plus the value-name row) and
 /// `body_rows` (row keys plus the total row), each `lead` row-field cells wide plus `value_cols` cells per column key.
 fn pivot_dims(header_rows: usize, body_rows: usize, col_keys: usize, value_cols: usize, lead: usize) -> (usize, usize) {
     (header_rows.saturating_add(body_rows), col_keys.saturating_mul(value_cols).saturating_add(lead))
+}
+
+struct PivotKey {
+    fields: Vec<Value>,
+    sorted_total: Option<Value>,
+}
+
+/// An aggregate sort starts in ascending key order, so a stable sort leaves ties in that order.
+/// The measure used for ordering is also the one displayed in the corresponding total.
+fn pivot_keys(
+    keys: Vec<Vec<Value>>,
+    groups: &HashMap<String, Vec<usize>>,
+    order: Option<i64>,
+    mut total: impl FnMut(&[usize]) -> Value,
+) -> Vec<PivotKey> {
+    let mut keys: Vec<_> = keys
+        .into_iter()
+        .map(|fields| {
+            let sorted_total = order.map(|_| total(groups.get(&row_key(&fields)).map_or(&[][..], Vec::as_slice)));
+            PivotKey { fields, sorted_total }
+        })
+        .collect();
+    if let Some(direction) = order {
+        keys.sort_by(|a, b| cmp_keys(a.sorted_total.as_slice(), b.sorted_total.as_slice(), &[direction]));
+    }
+    keys
 }
 
 fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
@@ -834,9 +1060,16 @@ fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
     let ckeys: Vec<Vec<Value>> = p.rows.iter().map(|&r| key_row(&cf, r)).collect();
     let rk = distinct_keys(&rkeys, if row_sort.unsigned_abs() as usize <= rf.cols { row_sort } else { 0 });
     let ck = distinct_keys(&ckeys, if col_sort.unsigned_abs() as usize <= cf.cols { col_sort } else { 0 });
+    // Source rows of every row key, column key and pair, built in one pass, so a total reads
+    // its rows instead of rescanning the whole source once per total.
     let mut cell: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    let mut by_row: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut by_col: HashMap<String, Vec<usize>> = HashMap::new();
     for ((r, c), &i) in rkeys.iter().zip(ckeys.iter()).zip(p.rows.iter()) {
-        cell.entry((row_key(r), row_key(c))).or_default().push(i);
+        let (r, c) = (row_key(r), row_key(c));
+        by_row.entry(r.clone()).or_default().push(i);
+        by_col.entry(c.clone()).or_default().push(i);
+        cell.entry((r, c)).or_default().push(i);
     }
     let mut agg = |rows: &[usize], c: usize| -> Value {
         if rows.is_empty() {
@@ -845,30 +1078,41 @@ fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
         let vs: Vec<&Value> = rows.iter().filter_map(|&r| vals.get(r, c)).collect();
         aggregate_with(f, &vs, ctx)
     };
-    let rows_for = |r: Option<&Vec<Value>>, c: Option<&Vec<Value>>| -> Vec<usize> {
-        let rkey = r.map(|k| row_key(k));
-        let ckey = c.map(|k| row_key(k));
-        p.rows
-            .iter()
-            .zip(rkeys.iter().zip(ckeys.iter()))
-            .filter(|(_, (a, b))| rkey.as_ref().is_none_or(|k| *k == row_key(a)) && ckey.as_ref().is_none_or(|k| *k == row_key(b)))
-            .map(|(&i, _)| i)
-            .collect()
-    };
-    let mut cols: Vec<Option<&Vec<Value>>> = ck.iter().map(Some).collect();
-    if col_total > 0 {
-        cols.push(None);
-    } else if col_total < 0 {
-        cols.insert(0, None);
-    }
     let lead = rf.cols;
     let value_row = vals.cols > 1 || p.show_headers;
     let header_rows = cf.cols.saturating_add(usize::from(value_row));
     let body_rows = rk.len().saturating_add(usize::from(row_total != 0));
-    // Reject before building any header or body row: every column-field header row is as wide as the whole grid.
-    let (height, width) = pivot_dims(header_rows, body_rows, cols.len(), vals.cols, lead);
+    let col_keys = ck.len().saturating_add(usize::from(col_total != 0));
+    // Reject before computing sort totals or building any header or body row.
+    let (height, width) = pivot_dims(header_rows, body_rows, col_keys, vals.cols, lead);
     if height.saturating_mul(width) > MAX_CELLS {
         return Err(CellError::Num);
+    }
+    // With one label field and one value, ±2 refers to the opposite grand total.
+    // Without that total, retain the ascending label order.
+    let total_order = |fields, order: i64, opposite_total, input: Option<&Arg>| {
+        (fields == 1
+            && vals.cols == 1
+            && order.unsigned_abs() == 2
+            && opposite_total != 0
+            && !matches!(input.map(|arg| &arg.value), Some(Value::Array(_))))
+        .then_some(order.signum())
+    };
+    let rk = pivot_keys(rk, &by_row, total_order(rf.cols, row_sort, col_total, args.get(6)), |rows| agg(rows, 0));
+    let ck = pivot_keys(ck, &by_col, total_order(cf.cols, col_sort, row_total, args.get(8)), |rows| agg(rows, 0));
+    let rows_for = |r: Option<&PivotKey>, c: Option<&PivotKey>| -> Vec<usize> {
+        match (r, c) {
+            (Some(r), Some(c)) => cell.get(&(row_key(&r.fields), row_key(&c.fields))).cloned().unwrap_or_default(),
+            (Some(r), None) => by_row.get(&row_key(&r.fields)).cloned().unwrap_or_default(),
+            (None, Some(c)) => by_col.get(&row_key(&c.fields)).cloned().unwrap_or_default(),
+            (None, None) => p.rows.clone(),
+        }
+    };
+    let mut cols: Vec<Option<&PivotKey>> = ck.iter().map(Some).collect();
+    if col_total > 0 {
+        cols.push(None);
+    } else if col_total < 0 {
+        cols.insert(0, None);
     }
     let mut out: Vec<Vec<Value>> = Vec::new();
     // Column header rows: one per column field, plus value names when several value columns.
@@ -877,7 +1121,7 @@ fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
         for c in &cols {
             for _ in 0..vals.cols {
                 line.push(match c {
-                    Some(k) => k.get(level).cloned().unwrap_or(Value::Empty),
+                    Some(k) => k.fields.get(level).cloned().unwrap_or(Value::Empty),
                     None if level == 0 => Value::from("Total"),
                     None => Value::Empty,
                 });
@@ -893,9 +1137,9 @@ fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
         }
         out.push(line);
     }
-    let mut body_line = |r: Option<&Vec<Value>>| -> Vec<Value> {
+    let mut body_line = |r: Option<&PivotKey>| -> Vec<Value> {
         let mut line: Vec<Value> = match r {
-            Some(k) => k.clone(),
+            Some(k) => k.fields.clone(),
             None => {
                 let mut l = vec![Value::from("Total")];
                 l.resize(lead, Value::Empty);
@@ -903,10 +1147,15 @@ fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
             }
         };
         for c in &cols {
-            let rows = match (r, c) {
-                (Some(rk), Some(ck)) => cell.get(&(row_key(rk), row_key(ck))).cloned().unwrap_or_default(),
-                _ => rows_for(r, *c),
+            let sorted_total = match (r, *c) {
+                (Some(k), None) | (None, Some(k)) => k.sorted_total.as_ref(),
+                _ => None,
             };
+            if let Some(value) = sorted_total {
+                line.push(value.clone());
+                continue;
+            }
+            let rows = rows_for(r, *c);
             for vc in 0..vals.cols {
                 line.push(agg(&rows, vc));
             }
@@ -1070,6 +1319,7 @@ pub(crate) fn specs() -> Vec<FnSpec> {
 mod tests {
     use gridcraft_core::{CellError, Value};
 
+    use crate::util::as_array;
     use crate::util::testutil::*;
 
     fn grid() -> Value {
@@ -1110,6 +1360,21 @@ mod tests {
         assert_eq!(rows_of(&r), vec![vec![nv(0.0), nv(5.0)], vec![nv(1.0), nv(2.0)], vec![nv(1.0), nv(1.0)]]);
     }
 
+    /// Security: a column repeated in sort_index keys the sort once. The keys copied per row stay
+    /// within the row, however long sort_index is, and a repeat (even with the other order) can't
+    /// change the result, since its first use already ordered the rows.
+    #[test]
+    fn sort_drops_repeated_sort_indices() {
+        let m = || av(arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(1.0), nv(1.0)], vec![nv(0.0), nv(5.0)]]));
+        let want = vec![vec![nv(0.0), nv(5.0)], vec![nv(1.0), nv(2.0)], vec![nv(1.0), nv(1.0)]];
+        let r = ev("SORT", vec![m(), av(row(&[1.0, 1.0, 2.0, 1.0])), av(row(&[1.0, -1.0, -1.0, 1.0]))]);
+        assert_eq!(rows_of(&r), want);
+        let idx = vec![1.0; 1_000_000];
+        let tall = av(gridcraft_core::Array::filled(2_000, 1, nv(1.0)).into());
+        let r = ev("SORT", vec![tall, av(row(&idx))]);
+        assert_eq!(rows_of(&r).len(), 2_000);
+    }
+
     #[test]
     fn sortby() {
         let r = ev("SORTBY", vec![av(col(&[1.0, 2.0, 3.0])), av(col(&[30.0, 10.0, 20.0]))]);
@@ -1120,6 +1385,21 @@ mod tests {
         assert_eq!(rows_of(&r), vec![vec![nv(2.0), nv(1.0)]]);
         is_err(ev("SORTBY", vec![av(col(&[1.0, 2.0, 3.0])), av(col(&[1.0, 2.0]))]), CellError::Value);
         is_err(ev("SORTBY", vec![av(col(&[1.0, 2.0])), av(col(&[1.0, 2.0])), n(0.0)]), CellError::Value);
+    }
+
+    /// SORT and SORTBY order numbers exactly, not at 15 digits (observed in Excel 365).
+    #[test]
+    fn sort_orders_numbers_exactly() {
+        for (t, e) in [(0.3, 0.1 + 0.2), (100.0, 100.0 + 1e-14), (3.3, 1.1 * 3.0)] {
+            for input in [[e, t], [t, e]] {
+                let asc = vec![vec![nv(t)], vec![nv(e)]];
+                let desc = vec![vec![nv(e)], vec![nv(t)]];
+                assert_eq!(rows_of(&ev("SORT", vec![av(col(&input))])), asc);
+                assert_eq!(rows_of(&ev("SORT", vec![av(col(&input)), n(1.0), n(-1.0)])), desc);
+                assert_eq!(rows_of(&ev("SORTBY", vec![av(col(&input)), av(col(&input))])), asc);
+                assert_eq!(rows_of(&ev("SORTBY", vec![av(col(&input)), av(col(&input)), n(-1.0)])), desc);
+            }
+        }
     }
 
     #[test]
@@ -1137,6 +1417,166 @@ mod tests {
         is_err(ev("UNIQUE", vec![av(col(&[1.0, 1.0])), b(false), b(true)]), CellError::Calc);
         let m = arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(1.0), nv(2.0)], vec![nv(1.0), nv(3.0)]]);
         assert_eq!(rows_of(&ev("UNIQUE", vec![av(m)])).len(), 2);
+    }
+
+    /// A 300 x 3 grid of mixed values with many repeats: numbers (0 and -0 among them), text in
+    /// different case (with a final capital sigma), booleans, errors and blanks.
+    fn mixed_grid() -> Vec<Vec<Value>> {
+        let pool = [
+            nv(2.0),
+            nv(-1.5),
+            nv(0.0),
+            nv(-0.0),
+            nv(2.0),
+            tv("b"),
+            tv("B"),
+            tv("ΑΣ"),
+            tv("ασ"),
+            tv("a"),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Error(CellError::NA),
+            Value::Empty,
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        (0..300)
+            .map(|_| {
+                (0..3)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        pool[(seed % pool.len() as u64) as usize].clone()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn transposed(rows: &[Vec<Value>]) -> Vec<Vec<Value>> {
+        (0..rows[0].len()).map(|c| rows.iter().map(|r| r[c].clone()).collect()).collect()
+    }
+
+    /// The key built per cell before the keys were written into one buffer.
+    fn key_per_cell(v: &Value) -> String {
+        match v {
+            Value::Empty => "e".into(),
+            Value::Number(n) => format!("n{}", if *n == 0.0 { 0u64 } else { n.to_bits() }),
+            Value::Text(t) => format!("t{}", t.to_lowercase()),
+            Value::Bool(b) => format!("b{b}"),
+            Value::Error(e) => format!("x{}", e.code()),
+            Value::Array(a) => key_per_cell(a.data.first().unwrap_or(&Value::Empty)),
+        }
+    }
+
+    /// The key of a row, one entry per cell, written the plain way (no shared buffers, no packing).
+    fn cell_keys(r: &[Value]) -> Vec<String> {
+        r.iter().map(key_per_cell).collect()
+    }
+
+    /// Two rows get the same `row_key` exactly when their cells are equal one by one (case-insensitive
+    /// text, 0 and -0 alike). The byte layout of the key is not part of this.
+    #[test]
+    fn row_key_equality_matches_per_cell_equality() {
+        let mut rows: Vec<Vec<Value>> = mixed_grid().into_iter().take(80).collect();
+        rows.extend([
+            vec![tv("ÉTÉ ΟΔΟΣ"), tv("İx"), arr(vec![vec![tv("Q")], vec![nv(1.0)]])],
+            vec![tv("été οδος"), tv("i\u{307}x"), tv("q")],
+            // A text that contains the length prefix and separator of a neighbouring cell.
+            vec![tv("a"), tv("b")],
+            vec![tv("1:ta"), tv("b")],
+            vec![tv("a1:tb")],
+            vec![tv("a"), Value::Empty],
+            vec![tv("a")],
+        ]);
+        let mut buf = (String::new(), String::new());
+        for x in &rows {
+            for y in &rows {
+                let (kx, ky) = (super::row_key(x), super::row_key(y));
+                assert_eq!(kx == ky, cell_keys(x) == cell_keys(y), "{x:?} vs {y:?}");
+                // The buffer-reusing form gives the same key as the allocating one.
+                super::row_key_into(x, &mut buf.0, &mut buf.1);
+                assert_eq!(buf.0, kx);
+            }
+        }
+    }
+
+    /// UNIQUE keeps one key per distinct row, not one per input row: repeated long text does not
+    /// make memory grow with the number of rows, and counts and first rows are right.
+    #[test]
+    fn unique_keeps_keys_per_distinct_row() {
+        let long = "x".repeat(20_000);
+        let text = tv(&long);
+        let sample = |n: usize| arr((0..n).map(|i| vec![text.clone(), nv((i % 3) as f64)]).collect());
+        let retained = |v: &Value| {
+            let groups = super::unique_groups(&as_array(v));
+            let bytes = groups.iter().map(|g| g.key.len()).sum::<usize>();
+            (groups, bytes)
+        };
+        let (small, small_bytes) = retained(&sample(30));
+        let (big, big_bytes) = retained(&sample(3000));
+        assert_eq!(small.len(), 3);
+        assert_eq!(big.len(), 3);
+        assert_eq!(big_bytes, small_bytes, "key bytes must not grow with repeated rows");
+        assert!(big_bytes < 4 * long.len(), "3 distinct rows hold {big_bytes} key bytes");
+        for (i, g) in big.iter().enumerate() {
+            assert_eq!((g.first, g.count), (i, 1000), "group {i}");
+        }
+        // Through the function: first occurrences in input order, and EXACTLY_ONCE finds none.
+        let all = ev("UNIQUE", vec![rf(sample(3000))]);
+        assert_eq!(rows_of(&all), (0..3).map(|i| vec![tv(&long), nv(f64::from(i))]).collect::<Vec<_>>());
+        is_err(ev("UNIQUE", vec![rf(sample(3000)), b(false), b(true)]), CellError::Calc);
+        let once = ev("UNIQUE", vec![rf(sample(4)), b(false), b(true)]);
+        assert_eq!(rows_of(&once), vec![vec![tv(&long), nv(1.0)], vec![tv(&long), nv(2.0)]]);
+    }
+
+    /// SORT, SORTBY, UNIQUE and FILTER give what sorting, grouping and filtering copies of the
+    /// rows gives, on both axes, with stable ties.
+    #[test]
+    fn sort_unique_filter_match_row_copies() {
+        let rows = mixed_grid();
+        let flip = |by_col: bool, r: Vec<Vec<Value>>| if by_col { transposed(&r) } else { r };
+        for by_col in [false, true] {
+            let input = if by_col { arr(transposed(&rows)) } else { arr(rows.clone()) };
+            for (idx, ord) in [(vec![1usize], vec![1i64]), (vec![2], vec![-1]), (vec![3, 1], vec![-1, 1])] {
+                let mut want = rows.clone();
+                want.sort_by(|x, y| {
+                    let kx: Vec<Value> = idx.iter().map(|&i| x[i - 1].clone()).collect();
+                    let ky: Vec<Value> = idx.iter().map(|&i| y[i - 1].clone()).collect();
+                    super::cmp_keys(&kx, &ky, &ord)
+                });
+                let fl = |xs: &[i64]| av(row(&xs.iter().map(|&x| x as f64).collect::<Vec<_>>()));
+                let idx_f: Vec<i64> = idx.iter().map(|&i| i as i64).collect();
+                let got = ev("SORT", vec![rf(input.clone()), fl(&idx_f), fl(&ord), b(by_col)]);
+                assert_eq!(rows_of(&got), flip(by_col, want.clone()), "SORT {idx:?} {ord:?} by_col {by_col}");
+                let mut by = vec![rf(input.clone())];
+                for (&i, &o) in idx.iter().zip(&ord) {
+                    let key: Vec<Vec<Value>> = rows.iter().map(|r| vec![r[i - 1].clone()]).collect();
+                    by.push(av(arr(if by_col { transposed(&key) } else { key })));
+                    by.push(n(o as f64));
+                }
+                assert_eq!(rows_of(&ev("SORTBY", by)), flip(by_col, want), "SORTBY {idx:?} {ord:?} by_col {by_col}");
+            }
+            for once in [false, true] {
+                let mut counts = std::collections::HashMap::new();
+                for r in &rows {
+                    *counts.entry(cell_keys(r)).or_insert(0) += 1;
+                }
+                let mut seen = std::collections::HashSet::new();
+                let want: Vec<Vec<Value>> =
+                    rows.iter().filter(|r| (!once || counts[&cell_keys(r)] == 1) && seen.insert(cell_keys(r))).cloned().collect();
+                let got = ev("UNIQUE", vec![rf(input.clone()), b(by_col), b(once)]);
+                if want.is_empty() {
+                    is_err(got, CellError::Calc);
+                } else {
+                    assert_eq!(rows_of(&got), flip(by_col, want), "UNIQUE once {once} by_col {by_col}");
+                }
+            }
+            let flags: Vec<f64> = (0..rows.len()).map(|i| f64::from(i % 3 == 1)).collect();
+            let want: Vec<Vec<Value>> = rows.iter().zip(&flags).filter(|(_, f)| **f != 0.0).map(|(r, _)| r.clone()).collect();
+            let inc = if by_col { av(row(&flags)) } else { av(col(&flags)) };
+            assert_eq!(rows_of(&ev("FILTER", vec![rf(input.clone()), inc])), flip(by_col, want), "FILTER by_col {by_col}");
+        }
     }
 
     #[test]
@@ -1266,6 +1706,78 @@ mod tests {
     }
 
     #[test]
+    fn groupby_subtotals_past_the_size_limit_are_refused_before_they_are_built() {
+        // One row with 4000 key columns at depth 4000 asks for 3999 subtotal lines, each 4001 cells
+        // wide: 16 million cells, over the limit. It is #NUM! before any subtotal line exists (it
+        // used to build them all, nesting 4000 levels deep, and refuse them afterwards).
+        let keys = av(arr(vec![(0..4000).map(|i| nv(f64::from(i))).collect()]));
+        is_err(ev("GROUPBY", vec![keys, av(col(&[1.0])), t("SUM"), empty(), n(4000.0)]), CellError::Num);
+    }
+
+    #[test]
+    fn groupby_total_depth_adds_subtotals() {
+        // #1456 item 1, values as Excel 365 shows them.
+        let keys2 = || av(arr(vec![vec![tv("a"), tv("x")], vec![tv("a"), tv("y")], vec![tv("b"), tv("x")]]));
+        let vals3 = || av(col(&[1.0, 2.0, 3.0]));
+        let e = Value::Empty;
+        let r = ev("GROUPBY", vec![keys2(), vals3(), t("SUM"), empty(), n(2.0)]);
+        assert_eq!(
+            rows_of(&r),
+            vec![
+                vec![tv("a"), tv("x"), nv(1.0)],
+                vec![tv("a"), tv("y"), nv(2.0)],
+                vec![tv("a"), e.clone(), nv(3.0)],
+                vec![tv("b"), tv("x"), nv(3.0)],
+                vec![tv("b"), e.clone(), nv(3.0)],
+                vec![tv("Grand Total"), e.clone(), nv(6.0)],
+            ]
+        );
+        let r = ev("GROUPBY", vec![keys2(), vals3(), t("SUM"), empty(), n(-2.0)]);
+        assert_eq!(
+            rows_of(&r),
+            vec![
+                vec![tv("Grand Total"), e.clone(), nv(6.0)],
+                vec![tv("a"), e.clone(), nv(3.0)],
+                vec![tv("a"), tv("x"), nv(1.0)],
+                vec![tv("a"), tv("y"), nv(2.0)],
+                vec![tv("b"), e.clone(), nv(3.0)],
+                vec![tv("b"), tv("x"), nv(3.0)],
+            ]
+        );
+        let keys3 = || {
+            av(arr(vec![
+                vec![tv("a"), tv("x"), tv("p")],
+                vec![tv("a"), tv("x"), tv("q")],
+                vec![tv("a"), tv("y"), tv("p")],
+                vec![tv("b"), tv("x"), tv("p")],
+            ]))
+        };
+        let vals4 = || av(col(&[1.0, 2.0, 3.0, 4.0]));
+        let r = ev("GROUPBY", vec![keys3(), vals4(), t("SUM"), empty(), n(3.0)]);
+        let line = |k: [&str; 3], v: f64| k.iter().map(|s| if s.is_empty() { Value::Empty } else { tv(s) }).chain([nv(v)]).collect::<Vec<_>>();
+        assert_eq!(
+            rows_of(&r),
+            vec![
+                line(["a", "x", "p"], 1.0),
+                line(["a", "x", "q"], 2.0),
+                line(["a", "x", ""], 3.0),
+                line(["a", "y", "p"], 3.0),
+                line(["a", "y", ""], 3.0),
+                line(["a", "", ""], 6.0),
+                line(["b", "x", "p"], 4.0),
+                line(["b", "x", ""], 4.0),
+                line(["b", "", ""], 4.0),
+                line(["Grand Total", "", ""], 10.0),
+            ]
+        );
+        // Depth 1 keeps "Total"; a depth past the key columns, or subtotals of a flat table, are errors.
+        let r = ev("GROUPBY", vec![keys2(), vals3(), t("SUM"), empty(), n(1.0)]);
+        assert_eq!(rows_of(&r).last().unwrap(), &vec![tv("Total"), e, nv(6.0)]);
+        is_err(ev("GROUPBY", vec![av(arr(vec![vec![tv("a")], vec![tv("b")]])), av(col(&[1.0, 2.0])), t("SUM"), empty(), n(2.0)]), CellError::Value);
+        is_err(ev("GROUPBY", vec![keys2(), vals3(), t("SUM"), empty(), n(2.0), empty(), empty(), n(1.0)]), CellError::Value);
+    }
+
+    #[test]
     fn pivotby() {
         let (region, item, amt) = sales();
         let r = ev("PIVOTBY", vec![rf(region), rf(item), rf(amt), t("SUM"), n(1.0)]);
@@ -1279,6 +1791,16 @@ mod tests {
                 vec![tv("Total"), nv(31.0), nv(12.0), nv(43.0)],
             ]
         );
+    }
+
+    /// Security: PIVOTBY totals read their source rows from indexes built in the grouping pass,
+    /// rather than rescanning the source once per total, so many distinct keys stay linear.
+    #[test]
+    fn pivotby_totals_with_many_groups() {
+        let keys: Vec<f64> = (0..20_000).map(f64::from).collect();
+        let r = rows_of(&ev("PIVOTBY", vec![av(col(&keys)), av(col(&vec![1.0; 20_000])), av(col(&vec![2.0; 20_000])), t("SUM")]));
+        assert_eq!(r.get(1), Some(&vec![nv(0.0), nv(2.0), nv(2.0)]));
+        assert_eq!(r.last(), Some(&vec![tv("Total"), nv(40_000.0), nv(40_000.0)]));
     }
 
     #[test]

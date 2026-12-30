@@ -27,7 +27,15 @@ pub(super) fn act(app: &mut SheetApp, id: &str, params: serde_json::Value) {
 
 /// Keytips are painted, not focusable widgets: the grid retains keyboard focus.
 pub(super) fn keytip(app: &SheetApp, ui: &Ui, sequence: &str, at: egui::Pos2) {
-    let Some(rest) = app.keytips.prefix().and_then(|prefix| sequence.strip_prefix(prefix)).filter(|s| !s.is_empty()) else { return };
+    let Some(rest) = app
+        .keytips
+        .prefix()
+        .filter(|prefix| keytip_table::paints_badges(prefix))
+        .and_then(|prefix| sequence.strip_prefix(prefix))
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
     let t = Tokens::get(ui.ctx());
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("ribbon_keytips"))).with_clip_rect(ui.clip_rect());
     let text = painter.layout_no_wrap(rest.into(), theme::ui_bold(10.5), t.text);
@@ -240,7 +248,7 @@ fn combo_popup(
     if filter {
         height += ui.spacing().interact_size.y + 4.0 * spacing + 1.0;
     }
-    let menu = craft_ui::combo::Menu::new(ui, &field).height(height);
+    let menu = crate::combo_menu::Menu::new(ui, &field).height(height);
     let text_id = anchor.id.with(salt).with("__combo_text");
     let sel0 = st.sel;
     let shown = if filter {
@@ -266,6 +274,7 @@ fn combo_popup(
 }
 
 pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, serde_json::Value)]) {
+    let mut buttons = Vec::new();
     for (label, id, p) in items {
         if *label == "-" {
             ui.separator();
@@ -277,6 +286,13 @@ pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, 
             keytip(app, ui, sequence, pos2(response.rect.right() - 10.0, response.rect.center().y));
         }
         if response.clicked() {
+            // Enter on a focused item clicks it without a pointer click to close the menu, and the
+            // same press must not also confirm the dialog or message the item opens.
+            ui.close();
+            ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+            });
             if let Some(d) = id.strip_prefix("dialog:") {
                 app.open_dialog(d, p.clone());
             } else if *id == "edit.paste" {
@@ -285,6 +301,36 @@ pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, 
                 act(app, id, p.clone());
             }
         }
+        buttons.push(response);
+    }
+    menu_focus(app, ui, &buttons);
+}
+
+/// Up and Down in a menu, as in Excel's: in one that key tips opened (Alt, H, V), the first press
+/// ends key tips and moves keyboard focus onto the first or last item; egui then moves it between
+/// items, Enter runs the focused one and Esc closes the menu. Focus wraps at the ends rather than
+/// leaving the open menu.
+fn menu_focus(app: &mut SheetApp, ui: &Ui, buttons: &[egui::Response]) {
+    let (Some(first), Some(last)) = (buttons.first(), buttons.last()) else { return };
+    if let Some(key) = app.keytips.take_menu_arrow() {
+        app.keytips.clear();
+        let target = if key == egui::Key::ArrowUp { last } else { first };
+        target.request_focus();
+        // egui read the arrow before key tips took it: with a widget focused, it would move on
+        // from the item just focused.
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        return;
+    }
+    let focused = buttons.iter().position(egui::Response::has_focus);
+    let wrap = ui.input(|i| match focused {
+        Some(0) if i.key_pressed(egui::Key::ArrowUp) => Some(last),
+        Some(n) if n + 1 == buttons.len() && i.key_pressed(egui::Key::ArrowDown) => Some(first),
+        _ => None,
+    });
+    if let Some(target) = wrap {
+        target.request_focus();
+        // Instead of the move egui would make, out of the menu.
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
     }
 }
 
