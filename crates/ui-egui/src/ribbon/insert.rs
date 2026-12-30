@@ -453,7 +453,7 @@ mod tests {
     fn shapes_menu_rows_paint_distinct_previews_beside_exact_labels() {
         assert_eq!(SHAPES_MENU.len(), 7, "the popup keeps its seven existing rows");
         let mut signatures = Vec::new();
-        for (label, kind) in SHAPES_MENU {
+        for &(label, kind) in SHAPES_MENU {
             let (rect, sig, texts) = render_row(label, kind);
             assert!(texts.iter().any(|t| t == label), "{kind} row paints its exact label {label:?}; painted: {texts:?}");
             assert!(rect.width() > 36.0, "{kind} response leaves room beside the preview for its label");
