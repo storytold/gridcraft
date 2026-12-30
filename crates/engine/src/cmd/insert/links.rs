@@ -1,6 +1,6 @@
 use super::{
-    Cell, Color, Comment, EngineError, Hyperlink, Json, PROTECTED, RangeRef, Result, Session, Underline, Workbook, bool_param, cell_param_on, edit,
-    json, ok, split_sheet, str_param, target_ranges, target_sheet,
+    Cell, Comment, EngineError, Hyperlink, Json, PROTECTED, RangeRef, Result, Session, Workbook, bool_param, cell_param_on, edit, json, ok,
+    split_sheet, str_param, target_ranges, target_sheet,
 };
 
 #[cfg(test)]
@@ -27,10 +27,8 @@ pub(super) fn insert_link(s: &mut Session, p: &Json) -> Result<Json> {
     let tooltip = str_param(p, "tooltip").map(str::to_string);
     let external = links_outside(&s.doc()?.wb, sheet, &target);
     edit(s, |cx| {
-        let link_style = cx.wb.styles.derive(cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(), |st| {
-            st.font.color = Color::Theme(10, 0);
-            st.font.underline = Underline::Single;
-        });
+        let base = cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+        let link_style = crate::links::hyperlink_style(&mut cx.wb, base);
         let sh = cx.sheet_mut(sheet)?;
         if let Some(t) = text.clone().or_else(|| {
             (sh.spill_anchor(at).is_none() && sh.value(at).is_empty() && sh.cell(at).is_none_or(|cell| !cell.has_content())).then(|| target.clone())
@@ -39,7 +37,7 @@ pub(super) fn insert_link(s: &mut Session, p: &Json) -> Result<Json> {
         } else {
             sh.set_style(at, link_style);
         }
-        sh.hyperlinks.insert(at, Hyperlink { target: target.clone(), tooltip: tooltip.clone(), external });
+        sh.hyperlinks.insert(at, Hyperlink { target: target.clone(), tooltip: tooltip.clone(), external, auto_pasted: false });
         cx.touch(sheet, at);
         Ok(Json::Null)
     })
@@ -126,9 +124,11 @@ pub(super) fn comment(s: &mut Session, p: &Json, threaded: bool) -> Result<Json>
         comments.insert(
             at,
             Comment {
+                uid: Default::default(),
                 author: author.clone(),
                 text: text.clone(),
                 replies: vec![],
+                other_threads: vec![],
                 threaded,
                 resolved: false,
                 visible: false,
@@ -170,10 +170,36 @@ pub(super) fn resolve_comment(s: &mut Session, p: &Json) -> Result<Json> {
 
 pub(super) fn delete_comment(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
+    let primary_only = match p.get("primaryOnly") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(value)) => *value,
+        _ => return Err(crate::cmd::bad("primaryOnly", "expected a boolean")),
+    };
+    if primary_only {
+        let at = cell_param_on(s, p, "cell", sheet)?.ok_or_else(|| crate::cmd::bad("cell", "a comment cell is required"))?;
+        check_notes_unlocked(s, sheet)?;
+        return edit(s, |cx| {
+            let comments = &mut cx.sheet_mut(sheet)?.comments;
+            if let Some(comment) = comments.get_mut(&at)
+                && let Some(previous) = comment.other_threads.pop()
+            {
+                // The last imported root is primary. Promote its predecessor in the same order.
+                comment.uid = previous.uid;
+                comment.author = previous.author;
+                comment.text = previous.text;
+                comment.replies = previous.replies;
+                comment.resolved = previous.resolved;
+                comment.dates = previous.dates;
+            } else {
+                comments.remove(&at);
+            }
+            Ok(Json::Null)
+        });
+    }
     let ranges = target_ranges(s, p)?;
     check_notes_unlocked(s, sheet)?;
     edit(s, |cx| {
-        cx.sheet_mut(sheet)?.comments.retain(|c, _| !ranges.iter().any(|r| r.contains(*c)));
+        cx.sheet_mut(sheet)?.comments.retain(|cell, _| !ranges.iter().any(|range| range.contains(*cell)));
         Ok(Json::Null)
     })
 }
