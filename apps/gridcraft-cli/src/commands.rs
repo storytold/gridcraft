@@ -432,8 +432,8 @@ fn headless_roots_missing(a: &McpArgs) -> String {
         _ => "--automation-write-root is missing",
     };
     format!(
-        "headless MCP requires both --automation-read-root and --automation-write-root ({missing}). A headless session \
-         needs a folder to read from and one to write to; plain `mcp` uses the open GridCraft window when AI agents are on"
+        "no settings folder is available, so plain `mcp` cannot use the open GridCraft window. \
+         Provide both --automation-read-root and --automation-write-root for headless MCP ({missing})"
     )
 }
 
@@ -448,7 +448,7 @@ fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
     use gridcraft_mcp::{Backend, Headless, Server};
     // The roots and the command list are checked before anything is opened or connected to.
     let roots = AutomationRoots::new(a.read_root.as_deref(), a.write_root.as_deref()).map_err(CliError::engine)?;
-    let commands = a.allow_commands.as_deref().map(crate::allow_commands::command_list).transpose().map_err(CliError::engine)?.map(Arc::new);
+    let commands = a.allow_commands.as_deref().map(crate::allow_commands::command_list).transpose().map_err(CliError::Usage)?.map(Arc::new);
     let headless_only = a.is_headless();
     let backend: Box<dyn Backend> = match (&a.connect, settings_dir()) {
         (Some(c), _) => {

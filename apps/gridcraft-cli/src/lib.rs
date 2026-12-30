@@ -103,6 +103,10 @@ where
         Ok(code) => code,
         // A reader that stopped early (a closed pipe) ends the program quietly, as ripgrep does.
         Err(CliError::Stdout(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+        Err(e @ CliError::Usage(_)) => {
+            errln!(io, "error: {e}");
+            2
+        }
         Err(e) => {
             errln!(io, "error: {e}");
             1

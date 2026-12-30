@@ -62,10 +62,12 @@ fn connect_is_not_a_way_around_the_checks() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Unknown ids and malformed patterns stop the server at startup.
+/// Unknown ids and malformed patterns stop the server at startup, as a usage error (status 2).
 #[test]
 fn unknown_commands_and_patterns_are_refused() {
     let dir = scratch("unknown");
+    let out = cli(&mcp(&dir, &["--allow-commands", "cell.sett"]));
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
     refused(&mcp(&dir, &["--allow-commands", "cell.sett"]), "unknown command");
     refused(&mcp(&dir, &["--allow-commands", "nope.*"]), "matches no command");
     refused(&mcp(&dir, &["--allow-commands", "*"]), "--allow-commands");

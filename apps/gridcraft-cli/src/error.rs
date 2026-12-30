@@ -7,6 +7,9 @@ pub(crate) enum CliError {
     /// What the engine, a backend or a library reported.
     #[error("{0}")]
     Engine(String),
+    /// A bad option value the parser cannot see by itself (exit 2, like a usage error).
+    #[error("{0}")]
+    Usage(String),
     /// The engine's commands take paths as JSON, which holds only text.
     #[error("{}: the path is not valid Unicode", .0.display())]
     NotUnicode(PathBuf),

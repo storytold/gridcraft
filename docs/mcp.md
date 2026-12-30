@@ -160,14 +160,17 @@ gridcraft-cli mcp --automation-read-root ~/work/in --automation-write-root ~/wor
     before it ran;
   - a stored script (`automate.runScript`): every step is checked before any step runs;
   - a macro (`macro.run`, `macro.check`, `macro.debug`) and a sheet button's command: every step is checked as it
-    runs, and a refused step stops the run with the error (`macro.run` also rolls back the steps it ran).
+    runs, and a refused step stops the run with the error (`macro.run` also rolls back the workbook changes of the steps it ran; files an earlier approved step exported remain).
   A command that runs its own helper commands (for example `chart.changeType` setting the chart) is one command
   to the list; its helpers are not checked again.
 - `list_commands` shows only the commands listed.
 - `--allow-commands` selects a headless session, and is an error with `--connect`: a running app is not confined
   by it.
 
-A refused path or command is a tool error (`isError: true`) naming what was refused; nothing is read or written.
+A refused path or command is a tool error (`isError: true`) naming what was refused, and the refused
+command itself reads and writes nothing. Two routes report a refused step in their result instead:
+`macro.debug` returns `state: "failed"` and `macro.check` lists it in `errors`, both with
+`isError: false`, so clients must inspect those results.
 
 ## Restrict file access to a folder
 
@@ -181,11 +184,13 @@ gridcraft-cli mcp --headless --automation-read-root /path/to/project --automatio
 These folders apply to sessions without a window. Without `--headless`, while agents may use an
 open GridCraft window, calls go to that window, which uses the folders of its Agents page instead.
 
-Both folders are required for a session without a window. The server refuses to start without
-both `--automation-read-root` and `--automation-write-root`, whether the session is chosen by
-`--headless`, `--in`, `--sample`, `--region` or `--allow-commands`, or is the fallback because no
-settings folder exists. A missing root is named in the error. Plain `gridcraft-cli mcp` with a
-settings folder serves the open window when agents may use it, as described above.
+Both folders are required for an explicit headless session. The server refuses to start without
+both `--automation-read-root` and `--automation-write-root` when the session is chosen by
+`--headless`, `--in`, `--sample`, `--region` or `--allow-commands`, and likewise for the fallback
+because no settings folder exists. A missing root is named in the error. Plain `gridcraft-cli mcp`
+with a settings folder is different: it serves the open window when agents may use it, and a
+settings-backed session without a window (for example `--when-closed headless`) uses the agent
+folders from those settings rather than requiring the root flags, as described above.
 
 Both folders must already exist. Give the same folder to both options if read and
 write access should have the same boundary; sibling folders also work. The CLI

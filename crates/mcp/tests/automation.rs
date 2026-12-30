@@ -45,9 +45,11 @@ fn s(p: &Path) -> String {
 fn call(server: &mut Server, name: &str, args: Value) -> (bool, String) {
     let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}).to_string();
     let reply: Value = serde_json::from_str(&server.handle_line(&line).unwrap()).unwrap();
+    assert!(reply.get("error").is_none(), "{name} {args}: JSON-RPC error: {reply}");
     let r = &reply["result"];
+    let is_error = r["isError"].as_bool().unwrap_or_else(|| panic!("{name} {args}: no boolean isError in: {reply}"));
     let text = r["content"].as_array().map(|c| c.iter().filter_map(|x| x["text"].as_str()).collect::<String>()).unwrap_or_default();
-    (r["isError"] == true, text)
+    (is_error, text)
 }
 
 /// `tools/call` that must succeed; returns its text.
