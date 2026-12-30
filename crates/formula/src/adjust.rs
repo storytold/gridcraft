@@ -431,6 +431,44 @@ pub fn rename_sheet(e: Expr, old: &str, new: &str) -> Expr {
     })
 }
 
+/// Renames sheet references simultaneously: every reference is matched against the original
+/// sheet names once, so a chain or cycle of renames (`A` → `B`, `B` → `A`) cannot apply twice.
+pub fn rename_sheets(e: Expr, renames: &[(String, String)]) -> Expr {
+    if renames.is_empty() {
+        return e;
+    }
+    let mapped = |name: &str| renames.iter().find(|(from, _)| from.eq_ignore_ascii_case(name)).map(|(_, to)| to.as_str());
+    e.map(&mut |x| match x {
+        Expr::Ref(mut r) => {
+            match &mut r.sheet {
+                SheetSel::Named(n) => {
+                    if let Some(to) = mapped(n) {
+                        *n = to.to_string();
+                    }
+                }
+                SheetSel::Span(a, b) => {
+                    if let Some(to) = mapped(a) {
+                        *a = to.to_string();
+                    }
+                    if let Some(to) = mapped(b) {
+                        *b = to.to_string();
+                    }
+                }
+                _ => {}
+            }
+            Expr::Ref(r)
+        }
+        Expr::Name(n) => match n.rsplit_once('!') {
+            Some((sheet, rest)) => match mapped(sheet) {
+                Some(to) => Expr::Name(format!("{to}!{rest}")),
+                None => Expr::Name(n),
+            },
+            None => Expr::Name(n),
+        },
+        other => other,
+    })
+}
+
 /// References to a deleted sheet become `#REF!`. `order` lists the sheet names (before the deletion) in tab order:
 /// a 3-D span that loses an end sheet shrinks to the neighbouring surviving sheet, as in Excel.
 pub fn delete_sheet(e: Expr, name: &str, order: &[String]) -> Expr {

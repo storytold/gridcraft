@@ -10263,6 +10263,67 @@ fn rebase_treats_a_peer_sheet_rename_as_a_rename_not_a_formula_edit() {
 }
 
 #[test]
+fn rebase_swaps_sheet_names_simultaneously_in_the_snapshot() {
+    use gridcraft_model::Cell;
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("home.insertSheet", json!({"name": "A"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "B"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Host"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Host!A1", "input": "=A!A1"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    // The group replaced Host!A1 with a constant (published).
+    let mut old = (*snap).clone();
+    {
+        let host = old.sheets.iter_mut().find(|sh| sh.name == "Host").unwrap();
+        Arc::make_mut(host).cells.set(CellRef::new(0, 0), Cell { value: Value::Number(7.0), ..Default::default() });
+    }
+    // A peer macro renamed A -> Temp, B -> A, Temp -> B: the original A's sheet is now B.
+    let mut new = old.clone();
+    {
+        let a = new.sheets.iter().position(|sh| sh.name == "A").unwrap();
+        let b = new.sheets.iter().position(|sh| sh.name == "B").unwrap();
+        Arc::make_mut(&mut new.sheets[a]).name = "B".into();
+        Arc::make_mut(&mut new.sheets[b]).name = "A".into();
+    }
+    let mut groups = vec![empty_group(doc, snap)];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let host = groups[0].wb.sheets.iter().find(|sh| sh.name == "Host").unwrap();
+    let cell = host.cells.get(CellRef::new(0, 0)).cloned().expect("the snapshot cell is kept");
+    let formula = cell.formula.expect("rollback restores the formula");
+    assert_eq!(formula.text, "B!A1", "original A is final B; the swapped pair must apply once");
+}
+
+#[test]
+fn rebase_keeps_a_peer_name_edit_after_a_sheet_rename() {
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("home.insertSheet", json!({"name": "A"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=A!B1"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    let old = (*snap).clone();
+    // A peer macro renames A to Renamed and edits Rate to point at Renamed!C1.
+    let mut new = old.clone();
+    {
+        let a = new.sheets.iter_mut().find(|sh| sh.name == "A").unwrap();
+        Arc::make_mut(a).name = "Renamed".into();
+        for n in new.names.iter_mut() {
+            if n.name == "Rate" {
+                n.formula = "=Renamed!C1".into();
+            }
+        }
+    }
+    let mut groups = vec![empty_group(doc, snap)];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let rate = groups[0].wb.names.iter().find(|n| n.name == "Rate").expect("the name is kept");
+    assert_eq!(rate.formula, "=Renamed!C1", "the peer's edit lands although the rename rewrote the snapshot's formula");
+}
+
+#[test]
 fn rebase_keeps_a_peer_name_edit_when_the_group_reordered_the_scope_sheet() {
     use std::sync::Arc;
     let mut s = Session::new();

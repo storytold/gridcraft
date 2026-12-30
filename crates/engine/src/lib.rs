@@ -583,14 +583,36 @@ fn merge_rebase_names(
     wb: &mut Workbook,
     old: &Workbook,
     new: &Workbook,
+    renames: &[(String, String)],
     snap_names: &[(gridcraft_model::DefinedName, Option<u64>)],
     snap_keys: &std::collections::HashSet<(String, Option<u64>)>,
 ) {
     let key = |n: &gridcraft_model::DefinedName, sheets: &[Arc<gridcraft_model::Sheet>]| -> (String, Option<u64>) {
         (n.name.to_ascii_lowercase(), n.scope.and_then(|si| sheets.get(si)).map(|s| s.uid.get()))
     };
+    // The snapshot's names were rewritten into the peer's rename coordinates; bring the old
+    // names into the same coordinates before comparing them, or a peer's rename + edit looks
+    // like a change to a differently spelled definition.
+    let old_names: Vec<gridcraft_model::DefinedName> = if renames.is_empty() {
+        old.names.clone()
+    } else {
+        old.names
+            .iter()
+            .map(|n| {
+                let mut n = n.clone();
+                if let Ok(e) = gridcraft_formula::parse_name(&n.formula) {
+                    let before = gridcraft_formula::print(&e);
+                    let after = gridcraft_formula::print(&gridcraft_formula::adjust::rename_sheets(e, renames));
+                    if after != before {
+                        n.formula = if n.formula.starts_with('=') { format!("={after}") } else { after };
+                    }
+                }
+                n
+            })
+            .collect()
+    };
     let old_map: std::collections::HashMap<(String, Option<u64>), &gridcraft_model::DefinedName> =
-        old.names.iter().map(|n| (key(n, &old.sheets), n)).collect();
+        old_names.iter().map(|n| (key(n, &old.sheets), n)).collect();
     let new_map: std::collections::HashMap<(String, Option<u64>), &gridcraft_model::DefinedName> =
         new.names.iter().map(|n| (key(n, &new.sheets), n)).collect();
     let scope_of_final = |sheets: &[Arc<gridcraft_model::Sheet>], uid: Option<u64>| -> Option<Option<usize>> {
@@ -1078,7 +1100,7 @@ fn rebase_open_groups(
         rebase_rollback_struct(g, &old.sheets, line_changes);
         let mut wb = (*g.wb).clone();
         if !renames.is_empty() {
-            wb.rewrite_references(&|_, e| renames.iter().fold(e, |e, (from, to)| gridcraft_formula::adjust::rename_sheet(e, from, to)));
+            wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheets(e, &renames));
         }
         let interned = |wb: &mut Workbook, new: &Workbook, cell: &gridcraft_model::Cell| wb.styles.intern(new.styles.get(cell.style).clone());
         for os in &old.sheets {
@@ -1300,7 +1322,7 @@ fn rebase_open_groups(
         if !wb.sheets.is_empty() {
             wb.active_sheet.set(wb.active_sheet.get().min(wb.sheets.len() - 1));
         }
-        merge_rebase_names(&mut wb, old, new, &snap_names, &snap_keys);
+        merge_rebase_names(&mut wb, old, new, &renames, &snap_names, &snap_keys);
         if old.chat != new.chat {
             let chat = rebase_chat_snapshot(&g.wb.chat, &old.chat, &new.chat);
             wb.chat = Arc::new(chat);
@@ -1610,18 +1632,12 @@ fn rename_sheet_formulas(sh: &mut gridcraft_model::Sheet, renames: &[(String, St
                 Err(_) => continue,
             },
         };
-        let mut e = (*parsed).clone();
-        let mut changed = false;
-        for (from, to) in renames {
-            let next = gridcraft_formula::adjust::rename_sheet(e.clone(), from, to);
-            if next != e {
-                changed = true;
-                e = next;
-            }
-        }
-        if !changed {
+        let e = (*parsed).clone();
+        let next = gridcraft_formula::adjust::rename_sheets(e.clone(), renames);
+        if next == e {
             continue;
         }
+        let e = next;
         let text = if f.text.starts_with('=') { format!("={}", gridcraft_formula::print(&e)) } else { gridcraft_formula::print(&e) };
         let mut rewritten = (**f).clone();
         rewritten.text = text;
@@ -2470,10 +2486,10 @@ impl Session {
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
         // A command that panics leaves the history as it found it: the steps commands nested in it
         // made or undid, and the redo history they cleared, come back. A length is not enough,
-        // because a nested `edit.undo` removes entries. A query runs nothing that changes the
-        // history (`every_query_leaves_the_history_alone` runs each one), so it needs no
-        // copy; front ends run queries all the time.
-        let history_before = before.as_ref().filter(|_| !query).and_then(|(uid, ..)| {
+        // because a nested `edit.undo` removes entries. A query or a chat change runs nothing
+        // that changes the history (`every_query_leaves_the_history_alone` runs each query), so
+        // it needs no copy; front ends run queries all the time.
+        let history_before = before.as_ref().filter(|_| spec.changes_history).and_then(|(uid, ..)| {
             #[cfg(test)]
             tests::HISTORY_COPIES.with(|n| n.set(n.get().saturating_add(1)));
             self.docs.iter().find(|d| d.uid == *uid).map(|d| (d.undo.clone(), d.redo.clone()))

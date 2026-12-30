@@ -1,5 +1,5 @@
 use super::*;
-use crate::adjust::{Axis, Edit, adjust, rename_sheet, shift_relative, transpose_relative};
+use crate::adjust::{Axis, Edit, adjust, rename_sheet, rename_sheets, shift_relative, transpose_relative};
 
 fn rt(src: &str) -> String {
     match parse(src) {
@@ -264,6 +264,18 @@ fn rename_sheet_updates_qualified_names() -> Result<(), Box<dyn std::error::Erro
     let e = Expr::Name("A!B!MyName".into());
     assert_eq!(rename_sheet(e.clone(), "A", "Z"), e);
     assert_eq!(rename_sheet(e, "a!b", "Z"), Expr::Name("Z!MyName".into()));
+    Ok(())
+}
+
+#[test]
+fn rename_sheets_applies_the_final_names_simultaneously() -> Result<(), Box<dyn std::error::Error>> {
+    let swaps = vec![("A".to_string(), "B".to_string()), ("B".to_string(), "A".to_string())];
+    let e = parse("A!A1+B!B2+A!MyName")?;
+    assert_eq!(print(&rename_sheets(e, &swaps)), "B!A1+A!B2+B!MyName");
+    assert_eq!(rename_sheets(Expr::Name("A!Rate".into()), &swaps), Expr::Name("B!Rate".into()));
+    // A chain maps the original name once, never through the intermediate one.
+    let chain = vec![("A".to_string(), "Temp".to_string()), ("Temp".to_string(), "B".to_string())];
+    assert_eq!(print(&rename_sheets(parse("A!A1+Temp!B2")?, &chain)), "Temp!A1+B!B2");
     Ok(())
 }
 
