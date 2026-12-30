@@ -791,6 +791,18 @@ fn parse_cached_parses_each_code_once() {
     assert_eq!(parse_cache::parses() - before, 2);
 }
 
+/// The two readings of `aaaa` are each parsed once and never mixed up.
+#[test]
+fn a_code_is_cached_apart_where_a_is_the_year() {
+    let (fr, ja) = (gridcraft_core::region::lookup("fr-FR"), gridcraft_core::region::lookup("ja-JP"));
+    let before = parse_cache::parses();
+    for _ in 0..1_000 {
+        assert_eq!(text_function_in(&Value::Number(46266.0), "d/m/aaaa", S, fr), Ok("1/9/aaaa".into()));
+        assert_eq!(text_function_in(&Value::Number(46266.0), "d/m/aaaa", S, ja), Ok("1/9/Tuesday".into()));
+    }
+    assert_eq!(parse_cache::parses() - before, 2);
+}
+
 #[test]
 fn parse_cached_keeps_many_alternating_codes() {
     // More codes than the old 64-code cache held, used in turn (TEXT over a column of per-row

@@ -253,6 +253,11 @@ impl NumberFormat {
         Some((parts().any(DatePart::is_calendar), parts().any(|d| !d.is_calendar())))
     }
 
+    /// Whether a section shows the weekday's name (`ddd`, `aaa` and longer runs).
+    pub fn shows_weekday(&self) -> bool {
+        self.inner.sections.iter().flat_map(|s| &s.toks).any(|t| matches!(t, Tok::Date(DatePart::Day(3..))))
+    }
+
     pub fn is_percent(&self) -> bool {
         self.num_sections().iter().any(|s| s.kind == SecKind::Number && s.percent > 0)
     }
@@ -524,7 +529,7 @@ mod parse_cache {
     use std::collections::HashMap;
     use std::mem::size_of;
 
-    use super::{MAX_FORMAT_CODE_CHARS, NumberFormat, Section, Tok};
+    use super::{MAX_FORMAT_CODE_CHARS, NumberFormat, Section, Tok, WeekdayLetter};
 
     /// Budget for one generation's live entries. The map can retain spare buckets and callers may
     /// keep format clones after eviction, so this is not a bound on total allocator use.
@@ -547,11 +552,12 @@ mod parse_cache {
     }
 
     impl Cache {
-        fn get(&mut self, code: &str) -> NumberFormat {
+        fn get(&mut self, code: &str, weekday_letter: WeekdayLetter) -> NumberFormat {
             if let Some(f) = self.recent.get(code) {
                 return f.clone();
             }
-            let (code, f) = self.older.remove_entry(code).unwrap_or_else(|| (code.to_string(), NumberFormat::parse(code)));
+            let (code, f) =
+                self.older.remove_entry(code).unwrap_or_else(|| (code.to_string(), NumberFormat::parse_inner(code, false, weekday_letter)));
             self.insert(code, f.clone());
             f
         }
@@ -585,15 +591,19 @@ mod parse_cache {
 
     thread_local! {
         static CACHE: RefCell<Cache> = RefCell::default();
+        /// The codes read without weekday codes (see [`super::parse_text_code`]).
+        static WITHOUT_WEEKDAYS: RefCell<Cache> = RefCell::default();
     }
 
-    pub(super) fn get(code: &str) -> NumberFormat {
+    pub(super) fn get(code: &str, weekday_letter: WeekdayLetter) -> NumberFormat {
+        let parse = || NumberFormat::parse_inner(code, false, weekday_letter);
         if code.len() > MAX_CODE_LEN {
-            return NumberFormat::parse(code);
+            return parse();
         }
+        let cache = if weekday_letter == WeekdayLetter::A { &CACHE } else { &WITHOUT_WEEKDAYS };
         // Not usable (thread shutting down, re-entered): parse without the cache.
-        let cached = CACHE.try_with(|c| Some(c.try_borrow_mut().ok()?.get(code))).ok().flatten();
-        cached.unwrap_or_else(|| NumberFormat::parse(code))
+        let cached = cache.try_with(|c| Some(c.try_borrow_mut().ok()?.get(code, weekday_letter))).ok().flatten();
+        cached.unwrap_or_else(parse)
     }
 
     #[cfg(test)]
@@ -623,7 +633,7 @@ impl NumberFormat {
     /// Like [`NumberFormat::parse`], but remembers recently parsed codes (per thread, bounded) so
     /// formatting many values with one code parses it once. Same result as `parse`.
     pub fn parse_cached(code: &str) -> NumberFormat {
-        parse_cache::get(code)
+        parse_cache::get(code, WeekdayLetter::A)
     }
 }
 
@@ -674,7 +684,7 @@ pub fn text_function_in(v: &Value, code: &str, sys: DateSystem, region: &Region)
 /// there, because a weekday would look like a right answer.
 fn parse_text_code(code: &str, region: &Region) -> NumberFormat {
     if writes_year_as_a(region) && code.to_ascii_lowercase().contains("aaa") {
-        NumberFormat::parse_inner(code, false, WeekdayLetter::None)
+        parse_cache::get(code, WeekdayLetter::None)
     } else {
         NumberFormat::parse_cached(code)
     }

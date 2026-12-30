@@ -14,10 +14,11 @@ pub(super) fn cell_format_code(code: &str) -> String {
     if c.contains('e') && c.contains('0') {
         return format!("S{}", decimals(&c));
     }
-    if c.contains('$') {
+    // The `$` of a locale tag (`[$-411]`) is not a currency.
+    if c.replace("[$-", "[").contains('$') {
         return format!("C{}", decimals(&c));
     }
-    if c.contains('y') || c.contains('d') || has_weekday_code(code, &c) {
+    if c.contains('y') || c.contains('d') || gridcraft_numfmt::NumberFormat::parse_cached(code).shows_weekday() {
         return "D1".into();
     }
     if c.contains('h') {
@@ -27,11 +28,6 @@ pub(super) fn cell_format_code(code: &str) -> String {
         return format!(",{}", decimals(&c));
     }
     format!("F{}", decimals(&c))
-}
-
-/// Whether `aaa` in the code is the weekday, not quoted text.
-fn has_weekday_code(code: &str, lower: &str) -> bool {
-    lower.contains("aaa") && gridcraft_numfmt::NumberFormat::parse_cached(code).date_shape(1.0).is_some_and(|(date, _)| date)
 }
 
 fn decimals(c: &str) -> usize {
