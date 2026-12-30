@@ -111,6 +111,13 @@ fn chart_sheet_entries<'a>(wb_xml: &'a xml::El, wb_rels: &[PreservedRel], file_t
     out
 }
 
+/// Bytes and part slots all table query graphs may use per workbook, separate from the workbook
+/// allowance, with a per-table cap.
+const TABLE_QUERY_BUDGET: usize = 4 * 1024 * 1024;
+const TABLE_QUERY_PARTS: usize = 32;
+const TABLE_QUERY_TABLE_BUDGET: usize = 2 * 1024 * 1024;
+const TABLE_QUERY_TABLE_PARTS: usize = 16;
+
 /// Collects kept content while a package is read.
 pub struct KeptReader {
     on: bool,
@@ -121,6 +128,9 @@ pub struct KeptReader {
     overrides: HashMap<String, String>,
     budget: usize,
     parts_left: usize,
+    /// Remaining bytes and part slots for table query graphs across the workbook.
+    table_budget: usize,
+    table_parts_left: usize,
     /// Whether the workbook's model database was dropped by the keep budget, whatever the part's
     /// name (`xl/model/item.data`, or another name a producer used): a cache sourced from a model
     /// the package held and the reader refused is unusable, whatever the part is called.
@@ -149,6 +159,8 @@ impl KeptReader {
             overrides: HashMap::new(),
             budget: kept_total(),
             parts_left: kept_parts(),
+            table_budget: TABLE_QUERY_BUDGET,
+            table_parts_left: TABLE_QUERY_PARTS,
             model_dropped: false,
             dropped_model: None,
             pivot_caches: vec![],
@@ -559,6 +571,70 @@ impl KeptReader {
             }
         }
         (!p.is_empty()).then(|| Arc::new(p))
+    }
+
+    /// The kept parts the table part `part` owns relationships to: the `queryTable` part it
+    /// defines, which belongs to the table rather than the sheet, so unlinking the table can drop
+    /// it and saving keeps it with the table part. `None` when it has no such relationship.
+    ///
+    /// `columns_numbered` says the file gave every column of the table part an `id`, which lets
+    /// saving rewrite the query fields' `tableColumnId` values onto the ids the table is written
+    /// with (see [`crate::passthrough::write_table_rels`]).
+    /// Returns the validated graph with the bytes and part slots it used; the caller charges them
+    /// with [`Self::accept_table`] only when it keeps the binding.
+    pub fn table(&mut self, cx: &mut Ctx<'_>, part: &str, columns_numbered: bool) -> Option<(Arc<Preserved>, usize, usize)> {
+        if !self.on {
+            return None;
+        }
+        let Ok(rels) = raw_rels(cx, part) else { return None };
+        let roots: Vec<PreservedRel> = rels.into_iter().filter(|r| !r.external && is_kind(r, &["queryTable"])).collect();
+        if roots.is_empty() {
+            return None;
+        }
+        let mut p = Preserved::default();
+        let mut seen = HashSet::new();
+        // A table's query graph has its own aggregate allowance, as main's per-part query-table
+        // limit did: a readable table query is neither lost to nor displaces the workbook's shared
+        // budget, and many tables cannot exceed the workbook's table-query total.
+        let table_budget = self.table_budget.min(TABLE_QUERY_TABLE_BUDGET);
+        let table_parts = self.table_parts_left.min(TABLE_QUERY_TABLE_PARTS);
+        if table_budget == 0 || table_parts == 0 {
+            return None;
+        }
+        let (budget, parts_left) = (self.budget, self.parts_left);
+        self.budget = table_budget;
+        self.parts_left = table_parts;
+        for r in &roots {
+            if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
+                cx.warn(format!("{part}: a query table was dropped: {why}"));
+            }
+        }
+        let spent = table_budget.saturating_sub(self.budget);
+        let spent_parts = table_parts.saturating_sub(self.parts_left);
+        self.budget = budget;
+        self.parts_left = parts_left;
+        let valid = roots.iter().all(|r| {
+            p.rels.iter().any(|x| x.id == r.id && x.target == r.target)
+                && p.parts.iter().find(|q| q.name == r.target).is_some_and(|q| crate::read::query_table_part_valid(&q.data))
+        });
+        if valid {
+            p.table_columns_numbered = columns_numbered;
+        } else {
+            p = Preserved::default();
+        }
+        (!p.is_empty()).then_some((Arc::new(p), spent, spent_parts))
+    }
+
+    /// Charges the workbook's table-query allowance for a graph the caller kept.
+    pub fn accept_table(&mut self, spent: usize, spent_parts: usize) {
+        self.table_budget = self.table_budget.saturating_sub(spent);
+        self.table_parts_left = self.table_parts_left.saturating_sub(spent_parts);
+    }
+
+    /// Whether the table part declares a `queryTable` relationship, even when its graph was
+    /// rejected or not kept.
+    pub fn has_query_table(&self, cx: &mut Ctx<'_>, part: &str) -> bool {
+        raw_rels(cx, part).is_ok_and(|rels| rels.iter().any(|r| !r.external && is_kind(r, &["queryTable"])))
     }
 
     #[allow(clippy::too_many_arguments)]

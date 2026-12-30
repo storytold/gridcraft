@@ -223,6 +223,7 @@ fn calculated_table_column_keeps_formula_and_cell_value() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                file_id: None,
             },
             TableColumn {
                 name: "Output".into(),
@@ -232,6 +233,8 @@ fn calculated_table_column_keeps_formula_and_cell_value() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+
+                file_id: None,
             },
         ],
         style: "TableStyleLight1".into(),
@@ -243,6 +246,7 @@ fn calculated_table_column_keeps_formula_and_cell_value() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     let bytes = write_xlsx(&wb).unwrap();
@@ -281,6 +285,7 @@ fn this_row_references_are_written_in_long_form() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                file_id: None,
             },
             TableColumn {
                 name: "Output".into(),
@@ -290,6 +295,8 @@ fn this_row_references_are_written_in_long_form() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+
+                file_id: None,
             },
         ],
         style: "TableStyleLight1".into(),
@@ -301,6 +308,7 @@ fn this_row_references_are_written_in_long_form() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     let bytes = write_xlsx(&wb).unwrap();
@@ -482,6 +490,7 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                file_id: None,
             },
             TableColumn {
                 name: "Output".into(),
@@ -491,6 +500,8 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+
+                file_id: None,
             },
         ],
         style: "TableStyleLight1".into(),
@@ -502,6 +513,7 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     sh.cells.set(at("A2"), Cell::value(Value::Number(3.0)));

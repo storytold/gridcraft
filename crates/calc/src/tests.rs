@@ -871,6 +871,7 @@ fn arrays_do_not_spill_in_tables() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     t.set("C4", "=SEQUENCE(2)");
@@ -901,6 +902,7 @@ fn one_value_array_in_a_table_is_not_a_spill() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     };
     let mut t = T::new();
@@ -1760,6 +1762,8 @@ fn subtotal_skips_filtered_rows() {
             unique_name: None,
             query_field_id: None,
             xml: None,
+
+            file_id: None,
         }],
         style: String::new(),
         banded_rows: false,
@@ -1770,6 +1774,7 @@ fn subtotal_skips_filtered_rows() {
         filter: crit(),
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     });
     sh.autofilter = Some(AutoFilter { range: gridcraft_core::RangeRef::parse("C1:C7").unwrap(), criteria: crit() });

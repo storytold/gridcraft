@@ -120,6 +120,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
                     unique_name: None,
                     query_field_id: None,
                     xml: None,
+                    file_id: None,
                 })
                 .collect(),
             style,
@@ -131,6 +132,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             filter: vec![],
             table_type: None,
             connection_id: None,
+            preserved: None,
             query_table: None,
         });
         cx.structural = true;
@@ -343,6 +345,33 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
         }
         crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|host, e| rename(sheet_of.get(&host.to_ascii_lowercase()).copied(), e))?;
         cx.structural = true;
+        Ok(Json::Null)
+    })
+}
+
+/// Unlink: drop the table's external binding and keep its data as a plain table. The XLSX writer
+/// stops emitting `tableType`, `connectionId`, `uniqueName` and `xmlColumnPr`; the data, styles,
+/// totals, filters and column names stay.
+pub(super) fn table_unlink(s: &mut Session, p: &Json) -> Result<Json> {
+    let (si, ti) = find_table(s, p)?;
+    edit(s, |cx| {
+        let sh = cx.sheet_mut(si)?;
+        let Some(t) = sh.tables.get_mut(ti) else { return Ok(Json::Null) };
+        if !t.is_external() {
+            return Err(EngineError::Disabled("table.unlink".into(), "the table has no external data connection".into()));
+        }
+        t.table_type = None;
+        t.connection_id = None;
+        t.query_table = None;
+        for c in &mut t.columns {
+            c.xml = None;
+            c.unique_name = None;
+            c.query_field_id = None;
+        }
+        // A query-table-backed table's `queryTable` part hangs off the table part it belongs to,
+        // so drop it with the binding. Kept sheet relationships are independent worksheet queries,
+        // not this table's binding, and stay.
+        t.preserved = None;
         Ok(Json::Null)
     })
 }

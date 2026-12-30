@@ -27,6 +27,7 @@ fn table(range: &str, cols: &[&str]) -> Table {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                file_id: None,
             })
             .collect(),
         style: String::new(),
@@ -38,6 +39,7 @@ fn table(range: &str, cols: &[&str]) -> Table {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        preserved: None,
         query_table: None,
     }
 }
