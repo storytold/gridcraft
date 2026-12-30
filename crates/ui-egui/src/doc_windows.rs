@@ -219,10 +219,18 @@ impl DocWindows {
             {
                 // The user moved to another window: the previous window's draft is entered there,
                 // as Enter would. One its workbook refuses stays open in that window.
-                app.enter_window(previous);
+                // Only settling the previous window's draft: not a real activation, so a dismissed
+                // AutoSave warning must not come back.
+                app.enter_window_quiet(previous);
                 let _ = app.settle_drafts();
             }
-            app.enter_window(target);
+            if requested.is_some() || focused != Some(target) {
+                app.enter_window(target);
+            } else {
+                // Drawing a child window swaps the per-window fields out and back every frame;
+                // that is not an activation, so it must not re-show a dismissed AutoSave warning.
+                app.enter_window_quiet(target);
+            }
         }
         self.sync(app, &ctx);
     }

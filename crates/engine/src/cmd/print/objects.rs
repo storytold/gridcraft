@@ -1,4 +1,4 @@
-use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
+use super::draw::{Block, GradientCache, PdfMeasure, Xf, draw_prims, rgb_of};
 use super::text::wrap_lines;
 use super::{Anchor, Baseline, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
 use std::borrow::Cow;
@@ -34,6 +34,9 @@ pub(super) struct PicCache {
     /// Chart cost units emitted so far. Each page a chart touches gets its own copy in the PDF,
     /// so a workbook-controlled anchor over thousands of pages would multiply them without bound.
     pub(super) chart_prims: usize,
+    /// Resolved gradient stops and bounded axis samples reused across the pages and cells of
+    /// one export, so a shared large imported gradient is preprocessed once per render.
+    pub(super) gradients: GradientCache,
 }
 
 impl PicCache {

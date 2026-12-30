@@ -211,17 +211,30 @@ fn sheet_refs(f: &str, own: &str) -> (bool, bool) {
 /// formula rule that refers to another sheet; `None` for rules that belong in the main section.
 /// MS-XLSX 2.6.27 (CT_CfRule) forbids 3-D spans (`sheet-range-reference`) in `xm:f`, so a rule
 /// with one stays in the main section.
-pub(super) fn x14_cf_rule_xml(cf: &CondFormat, own: &str, priority: u32, out: &mut Out) -> Option<String> {
+pub(super) fn x14_cf_rule_xml(cf: &CondFormat, own: &str, priority: u32, out: &mut Out, x14_nodes: &mut usize) -> Result<Option<String>, IoError> {
     let (ty, extra, formulas, style): (&str, String, Vec<&str>, &Style) = match &cf.rule {
         CfRule::CellIs { op, a, b, style } => {
             ("cellIs", format!(" operator=\"{}\"", cf_op_name(*op)), std::iter::once(a.as_str()).chain(b.as_deref()).collect(), style)
         }
         CfRule::Expression { formula, style } => ("expression", String::new(), vec![formula.as_str()], style),
-        _ => return None,
+        _ => return Ok(None),
     };
     let refs: Vec<(bool, bool)> = formulas.iter().map(|f| sheet_refs(f, own)).collect();
     if !refs.iter().any(|&(other, _)| other) || refs.iter().any(|&(_, span)| span) {
-        return None;
+        return Ok(None);
+    }
+    // The x14 rule carries its own `dxf`, and a gradient fill expands to a `<fill>`, a
+    // `<gradientFill>` and two elements per stop. Account for that before building the XML:
+    // an imported workbook can otherwise construct gigabytes of stop markup that the worksheet
+    // check only rejects after allocating it.
+    let gradient_nodes = style.fill.gradient.as_ref().map_or(0, |g| 2 + 2 * g.stops.len());
+    let cost = 2 + formulas.len() + gradient_nodes;
+    *x14_nodes = x14_nodes.saturating_add(cost);
+    if *x14_nodes > crate::xml::WORKSHEET_MAX_NODES {
+        return Err(IoError::TooLarge(format!(
+            "sheet \"{own}\" would hold more than {} XML nodes in its inline conditional-format rules; reduce the number of gradient stops or cross-sheet rules before saving",
+            crate::xml::WORKSHEET_MAX_NODES
+        )));
     }
     out.x14_cf_rules += 1;
     let mut s = format!(
@@ -234,7 +247,7 @@ pub(super) fn x14_cf_rule_xml(cf: &CondFormat, own: &str, priority: u32, out: &m
     }
     s.push_str(&dxf_xml("x14:dxf", style, &mut out.num_fmts));
     s.push_str("</x14:cfRule>");
-    Some(s)
+    Ok(Some(s))
 }
 
 fn validation_formula(f: &str) -> String {

@@ -461,6 +461,35 @@ fn grid_frame(app: &mut crate::SheetApp) {
 /// frames are rebuilt after every change of the sheet, whichever way it is changed, and match
 /// what a fresh build gives.
 #[test]
+fn explicit_cf_off_flags_clear_inherited_font_flags_in_the_grid_look() {
+    use gridcraft_engine::cf::CfCache;
+    use gridcraft_engine::core::CellRef;
+    use gridcraft_engine::model::style::DxfStated;
+    use gridcraft_engine::model::{CfRule, CondFormat, Font, Style, StyleId, Underline, Workbook};
+    let mut wb = Workbook::new();
+    let base = Style { font: Font { bold: true, italic: true, strike: true, underline: Underline::Single, ..Font::default() }, ..Style::default() };
+    let sid = wb.styles.derive(StyleId::DEFAULT, |s| *s = base);
+    wb.sheet_mut(0).unwrap().set_style(CellRef::new(0, 0), sid);
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), gridcraft_engine::core::Value::Number(1.0));
+    let rule = Style {
+        font: Font { bold: false, italic: false, strike: false, underline: Underline::None, ..Font::default() },
+        dxf_stated: DxfStated { bold: true, italic: true, strike: true, underline: true, ..DxfStated::default() },
+        ..Style::default()
+    };
+    wb.sheet_mut(0).unwrap().cond_formats.push(CondFormat {
+        ranges: vec![gridcraft_engine::core::RangeRef::parse("A1").unwrap()],
+        rule: CfRule::NoBlanks { style: Box::new(rule) },
+        priority: 1,
+        stop_if_true: false,
+    });
+    let mut cf = CfCache::new();
+    let (lk, cfl) = super::cell_paint::look(&wb, 0, wb.sheet(0).unwrap(), CellRef::new(0, 0), &mut cf);
+    assert!(cfl.is_some(), "the noBlanks rule matches the nonempty cell");
+    assert!(!lk.style.font.bold && !lk.style.font.italic && !lk.style.font.strike, "explicit offs clear inherited on flags");
+    assert_eq!(lk.style.font.underline, Underline::None, "explicit underline none clears inherited single");
+}
+
+#[test]
 fn kept_sheet_geometry_and_cf_statistics_follow_every_change() {
     use gridcraft_engine::cf::CfCache;
     use gridcraft_engine::core::CellRef;

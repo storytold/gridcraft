@@ -1679,6 +1679,101 @@ fn sylk_survives_huge_relative_offsets_and_width_floods() {
     assert_eq!(wb.sheet(0).unwrap().value(CellRef::parse("A1").unwrap()), gridcraft_core::Value::Number(1.0));
 }
 
+#[test]
+fn html_and_clipboard_use_the_first_gradient_stop() {
+    use gridcraft_model::{Color, Fill, GradientKind, GradientStop, StyleId};
+    let mut wb = Workbook::new();
+    let id = wb.styles.derive(StyleId::DEFAULT, |s| {
+        s.fill = Fill::gradient(
+            GradientKind::Linear { degree: 0.0 },
+            vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0xFFFF00) }],
+        );
+    });
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::text("x"));
+    sh.set_style(CellRef::new(0, 0), id);
+
+    let html = to_html(&wb, 0).unwrap();
+    assert!(html.contains("background:#FF0000;"), "{html}");
+    let clip = range_html(&wb, 0, RangeRef::parse("A1").unwrap(), "x").unwrap();
+    assert!(clip.contains("background:#FF0000;"), "{clip}");
+}
+
+#[test]
+fn html_and_clipboard_make_text_white_on_an_automatic_gradient() {
+    use gridcraft_model::{Color, Fill, GradientKind, GradientStop, StyleId};
+    let mut wb = Workbook::new();
+    let id = wb.styles.derive(StyleId::DEFAULT, |s| {
+        s.fill = Fill::gradient(
+            GradientKind::Linear { degree: 0.0 },
+            vec![GradientStop { position: 0.0, color: Color::Auto }, GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) }],
+        );
+    });
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::text("x"));
+    sh.set_style(CellRef::new(0, 0), id);
+
+    // The automatic stop previews as black, and automatic text would be black on black.
+    let html = to_html(&wb, 0).unwrap();
+    assert!(html.contains("background:#000000;color:#FFFFFF;"), "{html}");
+    let clip = range_html(&wb, 0, RangeRef::parse("A1").unwrap(), "x").unwrap();
+    assert!(clip.contains("background:#000000;color:#FFFFFF;"), "{clip}");
+}
+
+#[test]
+fn html_and_clipboard_make_text_white_on_every_dark_gradient_stop() {
+    use gridcraft_model::{Color, Fill, GradientKind, GradientStop, StyleId};
+    // Black can come from an explicit stop or from a theme slot that resolves to black.
+    for first in [Color::Rgb(0x000000), Color::Theme(1, 0)] {
+        let mut wb = Workbook::new();
+        let id = wb.styles.derive(StyleId::DEFAULT, |s| {
+            s.fill = Fill::gradient(
+                GradientKind::Linear { degree: 0.0 },
+                vec![GradientStop { position: 0.0, color: first }, GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) }],
+            );
+        });
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::text("x"));
+        sh.set_style(CellRef::new(0, 0), id);
+
+        let html = to_html(&wb, 0).unwrap();
+        assert!(html.contains("background:#000000;color:#FFFFFF;"), "{first:?}: {html}");
+        let clip = range_html(&wb, 0, RangeRef::parse("A1").unwrap(), "x").unwrap();
+        assert!(clip.contains("background:#000000;color:#FFFFFF;"), "{first:?}: {clip}");
+    }
+}
+
+#[test]
+fn html_leaves_automatic_text_alone_on_a_light_gradient_and_keeps_explicit_text_colours() {
+    use gridcraft_model::{Color, Fill, GradientKind, GradientStop, StyleId};
+    let mut wb = Workbook::new();
+    let light = wb.styles.derive(StyleId::DEFAULT, |s| {
+        s.fill = Fill::gradient(
+            GradientKind::Linear { degree: 0.0 },
+            vec![GradientStop { position: 0.0, color: Color::Rgb(0xFFFF00) }, GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) }],
+        );
+    });
+    let explicit = wb.styles.derive(StyleId::DEFAULT, |s| {
+        s.fill = Fill::gradient(
+            GradientKind::Linear { degree: 0.0 },
+            vec![GradientStop { position: 0.0, color: Color::Rgb(0x000000) }, GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) }],
+        );
+        s.font.color = Color::Rgb(0xFF0000);
+    });
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::text("x"));
+    sh.set_style(CellRef::new(0, 0), light);
+    sh.set_value(CellRef::new(1, 0), gridcraft_core::Value::text("y"));
+    sh.set_style(CellRef::new(1, 0), explicit);
+
+    let html = to_html(&wb, 0).unwrap();
+    // Light background, automatic text: the browser's dark default is already readable.
+    assert!(html.contains("background:#FFFF00;text-align:left;"), "{html}");
+    // An explicit font colour wins over the contrast fallback.
+    assert!(html.contains("color:#FF0000;background:#000000;text-align:left;"), "{html}");
+    assert!(!html.contains("color:#FFFFFF"), "{html}");
+}
+
 /// A FIFO with no writer would block an open forever: it is refused before it is opened.
 #[cfg(unix)]
 #[test]
@@ -1867,6 +1962,58 @@ fn json_import_rejects_mistyped_iteration_settings() -> std::result::Result<(), 
             assert!(message.contains("invalid type"), "{message}");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn opening_json_normalises_gradient_stop_order() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use gridcraft_model::{CfRule, Color, CondFormat, Fill, GradientFill, GradientKind, GradientStop, PatternType, SharedGradient, Style};
+    let mut raw = Workbook::new();
+    let gradient = GradientFill {
+        kind: GradientKind::Linear { degree: 450.0 },
+        stops: vec![GradientStop { position: 1.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 0.0, color: Color::Rgb(0x0000FF) }],
+    };
+    let style = Style {
+        fill: Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(SharedGradient::new(gradient)) },
+        ..Style::default()
+    };
+    let id = raw.styles.intern(style);
+    let sheet = raw.sheet_mut(0).ok_or("no sheet")?;
+    sheet.set_style(CellRef::new(0, 0), id);
+    // A conditional format's differential style also persists in the JSON and is copied into the
+    // rendered look as-is (crates/engine/src/cmd/print/draw.rs), so it must be repaired too.
+    let cf_style = Style {
+        fill: Fill {
+            pattern: PatternType::Solid,
+            fg: Color::Rgb(0x00FF00),
+            bg: Color::Auto,
+            gradient: Some(SharedGradient::new(GradientFill {
+                kind: GradientKind::Linear { degree: 450.0 },
+                stops: vec![GradientStop { position: 1.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 0.0, color: Color::Rgb(0x0000FF) }],
+            })),
+        },
+        ..Style::default()
+    };
+    sheet.cond_formats.push(CondFormat {
+        ranges: vec![RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 0))],
+        rule: CfRule::Expression { formula: "TRUE".into(), style: Box::new(cf_style) },
+        priority: 1,
+        stop_if_true: false,
+    });
+    let bytes = save_bytes(&raw, "book.json")?;
+    let (wb, _) = open_bytes("book.json", &bytes)?;
+    let sh = wb.sheet(0).ok_or("no sheet")?;
+    let fill = &wb.styles.get(sh.style_id(CellRef::new(0, 0))).fill;
+    let g = fill.gradient.as_ref().ok_or("gradient fill")?;
+    assert_eq!(g.kind, GradientKind::Linear { degree: 90.0 });
+    assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 1.0]);
+    assert_eq!(g.stops[0].color, Color::Rgb(0x0000FF), "the stop at 0 comes first after the JSON load");
+    let cf_style = sh.cond_formats[0].rule.style().ok_or("conditional format style")?;
+    let g = cf_style.fill.gradient.as_ref().ok_or("conditional format gradient")?;
+    assert_eq!(g.kind, GradientKind::Linear { degree: 90.0 }, "the rule's gradient kind is normalised");
+    assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 1.0], "the rule's stops are ordered");
+    assert_eq!(g.stops[0].color, Color::Rgb(0x0000FF), "the rule's stop at 0 comes first after the JSON load");
+    assert_eq!(cf_style.fill.pattern, PatternType::None, "normalisation clears the pattern beside the gradient");
     Ok(())
 }
 

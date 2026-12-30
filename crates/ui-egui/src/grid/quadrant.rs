@@ -262,7 +262,11 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
             None => (geo.cell_rect(sh, c), c),
         };
         let (lk, cfl) = look(wb, si, sh, anchor, cf);
-        if let Some(f) = lk.fill {
+        // A zero-stop gradient paints nothing; skipping it lets the merged-cell white fallback
+        // below clear the internal gridlines instead of leaving them visible.
+        if let Some(g) = lk.gradient.as_ref().filter(|g| !g.stops.is_empty()) {
+            crate::gradient::paint_gradient(p, rect, g, &wb.theme, geo.rtl);
+        } else if let Some(f) = lk.fill {
             p.rect_filled(rect.expand(0.0), 0.0, f);
         } else if merge.is_some() {
             p.rect_filled(rect.shrink(0.5), 0.0, Color32::WHITE);
@@ -379,6 +383,70 @@ fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: 
     filter_space == 0.0 && (overflows || across_end > col) && !in_merge
 }
 
+/// Clears the gridline background under text that overflows its cell, but not under a
+/// neighbouring cell's gradient fill. Each clearing span outside the text's own cell is split
+/// around the gradient-filled columns, so ordinary overflow still gets its gridlines cleared.
+fn clear_text_overflow(q: &mut QuadrantPaint<'_>, p: &Painter, lk: &Look, c: CellRef, rect: Rect, clip: Rect, cols: (u32, u32)) {
+    let geo = q.geo;
+    let wb = q.workbook;
+    let si = q.sheet_index;
+    let sh = q.sheet;
+    let t = q.tokens;
+    let (lo_col, hi_col) = cols;
+    if lk.fill.is_some() || lk.gradient.is_some() {
+        return;
+    }
+    // Conditional formats live in the effective look, not the stored style, so ask `look`.
+    let mut gradient_spans: Vec<(f32, f32)> = (lo_col..=hi_col)
+        .filter(|col| *col != c.col)
+        .filter(|col| look(wb, si, sh, CellRef::new(c.row, *col), &mut *q.cf).0.gradient.is_some())
+        .map(|col| {
+            let (a, b) = (geo.x(sh, col), geo.x_end(sh, col));
+            (a.min(b), a.max(b))
+        })
+        .collect();
+    let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
+    // The parts outside the text's own cell; its interior is left alone.
+    let spans = clearing_spans((inner.left(), inner.right()), (rect.left() + 1.0, rect.right() - 1.0), &mut gradient_spans);
+    for (a, b) in spans {
+        if b <= a {
+            continue;
+        }
+        let part = Rect::from_min_max(pos2(a, inner.top()), pos2(b, inner.bottom()));
+        p.rect_filled(part, 0.0, t.grid_bg);
+        paint_active_row(q, Some(part));
+    }
+}
+
+/// The clearing intervals outside the text's own cell (`own`) inside `inner`, with the ordered
+/// gradient spans subtracted in one pass. Emits the intervening plain spans in order.
+fn clearing_spans(inner: (f32, f32), own: (f32, f32), gradients: &mut [(f32, f32)]) -> Vec<(f32, f32)> {
+    gradients.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut spans = Vec::new();
+    for (a, b) in [(inner.0, own.0), (own.1, inner.1)] {
+        let mut cur = a;
+        for &(g0, g1) in gradients.iter() {
+            if g1 <= cur {
+                continue;
+            }
+            if g0 >= b {
+                break;
+            }
+            if g0 > cur && cur < b {
+                spans.push((cur, g0.min(b)));
+            }
+            cur = cur.max(g1);
+            if cur >= b {
+                break;
+            }
+        }
+        if cur < b {
+            spans.push((cur, b));
+        }
+    }
+    spans
+}
+
 fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment, show_formulas: bool, horizontal: f32, height: f32) -> f32 {
     if alignment.wrap && matches!(alignment.rotation, -90 | 90) && matches!(value, Value::Number(_)) && !show_formulas && alignment.h != HAlign::Fill
     {
@@ -400,7 +468,6 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     let wb = q.workbook;
     let si = q.sheet_index;
     let sh = q.sheet;
-    let t = q.tokens;
     let z = geo.z;
     let (c0, c1) = q.cols;
     let in_merge = |cell| merges.iter().find(|m| m.contains(cell)).copied();
@@ -548,13 +615,18 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     if should_expand_text(filter_space, overflows, across_end, c.col, in_merge(c).is_some()) {
         let mut right = rect.right();
         let mut left = rect.left();
+        // The columns the expansion actually reaches: mapping the clip's pixels back through
+        // `col_at` jumps across a freeze line, where a scrolled column is laid out elsewhere.
+        let (mut lo_col, mut hi_col) = (c.col, c.col);
         if across_end > c.col {
             right = geo.x_end(sh, across_end);
+            hi_col = across_end;
         }
         if matches!(halign, HAlign::Left | HAlign::Center | HAlign::Justify) {
             let mut cc = c.col + 1;
             while right - rect.left() < w + 2.0 * pad && cc < MAX_COLS && empty_ok(CellRef::new(c.row, cc)) && cc <= c1 + 20 {
                 right = geo.x_end(sh, cc);
+                hi_col = cc;
                 cc += 1;
             }
         }
@@ -563,23 +635,13 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
             while rect.right() - left < w + 2.0 * pad && cc > 0 && empty_ok(CellRef::new(c.row, cc - 1)) && cc + 20 > c0 {
                 cc -= 1;
                 left = geo.x(sh, cc);
+                lo_col = cc;
             }
         }
         clip = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
-        // Paint over the gridlines the text passes through.
-        if lk.fill.is_none() {
-            let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
-            let extra_l = Rect::from_min_max(inner.min, pos2(rect.left() + 1.0, inner.bottom()));
-            let extra_r = Rect::from_min_max(pos2(rect.right() - 1.0, inner.top()), inner.max);
-            if extra_l.width() > 0.0 {
-                p.rect_filled(extra_l, 0.0, t.grid_bg);
-                paint_active_row(q, Some(extra_l));
-            }
-            if extra_r.width() > 0.0 {
-                p.rect_filled(extra_r, 0.0, t.grid_bg);
-                paint_active_row(q, Some(extra_r));
-            }
-        }
+        // Paint over the gridlines the text passes through, except where a neighbouring gradient
+        // lies under it.
+        clear_text_overflow(q, p, lk, c, *rect, clip, (lo_col, hi_col));
     }
     let x = match halign {
         HAlign::CenterAcross => clip.center().x - w / 2.0,
@@ -768,5 +830,28 @@ fn paint_filter_buttons(q: &QuadrantPaint<'_>, range: RangeRef) {
             continue;
         }
         paint_filter_button(p, filter_button_rect(geo, sh, c), active);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clearing_spans;
+
+    #[test]
+    fn clearing_spans_walks_gradient_columns_once() {
+        let mut gradients = vec![(20.0, 30.0), (10.0, 15.0), (40.0, 45.0)];
+        let spans = clearing_spans((0.0, 60.0), (28.0, 32.0), &mut gradients);
+        assert_eq!(spans, vec![(0.0, 10.0), (15.0, 20.0), (32.0, 40.0), (45.0, 60.0)]);
+        // Thousands of alternating gradient columns still emit disjoint plain spans without quadratic work.
+        let mut many: Vec<(f32, f32)> = (0..4000)
+            .map(|i| {
+                let x = i as f32 * 4.0;
+                (x + 2.0, x + 4.0)
+            })
+            .collect();
+        many.reverse();
+        let spans = clearing_spans((0.0, 16_000.0), (7_990.0, 7_995.0), &mut many);
+        assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0), "plain spans stay ordered and disjoint");
+        assert!(spans.iter().all(|&(a, b)| many.iter().all(|&(g0, g1)| b <= g0 || a >= g1)), "no plain span overlaps a gradient column");
     }
 }

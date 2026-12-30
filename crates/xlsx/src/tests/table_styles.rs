@@ -197,7 +197,7 @@ fn automatic_cell_colours_stay_automatic_beside_an_indexed_table_style() {
         let sheet = workbook.sheet(0).unwrap();
         let style = workbook.styles.get(sheet.cell(CellRef::new(1, 5)).unwrap().style);
         assert_eq!(style.borders.left, BorderLine { style: BorderStyle::Thin, color: Color::Auto }, "{stage}");
-        assert_eq!(style.fill, Fill { pattern: PatternType::LightGrid, fg: Color::Auto, bg: Color::Auto }, "{stage}");
+        assert_eq!(style.fill, Fill { pattern: PatternType::LightGrid, fg: Color::Auto, bg: Color::Auto, gradient: None }, "{stage}");
         assert_eq!(sheet.tables[0].style, "IndexedAccent", "{stage}");
     }
 

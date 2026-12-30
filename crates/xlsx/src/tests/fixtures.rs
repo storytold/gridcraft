@@ -1,7 +1,7 @@
 //! Hand-written packages exercising specific reader paths.
 
 use gridcraft_core::{CellError, CellRef, DateSystem, RangeRef, Value};
-use gridcraft_model::{CalcMode, CfRule, Color, HAlign, PatternType, StyleId, Underline, Visibility};
+use gridcraft_model::{CalcMode, CfRule, Color, FilterCriterion, GradientKind, GradientStop, HAlign, PatternType, StyleId, Underline, Visibility};
 
 use super::minimal;
 use crate::read_xlsx;
@@ -188,7 +188,13 @@ fn assert_style_definitions(wb: &gridcraft_model::Workbook, s: &gridcraft_model:
     let st2 = wb.styles.get(s.cell(at("B1")).unwrap().style);
     assert_eq!(st2.num_fmt.as_str(), "m/d/yyyy");
     assert_eq!(st2.font.color, Color::Theme(4, -250));
-    assert_eq!(st2.fill.fg, Color::Rgb(0x00FF00), "gradient approximated by first stop");
+    let gradient = st2.fill.gradient.as_ref().expect("gradientFill is preserved");
+    assert_eq!(gradient.kind, GradientKind::Linear { degree: 90.0 });
+    assert_eq!(
+        gradient.stops,
+        vec![GradientStop { position: 0.0, color: Color::Rgb(0x00FF00) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) },]
+    );
+    assert_eq!(st2.fill.pattern, PatternType::None);
     let st3 = wb.styles.get(s.cell(at("C1")).unwrap().style);
     assert_eq!(st3.num_fmt.as_str(), "0.00%");
     assert_eq!(st3.fill.pattern, PatternType::DarkGrid);
@@ -821,6 +827,123 @@ fn doughnut_writes_every_series_as_a_ring_with_hole_and_angle() {
 }
 
 #[test]
+fn text_box_formatting_is_read_and_written() {
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor>
+      <xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>7</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>8</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+      <xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="TextBox 1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>
+      <xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:schemeClr val="bg1"/></a:solidFill><a:ln w="9525" cmpd="sng"><a:noFill/></a:ln></xdr:spPr>
+      <xdr:txBody><a:bodyPr vertOverflow="clip" horzOverflow="clip" wrap="square" rtlCol="0" anchor="ctr"/><a:lstStyle/>
+      <a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="5400" b="1"><a:ln w="19050"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln><a:solidFill><a:schemeClr val="bg1"/></a:solidFill><a:latin typeface="Arial Black"/></a:rPr><a:t>DRAFT</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#;
+    let srels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let bytes = minimal(
+        r#"<sheetData/><drawing r:id="rId1"/>"#,
+        &[("xl/worksheets/_rels/sheet1.xml.rels", srels), ("xl/drawings/drawing1.xml", drawing)],
+        "",
+        "",
+    );
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let sp = &wb.sheet(0).unwrap().shapes[0];
+    assert_eq!(sp.kind, gridcraft_model::ShapeKind::TextBox);
+    assert_eq!(sp.text, "DRAFT");
+    let f = &sp.format;
+    assert!(f.no_line, "a:ln/a:noFill: no border");
+    assert_eq!(f.font_size, Some(54.0));
+    assert!(f.bold && !f.italic);
+    assert_eq!(f.font.as_deref(), Some("Arial Black"));
+    assert_eq!(f.text_color, Some(Color::Theme(0, 0)));
+    assert_eq!(f.text_outline, Some((Color::Theme(1, 0), 1.5)));
+    assert_eq!(f.align, Some(gridcraft_model::ShapeTextAlign::Center));
+    assert_eq!(f.anchor, Some(gridcraft_model::ShapeTextAnchor::Middle));
+
+    let (back, _) = read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    let g = &back.sheet(0).unwrap().shapes[0].format;
+    let rgb = |c: Option<Color>| c.and_then(|c| c.resolve(&wb.theme));
+    assert_eq!((g.no_line, g.font_size, g.bold, g.font.as_deref()), (true, Some(54.0), true, Some("Arial Black")));
+    assert_eq!((g.align, g.anchor), (f.align, f.anchor));
+    assert_eq!(rgb(g.text_color), rgb(f.text_color));
+    assert_eq!(rgb(g.text_outline.map(|o| o.0)), rgb(f.text_outline.map(|o| o.0)));
+    assert_eq!(g.text_outline.map(|o| o.1), Some(1.5));
+}
+
+/// A colour filter can name a differential format whose fill is a gradient. The reader imports that
+/// fill with an automatic `fg` (normalization), so the filter must take the first gradient stop.
+#[test]
+fn a_colour_filter_reads_a_gradient_dxfs_first_stop() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <dxfs count="1"><dxf><fill><gradientFill degree="90"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill></dxf></dxfs>
+    </styleSheet>"#;
+    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let body = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>N</t></is></c></row><row r="2"><c r="A2"><v>1</v></c></row></sheetData>
+      <autoFilter ref="A1:A2"><filterColumn colId="0"><colorFilter dxfId="0"/></filterColumn></autoFilter>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[("xl/styles.xml", styles)], rels, "")).unwrap();
+    let af = wb.sheet(0).unwrap().autofilter.as_ref().expect("the sheet's autoFilter");
+    assert_eq!(af.criteria, vec![(0, FilterCriterion::FillColor(Color::Rgb(0xFF0000)))]);
+}
+
+/// An automatic first gradient stop renders black, so the reader must record the criterion as
+/// the same RGB black the engine compares the cell's automatic first stop against.
+#[test]
+fn a_colour_filter_reads_an_automatic_gradient_first_stop_as_black() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <dxfs count="1"><dxf><fill><gradientFill degree="90"><stop position="0"><color auto="1"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill></dxf></dxfs>
+    </styleSheet>"#;
+    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let body = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>N</t></is></c></row><row r="2"><c r="A2"><v>1</v></c></row></sheetData>
+      <autoFilter ref="A1:A2"><filterColumn colId="0"><colorFilter dxfId="0"/></filterColumn></autoFilter>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[("xl/styles.xml", styles)], rels, "")).unwrap();
+    let af = wb.sheet(0).unwrap().autofilter.as_ref().expect("the sheet's autoFilter");
+    assert_eq!(af.criteria, vec![(0, FilterCriterion::FillColor(Color::Rgb(0)))]);
+}
+
+/// #1013: cell format 0 is the workbook's Normal cell format. A file that gives it a number
+/// format, fill, alignment or protection must keep all of it for cells that omit their style (or
+/// say s="0"), not only the font.
+#[test]
+fn the_default_cell_format_keeps_every_property_of_xf_zero() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF00B050"/><bgColor indexed="64"/></patternFill></fill></fills>
+      <borders count="1"><border/></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="2" fontId="0" fillId="1" borderId="0" applyNumberFormat="1" applyFill="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center"/><protection locked="0"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs>
+    </styleSheet>"#;
+    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let body = r#"<sheetData><row r="1"><c r="A1"><v>5</v></c><c r="B1" s="0"><v>5</v></c></row></sheetData>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[("xl/styles.xml", styles)], rels, "")).unwrap();
+    let s = wb.sheet(0).unwrap();
+    let check = |st: &gridcraft_model::Style, when: &str| {
+        assert_eq!(st.num_fmt.as_str(), "0.00", "number format {when}");
+        assert_eq!(st.fill.pattern, PatternType::Solid, "fill {when}");
+        assert_eq!(st.fill.fg, Color::Rgb(0x00B050), "fill colour {when}");
+        assert_eq!(st.align.h, HAlign::Center, "alignment {when}");
+        assert!(!st.protection.locked, "protection {when}");
+    };
+    check(wb.styles.get(StyleId::DEFAULT), "after reading");
+    assert_eq!(s.cell(at("A1")).unwrap().style, StyleId::DEFAULT);
+    assert_eq!(s.cell(at("B1")).unwrap().style, StyleId::DEFAULT);
+    let (back, _) = read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    check(back.styles.get(StyleId::DEFAULT), "after saving");
+}
+
+/// `_xludf.` marks a user-defined call even when a built-in has the same name; dropping it turns
+/// the call into the built-in, and `_xludf.EOMONTH()` into a call Excel repairs away (#726).
+#[test]
+fn user_defined_function_prefix_round_trips() {
+    let cases =
+        [("A1", "_xludf.EOMONTH()"), ("A2", "_xludf.CONCAT(\"a\",\"b\")"), ("A3", "_xludf.SUM(1,2)"), ("A4", "MYUDF(1)"), ("A5", "_xludf.MYUDF(1)")];
+    let rows: String = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (a, f))| format!(r#"<row r="{}"><c r="{a}"><f>{}</f></c></row>"#, i + 1, f.replace('"', "&quot;")))
+        .collect();
+    let (wb, _) = read_xlsx(&minimal(&format!("<sheetData>{rows}</sheetData>"), &[], "", "")).unwrap();
+    let s = wb.sheet(0).unwrap();
+    for (a, f) in cases {
+        assert_eq!(s.cell(at(a)).unwrap().formula.as_ref().unwrap().text, f, "read {a}");
+    }
+}
+
+#[test]
 fn pareto_chartex_parts() {
     use gridcraft_model::{Chart, ChartKind, LegendPos, Series};
     let mut wb = gridcraft_model::Workbook::new();
@@ -974,4 +1097,185 @@ fn custom_widths_equal_to_the_default_round_trip() {
         (Some(7), Some(7), Some("9.2"), true, false),
     ];
     assert_eq!(cols, expected);
+}
+
+/// The four `<gradientFill>` elements are hand-written from ECMA-376 Part 1 §18.8.24
+/// (CT_GradientFill): `degree` is the gradient's direction, clockwise from the horizontal axis
+/// (0 = left-to-right, 90 = top-to-bottom), and defaults to 0, so it is left out for the
+/// left-to-right gradient. No file produced by Excel is committed here.
+#[test]
+fn gradient_degrees_are_screen_angles() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+        <fill><gradientFill><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FFFFFF00"/></stop></gradientFill></fill>
+        <fill><gradientFill degree="45"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FFFFFF00"/></stop></gradientFill></fill>
+        <fill><gradientFill degree="90"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FFFFFF00"/></stop></gradientFill></fill>
+        <fill><gradientFill degree="135"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FFFFFF00"/></stop></gradientFill></fill>
+      </fills>
+      <cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="5" borderId="0" xfId="0"/></cellXfs>
+    </styleSheet>"#;
+    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let body = r#"<sheetData><row r="1"><c r="A1" s="1"/><c r="B1" s="2"/><c r="C1" s="3"/><c r="D1" s="4"/></row></sheetData>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[("xl/styles.xml", styles)], rels, "")).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    let gradient = |a: &str| {
+        let fill = wb.styles.get(sh.style_id(at(a))).fill.clone();
+        fill.gradient.clone().unwrap_or_else(|| panic!("{a}: {fill:?}"))
+    };
+    let (g0, g45, g90, g135) = (gradient("A1"), gradient("B1"), gradient("C1"), gradient("D1"));
+    assert_eq!(g0.kind, GradientKind::Linear { degree: 0.0 });
+    assert_eq!(g45.kind, GradientKind::Linear { degree: 45.0 });
+    assert_eq!(g90.kind, GradientKind::Linear { degree: 90.0 });
+    assert_eq!(g135.kind, GradientKind::Linear { degree: 135.0 });
+    assert_eq!(g0.stops.len(), 2);
+    assert_eq!(g0.stops[0].color, Color::Rgb(0xFF0000));
+    assert_eq!(g0.stops[1].color, Color::Rgb(0xFFFF00));
+    // Screen coordinates: u right, v down.
+    assert_eq!(g0.position(0.0, 0.5), 0.0);
+    assert_eq!(g0.position(1.0, 0.5), 1.0);
+    assert_eq!(g45.position(0.0, 0.0), 0.0);
+    assert_eq!(g45.position(1.0, 1.0), 1.0);
+    assert_eq!(g90.position(0.5, 0.0), 0.0);
+    assert_eq!(g90.position(0.5, 1.0), 1.0);
+    assert_eq!(g135.position(1.0, 0.0), 0.0);
+    assert_eq!(g135.position(0.0, 1.0), 1.0);
+}
+
+#[test]
+fn every_skipped_drawing_object_is_reported() {
+    let frame = |row: u32, rid: &str| {
+        format!(
+            r#"<xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="C"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex">{rid}</a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>"#,
+            row + 5
+        )
+    };
+    let missing = r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId9"/>"#;
+    let gone = r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/>"#;
+    let drawing = format!(
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">{}{}{}{}{}</xdr:wsDr>"#,
+        frame(0, ""),
+        frame(10, ""),
+        frame(20, ""),
+        frame(30, missing),
+        frame(40, gone)
+    );
+    let drels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart9.xml"/></Relationships>"#;
+    let srels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let bytes = super::minimal(
+        r#"<sheetData/><drawing r:id="rId1"/>"#,
+        &[("xl/worksheets/_rels/sheet1.xml.rels", srels), ("xl/drawings/drawing1.xml", &drawing), ("xl/drawings/_rels/drawing1.xml.rels", drels)],
+        "",
+        "",
+    );
+    let (_, rep) = read_xlsx(&bytes).unwrap();
+    for n in 1..=5 {
+        let tag = format!("object {n})");
+        let hits = rep.warnings.iter().filter(|w| w.contains("skipped") && w.contains("drawing1.xml") && w.contains(&tag)).count();
+        assert_eq!(hits, 1, "object {n}: {:?}", rep.warnings);
+    }
+}
+
+/// Hand-written from ECMA-376 Part 1 §18.8.24: `type="path"` without convergence attributes
+/// defaults every edge to 0 (the gradient starts at the corner), and `left`/`right`/`top`/
+/// `bottom` move the focus. Theme stops keep their theme index and tint, rounded to thousandths.
+#[test]
+fn path_and_theme_gradients_match_their_rendering() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+        <fill><gradientFill type="path"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FFFFFF00"/></stop></gradientFill></fill>
+        <fill><gradientFill type="path" left="0.5" right="0.5" top="0.5" bottom="0.5"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FFFFFF00"/></stop></gradientFill></fill>
+        <fill><gradientFill degree="45"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="0.5"><color rgb="FF00FF00"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>
+        <fill><gradientFill><stop position="0"><color theme="4" tint="0.4"/></stop><stop position="1"><color theme="5" tint="-0.25"/></stop></gradientFill></fill>
+      </fills>
+      <cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="5" borderId="0" xfId="0" applyFill="1"/></cellXfs>
+    </styleSheet>"#;
+    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let body = r#"<sheetData><row r="1"><c r="A1" s="1"/><c r="B1" s="2"/><c r="C1" s="3"/><c r="D1" s="4"/></row></sheetData>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[("xl/styles.xml", styles)], rels, "")).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    let gradient = |a: &str| wb.styles.get(sh.style_id(at(a))).fill.gradient.clone().unwrap_or_else(|| panic!("{a}: no gradient"));
+
+    let path = gradient("A1");
+    assert_eq!(path.kind, GradientKind::Path { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 });
+    assert_eq!(path.position(0.0, 0.0), 0.0);
+    assert_eq!(path.position(1.0, 1.0), 1.0);
+
+    let centered = gradient("B1");
+    assert_eq!(centered.kind, GradientKind::Path { left: 0.5, right: 0.5, top: 0.5, bottom: 0.5 });
+    assert_eq!(centered.position(0.5, 0.5), 0.0);
+
+    let three_stops = gradient("C1");
+    assert_eq!(three_stops.kind, GradientKind::Linear { degree: 45.0 });
+    assert_eq!(
+        three_stops.stops,
+        vec![
+            GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) },
+            GradientStop { position: 0.5, color: Color::Rgb(0x00FF00) },
+            GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) },
+        ]
+    );
+
+    let theme = gradient("D1");
+    assert_eq!(theme.stops[0].color, Color::Theme(4, 400));
+    assert_eq!(theme.stops[1].color, Color::Theme(5, -250));
+}
+
+#[test]
+fn two_column_groups_on_different_axes_preserve_secondary_and_kind() {
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>6</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>15</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>
+    </xdr:wsDr>"#;
+    let chart = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea>
+      <c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:tx><c:v>Primary</c:v></c:tx><c:val><c:numRef><c:f>Data!$B$2:$B$5</c:f></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart>
+      <c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="1"/><c:tx><c:v>Secondary</c:v></c:tx><c:val><c:numRef><c:f>Data!$C$2:$C$5</c:f></c:numRef></c:val></c:ser><c:axId val="3"/><c:axId val="4"/></c:barChart>
+      <c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx><c:catAx><c:axId val="3"/></c:catAx><c:valAx><c:axId val="4"/></c:valAx>
+    </c:plotArea></c:chart></c:chartSpace>"#;
+    let drels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>"#;
+    let srels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let bytes = minimal(
+        r#"<sheetData/><drawing r:id="rId1"/>"#,
+        &[
+            ("xl/worksheets/_rels/sheet1.xml.rels", srels),
+            ("xl/drawings/drawing1.xml", drawing),
+            ("xl/drawings/_rels/drawing1.xml.rels", drels),
+            ("xl/charts/chart1.xml", chart),
+        ],
+        "",
+        "",
+    );
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let ch = &wb.sheet(0).unwrap().charts[0];
+    // Series of one kind are one chart, a column chart with a secondary-axis series.
+    assert_eq!(ch.kind, gridcraft_model::ChartKind::ColumnClustered);
+    assert!(!ch.series[0].secondary);
+    assert!(ch.series[1].secondary);
+    assert_eq!(ch.series_kinds(), vec![gridcraft_model::ChartKind::ColumnClustered; 2]);
+
+    let out = crate::write_xlsx(&wb).unwrap();
+    let (wb2, _) = read_xlsx(&out).unwrap();
+    let ch2 = &wb2.sheet(0).unwrap().charts[0];
+    assert_eq!(ch2.kind, gridcraft_model::ChartKind::ColumnClustered);
+    assert!(!ch2.series[0].secondary);
+    assert!(ch2.series[1].secondary);
+    assert_eq!(ch2.series_kinds(), vec![gridcraft_model::ChartKind::ColumnClustered; 2]);
+}
+
+/// An inline x14 `dxf` whose gradient would exceed the worksheet node budget is refused before
+/// its stop markup is built, not after.
+#[test]
+fn an_inline_x14_gradient_over_the_node_budget_is_refused() {
+    use gridcraft_model::{CondFormat, Fill, GradientKind, GradientStop, Style, Workbook};
+    let total = crate::xml::WORKSHEET_MAX_NODES / 2 + 16;
+    let stops: Vec<GradientStop> =
+        (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
+    let style = Style { fill: Fill::gradient(GradientKind::Linear { degree: 0.0 }, stops), ..Style::default() };
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().cond_formats.push(CondFormat {
+        ranges: vec![RangeRef::parse("A1").unwrap()],
+        rule: CfRule::Expression { formula: "=Other!A1".into(), style: Box::new(style) },
+        priority: 1,
+        stop_if_true: false,
+    });
+    let err = crate::write_xlsx(&wb).unwrap_err();
+    assert!(matches!(&err, crate::IoError::TooLarge(m) if m.contains("XML node")), "unexpected error: {err}");
 }

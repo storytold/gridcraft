@@ -177,6 +177,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     // A rule over a whole column scans it for its statistics: done once per change of the sheet,
     // not every frame.
     let cf_sheet = wb.sheets.get(si).map(Arc::downgrade);
+    let cf_window = app.session.active_window();
     let mut cf = kept_cf(app, &wb, si);
     let pointer = resp
         .clicked_by(egui::PointerButton::Primary)
@@ -206,7 +207,6 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
             &mut label_hit,
         )
     };
-    app.grid.cf = cf_sheet.map(|s| (s, cf));
     // Page breaks sit on the cells, under objects and the selection, as in Excel.
     paint_page_breaks(app, &painter.with_clip_rect(geo.cells), &geo, &wb, si, sh, &t);
     // Objects above cells. A hidden object can't stay selected: Delete or the Format pane would act
@@ -245,7 +245,11 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     if geo.paper.is_some() {
         crate::paper_view::paint_rulers(app, &painter, rect, &geo, &t);
     }
-    show_grid_interactions(app, ui, &resp, &geo, sh, &wb, label_hit.hit(&painter));
+    show_grid_interactions(app, ui, &resp, &geo, sh, &wb, InteractionInput { cf: &mut cf, label_hit: label_hit.hit(&painter) });
+    // Keep the cache for the next frame; the interactions above still need it this frame. A form
+    // button can have switched windows (and swapped GridState), so restore it to the window that
+    // built it rather than overwriting the incoming window's cache.
+    app.restore_cf_cache(cf_window, cf, cf_sheet);
     let track_x = vertical_scroll_track(available, rect, rtl);
     // The track starts below the column headings and frozen rows; the bar's column beside them
     // takes its colour too instead of showing a light square in dark mode.
@@ -368,6 +372,13 @@ impl<F: Fn(&mut SheetApp, egui::Vec2) -> Geo> ActiveCellVisibility<'_, F> {
     }
 }
 
+/// The two pieces of this frame's draw pass the interactions need: the conditional-format cache
+/// and the label the pointer is over (from the painter pass).
+struct InteractionInput<'a> {
+    cf: &'a mut CfCache,
+    label_hit: Option<super::CellRef>,
+}
+
 fn show_grid_interactions(
     app: &mut SheetApp,
     ui: &mut egui::Ui,
@@ -375,8 +386,9 @@ fn show_grid_interactions(
     geo: &Geo,
     sh: &Sheet,
     wb: &Workbook,
-    label_hit: Option<super::CellRef>,
+    input: InteractionInput<'_>,
 ) {
+    let InteractionInput { cf, label_hit } = input;
     let window = app.session.active_window();
     let previous_popups = (app.grid.filter_menu, app.grid.list_picker, app.grid.header_menu, app.grid.fill_menu);
     // A pan the grid never saw end (it was hidden mid-drag) must not swallow the next press.
@@ -402,7 +414,7 @@ fn show_grid_interactions(
     update_cursor(app, ui, resp, geo, sh);
     crate::text_box::show(app, ui, geo, sh);
     if app.editor.as_ref().is_some_and(|e| !e.from_formula_bar) {
-        in_cell_editor(app, ui, geo, sh, wb);
+        in_cell_editor(app, ui, geo, sh, wb, cf);
     }
     list_search(app, ui, geo, sh);
     filter_menu(app, ui, geo, previous_popups.0 == app.grid.filter_menu);

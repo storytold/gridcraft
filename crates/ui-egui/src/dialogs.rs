@@ -97,6 +97,8 @@ pub struct Dialog {
     original_link_text: Option<String>,
     /// The state of the dialog's reference boxes (RefEdit).
     refs: ref_edit::RefBoxes,
+    /// Format Cells' parsed style draft and the last snapshot written to `values["style"]`.
+    format_cells: format_cells::Draft,
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -181,6 +183,11 @@ impl Dialog {
         // Typing a separator in From Clipboard's Other box chooses Other.
         if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
             self.values.insert("separator".into(), json!("other"));
+        }
+        // Format Cells caches the parsed style draft across frames; an external style update
+        // must discard it so the controls and the next edit start from the new style.
+        if key == "style" {
+            self.format_cells = format_cells::Draft::default();
         }
         self.values.insert(key.into(), value);
     }
@@ -296,6 +303,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            format_cells: Default::default(),
         }
     }
 
@@ -325,6 +333,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            format_cells: Default::default(),
         }
     }
 

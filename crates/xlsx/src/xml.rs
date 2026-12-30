@@ -20,6 +20,83 @@ pub const MAX_DEPTH: usize = 256;
 /// matter (shared strings, Python scripts) are streamed instead and never hold this tree.
 pub const MAX_XML_NODES: usize = 1_000_000;
 
+/// Opening elements in serialized XML this crate's writers produced: [`esc`] and `esc_attr` turn
+/// `<` in text and attribute values into `&lt;`, so a `<` followed by anything but `/`, `?` or
+/// `!` starts an element. Closing tags, the XML declaration and comments are not elements. The
+/// root is included; the reader counts each element as it completes, except the root, so writer
+/// checks compare `element_count(xml).saturating_sub(1)` against [`MAX_XML_NODES`].
+pub fn element_count(xml: &str) -> usize {
+    xml.as_bytes().windows(2).filter(|w| w[0] == b'<' && !matches!(w[1], b'/' | b'?' | b'!')).count()
+}
+
+/// Most nodes the worksheet reader keeps in one part's tree: `craft_xlsx::Package` opens with
+/// its default limits ([`craft_xml::Limits::DEFAULT`]), whose `max_nodes` bounds the tree kept
+/// for a worksheet. Rows are streamed out of the tree and do not count; text stretches and
+/// elements left in the tree do.
+pub const WORKSHEET_MAX_NODES: usize = craft_xml::Limits::DEFAULT.max_nodes;
+
+/// Nodes a reader keeps for the serialized worksheet `xml`: the root, every element and
+/// non-empty text stretch outside `sheetData`, and the `sheetData` element itself. Rows inside
+/// `sheetData` are handed to the reader's row callback and leave its tree with everything in
+/// them, so they do not count. Mirrors the `kept` count of `craft_xml`'s builder with
+/// `split = ["row"]`.
+pub fn worksheet_node_count(xml: &str) -> usize {
+    let bytes = xml.as_bytes();
+    let mut i = 0;
+    let mut nodes = 0usize;
+    let mut in_root = false;
+    let mut in_sheet_data = false;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            // Text before the root (the XML declaration's newline) is ignored by the reader.
+            let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else { break };
+            i += rel;
+            continue;
+        }
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'>') else { break };
+        let end = i + rel + 1;
+        let tag = &bytes[i + 1..end - 1];
+        match tag.first().copied() {
+            // Processing instructions, declarations and comments are not tree nodes.
+            Some(b'?') | Some(b'!') => {}
+            Some(b'/') => {
+                let name = tag[1..].split(|b: &u8| b.is_ascii_whitespace()).next().unwrap_or_default();
+                if name == b"sheetData" {
+                    in_sheet_data = false;
+                } else if !in_sheet_data && name == b"worksheet" {
+                    in_root = false;
+                }
+            }
+            _ => {
+                let name_end = tag.iter().position(|b| b.is_ascii_whitespace() || *b == b'/').unwrap_or(tag.len());
+                let name = &tag[..name_end];
+                let self_closing = tag.ends_with(b"/");
+                if name == b"sheetData" {
+                    // The element itself stays in the tree; its rows are streamed out.
+                    nodes += 1;
+                    in_sheet_data = !self_closing;
+                } else if !in_sheet_data {
+                    nodes += 1;
+                    if name == b"worksheet" && !self_closing {
+                        in_root = true;
+                    }
+                }
+            }
+        }
+        i = end;
+        // A non-empty text stretch between tags is one text node while inside the root and
+        // outside the streamed rows.
+        if i < bytes.len() && bytes[i] != b'<' {
+            let rel = bytes[i..].iter().position(|&b| b == b'<').unwrap_or(bytes.len() - i);
+            if in_root && !in_sheet_data {
+                nodes += 1;
+            }
+            i += rel;
+        }
+    }
+    nodes
+}
+
 /// An element: local name (namespace prefix dropped), attributes by local name, children and
 /// its direct text content.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1008,6 +1085,17 @@ mod tests {
     }
 
     #[test]
+    fn worksheet_node_count_ignores_streamed_rows_and_counts_text() {
+        let xml = "<?xml version=\"1.0\"?>\n<worksheet><dimension ref=\"A1:B2\"/><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row>\
+                   <row r=\"2\"><c r=\"A2\"/></row></sheetData><conditionalFormatting sqref=\"A1\">\
+                   <cfRule type=\"expression\"><formula>A1&gt;1</formula></cfRule></conditionalFormatting></worksheet>";
+        // worksheet + dimension + sheetData + conditionalFormatting + cfRule + formula element
+        // + formula text. The rows and everything inside them are streamed out by the reader.
+        assert_eq!(worksheet_node_count(xml), 7);
+        assert_eq!(worksheet_node_count("<worksheet><sheetData/></worksheet>"), 2);
+    }
+
+    #[test]
     fn elements_past_the_cap_after_a_streamed_element_are_refused() {
         // A streamed element's count list closes at its end tag, so elements past the cap outside
         // any streamed element are refused, as in a part that streams nothing, not dropped.
@@ -1126,6 +1214,11 @@ mod tests {
             props: Some(PhoneticProps { font_id: 1, kind: Some("Hiragana".into()), alignment: None }),
         };
         assert_eq!(si_body(text, Some(&known)), "<t>課きく</t><rPh sb=\"0\" eb=\"1\"><t>カ</t></rPh><phoneticPr fontId=\"1\" type=\"Hiragana\"/>");
+    }
+
+    #[test]
+    fn element_count_counts_opening_tags_only() {
+        assert_eq!(element_count("<?xml version=\"1.0\"?><a><b/><c>text</c></a>"), 3);
     }
 
     #[test]

@@ -17,6 +17,7 @@ use gridcraft_model::{
     default_icon_thresholds, icon_count,
 };
 
+use crate::IoError;
 use crate::drawing::{Obj, image_content_type, image_ext};
 use crate::fmla::text_to_file;
 use crate::styles::{color_attrs, dxf_id, dxf_xml};
@@ -72,25 +73,38 @@ fn parse_craft_fragment(xml: &str) -> Option<craft_xml::El> {
     let opts = craft_xml::Options::default().with_limits(craft_xml::Limits {
         max_input: crate::package::MAX_PART as usize,
         max_depth: crate::xml::MAX_DEPTH,
-        max_nodes: crate::xml::MAX_XML_NODES,
+        max_nodes: crate::xml::WORKSHEET_MAX_NODES,
         ..craft_xml::Limits::DEFAULT
     });
     opts.parse(xml.as_bytes()).ok()
 }
 
-fn push_fragment_kids(root: &mut craft_xml::El, xml: &str) {
+/// Attaches the generated fragment's children to `root`. A generated fragment is escaped XML we
+/// built ourselves, so a parse failure means it outgrew the reader's limits; dropping it would
+/// silently lose rules or extensions, so the save is refused instead.
+fn push_fragment_kids(root: &mut craft_xml::El, xml: &str, sheet: &str, what: &str) -> Result<(), IoError> {
     if xml.is_empty() {
-        return;
+        return Ok(());
+    }
+    let too_large = || {
+        IoError::TooLarge(format!(
+            "sheet \"{sheet}\" would exceed the XML node budget while writing its {what}; reduce the number of gradient stops or conditional formats before saving"
+        ))
+    };
+    // A fragment that alone has as many elements as the whole worksheet budget can never fit;
+    // counting its tags first avoids building a tree that would only be refused.
+    if crate::xml::element_count(xml) >= crate::xml::WORKSHEET_MAX_NODES {
+        return Err(too_large());
     }
     let wrapped = format!("<root xmlns:r=\"{NS_REL}\">{xml}</root>");
-    if let Some(parsed) = parse_craft_fragment(&wrapped) {
-        root.children.extend(parsed.children);
-    }
+    let parsed = parse_craft_fragment(&wrapped).ok_or_else(too_large)?;
+    root.children.extend(parsed.children);
+    Ok(())
 }
 
-pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
+pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> Result<(String, Rels), IoError> {
     let mut rels = Rels::default();
-    let Some(sheet) = wb.sheet(si) else { return (String::new(), rels) };
+    let Some(sheet) = wb.sheet(si) else { return Ok((String::new(), rels)) };
     let nstyles = wb.styles.len() as u32;
     let sid = |s: gridcraft_model::StyleId| if s.0 < nstyles { s.0 } else { 0 };
 
@@ -195,8 +209,8 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let rows = build_craft_rows(SheetCellData { workbook: wb, index: si, sheet, overrides: &overrides, extra: &extra, dynamic: &dynamic }, &sid, out);
 
-    let (rules_frag, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out);
-    push_fragment_kids(&mut part.root, &rules_frag);
+    let (rules_frag, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out)?;
+    push_fragment_kids(&mut part.root, &rules_frag, &sheet.name, "conditional formats")?;
 
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
     part.features.drawing = write_sheet_drawing_rel(wb, si, sheet, &mut rels, out);
@@ -226,7 +240,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let mut ext_xml = String::new();
     write_sheet_extensions(&mut ext_xml, sheet, &x14_cf);
-    push_fragment_kids(&mut part.root, &ext_xml);
+    push_fragment_kids(&mut part.root, &ext_xml, &sheet.name, "extensions")?;
 
     let mut xml = String::from_utf8(part.to_xml(&rows)).unwrap_or_default();
     if !notes_frag.is_empty() {
@@ -242,7 +256,17 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             .unwrap_or(xml.len());
         xml.insert_str(pos, &notes_frag);
     }
-    (xml, rels)
+    // The worksheet reader keeps elements and text outside the streamed rows in its tree;
+    // refuse to write a part the reader would report as damaged before replacing the file.
+    let nodes = crate::xml::worksheet_node_count(&xml);
+    if nodes > crate::xml::WORKSHEET_MAX_NODES {
+        return Err(IoError::TooLarge(format!(
+            "sheet \"{}\" would hold more than {} XML nodes; reduce the number of gradient stops or conditional formats before saving",
+            sheet.name,
+            crate::xml::WORKSHEET_MAX_NODES
+        )));
+    }
+    Ok((xml, rels))
 }
 
 fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32) -> Vec<CraftColumn> {
@@ -640,7 +664,7 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
     kept
 }
 
-fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rels, out: &mut Out) -> (String, String) {
+fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rels, out: &mut Out) -> Result<(String, String), IoError> {
     let mut frag = String::new();
     if let Some(p) = &sheet.protection {
         frag.push_str("<sheetProtection sheet=\"1\"");
@@ -693,12 +717,13 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
         }
     }
     let mut x14_cf = String::new();
+    let mut x14_nodes = 0usize;
     for (i, cf) in sheet.cond_formats.iter().enumerate() {
         if cf.ranges.is_empty() {
             continue;
         }
         let priority = prio.get(i).copied().unwrap_or(1);
-        let x14 = match x14_cf_rule_xml(cf, &sheet.name, priority, out) {
+        let x14 = match x14_cf_rule_xml(cf, &sheet.name, priority, out, &mut x14_nodes)? {
             Some(rule) => Some(rule),
             None => {
                 let xml =
@@ -753,7 +778,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             ..Default::default()
         });
     }
-    (frag, x14_cf)
+    Ok((frag, x14_cf))
 }
 
 struct SheetCellData<'a> {

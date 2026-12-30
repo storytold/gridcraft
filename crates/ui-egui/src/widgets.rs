@@ -732,7 +732,7 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
         app.open_dialog(&dialog, serde_json::json!({}));
     }
     if dismiss {
-        app.notice = None;
+        app.dismiss_notice();
     }
 }
 
