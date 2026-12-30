@@ -180,6 +180,8 @@ gridcraft-cli cat budget.xlsx --range B4:F15                   # aligned text ta
 gridcraft-cli commands --search chart                          # every command and its params
 ```
 
+Headless MCP requires both automation roots, and both directories must already exist.
+
 The MCP server offers tools such as `read_range`, `write_range`, `set_cell`, `evaluate_formula`,
 `format_range`, `insert_chart`, `create_table`, `sort_range`, `filter` and `execute_command`
 (which reaches every one of GridCraft's commands). The desktop app's control channel adds real

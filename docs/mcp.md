@@ -196,7 +196,10 @@ Each root grants its direction of file access, and a root that is not given gran
 every Craft app; a headless session is given both, so it reads from the read root and saves to the
 write root and nowhere else. The folders are in force before `--in FILE` is opened, so the file is
 checked against the read root too. The startup message and MCP initialization say which folders and
-commands are in force.
+commands are in force. Explicit headless invocations exit with status 2 when a required root is
+missing. Plain `mcp` can still use the launcher settings and accepts either root as an optional
+override; when no settings directory is available, plain `mcp` requires both roots to start its
+headless fallback.
 Relative paths are relative to the server's working directory, and still have to
 resolve inside the corresponding root. Roots must exist and be directories.
 Duplicate root flags and empty roots are errors. Both `--automation-read-root DIR`

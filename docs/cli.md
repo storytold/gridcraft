@@ -63,8 +63,8 @@ to both its oracle recalculation and the workbook read back for round-trip compa
 Region is an application preference and is not serialized into XLSX. Formula names and
 programmatic cell/range input keep their existing canonical en-US syntax.
 
-`mcp --region` selects a headless session. `mcp --connect` rejects `--region`: configure the running application before it opens the
-file instead. A connected client must not silently replace that application's preference.
+`mcp --region` selects a headless session and requires both automation roots. `mcp --connect` rejects `--region`.
+Configure the running application before it opens the file instead. A connected client must not silently replace that application's preference.
 
 ## `run`
 

@@ -240,6 +240,7 @@ impl RunArgs {
     }
 }
 
+/// Parse a single command step for `run --cmd`.
 fn command_step(text: &str) -> Result<Option<Step>, UsageError> {
     parse_command(text).map_err(UsageError::Cmd)
 }

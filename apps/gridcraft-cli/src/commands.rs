@@ -182,16 +182,24 @@ fn info(a: &InfoArgs, io: &mut Io) -> Result<(), CliError> {
 /// link (the same device and inode). An `out` that doesn't exist yet can't be the input.
 fn names_the_same_file(input: &Path, out: &Path) -> bool {
     let (Ok(a), Ok(b)) = (std::fs::canonicalize(input), std::fs::canonicalize(out)) else { return false };
-    if a == b {
-        return true;
+    a == b || same_device_and_inode(&a, &b)
+}
+
+/// Whether two existing paths have the same device and inode, which on Unix means they are hard
+/// links to one file. Always `false` elsewhere, where only the canonical path comparison applies.
+#[cfg(unix)]
+fn same_device_and_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(&a), std::fs::metadata(&b)) {
-            return (a.dev(), a.ino()) == (b.dev(), b.ino());
-        }
-    }
+}
+
+/// Whether two existing paths share a device and inode. Hard links are a Unix notion, so this is
+/// always `false` on other platforms.
+#[cfg(not(unix))]
+fn same_device_and_inode(_a: &Path, _b: &Path) -> bool {
     false
 }
 
@@ -407,7 +415,7 @@ fn functions(a: &FunctionsArgs, io: &mut Io) -> Result<(), CliError> {
 /// The stderr line for `mcp --connect`: the flag works for one more release.
 const CONNECT_DEPRECATED: &str = "gridcraft-cli: --connect is deprecated and will be removed in a later release; plain `gridcraft-cli mcp` finds the open GridCraft window while AI agents are on in ArtCraft Launcher › Settings › AI agents";
 
-/// The session a headless `mcp` serves: `--in` (read through the roots when they are given), `--sample`, or a blank one.
+/// Build the session after confinement: open `--in`, load `--sample`, or start with a blank workbook.
 fn mcp_session(io: &mut Io, a: &McpArgs) -> Result<Session, CliError> {
     match (&a.input, &a.sample) {
         (Some(p), _) => open(io, p, a.region),
