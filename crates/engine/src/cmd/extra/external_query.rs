@@ -15,7 +15,7 @@ use gridcraft_core::{CellRef, DateSystem, MAX_COLS, RangeRef, Value, date};
 use gridcraft_model::{Cell, NumFmt, Workbook};
 use serde_json::{Value as Json, json};
 
-use super::data::{MAX_IMPORT_CELLS, as_table, new_sheet, paste_target, pasted, too_many_cells, write_parsed};
+use super::data::{MAX_IMPORT_CELLS, new_sheet, paste_target, pasted, too_many_cells, write_parsed};
 use crate::cmd::{bad, str_param};
 use crate::{EngineError, Result, Session};
 
@@ -66,23 +66,34 @@ fn import(s: &mut Session, p: &Json, program: &std::path::Path) -> Result<Json> 
     });
     if let Some(folder) = str_param(p, "folder") {
         crate::file_access::check_read(folder).map_err(EngineError::Other)?;
-        let path = std::path::absolute(folder).map_err(|e| failed(format!("Can't open the folder `{folder}`: {e}")))?;
+        // The folder its links lead to is checked and given, not the links: they can change
+        // meanwhile. Not on Windows, where that path takes the `\\?\` form, which not every program reads.
+        let path = if cfg!(windows) { std::path::absolute(folder) } else { std::fs::canonicalize(folder) };
+        let path = path.map_err(|e| failed(format!("Can't open the folder `{folder}`: {e}")))?;
         if !path.is_dir() {
-            return Err(failed(format!("There is no folder `{folder}`.")));
+            return Err(failed(format!("`{folder}` isn't a folder.")));
         }
         let folder = path.to_str().ok_or_else(|| failed("The folder's name isn't valid Unicode."))?;
+        crate::file_access::check_read(folder).map_err(EngineError::Other)?;
         params["data_root"] = json!(folder);
     }
     let answer = ask(program, &json!([{"command": "query.preview", "params": params}]))?;
-    let (wb, src, told) = read_answer(&answer, s.doc()?.wb.date_system, limit.is_none())?;
+    let (wb, src, told) = read_answer(&answer, s.doc()?.wb.date_system, limit)?;
     let mut out = if let Some((sheet, cell)) = at {
         let range = write_parsed(s, sheet, cell, &wb, src)?;
         pasted(s, sheet, range)?
     } else {
-        let name = new_sheet(s, p)?;
-        let sheet = s.doc()?.wb.active_sheet();
-        write_parsed(s, sheet, CellRef::new(0, 0), &wb, src)?;
-        as_table(s, name, src.height(), src.width())
+        s.grouped("From Query in Another Program", |s| {
+            let name = new_sheet(s, p)?;
+            let sheet = s.doc()?.wb.active_sheet();
+            let range = write_parsed(s, sheet, CellRef::new(0, 0), &wb, src)?;
+            let book = &s.doc()?.wb;
+            let taken = |n: &String| book.table(n).is_some() || book.names.iter().any(|d| d.name.eq_ignore_ascii_case(n));
+            let table = (1..u32::MAX).map(|n| format!("Table{n}")).find(|n| !taken(n));
+            s.execute("insert.table", json!({"range": range.a1(), "header": true, "name": table}))?;
+            s.execute("home.autofitColumnWidth", json!({"cols": RangeRef::cols(0, src.width().saturating_sub(1)).a1()}))?;
+            Ok(json!({"sheet": name, "rows": src.height(), "cols": src.width()}))
+        })?
     };
     out["truncated"] = json!(told.truncated);
     out["errors"] = json!(told.errors);
@@ -138,9 +149,9 @@ struct Told {
     errors: Vec<Json>,
 }
 
-/// The rows of `answer` on the first sheet of a workbook, under their column names. `whole`: an
-/// answer cut at the row limit is refused, as nobody asked for a part.
-fn read_answer(answer: &Json, dates: DateSystem, whole: bool) -> Result<(Workbook, RangeRef, Told)> {
+/// The rows of `answer` on the first sheet of a workbook, under their column names. Without a
+/// `limit`, an answer cut at [`MAX_ROWS`] is refused, as nobody asked for a part.
+fn read_answer(answer: &Json, dates: DateSystem, limit: Option<u64>) -> Result<(Workbook, RangeRef, Told)> {
     if let Some(e) = answer.get("error").and_then(Json::as_str) {
         return Err(failed(format!("The query program says: {e}")));
     }
@@ -152,7 +163,11 @@ fn read_answer(answer: &Json, dates: DateSystem, whole: bool) -> Result<(Workboo
         return Err(failed("The query program didn't answer with a table."));
     };
     let truncated = table["truncated"].as_bool().unwrap_or(false);
-    if truncated && whole {
+    let most = limit.unwrap_or(MAX_ROWS);
+    if u64::try_from(rows.len()).unwrap_or(u64::MAX) > most {
+        return Err(failed(format!("The query program answered more rows than the {most} it was asked for.")));
+    }
+    if truncated && limit.is_none() {
         return Err(failed(format!("The query gives more than {MAX_ROWS} rows. Keep fewer in the query, or pass `limit` for the first ones.")));
     }
     let (Ok(height), Ok(width)) = (u32::try_from(rows.len().saturating_add(1)), u32::try_from(columns.len())) else {
@@ -201,12 +216,12 @@ fn value_of(v: &Json, kind: &str, dates: DateSystem) -> (Value, &'static str) {
         Json::String(t) => {
             let read = match kind {
                 "date" => date_serial(t, dates).map(|s| (s, "yyyy-mm-dd")),
-                "datetime" | "datetimezone" => date_serial(t, dates).map(|s| (s, "yyyy-mm-dd hh:mm:ss")),
-                // A time of day comes on a day of its own, which isn't part of it.
-                "time" => t.split_once('T').map_or(Some(0.0), |(_, time)| day_part(time)).map(|s| (s, "hh:mm:ss")),
+                "datetime" => date_serial(t, dates).map(|s| (s, "yyyy-mm-dd hh:mm:ss")),
+                "datetimezone" => date_serial(without_zone(t), dates).map(|s| (s, "yyyy-mm-dd hh:mm:ss")),
+                "time" => time_of_day(t).map(|s| (s, "hh:mm:ss")),
                 _ => None,
             };
-            // A date a sheet can't hold, such as one before 1900, stays as it is written.
+            // What a sheet can't hold as a date, such as one before 1900, stays as it is written.
             read.map_or_else(|| (Value::Text(t.as_str().into()), "General"), |(s, f)| (Value::number(s), f))
         }
         other => (Value::Text(other.to_string().into()), "General"),
@@ -220,6 +235,26 @@ fn date_serial(t: &str, dates: DateSystem) -> Option<f64> {
     let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
     let serial = date::serial_from_ymd(dates, y, m, d).filter(|_| parts.next().is_none() && y >= 1900)?;
     Some(serial + if time.is_empty() { 0.0 } else { day_part(time)? })
+}
+
+/// `2026-01-02T03:04:05+02:00` or `…Z` without its zone: a sheet has none, so the date and time
+/// stay those written, as removing the zone does in M.
+fn without_zone(t: &str) -> &str {
+    let time = t.find('T').map_or(t.len(), |i| i + 1);
+    match t.get(time..).and_then(|rest| rest.find(['Z', '+', '-'])) {
+        Some(i) => t.get(..time + i).unwrap_or(t),
+        None => t,
+    }
+}
+
+/// `06:00:00` as a part of a day. `bicraft-cli` writes it on the first day M counts from, and
+/// midnight as that day alone.
+fn time_of_day(t: &str) -> Option<f64> {
+    match t.split_once('T') {
+        Some((_, time)) => day_part(time),
+        None if t.contains(':') => day_part(t),
+        None => (t == "1899-12-30").then_some(0.0),
+    }
 }
 
 /// `03:04:05.5` as a part of a day.

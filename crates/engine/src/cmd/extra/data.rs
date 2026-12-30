@@ -365,7 +365,7 @@ pub(super) fn new_sheet(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// The imported block at A1 of the new sheet as a table with a header row, its columns fitted.
-pub(super) fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> Json {
+fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> Json {
     let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(rows.saturating_sub(1), cols.saturating_sub(1)));
     let _ = s.execute("insert.table", json!({"range": range.a1(), "header": true}));
     let _ = s.execute("home.autofitColumnWidth", json!({"cols": RangeRef::cols(0, cols.saturating_sub(1)).a1()}));
