@@ -4,6 +4,8 @@ use serde_json::{Value as Json, json};
 
 use crate::Session;
 
+mod index_readers;
+
 /// Region, Product, Date, Units, Sales — 12 records over 2026.
 fn sales() -> Session {
     let mut s = Session::new();
@@ -455,6 +457,39 @@ fn assert_values_on_rows_position(s: &mut Session) {
     assert_eq!(text(s, "B3"), "Sum of Units");
     assert!(s.execute("pivot.moveField", json!({"field": "Σ Values", "from": "columns", "to": "filters"})).is_err());
     assert!(s.execute("pivot.moveField", json!({"field": "Σ Values", "from": "rows", "to": "columns"})).is_err());
+}
+
+#[test]
+fn explicit_values_drop_position_is_atomic_and_validated() {
+    for command in ["pivot.addField", "pivot.moveField"] {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"rows":["Region"],"columns":["Product"],"values":["Sales","Units"]})).unwrap();
+        s.execute("pivot.moveField", json!({"field":"Σ Values","from":"columns","to":"rows","position":0})).unwrap();
+        let before = serde_json::to_value(pt(&s)).unwrap();
+        let undo = s.active().unwrap().undo.len();
+        let params = json!({"field":"Product","area":"rows","from":"columns","to":"rows","position":0,"valuesPosition":0});
+        for invalid in [json!(-1), json!(999), json!("0"), json!(null), json!(u64::MAX)] {
+            let mut bad = params.clone();
+            bad["valuesPosition"] = invalid;
+            assert!(s.execute(command, bad).is_err());
+            assert_eq!(serde_json::to_value(pt(&s)).unwrap(), before);
+            assert_eq!(s.active().unwrap().undo.len(), undo);
+        }
+        let mut wrong_area = params.clone();
+        wrong_area["area"] = json!("columns");
+        wrong_area["to"] = json!("columns");
+        assert!(s.execute(command, wrong_area).is_err());
+        assert_eq!(serde_json::to_value(pt(&s)).unwrap(), before);
+        assert_eq!(s.active().unwrap().undo.len(), undo);
+        s.execute(command, params).unwrap();
+        assert_eq!(pt(&s).values_position, Some(0));
+        assert_eq!(pt(&s).rows.iter().map(|f| f.source_col.as_str()).collect::<Vec<_>>(), ["Product", "Region"]);
+        assert_eq!(s.active().unwrap().undo.len(), undo + 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(serde_json::to_value(pt(&s)).unwrap(), before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(pt(&s).values_position, Some(0));
+    }
 }
 
 #[test]
@@ -1199,12 +1234,22 @@ fn getpivotdata_retries_after_a_lazy_build_fails() {
     s.execute("cell.set", json!({"cell": "A2", "input": "Alpha"})).unwrap();
     s.execute("sheet.activate", json!({"sheet": "Sheet2"})).unwrap();
     assert_eq!(region_sales(&mut s, "West"), Value::Error(CellError::Ref));
+    // A second reader, with a LET variable beside the call.
+    let at = pt(&s).last_range.unwrap().start.a1();
+    s.execute("cell.set", json!({"cell": "K2", "input": format!(r#"=LET(base,0,GETPIVOTDATA("Sales",{at},"Region","West")+base)"#)})).unwrap();
+    assert_eq!(val(&s, "K2"), Value::Error(CellError::Ref));
+    // A third, with a defined name beside the call.
+    s.execute("formulas.defineName", json!({"name": "zero_offset", "refersTo": "=0"})).unwrap();
+    s.execute("cell.set", json!({"cell": "K3", "input": format!(r#"=GETPIVOTDATA("Sales",{at},"Region","West")+zero_offset"#)})).unwrap();
+    assert_eq!(val(&s, "K3"), Value::Error(CellError::Ref));
     assert!(pt(&s).data_index.cells().is_none(), "the failed build caches nothing");
     // The lookup is shared, so caching a failure as an empty index would leave every state that
-    // shares it #REF! for good. Restoring the source lets the lookup build the index.
+    // shares it #REF! for good. Restoring the source lets the lookup build the index, and the
+    // readers already there try again without being entered again: the source has no edge to them.
     s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
     s.execute("cell.set", json!({"cell": "A2", "input": "East"})).unwrap();
     s.execute("sheet.activate", json!({"sheet": "Sheet2"})).unwrap();
+    assert_eq!([val(&s, "K1"), val(&s, "K2"), val(&s, "K3")], [Value::Number(285.0), Value::Number(285.0), Value::Number(285.0)]);
     assert_eq!(region_sales(&mut s, "West"), Value::Number(285.0));
     assert!(pt(&s).data_index.cells().is_some(), "the lookup rebuilt after the failure");
 }
@@ -1410,6 +1455,67 @@ fn getpivotdata_matches_numeric_items_by_value_before_label() {
     s.execute("cell.set", json!({"cell": "K2", "input": r#"=GETPIVOTDATA("Sales",A3,"Day",45000)"#})).unwrap();
     assert_eq!(val(&s, "K1"), Value::Number(20.0));
     assert_eq!(val(&s, "K2"), Value::Number(10.0));
+}
+
+/// The static precedents of `formula` entered on sheet `sheet` of the session's workbook, and
+/// whether it is dynamic.
+fn walked(s: &Session, sheet: usize, formula: &str) -> (Vec<gridcraft_calc::Area>, bool) {
+    let e = gridcraft_formula::parse(formula).unwrap();
+    gridcraft_calc::eval::precedents(&s.doc().unwrap().wb, sheet, &e)
+}
+
+#[test]
+fn getpivotdata_on_a_reference_into_a_report_depends_on_the_whole_report() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Region"], "columns": ["Product"], "values": ["Sales"]})).unwrap();
+    let report_sheet = s.doc().unwrap().wb.sheet_index("Sheet2").unwrap();
+    let area = |address: &str| gridcraft_calc::Area { sheet: report_sheet, range: gridcraft_core::RangeRef::parse(address).unwrap() };
+    // From the report's sheet, and from another sheet naming it: the report, then the reference.
+    for (sheet, formula, reference) in
+        [(report_sheet, r#"=GETPIVOTDATA("Sales",$A$3,"Region","East")"#, "A3"), (0, r#"=GETPIVOTDATA("Sales",Sheet2!C6,"Region","East")"#, "C6")]
+    {
+        assert_eq!(walked(&s, sheet, formula), (vec![area("A3:E8"), area(reference)], false), "{formula}");
+    }
+    // The graph holds the report as the formula's precedent.
+    s.execute("cell.set", json!({"cell": "G1", "input": r#"=GETPIVOTDATA("Sales",$A$3,"Region","East")"#})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.calc.graph.precedents_of((report_sheet, CellRef::parse("G1").unwrap())).contains(&area("A3:E8")));
+    assert_eq!(val(&s, "G1"), Value::Number(415.0));
+}
+
+#[test]
+fn getpivotdata_without_a_plain_reference_into_a_report_is_dynamic() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Region"], "columns": ["Product"], "values": ["Sales"]})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "report_corner", "refersTo": "=Sheet2!$A$3"})).unwrap();
+    let report_sheet = s.doc().unwrap().wb.sheet_index("Sheet2").unwrap();
+    for formula in [
+        // No report there, on the formula's sheet or on the sheet named.
+        r#"=GETPIVOTDATA("Sales",Z99)"#,
+        r#"=GETPIVOTDATA("Sales",Sheet1!$A$3)"#,
+        // A defined name, and a LET variable, holding a reference into the report.
+        r#"=GETPIVOTDATA("Sales",report_corner)"#,
+        r#"=LET(corner,$A$3,GETPIVOTDATA("Sales",corner))"#,
+    ] {
+        assert!(walked(&s, report_sheet, formula).1, "{formula}");
+    }
+}
+
+#[test]
+fn getpivotdata_in_a_names_definition_makes_its_readers_dynamic() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Region"], "columns": ["Product"], "values": ["Sales"]})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "east_sales", "refersTo": r#"=GETPIVOTDATA("Sales",Sheet2!$A$3,"Region","East")"#})).unwrap();
+    let report_sheet = s.doc().unwrap().wb.sheet_index("Sheet2").unwrap();
+    assert!(walked(&s, report_sheet, "=east_sales").1);
+    s.execute("cell.set", json!({"cell": "K1", "input": "=east_sales"})).unwrap();
+    assert_eq!(val(&s, "K1"), Value::Number(415.0));
+    // A refresh after a source edit updates the reader.
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "E2", "input": "1100"})).unwrap();
+    s.execute("data.refreshAll", json!({})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet2"})).unwrap();
+    assert_eq!(val(&s, "K1"), Value::Number(1415.0));
 }
 
 #[test]
@@ -2479,4 +2585,102 @@ fn a_saved_report_whose_lines_moved_is_left_unstyled_on_open() {
     assert!(styled_header(&mut s, [&a5, &a6]), "a report whose lines are in place gets its style");
     assert!(styled_header(&mut s, [&a6, &a5]), "so does one whose items are in another order");
     assert!(!styled_header(&mut s, [&a5, "East Total"]), "a report with another line where an item goes is left as saved");
+}
+
+#[test]
+fn saving_before_refresh_preserves_value_field_after_header_rename() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"name": "Source"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Amount"], ["East", 10], ["West", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true, "name": "Sales"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Report"})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "source": "Sales",
+            "destination": "Report!A1",
+            "name": "RegionPivot",
+            "rows": ["Region"],
+            "values": [{"field": "Amount", "func": "sum"}]
+        }),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"sheet": "Source", "cell": "B1", "input": "Net"})).unwrap();
+    let before = s.execute("pivot.list", json!({})).unwrap();
+    assert_eq!(before[0]["values"][0]["field"], "Amount");
+
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let mut s2 = Session::new();
+    s2.add_document(crate::DocState::new(wb, None, "renamed.xlsx".into(), crate::Trust::Local));
+
+    let reopened = s2.execute("pivot.list", json!({})).unwrap();
+    assert_eq!(reopened[0]["values"].as_array().map(Vec::len), Some(1), "reopened pivot.list: {reopened}");
+    assert_eq!(reopened[0]["values"][0]["field"], "Amount");
+
+    s2.execute("cell.set", json!({"sheet": "Source", "cell": "B1", "input": "Amount"})).unwrap();
+    s2.execute("cell.set", json!({"sheet": "Source", "cell": "B2", "input": "12"})).unwrap();
+    s2.execute("pivot.refresh", json!({"pivot": "RegionPivot"})).unwrap();
+    let report = s2.execute("sheet.read", json!({"sheet": "Report", "range": "A1:B4"})).unwrap();
+    assert_eq!(report["values"][3][1], json!(32.0), "report: {report}");
+}
+
+/// Number headers are matched by the text they show, which is what a refresh stores, so columns
+/// swapped before a refresh keep their own names in the file.
+#[test]
+fn saving_before_refresh_follows_swapped_formatted_number_headers() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1.5, 2.5, "Region"], [10, 100, "East"], [20, 200, "West"]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1:B1", "format": "0.00"})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "source": "Sheet1!A1:C3",
+            "destination": "Sheet1!F1",
+            "name": "P",
+            "rows": ["Region"],
+            "values": [{"field": "1.50", "func": "sum"}]
+        }),
+    )
+    .unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[2.5, 1.5], [100, 10], [200, 20]]})).unwrap();
+
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "swapped.xlsx").unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let pt = &wb.sheet(0).unwrap().pivots[0];
+    assert_eq!(pt.cache_fields, ["2.50", "1.50", "Region"]);
+    assert_eq!(pt.values.len(), 1);
+    assert_eq!(pt.values[0].source_col, "1.50");
+}
+
+/// Show Formulas changes how the sheet looks, not what its headers are: a refresh and a save read
+/// the same header text, so a value field stays on its column when the columns are swapped.
+#[test]
+fn a_refresh_under_show_formulas_names_fields_by_the_header_values() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["=\"Am\"&\"ount\"", "Region"], [10, "East"], [20, "West"]]})).unwrap();
+    s.execute("formulas.showFormulas", json!({"on": true})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "source": "Sheet1!A1:B3",
+            "destination": "Sheet1!F1",
+            "name": "P",
+            "rows": ["Region"],
+            "values": [{"field": "Amount", "func": "sum"}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().pivots[0].cache_fields, ["Amount", "Region"]);
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Region", "=\"Am\"&\"ount\""], ["East", 10], ["West", 20]]})).unwrap();
+
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "swapped.xlsx").unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let pt = &wb.sheet(0).unwrap().pivots[0];
+    assert_eq!(pt.cache_fields, ["Region", "Amount"]);
+    assert_eq!(pt.values.len(), 1);
+    assert_eq!(pt.values[0].source_col, "Amount");
 }

@@ -272,7 +272,8 @@ fn chart_prims(app: &SheetApp, p: &Painter, z: f32, wb: &Arc<Workbook>, si: usiz
     };
     // A series that calls NOW or RAND, directly or through a defined name, must be evaluated
     // again on every paint.
-    if gridcraft_chart::has_volatile_series(wb, si, ch) {
+    let mut names = || app.name_volatility.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(wb);
+    if gridcraft_chart::has_volatile_series_with(wb, si, ch, &mut names) {
         return render_chart(p, z, wb, si, ch).into();
     }
     let mut cache = app.chart_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -754,6 +755,7 @@ fn turn_shape(shape: &mut egui::Shape, c: Pos2, deg: f32) {
     match shape {
         Shape::Noop | Shape::Callback(_) | Shape::Band(_) => {}
         Shape::Vec(v) => v.iter_mut().for_each(|s| turn_shape(s, c, deg)),
+        Shape::PaintChunk(chunk) => std::sync::Arc::make_mut(chunk).iter_mut().for_each(|clipped| turn_shape(&mut clipped.shape, c, deg)),
         Shape::Circle(k) => t(&mut k.center),
         Shape::Ellipse(e) => {
             let pts = (0..64)

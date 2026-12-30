@@ -46,7 +46,7 @@ pub(crate) const MAX_MARKERS: usize = 5000;
 /// Data labels are skipped when a series has more points than this.
 const MAX_LABELS: usize = 200;
 /// Columns and bars narrower than this (in pixels) are merged per pixel column into one rectangle.
-const MIN_BAR_PX: f32 = 0.25;
+pub(crate) const MIN_BAR_PX: f32 = 0.25;
 /// Most wedges a doughnut draws for the whole chart. The per-series point budget does not bound
 /// the rings' product: `points_per_series` bounds each ring, but the whole chart's budget still allows
 /// millions of points across 255 series, so millions of wedges. Every drawable

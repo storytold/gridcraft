@@ -27,14 +27,25 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     match d.tab.as_str() {
         "Number" => {
             let mut code = st.num_fmt.as_str().to_string();
+            let mut number_format_edited = false;
             ui.columns(2, |cols| {
                 cols[0].label(egui::RichText::new(lang.tr("Category:")).strong());
                 for name in
                     ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"]
                 {
-                    let c = gridcraft_engine::cmd::format::format_code_for(name).to_string();
-                    if cols[0].selectable_label(code == c, lang.tr(name)).clicked() {
+                    let c = if name == "Accounting" {
+                        gridcraft_engine::cmd::format::preferred_accounting_format(&app.session.prefs)
+                    } else {
+                        gridcraft_engine::cmd::format::format_code_for(name).to_string()
+                    };
+                    // Any accounting-style code counts as Accounting, as in the ribbon's Number Format
+                    // box, so a cell formatted before the default currency changed stays highlighted.
+                    let selected = code == c
+                        || (name == "Accounting"
+                            && gridcraft_engine::display::number_format(&code).kind() == gridcraft_engine::numfmt::FormatKind::Accounting);
+                    if cols[0].selectable_label(selected, lang.tr(name)).clicked() {
                         code = c;
+                        number_format_edited = true;
                     }
                 }
                 cols[1].label(egui::RichText::new(lang.tr("Sample")).strong());
@@ -42,7 +53,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 cols[1].label(egui::RichText::new(preview).font(theme::ui_font(15.0)));
                 cols[1].add_space(8.0);
                 let label = cols[1].label(lang.tr("Type (custom format code):"));
-                cols[1].text_edit_singleline(&mut code).labelled_by(label.id);
+                number_format_edited |= cols[1].text_edit_singleline(&mut code).labelled_by(label.id).changed();
                 for c in [
                     "0",
                     "0.00",
@@ -63,10 +74,13 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 ] {
                     if cols[1].small_button(c).clicked() {
                         code = c.to_string();
+                        number_format_edited = true;
                     }
                 }
             });
-            st.num_fmt = gridcraft_engine::model::NumFmt::new(&code);
+            if number_format_edited {
+                st.num_fmt = gridcraft_engine::model::NumFmt::new(&code);
+            }
         }
         "Alignment" => {
             use gridcraft_engine::model::{HAlign, ReadingOrder, VAlign};

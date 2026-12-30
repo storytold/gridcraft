@@ -161,6 +161,7 @@ fn convert_data_types() {
     assert_eq!(eval("CONVERT(1, DOUBLE)"), Scalar::Decimal(1.0));
     assert_eq!(eval("CONVERT(3.66666, CURRENCY)"), Scalar::Currency(36_667));
     assert_eq!(eval("CONVERT(3.66666, DECIMAL)"), Scalar::Currency(36_667));
+    assert_eq!(eval("CONVERT(3.66666, FIXEDDECIMAL)"), Scalar::Currency(36_667));
     assert_eq!(eval("CONVERT(12345, DATETIME)"), Scalar::DateTime(12_345.0));
     assert_eq!(eval("CONVERT(\"1966-12-25\", DATETIME)"), Scalar::DateTime(24_466.0));
     assert_eq!(eval("CONVERT(TRUE, STRING)"), Scalar::String("TRUE".into()));
