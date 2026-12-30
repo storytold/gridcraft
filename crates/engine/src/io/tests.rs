@@ -1565,6 +1565,49 @@ fn a_web_page_opens_wherever_its_tag_falls_against_the_first_64_kib() {
 }
 
 #[test]
+fn a_web_page_opens_when_a_character_straddles_the_doubled_sniff_window() {
+    // The page from CodeRabbit's #4730 re-review: no byte-order mark, a U+2003 space and a
+    // leading comment before an `<html` tag at byte 65,530, and an `é` cut in two by the
+    // doubled 128 KiB window — its first byte is the window's last byte. The cut alone
+    // failed decode_text's strict UTF-8 check, the whole prefix fell back to a legacy
+    // encoding, the U+2003 stopped being whitespace, and the page opened as text.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice("\u{2003}".as_bytes());
+    bytes.extend_from_slice(b"<!--");
+    bytes.extend_from_slice("x".repeat(65_519).as_bytes());
+    bytes.extend_from_slice(b"-->\n");
+    assert_eq!(bytes.len(), 65_530);
+    bytes.extend_from_slice(b"<html><body>");
+    bytes.extend_from_slice("y".repeat(131_071 - bytes.len()).as_bytes());
+    bytes.extend_from_slice("\u{e9}".as_bytes());
+    assert_eq!(bytes[131_071], 0xC3, "the doubled window cuts the é in two");
+    bytes.extend_from_slice(b"<table><tr><td>SPLIT_SENTINEL</td><td>SECOND_CELL</td></tr></table></body></html>");
+    let (wb, _) = open_bytes("page.htm", &bytes).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::parse("A1").unwrap()), gridcraft_core::Value::text("SPLIT_SENTINEL"));
+    assert_eq!(sh.value(CellRef::parse("B1").unwrap()), gridcraft_core::Value::text("SECOND_CELL"));
+}
+
+#[test]
+fn a_legacy_encoded_page_still_opens_when_its_tag_falls_past_the_first_window() {
+    // A genuinely legacy-encoded start keeps the fallback: the Windows-1252 byte in the
+    // leading comment is invalid UTF-8 at a definite position, not a character the window
+    // cut in two, so the prefix still decodes as a legacy encoding and the tag past the
+    // first window is still seen.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"<!-- caf\xe9 ");
+    bytes.extend_from_slice("x".repeat(65_530 - bytes.len() - 4).as_bytes());
+    bytes.extend_from_slice(b"-->\n");
+    assert_eq!(bytes.len(), 65_530);
+    bytes.extend_from_slice(b"<html><body>");
+    bytes.extend_from_slice("y".repeat(131_100 - bytes.len()).as_bytes());
+    bytes.extend_from_slice(b"<table><tr><td>LEGACY_SENTINEL</td></tr></table></body></html>");
+    let (wb, _) = open_bytes("page.htm", &bytes).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::parse("A1").unwrap()), gridcraft_core::Value::text("LEGACY_SENTINEL"));
+}
+
+#[test]
 fn html_import_preserves_outer_cells_and_rows_after_nested_table() {
     let page = "<!doctype html>\n<table>\n  <tr><td>Start</td><td>11</td></tr>\n  <tr><td>Container<table><tr><td>Inner</td></tr></table></td><td>22</td></tr>\n  <tr><td>After inner table</td><td>33</td></tr>\n</table>";
     let (wb, warnings) = open_bytes("nested.html", page.as_bytes()).unwrap();

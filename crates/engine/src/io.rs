@@ -462,6 +462,24 @@ const HTML_SNIFF_BYTES: usize = 64 << 10;
 /// How many characters after the comments tell a web page by its first tag.
 const HTML_HEAD_CHARS: usize = 16;
 
+/// The first `window` bytes of `bytes` for [`page_start`] to decode. A window that cuts a
+/// multi-byte UTF-8 character in two is not evidence of a legacy encoding: decode_text's
+/// strict UTF-8 check fails on the incomplete sequence alone and decodes the whole prefix
+/// as Windows-1252/1256, which turns leading UTF-8 whitespace into other characters and
+/// hides the page's first tag. Drop the incomplete tail; a genuinely invalid sequence
+/// keeps the whole prefix, so legacy-encoded files still fall back as before.
+fn sniff_prefix(bytes: &[u8], window: usize) -> &[u8] {
+    let prefix = bytes.get(..window).unwrap_or(bytes);
+    if window >= bytes.len() {
+        return prefix;
+    }
+    match std::str::from_utf8(prefix) {
+        Ok(_) => prefix,
+        Err(e) if e.error_len().is_none() => &prefix[..e.valid_up_to()],
+        Err(_) => prefix,
+    }
+}
+
 /// The first [`HTML_HEAD_CHARS`] characters of `bytes` after a byte-order mark, leading whitespace
 /// and the comments an exporter writes before the page (`<!-- ... -->`), lowercased. The start is
 /// decoded [`HTML_SNIFF_BYTES`] at a time, and the window doubles while those characters run past
@@ -471,7 +489,7 @@ fn page_start(bytes: &[u8]) -> String {
     let mut window = HTML_SNIFF_BYTES;
     loop {
         let whole = window >= bytes.len();
-        let start = gridcraft_xlsx::decode_text(bytes.get(..window).unwrap_or(bytes));
+        let start = gridcraft_xlsx::decode_text(sniff_prefix(bytes, window));
         let mut rest = start.trim_start_matches('\u{feff}').trim_start();
         let mut open_comment = false;
         while let Some(after) = rest.strip_prefix("<!--") {
