@@ -1,12 +1,14 @@
 # Feature naming
 
-> **Last reviewed:** 2026-11-10 · **Last updated:** 2026-11-10 · **Change:** minor (Ukrainian Chart is Діаграма); previously minor (Diagram words aligned with craft-i18n#211)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** minor (Highlight Row and Column); previously minor (Ukrainian Chart is Діаграма)
 
 ArtCraft apps use descriptive names for their own features. Product names used to describe compatibility, file formats, attribution or external software remain accurate.
 
 ## Naming map
 
 SmartArt → Diagram; WordArt → Decorative Text. These are catalog labels for pending features, not a claim that the features are implemented.
+
+Focus Cell → Highlight Row and Column (View › Show), with Row and Column Highlight Color for its tint. Checked 2026-12-26 with a web search: two unrelated add-ons, Sheets Row Highlighter and Highlighter for Google Sheets, describe the same feature as highlighting the row and column. The trademark registers were not searched. The `view.focusCell` and `view.focusCellColor` command IDs, the stored `focus_cell` fields and the XLSX extension keep their names. The label is English only until craft-i18n translates it.
 
 ## Compatibility boundary
 
@@ -24,6 +26,7 @@ The standard-library-only `display_names` integration tests scan production Rust
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | Focus Cell → Highlight Row and Column; command IDs and stored values unchanged |
 | 2026-11-10 | minor | Ukrainian Chart is `Діаграма`, matching [craft-i18n#211](https://github.com/storytold/craft-i18n/pull/211) and distinct from Diagram (`Схема`) |
 | 2026-11-10 | minor | Diagram no longer repeats the chart word: German `Schema`, Ukrainian `Схема` (as craft-i18n#211), Romanian `Schemă`; a test covers every shipped catalog |
 | 2026-11-08 | minor | Created: SmartArt → Diagram and WordArt → Decorative Text as GridCraft's own catalog labels |
