@@ -50,6 +50,65 @@ fn ragged_rows_keep_the_row_scan_semantics() {
 }
 
 #[test]
+fn related_finds_a_large_fractional_currency_in_both_paths() {
+    // Currency(10_000_000_000_005_000) is exactly Decimal(1_000_000_000_000.5), so the
+    // relationship key folds them together. The indexed join must find the dim row, and the
+    // row-scan fallback an unrelated ragged table activates must agree through `strict_eq`.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Currency".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Currency(10_000_000_000_005_000), Scalar::Integer(4)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Score".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Decimal(1_000_000_000_000.5), Scalar::Integer(7)]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "Key".into(),
+            to_table: "Dim".into(),
+            to_column: "Key".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        ..DataModel::default()
+    };
+    let formula = "COUNTROWS(FILTER(Fact, RELATED(Dim[Score]) = 7))";
+    let indexed = Evaluator::new(&model).expect("evaluator");
+    assert!(indexed.storage().expect("storage").is_faithful());
+    let expr = parse_expression(formula).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(indexed.evaluate(&bound).expect("indexed evaluate"), Scalar::Integer(1));
+    assert_eq!(indexed.storage_stats().row_scan_fallbacks, 0);
+
+    // An unrelated ragged table makes the storage unfaithful, so `RELATED` takes the row scan.
+    model.tables.push(ModelTable {
+        name: "Notes".into(),
+        columns: vec![
+            ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(3)]],
+    });
+    let scan = Evaluator::new(&model).expect("evaluator");
+    assert!(!scan.storage().expect("storage").is_faithful(), "the ragged table must force the row scan");
+    let expr = parse_expression(formula).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(scan.evaluate(&bound).expect("row-scan evaluate"), Scalar::Integer(1));
+    assert!(scan.storage_stats().row_scan_fallbacks > 0, "{:?}", scan.storage_stats());
+}
+
+#[test]
 fn promoted_columns_keep_the_row_scan_semantics() {
     // Booleans mixed with an integer are promoted to dictionary-encoded text by the storage
     // inference; DAX's SUM ignores logicals (only numbers are aggregated), so storage must not

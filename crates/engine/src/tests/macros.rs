@@ -3013,6 +3013,54 @@ fn undo_after_a_discarded_paste_is_not_replayable() {
     assert_eq!(record["replayable"], json!(true), "an ordinary undo stays replayable: {record}");
 }
 
+/// Undoing a group opened after an audit-only paste keeps that unsafe history: the undo of the
+/// paste stays audit-only instead of becoming replayable.
+#[test]
+fn undoing_a_group_keeps_an_earlier_unsafe_history() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "B1", "input": "keep"})).unwrap();
+    let copy = s.group_begin("Copy").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.group_rollback(copy).unwrap();
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+
+    let group = s.group_begin("Edit").unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "later"})).unwrap();
+    s.group_end(group).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+
+    s.execute("edit.undo", json!({})).unwrap();
+    let record = s.journal_records().into_iter().rev().find(|r| r["command"] == "edit.undo").expect("undo record");
+    assert!(
+        record.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "undoing the group must not clear the unsafe history before it: {record}"
+    );
+}
+
+/// A rolled-back group restores the history safety it began with, so an audit-only paste it
+/// contained leaves the document replayable.
+#[test]
+fn a_rolled_back_group_restores_history_safety() {
+    let dir = std::env::temp_dir().join(format!("gc-export-rollback-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    let source = s.group_begin("Source").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.group_rollback(source).unwrap();
+
+    let group = s.group_begin("Paste").unwrap();
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    s.group_rollback(group).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(true), "the rolled-back paste left no unsafe history: {export}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An audit-only Undo leaves later outputs audit-only, so a replay cannot write the pre-undo value.
 #[test]
 fn an_audit_only_undo_makes_later_outputs_audit_only() {

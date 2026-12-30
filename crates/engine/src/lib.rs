@@ -147,6 +147,9 @@ struct OpenGroup {
     redo: Vec<HistoryEntry>,
     /// The document's inherited paste dependencies when the group began.
     derived_groups: Vec<u64>,
+    /// Whether the document's history held a non-replayable step when the group began: undoing or
+    /// rolling back the group restores that state instead of clearing it.
+    history_unsafe: bool,
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
@@ -1420,6 +1423,7 @@ impl Session {
         let d = self.doc()?;
         let g = OpenGroup {
             derived_groups: self.derived_groups.get(&d.uid).cloned().unwrap_or_default(),
+            history_unsafe: self.history_unsafe.contains(&d.uid),
             workbook_edited: false,
             id: self.next_group,
             doc: d.uid,
@@ -1458,7 +1462,7 @@ impl Session {
                 g.wb,
                 &d.wb,
                 g.selection,
-                HistoryDeps { derived_groups: g.derived_groups.clone(), history_unsafe: false },
+                HistoryDeps { derived_groups: g.derived_groups.clone(), history_unsafe: g.history_unsafe },
             );
             d.redo.clear();
             d.revision += 1;
@@ -1714,12 +1718,17 @@ impl Session {
             self.mark_revision_guarded_since(g.journal_start);
         }
         self.mark_rolled_back_journal(g.journal_start, g.doc, std::slice::from_ref(&g.id));
-        self.derived_groups.insert(g.doc, g.derived_groups);
+        let doc_id = g.doc;
+        self.derived_groups.insert(doc_id, g.derived_groups);
+        if g.history_unsafe {
+            self.history_unsafe.insert(doc_id);
+        } else {
+            self.history_unsafe.remove(&doc_id);
+        }
         // An inner rollback can revert every edit an enclosing group had accumulated, while the
         // outer group's `edited` flag was set whenever any nested command succeeded. Recompute
         // each remaining group's dependency from its own snapshot so later exports only depend on
         // edits that are still present.
-        let doc_id = g.doc;
         if let Some(d) = self.docs.iter().find(|d| d.uid == doc_id) {
             for outer in self.groups.iter_mut().filter(|outer| outer.doc == doc_id) {
                 let workbook_changed = !Arc::ptr_eq(&d.wb, &outer.wb);
