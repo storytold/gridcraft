@@ -257,15 +257,16 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     };
     // A redo of an unsafe history is journaled as audit-only; replay skips it.
     let redo_skipped = deps_current.history_unsafe;
+    struct Pending {
+        label: String,
+        before: std::sync::Arc<gridcraft_model::Workbook>,
+        after: std::sync::Arc<gridcraft_model::Workbook>,
+        selection: crate::Selection,
+        deps: crate::HistoryDeps,
+    }
     let mut label = String::new();
     let mut restored: Option<crate::HistoryDeps> = None;
-    let mut pushed: Vec<(
-        String,
-        std::sync::Arc<gridcraft_model::Workbook>,
-        std::sync::Arc<gridcraft_model::Workbook>,
-        crate::Selection,
-        crate::HistoryDeps,
-    )> = Vec::new();
+    let mut pushed: Vec<Pending> = Vec::new();
     {
         let d = s.doc_mut()?;
         let now = d.wb.clone();
@@ -279,7 +280,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
             d.selection = e.selection;
             super::extra::keep_view_modes(d, &cur_wb);
             super::view::keep_zoom(d, &cur_wb);
-            pushed.push((label.clone(), cur_wb, d.wb.clone(), cur_selection, deps_for_pushed));
+            pushed.push(Pending { label: label.clone(), before: cur_wb, after: d.wb.clone(), selection: cur_selection, deps: deps_for_pushed });
             deps_for_pushed = e.deps;
             restored = Some(deps_for_pushed.clone());
         }
@@ -291,8 +292,8 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     // also depends on the dependencies the Redo restored (the journal's own requirements).
     let replay_applied = !redo_skipped && restored.as_ref().is_some_and(|deps| !deps.history_unsafe);
     if let Some(d) = s.docs.iter_mut().find(|d| Some(d.uid) == doc_uid) {
-        for (label, before, after, selection, deps) in pushed {
-            crate::push_history(&mut d.undo, label, before, &after, selection, deps, replay_applied);
+        for step in pushed {
+            crate::push_history(&mut d.undo, step.label, step.before, &step.after, step.selection, step.deps, replay_applied);
         }
     }
     if let (Some(uid), Some(mut deps)) = (doc_uid, restored) {

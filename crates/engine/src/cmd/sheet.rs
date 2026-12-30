@@ -352,10 +352,11 @@ fn keep_clipboard_after_insert(s: &mut Session, moved: Option<(RangeRef, RangeRe
         clip.range = range;
         clip.selected = selected;
     }
-    if clip.cut && Some(clip.doc_uid) == uid {
-        if let Ok(d) = s.doc() {
-            clip.wb = d.wb.clone();
-        }
+    if clip.cut
+        && Some(clip.doc_uid) == uid
+        && let Ok(d) = s.doc()
+    {
+        clip.wb = d.wb.clone();
     }
     s.clipboard = Some(clip);
 }
