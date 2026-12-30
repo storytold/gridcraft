@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gridcraft_core::{CellRef, Value};
 use serde_json::json;
 
@@ -1413,6 +1415,75 @@ fn inserting_cells_moves_a_kept_cut_with_the_shift() {
     }
 }
 
+/// Preserved cuts that would extend past the worksheet boundary are refused before editing:
+/// clamping would silently shrink the cut and leave the block's blank tail behind.
+#[test]
+fn a_kept_cut_that_would_leave_the_worksheet_is_refused() {
+    {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "B1", "input": "keep"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1048575", "input": "x"})).unwrap();
+        s.execute("edit.cut", json!({"range": "A1048575:A1048576"})).unwrap();
+        let before = s.doc().unwrap().wb.clone();
+        let error = s
+            .execute("home.insertRows", json!({"rows": "1:1", "keepClipboard": true}))
+            .expect_err("the row insertion would push the cut off the sheet");
+        assert!(error.to_string().contains("past the end of the worksheet"), "{error}");
+        assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "the refused row insertion changed nothing");
+        let cut = s.clipboard.as_ref().expect("the cut stays pending");
+        assert_eq!((cut.cut, cut.range.a1(), cut.selected.a1()), (true, "A1048575:A1048576".into(), "A1048575:A1048576".into()));
+    }
+    {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "A2", "input": "keep"})).unwrap();
+        s.execute("cell.set", json!({"cell": "XFC1", "input": "x"})).unwrap();
+        s.execute("edit.cut", json!({"range": "XFC1:XFD1"})).unwrap();
+        let before = s.doc().unwrap().wb.clone();
+        let error = s
+            .execute("home.insertColumns", json!({"cols": "A:A", "keepClipboard": true}))
+            .expect_err("the column insertion would push the cut off the sheet");
+        assert!(error.to_string().contains("past the end of the worksheet"), "{error}");
+        assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "the refused column insertion changed nothing");
+        let cut = s.clipboard.as_ref().expect("the cut stays pending");
+        assert_eq!((cut.cut, cut.range.a1()), (true, "XFC1:XFD1".into()));
+    }
+    {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "B1", "input": "keep"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1048575", "input": "x"})).unwrap();
+        s.execute("edit.cut", json!({"range": "A1048575:A1048576"})).unwrap();
+        let before = s.doc().unwrap().wb.clone();
+        let error = s
+            .execute("home.insertCells", json!({"range": "A1", "shift": "down", "keepClipboard": true}))
+            .expect_err("the cell insertion would push the cut off the sheet");
+        assert!(error.to_string().contains("past the end of the worksheet"), "{error}");
+        assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "the refused cell insertion changed nothing");
+        let cut = s.clipboard.as_ref().expect("the cut stays pending");
+        assert_eq!((cut.cut, cut.range.a1()), (true, "A1048575:A1048576".into()));
+    }
+}
+
+/// Rolling back a group that remapped a kept cut cancels the cut, so a later paste cannot move
+/// unrelated cells back at its original place.
+#[test]
+fn rolling_back_a_group_that_remapped_a_cut_cancels_the_cut() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["one"], ["two"], ["three"]]})).unwrap();
+    s.execute("edit.cut", json!({"range": "A2"})).unwrap();
+    let group = s.group_begin("Insert").unwrap();
+    s.execute("home.insertCells", json!({"range": "A1", "shift": "down", "keepClipboard": true})).unwrap();
+    assert_eq!(s.clipboard.as_ref().map(|c| c.range.a1()).as_deref(), Some("A3"), "the cut follows the inserted cell");
+    s.group_rollback(group).unwrap();
+    assert_eq!(
+        [v(&s, "A1"), v(&s, "A2"), v(&s, "A3")],
+        [Value::from("one"), Value::from("two"), Value::from("three")],
+        "the group rollback restores the workbook"
+    );
+    assert!(s.clipboard.is_none(), "the remapped cut is cancelled with the insertion that moved it");
+    assert!(s.execute("edit.paste", json!({"at": "B1"})).is_err(), "there is no stale cut to paste");
+    assert_eq!([v(&s, "A2"), v(&s, "B1")], [Value::from("two"), Value::Empty], "the cut's original cell is untouched");
+}
+
 /// The final selection Insert Cut Cells sets is a recorded step of its own: a later edit with no
 /// target writes the cell the live command selected on replay too.
 #[test]
@@ -1429,6 +1500,62 @@ fn an_insert_cut_cells_replays_its_final_selection() {
         assert_eq!(v(&replay, cell), v(&s, cell), "{cell} differs in the replay");
     }
     assert_eq!(replay.doc().unwrap().selection.active, gridcraft_core::CellRef::new(3, 0), "the replay selects the moved row's new place");
+}
+
+/// Builds the mixed history batch: a replayable edit A, a paste B from a discarded clipboard, Undo
+/// B (clearing the unsafe flag), Undo A, and a two-step Redo. The Redo is audit-only; its first
+/// undo entry restores the state before A and the second restores the state after A.
+fn mixed_redo_batch() -> Session {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": 1})).unwrap();
+    let source = s.group_begin("Source").unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "discarded"})).unwrap();
+    s.execute("edit.copy", json!({"range": "B1"})).unwrap();
+    s.group_rollback(source).unwrap();
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({"steps": 2})).unwrap();
+    s
+}
+
+/// Undoing only the tail of an audit-only mixed Redo batch restores the state after A, which
+/// replay never reached, so the history stays unsafe and a later export stays audit-only.
+#[test]
+fn a_partial_undo_of_a_mixed_redo_batch_keeps_the_history_unsafe() {
+    let dir = std::env::temp_dir().join(format!("gc-export-redo-mixed-partial-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = mixed_redo_batch();
+    assert_eq!([v(&s, "A1"), v(&s, "C1")], [Value::Number(1.0), Value::from("discarded")], "the Redo restored A and B live");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!([v(&s, "A1"), v(&s, "C1")], [Value::Number(1.0), Value::Empty], "a partial Undo leaves A live, unlike replay's state before A");
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(false), "live and replay differ, so the export must stay audit-only: {export}");
+    assert!(
+        export.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "the export follows the still-unsafe history: {export}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Undoing the whole audit-only mixed Redo batch returns live to replay's state (before A), so
+/// the history is clean again and a later export is replayable.
+#[test]
+fn a_complete_undo_of_a_mixed_redo_batch_restores_a_replayable_history() {
+    let dir = std::env::temp_dir().join(format!("gc-export-redo-mixed-complete-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = mixed_redo_batch();
+    s.execute("edit.undo", json!({"steps": 2})).unwrap();
+    assert_eq!([v(&s, "A1"), v(&s, "C1")], [Value::Empty, Value::Empty], "the complete Undo returns to before A");
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(true), "the complete Undo matches the replayed state: {export}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Undoing a Redo of a discarded paste again leaves the history clean: replay skips both the

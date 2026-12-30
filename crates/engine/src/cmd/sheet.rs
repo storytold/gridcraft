@@ -294,8 +294,14 @@ fn cut_after_insert(s: &Session, sheet: usize, e: &Edit) -> Result<Option<(Range
         return Ok(None);
     }
     let split = || EngineError::Other("The pending cut can't be split by an insertion; cancel the cut first.".into());
+    let off_sheet =
+        || EngineError::Other("The pending cut would extend past the end of the worksheet after this insertion; cancel the cut first.".into());
     let moved = |r: RangeRef| -> Result<RangeRef> {
-        let shift = |dr: i64, dc: i64| RangeRef::new(r.start.offset_clamped(dr, dc), r.end.offset_clamped(dr, dc));
+        let shift = |dr: i64, dc: i64| -> Result<RangeRef> {
+            let start = r.start.offset(dr, dc).ok_or_else(off_sheet)?;
+            let end = r.end.offset(dr, dc).ok_or_else(off_sheet)?;
+            Ok(RangeRef::new(start, end))
+        };
         match e {
             Edit::Insert { axis, at, count } => {
                 let (lo, hi) = match axis {
@@ -307,8 +313,8 @@ fn cut_after_insert(s: &Session, sheet: usize, e: &Edit) -> Result<Option<(Range
                 }
                 Ok(if lo >= *at {
                     match axis {
-                        Axis::Rows => shift(i64::from(*count), 0),
-                        Axis::Cols => shift(0, i64::from(*count)),
+                        Axis::Rows => shift(i64::from(*count), 0)?,
+                        Axis::Cols => shift(0, i64::from(*count))?,
                     }
                 } else {
                     r
@@ -320,7 +326,7 @@ fn cut_after_insert(s: &Session, sheet: usize, e: &Edit) -> Result<Option<(Range
                     if !cols_hit || r.end.row < range.start.row {
                         Ok(r)
                     } else if range.start.col <= r.start.col && r.end.col <= range.end.col && r.start.row >= range.start.row {
-                        Ok(shift(i64::from(range.height()), 0))
+                        shift(i64::from(range.height()), 0)
                     } else {
                         Err(split())
                     }
@@ -330,7 +336,7 @@ fn cut_after_insert(s: &Session, sheet: usize, e: &Edit) -> Result<Option<(Range
                     if !rows_hit || r.end.col < range.start.col {
                         Ok(r)
                     } else if range.start.row <= r.start.row && r.end.row <= range.end.row && r.start.col >= range.start.col {
-                        Ok(shift(0, i64::from(range.width())))
+                        shift(0, i64::from(range.width()))
                     } else {
                         Err(split())
                     }
@@ -348,10 +354,12 @@ fn cut_after_insert(s: &Session, sheet: usize, e: &Edit) -> Result<Option<(Range
 fn keep_clipboard_after_insert(s: &mut Session, moved: Option<(RangeRef, RangeRef)>) {
     let uid = s.doc().map(|d| d.uid).ok();
     let Some(mut clip) = s.clipboard.clone() else { return };
+    let remapped = moved.is_some_and(|(range, selected)| range != clip.range || selected != clip.selected);
     if let Some((range, selected)) = moved {
         clip.range = range;
         clip.selected = selected;
     }
+    let moved_cut = remapped && clip.cut && Some(clip.doc_uid) == uid;
     if clip.cut
         && Some(clip.doc_uid) == uid
         && let Ok(d) = s.doc()
@@ -359,6 +367,13 @@ fn keep_clipboard_after_insert(s: &mut Session, moved: Option<(RangeRef, RangeRe
         clip.wb = d.wb.clone();
     }
     s.clipboard = Some(clip);
+    if moved_cut {
+        // An enclosing group that rolls back restores the workbook to before the insertion, so
+        // the remapped cut would name unrelated cells: remember to cancel it on rollback.
+        for group in s.groups.iter_mut().filter(|group| Some(group.doc) == uid) {
+            group.remapped_cut = true;
+        }
+    }
 }
 
 fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {

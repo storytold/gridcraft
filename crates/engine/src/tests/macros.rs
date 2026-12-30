@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use gridcraft_core::CellRef;
+use gridcraft_core::{CellRef, Value};
 use serde_json::{Value as Json, json};
 
 use super::{s, v};
@@ -153,6 +153,35 @@ fn an_error_rolls_everything_back_and_names_the_step() {
     assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before));
     assert_eq!(undo_labels(&s), undo);
     assert!(s.doc().unwrap().redo.is_empty());
+}
+
+/// A failed macro run (overwrite skips the preview) that remapped a kept cut rolls the workbook
+/// back and cancels the cut, so a later paste cannot move unrelated cells.
+#[test]
+fn a_failed_macro_rolls_back_a_remapped_cut() {
+    let mut s = s();
+    for (cell, input) in [("A1", "one"), ("A2", "two"), ("A3", "three")] {
+        set(&mut s, cell, input);
+    }
+    s.execute("edit.cut", json!({"range": "A2"})).unwrap();
+    put(
+        &mut s,
+        json!({
+            "name": "M",
+            "output": {"onConflict": "overwrite"},
+            "steps": [
+                {"command": "home.insertCells", "params": {"range": "A1", "shift": "down", "keepClipboard": true}},
+                {"command": "cell.set", "params": {"cell": "Nowhere!A2", "input": "x"}}
+            ]
+        }),
+    );
+    let before = s.doc().unwrap().wb.clone();
+    let error = s.execute("macro.run", json!({"name": "M", "overwrite": true})).expect_err("the second step fails");
+    assert!(error.to_string().contains("no sheet named `Nowhere`"), "{error}");
+    assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &before), "the failed macro restores the workbook");
+    assert!(s.clipboard.is_none(), "the remapped cut is cancelled with the failed macro's insertion");
+    assert!(s.execute("edit.paste", json!({"at": "B1"})).is_err(), "no stale cut remains");
+    assert_eq!(v(&s, "A2"), Value::from("two"), "the cut's cell holds its original value");
 }
 
 #[test]

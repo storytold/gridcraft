@@ -730,8 +730,9 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 
-/// True when a format-code byte sits outside a quoted literal (`"..."`) and any `[...]` condition
-/// or colour/locale clause: a condition's decimal point is not a numeric decimal place.
+/// True when a format-code byte sits outside a quoted literal (`"..."`), any `[...]` condition or
+/// colour/locale clause, and the operand of a `_` padding or `*` fill: a condition's decimal point
+/// or a padding/fill operand is not a numeric decimal place.
 fn outside_quotes(text: &str, at: usize) -> bool {
     let (mut quoted, mut bracket, mut escaped) = (false, false, false);
     for (index, c) in text.char_indices() {
@@ -742,7 +743,7 @@ fn outside_quotes(text: &str, at: usize) -> bool {
             escaped = false;
             continue;
         }
-        if c == '\\' && !quoted && !bracket {
+        if (c == '\\' || matches!(c, '_' | '*')) && !quoted && !bracket {
             escaped = true;
             continue;
         }
@@ -753,8 +754,8 @@ fn outside_quotes(text: &str, at: usize) -> bool {
             _ => {}
         }
     }
-    // A character escaped by a preceding backslash (the loop stopped before consuming it) is a
-    // literal, not a format point.
+    // A character escaped by a preceding backslash or consumed as a padding/fill operand (the
+    // loop stopped before consuming it) is a literal, not a format point.
     !quoted && !bracket && !escaped
 }
 
@@ -766,7 +767,7 @@ fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
             escaped = false;
             continue;
         }
-        if c == '\\' && !quoted && !bracket {
+        if (c == '\\' || matches!(c, '_' | '*')) && !quoted && !bracket {
             escaped = true;
             continue;
         }
@@ -802,7 +803,7 @@ fn increase_decimal(head: &mut String) {
                         escaped = false;
                         return false;
                     }
-                    if *c == '\\' && !quoted && !bracket {
+                    if (*c == '\\' || matches!(*c, '_' | '*')) && !quoted && !bracket {
                         escaped = true;
                         return false;
                     }
@@ -840,7 +841,7 @@ fn decrease_decimal(head: &mut String) {
     }
 }
 
-/// Splits a format code at semicolons outside quoted literals.
+/// Splits a format code at semicolons outside quoted literals and padding/fill operands.
 fn format_sections(code: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -850,7 +851,7 @@ fn format_sections(code: &str) -> Vec<&str> {
             escaped = false;
             continue;
         }
-        if c == '\\' && !quoted {
+        if (c == '\\' || matches!(c, '_' | '*')) && !quoted {
             escaped = true;
             continue;
         }
@@ -874,7 +875,7 @@ fn has_numeric_placeholder(section: &str) -> bool {
             escaped = false;
             continue;
         }
-        if c == '\\' && !quoted && !bracket {
+        if (c == '\\' || matches!(c, '_' | '*')) && !quoted && !bracket {
             escaped = true;
             continue;
         }
@@ -3066,6 +3067,29 @@ mod tests {
         assert!(error.to_string().contains("at most 128"), "{error}");
         let status = s.execute("dataModel.status", json!({})).expect("status");
         assert_eq!(measure(&status, "Total")["format"], json!(long), "the rejected adjustment leaves the old format");
+    }
+
+    /// Padding (`_`) and fill (`*`) operands are skipped as the parser consumes them, so decimal
+    /// adjustments never count or remove them as decimal placeholders.
+    #[test]
+    fn decimal_adjustments_skip_padding_and_fill_operands() {
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": SALES_MODEL})).expect("load");
+        s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0.00_0"})).expect("padding");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": -1})).expect("decrease padding");
+        assert_eq!(measure(&status, "Total Sales")["format"], json!("0.0_0"), "the padding operand is not a decimal placeholder");
+        assert_eq!(display_scalar(&Scalar::Decimal(5.0), Some("0.0_0")), "5.0 ", "one decimal place and the padding stay");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("increase padding");
+        assert_eq!(measure(&status, "Total Sales")["format"], json!("0.00_0"));
+        s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0.00*0"})).expect("fill");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": -1})).expect("decrease fill");
+        assert_eq!(measure(&status, "Total Sales")["format"], json!("0.0*0"), "the fill operand is not a decimal placeholder");
+        s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0_0"})).expect("integer padding");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("increase integer padding");
+        assert_eq!(measure(&status, "Total Sales")["format"], json!("0.0_0"), "the padded operand is not a placeholder");
+        s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0_;0"})).expect("padding semicolon");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("adjust padded semicolon");
+        assert_eq!(measure(&status, "Total Sales")["format"], json!("0_;0.0"), "a semicolon swallowed by padding is not a section split");
     }
 
     /// An escaped period is a literal, not a decimal point, and a `[...]` clause holds no numeric

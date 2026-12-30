@@ -173,6 +173,10 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
+    /// Whether an insertion with `keepClipboard` remapped this document's pending cut while the
+    /// group was open: rolling back restores the pre-insert workbook, so the cut is cancelled
+    /// instead of naming unrelated cells.
+    remapped_cut: bool,
 }
 
 /// The session-wide Data Model state an undo group owned before its first model-state command.
@@ -1533,6 +1537,7 @@ impl Session {
             edited: false,
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
+            remapped_cut: false,
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1773,6 +1778,15 @@ impl Session {
         if !Arc::ptr_eq(&d.wb, &g.wb) {
             d.wb = g.wb;
             d.calc.rebuild(&d.wb);
+        }
+        // A kept cut that an insertion remapped in this group names cells the rollback just put
+        // back somewhere else; cancel it rather than let a later paste move unrelated cells. An
+        // ordinary copy keeps its snapshot and is left as it is.
+        if g.remapped_cut && self.clipboard.as_ref().is_some_and(|c| c.cut && c.doc_uid == g.doc) {
+            self.clipboard = None;
+            self.clipboard_groups.clear();
+            self.clipboard_discarded = false;
+            self.clipboard_requires.clear();
         }
         d.selection = g.selection;
         d.undo.truncate(g.start);

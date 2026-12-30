@@ -292,8 +292,14 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     // also depends on the dependencies the Redo restored (the journal's own requirements).
     let replay_applied = !redo_skipped && restored.as_ref().is_some_and(|deps| !deps.history_unsafe);
     if let Some(d) = s.docs.iter_mut().find(|d| Some(d.uid) == doc_uid) {
-        for step in pushed {
-            crate::push_history(&mut d.undo, step.label, step.before, &step.after, step.selection, step.deps, replay_applied);
+        for (index, step) in pushed.into_iter().enumerate() {
+            let mut deps = step.deps;
+            // When the Redo is audit-only, every undo entry after the first restores a workbook
+            // state replay never reached; undoing only those must keep the history audit-only.
+            if !replay_applied && index > 0 {
+                deps.history_unsafe = true;
+            }
+            crate::push_history(&mut d.undo, step.label, step.before, &step.after, step.selection, deps, replay_applied);
         }
     }
     if let (Some(uid), Some(mut deps)) = (doc_uid, restored) {

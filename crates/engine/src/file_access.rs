@@ -78,6 +78,25 @@ impl Root {
         let resolved = resolve(path)
             .and_then(|p| if p.is_dir() { Ok(p) } else { Err(std::io::ErrorKind::NotADirectory.into()) })
             .map_err(|e| format!("cannot open the automation {kind} root `{}`: {e}", path.display()))?;
+        // The retained handle must still name the resolved directory: on Unix a rename or
+        // symlink swap while resolving can leave the handle and the pathname naming different
+        // directories, which would let a checked request open another directory's file.
+        #[cfg(unix)]
+        {
+            let held = dir.dir_metadata().map_err(|e| format!("cannot open the automation {kind} root `{}`: {e}", path.display()))?;
+            let named = std::fs::metadata(&resolved).map_err(|e| format!("cannot open the automation {kind} root `{}`: {e}", path.display()))?;
+            let held_id = {
+                use cap_std::fs::MetadataExt as _;
+                (held.dev(), held.ino())
+            };
+            let named_id = {
+                use std::os::unix::fs::MetadataExt as _;
+                (named.dev(), named.ino())
+            };
+            if held_id != named_id {
+                return Err(format!("cannot open the automation {kind} root `{}`: the directory changed while it was being opened", path.display()));
+            }
+        }
         Ok(Self {
             shown: plain(resolved.clone()),
             resolved,
@@ -376,11 +395,24 @@ fn resolve(path: &str) -> Result<PathBuf, String> {
 ///
 /// Compare canonical spellings exactly. Manual Unicode case folding can conflate distinct
 /// directories on case-sensitive Windows volumes; a mismatch must fail closed.
+fn inside(path: &Path, root: &Path) -> bool {
+    path.starts_with(root)
+}
+
+/// Win32 collapses repeated separators after the `\\.\` device prefix, so `\\.\\UNC\…` names the
+/// same UNC device route as `\\.\UNC\…`.
+fn collapse_device_separators(text: String) -> String {
+    match text.strip_prefix(r"\\.\") {
+        Some(rest) => format!(r"\\.\{}", rest.trim_start_matches('\\')),
+        None => text,
+    }
+}
+
 /// Windows UNC spellings: `\\server\share`, `//server/share`, `\\?\UNC\server\share`,
 /// `\\.\UNC\server\share` and the device-namespace route to MUP (`\\?\GLOBALROOT\Device\Mup\…`,
 /// `\\.\GLOBALROOT\Device\Mup\…`, any case).
 fn is_unc_path(path: &str) -> bool {
-    let text = path.trim_start().replace('/', "\\").to_ascii_lowercase();
+    let text = collapse_device_separators(path.trim_start().replace('/', "\\").to_ascii_lowercase());
     let device_mup = ["\\\\?\\globalroot\\device\\mup", "\\\\.\\globalroot\\device\\mup"];
     device_mup.iter().any(|prefix| text.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\')))
         || text.starts_with(r"\\?\unc\")
@@ -391,7 +423,7 @@ fn is_unc_path(path: &str) -> bool {
 /// The path in one UNC spelling for comparison: trimmed, `/` as `\`, ASCII-lowercased, with the
 /// Windows extended prefixes (`\\?\UNC\`, `\\.\UNC\`) folded onto the plain `\\server\share` form.
 fn normalized_unc(path: &str) -> String {
-    let text = path.trim_start().replace('/', "\\").to_ascii_lowercase();
+    let text = collapse_device_separators(path.trim_start().replace('/', "\\").to_ascii_lowercase());
     for prefix in [r"\\?\unc\", r"\\.\unc\"] {
         if let Some(rest) = text.strip_prefix(prefix) {
             return format!(r"\\{rest}");
@@ -408,10 +440,6 @@ fn under_unc_root(path: &str, root: &Root) -> bool {
     }
     let path_text = normalized_unc(path);
     path_text.strip_prefix(&root_text).is_some_and(|rest| rest.starts_with('\\'))
-}
-
-fn inside(path: &Path, root: &Path) -> bool {
-    path.starts_with(root)
 }
 
 /// A Windows device name (`CON`, `NUL`, `COM1`… also with an extension), which names no file.
@@ -643,6 +671,8 @@ mod tests {
         assert!(is_unc_path(r"\\?\unc\server\share\book.xlsx"));
         assert!(is_unc_path(r"\\.\UNC\server\share\book.xlsx"));
         assert!(is_unc_path(r"\\.\unc\server\share\book.xlsx"));
+        assert!(is_unc_path(r"\\.\\UNC\server\share\book.xlsx"));
+        assert!(is_unc_path(r"\\.\\\unc\server\share\book.xlsx"));
         assert!(is_unc_path(r"\\?\GLOBALROOT\Device\Mup\server\share\book.xlsx"));
         assert!(is_unc_path(r"\\.\GLOBALROOT\Device\Mup\server\share\book.xlsx"));
         assert!(is_unc_path(r"\\?\globalroot\device\mup\server\share\book.xlsx"));
@@ -653,6 +683,7 @@ mod tests {
         assert!(!is_unc_path(r"C:\book.xlsx"));
         assert_eq!(normalized_unc(r"\\?\unc\Server\Share\Allowed"), r"\\server\share\allowed");
         assert_eq!(normalized_unc(r"\\.\UNC\Server\Share\Allowed"), r"\\server\share\allowed");
+        assert_eq!(normalized_unc(r"\\.\\UNC\Server\Share\Allowed"), r"\\server\share\allowed");
         let root = Root {
             resolved: PathBuf::from(r"\\server\share\allowed"),
             shown: PathBuf::from(r"\\server\share\allowed"),
@@ -662,6 +693,7 @@ mod tests {
         assert!(under_unc_root(r"\\?\UNC\server\share\allowed\book.xlsx", &root));
         assert!(under_unc_root(r"\\?\unc\SERVER\share\allowed\book.xlsx", &root));
         assert!(under_unc_root(r"\\.\UNC\server\share\allowed\book.xlsx", &root));
+        assert!(under_unc_root(r"\\.\\UNC\server\share\allowed\book.xlsx", &root));
         assert!(!under_unc_root(r"\\server\share\allowed2\book.xlsx", &root));
         assert!(!under_unc_root(r"\\server\share\other\book.xlsx", &root));
         assert!(!under_unc_root(r"\\?\GLOBALROOT\Device\Mup\server\share\allowed\book.xlsx", &root));
@@ -677,17 +709,18 @@ mod tests {
         }
     }
 
-    /// A root replaced during name resolution must never replace the captured authority.
+    /// A root whose directory is swapped while its name is resolved must be refused: setup must
+    /// not pair the retained handle with a pathname naming another directory.
     #[cfg(unix)]
     #[test]
-    fn root_handle_is_captured_before_resolving_its_name() {
+    fn root_setup_rejects_a_swap_during_name_resolution() {
         for access in [Access::Read, Access::Write] {
             for swap_before_resolution in [false, true] {
                 let (base, _) = folders("root-setup-swap");
                 let requested = base.join("in");
                 let retained = base.join("retained-root");
                 std::fs::write(requested.join("secret.csv"), "authorized sentinel").unwrap();
-                let root = Root::open_resolving(&requested, access, |path| {
+                let error = Root::open_resolving(&requested, access, |path| {
                     let swap = || {
                         std::fs::rename(&requested, &retained).unwrap();
                         std::os::unix::fs::symlink(base.join("outside"), &requested).unwrap();
@@ -701,16 +734,14 @@ mod tests {
                     }
                     resolved
                 })
-                .unwrap();
-                assert_eq!(
-                    root.dir.read("secret.csv").unwrap(),
-                    b"authorized sentinel",
-                    "{access:?}, swap before resolution: {swap_before_resolution}"
+                .expect_err("a root swapped while its name is resolved is refused");
+                assert!(
+                    error.contains("the directory changed while it was being opened"),
+                    "{access:?}, swap before resolution: {swap_before_resolution}: {error}"
                 );
-                root.dir.write("new.csv", "authorized output").unwrap();
-                assert_eq!(std::fs::read(retained.join("new.csv")).unwrap(), b"authorized output");
-                assert!(!base.join("outside/new.csv").exists());
                 assert_eq!(std::fs::read(base.join("outside/secret.csv")).unwrap(), b"x");
+                assert!(!base.join("outside/new.csv").exists());
+                assert!(!retained.join("new.csv").exists());
             }
         }
     }
