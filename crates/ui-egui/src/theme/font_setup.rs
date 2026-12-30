@@ -474,11 +474,17 @@ pub enum HanOrder {
     Japanese,
     /// Simplified Chinese first: the widest Han coverage, for every other interface language.
     Chinese,
+    /// Traditional Chinese (Taiwan) glyph shapes first.
+    Traditional,
 }
 
 impl HanOrder {
     pub fn of(language: crate::i18n::Language) -> Self {
-        if language == crate::i18n::Language::Ja { Self::Japanese } else { Self::Chinese }
+        match language {
+            crate::i18n::Language::Ja => Self::Japanese,
+            crate::i18n::Language::ZhHant => Self::Traditional,
+            _ => Self::Chinese,
+        }
     }
 }
 

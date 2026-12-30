@@ -166,7 +166,9 @@ fn language_reorders_only_the_han_faces() {
             "sys-symbols-2"
         ]
     );
+    assert_eq!(keys(HanOrder::Traditional)[..3], ["sys-cjk-han-tw", "sys-cjk-han-zh", "sys-cjk-han-ja"]);
     assert_eq!(HanOrder::of(Language::Ja), HanOrder::Japanese);
+    assert_eq!(HanOrder::of(Language::ZhHant), HanOrder::Traditional);
     for l in [Language::En, Language::Zh, Language::Ko, Language::Ru, Language::PtBr, Language::De, Language::Cs, Language::Fr, Language::Tr] {
         assert_eq!(HanOrder::of(l), HanOrder::Chinese, "{l:?} shares the default order (no font rebuild)");
     }
@@ -176,7 +178,7 @@ fn language_reorders_only_the_han_faces() {
 fn cjk_fallback_probes_flatpak_fonts_with_the_correct_locale_faces() {
     // Exercise the candidates the fallback loader actually consumes, not just the directory
     // constant. This must work on CI without an installed CJK font or a Flatpak runtime.
-    for (candidates, face) in [(cjk_han_japanese(), 0), (cjk_han_simplified(), 2), (cjk_hangul(), 1)] {
+    for (candidates, face) in [(cjk_han_japanese(), 0), (cjk_han_simplified(), 2), (cjk_hangul(), 1), (cjk_han_traditional(), 3)] {
         for directory in [
             "/run/host/fonts/opentype/noto",
             "/run/host/fonts/google-noto-cjk",

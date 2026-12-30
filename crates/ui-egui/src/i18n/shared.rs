@@ -23,6 +23,7 @@ fn locale(language: Language) -> &'static str {
     match language {
         Language::PtBr => "pt-br",
         Language::Zh => "zh-hans",
+        Language::ZhHant => "zh-hant",
         // GridCraft's Serbian is written in Latin script.
         Language::Sr => "sr-latn",
         _ => language.code(),
@@ -101,7 +102,7 @@ mod tests {
     #[test]
     fn embedded_locales_reach_a_language_and_have_no_bad_rows() {
         let codes: Vec<&str> = Language::ALL.into_iter().map(locale).collect();
-        for code in ["cs", "de", "es", "fr", "ja", "ko", "pt-br", "ru", "sr-latn", "zh-hans"] {
+        for code in ["cs", "de", "es", "fr", "ja", "ko", "pt-br", "ru", "sr-latn", "zh-hans", "zh-hant"] {
             assert!(codes.contains(&code), "{code}");
             assert!(CRAFT_I18N.is_empty() || CATALOGS.from_code(code).is_some(), "{code} is not embedded");
         }

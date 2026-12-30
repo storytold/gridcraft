@@ -30,6 +30,7 @@ mod tr;
 mod uk;
 mod vi;
 mod zh;
+mod zh_hant;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -39,6 +40,8 @@ pub enum Language {
     Es,
     El,
     Zh,
+    #[serde(rename = "zh-hant")]
+    ZhHant,
     Ja,
     Ko,
     Ru,
@@ -68,11 +71,12 @@ pub enum Language {
 }
 
 impl Language {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::En,
         Self::Es,
         Self::El,
         Self::Zh,
+        Self::ZhHant,
         Self::Ja,
         Self::Ko,
         Self::Ru,
@@ -130,6 +134,7 @@ impl Language {
             Self::Es => "Español",
             Self::El => "Ελληνικά",
             Self::Zh => "简体中文",
+            Self::ZhHant => "繁體中文（台灣）",
             Self::Ja => "日本語",
             Self::Ko => "한국어",
             Self::Ru => "Русский",
@@ -165,6 +170,7 @@ impl Language {
             Self::Es => "es",
             Self::El => "el",
             Self::Zh => "zh",
+            Self::ZhHant => "zh-hant",
             Self::Ja => "ja",
             Self::Ko => "ko",
             Self::Ru => "ru",
@@ -204,6 +210,13 @@ impl Language {
     }
 
     fn from_tag(tag: &str) -> Option<Self> {
+        // Chinese splits by script: zh-Hant and the Traditional regions (TW/HK/MO) are
+        // Traditional; zh-Hans, CN/SG and a bare `zh` stay Simplified, as before.
+        let lowered = tag.trim().to_ascii_lowercase();
+        let subtags: Vec<&str> = lowered.split(['-', '_', '.']).collect();
+        if subtags.first() == Some(&"zh") {
+            return Some(if subtags.iter().any(|t| matches!(*t, "hant" | "tw" | "hk" | "mo")) { Self::ZhHant } else { Self::Zh });
+        }
         match tag.trim().split(['-', '_']).next()?.to_ascii_lowercase().as_str() {
             "en" => Some(Self::En),
             "es" => Some(Self::Es),
@@ -259,6 +272,7 @@ impl Language {
         match self {
             Self::En
             | Self::Zh
+            | Self::ZhHant
             | Self::Ja
             | Self::Ko
             | Self::Hi
@@ -341,6 +355,7 @@ impl Language {
             Self::El => el::translate(text),
             Self::Ja => ja::translate(text),
             Self::Zh => zh::translate(text),
+            Self::ZhHant => zh_hant::translate(text),
             Self::Ko => ko::translate(text),
             Self::Ru => ru::translate(text),
             Self::PtBr => pt::translate(text),
@@ -577,7 +592,7 @@ mod tests {
     /// Decimal separator for numeric UI fields matches each supported language's locale.
     #[test]
     fn ui_decimal_separator_matches_supported_languages() {
-        for language in [Language::En, Language::Zh, Language::Ja, Language::Ko].into_iter().chain(Language::INDIAN) {
+        for language in [Language::En, Language::Zh, Language::ZhHant, Language::Ja, Language::Ko].into_iter().chain(Language::INDIAN) {
             assert_eq!(language.ui_decimal_separator(), '.');
         }
 
@@ -938,6 +953,13 @@ mod tests {
         assert_eq!(Language::from_tag("el_GR.UTF-8"), Some(Language::El));
         assert_eq!(Language::parse("el"), Some(Language::El));
         assert_eq!(Language::from_tag("zh-Hans-CN"), Some(Language::Zh));
+        assert_eq!(Language::from_tag("zh-Hant-TW"), Some(Language::ZhHant));
+        assert_eq!(Language::from_tag("zh_TW.UTF-8"), Some(Language::ZhHant));
+        assert_eq!(Language::from_tag("zh-HK"), Some(Language::ZhHant));
+        assert_eq!(Language::from_tag("zh-MO"), Some(Language::ZhHant));
+        assert_eq!(Language::from_tag("zh-CN"), Some(Language::Zh));
+        assert_eq!(Language::from_tag("zh"), Some(Language::Zh));
+        assert_eq!(Language::parse("zh-hant"), Some(Language::ZhHant));
         assert_eq!(Language::from_tag("ko-KR"), Some(Language::Ko));
         assert_eq!(Language::from_tag("RU_ru"), Some(Language::Ru));
         assert_eq!(Language::from_tag("de-DE"), Some(Language::De));
