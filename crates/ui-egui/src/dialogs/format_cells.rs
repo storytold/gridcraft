@@ -30,7 +30,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             let mut code = st.num_fmt.as_str().to_string();
             let mut number_format_edited = false;
             ui.columns(2, |cols| {
-                cols[0].label(egui::RichText::new(lang.tr("Category:")).strong());
+                cols[0].caption(egui::RichText::new(lang.tr("Category:")).strong());
                 for name in
                     ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"]
                 {
@@ -44,17 +44,18 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     let selected = code == c
                         || (name == "Accounting"
                             && gridcraft_engine::display::number_format(&code).kind() == gridcraft_engine::numfmt::FormatKind::Accounting);
-                    if cols[0].selectable_label(selected, lang.tr(name)).clicked() {
+                    if cols[0].choice(selected, lang.tr(name)).clicked() {
                         code = c;
                         number_format_edited = true;
                     }
                 }
-                cols[1].label(egui::RichText::new(lang.tr("Sample")).strong());
+                cols[1].caption(egui::RichText::new(lang.tr("Sample")).strong());
                 let preview = app.session.active().map(|doc| gridcraft_engine::display::format(&sample, &code, &doc.wb).text).unwrap_or_default();
-                cols[1].label(egui::RichText::new(preview).font(theme::ui_font(15.0)));
+                cols[1].caption(egui::RichText::new(preview).font(theme::ui_font(15.0)));
                 cols[1].add_space(8.0);
-                let label = cols[1].label(lang.tr("Type (custom format code):"));
-                number_format_edited |= cols[1].text_edit_singleline(&mut code).labelled_by(label.id).changed();
+                let label = cols[1].caption(lang.tr("Type (custom format code):"));
+                let width = cols[1].available_width();
+                number_format_edited |= cols[1].add(crate::controls::Input::new(&mut code).desired_width(width)).labelled_by(label.id).changed();
                 for c in [
                     "0",
                     "0.00",
@@ -73,7 +74,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     "[h]:mm:ss",
                     "@",
                 ] {
-                    if cols[1].small_button(c).clicked() {
+                    if cols[1].compact_action(c).clicked() {
                         code = c.to_string();
                         number_format_edited = true;
                     }
@@ -131,10 +132,10 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 }
             });
             let mut indent = st.align.indent as f32;
-            crate::controls::number::slider(ui, &mut indent, 0.0..=15.0, lang.tr("Indent"));
+            crate::controls::number::slider(ui, &mut indent, 0.0..=15.0, 1.0, lang.tr("Indent"));
             st.align.indent = indent as u8;
             let mut rot = if st.align.rotation == 255 { 0.0 } else { st.align.rotation as f32 };
-            crate::controls::number::slider(ui, &mut rot, -90.0..=90.0, lang.tr("Orientation (degrees)"));
+            crate::controls::number::slider(ui, &mut rot, -90.0..=90.0, 1.0, lang.tr("Orientation (degrees)"));
             st.align.rotation = rot as i16;
             ui.check(&mut st.align.wrap, lang.tr("Wrap text"));
             ui.check(&mut st.align.shrink, lang.tr("Shrink to fit"));
@@ -145,7 +146,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     ui.choose(&mut st.font.name, f.clone(), f.clone());
                 }
             });
-            crate::controls::number::slider(ui, &mut st.font.size, 6.0..=72.0, lang.tr("Size"));
+            crate::controls::number::slider(ui, &mut st.font.size, 6.0..=72.0, 0.5, lang.tr("Size"));
             ui.horizontal(|ui| {
                 ui.check(&mut st.font.bold, lang.tr("Bold"));
                 ui.check(&mut st.font.italic, lang.tr("Italic"));

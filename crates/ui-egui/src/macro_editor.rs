@@ -1949,7 +1949,7 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
     let t = Tokens::get(ui.ctx());
     let fields: Vec<(String, Json)> = params.as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
     let mut remove: Option<String> = None;
-    let mut set: Option<(String, Json)> = None;
+    let mut sets: Vec<(String, Json)> = Vec::new();
     egui::Grid::new(("me_params", path)).num_columns(3).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
         for (k, v) in &fields {
             ui.caption(k.as_str());
@@ -1959,20 +1959,20 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
                 }
                 Json::String(s) => {
                     let mut text = s.clone();
-                    if ui.add(crate::controls::Input::new(&mut text).desired_width(220.0).id_salt(("me_p", path, k))).changed() {
-                        set = Some((k.clone(), json!(text)));
+                    if ui.add(crate::controls::Input::new(&mut text).desired_width(220.0).id_salt(("me_p", path, k))).changed() && text != *s {
+                        sets.push((k.clone(), json!(text)));
                     }
                 }
                 Json::Bool(b) => {
                     let mut on = *b;
                     if ui.check(&mut on, "").accessible_name(k.as_str()).changed() {
-                        set = Some((k.clone(), json!(on)));
+                        sets.push((k.clone(), json!(on)));
                     }
                 }
                 Json::Number(n) => {
                     let mut x = n.as_f64().unwrap_or(0.0);
                     if ui.add(crate::controls::number::Number::new(&mut x).speed(0.1)).accessible_name(k.as_str()).changed() {
-                        set = Some((k.clone(), json!(x)));
+                        sets.push((k.clone(), json!(x)));
                     }
                 }
                 other => {
@@ -1988,7 +1988,7 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
                     );
                     if r.changed() {
                         if let Ok(v) = serde_json::from_str::<Json>(&text) {
-                            set = Some((k.clone(), v));
+                            sets.push((k.clone(), v));
                         }
                         d.values.insert(jk, json!(text));
                     }
@@ -2005,7 +2005,7 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
             *params = json!({});
         }
         if let Some(o) = params.as_object_mut() {
-            if let Some((k, v)) = set {
+            for (k, v) in sets {
                 o.insert(k, v);
                 ed.dirty = true;
             }

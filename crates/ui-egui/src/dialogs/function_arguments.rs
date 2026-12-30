@@ -300,8 +300,10 @@ pub(super) fn function_arguments(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
     if let (Some(field), Some(label)) = (fields.get(active), shown.get(active)) {
         let help = help_text(language, &canonical, &field.name);
         ui.horizontal_wrapped(|ui| {
-            ui.caption(egui::RichText::new(format!("{label}:")).strong());
-            ui.caption(help);
+            // Keep egui labels in this inline row so the help text continues on the same line
+            // after the bold argument name instead of dropping below it as a separate block.
+            ui.label(egui::RichText::new(format!("{label}:")).strong());
+            ui.label(help);
         });
     }
     ui.add_space(4.0);

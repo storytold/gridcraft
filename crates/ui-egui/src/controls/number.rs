@@ -48,7 +48,8 @@ impl<T: Numeric> egui::Widget for Number<'_, T> {
         if !self.unit.is_empty() {
             field = field.unit(self.unit.to_owned());
         }
-        let size = field.measure_in(ui, craft_behavior::Proposal::Ideal).max(ui.spacing().interact_size);
+        let size =
+            craft_ui::runtime::measure::run(ui.ctx(), || field.measure_in(ui, craft_behavior::Proposal::Ideal)).max(ui.spacing().interact_size);
         let (id, rect) = ui.allocate_space(size);
         let mut response = field.id(id).show_at(ui, rect).edit.response;
         if let Some(n) = shown
@@ -62,13 +63,14 @@ impl<T: Numeric> egui::Widget for Number<'_, T> {
     }
 }
 
-pub fn slider<T: Numeric>(ui: &mut egui::Ui, value: &mut T, range: RangeInclusive<f64>, label: &str) {
+pub fn slider<T: Numeric>(ui: &mut egui::Ui, value: &mut T, range: RangeInclusive<f64>, step: f64, label: &str) {
     use super::EditorUi;
     let mut thumb = value.to_f64().clamp(*range.start(), *range.end());
     let size = egui::vec2(ui.spacing().slider_width, ui.spacing().interact_size.y);
     ui.horizontal(|ui| {
         let (id, rect) = ui.allocate_space(size);
         let track = craft_ui::value_drag::Slider::new(Bind::bound(&mut thumb), range.clone())
+            .step(step)
             .track_press(craft_ui::value_drag::TrackPress::OnPress)
             .label(label.to_owned())
             .id(id)
@@ -76,7 +78,7 @@ pub fn slider<T: Numeric>(ui: &mut egui::Ui, value: &mut T, range: RangeInclusiv
         if track.events.landed().is_some() {
             *value = T::from_f64(thumb);
         }
-        let number = ui.add(Number::new(value).range(range));
+        let number = ui.add(Number::new(value).range(range).speed(step));
         number.labelled_by(ui.caption(label).id);
     });
 }

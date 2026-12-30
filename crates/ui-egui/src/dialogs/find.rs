@@ -108,15 +108,24 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     {
         ui.rule();
         ui.caption(format!("{} cell(s) found", list.len()));
-        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-            for item in list {
-                let label = format!(
-                    "{}  {}  {}",
-                    item["sheet"].as_str().unwrap_or(""),
-                    item["cell"].as_str().unwrap_or(""),
-                    item["value"].as_str().unwrap_or("")
-                );
-                if ui.choice(false, label).clicked() {
+        let row_height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y);
+        egui::ScrollArea::vertical().id_salt("find-all-results").max_height(180.0).show_rows(ui, row_height, list.len(), |ui, rows| {
+            let row_width = ui.available_width();
+            for item in list.get(rows).unwrap_or_default() {
+                let sheet = item["sheet"].as_str().unwrap_or("");
+                let cell = item["cell"].as_str().unwrap_or("");
+                let raw_value = item["value"].as_str().unwrap_or("");
+                let preview = single_line_value(raw_value);
+                let label = format!("{sheet}  {cell}  {preview}");
+                let response = ui.add(crate::controls::Action::choice(false, label).truncate().min_size(egui::vec2(row_width, row_height)));
+                let response = if raw_value.is_empty() {
+                    response
+                } else {
+                    response.on_hover_ui(|ui| {
+                        ui.caption(raw_value);
+                    })
+                };
+                if response.clicked() {
                     if let Some(s) = item["sheet"].as_str() {
                         let _ = app.run("sheet.activate", json!({"sheet": s}));
                     }
@@ -126,6 +135,27 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
             }
         });
     }
+}
+
+/// Collapses line breaks into single spaces so virtualized Find All rows stay one line tall.
+fn single_line_value(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.contains(['\n', '\r']) {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut prev_break = false;
+    for ch in value.chars() {
+        if matches!(ch, '\n' | '\r') {
+            if !prev_break {
+                out.push(' ');
+                prev_break = true;
+            }
+        } else {
+            out.push(ch);
+            prev_break = false;
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// What the Go To dialog lists: the named ranges of every sheet, then the references gone to
