@@ -1128,6 +1128,51 @@ pub fn function_description(name: &str) -> Option<String> {
     function_info(name).and_then(|f| f["description"].as_str().map(str::to_string))
 }
 
+/// The argument hint of a defined name that holds a LAMBDA (#6020): the name as defined and its
+/// declared parameters, separated as the formula locale separates arguments, so the hint draws
+/// them like a built-in function's. `None` when no visible defined name of the active workbook
+/// matches, or its formula is not a `LAMBDA(…)`.
+fn named_lambda_signature(app: &SheetApp, name: &str, locale: gridcraft_engine::formula::FormulaLocale) -> Option<String> {
+    let (defined, params) = app.session.active().and_then(|d| gridcraft_engine::cmd::formulas::lambda_parameters(&d.wb, name))?;
+    let sep = locale.list_separator();
+    Some(format!("{}({})", defined, params.join(&format!("{sep} "))))
+}
+
+#[cfg(test)]
+mod named_lambda_tests {
+    use super::*;
+    use gridcraft_engine::Session;
+
+    fn app_with(name: &str, refers_to: &str) -> SheetApp {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("formulas.defineName", json!({"name": name, "refersTo": refers_to})).unwrap();
+        SheetApp::new(s, Default::default())
+    }
+
+    /// #6020: calling a named LAMBDA hints its parameters like a built-in function's: the name as
+    /// defined, whatever case the formula typed, and the locale's separator between parameters.
+    #[test]
+    fn a_named_lambda_hints_its_parameters() {
+        let locale = gridcraft_engine::formula::FormulaLocale::default();
+        let sep = locale.list_separator();
+        let app = app_with("Double", "=LAMBDA(x, x + x)");
+        assert_eq!(named_lambda_signature(&app, "Double", locale), Some("Double(x)".to_string()));
+        assert_eq!(named_lambda_signature(&app, "DOUBLE", locale), Some("Double(x)".to_string()));
+        let app = app_with("TaxFree", "=LAMBDA(amount, rate, amount - amount * rate)");
+        assert_eq!(named_lambda_signature(&app, "TaxFree", locale), Some(format!("TaxFree(amount{sep} rate)")));
+        // A non-En locale separates with `;`: the formatter must follow the locale, not assume `,`.
+        assert_eq!(named_lambda_signature(&app, "TaxFree", gridcraft_engine::formula::FormulaLocale::Es), Some("TaxFree(amount; rate)".to_string()));
+        // Names that are not LAMBDAs, and names that are not defined, leave the built-in path alone.
+        let app = app_with("Plain", "=Sheet1!$A$1");
+        assert_eq!(named_lambda_signature(&app, "Plain", locale), None);
+        assert_eq!(named_lambda_signature(&app, "Missing", locale), None);
+        // A parameterless LAMBDA still hints: an empty argument list.
+        let app = app_with("Answer", "=LAMBDA(42)");
+        assert_eq!(named_lambda_signature(&app, "Answer", locale), Some("Answer()".to_string()));
+    }
+}
+
 #[cfg(test)]
 mod spill_tests {
     use super::*;
@@ -1460,7 +1505,8 @@ fn show_editor_suggestions(ui: &mut egui::Ui, suggestion: EditorSuggestion<'_>) 
                         ed.request_focus = true;
                     }
                 } else if let Some((name, arg)) = ed.current_function()
-                    && let Some(sig) = crate::formula_locale::signature(&name, ed.locale, language)
+                    // A built-in function's signature, or a defined name holding a LAMBDA (#6020).
+                    && let Some(sig) = crate::formula_locale::signature(&name, ed.locale, language).or_else(|| named_lambda_signature(app, &name, ed.locale))
                 {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
