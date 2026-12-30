@@ -240,7 +240,9 @@ fn page_setup_print_titles_prefill_change_clear_and_reject_independently() {
     assert_eq!(dialog.values["titleCols"], json!("A:B"));
 
     // Change only the rows; the columns, margins, order and print area stay.
-    assert_eq!(control(&mut h, "ui.dialog.set", json!({"field": "titleRows", "value": "2:3"}))["titleRows"], json!("2:3"));
+    let set = control(&mut h, "ui.dialog.set", json!({"field": "titleRows", "value": "2:3"}));
+    assert_eq!(set["ok"], json!(true));
+    assert_eq!(set["result"]["titleRows"], json!("2:3"));
     assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(true));
     let changed = print_settings(&h).clone();
     assert_eq!(changed.title_rows, Some((1, 2)));
