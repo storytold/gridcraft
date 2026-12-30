@@ -354,22 +354,26 @@ fn cut_after_insert(s: &Session, sheet: usize, e: &Edit) -> Result<Option<(Range
 fn keep_clipboard_after_insert(s: &mut Session, moved: Option<(RangeRef, RangeRef)>) {
     let uid = s.doc().map(|d| d.uid).ok();
     let Some(mut clip) = s.clipboard.clone() else { return };
-    let remapped = moved.is_some_and(|(range, selected)| range != clip.range || selected != clip.selected);
     if let Some((range, selected)) = moved {
         clip.range = range;
         clip.selected = selected;
     }
-    let moved_cut = remapped && clip.cut && Some(clip.doc_uid) == uid;
-    if clip.cut
-        && Some(clip.doc_uid) == uid
-        && let Ok(d) = s.doc()
-    {
+    let kept_cut = clip.cut && Some(clip.doc_uid) == uid;
+    if kept_cut && let Ok(d) = s.doc() {
         clip.wb = d.wb.clone();
     }
     s.clipboard = Some(clip);
-    if moved_cut {
-        // An enclosing group that rolls back restores the workbook to before the insertion, so
-        // the remapped cut would name unrelated cells: remember to cancel it on rollback.
+    if kept_cut {
+        // The refreshed snapshot can hold edits an open group made: a paste that reads it (for
+        // example into another workbook) depends on those groups, so a rollback discards the paste.
+        for group in s.groups.iter().filter(|group| Some(group.doc) == uid && group.workbook_edited) {
+            if !s.clipboard_groups.contains(&group.id) {
+                s.clipboard_groups.push(group.id);
+            }
+        }
+        // An enclosing group that rolls back restores the workbook to before the insertion, so the
+        // cut's remapped coordinates and its refreshed snapshot would name discarded cells: remember
+        // to cancel it on rollback.
         for group in s.groups.iter_mut().filter(|group| Some(group.doc) == uid) {
             group.remapped_cut = true;
         }

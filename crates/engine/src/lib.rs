@@ -173,8 +173,9 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
-    /// Whether an insertion with `keepClipboard` remapped this document's pending cut while the
-    /// group was open: rolling back restores the pre-insert workbook, so the cut is cancelled
+    /// Whether an insertion with `keepClipboard` remapped or re-snapshotted this document's
+    /// pending cut while the group was open: rolling back restores the pre-insert workbook, so
+    /// the cut is cancelled
     /// instead of naming unrelated cells.
     remapped_cut: bool,
 }
@@ -1014,6 +1015,9 @@ impl Session {
             }
         }
         let copy_captured = matches!(id, "edit.copy" | "edit.cut");
+        // A copy or cut with no range reads the selection: a group that moved the selection changed
+        // what it captured, so a rollback discards the copy and the pastes that consume it.
+        let default_range = copy_captured && params.get("range").is_none() && params.get("cell").is_none();
         let mut output_groups: Vec<u64> = if consumes_clipboard {
             self.clipboard_groups.clone()
         } else if copy_captured || is_external_output(id) || id == "range.move" {
@@ -1021,6 +1025,9 @@ impl Session {
                 .map(|doc| {
                     let mut groups: Vec<u64> = self.derived_groups.get(&doc).cloned().unwrap_or_default();
                     groups.extend(self.groups.iter().filter(|group| group.doc == doc && group.workbook_edited).map(|group| group.id));
+                    if default_range && let Some(d) = self.docs.iter().find(|d| d.uid == doc) {
+                        groups.extend(self.groups.iter().filter(|group| group.doc == doc && group.selection != d.selection).map(|group| group.id));
+                    }
                     groups.sort_unstable();
                     groups.dedup();
                     groups

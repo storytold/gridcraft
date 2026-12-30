@@ -356,7 +356,7 @@ fn resolve(path: &str, root: &Root) -> Result<PathBuf, String> {
     // counts: a device path can hide a share behind a parent step
     // (`\\.\C:\..\UNC\host\share` names `\\.\UNC\host\share` once it is absolute). A share the
     // roots explicitly authorize stays allowed.
-    if cfg!(windows) && unc_outside_roots(&absolute.to_string_lossy(), root) {
+    if cfg!(windows) && (unc_outside_roots(&absolute.to_string_lossy(), root) || links_outside_roots(&absolute, root)) {
         return Err(format!("automation path rejected: UNC paths outside the automation roots are not allowed: {path}"));
     }
     // The names below the nearest existing folder, last first.
@@ -439,6 +439,37 @@ fn normalized_unc(path: &str) -> String {
 /// roots do not authorize.
 fn unc_outside_roots(absolute: &str, root: &Root) -> bool {
     is_unc_path(absolute) && !under_unc_root(absolute, root)
+}
+
+/// Whether a symbolic link on the way to `absolute` names a remote share the roots do not
+/// authorize: `canonicalize` follows links, so a local link to a share would reach the network
+/// before the containment check could refuse it. Each link is read without following it, joined
+/// with its folder when relative, and a local target is walked in turn (a chain of links ends at
+/// the share it names).
+fn links_outside_roots(absolute: &Path, root: &Root) -> bool {
+    let mut at = absolute.to_path_buf();
+    for _ in 0..16 {
+        let mut next = None;
+        let mut prefix = PathBuf::new();
+        for part in at.components() {
+            prefix.push(part);
+            if let Ok(meta) = std::fs::symlink_metadata(&prefix)
+                && meta.file_type().is_symlink()
+                && let Ok(target) = std::fs::read_link(&prefix)
+            {
+                let spelled = unc_outside_roots(&target.to_string_lossy(), root);
+                let joined = if target.is_absolute() { target } else { prefix.parent().map(|p| p.join(&target)).unwrap_or(target) };
+                if spelled || unc_outside_roots(&joined.to_string_lossy(), root) {
+                    return true;
+                }
+                next = Some(joined);
+                break;
+            }
+        }
+        let Some(next) = next else { return false };
+        at = next;
+    }
+    false
 }
 
 /// Whether a UNC path lies under a root the operator authorized as a UNC share.
@@ -728,6 +759,30 @@ mod tests {
         };
         assert!(!unc_outside_roots(r"\\.\UNC\server\share\allowed\book.xlsx", &allowed), "an authorized share stays allowed");
         assert!(unc_outside_roots(r"\\.\UNC\server\share\other\book.xlsx", &allowed), "another share on the server is refused");
+    }
+
+    /// A local symbolic link can name a remote share while its own spelling passes the guard:
+    /// `canonicalize` would follow it and reach the share before the containment check.
+    #[test]
+    #[cfg(unix)]
+    fn a_link_to_a_unc_share_is_refused_before_canonicalize() {
+        let (base, _) = folders("linkunc");
+        let link = base.join("in/share");
+        std::os::unix::fs::symlink(r"\\server\share\book.xlsx", &link).unwrap();
+        let local = Root {
+            resolved: std::fs::canonicalize(base.join("in")).unwrap(),
+            shown: base.join("in"),
+            dir: cap_std::fs::Dir::open_ambient_dir(".", cap_std::ambient_authority()).unwrap(),
+        };
+        assert!(links_outside_roots(&link, &local), "the link names a share");
+        let allowed = Root {
+            resolved: PathBuf::from(r"\\server\share"),
+            shown: PathBuf::from(r"\\server\share"),
+            dir: cap_std::fs::Dir::open_ambient_dir(".", cap_std::ambient_authority()).unwrap(),
+        };
+        assert!(!links_outside_roots(&link, &allowed), "an authorized share stays allowed");
+        std::fs::write(base.join("in/plain.csv"), "x").unwrap();
+        assert!(!links_outside_roots(&base.join("in/plain.csv"), &local), "a plain local file is no link");
     }
 
     #[test]

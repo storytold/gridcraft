@@ -1565,6 +1565,44 @@ fn an_undo_then_copy_in_a_script_keeps_the_copy_on_replay() {
     assert_eq!(v(&replay, "C1"), Value::from("keep"), "the replay keeps the copy and pastes it");
 }
 
+/// An insertion that keeps a cut refreshes the cut's snapshot from the live workbook: a group
+/// rollback cancels the cut rather than leaving discarded cells in it, and the refreshed snapshot
+/// depends on the open group so pastes that read it become audit-only.
+#[test]
+fn a_kept_cut_refreshed_inside_a_group_is_cancelled_by_the_rollback() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "original"})).unwrap();
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    let group = s.group_begin("Edit").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "3:3", "keepClipboard": true})).unwrap();
+    assert!(!s.clipboard_groups.is_empty(), "the refreshed snapshot depends on the open group");
+    s.group_rollback(group).unwrap();
+    assert_eq!(v(&s, "A1"), Value::from("original"), "the rollback restores the workbook");
+    assert!(s.clipboard.is_none(), "the cut whose snapshot held discarded cells is cancelled");
+}
+
+/// A default-range copy reads the selection: a group that moved the selection makes the copy and
+/// the paste that consumes it depend on the group, so a rollback marks them audit-only.
+#[test]
+fn a_default_range_copy_after_a_selection_change_rolls_back_with_its_group() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "a"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "b"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    let group = s.group_begin("Select").unwrap();
+    s.execute("selection.set", json!({"range": "B1"})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.group_rollback(group).unwrap();
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::from("b"), "the live paste copies the cell selected inside the group");
+    let records = s.journal_records();
+    let copy = records.iter().find(|r| r["command"] == "edit.copy").expect("copy record");
+    assert_eq!(copy["replayable"], json!(false), "the copy depends on the rolled-back selection: {copy}");
+    let replay = replay_journal(&s);
+    assert_eq!(v(&replay, "C1"), Value::Empty, "the replayed paste is audit-only too");
+}
+
 /// The final selection Insert Cut Cells sets is a recorded step of its own: a later edit with no
 /// target writes the cell the live command selected on replay too.
 #[test]
