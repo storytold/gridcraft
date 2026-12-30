@@ -541,6 +541,9 @@ fn about_dialog_fits_inside_minimum_window_width() {
     assert!(about_tab.left() >= 0.0 && models_tab.right() <= 640.0, "About dialog stays inside 640pt window: {about_tab:?} {models_tab:?}");
     let window_rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("about"))).expect("About window rect");
     assert!(window_rect.width() <= 640.0, "About dialog width {} fits within 640pt", window_rect.width());
+    h.get_by_label("Contributors").click();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::ComboBox, "Sort").is_some(), "Contributors Sort picker exposes accessible name 'Sort'");
 }
 
 #[test]
@@ -665,6 +668,7 @@ fn enter_toggles_checkboxes_outside_dialogs() {
 #[test]
 fn long_picker_scrolls_selected_and_wrapped_rows_into_view() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
     let mut h = harness();
     let families = gridcraft_ui_egui::fonts::families();
     let first_font = families.first().expect("font catalog non-empty").clone();
@@ -688,8 +692,9 @@ fn long_picker_scrolls_selected_and_wrapped_rows_into_view() {
     h.key_press(Key::Enter);
     h.run_steps(5);
     let listbox_rect = h.get_by_role(Role::ListBox).rect();
-    let last_row = h.get_by_role_and_label(Role::Button, &last_font);
+    let last_row = h.get_by_role_and_label(Role::ListBoxOption, &last_font);
     assert!(last_row.is_focused(), "opening Font picker focuses selected last font {last_font:?}");
+    assert_eq!(last_row.accesskit_node().is_selected(), Some(true), "selected option exposes selected state");
     assert!(
         listbox_rect.contains(last_row.rect().center()),
         "selected last font is scrolled inside the popup clip: row={:?} list={listbox_rect:?}",
@@ -700,12 +705,29 @@ fn long_picker_scrolls_selected_and_wrapped_rows_into_view() {
     h.key_press(Key::ArrowDown);
     h.run_steps(5);
     let listbox_rect = h.get_by_role(Role::ListBox).rect();
-    let first_row = h.get_by_role_and_label(Role::Button, &first_font);
+    let first_row = h.get_by_role_and_label(Role::ListBoxOption, &first_font);
     assert!(first_row.is_focused(), "ArrowDown wraps to first font {first_font:?}");
+    assert_eq!(first_row.accesskit_node().is_selected(), Some(false), "unselected option exposes selected=false");
     assert!(
         listbox_rect.contains(first_row.rect().center()),
         "wrapped first font is scrolled inside the popup clip: row={:?} list={listbox_rect:?}",
         first_row.rect()
+    );
+
+    // Plain ArrowDown presses past the last visible row keep scrolling the focused row into view.
+    let target_idx = 12.min(families.len().saturating_sub(1));
+    let target_font = &families[target_idx];
+    for _ in 0..target_idx {
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+    }
+    let listbox_rect = h.get_by_role(Role::ListBox).rect();
+    let scrolled_row = h.get_by_role_and_label(Role::ListBoxOption, target_font);
+    assert!(scrolled_row.is_focused(), "plain ArrowDown moves focus to {target_font:?}");
+    assert!(
+        listbox_rect.contains(scrolled_row.rect().center()),
+        "plain ArrowDown past visible rows scrolls focused row {target_font:?} inside popup clip: row={:?} list={listbox_rect:?}",
+        scrolled_row.rect()
     );
 }
 
@@ -835,4 +857,200 @@ fn format_cells_number_tab_keeps_ok_and_cancel_reachable_in_420pt_window() {
     h.get_by_role_and_label(Role::Button, "   OK   ").click();
     h.run_steps(3);
     assert!(h.state().dialog.is_none(), "OK works in the 420pt-tall window");
+}
+
+#[test]
+fn enter_confirms_solver_solver_options_and_record_macro_from_checkboxes_and_radios() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+
+    // Solver Options: Enter on Require Bounds on Variables confirms OK and returns to Solver Parameters.
+    h.state_mut().open_dialog("solver", json!({"optionsView": true}));
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.title.as_str()), Some("Solver Options"));
+    h.get_by_role_and_label(Role::CheckBox, "Require Bounds on Variables").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.title.as_str()), Some("Solver Parameters"), "Enter on Solver Options checkbox confirms OK");
+
+    // Solver Parameters: Enter on Max/Min radio or Make Unconstrained Variables Non-Negative triggers Solve.
+    h.state_mut().session.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    h.state_mut().session.execute("cell.set", json!({"cell": "B1", "input": "=A1"})).unwrap();
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        d.values.insert("objective".into(), json!("B1"));
+        d.values.insert("variables".into(), json!("A1"));
+        d.values.insert("constraints".into(), json!(["A1 <= 5"]));
+    }
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Make Unconstrained Variables Non-Negative").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_ne!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("solver"), "Enter on Solver checkbox triggers Solve");
+    h.state_mut().dialog = None;
+    h.state_mut().message = None;
+    h.run_steps(2);
+
+    // Record Macro: Enter on Use Relative References starts recording.
+    h.state_mut().open_dialog("recordMacro", json!({}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, "Use Relative References").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "Enter on Record Macro checkbox confirms OK");
+    assert!(h.state().session.is_recording(), "Record Macro started recording");
+}
+
+#[test]
+fn enter_selects_radio_buttons_outside_dialogs_in_file_options() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    h.get_by_role_and_label(Role::Button, "File").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Options").click();
+    h.run_steps(4);
+
+    assert_eq!(h.state().session.active().unwrap().wb.calc.mode, gridcraft_engine::model::CalcMode::Automatic);
+    h.get_by_role_and_label(Role::RadioButton, "Manual").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().session.active().unwrap().wb.calc.mode,
+        gridcraft_engine::model::CalcMode::Manual,
+        "Enter on Manual radio in File › Options selects Manual"
+    );
+}
+
+#[test]
+fn format_cells_font_size_shows_shortest_f32_and_number_presets_scroll_on_tab() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    h.state_mut().open_dialog("formatCells", json!({}));
+    h.run_steps(4);
+
+    // Number tab: Tabbing through presets scrolls the last preset ("@") into view.
+    let win = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("formatCells"))).expect("Format Cells rect");
+    let first_preset = h.get_by_role_and_label(Role::Button, "0");
+    let first_top = first_preset.rect().top();
+    first_preset.focus();
+    h.run_steps(2);
+    let mut reached_at = false;
+    for _ in 0..24 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        if h.query_by_role_and_label(Role::Button, "@").is_some_and(|n| n.is_focused()) {
+            reached_at = true;
+            break;
+        }
+    }
+    assert!(reached_at, "Tab reaches '@' preset in Format Cells Number tab");
+    let at_rect = h.get_by_role_and_label(Role::Button, "@").rect();
+    assert!(
+        at_rect.top() >= first_top - 4.0 && at_rect.bottom() <= win.bottom(),
+        "'@' preset is scrolled into view inside Format Cells: at={at_rect:?} first_top={first_top} win={win:?}"
+    );
+
+    // Font tab: 11.1f32 displays cleanly as "11.1" without stray binary-float digits.
+    h.get_by_role_and_label(Role::Button, "Font").click();
+    h.run_steps(4);
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        d.values["style"]["font"]["size"] = json!(11.1_f32);
+    }
+    h.run_steps(4);
+    let size_field = h.get_by_role_and_label(Role::SpinButton, "Size");
+    let val = size_field.value().unwrap_or_default();
+    assert_eq!(val, "11.1", "Font size 11.1f32 displays cleanly without stray digits, got {val:?}");
+}
+
+#[test]
+fn command_journal_and_go_to_scroll_virtualized_rows_on_tab() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    for i in 1..=35 {
+        h.state_mut().session.execute("cell.set", json!({"cell": format!("A{i}"), "input": i.to_string()})).unwrap();
+    }
+    h.state_mut().open_dialog("journal", json!({}));
+    h.run_steps(4);
+
+    let initial_copies = h.query_all_by_role_and_label(Role::Button, "Copy").count();
+    assert!(initial_copies < 35, "Command Journal virtualizes rows (initially {initial_copies})");
+    h.query_all_by_role_and_label(Role::Button, "Copy").next().expect("first Copy button").focus();
+    h.run_steps(2);
+    let mut saw_older = false;
+    for _ in 0..80 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        if h.query_all_by_label_contains("\"A1\"").next().is_some() {
+            saw_older = true;
+            break;
+        }
+    }
+    assert!(saw_older, "Tab in Command Journal scrolls down to older entries (A1)");
+    h.state_mut().dialog = None;
+    h.run_steps(2);
+
+    // Go To with many named ranges: Tab scrolls past initially visible rows.
+    for i in 1..=30 {
+        h.state_mut().session.execute("formulas.defineName", json!({"name": format!("Name{i:02}"), "refersTo": format!("=Sheet1!$A${i}")})).unwrap();
+    }
+    h.state_mut().open_dialog("goTo", json!({}));
+    h.run_steps(4);
+    assert!(h.query_by_label("Name30").is_none(), "Name30 starts scrolled out of view in Go To");
+    h.get_by_label("Name01").focus();
+    h.run_steps(2);
+    let mut saw_last = false;
+    for _ in 0..45 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        if h.query_by_label("Name30").is_some() {
+            saw_last = true;
+            break;
+        }
+    }
+    assert!(saw_last, "Tab in Go To scrolls virtualized named ranges to Name30");
+}
+
+#[test]
+fn data_analysis_output_radio_enter_confirms_without_changing_choice() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    h.state_mut().session.execute("range.setValues", json!({"range": "A1:A4", "values": [[1], [2], [3], [4]]})).unwrap();
+    h.state_mut().open_dialog("analysisToolPak", json!({}));
+    h.run_steps(4);
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        d.values.insert("pick".into(), json!("descriptive"));
+    }
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "   OK   ").click();
+    h.run_steps(4);
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        d.values.insert("input".into(), json!("A1:A4"));
+        d.values.insert("outputTo".into(), json!("newSheet"));
+    }
+    h.run_steps(3);
+
+    // Focus the selected New Worksheet Ply radio, arrow to unselected Output Range:, and press Enter:
+    // Enter confirms with New Worksheet Ply still chosen rather than switching to Output Range:.
+    h.get_by_role_and_label(Role::RadioButton, "New Worksheet Ply:").focus();
+    h.run_steps(2);
+    h.key_press(Key::ArrowUp);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Output Range:").is_focused());
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["outputTo"], json!("newSheet"));
+    let sheets_before = h.state().session.active().unwrap().wb.sheets.len();
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "Enter confirms Data Analysis dialog");
+    assert_eq!(
+        h.state().session.active().unwrap().wb.sheets.len(),
+        sheets_before + 1,
+        "Enter kept New Worksheet Ply instead of switching to Output Range before confirming"
+    );
 }

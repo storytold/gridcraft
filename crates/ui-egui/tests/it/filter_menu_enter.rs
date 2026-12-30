@@ -128,3 +128,18 @@ fn select_all_checkbox_shows_mixed_state_when_partially_checked() {
     h.run_steps(2);
     assert_eq!(toggled(&h), Some(Toggled::True), "clicking mixed Select All checks every value");
 }
+
+#[test]
+fn escape_closes_column_filter_from_its_craft_controls() {
+    use egui::accesskit::Role;
+    for (role, label) in
+        [(Role::Button, "↑  Sort Ascending"), (Role::CheckBox, "(Select All)"), (Role::Button, "Clear Filter"), (Role::Button, "Apply")]
+    {
+        let mut h = filter_menu_open();
+        h.get_by_role_and_label(role, label).focus();
+        h.run_steps(2);
+        assert!(h.get_by_role_and_label(role, label).is_focused(), "{label} took focus");
+        key(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(h.state().grid.filter_menu.is_none(), "Escape closes the column filter menu when {label} has focus");
+    }
+}

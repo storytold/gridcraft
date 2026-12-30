@@ -796,3 +796,30 @@ fn enter_confirms_assign_action_and_format_control_without_breaking_space_or_mul
     let updated = control(&h, ids.slider);
     assert!(!updated.horizontal && updated.print == !was_print, "confirmed Format Control kept Space choices: {updated:?}");
 }
+
+#[test]
+fn enter_closing_format_control_error_does_not_reopen_the_error() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    let (mut h, ids) = fixture();
+
+    h.state_mut().open_dialog("formatControl", json!({"id": ids.slider}));
+    h.run_steps(6);
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        d.values.insert("link".into(), json!("not a cell!"));
+    }
+    h.run_steps(2);
+
+    // Focus Print object and press Enter: triggers OK, which fails and opens the error alert.
+    h.get_by_role_and_label(Role::CheckBox, "Print object").focus();
+    h.run_steps(2);
+    key(&mut h, Key::Enter);
+    assert!(h.state().message.is_some(), "invalid cell link opens the Format Control error message");
+    assert!(h.state().dialog.is_some(), "Format Control stays open behind the error message");
+
+    // Pressing Enter again dismisses the error alert and must NOT re-confirm OK / reopen the alert.
+    key(&mut h, Key::Enter);
+    assert!(h.state().message.is_none(), "Enter dismisses the Format Control error without reopening it");
+    assert!(h.state().dialog.is_some(), "Format Control remains open so the user can fix the link");
+}

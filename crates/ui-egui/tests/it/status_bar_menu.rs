@@ -39,19 +39,19 @@ fn right_click(h: &mut Harness, pos: Pos2) {
 #[test]
 fn right_clicking_the_status_bar_turns_on_minimum() {
     let mut h = harness();
-    assert!(h.query_by_label("Copy Sum: 12").is_some(), "Sum is on by default");
-    assert!(h.query_by_label("Copy Minimum: -1").is_none(), "Minimum is off by default");
+    assert!(h.query_by_label("Sum: 12, Copy").is_some(), "Sum is on by default");
+    assert!(h.query_by_label("Minimum: -1, Copy").is_none(), "Minimum is off by default");
     // An empty stretch of the 26-point status bar, between the mode text and the statistics.
     right_click(&mut h, pos2(300.0, 787.0));
     h.get_by_label("Minimum").click();
     h.run_steps(4);
     assert!(h.state().session.prefs.status_bar.minimum);
-    assert!(h.query_by_label("Copy Minimum: -1").is_some(), "the status bar shows the minimum of the selection");
+    assert!(h.query_by_label("Minimum: -1, Copy").is_some(), "the status bar shows the minimum of the selection");
 }
 
 #[test]
 fn right_clicking_the_status_bar_text_opens_the_menu() {
-    for text in ["Copy Sum: 12", "Ready"] {
+    for text in ["Sum: 12, Copy", "Ready"] {
         let mut h = harness();
         let pos = h.get_by_label(text).rect().center();
         right_click(&mut h, pos);
@@ -78,7 +78,7 @@ fn statistics_that_do_not_fit_stay_clear_of_the_mode_text() {
     );
     h.run_steps(4);
     let ready = h.get_by_label("Ready").rect();
-    for text in ["Copy Average: 4", "Copy Count: 3", "Copy Sum: 12"] {
+    for text in ["Average: 4, Copy", "Count: 3, Copy", "Sum: 12, Copy"] {
         if let Some(label) = h.query_by_label(text) {
             assert!(!label.rect().intersects(ready), "{text:?} overlaps the mode text: {:?} vs {ready:?}", label.rect());
         }
@@ -90,7 +90,7 @@ fn statistics_that_do_not_fit_stay_clear_of_the_mode_text() {
 /// one more label would only just fit (#4187).
 #[test]
 fn all_six_statistics_clear_the_mode_text_at_boundary_widths() {
-    let all = ["Copy Average: 4", "Copy Count: 3", "Copy Numerical Count: 3", "Copy Minimum: -1", "Copy Maximum: 9", "Copy Sum: 12"];
+    let all = ["Average: 4, Copy", "Count: 3, Copy", "Numerical Count: 3, Copy", "Minimum: -1, Copy", "Maximum: 9, Copy", "Sum: 12, Copy"];
     let mut drawn_total = 0;
     for width in (800..=920).step_by(4).chain([1200]) {
         let mut session = Session::new();
@@ -129,16 +129,16 @@ fn status_bar_zoom_and_statistics_are_focusable_and_menu_checkboxes_work_with_ke
     use egui::{Key, accesskit::Role};
     let mut h = harness();
 
-    // Status bar zoom and statistics expose descriptive button names and accept keyboard focus.
-    let sum = h.get_by_role_and_label(Role::Button, "Copy Sum: 12");
+    // Status bar zoom and statistics expose descriptive names starting with their visible text.
+    let sum = h.get_by_role_and_label(Role::Button, "Sum: 12, Copy");
     sum.focus();
     h.run_steps(2);
-    assert!(h.get_by_role_and_label(Role::Button, "Copy Sum: 12").is_focused(), "status bar statistic can take keyboard focus");
+    assert!(h.get_by_role_and_label(Role::Button, "Sum: 12, Copy").is_focused(), "status bar statistic can take keyboard focus");
 
-    let zoom = h.get_by_role_and_label(Role::Button, "Zoom, 100%");
+    let zoom = h.get_by_role_and_label(Role::Button, "100%, Zoom");
     zoom.focus();
     h.run_steps(2);
-    assert!(h.get_by_role_and_label(Role::Button, "Zoom, 100%").is_focused(), "status bar zoom percentage can take keyboard focus");
+    assert!(h.get_by_role_and_label(Role::Button, "100%, Zoom").is_focused(), "status bar zoom percentage can take keyboard focus");
     h.key_press(Key::Enter);
     h.run_steps(3);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("zoom"), "Enter on focused Zoom button opens Zoom dialog");
@@ -161,4 +161,41 @@ fn status_bar_zoom_and_statistics_are_focusable_and_menu_checkboxes_work_with_ke
     h.key_press(Key::Space);
     h.run_steps(3);
     assert!(h.state().session.prefs.status_bar.minimum, "Space toggles Minimum inside the status bar menu");
+}
+
+#[test]
+fn status_bar_context_menu_opens_from_keyboard_and_view_buttons_expose_names_and_state() {
+    use egui::{
+        Key,
+        accesskit::{Role, Toggled},
+    };
+    use egui_kittest::kittest::NodeT;
+
+    for (key, mods) in [(Key::Menu, Modifiers::NONE), (Key::F10, Modifiers::SHIFT)] {
+        let mut h = harness();
+        h.get_by_role_and_label(Role::Button, "Sum: 12, Copy").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(mods, key);
+        h.run_steps(4);
+        assert!(h.query_by_label("Numerical Count").is_some(), "{mods:?}+{key:?} opens status bar statistics menu");
+        assert!(h.state().grid.context_menu.is_none(), "{mods:?}+{key:?} on status bar does not open cell context menu");
+    }
+
+    let mut h = harness();
+    let toggled = |h: &Harness, label: &str| h.get_by_role_and_label(Role::Button, label).accesskit_node().toggled();
+    assert_eq!(toggled(&h, "Normal"), Some(Toggled::True), "Normal starts active");
+    assert_eq!(toggled(&h, "Page Layout"), Some(Toggled::False));
+    assert_eq!(toggled(&h, "Page Break Preview"), Some(Toggled::False));
+
+    h.get_by_role_and_label(Role::Button, "Page Layout").click();
+    h.run_steps(3);
+    assert_eq!(toggled(&h, "Normal"), Some(Toggled::False));
+    assert_eq!(toggled(&h, "Page Layout"), Some(Toggled::True), "Page Layout exposes selected state after click");
+    assert_eq!(toggled(&h, "Page Break Preview"), Some(Toggled::False));
+
+    h.get_by_role_and_label(Role::Button, "Page Break Preview").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(toggled(&h, "Page Break Preview"), Some(Toggled::True), "Page Break Preview activates via keyboard");
 }

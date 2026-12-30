@@ -78,10 +78,87 @@ pub(crate) fn environment(dark: bool) -> RootEnv {
 
 #[cfg(test)]
 mod tests {
-    use craft_theme::{
-        Appearance, Contrast, Mode, Size, TextSize, contrast_ratio,
-        variant::{Emphasis, Tone, VariantLook},
-    };
+    use craft_theme::{Rgba, contrast_ratio};
+
+    fn collect_painted(shape: &egui::Shape, btn_rect: egui::Rect, fills: &mut Vec<egui::Color32>, text_colors: &mut Vec<egui::Color32>) {
+        match shape {
+            egui::Shape::Rect(rect) => {
+                if rect.fill != egui::Color32::TRANSPARENT
+                    && rect.rect.intersects(btn_rect)
+                    && rect.rect.width() >= btn_rect.width() - 4.0
+                    && rect.rect.height() >= btn_rect.height() - 4.0
+                {
+                    fills.push(rect.fill);
+                }
+            }
+            egui::Shape::Text(text) => {
+                if text.galley.job.text.contains("OK") {
+                    let color = text
+                        .override_text_color
+                        .or_else(|| text.galley.job.sections.first().map(|s| s.format.color))
+                        .map(|c| if c == egui::Color32::PLACEHOLDER { text.fallback_color } else { c });
+                    if let Some(c) = color {
+                        text_colors.push(c);
+                    }
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    collect_painted(child, btn_rect, fills, text_colors);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn blend_over(fg: egui::Color32, bg: egui::Color32) -> egui::Color32 {
+        let a = fg.a() as f32 / 255.0;
+        let inv = 1.0 - a;
+        egui::Color32::from_rgb(
+            (fg.r() as f32 * a + bg.r() as f32 * inv).round() as u8,
+            (fg.g() as f32 * a + bg.g() as f32 * inv).round() as u8,
+            (fg.b() as f32 * a + bg.b() as f32 * inv).round() as u8,
+        )
+    }
+
+    fn render_primary_ok(dark: bool, hovered: bool, pressed: bool) -> (egui::Color32, egui::Color32) {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let env = super::environment(dark);
+        let mut rect = egui::Rect::NOTHING;
+        let mut out = egui::FullOutput::default();
+        for step in 0..4 {
+            craft_ui::runtime::frame::set_input(&ctx, craft_ui::runtime::frame::FrameInput::new(env.clone()));
+            let mut input = egui::RawInput::default();
+            if step >= 1 && (hovered || pressed) {
+                let pos = rect.center();
+                input.events.push(egui::Event::PointerMoved(pos));
+                if pressed && step == 2 {
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            out.textures_delta.clear();
+            out = ctx.run_ui(input, |ui| {
+                rect = ui.add(crate::controls::Action::primary("   OK   ")).rect;
+            });
+        }
+        out.textures_delta.clear();
+        let mut fills = Vec::new();
+        let mut text_colors = Vec::new();
+        for clipped in &out.shapes {
+            collect_painted(&clipped.shape, rect, &mut fills, &mut text_colors);
+        }
+        let base_bg = if dark { crate::theme::Tokens::dark().window } else { crate::theme::Tokens::light().window };
+        let bg = fills.into_iter().fold(base_bg, |acc, layer| blend_over(layer, acc));
+        let fg = text_colors.into_iter().last().expect("rendered primary OK button paints OK text");
+        let fg = blend_over(fg, bg);
+        (fg, bg)
+    }
 
     #[test]
     fn the_sheet_control_sizes_load() {
@@ -90,23 +167,16 @@ mod tests {
 
     #[test]
     fn primary_button_keeps_readable_contrast_in_every_state_and_theme() {
-        for (dark, mode) in [(false, Mode::Light), (true, Mode::Dark)] {
-            let theme = super::theme_def(dark).expect("GridCraft library theme");
-            let appearance =
-                Appearance { mode, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::default(), reduced_motion: false };
-            let resolved = craft_theme::resolve(&theme, appearance, None);
-            let look = VariantLook::of(Emphasis::Solid, Tone::Accent, &resolved.tokens);
-            for (state, fg, bg) in [
-                ("rest", look.text.rest, look.fill.rest),
-                ("hover", look.text.hover, look.fill.hover),
-                ("pressed", look.text.pressed, look.fill.pressed),
-                ("disabled", look.text.disabled, look.fill.disabled),
-            ] {
-                let ratio = contrast_ratio(fg, bg);
-                assert!(ratio >= 4.5, "dark={dark} {state}: contrast {ratio:.2} < 4.5 (fg={fg:?}, bg={bg:?})");
+        for dark in [false, true] {
+            let (rest_fg, rest_bg) = render_primary_ok(dark, false, false);
+            let (hover_fg, hover_bg) = render_primary_ok(dark, true, false);
+            let (pressed_fg, pressed_bg) = render_primary_ok(dark, true, true);
+            for (state, fg, bg) in [("rest", rest_fg, rest_bg), ("hover", hover_fg, hover_bg), ("pressed", pressed_fg, pressed_bg)] {
+                let ratio = contrast_ratio(Rgba(fg.to_srgba_unmultiplied()), Rgba(bg.to_srgba_unmultiplied()));
+                assert!(ratio >= 4.5, "dark={dark} {state}: painted OK button contrast {ratio:.2} < 4.5 (fg={fg:?}, bg={bg:?})");
             }
-            assert_ne!(look.fill.hover, look.fill.rest, "dark={dark}: hover fill differs from rest");
-            assert_ne!(look.fill.pressed, look.fill.rest, "dark={dark}: pressed fill differs from rest");
+            assert_ne!(hover_bg, rest_bg, "dark={dark}: painted OK hover fill differs from rest ({hover_bg:?} vs {rest_bg:?})");
+            assert_ne!(pressed_bg, rest_bg, "dark={dark}: painted OK pressed fill differs from rest ({pressed_bg:?} vs {rest_bg:?})");
         }
     }
 }

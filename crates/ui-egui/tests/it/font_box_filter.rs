@@ -87,3 +87,20 @@ fn home_font_and_number_format_boxes_expose_fixed_translated_names_and_values() 
         assert_eq!(num_box.value().as_deref(), Some(lang.tr("General")), "{lang:?}: Number Format box value");
     }
 }
+
+#[test]
+fn font_list_arrow_down_keeps_filter_focus_and_text_when_continuing_to_type() {
+    let mut h = harness();
+    let before = text_inputs(&h);
+    h.get_by_role_and_label(Role::ComboBox, "Font").click();
+    h.run_steps(4);
+
+    let filter_rect = text_inputs(&h).into_iter().find(|r| !before.contains(r)).expect("open Font filter input");
+    type_text(&mut h, "Ca");
+    key(&mut h, Key::ArrowDown);
+    type_text(&mut h, "l");
+
+    let filter = h.get_all_by_role(Role::TextInput).find(|n| n.rect() == filter_rect).expect("Font filter input");
+    assert_eq!(filter.value().as_deref(), Some("Cal"), "typing 'l' after ArrowDown appends to 'Ca' instead of replacing it");
+    assert!(filter.is_focused(), "Font filter box keeps keyboard focus across ArrowDown");
+}

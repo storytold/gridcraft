@@ -264,3 +264,137 @@ fn new_formatting_rule_wraps_long_french_choice_inside_narrow_window() {
     assert!(formula_rect.right() <= window.right() + 1.0, "long French choice stays within dialog: {formula_rect:?} vs {window:?}");
     assert!(formula_rect.height() > 28.0, "long French choice wraps onto multiple lines instead of widening dialog: {formula_rect:?}");
 }
+
+#[test]
+fn manage_rules_shift_tab_focuses_last_control_and_tab_scrolls_past_visible_rows() {
+    use egui::{Key, accesskit::Role};
+    let mut h = harness_with_rules(40);
+    let initial_max = visible_rows(&h).iter().map(|r| r.0).max().expect("visible rules");
+
+    // Shift+Tab with nothing focused lands on the last visible control (a bottom Delete button),
+    // not the first rule's button.
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(3);
+    let focused_shift = h.query_all_by(|n| n.is_focused()).next().expect("Shift+Tab focuses a control in Manage Rules");
+    let window = dialog(&h);
+    assert!(window.contains_rect(focused_shift.rect()), "Shift+Tab lands inside Manage Rules");
+    let first_row_top = visible_rows(&h).first().unwrap().1.top();
+    assert!(
+        focused_shift.rect().top() > first_row_top + 40.0,
+        "Shift+Tab lands near the bottom (last stop), not the first row: focused={:?} first_row_top={first_row_top}",
+        focused_shift.rect()
+    );
+
+    // Tabbing from the first row's ▲ button scrolls virtualized rows into view past `initial_max`.
+    h.query_all_by_role_and_label(Role::Button, "▲")
+        .find(|n| window.contains_rect(n.rect()) && (n.rect().top() - first_row_top).abs() < 24.0)
+        .expect("first rule ▲ button")
+        .focus();
+    h.run_steps(2);
+    let mut max_seen = initial_max;
+    for _ in 0..(initial_max * 4 + 12) {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        if let Some(m) = visible_rows(&h).iter().map(|r| r.0).max() {
+            max_seen = max_seen.max(m);
+            if max_seen > initial_max {
+                break;
+            }
+        }
+    }
+    assert!(max_seen > initial_max, "Tab scrolled Manage Rules past initial row {initial_max}, max seen={max_seen}");
+}
+
+#[test]
+fn color_scale_tiny_number_shows_exponent_color_popup_keeps_enter_escape_and_pickers_are_named() {
+    use egui::{Key, accesskit::Role};
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut h = crate::common::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+    h.state_mut().open_dialog("newFormattingRule", json!({}));
+    h.run_steps(4);
+
+    // Named pickers expose descriptive accessible names instead of duplicating their values.
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Format style").is_some(), "Format style picker is named");
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Minimum type").is_some(), "Minimum type picker is named");
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Midpoint type").is_some(), "Midpoint type picker is named");
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Maximum type").is_some(), "Maximum type picker is named");
+
+    // Set stop 0 to Number with 1e-13: displays with scientific notation rather than rounding to "0".
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        let stops = d.values.get_mut("stops").and_then(|v| v.as_array_mut()).unwrap();
+        stops[0]["type"] = json!("num");
+        stops[0]["value"] = json!(100.0);
+    }
+    h.run_steps(4);
+    let field = h.query_all_by_role(Role::TextInput).find(|n| n.value().as_deref() == Some("100")).expect("Minimum value field");
+    field.focus();
+    h.run_steps(2);
+    h.input_mut().events.extend([
+        Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Text("1e-13".into()),
+    ]);
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    let stored = h.state().dialog.as_ref().unwrap().values["stops"][0]["value"].as_f64().expect("stored 1e-13");
+    assert!((stored - 1e-13).abs() < 1e-18, "stored 1e-13 accurately, got {stored}");
+    let shown_vals: Vec<String> = h.query_all_by_role(Role::TextInput).filter_map(|n| n.value()).collect();
+    assert!(shown_vals.iter().any(|v| v.eq_ignore_ascii_case("1e-13")), "1e-13 displays with an exponent instead of '0': {shown_vals:?}");
+
+    // Open a color scale stop's color popup: Enter in R keeps the outer dialog open, and Escape
+    // closes only the color popup without closing New Formatting Rule.
+    let color_btn = h
+        .query_all_by_label_contains("Click to edit color")
+        .next()
+        .or_else(|| {
+            // Fallback: color swatch button to the right of Minimum value field in the dialog.
+            let win = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("newFormattingRule"))).unwrap();
+            let min_picker = h.get_by_role_and_label(Role::ComboBox, "Minimum type").rect();
+            h.query_all_by(move |n| {
+                let Some(b) = n.bounding_box() else { return false };
+                let r = Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32));
+                win.contains_rect(r)
+                    && r.left() > min_picker.right() + 40.0
+                    && (r.center().y - min_picker.center().y).abs() < 12.0
+                    && r.width() <= 60.0
+            })
+            .last()
+        })
+        .expect("color scale stop swatch button");
+    color_btn.click();
+    h.run_steps(4);
+    assert!(egui::Popup::is_any_open(&h.ctx), "clicking color stop opens the color popup");
+
+    let r_box = h.query_all_by(|n| n.value().as_deref().is_some_and(|v| v.starts_with("R "))).next().expect("color popup R box");
+    r_box.focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_some(), "Enter inside the color popup R box must not confirm/close New Formatting Rule");
+
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!egui::Popup::is_any_open(&h.ctx), "Escape closes the color popup");
+    assert!(h.state().dialog.is_some(), "Escape on the color popup keeps New Formatting Rule open");
+
+    // Switch to formula rule type and verify Preset picker has a descriptive accessible name.
+    h.get_by_label("Use a formula to determine which cells to format").click();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Preset").is_some(), "Preset picker is named");
+}

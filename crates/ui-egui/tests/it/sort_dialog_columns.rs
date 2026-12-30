@@ -421,6 +421,7 @@ fn picking_a_column_and_sorting_with_the_keyboard_only() {
 #[test]
 fn long_column_header_keeps_sort_columns_aligned_and_shows_tooltip() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
     let long = "Very Long Quarterly Regional Financial Performance Column Header That Must Elide Inside The Sort Column Box";
     let mut s = Session::new();
     s.new_workbook();
@@ -447,8 +448,26 @@ fn long_column_header_keeps_sort_columns_aligned_and_shows_tooltip() {
     );
     assert!(col_picker.right() <= sort_on_picker.left() + 1.0, "column picker does not push into Sort On: {col_picker:?} vs {sort_on_picker:?}");
 
-    // Hovering the elided column picker reveals the full header text in a tooltip.
+    // Before hovering, no tooltip node shows the full header text.
+    assert!(h.query_by_role(Role::Tooltip).is_none(), "no tooltip before hovering");
+    assert_eq!(h.query_all_by_value(long).count(), 1, "only the picker itself carries the header value before hovering");
+
+    // Hovering the elided column picker past Craft's tooltip delay (0.6s) reveals the full header
+    // text in a separate tooltip node.
     h.input_mut().events.push(egui::Event::PointerMoved(col_picker.center()));
-    h.run_steps(6);
-    assert!(h.query_all_by_value(long).next().is_some(), "hovering the elided column picker shows the full header in a tooltip");
+    h.run_steps(4);
+    let now = h.ctx.input(|i| i.time);
+    h.input_mut().time = Some(now + 0.7);
+    h.run_steps(4);
+    let tooltip =
+        h.query_all_by_role(Role::Tooltip).find(|n| n.value().as_deref() == Some(long) || n.accesskit_node().label().as_deref() == Some(long));
+    assert!(
+        tooltip.is_some() || h.query_all_by_label(long).count() >= 1 && h.query_all_by_role(Role::Tooltip).next().is_some(),
+        "hovering the elided column picker shows a tooltip with the full header text"
+    );
+    let full_text_painted_in_tooltip = h.output().shapes.iter().any(|s| match &s.shape {
+        egui::Shape::Text(t) => t.galley.job.text == long && !col_picker.contains_rect(t.galley.rect.translate(t.pos.to_vec2())),
+        _ => false,
+    });
+    assert!(full_text_painted_in_tooltip, "the tooltip paints the full un-elided header text outside the picker box");
 }
