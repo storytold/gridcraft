@@ -167,6 +167,9 @@ struct OpenGroup {
     /// Enclosing groups' replay flags when this group began: rolling this group back discards the
     /// replayable records it wrote, so their flags return to what they were.
     enclosing_replay: Vec<(u64, bool)>,
+    /// The document's replayable-record count when the group began: a rollback discards the
+    /// replayable records it wrote, so an enclosing wrapper does not count them.
+    replay_seq: u64,
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
@@ -323,6 +326,10 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+    /// How many replayable journal records applied a change to this document. A wrapper's history
+    /// entry compares it before and after its command: a nested Undo that shrinks the undo stack
+    /// below the command's start still counts the replayable records its script applied.
+    pub replay_seq: u64,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -474,6 +481,7 @@ impl DocState {
             edits: None,
             go_to_recent: vec![],
             distinct_disclosed: vec![],
+            replay_seq: 0,
         }
     }
     pub fn is_dirty(&self) -> bool {
@@ -719,6 +727,10 @@ pub struct Session {
     /// Replay requirements carried onto every journal record a compound command's nested steps
     /// write: Insert Copied Cells' insertion, paste and source deletion share one replay unit.
     carried_journal_requires: Vec<String>,
+    /// The clipboard's source groups carried onto those same nested records, as the paste itself
+    /// carries them: while a source group is open they stay pending, and its rollback discards
+    /// the insertion with the paste.
+    carried_journal_groups: Vec<u64>,
     /// Per document, group ids whose state arrived through pasted content.
     derived_groups: std::collections::BTreeMap<u64, Vec<u64>>,
     /// Group ids that have already rolled back (ids are never reused).
@@ -1017,6 +1029,13 @@ impl Session {
             output_groups.sort_unstable();
             output_groups.dedup();
         }
+        // A compound paste's nested records depend on the copy's source groups as the paste
+        // does: while a source group is open they stay pending, and its rollback discards them.
+        for group in &self.carried_journal_groups {
+            if !output_groups.contains(group) {
+                output_groups.push(*group);
+            }
+        }
         // An Undo that consumes a non-replayable history entry is itself not replayable.
         if matches!(id, "edit.undo" | "edit.redo") && history_before && !requires.iter().any(|r| r == "history") {
             requires.push("history".to_string());
@@ -1061,6 +1080,9 @@ impl Session {
         if replay_applied && let Some(doc) = doc_uid {
             for group in self.groups.iter_mut().filter(|group| group.doc == doc) {
                 group.replay_applied = true;
+            }
+            if let Some(d) = self.docs.iter_mut().find(|d| d.uid == doc) {
+                d.replay_seq = d.replay_seq.saturating_add(1);
             }
         }
         self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_groups);
@@ -1246,6 +1268,10 @@ impl Session {
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
+        // The document's replayable-record count before the command: a wrapper's history entry
+        // counts the nested replayable records its command applied from this, so a nested Undo
+        // that shrinks the undo stack below the command's start still counts.
+        let replay_seq_before = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| d.replay_seq));
         // A command that panics leaves the history as it found it: the steps commands nested in it
         // made or undid, and the redo history they cleared, come back. A length is not enough,
         // because a nested `edit.undo` removes entries. A query runs nothing that changes the
@@ -1423,13 +1449,13 @@ impl Session {
                     }
                     // Replayable nested records a group opened by this command wrote stay in the
                     // replayed workbook even when the wrapper's own record is skipped.
-                    replay_applied |= d.undo.get(len..).is_some_and(|entries| entries.iter().any(|entry| entry.replay_applied));
                     d.undo.truncate(len);
-                } else if let Some((_, len)) = start {
-                    // A wrapper that runs commands without an undo group (`automate.runScript`)
-                    // leaves their steps beneath its own: replayable nested records stay in the
-                    // replayed workbook even when the wrapper's own record is skipped.
-                    replay_applied |= d.undo.get(len..).is_some_and(|entries| entries.iter().any(|entry| entry.replay_applied));
+                }
+                // A wrapper that runs commands without an undo group (`automate.runScript`) leaves
+                // their steps beneath its own: replayable nested records stay in the replayed
+                // workbook even when the wrapper's own record is skipped.
+                if let Some(before) = replay_seq_before {
+                    replay_applied |= d.replay_seq != before;
                 }
                 push_entry(&mut d.undo, label, wb, &d.wb, sel, deps_before.clone(), replay_applied);
                 d.redo.clear();
@@ -1493,6 +1519,7 @@ impl Session {
             history_unsafe: self.history_unsafe.contains(&d.uid),
             replay_applied: false,
             enclosing_replay: self.groups.iter().filter(|group| group.doc == d.uid).map(|group| (group.id, group.replay_applied)).collect(),
+            replay_seq: d.replay_seq,
             workbook_edited: false,
             id: self.next_group,
             doc: d.uid,
@@ -1750,6 +1777,7 @@ impl Session {
         d.selection = g.selection;
         d.undo.truncate(g.start);
         d.redo = g.redo;
+        d.replay_seq = g.replay_seq;
         d.revision += 1;
         // The steps recorded while the group was open go with their edits (all of them when the
         // recording started inside the group).

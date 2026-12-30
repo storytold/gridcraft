@@ -683,8 +683,10 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     // A copy that could not be replayed makes every nested record audit-only, so replay never
     // applies the deletion without the paste or the insertion without either.
     let carried = std::mem::replace(&mut s.carried_journal_requires, provenance.2.clone());
+    let carried_groups = std::mem::replace(&mut s.carried_journal_groups, provenance.0.clone());
     let result = insert_copied_steps(s, &clip, sheet, at, shift, cut);
     s.carried_journal_requires = carried;
+    s.carried_journal_groups = carried_groups;
     match result {
         Ok((final_range, out)) => {
             s.group_end(group)?;
@@ -705,14 +707,7 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     }
 }
 
-fn insert_copied_steps(
-    s: &mut Session,
-    clip: &crate::Clipboard,
-    sheet: usize,
-    at: CellRef,
-    shift: &str,
-    cut: bool,
-) -> Result<(RangeRef, Json)> {
+fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, at: CellRef, shift: &str, cut: bool) -> Result<(RangeRef, Json)> {
     let sel = clip.selected;
     let rows = sel.is_full_rows();
     let cols = sel.is_full_cols();

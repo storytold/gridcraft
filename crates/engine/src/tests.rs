@@ -1234,6 +1234,29 @@ fn a_cut_pastes_requirement_covers_the_insertion_and_source_deletion() {
     }
 }
 
+/// A copy whose group rolled back cannot replay its paste; the compound paste's insertion must
+/// not replay without it either, so every nested record inherits the copy's discarded source.
+#[test]
+fn a_discarded_copy_marks_every_nested_record_of_the_compound_paste() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3]]})).unwrap();
+    let source = s.group_begin("Source").unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "inside"})).unwrap();
+    s.execute("edit.copy", json!({"range": "1:1"})).unwrap();
+    s.group_rollback(source).unwrap();
+    let start = s.journal.len();
+    s.execute("home.insertCopiedCells", json!({"at": "A5"})).unwrap();
+    let records = s.journal_records();
+    for command in ["home.insertRows", "edit.pasteSpecial"] {
+        let record = records[start..].iter().find(|r| r["command"] == command).unwrap_or_else(|| panic!("missing {command}"));
+        assert_eq!(record["replayable"], json!(false), "{command} must not replay without the other: {record}");
+        assert!(
+            record.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+            "{command} must inherit the copy's discarded source: {record}"
+        );
+    }
+}
+
 /// Replays a session's journal into a fresh session, the way a consumer would: the audit-only
 /// entries are skipped and the rest run in order.
 fn replay_journal(source: &Session) -> Session {

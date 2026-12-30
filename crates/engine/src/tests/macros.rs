@@ -3383,6 +3383,75 @@ fn debugger_model_edits_commit_status_and_replay_after_keep() {
     assert_eq!(live["value"], replayed["value"], "replay applies the committed debugger edit: {live} vs {replayed}");
 }
 
+/// A stored script whose only step is a nested Undo still counts as replay-applied: replay runs
+/// the nested Undo, so undoing the script keeps the history unsafe and a later export audit-only.
+#[test]
+fn undoing_a_script_that_only_runs_an_undo_keeps_the_history_unsafe_flag() {
+    let dir = std::env::temp_dir().join(format!("gc-export-script-undo-only-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    // The script is stored before the edit it undoes, so its nested Undo pops the cell edit (not
+    // the script's own creation).
+    s.execute("automate.newScript", json!({"name": "Undo", "commands": [{"command": "edit.undo"}]})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "keep"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Undo"})).unwrap();
+    assert!(v(&s, "A1").is_empty(), "the script undid the cell edit");
+    assert!(
+        s.doc().unwrap().undo.last().is_some_and(|entry| entry.replay_applied),
+        "the script's step replays its nested undo: {:?}",
+        undo_labels(&s)
+    );
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1").display(), "keep");
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(false), "undoing the script leaves its nested undo in replay: {export}");
+    assert!(
+        export.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "the export follows the still-unsafe history: {export}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stored script that undoes and then edits returns the undo stack to its starting length; its
+/// wrapper step still counts the replayable nested records, so undoing it keeps the history unsafe.
+#[test]
+fn undoing_a_script_that_undoes_then_edits_keeps_the_history_unsafe_flag() {
+    let dir = std::env::temp_dir().join(format!("gc-export-script-undo-edit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    s.execute(
+        "automate.newScript",
+        json!({"name": "Undo then edit", "commands": [
+            {"command": "edit.undo"},
+            {"command": "cell.set", "params": {"cell": "A1", "input": "changed"}}
+        ]}),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "keep"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Undo then edit"})).unwrap();
+    assert_eq!(v(&s, "A1").display(), "changed");
+    assert!(
+        s.doc().unwrap().undo.last().is_some_and(|entry| entry.replay_applied),
+        "the script's step replays its nested records: {:?}",
+        undo_labels(&s)
+    );
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1").display(), "keep");
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(false), "undoing the script leaves its nested records in replay: {export}");
+    assert!(
+        export.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "the export follows the still-unsafe history: {export}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Undoing an automation script keeps the history unsafe: the script runs its steps without an
 /// undo group, and its wrapper's history entry carries the nested replay flag so replay's skipped
 /// Undo still leaves the nested edit applied.
