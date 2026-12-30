@@ -470,12 +470,20 @@ pub(crate) fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
 /// [`relationship_key`] for a key that is already normalized-except-for-variant.
 pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
     match key {
-        ScalarKey::Integer(number) if number.unsigned_abs() <= (1 << 53) => ScalarKey::Decimal(order_bits(*number as f64)),
-        ScalarKey::Currency(number) if number.unsigned_abs() <= (1 << 53) => {
+        ScalarKey::Integer(number) => {
+            // An integer that a float holds exactly joins the same key as the equal decimal.
+            let as_float = *number as f64;
+            if as_float as i64 == *number { ScalarKey::Decimal(order_bits(as_float)) } else { key.clone() }
+        }
+        ScalarKey::Currency(number) => {
             let major = *number as f64 / 10_000.0;
-            // The division must land back on the stored amount. Past roughly 2^49 hundredths it
-            // rounds, and two distinct currencies would then share one key.
-            if (major * 10_000.0).round() as i64 == *number { ScalarKey::Decimal(order_bits(major)) } else { key.clone() }
+            // The division must land back on the stored amount, and the major unit must be an
+            // exact float, or two distinct currencies would then share one key.
+            if major.fract() == 0.0 && (major as i64) as f64 == major && (major * 10_000.0).round() as i64 == *number {
+                ScalarKey::Decimal(order_bits(major))
+            } else {
+                key.clone()
+            }
         }
         // A NaN serial has no ordering and never joins, so it keeps its own variant instead of
         // folding onto a `Decimal` NaN with the same bits.

@@ -785,10 +785,17 @@ fn power_pivot_marked_date_column(d: &Dialog, table: &str) -> Option<String> {
 }
 
 fn power_pivot_is_date_type(data_type: &str) -> bool {
-    data_type.trim().eq_ignore_ascii_case("datetime") || data_type.trim().eq_ignore_ascii_case("date")
+    // The engine normalizes the declared type the same way (`Date/Time` is `datetime`).
+    let key: String = data_type.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    key == "datetime" || key == "date"
 }
 
 fn power_pivot_is_numeric_type(data_type: &str) -> bool {
+    // A column without a declared type carries numbers as often as text: the engine decides by
+    // its values, so the window lets the engine have the last word.
+    if data_type.trim().is_empty() {
+        return true;
+    }
     [
         "int64",
         "double",
@@ -2333,7 +2340,7 @@ fn power_pivot_selected_column_type(d: &Dialog) -> String {
         .and_then(|columns| columns.iter().find(|entry| entry.get("name").and_then(Json::as_str) == Some(column)))
         .and_then(|entry| entry.get("type"))
         .and_then(Json::as_str)
-        .unwrap_or("Text")
+        .unwrap_or("")
         .to_string()
 }
 

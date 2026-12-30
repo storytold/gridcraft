@@ -1079,7 +1079,7 @@ struct Saved {
     journal_revisions_diverged: bool,
     /// Existing groups' edit and model-revision bookkeeping before a preview; previewed edits
     /// must not leave an enclosing group looking edited or revision-touched afterward.
-    group_bookkeeping: Vec<(u64, bool, Option<u64>)>,
+    group_bookkeeping: Vec<(u64, bool, bool, Option<u64>)>,
 }
 impl Saved {
     /// Takes the state and stops journaling until [`Saved::restore`].
@@ -1113,7 +1113,7 @@ impl Saved {
             dax_metadata: Some(s.dax_metadata.clone()),
             dax_revision: s.dax_revision,
             journal_revisions_diverged: s.journal_revisions_diverged,
-            group_bookkeeping: s.groups.iter().map(|g| (g.id, g.edited, g.dax_revision_start)).collect(),
+            group_bookkeeping: s.groups.iter().map(|g| (g.id, g.edited, g.workbook_edited, g.dax_revision_start)).collect(),
         };
         s.journal_paused = s.journal_paused.saturating_add(1);
         saved
@@ -1155,8 +1155,9 @@ impl Saved {
         // took during the preview is redundant and must not keep model-write ownership.
         s.release_redundant_dax_snapshots();
         for group in s.groups.iter_mut() {
-            if let Some((_, edited, revision_start)) = self.group_bookkeeping.iter().find(|(id, _, _)| *id == group.id) {
+            if let Some((_, edited, workbook_edited, revision_start)) = self.group_bookkeeping.iter().find(|(id, _, _, _)| *id == group.id) {
                 group.edited = *edited;
+                group.workbook_edited = *workbook_edited;
                 group.dax_revision_start = *revision_start;
             }
         }

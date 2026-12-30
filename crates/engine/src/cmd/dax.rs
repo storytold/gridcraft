@@ -1286,21 +1286,58 @@ fn unbindable_measures(model: &DataModel) -> BTreeSet<String> {
 
 /// The measures that can reach themselves through the dependency graph.
 fn cycle_members(graph: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
-    let mut members = BTreeSet::new();
+    // Kosaraju's algorithm: a finish order, then the components of the reversed graph. Every
+    // measure is visited once, so a long chain costs one traversal instead of one per measure.
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut order: Vec<&str> = Vec::new();
     for start in graph.keys() {
-        let mut stack: Vec<&String> = graph.get(start).into_iter().flatten().collect();
-        let mut seen: BTreeSet<&String> = BTreeSet::new();
-        while let Some(next) = stack.pop() {
-            if next == start {
-                members.insert(start.clone());
-                break;
+        if visited.contains(start.as_str()) {
+            continue;
+        }
+        visited.insert(start.as_str());
+        let mut stack: Vec<(&str, Vec<&str>)> =
+            vec![(start.as_str(), graph.get(start).map(|edges| edges.iter().map(String::as_str).collect()).unwrap_or_default())];
+        while let Some((node, mut rest)) = stack.pop() {
+            if let Some(next) = rest.pop() {
+                stack.push((node, rest));
+                if visited.insert(next) {
+                    let children: Vec<&str> = graph.get(next).map(|edges| edges.iter().map(String::as_str).collect()).unwrap_or_default();
+                    stack.push((next, children));
+                }
+            } else {
+                order.push(node);
             }
-            if !seen.insert(next) {
-                continue;
+        }
+    }
+    let mut reverse: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (node, edges) in graph {
+        reverse.entry(node.as_str()).or_default();
+        for edge in edges {
+            reverse.entry(edge.as_str()).or_default().push(node.as_str());
+        }
+    }
+    let mut assigned: BTreeSet<&str> = BTreeSet::new();
+    let mut members: BTreeSet<String> = BTreeSet::new();
+    for start in order.iter().rev() {
+        if assigned.contains(*start) {
+            continue;
+        }
+        let mut component: Vec<&str> = Vec::new();
+        let mut stack = vec![*start];
+        assigned.insert(*start);
+        while let Some(node) = stack.pop() {
+            component.push(node);
+            if let Some(parents) = reverse.get(node) {
+                for parent in parents {
+                    if assigned.insert(parent) {
+                        stack.push(parent);
+                    }
+                }
             }
-            if let Some(edges) = graph.get(next) {
-                stack.extend(edges.iter());
-            }
+        }
+        let self_loop = component.len() == 1 && graph.get(component[0]).is_some_and(|edges| edges.contains(component[0]));
+        if component.len() > 1 || self_loop {
+            members.extend(component.into_iter().map(str::to_string));
         }
     }
     members

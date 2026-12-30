@@ -120,6 +120,9 @@ struct OpenGroup {
     /// Whether an undoable or model command succeeded in this group, even if its journal entry
     /// was later evicted or cleared. Used to mark later file outputs as replay-dependent.
     edited: bool,
+    /// Whether an undoable command changed the workbook itself (a model-only edit does not
+    /// change what a file export reads).
+    workbook_edited: bool,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
     /// The document's inherited paste dependencies when the group began.
@@ -943,7 +946,7 @@ impl Session {
             let groups: Vec<u64> = doc_uid
                 .map(|doc| {
                     let mut groups: Vec<u64> = self.derived_groups.get(&doc).cloned().unwrap_or_default();
-                    groups.extend(self.groups.iter().filter(|group| group.doc == doc && group.edited).map(|group| group.id));
+                    groups.extend(self.groups.iter().filter(|group| group.doc == doc && group.workbook_edited).map(|group| group.id));
                     groups.sort_unstable();
                     groups.dedup();
                     groups
@@ -1242,6 +1245,9 @@ impl Session {
         {
             for group in self.groups.iter_mut().filter(|group| group.doc == doc) {
                 group.edited = true;
+                if workbook_changed {
+                    group.workbook_edited = true;
+                }
             }
         }
         if spec.journal && result.is_ok() {
@@ -1377,6 +1383,7 @@ impl Session {
         let d = self.doc()?;
         let g = OpenGroup {
             derived_groups: self.derived_groups.get(&d.uid).cloned().unwrap_or_default(),
+            workbook_edited: false,
             id: self.next_group,
             doc: d.uid,
             label: label.trim_end_matches('…').to_string(),
@@ -1676,6 +1683,7 @@ impl Session {
                     snapshot.view != self.dax_view || snapshot.metadata != self.dax_metadata || !same_model_snapshot(&snapshot.model, &self.dax_model)
                 });
                 outer.edited = workbook_changed || model_changed;
+                outer.workbook_edited = workbook_changed;
             }
         }
         self.release_redundant_dax_snapshots();
