@@ -10,8 +10,8 @@ use crate::{SheetApp, grid::Geo, theme};
 pub struct EditState {
     pub id: u32,
     pub text: String,
-    uid: u64,
-    sheet: usize,
+    pub(crate) uid: u64,
+    pub(crate) sheet: usize,
     original: String,
     request_focus: bool,
     rect: Option<Rect>,

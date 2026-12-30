@@ -637,3 +637,80 @@ fn quit_with_a_draft_in_one_window_and_unsaved_cells_in_another_asks_in_order_an
     assert_eq!(desk.app.session.documents().len(), 2);
     assert_eq!(desk.windows.shown_windows(), [w1, w2]);
 }
+
+/// An agent's close of a native window arrives a frame later as the window's own close button
+/// does: AutoSave still saves only within that agent's folders, also when the close is asked for
+/// again before it arrives. The person's button saves.
+#[test]
+fn an_agents_window_close_saves_only_within_its_folders() {
+    use gridcraft_engine::file_access::{AutomationRoots, confine};
+    let dir = std::env::temp_dir().join(format!("gridcraft-window-close-scope-{}", std::process::id()));
+    let folder = dir.join("agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+    let wider = AutomationRoots::new(Some(&dir), Some(&dir)).unwrap().unwrap();
+    let (agent, other) = (Some(&roots), Some(&wider));
+    // Who asks, frame by frame. The other agent may write the workbook, but not for the first one.
+    let cases = [
+        ("an agent", vec![vec![agent]], false),
+        ("an agent twice", vec![vec![agent, agent]], false),
+        ("an agent and the person", vec![vec![agent, None]], false),
+        ("two agents", vec![vec![agent], vec![other]], false),
+        ("the other agent", vec![vec![other]], true),
+        ("the person", vec![vec![None]], true),
+    ];
+    for (who, asking, saves) in cases {
+        let mut d = Desk::new(false);
+        let path = dir.join("person.xlsx");
+        d.app.run("file.saveAs", json!({"path": path, "overwrite": true})).unwrap();
+        d.app.run("cell.set", json!({"cell": "A1", "input": "the person's"})).unwrap();
+        d.app.ui.autosave = true;
+        let saved = std::fs::read(&path).unwrap();
+        let mut sent = Vec::new();
+        for frame in &asking {
+            sent = d.frame_with(|app, _| {
+                for by in frame {
+                    confine(*by, || app.run("ui.window.close", json!({}))).unwrap();
+                }
+            });
+        }
+        assert!(sent.contains(&(ViewportId::ROOT, ViewportCommand::Close)));
+        INFOS.with(|i| i.borrow_mut().entry(ViewportId::ROOT).or_default().events.push(ViewportEvent::Close));
+        d.frames(1);
+        assert_eq!(std::fs::read(&path).unwrap() != saved, saves, "asked by {who}");
+        assert_eq!(d.app.session.documents().is_empty(), saves);
+        assert_eq!(d.app.dialog.is_some(), !saves, "the person is asked about what wasn't saved");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Another window the person closes before the agent's close arrives is the person's own close.
+#[test]
+fn an_agents_window_close_leaves_another_windows_close_to_the_person() {
+    use gridcraft_engine::file_access::{AutomationRoots, confine};
+    let dir = std::env::temp_dir().join(format!("gridcraft-window-close-other-{}", std::process::id()));
+    let folder = dir.join("agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+    let mut d = Desk::new(false);
+    let book = |d: &mut Desk, name: &str| {
+        let path = dir.join(name);
+        d.app.run("file.saveAs", json!({"path": path, "overwrite": true})).unwrap();
+        d.app.run("cell.set", json!({"cell": "A1", "input": "the person's"})).unwrap();
+        d.frames(2);
+        (path.clone(), std::fs::read(&path).unwrap(), d.app.session.active_window().unwrap())
+    };
+    let (asked, asked_before, asked_window) = book(&mut d, "asked.xlsx");
+    d.app.run("file.new", json!({})).unwrap();
+    let (other, other_before, other_window) = book(&mut d, "other.xlsx");
+    assert_eq!(d.viewport(asked_window), ViewportId::ROOT);
+    d.app.ui.autosave = true;
+    d.frame_with(|app, _| confine(Some(&roots), || app.run("ui.window.close", json!({}))).map(|_| ()).unwrap());
+    d.close(other_window);
+    assert!(std::fs::read(&other).unwrap() != other_before, "the person's close saves");
+    assert!(d.app.session.window(other_window).is_none(), "and closes without asking");
+    d.close(asked_window);
+    assert!(std::fs::read(&asked).unwrap() == asked_before, "the agent's close doesn't save outside its folders");
+    assert!(d.app.session.window(asked_window).is_some(), "the person is asked");
+    let _ = std::fs::remove_dir_all(&dir);
+}

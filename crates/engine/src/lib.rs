@@ -210,6 +210,9 @@ pub struct DocState {
     pub path: Option<String>,
     pub saved: Arc<Workbook>,
     pub revision: u64,
+    unsaved: UnsavedRun,
+    /// How many times the workbook was saved to its file.
+    pub saves: u64,
     /// Identifies this open workbook for the rest of the session: it never changes while the
     /// workbook is open (saving, renaming, reordering) and is never reused for another one.
     pub uid: u64,
@@ -246,6 +249,16 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+}
+
+/// The changes made since the workbook last had none unsaved.
+#[derive(Clone, Debug, Default)]
+struct UnsavedRun {
+    /// Numbers the runs: a save, or an Undo back to the saved workbook, ends one.
+    id: u64,
+    /// The saved snapshot the run started from.
+    saved: std::sync::Weak<Workbook>,
+    actions: u64,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -406,6 +419,8 @@ impl DocState {
             redo: vec![],
             path,
             revision: 1,
+            unsaved: UnsavedRun::default(),
+            saves: 0,
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             title,
             sheet_selections: vec![],
@@ -423,6 +438,26 @@ impl DocState {
     /// Report whether the current workbook differs from the last saved snapshot.
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)
+    }
+    /// How many actions were done since the last save. One command counts once whatever it runs, and
+    /// so does an undo group; `revision` also moves with each step inside them.
+    pub fn unsaved_actions(&self) -> u64 {
+        if self.is_dirty() && self.unsaved.saved.as_ptr() == Arc::as_ptr(&self.saved) { self.unsaved.actions } else { 0 }
+    }
+    /// Which run of unsaved changes this is: the number changes once the workbook has had none.
+    pub fn unsaved_run(&self) -> u64 {
+        self.unsaved.id
+    }
+    /// Notes that a command changed the workbook, `actions` of them being an action of its own.
+    fn note_change(&mut self, actions: u64) {
+        if !self.is_dirty() {
+            self.unsaved.saved = std::sync::Weak::new();
+            return;
+        }
+        if self.unsaved.saved.as_ptr() != Arc::as_ptr(&self.saved) {
+            self.unsaved = UnsavedRun { id: self.unsaved.id.wrapping_add(1), saved: Arc::downgrade(&self.saved), actions: 0 };
+        }
+        self.unsaved.actions = self.unsaved.actions.saturating_add(actions);
     }
     /// Reinterprets formula date text in the session's region, preserving the saved state.
     /// Undo/redo uses this too: a history snapshot must not restore an old application option.
@@ -1099,6 +1134,7 @@ impl Session {
             None => (0, 0, String::new(), Selection::default()),
         });
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
+        let revision_before = self.active().map(|d| d.revision);
         let requests_before = self.ui_requests.len();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
@@ -1259,6 +1295,15 @@ impl Session {
             // group becomes a step, and `group_rollback` puts it back as it was.
             d.revision += 1;
         }
+        // A command inside an undo group is part of the group's action (`group_end`).
+        if self.depth == 0
+            && let Some(uid) = doc_uid
+            && let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid)
+            && Some(d.revision) != revision_before
+        {
+            // The region is an application option, not an action on the workbook.
+            d.note_change(u64::from(!in_group_now && id != "app.region"));
+        }
         // The history limit applies once the outermost command has collapsed its steps, so the
         // lengths it compared stay true. Meanwhile the steps made inside it are bounded on their own.
         if self.depth == 0 {
@@ -1343,6 +1388,10 @@ impl Session {
             push_entry(&mut d.undo, g.label, g.wb, &d.wb, g.selection);
             d.redo.clear();
             d.revision += 1;
+            // Inside a command, the outermost command is the action.
+            if self.depth == 0 {
+                d.note_change(1);
+            }
         }
         if !outer {
             self.group_step =

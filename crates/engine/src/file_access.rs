@@ -135,6 +135,17 @@ impl AutomationRoots {
         self.checked(path, access).map(|_| ())
     }
 
+    /// Whether `path` is known to be out of reach for `access`: there is no root for it, or it
+    /// resolves outside the root. A path that can't be resolved (a broken link, a folder without
+    /// permission) isn't known to be, so using it reports why ([`Self::check`]).
+    pub fn outside(&self, path: &str, access: Access) -> bool {
+        let root = match access {
+            Access::Read => self.read.as_ref(),
+            Access::Write => self.write.as_ref(),
+        };
+        root.is_none_or(|root| resolve(path).is_ok_and(|resolved| !inside(&resolved, &root.resolved)))
+    }
+
     /// Resolve a path to the selected root plus a relative name; native I/O uses that root's
     /// retained handle, so the ambient pathname is never reopened after this check.
     fn checked(&self, path: &str, access: Access) -> Result<(&Root, PathBuf), String> {
@@ -391,6 +402,24 @@ mod tests {
         let e = roots.check(&s(base.join("in/a.csv")), Access::Write).unwrap_err();
         assert!(e.contains("outside the write root"), "{e}");
         assert!(roots.check(&s(base.join("out/x.xlsx")), Access::Read).unwrap_err().contains("outside the read root"));
+    }
+
+    #[test]
+    fn outside_is_only_a_path_known_to_be_outside_the_root() {
+        let (base, roots) = folders("outside");
+        assert!(!roots.outside(&s(base.join("out/x.xlsx")), Access::Write));
+        assert!(roots.outside(&s(base.join("outside/x.xlsx")), Access::Write));
+        assert!(roots.outside(&s(base.join("out/x.xlsx")), Access::Read), "read and write access are separate");
+        let write_only = AutomationRoots::new(None, Some(&base.join("out"))).unwrap().unwrap();
+        assert!(write_only.outside(&s(base.join("out/x.xlsx")), Access::Read), "no read root: nothing is in reach");
+        // A broken link can't be resolved: it isn't known to be outside, and checking it says why.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("gone"), base.join("out/broken.xlsx")).unwrap();
+            let broken = s(base.join("out/broken.xlsx"));
+            assert!(!roots.outside(&broken, Access::Write));
+            assert!(roots.check(&broken, Access::Write).unwrap_err().contains("leads nowhere"));
+        }
     }
 
     #[test]
