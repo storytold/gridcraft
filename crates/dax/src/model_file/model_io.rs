@@ -110,9 +110,12 @@ impl<'a> Base<'a> {
         self.container.entries.get(index).map(|entry| entry.size).unwrap_or(0)
     }
 
-    fn xml(&self, index: usize) -> Result<XmlNode> {
+    /// Decodes and parses one XML metadata document, charging its decoded text length to the
+    /// shared layout budget before the tree is built and retained.
+    fn xml_within(&self, index: usize, budget: &mut usize) -> Result<XmlNode> {
         let content = self.decode(index)?;
         let text = content_text(&content);
+        *budget = budget.checked_sub(text.len()).ok_or(ModelFileError::TooLarge)?;
         parse_xml(&text)
     }
 
@@ -514,8 +517,20 @@ struct ModelLayout {
     cube: Option<XmlNode>,
 }
 
+/// Upper bound on decoded XML metadata retained across one model layout.
+///
+/// Every table, hierarchy, relationship, dimension and cube document is charged to this shared
+/// budget. Individual files are already capped by [`super::MAX_FILE_CONTENT`], but thousands of small
+/// compressed children could otherwise expand into gigabytes of retained trees before the value
+/// budgets exist.
+const MAX_METADATA_XML_BYTES: usize = 64 * 1024 * 1024;
+
 impl ModelLayout {
     fn load(base: &Base<'_>) -> Result<Self> {
+        Self::load_with_budget(base, MAX_METADATA_XML_BYTES)
+    }
+
+    fn load_with_budget(base: &Base<'_>, mut metadata_budget: usize) -> Result<Self> {
         let mut table_indices = Vec::new();
         let mut hierarchy_indices = Vec::new();
         let mut relationship_indices = Vec::new();
@@ -542,29 +557,29 @@ impl ModelLayout {
 
         let mut tables = Vec::new();
         for index in table_indices {
-            let xml = base.xml(index)?;
+            let xml = base.xml_within(index, &mut metadata_budget)?;
             let name = root_name(&xml).to_string();
             let columns = parse_columns(&xml)?;
             tables.push(TableFile { index, name, columns });
         }
         let mut hierarchies = Vec::new();
         for index in hierarchy_indices {
-            let xml = base.xml(index)?;
+            let xml = base.xml_within(index, &mut metadata_budget)?;
             hierarchies.push((index, root_name(&xml).to_string(), xml));
         }
         let mut relationship_tables = Vec::new();
         for index in relationship_indices {
-            let xml = base.xml(index)?;
+            let xml = base.xml_within(index, &mut metadata_budget)?;
             relationship_tables.push((index, root_name(&xml).to_string(), xml));
         }
         let mut dimensions = Vec::new();
         for index in dimension_indices {
-            let xml = base.xml(index)?;
+            let xml = base.xml_within(index, &mut metadata_budget)?;
             dimensions.push(parse_dimension(&xml)?);
         }
         dimensions.sort_by(|left, right| left.id.cmp(&right.id));
         let cube = match cube_indices.first() {
-            Some(index) => Some(base.xml(*index)?),
+            Some(index) => Some(base.xml_within(*index, &mut metadata_budget)?),
             None => None,
         };
         Ok(Self { tables, dimensions, hierarchies, relationship_tables, cube })
@@ -1506,14 +1521,17 @@ fn build_hierarchy_write(layout: &ModelLayout, name: &str, positions: &[u32]) ->
     // both the hash and the value encodings), not a synthetic 3..n range: value-encoded columns
     // legitimately have gaps between ids. The reserved tail is zero-filled.
     ids.resize(total, 0);
-    let mut inverse = vec![0i64; total];
-    for (position, id) in ids.iter().enumerate() {
-        if let Ok(index) = usize::try_from(*id)
-            && let Some(slot) = inverse.get_mut(index)
-        {
-            *slot = i64::try_from(position).map_err(|_| ModelFileError::TooLarge)?;
-        }
-    }
+    // MS-XLDM defines `ID_TO_POS` as the hierarchy positions ordered by ascending data id, not as
+    // an array indexed by raw id: sparse ids leave no holes and the reserved zero padding is not a
+    // data id.
+    let mut ordered: Vec<(i64, i64)> = positions
+        .iter()
+        .enumerate()
+        .map(|(position, id)| Ok((i64::from(*id), i64::try_from(position).map_err(|_| ModelFileError::TooLarge)?)))
+        .collect::<Result<Vec<_>>>()?;
+    ordered.sort_by_key(|(id, _)| *id);
+    let mut inverse: Vec<i64> = ordered.iter().map(|(_, position)| *position).collect();
+    inverse.resize(total, 0);
     // Excel splits the arrays into `segments` records of `records_per_segment` values each (the
     // last one shorter). Reproduce that shape; each record is an independent bit-packed array.
     let encode_segments = |values: &[i64]| -> Result<Vec<u8>> {
@@ -2137,6 +2155,80 @@ mod tests {
         assert!(matches!(reserve_materialized_values(&mut total, 1_048_576, 1), Err(ModelFileError::TooLarge)));
         let mut total = 0usize;
         assert!(matches!(reserve_materialized_values(&mut total, 1_048_576, 33), Err(ModelFileError::TooLarge)));
+    }
+
+    #[test]
+    fn metadata_documents_share_one_decoded_xml_budget() -> Result<()> {
+        let header = super::super::Header {
+            xml: DEFAULT_HEADER.to_string(),
+            error_code: true,
+            apply_compression: true,
+            data_offset: 4096,
+            vdir_offset: 4096,
+            vdir_size: 0,
+            files: 1,
+        };
+        let entry = |name: &str| super::super::VdirEntry {
+            path: name.into(),
+            size: 0,
+            offset: 4096,
+            delete: "false".into(),
+            created: "0".into(),
+            access: "0".into(),
+            last_write: "0".into(),
+        };
+        let xml = "<Root name=\"H\"><Collections><Collection><Name>Columns</Name></Collection></Collections></Root>";
+        let blob = super::super::encode_file(xml.as_bytes(), true, true)?;
+        let names = ["H$1.tbl.xml", "H$2.tbl.xml"];
+        let entries: Vec<_> = names.iter().map(|name| entry(name)).collect();
+        let blobs = vec![blob.clone(), blob];
+        let data = super::super::rebuild(&header, &entries, &blobs)?;
+        let base = Base::load(&data)?;
+        // Each document is 92 bytes of XML; a budget that holds one but not both must stop at the
+        // second, before it is parsed or retained.
+        assert!(ModelLayout::load_with_budget(&base, xml.len()).is_err(), "two documents exceed a one-document budget");
+        assert!(ModelLayout::load_with_budget(&base, xml.len() * 2).is_ok(), "both documents fit exactly");
+        Ok(())
+    }
+
+    #[test]
+    fn id_to_pos_lists_positions_in_ascending_data_id_order() -> Result<()> {
+        let hierarchy_xml = |prefix: &str| {
+            format!(
+                "<Root name=\"H$0\"><Collections><Collection><Name>Columns</Name>\
+                 <XMObject class=\"XMRawColumn\" name=\"POS_TO_ID\"><DataObjects><DataObject><XMObject class=\"XMRawColumnPartitionDataObject\" name=\"{prefix}.POS_TO_ID.idf\"/></DataObject></DataObjects></XMObject>\
+                 <XMObject class=\"XMRawColumn\" name=\"ID_TO_POS\"><DataObjects><DataObject><XMObject class=\"XMRawColumnPartitionDataObject\" name=\"{prefix}.ID_TO_POS.idf\"/></DataObject></DataObjects></XMObject>\
+                 </Collection></Collections></Root>"
+            )
+        };
+        let values = |bytes: &[u8]| -> Result<Vec<u32>> {
+            let mut position = 0usize;
+            let mut values = Vec::new();
+            while position < bytes.len() {
+                let header = bytes.get(position..position + 8).ok_or_else(|| ModelFileError::Corrupt("record header".into()))?;
+                let units = usize::try_from(u64::from_le_bytes(header.try_into().map_err(|_| ModelFileError::Corrupt("record header".into()))?))
+                    .map_err(|_| ModelFileError::TooLarge)?;
+                position += 8;
+                let payload = bytes.get(position..position + units * 8).ok_or_else(|| ModelFileError::Corrupt("record payload".into()))?;
+                values.extend(payload.as_chunks::<4>().0.iter().map(|chunk| u32::from_le_bytes(*chunk)));
+                position += units * 8;
+            }
+            Ok(values)
+        };
+        let layout = ModelLayout {
+            tables: Vec::new(),
+            dimensions: Vec::new(),
+            hierarchies: vec![(0, "H$0".to_string(), parse_xml(&hierarchy_xml("H$0"))?)],
+            relationship_tables: Vec::new(),
+            cube: None,
+        };
+        let write = build_hierarchy_write(&layout, "H$0", &[3, 13])?.ok_or_else(|| ModelFileError::Corrupt("missing hierarchy".into()))?;
+        assert_eq!(&values(&write.files["H$0.ID_TO_POS.idf"])?[..5], &[0, 1, 0, 0, 0], "sparse ids map to their positions");
+        assert_eq!(&values(&write.files["H$0.POS_TO_ID.idf"])?[..5], &[3, 13, 0, 0, 0]);
+        let write = build_hierarchy_write(&layout, "H$0", &[3, 4, 5])?.ok_or_else(|| ModelFileError::Corrupt("missing hierarchy".into()))?;
+        assert_eq!(&values(&write.files["H$0.ID_TO_POS.idf"])?[..6], &[0, 1, 2, 0, 0, 0], "padding zeros are not identifiers");
+        assert_eq!(&values(&write.files["H$0.POS_TO_ID.idf"])?[..6], &[3, 4, 5, 0, 0, 0]);
+        Ok(())
     }
 
     #[test]

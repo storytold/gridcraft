@@ -948,8 +948,14 @@ fn commit(s: &mut Session, cmd: &str, model: DataModel) -> Result<Json> {
 fn store_model(s: &mut Session, cmd: &str, mut model: DataModel) -> Result<()> {
     model_editable(s)?;
     model.parse_formulas().map_err(|error| bad(cmd, error.to_string()))?;
+    // An edit that leaves the model byte-for-byte as it was is not a model change: the UI keys
+    // agent attribution and write roots on the revision, so a no-op update/format/type change must
+    // not announce one.
+    let changed = s.dax_model.as_ref() != Some(&model);
     s.dax_model = Some(model);
-    s.dax_model_revision = s.dax_model_revision.wrapping_add(1);
+    if changed {
+        s.dax_model_revision = s.dax_model_revision.wrapping_add(1);
+    }
     Ok(())
 }
 
@@ -1159,7 +1165,34 @@ fn delete_relationship(s: &mut Session, p: &Json) -> Result<Json> {
         .position(|existing| same_ends(existing, from_table, from_column, to_table, to_column))
         .ok_or_else(|| bad(CMD, format!("no relationship from {from_table}[{from_column}] to {to_table}[{to_column}]")))?;
     model.relationships.remove(index);
-    commit(s, CMD, model)
+    let status = commit(s, CMD, model)?;
+    if let Some(model) = s.dax_model.as_ref() {
+        prune_related_sorts(model, &mut s.dax_view);
+    }
+    Ok(status)
+}
+
+/// Clears Data View sorts that followed a removed relationship's column.
+///
+/// A related sort whose join no longer resolves would silently fall back to the source key while
+/// still reporting the related-table sort; clearing it keeps the view honest.
+fn prune_related_sorts(model: &DataModel, view: &mut ModelView) {
+    for (table_key, state) in view.tables.iter_mut() {
+        let Some(sort) = state.sort.as_ref() else { continue };
+        let (Some(by_table), Some(by_column)) = (sort.by_table.as_ref(), sort.by_column.as_ref()) else { continue };
+        let resolvable = model
+            .table_index(table_key)
+            .and_then(|table| model.column_index(table, &sort.column).map(|column| (table, column)))
+            .and_then(|(table, key)| {
+                let by_index = model.table_index(by_table)?;
+                model.column_index(by_index, by_column)?;
+                related_key_column(model, table, key, by_index).map(|_| ())
+            })
+            .is_some();
+        if !resolvable {
+            state.sort = None;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Data View (session view state)
@@ -2155,6 +2188,57 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(base);
     }
+    #[test]
+    fn no_op_model_edits_leave_the_revision_unchanged() {
+        let model = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": model})).expect("load");
+        let revision = s.dax_model_revision();
+
+        s.execute("dataModel.updateMeasure", json!({"name": "Total"})).expect("empty update");
+        assert_eq!(s.dax_model_revision(), revision, "an update that names no field changes nothing");
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": null})).expect("clear an absent format");
+        assert_eq!(s.dax_model_revision(), revision, "clearing an already absent format changes nothing");
+        s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Double"})).expect("same column type");
+        assert_eq!(s.dax_model_revision(), revision, "setting the same column type changes nothing");
+
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.00"})).expect("format");
+        let formatted = s.dax_model_revision();
+        assert_ne!(formatted, revision, "a real format change bumps the revision");
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.00"})).expect("same format");
+        assert_eq!(s.dax_model_revision(), formatted, "re-applying the same format changes nothing");
+    }
+
+    #[test]
+    fn deleting_a_relationship_clears_sorts_that_depended_on_it() {
+        let model = r#"{
+            "tables": [
+                {"name":"Facts","columns":[{"name":"DimKey","data_type":"Int64"},{"name":"Amount","data_type":"Double"}],"rows":[[1,10],[2,20]]},
+                {"name":"Dim","columns":[{"name":"DimKey","data_type":"Int64"},{"name":"Label","data_type":"String"}],"rows":[[1,"B"],[2,"A"]]}
+            ],
+            "relationships": [{"from_table":"Facts","from_column":"DimKey","to_table":"Dim","to_column":"DimKey"}],
+            "measures": [{"name":"Total","formula":"SUM(Facts[Amount])","table":"Facts"}]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": model})).expect("load");
+        s.execute("dataModel.sortByColumn", json!({"table":"Facts","by_table":"Dim","by_column":"Label"})).expect("sort by related label");
+        let view = s.execute("dataModel.view", json!({"table":"Facts"})).expect("view");
+        assert_eq!(view["sort"]["by_table"], json!("Dim"), "the related sort is active");
+        assert_eq!(view["text_rows"][0][1], json!("20"), "the first row is the one whose related label sorts first");
+
+        let status = s
+            .execute("dataModel.deleteRelationship", json!({"from_table":"Facts","from_column":"DimKey","to_table":"Dim","to_column":"DimKey"}))
+            .expect("delete relationship");
+        assert_eq!(status["relationships"], json!([]), "{status}");
+        let view = s.execute("dataModel.view", json!({"table":"Facts"})).expect("view after delete");
+        assert!(view["sort"].is_null(), "the sort that followed the removed relationship is cleared: {view}");
+        assert_eq!(view["text_rows"][0][1], json!("10"), "rows return to source order without a stale related sort");
+    }
+
     #[test]
     fn delete_measure_sees_a_qualified_measure_reference() {
         let mut s = Session::new();

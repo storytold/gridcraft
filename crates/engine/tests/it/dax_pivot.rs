@@ -403,6 +403,7 @@ fn the_field_list_reports_the_created_pivot() {
             "name": "ModelPivot1",
             "sheet": "Sheet1",
             "at": "A5",
+            "measure": "Total Sales",
             "row_fields": ["Sales[Region]"],
             "column_fields": ["Sales[Category]"],
             "filters": [{"field": "Sales[Channel]", "allowed": ["Web", null]}],
@@ -519,6 +520,113 @@ fn a_taken_name_and_a_busy_area_are_refused_without_replace() {
     assert_eq!(reply["at"], json!("H1"));
     let listing = fields(&mut s, json!({}));
     assert_eq!(listing["pivots"].as_array().map(Vec::len), Some(1), "one PivotTable at H1, not two");
+}
+
+#[test]
+fn a_destination_inside_another_reports_blank_cells_is_refused() {
+    let mut s = load_json(
+        r##"{
+        "tables": [{"name":"Sales",
+                    "columns":[{"name":"Region","data_type":"String"},{"name":"Category","data_type":"String"},{"name":"Amount","data_type":"Double"}],
+                    "rows":[["East","A",10],["North","B",20],["West","C",30]]}],
+        "relationships": [],
+        "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales"}]
+    }"##,
+    );
+    create(
+        &mut s,
+        json!({
+            "measure": "Total Sales",
+            "row_fields": ["Sales[Region]"],
+            "column_fields": ["Sales[Category]"],
+            "name": "First",
+            "at": "A3",
+        }),
+    );
+    // D4:D5 are blank result cells inside First's report body (category C for East and North).
+    assert_eq!(cell(&s, 3, 3), "", "the first cell chosen for the second report is blank");
+    assert_eq!(cell(&s, 4, 3), "", "the second cell chosen for the second report is blank");
+    let before = grid(&s, 2, 0, 4, 4);
+    let error = s
+        .execute("dataModel.createPivot", json!({"measure": "Total Sales", "name": "Second", "at": "D4", "layout": "tabular"}))
+        .expect_err("a second PivotTable may not anchor inside the first report");
+    assert!(error.to_string().contains("overlap") && error.to_string().contains("`First`"), "{error}");
+    assert_eq!(grid(&s, 2, 0, 4, 4), before, "the first report is untouched");
+    assert_eq!(fields(&mut s, json!({}))["pivots"].as_array().map(Vec::len), Some(1), "no second PivotTable was attached");
+}
+
+#[test]
+fn a_reports_grouping_source_survives_readback_and_replace() {
+    let mut s = load_json(
+        r##"{
+        "tables": [
+            {"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10],["West",20]]},
+            {"name":"Targets","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[1]]}
+        ],
+        "relationships": [],
+        "measures": [
+            {"name":"Sales Total","formula":"SUM(Sales[Amount])","table":"Sales"},
+            {"name":"Target Count","formula":"COUNTROWS(Targets)","table":"Targets"}
+        ]
+    }"##,
+    );
+    create(
+        &mut s,
+        json!({
+            "measure": "Sales Total",
+            "values": ["Target Count"],
+            "row_fields": ["Sales[Region]"],
+            "name": "Mine",
+            "at": "H1",
+        }),
+    );
+    let selected = fields(&mut s, json!({"name": "Mine"}));
+    assert_eq!(selected["selected"]["measure"], json!("Sales Total"), "the grouping source is reported");
+    assert_eq!(selected["selected"]["values"], json!(["Target Count"]), "the values list stays distinct from the source");
+    // Applying with the reported source keeps grouping by Sales through the Targets measure.
+    let applied = create(
+        &mut s,
+        json!({
+            "measure": "Sales Total",
+            "values": ["Target Count"],
+            "row_fields": ["Sales[Region]"],
+            "name": "Mine",
+            "at": "H1",
+            "replace": true,
+        }),
+    );
+    assert_eq!(applied["name"], json!("Mine"));
+    // Applying an existing report without `measure` retains its stored grouping source instead of
+    // inferring Targets from the first value.
+    let retained = create(
+        &mut s,
+        json!({
+            "values": ["Target Count"],
+            "row_fields": ["Sales[Region]"],
+            "name": "Mine",
+            "at": "H1",
+            "replace": true,
+        }),
+    );
+    assert_eq!(retained["name"], json!("Mine"));
+    let selected = fields(&mut s, json!({"name": "Mine"}));
+    assert_eq!(selected["selected"]["measure"], json!("Sales Total"));
+    assert_eq!(selected["selected"]["row_fields"], json!(["Sales[Region]"]));
+    assert_eq!(selected["pivots"].as_array().map(Vec::len), Some(1));
+
+    // A report grouped from a summarized column has no session measure to replay: its source is
+    // the empty string, telling the pane to group from the first Values entry's table again.
+    create(
+        &mut s,
+        json!({
+            "values": [{"column": "Sales[Amount]", "aggregate": "Sum"}],
+            "row_fields": ["Sales[Region]"],
+            "name": "Implicit",
+            "at": "H10",
+        }),
+    );
+    let implicit = fields(&mut s, json!({"name": "Implicit"}));
+    assert_eq!(implicit["selected"]["measure"], json!(""), "{implicit}");
 }
 
 #[test]

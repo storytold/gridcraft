@@ -594,7 +594,7 @@ pub fn value_encoded_ids(column: &ModelColumnData, magnitude: f64) -> Result<(Ve
             // or a Real column with magnitude 0.01 stores 10 and decodes as 0.1.
             crate::value::Scalar::Integer(number) if (magnitude - 1.0).abs() < 1.0e-9 => Some(*number),
             crate::value::Scalar::Integer(number) => Some(round_scaled(*number as f64 / magnitude)?),
-            crate::value::Scalar::Currency(scaled) => Some(round_scaled(*scaled as f64 / 10_000.0 / magnitude)?),
+            crate::value::Scalar::Currency(scaled) => Some(currency_scaled_id(*scaled, magnitude)?),
             crate::value::Scalar::Decimal(number) => Some(round_scaled(*number / magnitude)?),
             crate::value::Scalar::DateTime(serial) => Some(round_scaled(*serial / magnitude)?),
             crate::value::Scalar::String(_) => {
@@ -629,6 +629,24 @@ pub fn value_encoded_ids(column: &ModelColumnData, magnitude: f64) -> Result<(Ve
         ids.push(u32::try_from(id).map_err(|_| ModelFileError::InvalidModel("id overflows".into()))?);
     }
     Ok((ids, base_id, maximum_id))
+}
+
+/// The value id a `Currency` cell maps to at `magnitude`.
+///
+/// `Scalar::Currency` holds whole storage units of 1/10_000, and the value encoding stores
+/// `value = id * magnitude`. When `magnitude * 10_000` is an exact integer (0.01, 0.0001, 1, …),
+/// the division is done in integers: converting a large currency cell through `f64` would round it
+/// to a neighbouring id, and reading it back would add or drop a cent.
+fn currency_scaled_id(scaled: i64, magnitude: f64) -> Result<i64> {
+    let storage_unit = magnitude * 10_000.0;
+    if storage_unit.is_finite() && storage_unit.fract() == 0.0 && storage_unit.abs() <= 9.0e15 {
+        let unit = storage_unit as i64;
+        if unit == 0 || scaled % unit != 0 {
+            return Err(ModelFileError::InvalidModel("value is not a multiple of the column magnitude".into()));
+        }
+        return Ok(scaled / unit);
+    }
+    round_scaled(scaled as f64 / 10_000.0 / magnitude)
 }
 
 fn round_scaled(number: f64) -> Result<i64> {
@@ -766,6 +784,26 @@ mod tests {
         assert_eq!(ids, vec![3, 2, 5, 8]);
         assert_eq!(base_id, 1 - 3);
         assert_eq!(maximum, 8);
+        Ok(())
+    }
+
+    #[test]
+    fn large_currency_values_keep_exact_integer_scaling() -> Result<()> {
+        let column = ModelColumnData {
+            name: "Amount".into(),
+            data_type: "Currency".into(),
+            values: vec![Scalar::Currency(450_359_962_737_049_700), Scalar::Currency(450_359_962_737_049_800)],
+        };
+        let (ids, base_id, _) = value_encoded_ids(&column, 0.01)?;
+        assert_eq!(ids, vec![3, 4]);
+        assert_eq!(base_id, 450_359_962_737_049_700 / 100 - 3);
+        // Reading each id through the exact integer unit reconstructs the original values.
+        let unit = (0.01 * 10_000.0) as i64;
+        let decoded: Vec<Scalar> = ids.iter().map(|id| Scalar::Currency((i64::from(*id) + base_id) * unit)).collect();
+        assert_eq!(decoded, column.values);
+        // A currency value that does not land on a storage unit is still rejected.
+        let off_unit = ModelColumnData { name: "Amount".into(), data_type: "Currency".into(), values: vec![Scalar::Currency(123_450)] };
+        assert!(matches!(value_encoded_ids(&off_unit, 0.5), Err(ModelFileError::InvalidModel(_))));
         Ok(())
     }
 

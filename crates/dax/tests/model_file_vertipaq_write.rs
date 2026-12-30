@@ -146,15 +146,16 @@ fn opt_in_export_for_the_excel_oracle() {
     }
     if let Ok(output) = std::env::var("GRIDCRAFT_VERTIPAQ_MODIFIED_OUTPUT") {
         let mut modified = model.clone();
-        if let Some(table) = modified.tables.iter_mut().find(|table| table.name == "Sales")
-            && let Some(column) = table.columns.iter_mut().find(|column| column.name == "Amount")
-        {
-            for value in column.values.iter_mut() {
-                if let Scalar::Integer(number) = value {
-                    *number *= 2;
-                }
+        let table = modified.tables.iter_mut().find(|table| table.name == "Sales").expect("fixture has a Sales table");
+        let column = table.columns.iter_mut().find(|column| column.name == "Amount").expect("fixture has Sales[Amount]");
+        let mut changed = false;
+        for value in column.values.iter_mut() {
+            if let Scalar::Integer(number) = value {
+                *number *= 2;
+                changed = true;
             }
         }
+        assert!(changed, "fixture Sales[Amount] needs at least one integer value to modify");
         let written = write_model(&base, &modified).expect("write modified");
         std::fs::write(&output, &written).expect("write modified output");
         let back = read_model(&written).expect("read modified back");

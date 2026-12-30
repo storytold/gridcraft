@@ -478,8 +478,22 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         .collect();
     // Pivot caches no kept PivotTable uses any more (their sheets were deleted).
     // The model-file writer keeps its PivotTable parts on the workbook, not on the sheet whose
-    // relationship points at them, so both owners must count as users of a kept cache.
-    let sheet_parts = || p.parts.iter().chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()));
+    // relationship points at them, so both owners must count as users of a kept cache. A workbook
+    // PivotTable definition is live only while a remaining sheet still relates to it: deleting its
+    // sheet drops that sheet's preserved relationships but leaves the definition in the workbook's
+    // parts, and counting that orphan would keep both it and its unused cache.
+    let pivot_table_targets: HashSet<String> = wb
+        .sheets
+        .iter()
+        .filter_map(|s| s.preserved.as_deref())
+        .flat_map(|q| q.rels.iter())
+        .filter(|r| !r.external && is_kind(r, &["pivotTable"]))
+        .map(|r| normalize(&r.target))
+        .collect();
+    let workbook_part = |part: &PreservedPart| part.content_type != CT_PIVOT_TABLE || pivot_table_targets.contains(&normalize(&part.name));
+    let sheet_parts = || {
+        p.parts.iter().filter(|part| workbook_part(part)).chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()))
+    };
     let mut used_caches: HashSet<String> = sheet_parts()
         .flat_map(|part| part.rels.iter())
         .filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]))
@@ -512,7 +526,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             gone.remove(&n);
         }
     }
-    let parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name))).cloned().collect();
+    let parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name)) && workbook_part(q)).cloned().collect();
     let rels: Vec<PreservedRel> = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).cloned().collect();
     let names = write_parts(out, &parts);
     let ids = attach(wb_rels, &rels, &names);

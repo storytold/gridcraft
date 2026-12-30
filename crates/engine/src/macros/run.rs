@@ -134,7 +134,13 @@ impl ModelSaved {
     pub(crate) fn restore(self, s: &mut Session) {
         s.dax_model = self.dax_model;
         s.dax_model_revision = self.dax_model_revision;
-        s.dax_model_generation = self.dax_model_generation;
+        // Do not hand back a generation number the run already consumed: a dialog that refreshed
+        // while it showed the intervening model would accept its stale settings against the next
+        // model loaded at that reused number. Advance past the current one instead; a run that
+        // never changed the model keeps the saved generation exactly.
+        if s.dax_model_generation != self.dax_model_generation {
+            s.dax_model_generation = s.dax_model_generation.wrapping_add(1);
+        }
         s.dax_model_binding = self.dax_model_binding;
         s.dax_view = self.dax_view;
         s.dax_metadata = self.dax_metadata;
@@ -1176,7 +1182,11 @@ impl Saved {
         s.show_all_notes = self.show_all_notes;
         s.dax_model = self.dax_model;
         s.dax_model_revision = self.dax_model_revision;
-        s.dax_model_generation = self.dax_model_generation;
+        // A dry run that loaded another model consumed a generation; put the old model back under
+        // a fresh one so caches keyed on the consumed generation cannot match a later load.
+        if s.dax_model_generation != self.dax_model_generation {
+            s.dax_model_generation = s.dax_model_generation.wrapping_add(1);
+        }
         s.dax_model_binding = self.dax_model_binding;
         s.dax_view = self.dax_view;
         s.dax_metadata = self.dax_metadata;

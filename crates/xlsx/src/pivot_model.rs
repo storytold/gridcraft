@@ -85,6 +85,10 @@ const REL_MODEL: &str = "powerPivotData";
 /// this module attaches and one the range-PivotTable writer generates share one list.
 const SLOT_PIVOT_CACHE: &str = "pivotCache";
 const EXT_DATA_MODEL: &str = "{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}";
+/// Extension on the PivotTable definition recording the grouping source measure (`measure`),
+/// which the cache's field/measure metadata does not otherwise distinguish from the Σ Values list.
+const EXT_SOURCE: &str = "{8B3E6C25-4A17-4C9F-9B2E-71D3A6C5F842}";
+const NS_GC: &str = "https://gridcraft.app/xml/pivot-table/source";
 const NS_X15: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
 /// The model connection every data-model PivotTable's cache points at.
 const MODEL_CONNECTION_NAME: &str = "ThisWorkbookDataModel";
@@ -267,6 +271,10 @@ pub struct ModelPivotSpec {
     pub cache_id: u32,
     /// The `id` of the model connection in `xl/connections.xml`.
     pub connection_id: u32,
+    /// The grouping source measure name (the `createPivot` `measure` parameter). The renderer groups
+    /// from its home table unless the axes say otherwise; preserving it keeps an unchanged Apply on
+    /// a report whose Σ Values measures live on another table from switching its source.
+    pub source: Option<String>,
     /// The model's tables, in field-list order.
     pub tables: Vec<ModelPivotTable>,
     /// The model's relationships.
@@ -307,6 +315,7 @@ impl Default for ModelPivotSpec {
             name: String::new(),
             cache_id: 1,
             connection_id: 1,
+            source: None,
             tables: Vec::new(),
             relationships: Vec::new(),
             measures: Vec::new(),
@@ -768,22 +777,50 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32, model_less: bool) 
 
 /// The `<dataFields>` block: one field per values entry, carrying its own caption as the
 /// `dataField/@name` so duplicate references keep distinct captions across a round trip.
-fn data_fields_xml(spec: &ModelPivotSpec, field_index: &impl Fn(&str, &str) -> Option<usize>) -> String {
+fn data_fields_xml(spec: &ModelPivotSpec, field_index: &impl Fn(&str, &str) -> Option<usize>, value_formats: &[Option<u32>]) -> String {
     if spec.values.is_empty() {
         return String::new();
     }
     let mut out = format!("<dataFields count=\"{}\">", spec.values.len());
-    for value in &spec.values {
+    for (i, value) in spec.values.iter().enumerate() {
         if let Some(idx) = field_index("", &value.measure) {
             let caption = if value.caption.trim().is_empty() { value.measure.as_str() } else { value.caption.as_str() };
-            let _ = write!(out, "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>", esc_attr(caption));
+            let _ = write!(out, "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"", esc_attr(caption));
+            if let Some(id) = value_formats.get(i).copied().flatten() {
+                let _ = write!(out, " numFmtId=\"{id}\"");
+            }
+            out.push_str("/>");
         }
     }
     out.push_str("</dataFields>");
     out
 }
 
-fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: usize) -> String {
+/// The number-format ids the data fields carry before the styles writer renumbers them, plus the
+/// old id → format code mapping kept on the PivotTable part. Custom-only ids start past the built-in
+/// range; the writer replaces them with the ids `styles.xml` actually assigns.
+fn value_format_ids(spec: &ModelPivotSpec) -> (Vec<Option<u32>>, Vec<(u32, String)>) {
+    let mut codes: Vec<(u32, String)> = Vec::new();
+    let mut ids = Vec::with_capacity(spec.values.len());
+    for value in &spec.values {
+        let Some(code) = value.number_format.as_deref().map(str::trim).filter(|code| !code.is_empty()) else {
+            ids.push(None);
+            continue;
+        };
+        let id = match codes.iter().find(|(_, existing)| existing == code) {
+            Some((id, _)) => *id,
+            None => {
+                let id = 164 + u32::try_from(codes.len()).unwrap_or(u32::MAX - 164);
+                codes.push((id, code.to_string()));
+                id
+            }
+        };
+        ids.push(Some(id));
+    }
+    (ids, codes)
+}
+
+fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: usize, value_formats: &[Option<u32>]) -> String {
     let (hierarchies, fields, field_lookup) = plan_fields(spec);
     let field_index = |table: &str, column: &str| -> Option<usize> { field_lookup.get(&(table.to_string(), column.to_string())).copied() };
     let row_x: Vec<usize> = spec.row_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
@@ -962,7 +999,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
         s.push_str("</pageFields>");
     }
 
-    s.push_str(&data_fields_xml(spec, &field_index));
+    s.push_str(&data_fields_xml(spec, &field_index, value_formats));
 
     let _ = write!(s, "<pivotHierarchies count=\"{}\">", hierarchies.len());
     for h in &hierarchies {
@@ -996,6 +1033,9 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
     };
     s.push_str(&usages("rowHierarchiesUsage", "rowHierarchyUsage", &row_x, false));
     s.push_str(&usages("colHierarchiesUsage", "colHierarchyUsage", &col_x, values_on_columns));
+    if let Some(source) = spec.source.as_deref().map(str::trim).filter(|source| !source.is_empty()) {
+        let _ = write!(s, "<extLst><ext uri=\"{EXT_SOURCE}\" xmlns:gc=\"{NS_GC}\"><gc:source measure=\"{}\"/></ext></extLst>", esc_attr(source));
+    }
     s.push_str("</pivotTableDefinition>");
     s
 }
@@ -1050,51 +1090,64 @@ fn fresh_part_name(p: &Preserved, dir: &str, stem: &str, ext: &str, start: u32) 
 
 /// Inserts a connection as a child of the connections root, respecting an XML prefix and a
 /// self-closing root. `None` means there is no such root, so the caller replaces the part.
+///
+/// An XML reader locates the root and its end tag, so comments are skipped and closing tags with
+/// whitespace before `>` (valid XML, e.g. `</connections >`) still keep their existing children.
 fn insert_model_connection(xml: &str, insert: &str) -> Option<String> {
-    let mut search = 0;
-    while let Some(relative) = xml[search..].find('<') {
-        let at = search + relative;
-        let rest = xml.get(at + 1..)?;
-        if rest.starts_with('?') {
-            let after = xml.get(at + 2..)?;
-            search = at + 2 + after.find("?>")? + 2;
-            continue;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut root_name: Option<String> = None;
+    let mut depth = 0usize;
+    loop {
+        let start = usize::try_from(reader.buffer_position()).ok()?;
+        match reader.read_event_into(&mut buf) {
+            Ok(quick_xml::events::Event::Start(e)) => {
+                let name = e.name().as_ref().to_string();
+                if root_name.is_none() {
+                    if !name.rsplit(':').next().is_some_and(|local| local.eq_ignore_ascii_case("connections")) {
+                        return None;
+                    }
+                    root_name = Some(name);
+                }
+                depth = depth.saturating_add(1);
+            }
+            Ok(quick_xml::events::Event::Empty(e)) => {
+                if root_name.is_some() {
+                    buf.clear();
+                    continue;
+                }
+                let name = e.name().as_ref().to_string();
+                if !name.rsplit(':').next().is_some_and(|local| local.eq_ignore_ascii_case("connections")) {
+                    return None;
+                }
+                let end = usize::try_from(reader.buffer_position()).ok()?;
+                let open = xml.get(start..end)?.strip_suffix('>')?.strip_suffix('/')?;
+                let mut out = String::with_capacity(xml.len() + insert.len() + 2 * name.len() + 2);
+                out.push_str(xml.get(..start)?);
+                out.push_str(open);
+                out.push('>');
+                out.push_str(insert);
+                out.push_str("</");
+                out.push_str(&name);
+                out.push('>');
+                out.push_str(xml.get(end..)?);
+                return Some(out);
+            }
+            Ok(quick_xml::events::Event::End(e)) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && root_name.as_deref() == Some(e.name().as_ref()) {
+                    let mut out = String::with_capacity(xml.len() + insert.len());
+                    out.push_str(xml.get(..start)?);
+                    out.push_str(insert);
+                    out.push_str(xml.get(start..)?);
+                    return Some(out);
+                }
+            }
+            Ok(quick_xml::events::Event::Eof) | Err(_) => return None,
+            Ok(_) => {}
         }
-        if rest.starts_with("!--") {
-            let after = xml.get(at + 4..)?;
-            search = at + 4 + after.find("-->")? + 3;
-            continue;
-        }
-        if rest.starts_with('!') {
-            search = at + 1;
-            continue;
-        }
-        let tag_end = at + 1 + rest.find('>')?;
-        let tag = xml.get(at + 1..tag_end)?;
-        let name = tag.split(|c: char| c.is_whitespace() || c == '/').next()?;
-        if !name.rsplit(':').next().is_some_and(|local| local.eq_ignore_ascii_case("connections")) {
-            return None;
-        }
-        if tag.trim_end().ends_with('/') {
-            let mut out = String::with_capacity(xml.len() + insert.len() + 2 * name.len() + 2);
-            out.push_str(&xml[..tag_end - 1]);
-            out.push('>');
-            out.push_str(insert);
-            out.push_str("</");
-            out.push_str(name);
-            out.push('>');
-            out.push_str(&xml[tag_end + 1..]);
-            return Some(out);
-        }
-        let close = format!("</{name}>");
-        let close_at = xml.rfind(&close)?;
-        let mut out = String::with_capacity(xml.len() + insert.len());
-        out.push_str(&xml[..close_at]);
-        out.push_str(insert);
-        out.push_str(&xml[close_at..]);
-        return Some(out);
+        buf.clear();
     }
-    None
 }
 
 fn model_connection_xml(id: u32) -> String {
@@ -1104,13 +1157,24 @@ fn model_connection_xml(id: u32) -> String {
 }
 
 /// The `id` of the workbook's model connection in a `xl/connections.xml` part.
+///
+/// Parses the real `<connection>` elements so a commented-out declaration cannot be mistaken for
+/// a live connection; attributes are decoded by the XML reader.
 fn model_connection_id(xml: &str) -> Option<u32> {
-    let at = xml.find(&format!("name=\"{MODEL_CONNECTION_NAME}\""))?;
-    let start = xml.get(..at)?.rfind('<')?;
-    let end = at.checked_add(xml.get(at..)?.find('>')?)?;
-    let tag = xml.get(start..end)?;
-    let value = tag.split(" id=\"").nth(1)?.split('"').next()?;
-    value.trim().parse::<u32>().ok()
+    let root = crate::xml::parse(xml.as_bytes()).ok()?;
+    root.kids("connection").find(|connection| connection.attr("name") == Some(MODEL_CONNECTION_NAME))?.attr_u32("id")
+}
+
+/// The part name of the workbook's connections relationship, or the conventional name when the
+/// workbook has none yet. A package may keep its connections at any target (for example
+/// `xl/customConnections.xml`); insertion and readback must follow that relationship.
+fn connections_part_name(p: &Preserved) -> String {
+    let ty = rel_uri(REL_CONNECTIONS);
+    p.rels
+        .iter()
+        .find(|r| !r.external && r.rel_type == ty)
+        .map(|r| r.target.trim_start_matches('/').to_string())
+        .unwrap_or_else(|| "xl/connections.xml".to_string())
 }
 
 /// Connection ids already present in a `xl/connections.xml` part, including non-model ones.
@@ -1193,7 +1257,8 @@ fn encode_xml_part(text: &str, encoding: u8) -> Vec<u8> {
 
 fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
     let wanted = connection_id.max(1);
-    if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
+    let target = connections_part_name(p);
+    if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&target)) {
         let (text, encoding) = decode_xml_part(&part.data).unwrap_or_else(|| (String::from_utf8_lossy(&part.data).into_owned(), 0));
         if let Some(id) = model_connection_id(&text) {
             return id;
@@ -1214,12 +1279,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
         return wanted;
     }
     let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
-    p.parts.push(PreservedPart {
-        name: "xl/connections.xml".to_string(),
-        content_type: CT_CONNECTIONS.to_string(),
-        data: Arc::from(xml.into_bytes()),
-        ..Default::default()
-    });
+    p.parts.push(PreservedPart { name: target, content_type: CT_CONNECTIONS.to_string(), data: Arc::from(xml.into_bytes()), ..Default::default() });
     wanted
 }
 
@@ -1230,7 +1290,8 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
     if spec.tables.iter().all(|t| !t.connection.trim().is_empty()) {
         return spec.clone();
     }
-    let Some(part) = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) else { return spec.clone() };
+    let target = connections_part_name(p);
+    let Some(part) = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&target)) else { return spec.clone() };
     let Ok(root) = crate::xml::parse(&part.data) else { return spec.clone() };
     let names: Vec<String> = root.kids("connection").filter_map(|connection| connection.attr("name")).map(str::to_string).collect();
     let mut out = spec.clone();
@@ -1520,7 +1581,8 @@ pub fn attach_model_pivot(
     let built = &built;
     let model_less =
         model_data.is_none() && !wb.preserved.as_deref().is_some_and(|p| p.parts.iter().any(|q| q.name.eq_ignore_ascii_case(MODEL_DATA_PART)));
-    let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1));
+    let (value_formats, num_fmts) = value_format_ids(built);
+    let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1), &value_formats);
     let _ = build_cache_xml(built, built.connection_id, model_less)?;
     write_report(wb, sheet_index, location, report)?;
 
@@ -1557,6 +1619,7 @@ pub fn attach_model_pivot(
         Some(part) => {
             part.content_type = CT_PIVOT_TABLE.to_string();
             part.data = Arc::from(table_xml.into_bytes());
+            part.num_fmts = num_fmts;
             // The part's own relationship ids are kept: its bytes never name them.
             match part.rels.iter_mut().find(|r| !r.external && r.rel_type == cache_rel.rel_type) {
                 Some(rel) => rel.target = cache_part.clone(),
@@ -1568,6 +1631,7 @@ pub fn attach_model_pivot(
             content_type: CT_PIVOT_TABLE.to_string(),
             data: Arc::from(table_xml.into_bytes()),
             rels: vec![cache_rel],
+            num_fmts,
             ..Default::default()
         }),
     }
@@ -1585,8 +1649,9 @@ pub fn attach_model_pivot(
         }
     }
     let cache_rid = ensure_rel(p, REL_PIVOT_CACHE, &cache_part);
-    if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
-        let _ = ensure_rel(p, REL_CONNECTIONS, "xl/connections.xml");
+    {
+        let connections_part = connections_part_name(p);
+        let _ = ensure_rel(p, REL_CONNECTIONS, &connections_part);
     }
     if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/model/item.data")) {
         let _ = ensure_rel(p, REL_MODEL, "xl/model/item.data");
@@ -1629,6 +1694,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
     }
     let (model_tables, relationships, model_declared) = read_model_extension(&mut pkg, &wb_xml, &wb_rels);
     let connections = connection_models(&mut pkg, &wb_rels);
+    let number_formats = package_number_formats(&mut pkg, &wb_rels);
     let mut out = Vec::new();
     for sheet in wb_xml.child("sheets").map(|s| s.kids("sheet").collect::<Vec<_>>()).unwrap_or_default() {
         let name = sheet.attr("name").unwrap_or("").to_string();
@@ -1652,7 +1718,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
                 continue;
             };
             let Some(cache) = read_cache(&mut pkg, &cache_part, &mut report, &connections)? else { continue };
-            if let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &mut report) {
+            if let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &number_formats, &mut report) {
                 out.push(ModelPivotPartInfo { sheet: name.clone(), location: info.0, spec: info.1 });
             }
         }
@@ -1684,7 +1750,14 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
             }
         }
     }
-    let connections = connection_models_from_parts(&all_parts);
+    let connections_target = wb
+        .preserved
+        .as_deref()
+        .and_then(|p| p.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_CONNECTIONS)))
+        .map(|r| r.target.trim_start_matches('/').to_string())
+        .unwrap_or_else(|| "xl/connections.xml".to_string());
+    let connections = connection_models_from_parts(&all_parts, &connections_target);
+    let cache_by_id = kept_cache_by_id(wb);
     // The sheet that owns each PivotTable part, from the sheets' own kept relationships.
     let mut owners: HashMap<String, String> = HashMap::new();
     for sheet in &wb.sheets {
@@ -1713,7 +1786,8 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
             .rels
             .iter()
             .find(|rel| !rel.external && rel.rel_type == rel_uri(REL_PIVOT_CACHE))
-            .map(|rel| rel.target.trim_start_matches('/').to_string());
+            .map(|rel| rel.target.trim_start_matches('/').to_string())
+            .or_else(|| table_xml.attr_u32("cacheId").and_then(|id| cache_by_id.get(&id).cloned()));
         let Some(cache_part) = cache_part else {
             report.warn(format!("PivotTable {} has no cache; skipped", part.name));
             continue;
@@ -1724,7 +1798,7 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
         };
         let cache_xml = crate::xml::parse(&cache_bytes.data)?;
         let Some(cache) = read_cache_xml(&cache_xml, &cache_part, &mut report, &connections) else { continue };
-        let Some(info) = read_table(&table_xml, &cache, &[], &[], &mut report) else { continue };
+        let Some(info) = read_table(&table_xml, &cache, &[], &[], &part.num_fmts, &mut report) else { continue };
         out.push(ModelPivotPartInfo { sheet, location: info.0, spec: info.1 });
     }
     Ok((out, report))
@@ -1776,9 +1850,9 @@ fn connection_models(pkg: &mut Package<'_>, wb_rels: &[crate::package::Rel]) -> 
 }
 
 /// Connection classification from kept parts, for callers that do not have a package reader.
-fn connection_models_from_parts(parts: &[&gridcraft_model::preserved::PreservedPart]) -> HashMap<u32, bool> {
+fn connection_models_from_parts(parts: &[&gridcraft_model::preserved::PreservedPart], connections_part: &str) -> HashMap<u32, bool> {
     let mut models = HashMap::new();
-    let Some(part) = parts.iter().copied().find(|part| part.name.eq_ignore_ascii_case("xl/connections.xml")) else { return models };
+    let Some(part) = parts.iter().copied().find(|part| part.name.eq_ignore_ascii_case(connections_part)) else { return models };
     let Ok(x) = crate::xml::parse(&part.data) else { return models };
     for c in x.kids("connection") {
         let Some(id) = c.attr_u32("id") else { continue };
@@ -1788,6 +1862,48 @@ fn connection_models_from_parts(parts: &[&gridcraft_model::preserved::PreservedP
         models.insert(id, x15_model || dbpr_model);
     }
     models
+}
+
+/// The custom number formats defined by the package's styles part (`numFmtId` → format code).
+fn package_number_formats(pkg: &mut Package<'_>, wb_rels: &[crate::package::Rel]) -> Vec<(u32, String)> {
+    let mut formats = Vec::new();
+    let Some(rel) = wb_rels.iter().find(|rel| rel.kind == "styles" && !rel.external) else { return formats };
+    let Ok(Some(x)) = pkg.read_xml(&rel.target) else { return formats };
+    if let Some(list) = x.child("numFmts") {
+        for f in list.kids("numFmt") {
+            if let (Some(id), Some(code)) = (f.attr_u32("numFmtId"), f.attr("formatCode")) {
+                formats.push((id, code.to_string()));
+            }
+        }
+    }
+    formats
+}
+
+/// The kept PivotTable cache definitions by `cacheId`, from the workbook's kept `<pivotCache>`
+/// entries and relationships. A PivotTable may identify its cache only by `cacheId` without a
+/// direct `pivotCacheDefinition` relationship.
+fn kept_cache_by_id(wb: &Workbook) -> HashMap<u32, String> {
+    let mut caches = HashMap::new();
+    let Some(p) = wb.preserved.as_deref() else { return caches };
+    let ty = rel_uri(REL_PIVOT_CACHE);
+    let mut add = |id: u32, rid: &str| {
+        if let Some(rel) = p.rels.iter().find(|rel| rel.id == rid && !rel.external && rel.rel_type == ty) {
+            caches.insert(id, rel.target.trim_start_matches('/').to_string());
+        }
+    };
+    for element in p.elements.iter().filter(|e| e.slot == SLOT_PIVOT_CACHE || e.slot == "pivotCaches") {
+        let Ok(x) = crate::xml::parse(element.xml.as_bytes()) else { continue };
+        if x.name == "pivotCaches" {
+            for c in x.kids("pivotCache") {
+                if let (Some(id), Some(rid)) = (c.attr_u32("cacheId"), c.attr("id").or_else(|| c.attr("r:id"))) {
+                    add(id, rid);
+                }
+            }
+        } else if let (Some(id), Some(rid)) = (x.attr_u32("cacheId"), x.attr("id").or_else(|| x.attr("r:id"))) {
+            add(id, rid);
+        }
+    }
+    caches
 }
 
 /// [`read_cache`] for an already parsed `pivotCacheDefinition` part.
@@ -1985,6 +2101,7 @@ fn read_table(
     cache: &CacheRead,
     model_tables: &[ModelPivotTable],
     relationships: &[ModelPivotRelationship],
+    number_formats: &[(u32, String)],
     report: &mut ReadReport,
 ) -> Option<(CellRef, ModelPivotSpec)> {
     let Some(loc) = x.child("location").and_then(|l| l.attr("ref")).and_then(|r| RangeRef::parse(&r.replace('$', ""))) else {
@@ -1995,6 +2112,14 @@ fn read_table(
         name: x.attr("name").unwrap_or("").to_string(),
         cache_id: x.attr_u32("cacheId").unwrap_or(0),
         connection_id: cache.connection_id,
+        source: x
+            .child("extLst")
+            .and_then(|list| list.kids("ext").find(|ext| ext.attr("uri") == Some(EXT_SOURCE)))
+            .and_then(|ext| ext.child("source"))
+            .and_then(|source| source.attr("measure"))
+            .map(str::trim)
+            .filter(|source| !source.is_empty())
+            .map(str::to_string),
         tables: Vec::new(),
         relationships: relationships.to_vec(),
         measures: Vec::new(),
@@ -2174,7 +2299,12 @@ fn read_table(
                 continue;
             }
             let caption = f.attr("name").map(str::to_string).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| cf.caption.clone());
-            spec.values.push(ModelPivotValue { measure: name, caption, number_format: None });
+            let number_format = f.attr_u32("numFmtId").filter(|id| *id != 0).and_then(|id| {
+                crate::tables::builtin_format(id)
+                    .map(str::to_string)
+                    .or_else(|| number_formats.iter().find(|(fmt_id, _)| *fmt_id == id).map(|(_, code)| code.clone()))
+            });
+            spec.values.push(ModelPivotValue { measure: name, caption, number_format });
         }
     }
     Some((loc.start, spec))
@@ -2293,5 +2423,35 @@ mod tests {
         assert_eq!(typed_member(ModelPivotDataType::Unknown, "(blank)"), ModelPivotScalar::Text("(blank)".into()));
         assert_eq!(typed_member(ModelPivotDataType::Number, "1.5"), ModelPivotScalar::Number(1.5));
         assert_eq!(typed_member(ModelPivotDataType::Boolean, "TRUE"), ModelPivotScalar::Boolean(true));
+    }
+
+    #[test]
+    fn a_connections_part_with_whitespace_before_its_closing_tag_is_extended() {
+        let xml = format!(r#"<?xml version="1.0"?><connections xmlns="{NS_MAIN}"><connection id="1" name="Source"/></connections >"#);
+        let mut preserved = Preserved {
+            parts: vec![PreservedPart { name: "xl/connections.xml".into(), data: Arc::from(xml.into_bytes()), ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(ensure_connections(&mut preserved, 1), 2);
+        let text = String::from_utf8_lossy(&preserved.parts[0].data);
+        assert!(text.contains(r#"id="1" name="Source""#), "the existing connection survives: {text}");
+        assert!(text.contains("</connections >"), "the original closing tag shape is preserved: {text}");
+        assert_eq!(model_connection_id(&text), Some(2));
+    }
+
+    #[test]
+    fn a_commented_model_connection_is_not_reused() {
+        let xml = format!(
+            r#"<?xml version="1.0"?><connections xmlns="{NS_MAIN}"><!-- <connection id="9" name="{MODEL_CONNECTION_NAME}"/> --><connection id="1" name="Source"/></connections>"#
+        );
+        assert_eq!(model_connection_id(&xml), None, "a commented declaration is not a connection");
+        let mut preserved = Preserved {
+            parts: vec![PreservedPart { name: "xl/connections.xml".into(), data: Arc::from(xml.into_bytes()), ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(ensure_connections(&mut preserved, 1), 2);
+        let text = String::from_utf8_lossy(&preserved.parts[0].data);
+        assert!(text.contains("<!-- <connection id=\"9\""), "the comment stays untouched: {text}");
+        assert!(text.contains("ThisWorkbookDataModel"), "a real model connection is inserted: {text}");
     }
 }

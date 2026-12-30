@@ -2580,6 +2580,83 @@ fn debugger_steps_may_edit_the_data_model_but_paused_edits_may_not() {
 }
 
 #[test]
+fn a_macro_can_load_a_model_from_an_approved_path() {
+    let mut s = s();
+    let dir = std::env::temp_dir().join(format!("gc-macro-model-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("model.json");
+    std::fs::write(&path, r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[1]]}],"relationships":[],"measures":[]}"#).unwrap();
+    let step = json!({"command": "dataModel.load", "params": {"path": path.to_string_lossy()}});
+    put(&mut s, json!({"name": "LoadModel", "steps": [step]}));
+    let err = s.execute("macro.run", json!({"name": "LoadModel"})).unwrap_err().to_string();
+    assert!(err.contains("reads a file") && err.contains("Add dataModel.load to the macro's permissions"), "{err}");
+    put(&mut s, json!({"name": "LoadModel", "steps": [step], "permissions": ["dataModel.load"]}));
+    assert!(matches!(s.execute("macro.run", json!({"name": "LoadModel"})), Err(EngineError::Approve(_))));
+    s.execute("macro.run", json!({"name": "LoadModel", "approve": true})).unwrap();
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["tables"][0]["name"], json!("Sales"));
+    // Inline `json` loads touch no file and need neither the permission nor an approval.
+    put(
+        &mut s,
+        json!({"name": "Inline", "steps": [{"command": "dataModel.load", "params": {"json": "{\"tables\":[],\"relationships\":[],\"measures\":[]}"}}]}),
+    );
+    s.execute("macro.run", json!({"name": "Inline"})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_debugger_rollback_does_not_reuse_a_model_generation_a_dialog_cached() {
+    let mut s = s();
+    let model = |name: &str| {
+        format!(
+            r#"{{"tables":[{{"name":"Sales","columns":[{{"name":"Amount","data_type":"Double"}}],"rows":[[1]]}}],"relationships":[],"measures":[{{"name":"{name}","formula":"SUM(Sales[Amount])","table":"Sales"}}]}}"#
+        )
+    };
+    s.execute("dataModel.load", json!({"json": model("A")})).unwrap();
+    let before = s.dax_model_generation();
+    put(
+        &mut s,
+        json!({"name": "LoadB", "steps": [
+            {"command": "dataModel.load", "params": {"json": model("B")}},
+            {"command": "dataModel.status", "params": {}}
+        ]}),
+    );
+    s.execute("macro.debug", json!({"action": "start", "name": "LoadB"})).unwrap();
+    let state = s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    assert_eq!(state["state"], "paused", "{state}");
+    let cached = s.dax_model_generation();
+    assert_ne!(cached, before, "the debugger step loaded model B");
+    // The dialog refreshed while paused cached model B and `cached`; cancelling rolls back.
+    s.execute("macro.debug", json!({"action": "stop"})).unwrap();
+    assert_ne!(s.dax_model_generation(), cached, "rollback must not hand back the consumed generation");
+    // A later load of model C must never land on the generation the stale dialog cached.
+    s.execute("dataModel.load", json!({"json": model("C")})).unwrap();
+    assert_ne!(s.dax_model_generation(), cached, "the stale dialog's generation guard rejects its edit");
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["measures"][0]["name"], json!("C"));
+}
+
+#[test]
+fn a_debugger_rollback_that_changed_no_model_keeps_its_generation() {
+    let mut s = s();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[1]]}],"relationships":[],"measures":[]}"#}),
+    )
+    .unwrap();
+    let before = s.dax_model_generation();
+    put(
+        &mut s,
+        json!({"name": "Touch", "steps": [
+            {"command": "cell.set", "params": {"cell": "A1", "input": "x"}},
+            {"command": "cell.set", "params": {"cell": "A2", "input": "y"}}
+        ]}),
+    );
+    s.execute("macro.debug", json!({"action": "start", "name": "Touch"})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    s.execute("macro.debug", json!({"action": "stop"})).unwrap();
+    assert_eq!(s.dax_model_generation(), before, "a rollback with no model change leaves the generation alone");
+}
+
+#[test]
 fn actual_run_rollback_restores_data_model_edits() {
     let mut s = s();
     s.execute(

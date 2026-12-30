@@ -186,19 +186,31 @@ fn create_with(
     if s.macro_debug.is_some() {
         return Err(other("finish or stop the macro debugger before creating a PivotTable"));
     }
+    let replace = optional_bool(p, "replace")?.unwrap_or(false);
+    let requested_name = optional_str(p, "name")?;
+    let name = requested_name.map(str::trim).filter(|name| !name.is_empty());
+    // Only a session measure can be replayed as `createPivot.measure`: a grouped-by-column report
+    // stores its generated implicit measure's name, which must fall back to the current Values
+    // entry (and its freshly generated implicit name) instead.
+    let retained_source = if replace {
+        name.and_then(|name| kept_pivot_source(s, name)).filter(|source| {
+            s.dax_model.as_ref().is_some_and(|model| {
+                model.measures.get(..measure_count).unwrap_or(&model.measures).iter().any(|measure| measure.name.eq_ignore_ascii_case(source))
+            })
+        })
+    } else {
+        None
+    };
     let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
-    let pivot = pivot_param(model, p, value_fields)?;
+    let pivot = pivot_param(model, p, value_fields, retained_source.as_deref())?;
     let table = pivot.render(model).map_err(|error| other(error.to_string()))?;
     let report = report_grid(&table)?;
     let values = spec_values(model, &pivot)?;
     let mut spec = spec_from_model(model, &pivot, &values)?;
     check_axes(&spec)?;
     let formats = value_formats(&values);
-    let replace = optional_bool(p, "replace")?.unwrap_or(false);
-    let requested_name = optional_str(p, "name")?;
     let (sheet, at) = destination(s, p)?;
     let pages = page_rows_for(&spec);
-    let name = requested_name.map(str::trim).filter(|name| !name.is_empty());
     let model_data = model_data(s, measure_count, if replace { name } else { None })?;
     // Only a named PivotTable can be replaced: `attach_model_pivot` updates the part with that name
     // and otherwise adds one, so an unnamed `replace` would leave the old PivotTable attached and
@@ -219,6 +231,7 @@ fn create_with(
         (true, Some(name)) => previous_report(s, name)?,
         _ => None,
     };
+    let footprints = kept_pivot_footprints(s)?;
     let reply = edit(s, |cx| {
         let sheet_index = cx.wb.sheet_index(&sheet).ok_or_else(|| bad(CMD, format!("no sheet named `{sheet}`")))?;
         let name = pivot_name(&cx.wb, requested_name, replace)?;
@@ -254,6 +267,20 @@ fn create_with(
                     "There's already data in {}!{}. Clear that cell or choose a different location: a replacement only overwrites the cells of the PivotTable's own previous report.",
                     crate::pivot::quote_sheet(&sheet),
                     cell.a1()
+                )));
+            }
+            // A PivotTable's report owns its footprint even where its cells are blank: a second
+            // report anchored on a blank result cell would write its header and totals into the
+            // first report. Only the named report being replaced may overlap its own footprint.
+            if let Some(footprint) = footprints.iter().find(|footprint| {
+                footprint.sheet.eq_ignore_ascii_case(&sheet)
+                    && !(replace && footprint.name.eq_ignore_ascii_case(&name))
+                    && new_cells.overlaps(&footprint.cells)
+            }) {
+                return Err(other(format!(
+                    "The PivotTable would overlap the PivotTable `{}` in {}. Choose a destination outside it.",
+                    footprint.name,
+                    crate::pivot::quote_sheet(&sheet)
                 )));
             }
         }
@@ -777,6 +804,31 @@ fn read_pivots(s: &Session) -> Result<Vec<ModelPivotPartInfo>> {
     Ok(parts)
 }
 
+/// The stored grouping source of the named kept PivotTable, when it has one.
+fn kept_pivot_source(s: &Session, name: &str) -> Option<String> {
+    read_pivots(s).ok()?.into_iter().find(|part| part.spec.name.eq_ignore_ascii_case(name))?.spec.source
+}
+
+/// One existing PivotTable's report footprint: the page rows and body rectangle it wrote.
+struct ReportFootprint {
+    name: String,
+    sheet: String,
+    cells: ReportCells,
+}
+
+/// Every kept model PivotTable's footprint, so a new report cannot anchor inside another report's
+/// cells just because the overlapping cells happen to be blank.
+fn kept_pivot_footprints(s: &Session) -> Result<Vec<ReportFootprint>> {
+    let mut out = Vec::new();
+    for part in read_pivots(s)? {
+        let body = kept_location_ref(s, &part.spec.name).unwrap_or_else(|| RangeRef::cell(part.location));
+        let pages = page_rows_for(&part.spec);
+        let page_top = CellRef::new(body.start.row.saturating_sub(pages.len() as u32), body.start.col);
+        out.push(ReportFootprint { name: part.spec.name, sheet: part.sheet, cells: ReportCells::new(page_top, pages, body) });
+    }
+    Ok(out)
+}
+
 /// The `(name, formula)` of every measure the workbook's kept model PivotTables declare.
 ///
 /// A pivot's cache definition carries the whole measure set it was written with, implicit measures
@@ -879,6 +931,15 @@ impl ReportCells {
 
     /// Every cell the report wrote, in a stable order (page rows first, then the body).
     fn for_each_cell(&self, mut visit: impl FnMut(CellRef)) {
+        self.for_each_page_cell(&mut visit);
+        for row in self.body.start.row..=self.body.end.row {
+            for col in self.body.start.col..=self.body.end.col {
+                visit(CellRef::new(row, col));
+            }
+        }
+    }
+
+    fn for_each_page_cell(&self, mut visit: impl FnMut(CellRef)) {
         for (row, cells) in self.pages.iter().enumerate() {
             for (col, text) in cells.iter().enumerate() {
                 if !text.is_empty() {
@@ -886,11 +947,28 @@ impl ReportCells {
                 }
             }
         }
-        for row in self.body.start.row..=self.body.end.row {
-            for col in self.body.start.col..=self.body.end.col {
-                visit(CellRef::new(row, col));
-            }
+    }
+
+    /// Whether any cell either report writes lies inside the other.
+    fn overlaps(&self, other: &ReportCells) -> bool {
+        if self.body.intersects(&other.body) {
+            return true;
         }
+        let mut hit = false;
+        self.for_each_page_cell(|at| {
+            if other.contains(at) {
+                hit = true;
+            }
+        });
+        if hit {
+            return true;
+        }
+        other.for_each_page_cell(|at| {
+            if self.contains(at) {
+                hit = true;
+            }
+        });
+        hit
     }
 
     fn contains(&self, at: CellRef) -> bool {
@@ -930,14 +1008,14 @@ fn previous_report(s: &mut Session, name: &str) -> Result<Option<PreviousReport>
     let body = kept_location_ref(s, &part.spec.name).unwrap_or_else(|| RangeRef::cell(part.location));
     let page_rows = u32::try_from(part.spec.filters.len().saturating_mul(PAGE_ROWS)).unwrap_or(u32::MAX);
     let area = RangeRef::new(CellRef::new(body.start.row.saturating_sub(page_rows), body.start.col), body.end);
-    let rows = u64::from(area.end.row.saturating_sub(area.start.row)).saturating_add(1);
-    let cols = u64::from(area.end.col.saturating_sub(area.start.col)).saturating_add(1);
-    // A rectangle outside the sheet, or bigger than the report budget, is not one this command
-    // wrote: leave it alone rather than wiping an arbitrary part of the sheet.
-    if area.end.row >= gridcraft_core::MAX_ROWS || area.end.col >= gridcraft_core::MAX_COLS || rows.saturating_mul(cols) > MAX_REPORT_CELLS as u64 {
+    let pages = page_rows_for(&part.spec);
+    // A rectangle outside the sheet, or a body bigger than the report budget, is not one this
+    // command wrote: leave it alone rather than wiping an arbitrary part of the sheet. Page rows
+    // are counted separately, exactly as creation leaves them outside `report_grid`'s body budget.
+    if area.end.row >= gridcraft_core::MAX_ROWS || area.end.col >= gridcraft_core::MAX_COLS || !report_within_budget(body, &pages) {
         return Ok(None);
     }
-    let cells = ReportCells::new(CellRef::new(body.start.row.saturating_sub(page_rows), body.start.col), page_rows_for(&part.spec), body);
+    let cells = ReportCells::new(CellRef::new(body.start.row.saturating_sub(page_rows), body.start.col), pages, body);
     let fingerprint = read_report_fingerprint(s, &part.spec.name);
     Ok(Some(PreviousReport { sheet: part.sheet, area, fingerprint, cells }))
 }
@@ -1016,7 +1094,7 @@ fn previous_grid(s: &mut Session, spec: &ModelPivotSpec, area: RangeRef) -> Opti
 /// The PivotTable the kept definition describes, so a replacement can render the report it wrote.
 fn pivot_from_spec(model: &DataModel, spec: &ModelPivotSpec) -> Option<PivotTable> {
     let values: Vec<String> = spec.values.iter().map(|value| value.measure.clone()).collect();
-    let source = values.first()?.clone();
+    let source = spec.source.as_deref().map(str::trim).filter(|source| !source.is_empty()).map(str::to_string).or_else(|| values.first().cloned())?;
     // The grouping table is the one the axes are bound against, not necessarily the table of the
     // first Values measure (Power Pivot lets a constant measure over one table supply Values while
     // another table's measure supplies grouping). Prefer an axis field's table, then the source
@@ -1273,6 +1351,14 @@ fn selected_json(model: &DataModel, part: &ModelPivotPartInfo, formulas: &BTreeM
         "name": spec.name,
         "sheet": part.sheet,
         "at": part.location.a1(),
+        // The grouping source (`createPivot`'s `measure`), distinct from the Σ Values measures:
+        // a session measure's name, or `""` when grouping comes from the first Values entry's
+        // table (a summarized column's generated implicit measure, or a legacy report without one).
+        "measure": spec
+            .source
+            .as_deref()
+            .filter(|source| model.measure_index(source).is_some())
+            .unwrap_or(""),
         "row_fields": spec.row_fields.iter().map(field_text).collect::<Vec<_>>(),
         "column_fields": spec.column_fields.iter().map(field_text).collect::<Vec<_>>(),
         "filters": spec
@@ -1778,13 +1864,17 @@ fn resolve_measure(model: &DataModel, name: &str) -> Result<String> {
 /// The pivot the parameters describe, with every value field resolved by [`values_area`] and every
 /// other name resolved against the model, so an unknown measure, table or field is an error before
 /// anything is rendered.
-fn pivot_param(model: &DataModel, p: &Json, values: &[String]) -> Result<PivotTable> {
+fn pivot_param(model: &DataModel, p: &Json, values: &[String], retained_source: Option<&str>) -> Result<PivotTable> {
     // The source measure supplies the grouping table. `measure` is optional when the values area
     // names one: a pivot built from a column alone groups by that column's table, exactly as the
-    // implicit measure it declared says.
+    // implicit measure it declared says. Replacing an existing report without `measure` keeps its
+    // stored grouping source instead of inferring one from the first value.
     let measure = match optional_str(p, "measure")?.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => resolve_measure(model, name)?,
-        None => values.first().cloned().ok_or_else(|| bad(CMD, "a PivotTable needs `measure` or a column in `values`"))?,
+        None => match retained_source {
+            Some(source) => resolve_measure(model, source)?,
+            None => values.first().cloned().ok_or_else(|| bad(CMD, "a PivotTable needs `measure` or a column in `values`"))?,
+        },
     };
     let row_fields = field_list(p, "row_fields")?;
     let column_fields = field_list(p, "column_fields")?;
@@ -2193,6 +2283,18 @@ fn scalar_value(value: &Scalar) -> CoreValue {
     }
 }
 
+/// Whether a report body and its page rows fit the report budget creation enforces.
+///
+/// `report_grid` bounds only the body rectangle; page rows add one cell per non-empty page entry and
+/// must not make a report creation accepted look like an oversized foreign rectangle.
+fn report_within_budget(body: RangeRef, pages: &[Vec<String>]) -> bool {
+    let rows = u64::from(body.end.row.saturating_sub(body.start.row)).saturating_add(1);
+    let cols = u64::from(body.end.col.saturating_sub(body.start.col)).saturating_add(1);
+    let body_cells = rows.saturating_mul(cols);
+    let page_cells: u64 = pages.iter().map(|row| row.iter().filter(|text| !text.is_empty()).count() as u64).sum();
+    body_cells <= MAX_REPORT_CELLS as u64 && page_cells <= MAX_REPORT_CELLS as u64
+}
+
 /// The page-field rows above the report body: one caption row and one selected-item row per
 /// filter, as Excel lays them out.
 fn page_rows_for(spec: &ModelPivotSpec) -> Vec<Vec<String>> {
@@ -2406,6 +2508,7 @@ fn spec_from_model(model: &DataModel, pivot: &PivotTable, values: &[ModelPivotVa
         // Filled in when the workbook is at hand.
         cache_id: 1,
         connection_id: 1,
+        source: (!pivot.source.trim().is_empty()).then(|| pivot.source.clone()),
         tables,
         relationships,
         measures,
@@ -2721,6 +2824,16 @@ mod tests {
     }
 
     #[test]
+    fn report_budget_counts_body_and_page_cells_separately() {
+        let body = RangeRef::new(CellRef::new(4, 0), CellRef::new(1003, 999));
+        let pages = vec![vec!["Channel".to_string()], vec!["Web".to_string()]];
+        assert!(report_within_budget(body, &pages), "a 1,000-by-1,000 body creation accepts still fits with page rows");
+        assert!(report_within_budget(body, &[]));
+        let over = RangeRef::new(CellRef::new(4, 0), CellRef::new(1004, 999));
+        assert!(!report_within_budget(over, &pages), "one row past the body budget is too large");
+    }
+
+    #[test]
     fn a_page_field_captions_all_and_an_empty_member_set_differently() {
         assert_eq!(page_item(&filter(true, Vec::new())), "(All)", "an absent allowed list keeps every value");
         assert_eq!(page_item(&filter(false, Vec::new())), "(No Items)", "an explicit empty list keeps nothing");
@@ -2759,6 +2872,7 @@ mod tests {
             name: "P".into(),
             cache_id: 1,
             connection_id: 1,
+            source: None,
             tables: vec![ModelPivotTable { name: "Sales".into(), connection: String::new(), columns: Vec::new() }],
             relationships: Vec::new(),
             measures: vec![ModelPivotMeasure { table: "Sales".into(), name: "Sum of Amount".into(), formula: String::new(), number_format: None }],

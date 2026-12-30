@@ -941,9 +941,9 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         let table = power_pivot_current_table(d);
         let column = d.values.get("column").and_then(Json::as_str).unwrap_or("").to_string();
         let has_column = !table.is_empty() && !column.is_empty() && d.values.get("columnIndex").and_then(Json::as_i64).unwrap_or(-1) >= 0;
-        let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
-        let has_sort = data.get("sort").is_some_and(|sort| !sort.is_null());
-        let has_filters = data.get("filters").and_then(Json::as_array).is_some_and(|filters| !filters.is_empty());
+        let has_sort = d.values.get("tableData").and_then(|data| data.get("sort")).is_some_and(|sort| !sort.is_null());
+        let has_filters =
+            d.values.get("tableData").and_then(|data| data.get("filters")).and_then(Json::as_array).is_some_and(|filters| !filters.is_empty());
         let connected = !table.is_empty() && !power_pivot_connected_tables(d, &table).is_empty();
         ui.vertical(|ui| {
             if power_pivot_small_enabled(ui, Icon::SortAsc, has_column, "Sort A to Z", "Sort the table's view by the selected column, ascending")
@@ -1356,14 +1356,17 @@ fn power_pivot_source_is_json(source: &str) -> bool {
 /// grid only paints them. At most 200 rows display.
 fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t: &theme::Tokens) {
     const MAX_ROWS: usize = 200;
-    let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
+    // Take the cached response out of the dialog map for the paint instead of cloning up to 5,000
+    // rows and 500,000 strings every frame: the local value is borrowed in place, and any action
+    // that refreshes the Data View stores a fresh `tableData` that wins over this one below.
+    let data = d.values.remove("tableData").unwrap_or(Json::Null);
     let table = data.get("table").and_then(Json::as_str).unwrap_or("").to_string();
     let columns: Vec<String> = data
         .get("columns")
         .and_then(Json::as_array)
         .map(|columns| columns.iter().filter_map(Json::as_str).map(str::to_string).collect())
         .unwrap_or_default();
-    let texts = data.get("text_rows").and_then(Json::as_array).cloned().unwrap_or_default();
+    let texts: &[Json] = data.get("text_rows").and_then(Json::as_array).map(Vec::as_slice).unwrap_or(&[]);
     let row_numbers: Vec<u64> = data
         .get("row_numbers")
         .and_then(Json::as_array)
@@ -1454,7 +1457,7 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                                         }
                                         ui.separator();
                                         let current = filter_for(index);
-                                        let choices = power_pivot_filter_choices(app, d, &table, name, &texts, index);
+                                        let choices = power_pivot_filter_choices(app, d, &table, name, texts, index);
                                         egui::ScrollArea::vertical().id_salt(("pp_filter_values", index)).max_height(220.0).show(ui, |ui| {
                                             for value in choices {
                                                 let chosen = current
@@ -1529,6 +1532,7 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     if scrolled {
         d.values.insert("findScroll".into(), json!(false));
     }
+    let refreshed = apply_filter.is_some() || apply_sort.is_some();
     if let Some(index) = select_column {
         let name = columns[index].clone();
         d.values.insert("columnIndex".into(), json!(index));
@@ -1547,6 +1551,9 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     }
     if add_column {
         power_pivot_open_measure_dialog(d, "Add");
+    }
+    if !refreshed && !d.values.contains_key("tableData") {
+        d.values.insert("tableData".into(), data);
     }
 }
 
@@ -2890,13 +2897,16 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
         if let Some((table, column, row)) = chosen {
             let index = tables.iter().position(|name| name.eq_ignore_ascii_case(&table)).unwrap_or(0);
             power_pivot_select_table(app, d, index);
-            let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
-            let row_visible =
-                data.get("row_numbers").and_then(Json::as_array).is_some_and(|numbers| numbers.iter().any(|number| number.as_u64() == Some(row)));
-            let column_visible = data
-                .get("columns")
-                .and_then(Json::as_array)
-                .is_some_and(|columns| columns.iter().filter_map(Json::as_str).any(|name| name.eq_ignore_ascii_case(&column)));
+            let (row_visible, column_visible) = {
+                let data = d.values.get("tableData").unwrap_or(&Json::Null);
+                let row_visible =
+                    data.get("row_numbers").and_then(Json::as_array).is_some_and(|numbers| numbers.iter().any(|number| number.as_u64() == Some(row)));
+                let column_visible = data
+                    .get("columns")
+                    .and_then(Json::as_array)
+                    .is_some_and(|columns| columns.iter().filter_map(Json::as_str).any(|name| name.eq_ignore_ascii_case(&column)));
+                (row_visible, column_visible)
+            };
             if !row_visible || !column_visible {
                 let reason = if !row_visible {
                     format!(
@@ -3220,6 +3230,34 @@ mod tests {
         assert!(power_pivot_source_is_json("[1, 2]"));
         assert!(!power_pivot_source_is_json("/tmp/model.json"));
         assert!(!power_pivot_source_is_json(r"C:\models\model.json"));
+    }
+
+    #[test]
+    fn the_data_grid_paint_keeps_the_cached_table_response() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, crate::Services::default());
+        let data = json!({
+            "table": "Sales",
+            "columns": ["Region", "Amount"],
+            "column_indexes": [0, 1],
+            "text_rows": [["East", "10"], ["West", "20"]],
+            "row_numbers": [0, 1],
+            "filters": [],
+            "sort": null,
+            "visible_rows": 2,
+            "total_rows": 2
+        });
+        let mut d = Dialog::custom("powerPivot", "Power Pivot", json!({"tableData": data}));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let t = theme::Tokens::get(ui.ctx());
+            power_pivot_data_grid(&mut app, ui, &mut d, &t);
+        });
+        out.textures_delta.clear();
+        let kept = d.values.get("tableData").expect("the cached response is put back after painting");
+        assert_eq!(kept["text_rows"][1][0], json!("West"));
+        assert_eq!(kept["columns"][1], json!("Amount"));
     }
 
     #[test]

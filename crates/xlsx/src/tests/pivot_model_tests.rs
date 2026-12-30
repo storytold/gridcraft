@@ -14,7 +14,7 @@ use crate::{
     ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_model_pivots, read_xlsx, write_model_pivot,
     write_xlsx,
 };
-use gridcraft_model::preserved::{Preserved, PreservedPart};
+use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel};
 
 fn at(a: &str) -> CellRef {
     CellRef::parse(a).unwrap()
@@ -82,6 +82,7 @@ fn spec() -> ModelPivotSpec {
         name: "ModelPivot".into(),
         cache_id: 1,
         connection_id: 1,
+        source: None,
         tables: tables(),
         relationships: relationships(),
         measures: vec![ModelPivotMeasure {
@@ -1289,4 +1290,153 @@ fn kept_pivot_discovery_finds_a_definition_retained_by_its_sheet() {
     let (pivots, report) = crate::read_kept_model_pivots(&wb).unwrap();
     assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
     assert_eq!(pivots[0].sheet, "Pivot");
+}
+
+#[test]
+fn value_fields_keep_their_number_format_through_styles_and_readback() {
+    let mut spec = spec();
+    spec.values[0].number_format = Some("$#,##0.00".into());
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    // The kept-part reader resolves the placeholder numFmtId through the part's own format map.
+    let (kept, report) = crate::read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(kept.len(), 1, "{:?}", report.warnings);
+    assert_eq!(kept[0].spec.values[0].number_format.as_deref(), Some("$#,##0.00"));
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    let styles = text(&parts, "xl/styles.xml");
+    assert!(styles.contains("formatCode=\"$#,##0.00\""), "{styles}");
+    let table_xml = crate::xml::parse(text(&parts, "xl/pivotTables/pivotTable1.xml").as_bytes()).unwrap();
+    let num_fmt_id = table_xml
+        .child("dataFields")
+        .and_then(|fields| fields.child("dataField"))
+        .and_then(|field| field.attr_u32("numFmtId"))
+        .expect("the data field carries its number format id");
+    assert!(styles.contains(&format!("<numFmt numFmtId=\"{num_fmt_id}\" formatCode=\"$#,##0.00\"/>")), "{styles}");
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    assert_eq!(pivots[0].spec.values[0].number_format.as_deref(), Some("$#,##0.00"));
+}
+
+#[test]
+fn the_grouping_source_survives_the_round_trip() {
+    let mut spec = spec();
+    spec.source = Some("Total Amount".into());
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("gc:source measure=\"Total Amount\""), "{table}");
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    assert_eq!(pivots[0].spec.source.as_deref(), Some("Total Amount"));
+    // A spec without a distinct source writes no extension and reads back None.
+    let (pivots, _) = read_model_pivots(&written()).unwrap();
+    assert_eq!(pivots[0].spec.source, None);
+}
+
+#[test]
+fn a_custom_connections_target_is_extended_and_read_back() {
+    let mut wb = workbook();
+    let custom = r#"<?xml version="1.0"?><connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" name="Source"/></connections>"#;
+    wb.preserved = Some(Arc::new(Preserved {
+        rels: vec![PreservedRel {
+            id: "rIdConn".into(),
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections".into(),
+            target: "xl/customConnections.xml".into(),
+            external: false,
+        }],
+        parts: vec![PreservedPart {
+            name: "xl/customConnections.xml".into(),
+            content_type: crate::pivot_model::CT_CONNECTIONS.into(),
+            data: Arc::from(custom.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let parts = &wb.preserved.as_ref().unwrap().parts;
+    assert!(!parts.iter().any(|p| p.name.eq_ignore_ascii_case("xl/connections.xml")), "no second connections part is created");
+    let custom = parts.iter().find(|p| p.name.eq_ignore_ascii_case("xl/customConnections.xml")).expect("custom connections part");
+    let xml = String::from_utf8_lossy(&custom.data);
+    assert!(xml.contains(r#"id="1" name="Source""#), "the existing connection survives: {xml}");
+    assert!(xml.contains("ThisWorkbookDataModel"), "the model connection is inserted: {xml}");
+    let (kept, report) = crate::read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(kept.len(), 1, "warnings: {:?}", report.warnings);
+    let bytes = write_xlsx(&wb).unwrap();
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "warnings: {:?}", report.warnings);
+}
+
+#[test]
+fn kept_pivot_reads_its_cache_by_workbook_cache_id_without_a_cache_relationship() {
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let connections = r#"<?xml version="1.0"?><connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" name="ThisWorkbookDataModel" type="5"><dbPr connection="Data Model" command="Model" commandType="1"/></connection></connections>"#;
+    let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="NoRel" cacheId="1"><location ref="A3:B4"/></pivotTableDefinition>"#;
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        elements: vec![gridcraft_model::preserved::PreservedXml {
+            slot: "pivotCache".into(),
+            xml: r#"<pivotCache xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" cacheId="1" r:id="rIdCache"/>"#.into(),
+        }],
+        rels: vec![
+            PreservedRel {
+                id: "rIdCache".into(),
+                rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition".into(),
+                target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+                external: false,
+            },
+            PreservedRel {
+                id: "rIdConn".into(),
+                rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections".into(),
+                target: "xl/connections.xml".into(),
+                external: false,
+            },
+        ],
+        parts: vec![
+            PreservedPart {
+                name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+                data: Arc::from(cache.as_bytes().to_vec()),
+                ..Default::default()
+            },
+            PreservedPart {
+                name: "xl/connections.xml".into(),
+                content_type: crate::pivot_model::CT_CONNECTIONS.into(),
+                data: Arc::from(connections.as_bytes().to_vec()),
+                ..Default::default()
+            },
+            PreservedPart {
+                name: "xl/pivotTables/pivotTable1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(table.as_bytes().to_vec()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }));
+    let sheet = wb.sheet_mut(1).unwrap();
+    sheet.preserved = Some(Arc::new(Preserved {
+        rels: vec![PreservedRel {
+            id: "rIdPivot".into(),
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable".into(),
+            target: "xl/pivotTables/pivotTable1.xml".into(),
+            external: false,
+        }],
+        ..Default::default()
+    }));
+    let (pivots, report) = crate::read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(pivots.len(), 1, "warnings: {:?}", report.warnings);
+    assert_eq!(pivots[0].spec.name, "NoRel");
+}
+
+#[test]
+fn deleting_a_pivots_sheet_omits_its_orphaned_definition_and_cache() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let names = part_names(&write_xlsx(&wb).unwrap());
+    assert!(names.iter().any(|name| name == "xl/pivotTables/pivotTable1.xml"), "{names:?}");
+    wb.sheets.remove(1);
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    assert!(!parts.keys().any(|name| name.starts_with("xl/pivotTables/")), "{:?}", parts.keys().collect::<Vec<_>>());
+    assert!(!parts.keys().any(|name| name.starts_with("xl/pivotCache/")), "{:?}", parts.keys().collect::<Vec<_>>());
+    assert!(!text(&parts, "xl/workbook.xml").contains("<pivotCache "), "the orphan cache entry is dropped");
 }
