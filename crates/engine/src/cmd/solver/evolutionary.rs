@@ -115,7 +115,9 @@ pub(super) fn evolutionary(
 ) -> (Outcome, EvoEnd) {
     let rows = ev.rows.clone();
     let senses: Vec<Sense> = rows.iter().map(|r| r.sense).collect();
-    let scale = rows.iter().map(|r| r.rhs_const.abs()).fold(1.0, f64::max);
+    // With Precision as displayed the committed point is checked to the absolute precision, so a
+    // search tolerance scaled by the right sides would end past a limit and be refused.
+    let scale = if ev.trial.precision_as_displayed() { 1.0 } else { rows.iter().map(|r| r.rhs_const.abs()).fold(1.0, f64::max) };
     let mut start = x0.to_vec();
     project(&mut start, lo, hi);
     // Without a bound, search within 100 of the start.

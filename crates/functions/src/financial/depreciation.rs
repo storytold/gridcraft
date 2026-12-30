@@ -140,7 +140,9 @@ pub(super) fn amordegrc(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         return Err(CellError::Num);
     }
     let life = 1.0 / rate;
-    let coef = if life < 3.0 {
+    // A life above two years and below three takes 1.5, as the period 1 values measured for
+    // rates 0.4 and 0.4999 show (#2797).
+    let coef = if life <= 2.0 {
         1.0
     } else if life < 5.0 {
         1.5
@@ -160,14 +162,46 @@ pub(super) fn amordegrc(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     }
     book -= dep;
     let mut rest = book - salvage;
+    // The asset life fixes the schedule: periods 0 to `last`, then nothing.
+    // The small tolerance keeps a life such as 1/0.2 from rounding up a period.
+    let last = (life - 1e-9).ceil() - 1.0;
+    if period > last {
+        return num_val(0.0);
+    }
     let mut n = 1.0;
     while n <= period {
+        // Depreciation stops once the cumulative amount is greater than cost less
+        // salvage, so a book value already below salvage charges nothing more.
+        if book < salvage {
+            return num_val(0.0);
+        }
+        if n >= last - 1.0 {
+            // The rate grows to 50% in the period before the last and to 100% in the
+            // last, so those two charge the whole remaining value between them. A life
+            // of two years or less makes the first of them the last.
+            if n >= last {
+                return num_val(book.round());
+            }
+            let half = (book * 0.5).round();
+            if period == n {
+                return num_val(half);
+            }
+            // Depreciation stops once the cumulative amount is greater than cost less
+            // salvage, so when the charge above already took the book below salvage the
+            // last period charges nothing.
+            let tail = book - half;
+            return num_val(if tail < salvage { 0.0 } else { tail.round() });
+        }
         dep = r * book;
         rest -= dep;
         if rest < 0.0 {
             // The two final periods split what remains; afterwards nothing is left.
+            // When the first half already takes the book below salvage, the second
+            // charges nothing.
             let left = period - n;
-            return num_val(if left <= 1.0 { (book * 0.5).round() } else { 0.0 });
+            let half = (book * 0.5).round();
+            let charge = if left < 1.0 || (left < 2.0 && book - half >= salvage) { half } else { 0.0 };
+            return num_val(charge);
         }
         book -= dep;
         n += 1.0;
