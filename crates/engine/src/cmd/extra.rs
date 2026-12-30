@@ -16,6 +16,8 @@ use super::{
 mod cells;
 mod chart;
 mod data;
+#[cfg(not(target_arch = "wasm32"))]
+mod external_query;
 mod objects;
 mod scripts;
 mod window;
@@ -24,11 +26,18 @@ pub(crate) use cells::is_checkbox_cell;
 use cells::{background, checkbox, draw_border, new_cell_style, recently_used, theme_colors, theme_fonts, toggle_checkbox, use_in_formula};
 use chart::{add_element, change_colors, format_series, move_chart, quick_layout, select_data, set_scatter_series_x, set_values_range};
 use data::{from_csv, from_table_range, queries, table_resize};
+#[cfg(not(target_arch = "wasm32"))]
+use external_query::from_external_query;
 use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline};
 pub(crate) use scripts::has_scripts;
 use scripts::{all_scripts, delete_script, new_script, record, run_script, stop_action, trust_scripts};
 use window::{arrange_all, custom_views, hide_window, new_window, ruler, set_view, split, switch_windows, unhide_window, watch_window};
 pub(crate) use window::{keep_page_breaks, keep_view_modes, keep_watch_list, window_param};
+
+#[cfg(target_arch = "wasm32")]
+fn from_external_query(_: &mut Session, _: &Json) -> Result<Json> {
+    Err(EngineError::Other("Queries evaluated by another program need the desktop app.".into()))
+}
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -228,6 +237,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{path | text} (CSV/TSV/JSON array of objects) → new sheet table",
             has_doc,
             from_csv
+        ),
+        cmd!(
+            "data.fromExternalQuery",
+            "From Query in Another Program",
+            [],
+            None,
+            "{query: M text, folder?: the only folder whose files the query may read (none without it), limit?: the first rows only (1-10000), sheet?: new sheet name, at?: cell, `Sheet!`-qualified or on the active sheet} → the program named by the GRIDCRAFT_QUERY_PROGRAM environment variable evaluates the query; its rows go into a new sheet as a table, or with `at` there (no table). {…, truncated, errors: [{column, count, message}]}: error values come as blank cells and are counted there",
+            has_doc,
+            from_external_query
         ),
         cmd!(
             "data.fromTableRange",

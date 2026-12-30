@@ -161,9 +161,9 @@ fn resized_column_names(texts: &[Option<String>]) -> Vec<String> {
 /// Most cells (rows × columns, blanks included) Get Data imports. The rows are built densely
 /// before they are written, so a few sparse records or one far-away CSV cell must not expand
 /// into a rectangle of billions of slots.
-const MAX_IMPORT_CELLS: u64 = 10_000_000;
+pub(super) const MAX_IMPORT_CELLS: u64 = 10_000_000;
 
-fn too_many_cells() -> EngineError {
+pub(super) fn too_many_cells() -> EngineError {
     EngineError::Other(format!("The data is too large to import ({MAX_IMPORT_CELLS} cells at most)."))
 }
 
@@ -239,7 +239,7 @@ fn delimiter_param(p: &Json) -> Result<Option<u8>> {
 
 /// Paste Data's `at`: a cell (or a range's top-left cell, as Paste takes a selection) on the sheet
 /// it names (`'My Sheet'!C5`), else on the active sheet.
-fn paste_target(s: &Session, p: &Json) -> Result<Option<(usize, CellRef)>> {
+pub(super) fn paste_target(s: &Session, p: &Json) -> Result<Option<(usize, CellRef)>> {
     let t = match p.get("at") {
         None | Some(Json::Null) => return Ok(None),
         Some(Json::String(t)) => t,
@@ -319,7 +319,7 @@ fn write_json_rows(s: &mut Session, p: &Json, at: Option<(usize, CellRef)>, rows
 /// Writes the CSV reader's cells in `src` to `sheet` from `at`, as a paste replaces cells: each
 /// value as the reader typed it, with the number format it gave (a date stays a date, text it
 /// kept as text stays text), and a blank field clearing its cell. Returns the range written.
-fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, src: RangeRef) -> Result<RangeRef> {
+pub(super) fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, src: RangeRef) -> Result<RangeRef> {
     let end = at.offset(i64::from(src.height()) - 1, i64::from(src.width()) - 1).ok_or_else(doesnt_fit)?;
     let from = read.sheet(0).ok_or(EngineError::NoDocument)?;
     edit(s, |cx| {
@@ -346,7 +346,7 @@ fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, src
 }
 
 /// After a paste at a cell: its sheet active and the pasted range selected, as Paste leaves them.
-fn pasted(s: &mut Session, sheet: usize, range: RangeRef) -> Result<Json> {
+pub(super) fn pasted(s: &mut Session, sheet: usize, range: RangeRef) -> Result<Json> {
     if s.doc()?.wb.active_sheet() != sheet {
         s.execute("sheet.activate", json!({"sheet": sheet}))?;
     }
@@ -356,7 +356,7 @@ fn pasted(s: &mut Session, sheet: usize, range: RangeRef) -> Result<Json> {
 }
 
 /// A new sheet for an import, named by `sheet` or the file's name when that name is free.
-fn new_sheet(s: &mut Session, p: &Json) -> Result<Json> {
+pub(super) fn new_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let name = str_param(p, "sheet").map(str::to_string).or_else(|| {
         str_param(p, "path").and_then(|x| std::path::Path::new(x).file_stem().and_then(std::ffi::OsStr::to_str).map(|f| f.chars().take(31).collect()))
     });
@@ -365,7 +365,7 @@ fn new_sheet(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// The imported block at A1 of the new sheet as a table with a header row, its columns fitted.
-fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> Json {
+pub(super) fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> Json {
     let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(rows.saturating_sub(1), cols.saturating_sub(1)));
     let _ = s.execute("insert.table", json!({"range": range.a1(), "header": true}));
     let _ = s.execute("home.autofitColumnWidth", json!({"cols": RangeRef::cols(0, cols.saturating_sub(1)).a1()}));
