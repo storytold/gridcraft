@@ -219,14 +219,19 @@ fn control(h: &mut Harness, method: &str, params: serde_json::Value) -> serde_js
 #[test]
 fn page_setup_print_titles_prefill_change_clear_and_reject_independently() {
     let mut h = crate::support::blank_harness(4);
-    let app = h.state_mut();
-    app.run("pageLayout.pageSetup", json!({"titleRows": "1:2", "titleCols": "A:B", "left": 1.25, "pageOrder": "overThenDown", "printArea": "A1:D4"}))
+    {
+        let app = h.state_mut();
+        app.run(
+            "pageLayout.pageSetup",
+            json!({"titleRows": "1:2", "titleCols": "A:B", "left": 1.25, "pageOrder": "overThenDown", "printArea": "A1:D4"}),
+        )
         .unwrap();
+    }
     let before = print_settings(&h).clone();
     assert_eq!(before.title_rows, Some((0, 1)));
     assert_eq!(before.title_cols, Some((0, 1)));
 
-    app.run("ui.ribbonTab", json!({"tab": "Page Layout"})).unwrap();
+    h.state_mut().run("ui.ribbonTab", json!({"tab": "Page Layout"})).unwrap();
     h.run_steps(3);
     h.get_by_label("Print Titles").click();
     h.run_steps(3);
@@ -278,6 +283,29 @@ fn page_setup_print_titles_prefill_change_clear_and_reject_independently() {
         h.state_mut().dialog = None;
     }
 
+    // Absolute endpoints round trip through the engine and reopen normalized.
+    control(&mut h, "ui.dialog", json!({"name": "pageSetup"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "titleRows", "value": "$1:$2"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "titleCols", "value": "$A:$B"}));
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(true));
+    assert_eq!(print_settings(&h).title_rows, Some((0, 1)));
+    assert_eq!(print_settings(&h).title_cols, Some((0, 1)));
+    control(&mut h, "ui.dialog", json!({"name": "pageSetup"}));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["titleRows"], json!("1:2"));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["titleCols"], json!("A:B"));
+    h.state_mut().dialog = None;
+
+    // A doubled `$` or a `$`-prefixed cell is still rejected without changing either axis.
+    for (field, value) in [("titleRows", "$$1:$$2"), ("titleCols", "$$A:$$B"), ("titleRows", "$1:$B"), ("titleCols", "$A:$2")] {
+        control(&mut h, "ui.dialog", json!({"name": "pageSetup"}));
+        control(&mut h, "ui.dialog.set", json!({"field": field, "value": value}));
+        assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(false), "{field}={value}");
+        assert!(h.state().dialog.is_some(), "{field}={value} keeps the dialog open");
+        assert_eq!(print_settings(&h).title_rows, Some((0, 1)), "{field}={value}");
+        assert_eq!(print_settings(&h).title_cols, Some((0, 1)), "{field}={value}");
+        h.state_mut().dialog = None;
+    }
+
     // Page Layout also reaches the existing Header & Footer dialog and its &P of &N footer.
     h.state_mut().run("ui.ribbonTab", json!({"tab": "Page Layout"})).unwrap();
     h.run_steps(3);
@@ -287,7 +315,7 @@ fn page_setup_print_titles_prefill_change_clear_and_reject_independently() {
     control(&mut h, "ui.dialog.set", json!({"field": "footer", "value": "&C&P of &N"}));
     assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(true));
     assert_eq!(print_settings(&h).footer, "&C&P of &N");
-    assert_eq!(print_settings(&h).title_rows, Some((1, 2)));
+    assert_eq!(print_settings(&h).title_rows, Some((0, 1)));
 }
 
 #[test]

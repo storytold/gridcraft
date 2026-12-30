@@ -360,6 +360,9 @@ impl Dialog {
                         return Err(format!("`{key}` must be text like \"{example}\""));
                     };
                     let valid = |part: &str| {
+                        // Engine range parsing accepts one optional `$` per endpoint
+                        // ("$1:$2", "$A:$B"); a second `$` or a cell leaves non-axis text.
+                        let part = part.strip_prefix('$').unwrap_or(part);
                         if digits {
                             !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
                         } else {
