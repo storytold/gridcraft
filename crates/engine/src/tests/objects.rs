@@ -622,3 +622,26 @@ fn chart_lifetime_follows_a_moved_sheet_and_ignores_display_edits() {
     s.execute("sheet.move", json!({"sheet": 1, "to": 0})).unwrap();
     assert_eq!(s.doc_mut().unwrap().chart_lifetime(0, id), life, "moving the chart's sheet keeps its lifetime");
 }
+
+#[test]
+fn multi_step_undo_and_redo_give_a_replaced_chart_a_new_lifetime() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let first = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    let pick_on_first = s.doc_mut().unwrap().chart_lifetime(0, first);
+    s.execute("object.delete", json!({"kind": "chart", "id": first})).unwrap();
+    let second = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    assert_eq!(second, first, "the new chart reuses the deleted chart's id");
+    let pick_on_second = s.doc_mut().unwrap().chart_lifetime(0, second);
+    // Undo both steps at once: the restored first chart must not inherit the second's lifetime.
+    s.execute("edit.undo", json!({"steps": 2})).unwrap();
+    let restored = s.doc_mut().unwrap().chart_lifetime(0, first);
+    assert_ne!(restored.generation, pick_on_second.generation, "a two-step Undo rejects a pick started on the replacement chart");
+    // Redo both steps at once: the re-inserted chart must not inherit the restored chart's lifetime.
+    s.execute("edit.redo", json!({"steps": 2})).unwrap();
+    let redone = s.doc_mut().unwrap().chart_lifetime(0, first);
+    assert_ne!(redone.generation, restored.generation, "a two-step Redo rejects a pick started on the restored chart");
+    assert_ne!(restored.generation, pick_on_first.generation, "the restored chart is not the chart the first pick started on");
+}

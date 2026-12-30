@@ -203,6 +203,9 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         let cur_selection = e.selection.clone();
         label = e.label.clone();
         d.wb = e.wb;
+        // Sync per restored entry: a multi-step Undo can pass through a chart deleted and
+        // re-inserted under the same id, which one final sync would keep as the same lifetime.
+        d.chart_lifetimes.sync(&cur_wb, &d.wb);
         d.selection = e.selection;
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
@@ -227,6 +230,9 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         let cur_selection = d.selection.clone();
         label = e.label.clone();
         d.wb = e.wb;
+        // Sync per restored entry: a multi-step Redo can pass through a chart deleted and
+        // re-inserted under the same id, which one final sync would keep as the same lifetime.
+        d.chart_lifetimes.sync(&cur_wb, &d.wb);
         d.selection = e.selection;
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
