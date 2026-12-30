@@ -42,7 +42,7 @@ fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
         let mut f = z.by_index(i).unwrap();
         let mut b = Vec::new();
         f.read_to_end(&mut b).unwrap();
-        m.insert(f.name().to_string(), b);
+        m.insert(f.name().unwrap().to_string(), b);
     }
     m
 }
@@ -118,9 +118,39 @@ fn equations_write_office_math_with_a_text_fallback_and_read_back() {
 }
 
 #[test]
+fn native_office_math_export_keeps_nonbreaking_space_runs() {
+    let cases = [
+        (r"x_i~+y^2", '\u{a0}', false, &["<m:sSub>", "<m:sSup>"][..]),
+        (r"\frac{x}{y}~", '\u{a0}', true, &["<m:f>"][..]),
+        (r"\frac{x}{y}\nobreakspace", '\u{a0}', true, &["<m:f>"][..]),
+        (r"\text{if }x", ' ', false, &[][..]),
+    ];
+    for (source, gap, trailing, structures) in cases {
+        let wb = book(vec![equation(1, "B2", source, Color::Rgb(0x1F4E79))]);
+        let d = drawing(&unzip(&write_xlsx(&wb).unwrap()));
+        // Inspect the native math, independently of the stored source marker and text fallback.
+        let (_, math) = d.split_once("<m:oMath>").expect("the shape remains structured Office Math");
+        let (math, _) = math.split_once("</m:oMath>").unwrap();
+        let run = format!(r#"<m:t xml:space="preserve">{gap}</m:t>"#);
+        assert!(math.contains(&run), "{source}: {math}");
+        let other_gap = if gap == ' ' { '\u{a0}' } else { ' ' };
+        assert!(!math.contains(&format!(r#"<m:t xml:space="preserve">{other_gap}</m:t>"#)), "{source}: {math}");
+        if trailing {
+            assert!(math.ends_with(&format!("{run}</m:r>")), "{source}: {math}");
+        }
+        for structure in structures {
+            assert!(math.contains(structure), "{source} lost {structure}: {math}");
+        }
+        assert!(math.contains(r#"<a:solidFill><a:srgbClr val="1F4E79"/></a:solidFill>"#), "{source}: {math}");
+    }
+}
+
+#[test]
 fn office_math_without_a_source_is_converted_to_latex() {
     let quad = "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}";
-    let wb = book(vec![equation(1, "B2", quad, Color::Auto), equation(2, "B8", "\\sum_{k=0}^{n} \\binom{n}{k} \\le \\infty", Color::Auto)]);
+    let sum = "\\sum_{k=0}^{n} \\binom{n}{k} \\le \\infty";
+    let trailing_nbsp = r"\frac{x}{y}~";
+    let wb = book(vec![equation(1, "B2", quad, Color::Auto), equation(2, "B8", sum, Color::Auto), equation(3, "B14", trailing_nbsp, Color::Auto)]);
     let mut parts = unzip(&write_xlsx(&wb).unwrap());
     // Strip GridCraft's source, as a file saved by another application would be.
     let name = parts.keys().find(|k| k.starts_with("xl/drawings/drawing")).unwrap().clone();
@@ -133,8 +163,9 @@ fn office_math_without_a_source_is_converted_to_latex() {
     parts.insert(name, d.into_bytes());
     let (back, _) = read_xlsx(&rezip(&parts)).unwrap();
     let s = shapes(&back);
-    assert_eq!(s.len(), 2);
-    for (x, src) in s.iter().zip([quad, "\\sum_{k=0}^{n} \\binom{n}{k} \\le \\infty"]) {
+    assert_eq!(s.len(), 3);
+    assert_eq!(s[2].text, trailing_nbsp, "the markerless fraction retains its final nonbreaking space");
+    for (x, src) in s.iter().zip([quad, sum, trailing_nbsp]) {
         assert_eq!(x.kind, ShapeKind::Equation, "{}", x.text);
         // The conversion lays out to the same glyphs as the original.
         let glyphs = |t: &str| -> String {
@@ -146,6 +177,49 @@ fn office_math_without_a_source_is_converted_to_latex() {
                 .collect()
         };
         assert_eq!(glyphs(&x.text), glyphs(src), "{} from {src}", x.text);
+    }
+}
+
+#[test]
+fn office_math_with_nonbreaking_spaces_stays_editable() {
+    let cases = [
+        ("x_i+y^2", "+", &["<m:sSub>", "<m:sSup>"][..]),
+        ("x<y", "&lt;", &[][..]),
+        (r"x\&y", "&amp;", &[][..]),
+        (r"\frac{x}{y}", "x", &["<m:f>"][..]),
+    ];
+    for (src, operator, structures) in cases {
+        let mut text_box = equation(2, "G2", "literal\u{a0}caret^2", Color::Auto);
+        text_box.kind = ShapeKind::TextBox;
+        let wb = book(vec![equation(1, "B2", src, Color::Auto), text_box]);
+        let baseline = unzip(&write_xlsx(&wb).unwrap());
+        let name = baseline.keys().find(|key| key.starts_with("xl/drawings/drawing")).unwrap().clone();
+        let document = drawing(&baseline).replace("descr=\"gridcraft:latex:", "descr=\"external:");
+        let run = format!("<m:t>{operator}</m:t>");
+        assert_eq!(document.matches(&run).count(), 1, "{src}");
+        for gap in [' ', '\u{a0}'] {
+            let mut parts = baseline.clone();
+            let spaced = format!("<m:t xml:space=\"preserve\">{gap}{operator}{gap}</m:t>");
+            parts.insert(name.clone(), document.replacen(&run, &spaced, 1).into_bytes());
+            let (imported, _) = read_xlsx(&rezip(&parts)).unwrap();
+            let objects = shapes(&imported);
+            assert_eq!(objects.len(), 2);
+            assert_eq!(objects[0].kind, ShapeKind::Equation, "{src}: {:?}", objects[0].text);
+            assert_eq!(objects[0].text.contains('~'), gap == '\u{a0}');
+            assert_eq!((objects[1].kind, objects[1].text.as_str()), (ShapeKind::TextBox, "literal\u{a0}caret^2"));
+            let bytes = write_xlsx(&imported).unwrap();
+            let drawing = drawing(&unzip(&bytes));
+            assert_eq!(drawing.matches("<m:oMath>").count(), 1, "{src}");
+            for structure in structures {
+                assert!(drawing.contains(structure), "{src} lost {structure}");
+            }
+            assert!(drawing.contains(&format!("<m:t>{operator}</m:t>")), "{src} lost {operator}");
+            let (reopened, _) = read_xlsx(&bytes).unwrap();
+            let reopened = shapes(&reopened);
+            assert_eq!(reopened[0].kind, ShapeKind::Equation);
+            assert_eq!(reopened[0].text, objects[0].text);
+            assert_eq!((reopened[1].kind, reopened[1].text.as_str()), (ShapeKind::TextBox, "literal\u{a0}caret^2"));
+        }
     }
 }
 
@@ -467,6 +541,139 @@ fn a_paragraph_split_in_an_equation_without_office_math_reads_back_as_the_edit()
     // The cut falls after the first space, which stays in the first paragraph, so the text read
     // back is the source with a newline after that space, and nothing else moved or dropped.
     assert_eq!(s[0].text, cd.replacen(' ', " \n", 1), "the split text, exactly");
+}
+
+/// The saved Office Math of `src` with its first run coloured green (as a coloured source is
+/// written when the converter carries `\color`), read back; `keep_descr` keeps GridCraft's own
+/// source in the description, else the equation is another writer's Office Math.
+fn first_run_green(src: &str, ink: Color, keep_descr: bool) -> Shape {
+    let wb = book(vec![equation(1, "B2", src, ink)]);
+    let mut parts = unzip(&write_xlsx(&wb).unwrap());
+    let name = parts.keys().find(|k| k.starts_with("xl/drawings/drawing")).unwrap().clone();
+    let mut d = drawing(&parts);
+    let at = d.find("<a:rPr lang=\"en-US\"").unwrap();
+    let close = d[at..].find('>').unwrap() + at + 1;
+    let green = "<a:solidFill><a:srgbClr val=\"008000\"/></a:solidFill>";
+    match d[close..].starts_with("<a:solidFill>") {
+        true => {
+            let end = d[close..].find("</a:solidFill>").unwrap() + close + "</a:solidFill>".len();
+            d.replace_range(close..end, green);
+        }
+        false => d.insert_str(close, green),
+    }
+    if !keep_descr {
+        let a = d.find(" descr=\"gridcraft:latex:").unwrap();
+        let b = d[a + 8..].find('"').unwrap() + a + 9;
+        d.replace_range(a..b, "");
+    }
+    parts.insert(name, d.into_bytes());
+    let s = shapes(&read_xlsx(&rezip(&parts)).unwrap().0);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].kind, ShapeKind::Equation);
+    s[0].clone()
+}
+
+#[test]
+fn a_coloured_run_in_gridcraft_s_own_equation_is_not_the_frames_ink() {
+    // `b` and `+d` have no colour of their own: they take the frame's ink, not the green of the
+    // first run, which would paint the whole equation green after reopening the file.
+    let src = "{\\color{green}a+{\\color{black}b}+c}+d";
+    assert_eq!(first_run_green(src, Color::Auto, true).line, Color::Auto);
+    assert_eq!(first_run_green(src, Color::Rgb(0x1F4E79), true).line, Color::Rgb(0x1F4E79));
+    // A source without a colour command keeps reading the run colour (files saved before the
+    // paragraph carried the ink), and another writer's Office Math too.
+    assert_eq!(first_run_green("a+b", Color::Auto, true).line, Color::Rgb(0x008000));
+    assert_eq!(first_run_green("a+b", Color::Auto, false).line, Color::Rgb(0x008000));
+}
+
+#[test]
+fn another_writer_s_paragraph_end_colour_is_not_the_frames_ink() {
+    // Another writer's Office Math with a green first run and a blue paragraph end: the blue
+    // `a:endParaRPr` is that writer's formatting, not GridCraft's saved ink, so the first run's
+    // colour stays the frame's ink as before.
+    let s = first_run_green("a+b", Color::Rgb(0x0000FF), false);
+    assert_eq!(s.line, Color::Rgb(0x008000));
+}
+
+#[test]
+fn an_equation_whose_office_math_was_rewritten_reads_its_first_run_as_the_frames_ink() {
+    // GridCraft's description is still there, but another application changed the Office Math
+    // (`b` became `c`), so the marker no longer matches and the equation is rebuilt from the
+    // Office Math. The blue paragraph end GridCraft saved is not its ink any more: the green
+    // first run stands in, and the next save writes that back instead of the stale blue.
+    let wb = book(vec![equation(1, "B2", "a+b", Color::Rgb(0x0000FF))]);
+    let mut parts = unzip(&write_xlsx(&wb).unwrap());
+    let name = parts.keys().find(|k| k.starts_with("xl/drawings/drawing")).unwrap().clone();
+    let mut d = drawing(&parts);
+    assert!(d.contains("<m:t>b</m:t>"), "the second operand is its own run: {d}");
+    d = d.replacen("<m:t>b</m:t>", "<m:t>c</m:t>", 1);
+    let at = d.find("<a:rPr lang=\"en-US\"").unwrap();
+    let close = d[at..].find('>').unwrap() + at + 1;
+    let green = "<a:solidFill><a:srgbClr val=\"008000\"/></a:solidFill>";
+    match d[close..].starts_with("<a:solidFill>") {
+        true => {
+            let end = d[close..].find("</a:solidFill>").unwrap() + close + "</a:solidFill>".len();
+            d.replace_range(close..end, green);
+        }
+        false => d.insert_str(close, green),
+    }
+    parts.insert(name, d.into_bytes());
+    let s = shapes(&read_xlsx(&rezip(&parts)).unwrap().0);
+    assert_eq!((s.len(), s[0].kind, s[0].text.as_str()), (1, ShapeKind::Equation, "a+c"), "rebuilt from the Office Math");
+    assert_eq!(s[0].line, Color::Rgb(0x008000));
+}
+
+#[test]
+fn a_coloured_equation_without_office_math_keeps_its_frame_ink() {
+    // `\begin{CD}` is outside the Office Math subset, so the equation is saved as the plain-text
+    // box alone, whose runs all carry the frame's ink; the colour command in the source does not
+    // make that ink Automatic on reopening.
+    let src = "{\\color{red}A} \\begin{CD} A @>f>> B \\end{CD}";
+    for ink in [Color::Rgb(0x0000FF), Color::Auto] {
+        let bytes = write_xlsx(&book(vec![equation(1, "B2", src, ink)])).unwrap();
+        assert!(!drawing(&unzip(&bytes)).contains("<a14:m>"), "written without Office Math");
+        let s = shapes(&read_xlsx(&bytes).unwrap().0);
+        assert_eq!((s.len(), s[0].kind, s[0].text.as_str(), s[0].line), (1, ShapeKind::Equation, src, ink));
+    }
+}
+
+#[test]
+fn nested_colours_keep_the_frame_ink_through_save_and_reopen() {
+    // The combined round trip: the uncoloured parts (`b`, `+d`) take the frame's ink, so saving
+    // and reopening, twice, must leave that ink as it was rather than the source's green.
+    let src = "{\\color{green}a+{\\color{black}b}+c}+d";
+    for ink in [Color::Auto, Color::Rgb(0x1F4E79)] {
+        let mut wb = book(vec![equation(1, "B2", src, ink)]);
+        for _ in 0..2 {
+            let bytes = write_xlsx(&wb).unwrap();
+            assert!(drawing(&unzip(&bytes)).contains("<a14:m>"), "written as Office Math");
+            wb = read_xlsx(&bytes).unwrap().0;
+            let s = shapes(&wb);
+            assert_eq!((s.len(), s[0].kind, s[0].text.as_str(), s[0].line), (1, ShapeKind::Equation, src, ink));
+        }
+    }
+}
+
+#[test]
+fn a_workbook_saved_before_the_paragraph_carried_the_ink_keeps_its_explicit_frame_ink() {
+    // The earlier writer put the frame's ink on every Office Math run and wrote no fill on the
+    // paragraph end: strip that fill from a saved equation to get the same bytes. The styled
+    // runs (`\\mathbf`, `\\text`) also carry an `m:rPr` of Office Math style beside the `a:rPr`.
+    let src = "{\\color{green}a+{\\color{black}\\mathbf{b}}+\\text{c}}+d";
+    let wb = book(vec![equation(1, "B2", src, Color::Rgb(0x1F4E79))]);
+    let mut parts = unzip(&write_xlsx(&wb).unwrap());
+    let name = parts.keys().find(|k| k.starts_with("xl/drawings/drawing")).unwrap().clone();
+    let d = drawing(&parts);
+    assert!(d.contains("<m:rPr><m:sty"), "a styled run writes an Office Math run style: {d}");
+    let at = d.find("<a:endParaRPr").unwrap();
+    let open_end = d[at..].find('>').unwrap() + at + 1;
+    let close = d[open_end..].find("</a:endParaRPr>").unwrap() + open_end;
+    assert!(d[open_end..close].contains("1F4E79"), "the paragraph end carries the ink: {d}");
+    let legacy = format!("{}{}", &d[..open_end], &d[close..]);
+    assert!(legacy.matches("1F4E79").count() > 1, "every run still carries the ink");
+    parts.insert(name, legacy.into_bytes());
+    let s = shapes(&read_xlsx(&rezip(&parts)).unwrap().0);
+    assert_eq!((s.len(), s[0].kind, s[0].text.as_str(), s[0].line), (1, ShapeKind::Equation, src, Color::Rgb(0x1F4E79)));
 }
 
 #[test]

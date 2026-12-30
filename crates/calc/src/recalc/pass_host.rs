@@ -1,5 +1,6 @@
 use super::graph::{HashMap, HashSet, Key};
-use super::{Evaluator, Host, Workbook, stack_position};
+use super::{Evaluator, Host, SavedFormula, SavedFormulaReason, Workbook, stack_position};
+use crate::eval::NameLookup;
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
@@ -13,7 +14,6 @@ const MAX_NESTED: usize = 64;
 /// Formula evaluations iterative calculation may spend on one recalculation (passes × formulas
 /// evaluated again), however high Maximum Iterations is.
 const MAX_ITERATION_WORK: usize = 10_000_000;
-
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
 
@@ -21,6 +21,8 @@ pub(super) struct PassHost<'a> {
     wb: &'a Workbook,
     exprs: &'a HashMap<Key, std::sync::Arc<Expr>>,
     pub(super) results: HashMap<Key, Value>,
+    pub(super) saved_formulas: Option<&'a HashMap<Key, SavedFormula>>,
+    pub(super) retained: Option<&'a mut HashMap<Key, SavedFormulaReason>>,
     pending: HashSet<Key>,
     in_progress: HashSet<Key>,
     /// New spills found during the pass: anchor → array.
@@ -57,6 +59,9 @@ pub(super) struct PassHost<'a> {
     /// looks at none of it).
     #[cfg(test)]
     pub(super) spill_visits: usize,
+    /// Number of value slots allocated by dense range reads.
+    #[cfg(test)]
+    pub(super) materialized_range_cells: usize,
     /// The formulas in `cycles`.
     cycle_seen: HashSet<Key>,
     /// Iterative calculation: a circular reference reads the cell's previous value instead of
@@ -87,6 +92,15 @@ pub(super) struct PassHost<'a> {
     /// result is laid out (an array spills from the cell, as a formula's does). Each one is in
     /// `pending` until it is laid out, so a formula that reads it first gets its new value.
     python: HashMap<Key, Value>,
+    /// Finds the workbook's names for the round (see [`NameLookup`]); built again in each round.
+    name_lookup: NameLookup,
+    /// Set for a one-shot evaluation by `evaluate_expr_at` (behind `evaluate_expr` and
+    /// `evaluate_inner_expr`: a conditional format per painted cell, a validation, a filter
+    /// criterion per row) and by `evaluate_bounded` (a validation list's search source), which get a
+    /// fresh host at every call: `name_expr` then scans the workbook's names at every lookup instead
+    /// of going through `name_lookup`, whose index would cost a String and a hash insert per defined
+    /// name at each call.
+    pub(super) one_shot: bool,
 }
 
 impl<'a> PassHost<'a> {
@@ -95,6 +109,8 @@ impl<'a> PassHost<'a> {
             wb,
             exprs,
             results: HashMap::with_capacity_and_hasher(exprs.len(), Default::default()),
+            saved_formulas: None,
+            retained: None,
             pending: exprs.keys().copied().collect(),
             in_progress: HashSet::default(),
             spills: HashMap::default(),
@@ -114,6 +130,8 @@ impl<'a> PassHost<'a> {
             suspensions: 0,
             #[cfg(test)]
             spill_visits: 0,
+            #[cfg(test)]
+            materialized_range_cells: 0,
             cycle_seen: HashSet::default(),
             iterate: false,
             prev: HashMap::default(),
@@ -126,6 +144,8 @@ impl<'a> PassHost<'a> {
             out_of_stack: false,
             sums: HashMap::default(),
             python: HashMap::default(),
+            name_lookup: NameLookup::default(),
+            one_shot: false,
         }
     }
 
@@ -162,7 +182,8 @@ fn spill_hits_overlap(index: &SpillIndex, sheet: usize, hits: &[CellRef], range:
     })
 }
 
-/// Whether an array result at `k` can't spill: it is in a table, or its area runs off the sheet,
+/// Whether an array result at `k` can't spill: it is in a table (a one-value result is shown
+/// there, as in Excel), or its area runs off the sheet,
 /// overlaps merged cells, holds other cells, or the spill of another formula that outranks it on
 /// a cell they share (see `Standing`; unless that formula is recalculated in this pass, and so
 /// may spill elsewhere now). A spill it outranks gives way to it when written back.
@@ -188,7 +209,7 @@ fn spill_blocked(host: &PassHost<'_>, (sheet, anchor): Key, a: &Array) -> bool {
     end.row >= gridcraft_core::MAX_ROWS
         || end.col >= gridcraft_core::MAX_COLS
         || sh.merges.iter().any(|m| m.intersects(&range))
-        || sh.tables.iter().any(|t| t.range.contains(anchor))
+        || (a.data.len() > 1 && sh.tables.iter().any(|t| t.range.contains(anchor)))
         || sh.cells.iter_range(range).any(|(c, cell)| c != anchor && (!cell.value.is_empty() || cell.formula.is_some()))
         || sh.spill.range(range.start..=range.end).any(|(c, _)| range.contains(*c) && spilled_over(*c))
 }
@@ -200,7 +221,7 @@ pub(super) fn spills_as_before(sheet: &gridcraft_model::Sheet, anchor: CellRef, 
         CellRef::new(anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)), anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)));
     RangeRef::new(anchor, end) == range
         && !sheet.merges.iter().any(|m| m.intersects(&range))
-        && !sheet.tables.iter().any(|t| t.range.contains(anchor))
+        && (arr.data.len() <= 1 || !sheet.tables.iter().any(|t| t.range.contains(anchor)))
         && range
             .iter()
             .enumerate()
@@ -237,6 +258,25 @@ fn stored_spill_in<'s>(sheet: &'s gridcraft_model::Sheet, range: RangeRef, f: &m
 }
 
 impl PassHost<'_> {
+    fn range_has_spill(&mut self, sheet: usize, range: RangeRef) -> bool {
+        let mut arrays = Vec::new();
+        self.spill_index.meeting(sheet, range, &mut arrays);
+        if !arrays.is_empty() {
+            return true;
+        }
+        let Some(sh) = self.wb.sheet(sheet) else { return false };
+        let mut stored = false;
+        let _seen = stored_spill_in(sh, range, &mut |_, _| {
+            stored = true;
+            false
+        });
+        #[cfg(test)]
+        {
+            self.spill_visits += _seen;
+        }
+        stored
+    }
+
     /// Calculates `k` (and the formulas it reads) with bounded stack: when [`Self::compute`] would
     /// go deeper than [`MAX_NESTED`], it suspends what is in progress, the formula it needed is
     /// calculated from here, then the suspended ones again (reading the results kept so far).
@@ -329,9 +369,13 @@ impl PassHost<'_> {
         }
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
+        let saved = self.saved_formulas.and_then(|formulas| formulas.get(&k));
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
-            ev.value(&expr)
+            if saved.is_some() {
+                ev.track_unavailable();
+            }
+            ev.value_root(&expr)
         };
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
         if out_of_stack && self.depth > 1 && self.suspend.is_none() {
@@ -357,6 +401,20 @@ impl PassHost<'_> {
             self.taint = outer_taint;
             return Value::Error(CellError::Calc);
         }
+        // Resolve the fallback before storing the value or letting dependents read it.
+        let v = if let Some(saved) = saved {
+            let (value, reason) = saved.resolve(v);
+            if let Some(retained) = &mut self.retained {
+                if let Some(reason) = reason {
+                    retained.insert(k, reason);
+                } else {
+                    retained.remove(&k);
+                }
+            }
+            value
+        } else {
+            v
+        };
         // A legacy array formula fills the range it was entered in.
         let legacy = self.wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.array);
         let v = match legacy {
@@ -565,6 +623,23 @@ impl Host for PassHost<'_> {
     fn stack_exhausted(&mut self) {
         self.out_of_stack = true;
     }
+    /// Found through `name_lookup`, which scans the workbook's names for the round's first lookups
+    /// and then indexes them once, as they don't change while it runs (the index is built again in
+    /// each round); in a one-shot evaluation always by a scan (see `one_shot`).
+    fn name_position(&mut self, name: &str, scope_sheet: usize) -> Option<usize> {
+        let wb = self.wb;
+        if self.one_shot {
+            // See `one_shot`.
+            wb.name_position(name, scope_sheet)
+        } else {
+            self.name_lookup.find(wb, name, scope_sheet)
+        }
+    }
+    /// As `name_position`, for a workbook-qualified `[0]!Name`.
+    fn workbook_name_position(&mut self, name: &str) -> Option<usize> {
+        let wb = self.wb;
+        if self.one_shot { wb.workbook_name_position(name) } else { self.name_lookup.find_workbook(wb, name) }
+    }
     fn spill_range(&mut self, sheet: usize, anchor: CellRef) -> Option<RangeRef> {
         let k = (sheet, anchor);
         if !(self.pending.contains(&k) || self.results.contains_key(&k)) {
@@ -608,6 +683,10 @@ impl Host for PassHost<'_> {
     }
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         let (h, w) = (range.height() as usize, range.width() as usize);
+        #[cfg(test)]
+        {
+            self.materialized_range_cells += h * w;
+        }
         let mut out = vec![Value::Empty; h * w];
         let Some(sh) = self.wb.sheet(sheet) else { return out };
         // Sparse walk: only stored cells; formula and Python cells that are (or were) dirty go
@@ -697,18 +776,7 @@ impl Host for PassHost<'_> {
         }
         // Spilled values sit between the stored cells (and the formulas just calculated may have
         // produced some): leave such blocks to `range_values`.
-        let mut arrays = Vec::new();
-        self.spill_index.meeting(sheet, range, &mut arrays);
-        let mut stored = false;
-        let _seen = stored_spill_in(sh, range, &mut |_, _| {
-            stored = true;
-            false
-        });
-        #[cfg(test)]
-        {
-            self.spill_visits += _seen;
-        }
-        if !arrays.is_empty() || stored {
+        if self.range_has_spill(sheet, range) {
             return false;
         }
         for (c, cell) in sh.cells.iter_range(range) {
@@ -718,6 +786,32 @@ impl Host for PassHost<'_> {
             }
         }
         true
+    }
+    fn range_nonempty_bounds(&mut self, sheet: usize, range: RangeRef) -> Option<Option<RangeRef>> {
+        if self.iterate || self.range_has_spill(sheet, range) {
+            return None;
+        }
+        let sh = self.wb.sheet(sheet)?;
+        // When fewer calculations are in play than cells to inspect, check their coordinates
+        // first. A formula near the bottom of a dense range would otherwise cost two walks.
+        let pass_cells = self.pending.len() + self.results.len();
+        let checked_pass = (pass_cells as u64) < range.count() && pass_cells < sh.cells.len();
+        if checked_pass && self.pending.iter().chain(self.results.keys()).any(|&(s, c)| s == sheet && range.contains(c)) {
+            return None;
+        }
+        let mut bounds: Option<RangeRef> = None;
+        for (c, cell) in sh.cells.iter_range(range) {
+            // With no pending or computed results in the block, formula and Python readers
+            // see the stored values as well. Otherwise leave their evaluation to range_values.
+            if !checked_pass && (cell.formula.is_some() || cell.py.is_some()) {
+                return None;
+            }
+            if !cell.value.is_empty() {
+                let cell_range = RangeRef::cell(c);
+                bounds = Some(bounds.map_or(cell_range, |b| b.union(&cell_range)));
+            }
+        }
+        Some(bounds)
     }
     fn range_sum(&mut self, sheet: usize, range: RangeRef) -> Option<(f64, u64)> {
         // Constants can't change during a pass, so a block's result stays valid for it. Spills

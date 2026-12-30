@@ -547,6 +547,18 @@ fn xl_references_follow_name_and_table_renames() {
 }
 
 #[test]
+fn a_python_cell_is_not_a_trend_source() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A2", "input": "2"})).unwrap();
+    plant(&mut s, 0, "A1", "1");
+    let offered = |s: &Session, growth: bool| {
+        let r = |a: &str| gridcraft_core::RangeRef::parse(a).unwrap();
+        crate::fill::trend_applies(&s.doc().unwrap().wb, 0, r("A1:A2"), r("A1:A5"), growth)
+    };
+    assert!(!offered(&s, false) && !offered(&s, true));
+}
+
+#[test]
 fn inserting_a_link_without_text_preserves_an_empty_python_cell() {
     let mut s = s();
     plant_empty(&mut s, "A1");
@@ -557,4 +569,14 @@ fn inserting_a_link_without_text_preserves_an_empty_python_cell() {
     let at = CellRef::parse("A1").unwrap();
     assert_eq!(sh.value(at), Value::Empty);
     assert_eq!(sh.hyperlinks.get(&at).map(|link| link.target.as_str()), Some("https://example.org"));
+}
+
+#[test]
+fn a_python_cells_code_is_not_given_regional_marks() {
+    let mut s = s();
+    s.set_region("de-DE").unwrap();
+    plant(&mut s, 0, "A1", "xl(\"B1\").sum()*1.5");
+    let d = s.doc().unwrap();
+    let sh = d.wb.sheet(0).unwrap();
+    assert_eq!(crate::display::edit_text(&d.wb, sh, CellRef::parse("A1").unwrap()), "xl(\"B1\").sum()*1.5");
 }

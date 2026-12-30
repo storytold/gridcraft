@@ -12,6 +12,7 @@ struct Agg {
     product: f64,
     min: f64,
     max: f64,
+    error: Option<gridcraft_core::CellError>,
 }
 
 impl Agg {
@@ -20,23 +21,34 @@ impl Agg {
             return;
         }
         self.count += 1;
-        if let Value::Number(n) = v {
-            if self.nums == 0 {
-                self.min = *n;
-                self.max = *n;
-                self.product = 1.0;
+        match v {
+            Value::Number(n) => {
+                if self.nums == 0 {
+                    self.min = *n;
+                    self.max = *n;
+                    self.product = 1.0;
+                }
+                self.nums += 1;
+                self.sum += n;
+                self.product *= n;
+                self.min = self.min.min(*n);
+                self.max = self.max.max(*n);
             }
-            self.nums += 1;
-            self.sum += n;
-            self.product *= n;
-            self.min = self.min.min(*n);
-            self.max = self.max.max(*n);
+            Value::Error(e) if self.error.is_none() => self.error = Some(*e),
+            _ => {}
         }
     }
     fn result(&self, func: &str) -> Value {
+        if func == "count" {
+            return Value::number(self.count as f64);
+        }
+        if matches!(func, "countNums" | "countnums") {
+            return Value::number(self.nums as f64);
+        }
+        if let Some(e) = self.error {
+            return Value::Error(e);
+        }
         match func {
-            "count" => Value::number(self.count as f64),
-            "countNums" | "countnums" => Value::number(self.nums as f64),
             "average" => {
                 if self.nums == 0 {
                     Value::Error(gridcraft_core::CellError::Div0)
@@ -116,6 +128,8 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     let mut col_label: HashMap<Key, String> = HashMap::new();
     let mut aggs: HashMap<(usize, usize), Agg> = HashMap::new();
     let mut total: u64 = 0;
+    // Writing from inside a source would overwrite its values or formulas (#3799).
+    let mut dest_in_source = false;
     let index_of = |keys: &mut Vec<Key>, index: &mut HashMap<Key, usize>, k: Key| -> usize {
         *index.entry(k).or_insert_with_key(|k| {
             keys.push(k.clone());
@@ -128,6 +142,7 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
         if total > MAX_CONSOLIDATE_CELLS {
             return Err(bad(CMD, "the sources are too large"));
         }
+        dest_in_source |= si == dsi && r.contains(dest);
         let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
         let r0 = r.start.row + top as u32;
         let c0 = r.start.col + left as u32;
@@ -177,6 +192,9 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     }
     if output_cells(row_keys.len(), col_keys.len(), top, left) > MAX_CONSOLIDATE_CELLS {
         return Err(bad(CMD, "the consolidated table would be too large"));
+    }
+    if dest_in_source {
+        return Err(EngineError::Other("A source reference overlaps the destination area.".into()));
     }
     let mut cells: Vec<(CellRef, Value)> = Vec::new();
     if top {

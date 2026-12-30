@@ -96,6 +96,8 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
                         ("Line", "line", ""),
                         ("Line with Markers", "line", "markers"),
                         ("Stacked Line", "line", "stacked"),
+                        ("100% Stacked Line", "line", "stacked100"),
+                        ("100% Stacked Line with Markers", "line", "stacked100Markers"),
                         ("Area", "area", ""),
                         ("Stacked Area", "area", "stacked"),
                         ("100% Stacked Area", "area", "stacked100"),
@@ -123,7 +125,12 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
                     "insert.chart.scatter",
                     vec![("Scatter", "scatter", ""), ("Scatter with Lines", "scatter", "lines"), ("Bubble", "bubble", "")],
                 ),
-                (Icon::Chart, "Statistic", "insert.chart.statistic", vec![("Histogram", "histogram", ""), ("Box & Whisker", "boxWhisker", "")]),
+                (
+                    Icon::Chart,
+                    "Statistic",
+                    "insert.chart.statistic",
+                    vec![("Histogram", "histogram", ""), ("Pareto", "pareto", ""), ("Box & Whisker", "boxWhisker", "")],
+                ),
                 (
                     Icon::Theme,
                     "Hierarchy & more",
