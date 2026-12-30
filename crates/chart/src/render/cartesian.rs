@@ -1254,10 +1254,10 @@ mod tests {
     #[test]
     fn clip_plot_prims_only_filters_the_new_suffix() {
         let plot = Bx { x: 10.0, y: 10.0, w: 20.0, h: 20.0 };
-        let earlier_short = Prim::Polygon { pts: vec![[0.0, 0.0], [1.0, 1.0]], fill: Some([255, 0, 0, 255]), stroke: None };
-        let earlier_outside = Prim::Polygon { pts: vec![[100.0, 100.0], [101.0, 100.0], [100.0, 101.0]], fill: Some([0, 255, 0, 255]), stroke: None };
-        let inside = Prim::Polygon { pts: vec![[15.0, 15.0], [25.0, 15.0], [25.0, 25.0]], fill: Some([0, 0, 255, 255]), stroke: None };
-        let outside = Prim::Polygon { pts: vec![[50.0, 50.0], [51.0, 50.0], [50.0, 51.0]], fill: Some([0, 0, 255, 255]), stroke: None };
+        let earlier_short = Prim::Polygon { pts: vec![[0.0, 0.0], [1.0, 1.0]], fill: [255, 0, 0, 255], stroke: None };
+        let earlier_outside = Prim::Polygon { pts: vec![[100.0, 100.0], [101.0, 100.0], [100.0, 101.0]], fill: [0, 255, 0, 255], stroke: None };
+        let inside = Prim::Polygon { pts: vec![[15.0, 15.0], [25.0, 15.0], [25.0, 25.0]], fill: [0, 0, 255, 255], stroke: None };
+        let outside = Prim::Polygon { pts: vec![[50.0, 50.0], [51.0, 50.0], [50.0, 51.0]], fill: [0, 0, 255, 255], stroke: None };
         let mut ctx = Ctx {
             out: vec![earlier_short, earlier_outside],
             m: &crate::ApproxMeasure,
@@ -1276,7 +1276,7 @@ mod tests {
         let start = ctx.out.len();
         ctx.out.extend([inside, outside]);
         clip_plot_prims(&mut ctx, start, plot);
-        assert_eq!(ctx.out.len(), 3, "only the run's own suffix is filtered: {ctx:?}");
+        assert_eq!(ctx.out.len(), 3, "only the run's own suffix is filtered");
         assert!(matches!(&ctx.out[0], Prim::Polygon { pts, .. } if pts.len() == 2), "an earlier short polygon is not rescanned or dropped");
         assert!(matches!(&ctx.out[1], Prim::Polygon { pts, .. } if pts.len() == 3), "an earlier polygon is left as emitted");
         assert!(

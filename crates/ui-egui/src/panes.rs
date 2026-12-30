@@ -3304,10 +3304,11 @@ mod chart_picture_tests {
 
     #[test]
     fn a_point_label_picture_clears_the_series_local_fill() {
-        let mut before = ChartFormat::default();
-        before.data_label_options =
-            Some(ChartDataLabels { points: [(0u32, ChartPointLabels::default())].into_iter().collect(), ..Default::default() });
-        let local = before.series.entry(0).or_insert_with(ChartSeriesFormat::default);
+        let mut before = ChartFormat {
+            data_label_options: Some(ChartDataLabels { points: [(0u32, ChartPointLabels::default())].into_iter().collect(), ..Default::default() }),
+            ..Default::default()
+        };
+        let local = before.series.entry(0).or_default();
         local.label_points.insert(
             0,
             ChartPointLabels {
