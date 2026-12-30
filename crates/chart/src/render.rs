@@ -36,6 +36,19 @@ const STOCK: Rgba = [0x40, 0x40, 0x40, 0xFF];
 pub(crate) const UP: Rgba = [0x3E, 0x9B, 0x5F, 0xFF];
 pub(crate) const DOWN: Rgba = [0xD6, 0x4F, 0x45, 0xFF];
 
+/// A chart's neutral colour as it shows on a dark sheet: the card, its lines and its text swap
+/// lightness. Series colours stay as they are, and so do labels drawn on them (white or
+/// [`DARK_TEXT`], chosen against the series colour). For the screen only: print and PDF keep `c`.
+pub fn on_dark(c: Rgba) -> Rgba {
+    match c {
+        TEXT | STOCK => [0xC8, 0xC8, 0xC8, 0xFF],
+        AXIS => [0x6A, 0x6A, 0x6A, 0xFF],
+        GRID => [0x44, 0x44, 0x44, 0xFF],
+        WHITE => [0x1E, 0x1E, 0x1E, 0xFF],
+        other => other,
+    }
+}
+
 const TITLE_SIZE: f32 = 14.0;
 const LABEL_SIZE: f32 = 9.0;
 const AXIS_TITLE_SIZE: f32 = 10.0;

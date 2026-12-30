@@ -83,6 +83,36 @@ fn old_preferences_stay_manual_and_system_preference_survives_reload() {
     assert_appearance(&restored, true);
 }
 
+/// Zebra is the dark interface around a white worksheet; Dark darkens the worksheet too.
+#[test]
+fn zebra_keeps_the_sheet_white_in_a_dark_interface_and_survives_reload() {
+    let mut h = harness(UiState::default());
+    h.state_mut().run("ui.ribbonTab", json!({"tab": "View"})).unwrap();
+    h.run_steps(2);
+    select_ribbon_theme(&mut h, "Zebra");
+    assert_appearance(&h, true);
+    let (light, dark, shown) = (Tokens::light(), Tokens::dark(), Tokens::get(&h.ctx));
+    assert_eq!((shown.grid_bg, shown.cell_text, shown.gridline), (light.grid_bg, light.cell_text, light.gridline));
+    assert_eq!((shown.ribbon, shown.header_bg), (dark.ribbon, dark.header_bg));
+
+    let saved = serde_json::to_string(&h.state().ui).unwrap();
+    let mut restored = harness(serde_json::from_str(&saved).unwrap());
+    assert_eq!(restored.state().ui.theme_mode(), "zebra");
+    assert_eq!(Tokens::get(&restored.ctx), Tokens::zebra());
+
+    // Every other choice leaves Zebra, and a dark one then darkens the sheet.
+    set_mode(&mut restored, "dark");
+    assert_eq!(Tokens::get(&restored.ctx), dark);
+    set_mode(&mut restored, "zebra");
+    restored.state_mut().run("view.darkMode", json!({"on": true})).unwrap();
+    restored.run_steps(2);
+    assert_eq!(Tokens::get(&restored.ctx), dark);
+    set_mode(&mut restored, "zebra");
+    set_mode(&mut restored, "system");
+    system_theme(&mut restored, Some(Theme::Dark));
+    assert_eq!(Tokens::get(&restored.ctx), dark);
+}
+
 #[test]
 fn system_tracks_live_os_changes_with_both_gridcraft_palettes_and_light_fallback() {
     let mut h = harness(UiState::default());

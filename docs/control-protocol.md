@@ -134,7 +134,8 @@ closes with its last window, asking about unsaved changes unless `force`); `file
 the active window, or with `{document: true}` the workbook and all its windows.
 
 Use `engine.execute` with `{command: "view.theme", params: {mode: "system"}}`
-to choose the display theme; `mode` accepts `"system"`, `"light"`, or `"dark"`.
+to choose the display theme; `mode` accepts `"system"`, `"light"`, `"dark"`, or `"zebra"`.
+Dark darkens the worksheet as well; Zebra keeps the dark interface around a white worksheet.
 System follows live OS appearance changes and falls back to Light when the platform supplies no preference.
 The saved choice remains System; new users still start in Light. The legacy
 `view.darkMode` command and `ui.set {dark}` select a fixed Light or Dark theme.

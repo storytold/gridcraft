@@ -122,6 +122,8 @@ pub(crate) fn show(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &gridcr
         app.session.mode = Mode::Ready;
         return;
     };
+    let on_sheet = app.session.active().is_some_and(|d| crate::chartview::text_on_sheet(&d.wb, shape));
+    let ink = if on_sheet { theme::Tokens::get(ui.ctx()).cell_text } else { Color32::BLACK };
     let save = ui.input_mut(|i| {
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
             Some("file.saveAs")
@@ -162,7 +164,7 @@ pub(crate) fn show(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &gridcr
                         } * geo.z,
                         egui::FontFamily::Name(theme::CELL.into()),
                     ))
-                    .text_color(Color32::BLACK)
+                    .text_color(ink)
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
                     .desired_width(rect.width())

@@ -42,6 +42,7 @@ fn kept_cf(app: &mut SheetApp, wb: &Workbook, si: usize) -> CfCache {
     }
 }
 
+/// Paint the visible sheet and editor with the same conditional-format cache, retained while the sheet is unchanged.
 pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let available = ui.available_rect_before_wrap();
@@ -206,7 +207,6 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
             &mut label_hit,
         )
     };
-    app.grid.cf = cf_sheet.map(|s| (s, cf));
     // Page breaks sit on the cells, under objects and the selection, as in Excel.
     paint_page_breaks(app, &painter.with_clip_rect(geo.cells), &geo, &wb, si, sh, &t);
     // Objects above cells. A hidden object can't stay selected: Delete or the Format pane would act
@@ -245,7 +245,10 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     if geo.paper.is_some() {
         crate::paper_view::paint_rulers(app, &painter, rect, &geo, &t);
     }
-    show_grid_interactions(app, ui, &resp, &geo, sh, &wb, label_hit.hit(&painter));
+    let label_hit = label_hit.hit(&painter);
+    show_grid_interactions(app, ui, GridInteraction { resp: &resp, geo: &geo, sheet: sh, workbook: &wb, label_hit }, &mut cf);
+    // Editing resolves the same conditional styles as painting, so retain the cache only after both use it.
+    app.grid.cf = cf_sheet.map(|s| (s, cf));
     let track_x = vertical_scroll_track(available, rect, rtl);
     // The track starts below the column headings and frozen rows; the bar's column beside them
     // takes its colour too instead of showing a light square in dark mode.
@@ -368,15 +371,16 @@ impl<F: Fn(&mut SheetApp, egui::Vec2) -> Geo> ActiveCellVisibility<'_, F> {
     }
 }
 
-fn show_grid_interactions(
-    app: &mut SheetApp,
-    ui: &mut egui::Ui,
-    resp: &egui::Response,
-    geo: &Geo,
-    sh: &Sheet,
-    wb: &Workbook,
+struct GridInteraction<'a> {
+    resp: &'a egui::Response,
+    geo: &'a Geo,
+    sheet: &'a Sheet,
+    workbook: &'a Workbook,
     label_hit: Option<super::CellRef>,
-) {
+}
+
+fn show_grid_interactions(app: &mut SheetApp, ui: &mut egui::Ui, input: GridInteraction<'_>, cf: &mut CfCache) {
+    let GridInteraction { resp, geo, sheet: sh, workbook: wb, label_hit } = input;
     let window = app.session.active_window();
     let previous_popups = (app.grid.filter_menu, app.grid.list_picker, app.grid.header_menu, app.grid.fill_menu);
     // A pan the grid never saw end (it was hidden mid-drag) must not swallow the next press.
@@ -402,7 +406,7 @@ fn show_grid_interactions(
     update_cursor(app, ui, resp, geo, sh);
     crate::text_box::show(app, ui, geo, sh);
     if app.editor.as_ref().is_some_and(|e| !e.from_formula_bar) {
-        in_cell_editor(app, ui, geo, sh, wb);
+        in_cell_editor(app, ui, geo, sh, wb, cf);
     }
     list_search(app, ui, geo, sh);
     filter_menu(app, ui, geo, previous_popups.0 == app.grid.filter_menu);
@@ -770,6 +774,7 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
     // Notes: shown on hover (or always when marked visible).
     let hover = app.grid.hover_cell;
     let all_notes = app.session.show_all_notes;
+    let t = Tokens::get(ui.ctx());
     for (c, cm) in &sh.comments {
         let show = cm.visible || (all_notes && !cm.threaded) || hover == Some(*c);
         if !show || app.grid.drag != Drag::None {
@@ -785,13 +790,15 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
         egui::Area::new(egui::Id::unique(("note", c.row, c.col))).fixed_pos(at).pivot(pivot).order(egui::Order::Tooltip).interactable(false).show(
             ui.ctx(),
             |ui| {
-                egui::Frame::popup(ui.style()).fill(if cm.threaded { Color32::WHITE } else { Color32::from_rgb(0xFF, 0xFF, 0xE1) }).show(ui, |ui| {
+                // A note is a yellow slip in every theme; a comment follows the sheet.
+                let (fill, ink) = if cm.threaded { (t.grid_bg, t.cell_text) } else { (Color32::from_rgb(0xFF, 0xFF, 0xE1), Color32::BLACK) };
+                egui::Frame::popup(ui.style()).fill(fill).show(ui, |ui| {
                     ui.set_max_width(240.0);
-                    ui.label(egui::RichText::new(format!("{}:", cm.author)).strong().color(Color32::BLACK));
-                    ui.label(egui::RichText::new(&cm.text).color(Color32::BLACK));
+                    ui.label(egui::RichText::new(format!("{}:", cm.author)).strong().color(ink));
+                    ui.label(egui::RichText::new(&cm.text).color(ink));
                     for (a, t) in &cm.replies {
                         ui.separator();
-                        ui.label(egui::RichText::new(format!("{a}: {t}")).color(Color32::BLACK));
+                        ui.label(egui::RichText::new(format!("{a}: {t}")).color(ink));
                     }
                 });
             },
@@ -959,7 +966,7 @@ fn paint_pages(app: &mut SheetApp, p: &Painter, geo: &Geo, sh: &Sheet) {
             Align2::CENTER_CENTER,
             format!("Page {n}"),
             theme::ui_bold((rr.height().min(rr.width()) / 6.0).clamp(14.0, 72.0)),
-            Color32::from_black_alpha(45),
+            Tokens::get(p.ctx()).cell_text.gamma_multiply(45.0 / 255.0),
         );
     }
     p.rect_stroke(pr, 0.0, Stroke::new(3.0, blue), StrokeKind::Outside);

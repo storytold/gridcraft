@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
-use super::{SheetApp, desktop_theme};
+use super::{SheetApp, desktop_theme, theme};
 
 impl SheetApp {
     /// Runs a command and shows its error in a message box (for menu/ribbon clicks).
@@ -24,6 +24,7 @@ impl SheetApp {
             ctx.set_theme(preference);
             ctx.request_repaint();
         }
+        theme::set_zebra(ctx, self.ui.zebra_theme());
         self.effective_dark = ctx.theme() == egui::Theme::Dark;
     }
 
