@@ -96,7 +96,10 @@ fn show_install_progress(app: &mut SheetApp, installing: bool, message: Option<S
 /// method decides what the user sees.
 fn present_update_state(app: &mut SheetApp, ctx: &egui::Context, status: &Status, installing: bool, prompt_open: bool, message: Option<String>) {
     show_install_progress(app, installing, message.clone());
-    if result_window_shows(status, prompt_open, installing) {
+    // A quit choice (save or discard) stays alone: a Ready result window
+    // must not reopen over it on every frame while it is answered.
+    let quit_choice_open = app.dialog.as_ref().is_some_and(|d| d.name() == "saveChanges");
+    if result_window_shows(status, prompt_open, installing) && !quit_choice_open {
         if !app.framework_dialogs.is_open::<UpdateCheckDialog>() {
             app.framework_dialogs.open(UpdateCheckDialog::new(VERSION));
         }
@@ -392,21 +395,14 @@ mod tests {
         assert!(update_clean(&app), "a fresh workbook with no draft is clean");
         app.begin_edit(Some("unfinished".into()), false);
         assert!(app.editor.is_some(), "typing opens a real cell draft");
-        let clean = update_clean(&app);
-        assert!(!clean, "an unfinished draft is not clean");
-        assert_ne!(
-            app.updates_rt.updater.run(&mut app.framework_dialogs, clean),
-            craft_update::updater::Action::Close,
-            "a draft defers the automatic close"
-        );
+        let ctx = egui::Context::default();
+        show(&mut app, &ctx);
+        assert_eq!(app.editor.as_ref().map(|editor| editor.text.as_str()), Some("unfinished"), "the draft survives the pending restart unchanged");
+        assert_eq!(app.session.active().map(|document| document.is_dirty()), Some(false), "the workbook stays clean while the draft is live");
+        assert!(!app.allow_close, "a live draft defers the automatic close");
         app.cancel_edit();
-        let clean = update_clean(&app);
-        assert!(clean, "cancelling the draft restores the clean state");
-        assert_eq!(
-            app.updates_rt.updater.run(&mut app.framework_dialogs, clean),
-            craft_update::updater::Action::Close,
-            "with no draft the pending restart asks to quit once clean"
-        );
+        show(&mut app, &ctx);
+        assert!(app.allow_close, "with the draft cancelled the next show requests close");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -421,6 +417,10 @@ mod tests {
         restart_to_update(&mut app, &ctx, clean);
         assert!(app.dialog.as_ref().is_some_and(|d| d.name() == "saveChanges"), "dirty explicit restart asks about saving first");
         assert!(!app.allow_close, "the quit waits for the save-or-discard choice");
+        show(&mut app, &ctx);
+        assert!(app.dialog.as_ref().is_some_and(|d| d.name() == "saveChanges"), "the quit choice stays open on the next frame");
+        assert!(!app.framework_dialogs.is_open::<UpdateCheckDialog>(), "the Ready dialog must not reopen over the quit choice");
+        assert!(!app.allow_close, "the quit still waits for the choice");
         assert!(app.answer_save_changes(crate::SaveAnswer::Cancel, true, &ctx), "Cancel settles the question");
         assert!(!app.allow_close, "Cancel stops the quit");
         let cell = gridcraft_engine::core::CellRef::parse("A1").unwrap();
