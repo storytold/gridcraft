@@ -695,3 +695,32 @@ fn a_failed_script_that_keeps_its_steps_advances_the_chart_lifetime() {
     let after = s.doc_mut().unwrap().chart_lifetime(0, id);
     assert_ne!(after.generation, pick.generation, "the replacement chart keeps its new lifetime after the failed script");
 }
+
+#[test]
+fn a_rolled_back_macro_inside_a_script_keeps_the_chart_lifetime() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    s.execute(
+        "macro.save",
+        json!({"name": "Swap", "steps": [
+            {"command": "chart.delete", "params": {"chart": id}},
+            {"command": "insert.chart", "params": {"range": "A1:C4", "type": "column", "at": "E3"}},
+            {"command": "chart.selectData", "params": {"chart": id, "range": "NotARange"}},
+        ]}),
+    )
+    .unwrap();
+    s.execute(
+        "automate.newScript",
+        json!({"name": "Edit", "commands": [
+            {"command": "chart.set", "params": {"chart": id, "title": "Sales"}},
+            {"command": "macro.run", "params": {"name": "Swap", "overwrite": true}},
+        ]}),
+    )
+    .unwrap();
+    let pick = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert!(s.execute("automate.runScript", json!({"name": "Edit"})).is_err(), "the nested macro fails");
+    assert_eq!(s.doc_mut().unwrap().chart_lifetime(0, id), pick, "a rolled-back chart replacement keeps the original chart's lifetime");
+}

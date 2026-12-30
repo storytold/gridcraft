@@ -106,6 +106,9 @@ struct OpenGroup {
     /// Undo depth when the group began; the group's own steps are cut back to it.
     start: usize,
     wb: Arc<Workbook>,
+    /// Chart lifetimes when the group began: a rollback puts their entries back, so a replaced
+    /// chart that is rolled back keeps its own lifetime.
+    chart_lifetimes: ChartLifetimes,
     selection: Selection,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
@@ -285,6 +288,12 @@ impl ChartLifetimes {
         let life = ChartLifetime { generation: self.next_generation, series: 0 };
         self.entries.insert((sheet_uid, id), life);
         life
+    }
+
+    /// Puts back the entries from a snapshot while keeping the allocation counters advancing, so a
+    /// generation a rolled-back or dry run exposed is never handed out again.
+    fn restore_entries(&mut self, saved: &ChartLifetimes) {
+        self.entries = saved.entries.clone();
     }
 
     /// Advances the lifetimes across a workbook change `before` → `after`: a chart on a sheet that
@@ -891,7 +900,7 @@ impl Session {
                     }
                     // A panic returns early, before the chart lifetimes settle below.
                     if let Some(saved) = chart_checkpoint.as_ref().and_then(|c| c.saved.as_ref()) {
-                        d.chart_lifetimes = saved.clone();
+                        d.chart_lifetimes.restore_entries(saved);
                     }
                     // A group open before the command and ended or rolled back inside it stays
                     // ended (its token went with the command), and keeps a step from its start to
@@ -1055,7 +1064,7 @@ impl Session {
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid) else { return };
         if Arc::ptr_eq(&d.wb, &wb) {
             if let Some(saved) = saved {
-                d.chart_lifetimes = saved;
+                d.chart_lifetimes.restore_entries(&saved);
             }
         } else {
             d.chart_lifetimes.sync(&wb, &d.wb);
@@ -1103,6 +1112,7 @@ impl Session {
             label: label.trim_end_matches('…').to_string(),
             start: d.undo.len(),
             wb: d.wb.clone(),
+            chart_lifetimes: d.chart_lifetimes.clone(),
             selection: d.selection.clone(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
@@ -1198,6 +1208,7 @@ impl Session {
             d.wb = g.wb;
             d.calc.rebuild(&d.wb);
         }
+        d.chart_lifetimes.restore_entries(&g.chart_lifetimes);
         d.selection = g.selection;
         d.undo.truncate(g.start);
         d.redo = g.redo;

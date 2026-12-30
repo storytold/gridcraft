@@ -1113,7 +1113,7 @@ impl Saved {
                 d.revision = revision;
             }
             if let Some(chart_lifetimes) = self.chart_lifetimes {
-                d.chart_lifetimes = chart_lifetimes;
+                d.chart_lifetimes.restore_entries(&chart_lifetimes);
             }
             d.sheet_selections = self.sheet_selections;
             d.unlocked_ranges = self.unlocked_ranges;
