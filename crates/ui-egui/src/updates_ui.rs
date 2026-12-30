@@ -146,13 +146,11 @@ fn cancel_result_window(app: &mut SheetApp, ctx: &egui::Context) {
 /// the last pass, drives the startup prompt, and keeps the result dialog open and current while the
 /// updater has something to report.
 pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
-    // The close for a ready update waits until no workbook holds unsaved work.
-    let clean = !app.session.documents().iter().any(|d| d.is_dirty());
+    let clean = update_clean(app);
     // Answered before the dialog is kept open below, so a dismissed outcome does not open again at once.
     match app.framework_dialogs.take::<UpdateCheckDialog>() {
         Some(DialogResult::Ok(CheckChoice::CheckNow | CheckChoice::CheckAgain)) => app.updates_rt.manual = true,
-        // The next `run` asks the window to close once nothing is unsaved.
-        Some(DialogResult::Ok(CheckChoice::RestartToUpdate)) => app.updates_rt.updater.restart_to_update(),
+        Some(DialogResult::Ok(CheckChoice::RestartToUpdate)) => restart_to_update(app, ctx, clean),
         Some(DialogResult::Ok(CheckChoice::Update)) => {
             app.updates_rt.updater.request_install(clean);
         }
@@ -172,6 +170,30 @@ pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let (status, installing, message) = (updater.status().clone(), updater.is_installing(), updater.status_message());
     let prompt_open = updater.prompt_open();
     present_update_state(app, ctx, &status, installing, prompt_open, message);
+}
+
+/// Whether nothing would be lost by closing now: no unsaved workbook and no
+/// in-flight draft. A background install must not commit or discard a cell or
+/// text-box draft, in the active window or a parked one.
+fn update_clean(app: &SheetApp) -> bool {
+    !app.session.documents().iter().any(|d| d.is_dirty())
+        && app.editor.is_none()
+        && app.text_box_editor.is_none()
+        && app.parked_window_with_draft().is_none()
+}
+
+/// Answers an explicit Restart to Update. A dirty Ready outcome consumes its
+/// deferred close exactly once and enters the ordinary quit flow, so the
+/// save-or-discard choice is cancelable and a Cancel leaves no restart armed
+/// for a later save. Clean work keeps the single `Updater::run` close action;
+/// any other status defers until the update is ready.
+fn restart_to_update(app: &mut SheetApp, ctx: &egui::Context, clean: bool) {
+    if !clean && matches!(app.updates_rt.updater.status(), Status::Ready) {
+        let _ = app.updates_rt.updater.take_close(true);
+        app.request_quit(ctx);
+        return;
+    }
+    app.updates_rt.updater.restart_to_update();
 }
 
 /// Dismisses a result outcome, abandoning a deferred quit when the dismissed
@@ -360,6 +382,54 @@ mod tests {
             "an undismissed pending restart asks to quit once clean"
         );
         assert_eq!(control.updates_rt.updater.status(), &Status::Ready, "explicit restart does not dismiss Ready");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn unfinished_draft_shields_the_automatic_close_until_cancelled() {
+        let mut app = ready_update_app();
+        app.session.new_workbook();
+        assert!(update_clean(&app), "a fresh workbook with no draft is clean");
+        app.begin_edit(Some("unfinished".into()), false);
+        assert!(app.editor.is_some(), "typing opens a real cell draft");
+        let clean = update_clean(&app);
+        assert!(!clean, "an unfinished draft is not clean");
+        assert_ne!(
+            app.updates_rt.updater.run(&mut app.framework_dialogs, clean),
+            craft_update::updater::Action::Close,
+            "a draft defers the automatic close"
+        );
+        app.cancel_edit();
+        let clean = update_clean(&app);
+        assert!(clean, "cancelling the draft restores the clean state");
+        assert_eq!(
+            app.updates_rt.updater.run(&mut app.framework_dialogs, clean),
+            craft_update::updater::Action::Close,
+            "with no draft the pending restart asks to quit once clean"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn explicit_dirty_restart_enters_the_cancelable_quit_and_arms_no_delayed_quit() {
+        let mut app = ready_update_app();
+        app.session.new_workbook();
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        let clean = update_clean(&app);
+        assert!(!clean, "the edited workbook is dirty");
+        let ctx = egui::Context::default();
+        restart_to_update(&mut app, &ctx, clean);
+        assert!(app.dialog.as_ref().is_some_and(|d| d.name() == "saveChanges"), "dirty explicit restart asks about saving first");
+        assert!(!app.allow_close, "the quit waits for the save-or-discard choice");
+        assert!(app.answer_save_changes(crate::SaveAnswer::Cancel, true, &ctx), "Cancel settles the question");
+        assert!(!app.allow_close, "Cancel stops the quit");
+        let cell = gridcraft_engine::core::CellRef::parse("A1").unwrap();
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().input_text(cell), "42", "Cancel loses no data");
+        assert_ne!(
+            app.updates_rt.updater.run(&mut app.framework_dialogs, true),
+            craft_update::updater::Action::Close,
+            "the deferred close was consumed exactly once, so no later save restarts"
+        );
     }
 
     #[test]
