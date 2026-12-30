@@ -11,6 +11,8 @@
 //! code to remove.
 #![allow(dead_code)]
 
+use std::path::{Path, PathBuf};
+
 /// Families GridCraft must never embed: the repository asset policy excludes Adobe/Source faces
 /// and the Noto CJK collection. There is deliberately no broad `Noto Sans` prefix: the permitted
 /// `Noto Sans Symbols` and `Noto Sans Symbols 2` faces start with it.
@@ -34,8 +36,9 @@ pub const REQUIRED_FACES: &[(&str, &str, &[&str])] = &[
 pub const CHINESE_FACES: &[(&str, &str, &[&str])] = &[("LXGW WenKai Lite", "Regular", &["Hani", "Hans"])];
 
 /// The one family that native builds embed from craft-fonts' opt-in `fonts/latin-manifest.txt`: it
-/// has Calibri's advance widths, so cells in Calibri draw in it where the machine has neither font.
-/// Like the Chinese face it stays out of web bundles, and only `CRAFT_FONTS_REQUIRED=1` demands it.
+/// has Calibri's advance widths, so cells in Calibri draw in it when the cell role's probe finds
+/// neither Calibri nor Carlito. Like the Chinese face it stays out of web bundles, and only
+/// `CRAFT_FONTS_REQUIRED=1` demands it.
 pub const CARLITO: &str = "Carlito";
 
 /// The styles of [`CARLITO`] a required native build must contain, one for each cell role.
@@ -191,6 +194,47 @@ pub fn embeddable(rows: &[ManifestRow], wasm: bool) -> Vec<&ManifestRow> {
     rows.iter().filter(|row| !barred(&row.family) && (!wasm || web_allowed(&row.family, &row.style))).collect()
 }
 
+/// Every file embedded comes from inside the canonical checkout: a manifest row (or a symlink)
+/// naming a path outside it would put that file of the build machine into the binary.
+pub fn inside(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    if real.starts_with(root) { Ok(real) } else { Err(format!("{} is outside the craft-fonts checkout {}", path.display(), root.display())) }
+}
+
+/// Generate the base entries first. A partial Carlito would change widths between styles, so
+/// add the Latin group together or keep the other faces alone.
+pub fn font_entries<'a>(root: &Path, base: impl Iterator<Item = &'a ManifestRow>, latin: &[ManifestRow], required: bool) -> Result<String, String> {
+    let entry = |row: &ManifestRow| -> Result<String, String> {
+        let path = inside(root, &root.join(&row.file)).map_err(|e| format!("{}: {e}", row.file))?;
+        println!("cargo::rerun-if-changed={}", path.display());
+        let family = &row.family;
+        let style = &row.style;
+        if family == CARLITO {
+            // Don't leave a failure of an optional input for rustc to discover in include_bytes!.
+            if !path.is_file() {
+                return Err(format!("{} is not a regular file", row.file));
+            }
+            std::fs::File::open(&path).map_err(|e| format!("{}: {e}", row.file))?;
+        }
+        let scripts: Vec<String> = row.scripts.iter().map(|s| format!("{s:?}")).collect();
+        Ok(format!(
+            "    CraftFont {{ family: {family:?}, style: {style:?}, scripts: &[{}], bytes: include_bytes!({path:?}) }},\n",
+            scripts.join(", "),
+        ))
+    };
+    let mut out = base.map(entry).collect::<Result<String, _>>()?;
+    // Watch every declared path before checking any of them, including a missing file or a replaced symlink.
+    for row in latin {
+        println!("cargo::rerun-if-changed={}", root.join(&row.file).display());
+    }
+    match latin.iter().map(entry).collect::<Result<String, _>>() {
+        Ok(entries) => out.push_str(&entries),
+        Err(e) if required => return Err(e),
+        Err(e) => println!("cargo::warning=skipping optional Carlito: {e}"),
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +331,32 @@ mod tests {
         let unexpected_style = parse_manifest(&chinese.replace("Regular", "Bold")).unwrap_or_default();
         assert!(check_declared_scripts(&unexpected_style).is_err(), "an unlisted Chinese style is rejected");
         assert!(check_chinese_required(&[]).is_err(), "a required native build needs the Chinese face");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_missing_carlito_file_preserves_the_base_entries() {
+        let dir = std::env::temp_dir().join(format!("gridcraft-latin-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("temp dir");
+        let root = dir.canonicalize().unwrap();
+        let mut base = parse_manifest(GOOD).unwrap();
+        base[0].file = "base.ttf".into();
+        let latin = CARLITO_STYLES.map(|style| ManifestRow {
+            family: CARLITO.into(),
+            style: style.into(),
+            file: format!("{style}.ttf"),
+            scripts: vec!["Latn".into()],
+            ..base[0].clone()
+        });
+        // The build checks paths, not glyphs. Regular succeeds before the missing Bold.
+        for row in base.iter().chain(&latin).filter(|row| row.style != "Bold") {
+            std::fs::File::create(root.join(&row.file)).unwrap();
+        }
+        let original = font_entries(&root, base.iter(), &[], false).unwrap();
+        assert!(!original.is_empty());
+        assert_eq!(font_entries(&root, base.iter(), &latin, false).unwrap(), original);
+        assert!(font_entries(&root, base.iter(), &latin, true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

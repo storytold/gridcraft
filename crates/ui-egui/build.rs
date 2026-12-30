@@ -116,13 +116,7 @@ fn emit_served_craft_fonts() {
 
 /// One `CraftFont { .. }` initialiser per manifest row GridCraft may embed.
 fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<String, String> {
-    // Every file embedded comes from inside the checkout: a manifest row (or a symlink) naming a
-    // path outside it would put that file of the build machine into the binary.
     let root = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
-    let inside = |path: std::path::PathBuf| -> Result<std::path::PathBuf, String> {
-        let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
-        if real.starts_with(&root) { Ok(real) } else { Err(format!("{} is outside the craft-fonts checkout {}", path.display(), root.display())) }
-    };
     // Registered before validation, by the path as given (and its folder, to see the manifest appear
     // or a symlink replaced): a build that skipped the fonts must rebuild once they are there.
     let manifest_path = dir.join("fonts/manifest.txt");
@@ -130,7 +124,7 @@ fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<Stri
     if let Some(parent) = manifest_path.parent() {
         println!("cargo::rerun-if-changed={}", parent.display());
     }
-    let manifest = inside(manifest_path)?;
+    let manifest = craft_fonts_policy::inside(&root, &manifest_path)?;
     println!("cargo::rerun-if-changed={}", manifest.display());
     let text = std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let rows = craft_fonts_policy::parse_manifest(&text)?;
@@ -147,20 +141,8 @@ fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<Stri
             println!("cargo::warning=craft-fonts: not embedding {} {} (repository asset policy)", row.family, row.style);
         }
     }
-    let mut out = String::new();
-    for row in craft_fonts_policy::embeddable(&rows, wasm).into_iter().chain(craft_fonts_policy::embeddable(&chinese, wasm)).chain(&latin) {
-        let path = inside(root.join(&row.file)).map_err(|e| format!("{}: {e}", row.file))?;
-        println!("cargo::rerun-if-changed={}", path.display());
-        let scripts: Vec<String> = row.scripts.iter().map(|s| format!("{s:?}")).collect();
-        let family = &row.family;
-        let style = &row.style;
-        let _ = writeln!(
-            out,
-            "    CraftFont {{ family: {family:?}, style: {style:?}, scripts: &[{}], bytes: include_bytes!({path:?}) }},",
-            scripts.join(", "),
-        );
-    }
-    Ok(out)
+    let base = craft_fonts_policy::embeddable(&rows, wasm).into_iter().chain(craft_fonts_policy::embeddable(&chinese, wasm));
+    craft_fonts_policy::font_entries(&root, base, &latin, required)
 }
 
 /// The rows of the opt-in native `fonts/<name>-manifest.txt`, which must hold the faces `check`

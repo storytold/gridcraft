@@ -306,6 +306,14 @@ pub fn role_key(family: &str, bold: bool, italic: bool) -> String {
     format!("fnt:{family}:{}{}", if bold { 'b' } else { 'n' }, if italic { 'i' } else { 'n' })
 }
 
+/// The fallback for an ASCII-lowercased workbook name. Binding and cell lookup must agree on
+/// which names would lose a real face if an unusable installed face left only its fallback chain.
+pub(crate) fn carlito_role(lower: &str, bold: bool, italic: bool) -> Option<String> {
+    use crate::craft_fonts_policy::CARLITO;
+    ((lower.contains("calibri") || lower.eq_ignore_ascii_case(CARLITO)) && crate::theme::carlito_fonts_loaded())
+        .then(|| role_key(CARLITO, bold, italic))
+}
+
 /// The face to use for a role, or `None` when the family has no faces. Missing bold/italic faces
 /// fall back to the family's regular face, so every bound role has data behind it.
 fn pick_face(faces: &[Face], bold: bool, italic: bool) -> Option<&Face> {
@@ -332,8 +340,9 @@ fn face_key(face: &Face) -> String {
 /// Bind one installed family's faces into `fonts` under `family` (the name the workbook uses), one
 /// egui family per cell role, and return the
 /// role keys that are now bound. A role with no exact face chains to the family's regular face, so
-/// no role is ever left pointing at missing data (egui panics on that). A family with no faces
-/// binds nothing.
+/// no role is ever left pointing at missing data (egui panics on that). Where the build has Carlito,
+/// a style that an installed Carlito lacks keeps the bundled face. A family with no faces binds
+/// nothing.
 ///
 /// Each role's chain ends with egui's default proportional fonts, so glyphs the installed font
 /// lacks (emoji, a stray script) still render.
@@ -343,9 +352,11 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
     }
     let base: Vec<String> = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
     let mut bound: Vec<String> = Vec::new();
+    let lower = family.to_ascii_lowercase();
     for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
         let Some(primary) = pick_face(faces, bold, italic) else { continue };
         let role = role_key(family, bold, italic);
+        let has_fallback = carlito_role(&lower, bold, italic).is_some_and(|key| fonts.families.contains_key(&egui::FontFamily::Name(key.into())));
         let mut chain: Vec<String> = Vec::new();
         // The face the role's text is actually drawn in: the first one whose file could be read.
         let mut drawn: Option<&Face> = None;
@@ -361,15 +372,29 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
                 fd.index = face.index;
                 fonts.font_data.insert(key.clone(), std::sync::Arc::new(fd));
             }
+            // Check cached faces too. The final sweep would drop the bad key but leave a
+            // proportional chain bound under the workbook name, hiding the Carlito fallback.
+            if has_fallback && !fonts.font_data.get(&key).is_some_and(|fd| crate::theme::font_parses(fd.bytes(), fd.index)) {
+                continue;
+            }
             chain.push(key);
             drawn.get_or_insert(face);
         }
         let Some(drawn) = drawn else { continue };
-        // Imitate what the drawn face lacks: italic when it is upright; bold when it is the family's
-        // plain face (the family has no bold of its own, or the bold file couldn't be read).
-        let own_bold = pick_face(faces, false, italic).is_none_or(|plain| face_key(plain) != face_key(primary));
-        set_synthetic(&role, SLANT, italic && !drawn.italic);
-        set_synthetic(&role, BOLD, bold && (face_key(drawn) != face_key(primary) || !own_bold));
+        // Keep a real Carlito style rather than imitating it. An exact Calibri binding still
+        // takes priority even if only its Regular face is installed.
+        if has_fallback && family.eq_ignore_ascii_case(crate::craft_fonts_policy::CARLITO) {
+            if drawn.italic != italic || (drawn.weight >= 600.0) != bold {
+                continue;
+            }
+            clear_synthetic(&role);
+        } else {
+            // Imitate what the drawn face lacks: italic when it is upright; bold when it is the family's
+            // plain face (the family has no bold of its own, or the bold file couldn't be read).
+            let own_bold = pick_face(faces, false, italic).is_none_or(|plain| face_key(plain) != face_key(primary));
+            set_synthetic(&role, SLANT, italic && !drawn.italic);
+            set_synthetic(&role, BOLD, bold && (face_key(drawn) != face_key(primary) || !own_bold));
+        }
         chain.extend(base.iter().cloned());
         fonts.families.insert(egui::FontFamily::Name(role.clone().into()), chain);
         bound.push(role);
@@ -378,21 +403,42 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
 }
 
 /// The role families currently bound to font data. `cell_family` consults this, so it never names a
-/// family egui hasn't been given.
+/// family egui hasn't been given. Unit tests run on parallel threads and some rebuild the definitions
+/// without `TEST_LOCK`, so there each thread's set is its own: a rebuild on another thread does not
+/// reroute this test's lookups.
+#[cfg(not(test))]
 static BOUND: OnceLock<std::sync::RwLock<HashSet<String>>> = OnceLock::new();
 
+#[cfg(not(test))]
 fn bound() -> &'static std::sync::RwLock<HashSet<String>> {
     BOUND.get_or_init(|| std::sync::RwLock::new(HashSet::new()))
 }
 
+#[cfg(test)]
+thread_local! {
+    static BOUND: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+}
+
 /// Record the role families a freshly built [`egui::FontDefinitions`] bound.
 pub fn set_bound(keys: impl IntoIterator<Item = String>) {
-    *bound().write().unwrap_or_else(std::sync::PoisonError::into_inner) = keys.into_iter().collect();
+    #[cfg(not(test))]
+    {
+        *bound().write().unwrap_or_else(std::sync::PoisonError::into_inner) = keys.into_iter().collect();
+    }
+    #[cfg(test)]
+    BOUND.with(|set| *set.borrow_mut() = keys.into_iter().collect());
 }
 
 /// Is this exact role family bound to font data?
 pub fn is_bound(role: &str) -> bool {
-    bound().read().unwrap_or_else(std::sync::PoisonError::into_inner).contains(role)
+    #[cfg(not(test))]
+    {
+        bound().read().unwrap_or_else(std::sync::PoisonError::into_inner).contains(role)
+    }
+    #[cfg(test)]
+    {
+        BOUND.with(|set| set.borrow().contains(role))
+    }
 }
 
 /// Roles drawn with a face that lacks their slant or weight (Arial Black has one face only), as
@@ -416,6 +462,12 @@ fn set_synthetic(role: &str, style: &str, on: bool) {
     }
 }
 
+/// The role now has a real face of its own, even if an earlier binding had to imitate it.
+pub(crate) fn clear_synthetic(role: &str) {
+    set_synthetic(role, SLANT, false);
+    set_synthetic(role, BOLD, false);
+}
+
 fn is_synthetic(role: &str, style: &str) -> bool {
     is_bound(role) && synthetic().read().unwrap_or_else(|e| e.into_inner()).contains(&format!("{role}|{style}"))
 }
@@ -430,7 +482,8 @@ pub fn is_emboldened(family: &str, italic: bool) -> bool {
     is_synthetic(&role_key(family, true, italic), BOLD)
 }
 
-/// Serializes tests that mutate the process-wide bound-family registry.
+/// Serializes tests that mutate the process-wide synthetic-style registry. In unit tests each
+/// thread's bound families are its own, so [`set_bound`] needs no lock there.
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -468,6 +521,22 @@ pub(crate) mod tests {
         assert!(is_bound(&k));
         set_bound([]);
         assert!(!is_bound(&k));
+    }
+
+    #[test]
+    /// Tests run on parallel threads and each thread's bound families are its own: a definitions
+    /// rebuild on another thread, which takes no lock, must not reroute this thread's cells.
+    fn a_definitions_rebuild_on_another_thread_does_not_reroute_this_threads_cells() {
+        use crate::theme::cell_family;
+        let family = "A Test Family";
+        let role = role_key(family, false, false);
+        set_bound(std::iter::once(role.clone()));
+        let bound = egui::FontFamily::Name(role.clone().into());
+        assert_eq!(cell_family(family, false, false), bound);
+        // What a rebuild publishes elsewhere: the roles alone, no installed workbook font.
+        std::thread::spawn(|| set_bound(["cell".into()])).join().unwrap();
+        assert!(is_bound(&role), "the rebuild on another thread replaced this thread's bound families");
+        assert_eq!(cell_family(family, false, false), bound);
     }
 
     #[test]
@@ -572,7 +641,7 @@ pub(crate) mod tests {
     /// A font that is just a table directory and a `name` table holding `records` as
     /// `(Windows language id, name id, text)`: all [`file_faces`] reads.
     #[cfg(not(target_arch = "wasm32"))]
-    fn font_with_names(records: &[(u16, u16, &str)]) -> Vec<u8> {
+    pub(crate) fn font_with_names(records: &[(u16, u16, &str)]) -> Vec<u8> {
         fn be(v: &mut Vec<u8>, x: u16) {
             v.extend_from_slice(&x.to_be_bytes());
         }
@@ -609,6 +678,14 @@ pub(crate) mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn named_font(family: &str) -> Vec<u8> {
         font_with_names(&[(EN, 1, family)])
+    }
+
+    /// A prepared catalogue entry with its bytes already in the cache. In fresh definitions the file is missing.
+    pub(crate) fn cached_face(fonts: &mut egui::FontDefinitions, family: &str, bold: bool, italic: bool) -> Face {
+        let mut f = face(family, &[family], &role_key(family, bold, italic), if bold { 700.0 } else { 400.0 });
+        f.italic = italic;
+        fonts.font_data.insert(face_key(&f), std::sync::Arc::new(egui::FontData::from_static(epaint_default_fonts::HACK_REGULAR)));
+        f
     }
 
     fn face(family: &str, names: &[&str], path: &str, weight: f32) -> Face {
@@ -689,6 +766,44 @@ pub(crate) mod tests {
         let used: Vec<String> = ["맑은 고딕", "Malgun Gothic", "Not Installed", "맑은 고딕", "malgun gothic"].map(String::from).to_vec();
         assert_eq!(installed_in(&cat, &used), ["Malgun Gothic", "malgun gothic", "맑은 고딕"]);
         assert!(installed_in(&[], &used).is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_carlito_alias_does_not_let_a_damaged_face_replace_the_bundle() {
+        use crate::craft_fonts_policy::CARLITO;
+        use crate::theme::{cell_family, drop_unparseable_fonts, pinned_font_definitions};
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("gridcraft-carlito-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("temp dir");
+        // The scan can read both aliases but the face has no character map.
+        let data = font_with_names(&[(EN, 16, CARLITO), (EN, 1, "A Test Family"), (0x040c, 1, "Z Test Family")]);
+        std::fs::write(dir.join("regular.ttf"), data).expect("write");
+        let cat = scan_dirs(std::slice::from_ref(&dir));
+        let key = face_key(&cat[0]);
+        let pinned = pinned_font_definitions();
+        let role = egui::FontFamily::Name(role_key(CARLITO, false, false).into());
+        let fallback = pinned.families.get(&role).unwrap_or(&pinned.families[&egui::FontFamily::Proportional]);
+        for alias in ["Z Test Family", "A Test Family"] {
+            let names = installed_in(&cat, &[alias.into(), CARLITO.into(), "Calibri".into()]);
+            assert_eq!(names.len(), 2);
+            for usable in [true, false] {
+                let mut fonts = pinned.clone();
+                if usable {
+                    fonts.font_data.insert(key.clone(), std::sync::Arc::new(egui::FontData::from_static(epaint_default_fonts::HACK_REGULAR)));
+                }
+                for name in &names {
+                    bind_faces(&mut fonts, name, &faces_named(&cat, name));
+                }
+                drop_unparseable_fonts(&mut fonts);
+                let lead = &fonts.families[&role][0];
+                assert_eq!(lead, if usable { &key } else { &fallback[0] }, "{alias}, usable: {usable}");
+                if pinned.families.contains_key(&role) {
+                    assert_eq!(cell_family("Calibri", false, false), role);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

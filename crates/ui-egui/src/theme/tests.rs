@@ -64,23 +64,74 @@ fn barred_faces_never_enter_the_font_set() {
 
 #[test]
 /// Without the font on the machine, each style of Calibri draws in the bundled face of that style, in front of everything that the cell role draws
-/// with: no weight, slant or glyph is lost. No other font draws in that face, not even a glyph that nothing else has.
+/// with. The unrelated comparison family does not get Carlito, even as a fallback.
 fn a_missing_calibri_draws_in_the_bundled_face_of_its_style() {
     use skrifa::MetadataProvider;
-    if !craft_fonts_loaded() {
-        assert!(!craft_fonts_required(), "CRAFT_FONTS_REQUIRED=1 but no craft-fonts faces were embedded");
-        return;
-    }
+    let bundled = carlito_fonts_loaded();
+    assert!(bundled || !craft_fonts_required() || cfg!(target_arch = "wasm32"), "required native build lacks a usable Carlito style");
     let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fonts = pinned_font_definitions();
     for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
-        let [calibri, other] = ["Calibri", "Made Up"].map(|name| &fonts.families[&cell_family(name, bold, italic)]);
-        assert_eq!(calibri[1..], other[..], "bold {bold}, italic {italic}");
+        let family = |name| cell_family(name, bold, italic);
+        for name in ["Calibri (Body)", "Calibri Light", "Calibri-Light", "Carlito", "carlito", "CARLITO"] {
+            assert_eq!(family(name), family("Calibri"), "{name}, bold {bold}, italic {italic}");
+        }
+        let [calibri, other] = ["Calibri", "Made Up"].map(|name| &fonts.families[&family(name)]);
+        assert_eq!(family("Carlito Display"), family("Made Up"));
         assert!(!other.iter().any(|key| key.contains("Carlito")), "{other:?}");
+        if !bundled {
+            assert_eq!(calibri, other, "without Carlito the ordinary cell chain applies");
+            for (key, _) in craft_font_faces() {
+                assert!(calibri.contains(&key) && fonts.font_data.contains_key(&key), "missing fallback {key}");
+            }
+            continue;
+        }
+        assert_eq!(calibri[1..], other[..], "bold {bold}, italic {italic}");
         let data = &fonts.font_data[&calibri[0]];
         let style = skrifa::FontRef::from_index(data.bytes(), data.index).expect("an embedded face parses").attributes();
         assert_eq!((style.weight.value() >= 600.0, style.style != skrifa::attribute::Style::Normal), (bold, italic), "{}", calibri[0]);
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_calibri_alias_must_have_a_usable_face_to_override_the_fallback() {
+    use crate::craft_fonts_policy::CARLITO;
+    use crate::fonts::{TEST_LOCK, role_key, scan_dirs, tests::font_with_names};
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("gridcraft-calibri-{}", std::process::id()));
+    std::fs::create_dir(&dir).expect("temp dir");
+    let path = dir.join("regular.ttf");
+    // A name table is enough for the scan, but not for drawing. Bind each name that the workbook uses.
+    let data = font_with_names(&[(0x0409, 16, CARLITO), (0x0409, 1, "Calibri"), (0x040c, 1, "CALIBRI Light")]);
+    std::fs::write(&path, data).expect("name table");
+    let faces = scan_dirs(std::slice::from_ref(&dir));
+    let names = ["Calibri", "CALIBRI Light", CARLITO];
+    assert!(names.iter().all(|name| faces[0].answers_to(name)));
+    let bind = || font_definitions_impl(Language::En, names.map(|name| (name.into(), faces.clone())).into(), false);
+    let styles = [(false, false), (true, false), (false, true), (true, true)];
+    let pinned = pinned_font_definitions();
+    let expected = styles.map(|(b, i)| {
+        let role = FontFamily::Name(role_key(CARLITO, b, i).into());
+        pinned.families.get(&role).unwrap_or_else(|| &pinned.families[&cell_family("Made Up", b, i)])
+    });
+    let damaged = bind();
+    for ((b, i), chain) in styles.into_iter().zip(expected) {
+        for name in names {
+            assert_eq!(&damaged.families[&cell_family(name, b, i)], chain, "{name}, bold {b}, italic {i}");
+        }
+    }
+    // A usable Regular under the exact workbook name still takes priority, even for imitated styles.
+    std::fs::write(&path, epaint_default_fonts::HACK_REGULAR).expect("usable face");
+    let usable = bind();
+    for (b, i) in styles {
+        let family = cell_family("Calibri", b, i);
+        assert_eq!(family, FontFamily::Name(role_key("Calibri", b, i).into()));
+        let lead = &usable.families[&family][0];
+        assert!(usable.font_data[lead].bytes() == epaint_default_fonts::HACK_REGULAR, "bold {b}, italic {i}: {lead}");
+    }
+    pinned_font_definitions();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

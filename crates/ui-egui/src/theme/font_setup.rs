@@ -2,7 +2,7 @@
 use super::Blob;
 use super::font_fallback::{load_fallback, load_preferred_arabic};
 use super::{Arc, Color32, FontData, FontDefinitions, FontFamily, FontId};
-use crate::craft_fonts_policy::CARLITO;
+use crate::craft_fonts_policy::{CARLITO, CARLITO_STYLES};
 
 /// A font from the optional craft-fonts build input (`CRAFT_FONTS_DIR` at build time; see
 /// <https://github.com/storytold/craft-fonts> and its `docs/integration.md`). The slice is empty
@@ -89,21 +89,19 @@ pub fn ui_bold(size: f32) -> FontId {
 /// The font family to use for a cell font name and weight.
 ///
 /// When the name is an installed font whose faces were bound by [`font_definitions`], that family
-/// is used; otherwise the name is bucketed to one of the built-in roles (mono/serif/cell), or for
-/// Calibri to the bundled face with its widths (`bind_carlito`). egui panics on a family that was
-/// never bound, so both font branches are gated on [`crate::fonts::is_bound`] and never name a
-/// family egui hasn't been given.
+/// is used. Otherwise names containing Calibri and case variants of Carlito can use the matching
+/// Carlito role (`bind_carlito`); other names use a built-in role (mono/serif/cell). egui panics on
+/// a family that was never bound, so both lookups are gated on [`crate::fonts::is_bound`].
 pub fn cell_family(name: &str, bold: bool, italic: bool) -> FontFamily {
     let role = crate::fonts::role_key(name, bold, italic);
     if crate::fonts::is_bound(&role) {
         return FontFamily::Name(role.into());
     }
     let lower = name.to_ascii_lowercase();
-    if lower.contains("calibri") {
-        let role = crate::fonts::role_key(CARLITO, bold, italic);
-        if crate::fonts::is_bound(&role) {
-            return FontFamily::Name(role.into());
-        }
+    if let Some(role) = crate::fonts::carlito_role(&lower, bold, italic)
+        && crate::fonts::is_bound(&role)
+    {
+        return FontFamily::Name(role.into());
     }
     if lower.contains("courier") || lower.contains("mono") || lower.contains("consolas") {
         return FontFamily::Name(MONO.into());
@@ -245,6 +243,17 @@ fn add_craft_fonts(fonts: &mut FontDefinitions) -> Vec<String> {
 /// Whether the optional craft-fonts input was embedded in this build.
 pub fn craft_fonts_loaded() -> bool {
     !craft_fonts::CRAFT_FONTS.is_empty()
+}
+
+/// A manifest can list a style twice. Bind the same first usable face that counted towards availability.
+fn carlito_style<'a>(bundled: &'a [CraftFont], style: &str) -> Option<&'a CraftFont> {
+    bundled.iter().find(|f| f.family == CARLITO && f.style == style && font_parses(f.bytes, 0))
+}
+
+/// Whether all four native Carlito styles are usable, independently of the cell families bound at runtime.
+pub fn carlito_fonts_loaded() -> bool {
+    static LOADED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOADED.get_or_init(|| CARLITO_STYLES.into_iter().all(|style| carlito_style(craft_fonts::CRAFT_FONTS, style).is_some()))
 }
 
 /// Whether the native-only Simplified Chinese craft face (LXGW WenKai Lite) was embedded. A web
@@ -555,8 +564,10 @@ pub(super) fn font_definitions_impl(
     // definitions have no semibold family.
     let proportional = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     fonts.families.insert(craft_ui::fonts::FontRef::signature().family(), proportional);
-    // Before the installed fonts, so that an installed Carlito takes the bundled one's place.
-    bound.extend(bind_carlito(&mut fonts, craft_fonts::CRAFT_FONTS));
+    // An installed face of the same style can replace the bundled one, but an imitation cannot.
+    if carlito_fonts_loaded() {
+        bound.extend(bind_carlito(&mut fonts, craft_fonts::CRAFT_FONTS));
+    }
     // Installed workbook fonts, so a cell's chosen font actually renders in it. They are bound
     // after the proportional chain has the script faces, which their chains end with.
     for (family, faces) in installed {
@@ -659,7 +670,7 @@ fn bind_carlito(fonts: &mut FontDefinitions, bundled: &[CraftFont]) -> Vec<Strin
     ];
     let mut bound = Vec::new();
     for (cell, style, bold, italic) in STYLES {
-        let Some(font) = bundled.iter().find(|font| font.family == CARLITO && font.style == style) else { continue };
+        let Some(font) = carlito_style(bundled, style) else { continue };
         let mut chain = fonts.families.get(&FontFamily::Name(cell.into())).cloned().unwrap_or_default();
         if !fonts.font_data.get(&format!("sys-{cell}")).is_some_and(|face| has_calibri_widths(face)) {
             let key = format!("bundled-{CARLITO}-{style}");
@@ -667,6 +678,7 @@ fn bind_carlito(fonts: &mut FontDefinitions, bundled: &[CraftFont]) -> Vec<Strin
             chain.insert(0, key);
         }
         let role = crate::fonts::role_key(CARLITO, bold, italic);
+        crate::fonts::clear_synthetic(&role);
         fonts.families.insert(FontFamily::Name(role.as_str().into()), chain);
         bound.push(role);
     }
@@ -738,6 +750,7 @@ mod font_binding_tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_calibri_of_the_system_is_not_replaced_by_the_bundled_carlito() {
+        let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bundled =
             ["Regular", "Bold"].map(|style| CraftFont { family: CARLITO, style, scripts: &["Latn"], bytes: epaint_default_fonts::UBUNTU_LIGHT });
         for (system, stays) in [("Calibri", true), (CARLITO, true), ("Arial", false)] {
@@ -752,6 +765,80 @@ mod font_binding_tests {
                 [false, true].map(|bold| &fonts.families[&FontFamily::Name(crate::fonts::role_key(CARLITO, bold, false).into())][0]);
             assert_eq!((*regular == cell, *bold == cell), (stays, false), "{system}: {regular}, {bold}");
         }
+    }
+
+    #[test]
+    fn a_damaged_duplicate_does_not_hide_a_usable_carlito_style() {
+        let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let regular = |bytes| CraftFont { family: CARLITO, style: "Regular", scripts: &["Latn"], bytes };
+        let bundled = [regular(b"broken"), regular(epaint_default_fonts::HACK_REGULAR)];
+        let mut fonts = FontDefinitions::default();
+        bind_carlito(&mut fonts, &bundled);
+        drop_unparseable_fonts(&mut fonts);
+        let role = FontFamily::Name(crate::fonts::role_key(CARLITO, false, false).into());
+        let lead = fonts.families[&role].first().expect("a usable Regular was available");
+        assert!(fonts.font_data[lead].bytes() == epaint_default_fonts::HACK_REGULAR);
+    }
+
+    #[test]
+    fn a_partial_carlito_installation_keeps_the_real_styles_for_both_names() {
+        use crate::fonts::{bind_faces, is_emboldened, is_slanted, role_key, tests::cached_face};
+        let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        for (cell, name) in [("A1", "Calibri"), ("A2", CARLITO)] {
+            session.execute("home.formatCells", serde_json::json!({"range": cell, "style": {"font": {"name": name}}})).unwrap();
+        }
+        let names = crate::SheetApp::new(session, Default::default()).used_fonts();
+        let styles = [(false, false), (true, false), (false, true), (true, true)];
+        for count in [1, 4] {
+            let mut fonts = FontDefinitions::default();
+            let faces: Vec<_> = styles[..count].iter().map(|&(b, i)| cached_face(&mut fonts, CARLITO, b, i)).collect();
+            let mut bound = always_bound();
+            bound.extend(bind_carlito(&mut fonts, craft_fonts::CRAFT_FONTS));
+            for name in &names {
+                if faces[0].answers_to(name) {
+                    bound.extend(bind_faces(&mut fonts, name, &faces));
+                }
+            }
+            crate::fonts::set_bound(bound);
+            for (bold, italic) in styles {
+                let carlito = FontFamily::Name(role_key(CARLITO, bold, italic).into());
+                let lead = &fonts.families[&carlito][0];
+                let installed = fonts.font_data[lead].bytes() == epaint_default_fonts::HACK_REGULAR;
+                if carlito_fonts_loaded() {
+                    assert_eq!(cell_family("Calibri", bold, italic), carlito);
+                    assert_eq!(installed, count == 4 || !(bold || italic), "bold {bold}, italic {italic}: {lead}");
+                    assert!(!(bold && is_emboldened(CARLITO, italic) || italic && is_slanted(CARLITO, bold)));
+                } else {
+                    assert!(installed, "without the bundle the installed face still draws every style");
+                    assert_eq!(cell_family("Calibri", bold, italic), cell_family("Made Up", bold, italic));
+                }
+            }
+        }
+        crate::fonts::set_bound(always_bound());
+    }
+
+    #[test]
+    fn a_rebuilt_carlito_does_not_imitate_a_style_that_it_now_has() {
+        use crate::fonts::{bind_faces, is_emboldened, is_slanted, set_bound, tests::cached_face};
+        let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Regular alone stands in for all four styles, so bold and italic are imitated.
+        let mut first = FontDefinitions::default();
+        let regular = [cached_face(&mut first, CARLITO, false, false)];
+        set_bound(bind_faces(&mut first, CARLITO, &regular));
+
+        let mut rebuilt = FontDefinitions::default();
+        let bundled = CARLITO_STYLES.map(|style| CraftFont { family: CARLITO, style, scripts: &["Latn"], bytes: epaint_default_fonts::UBUNTU_LIGHT });
+        let bound = bind_carlito(&mut rebuilt, &bundled);
+        assert_eq!(bound.len(), 4);
+        assert!(bind_faces(&mut rebuilt, CARLITO, &regular).is_empty(), "the installed file is gone");
+        set_bound(bound);
+        for other in [false, true] {
+            assert!(!is_emboldened(CARLITO, other), "the new bold face is drawn once");
+            assert!(!is_slanted(CARLITO, other), "the new italic face needs no extra slant");
+        }
+        set_bound(always_bound());
     }
 
     #[test]
