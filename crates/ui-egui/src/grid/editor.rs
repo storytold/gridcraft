@@ -98,8 +98,22 @@ pub fn validation_arrow(sh: &Sheet, geo: &Geo, c: CellRef) -> Option<Rect> {
         return None;
     }
     let r = geo.cell_rect(sh, c);
-    let s = r.height().clamp(14.0, 22.0);
-    Some(Rect::from_min_size(pos2(r.right() + 1.0, r.bottom() - s), vec2(s, s)))
+    // Merged cells keep the prior rectangle exactly; #4306 owns their geometry.
+    if sh.merge_at(c).is_some() {
+        let s = r.height().clamp(14.0, 22.0);
+        return Some(Rect::from_min_size(pos2(r.right() + 1.0, r.bottom() - s), vec2(s, s)));
+    }
+    if r.width() <= 0.0 || r.height() <= 0.0 {
+        return None;
+    }
+    let s = r.height().clamp(14.0, 22.0).min(r.width()).min(r.height());
+    // Too small for the 3 px icon padding on both sides: keep the prior placement
+    // rather than shrinking the icon to nothing or inverting it.
+    if s <= 6.0 {
+        let s = r.height().clamp(14.0, 22.0);
+        return Some(Rect::from_min_size(pos2(r.right() + 1.0, r.bottom() - s), vec2(s, s)));
+    }
+    Some(Rect::from_min_size(pos2(r.right() - s, r.center().y - s / 2.0), vec2(s, s)))
 }
 
 /// Rows the list-validation dropdown shows before it scrolls (Excel shows 8).
