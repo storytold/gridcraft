@@ -1181,6 +1181,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "Percentyl",
         "Formula" => "Formuła",
         "More Rules…" => "Więcej reguł…",
+        "Clear recent files" => "Wyczyść listę ostatnich plików",
+        "Default column width for new workbooks (pixels)" => "Domyślna szerokość kolumn w nowych skoroszytach (piksele)",
+        "Default currency" => "Domyślna waluta",
         _ => return None,
     })
 }
