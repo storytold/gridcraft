@@ -170,6 +170,26 @@ fn a_kept_ribbon_keeps_its_plugin_metadata_part() {
 }
 
 #[test]
+fn oversized_ribbon_metadata_keeps_the_ribbon_unchanged() {
+    let meta = format!(r#"{{"plugins":{{"btnFill":"t.addin.b"}}}}{}"#, " ".repeat(16 * 1024 * 1024));
+    assert!(meta.len() > 16 * 1024 * 1024);
+    let (wb, rep) = read_xlsx(&package_with_meta(SIMPLE, None, Some(&meta))).unwrap();
+    assert!(wb.ribbon.is_none(), "a ribbon whose metadata cannot be read stays kept: {:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|w| w.contains("ribbon metadata")), "{:?}", rep.warnings);
+    let out = write_xlsx(&wb).unwrap();
+    assert_eq!(part(&out, "customUI/customUI14.xml").as_deref(), Some(SIMPLE), "the ribbon stays unchanged");
+    let names: Vec<String> = {
+        let z = zip::ZipArchive::new(std::io::Cursor::new(out.clone())).unwrap();
+        z.file_names().map(|n| n.unwrap().into_owned()).collect()
+    };
+    let name = names.iter().find(|n| n.starts_with("craft/") && n.ends_with(".json")).expect("the metadata part is kept");
+    assert_eq!(part(&out, name).as_deref(), Some(meta.as_str()), "the metadata part stays");
+    let root = part(&out, "_rels/.rels").unwrap();
+    assert!(root.contains(r#"Type="urn:craft:relationships:ribbon""#), "the metadata relationship stays: {root}");
+    assert!(root.contains(name.as_str()), "the metadata relationship points at the kept part: {root}");
+}
+
+#[test]
 fn a_ribbon_is_written_for_a_new_workbook_and_not_when_empty() {
     let mut wb = Workbook::new();
     wb.ribbon = Some(Ribbon::default());

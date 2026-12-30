@@ -440,7 +440,13 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
                     ids.push(meta.id.clone());
                 }
                 Ok(None) => {}
-                Err(e) => cx.warn(format!("the ribbon metadata couldn't be read and was left out: {e}")),
+                Err(e) => {
+                    // Without the metadata the ribbon would lose its button add-ins on the next
+                    // save, so keep the customization unchanged in the file instead of modelling
+                    // a lossy copy of it.
+                    cx.warn(format!("the ribbon metadata couldn't be read; the ribbon was kept unchanged: {e}"));
+                    return Ok(());
+                }
             }
         }
         wb.ribbon = Some(ribbon);
