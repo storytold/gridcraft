@@ -23,15 +23,19 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Sheet Rows",
             ["Home", "Cells", "Insert"],
             Some("Ctrl+Shift+="),
-            "{rows?: \"3:5\", count?}",
+            "{rows?: \"3:5\", count?, keepClipboard?: bool (keeps the clipboard an Insert Copied Cells pastes from)}",
             has_doc,
             |s, p| insert_lines(s, p, Axis::Rows)
         ),
-        cmd!("home.insertColumns", "Insert Sheet Columns", ["Home", "Cells", "Insert"], None, "{cols?: \"B:C\"}", has_doc, |s, p| insert_lines(
-            s,
-            p,
-            Axis::Cols
-        )),
+        cmd!(
+            "home.insertColumns",
+            "Insert Sheet Columns",
+            ["Home", "Cells", "Insert"],
+            None,
+            "{cols?: \"B:C\", keepClipboard?: bool (keeps the clipboard an Insert Copied Cells pastes from)}",
+            has_doc,
+            |s, p| insert_lines(s, p, Axis::Cols)
+        ),
         cmd!("home.deleteRows", "Delete Sheet Rows", ["Home", "Cells", "Delete"], Some("Cmd+-"), "{rows?}", has_doc, |s, p| delete_lines(
             s,
             p,
@@ -43,7 +47,15 @@ pub fn specs() -> Vec<CommandSpec> {
             Axis::Cols
         )),
         cmd!("sheet.moveColumns", "Move Columns", [], None, "{cols?: \"B:C\", before: zero-based column index}", has_doc, move_columns),
-        cmd!("home.insertCells", "Insert Cells…", ["Home", "Cells", "Insert"], None, "{range?, shift: right|down|row|column}", has_doc, insert_cells),
+        cmd!(
+            "home.insertCells",
+            "Insert Cells…",
+            ["Home", "Cells", "Insert"],
+            None,
+            "{range?, shift: right|down|row|column, keepClipboard?: bool (keeps the clipboard an Insert Copied Cells pastes from)}",
+            has_doc,
+            insert_cells
+        ),
         cmd!(
             "home.insertCopiedCells",
             "Insert Copied Cells",
@@ -265,6 +277,40 @@ fn cancel_copy_mode(s: &mut Session) {
     }
 }
 
+/// Whether an insertion keeps the clipboard: the compound Insert Copied Cells pastes from it
+/// right after the insertion, and the recorded insertion keeps it too, so a replay of the
+/// journal pastes the same block.
+fn keeps_clipboard(p: &Json) -> bool {
+    bool_param(p, "keepClipboard").unwrap_or(false)
+}
+
+/// The clipboard a compound paste pastes from, after the insertion made room for it: a cut of
+/// this sheet follows the inserted lines (its block moved with them) and reads the live cells,
+/// a copy keeps the snapshot it was taken from.
+fn keep_clipboard_after_insert(s: &mut Session, sheet: usize, axis: Axis, at: u32, count: u32) {
+    let uid = s.doc().map(|d| d.uid).ok();
+    let Some(mut clip) = s.clipboard.clone() else { return };
+    if clip.cut && Some(clip.doc_uid) == uid && clip.sheet == sheet {
+        let pushed = match axis {
+            Axis::Rows => clip.selected.start.row >= at,
+            Axis::Cols => clip.selected.start.col >= at,
+        };
+        if pushed {
+            let (dr, dc) = match axis {
+                Axis::Rows => (i64::from(count), 0),
+                Axis::Cols => (0, i64::from(count)),
+            };
+            clip.range = RangeRef::new(clip.range.start.offset_clamped(dr, dc), clip.range.end.offset_clamped(dr, dc));
+            clip.selected = RangeRef::new(clip.selected.start.offset_clamped(dr, dc), clip.selected.end.offset_clamped(dr, dc));
+        }
+        // A cut moves the live cells, whose formulas the insertion rewrote.
+        if let Ok(d) = s.doc() {
+            clip.wb = d.wb.clone();
+        }
+    }
+    s.clipboard = Some(clip);
+}
+
 fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
     if at == 0 {
         return;
@@ -315,7 +361,11 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
         cx.structural = true;
         Ok(Json::Null)
     })?;
-    cancel_copy_mode(s);
+    if keeps_clipboard(p) {
+        keep_clipboard_after_insert(s, sheet, axis, at, count);
+    } else {
+        cancel_copy_mode(s);
+    }
     Ok(out)
 }
 
@@ -511,8 +561,8 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let shift = str_param(p, "shift").unwrap_or("down");
     let r = target_range(s, p)?;
     match shift {
-        "row" | "entireRow" => return insert_lines(s, &json!({"rows": format!("{}:{}", r.start.row + 1, r.end.row + 1)}), Axis::Rows),
-        "column" | "entireColumn" => return insert_lines(s, &json!({"cols": RangeRef::cols(r.start.col, r.end.col).a1()}), Axis::Cols),
+        "row" | "entireRow" => return insert_lines(s, &line_insert_params(p, "rows", format!("{}:{}", r.start.row + 1, r.end.row + 1)), Axis::Rows),
+        "column" | "entireColumn" => return insert_lines(s, &line_insert_params(p, "cols", RangeRef::cols(r.start.col, r.end.col).a1()), Axis::Cols),
         _ => {}
     }
     let e = Edit::InsertCells { axis: if shift == "right" { Axis::Cols } else { Axis::Rows }, range: r };
@@ -543,8 +593,23 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
         cx.structural = true;
         Ok(Json::Null)
     })?;
-    cancel_copy_mode(s);
+    if !keeps_clipboard(p) {
+        // The compound paste pastes from the clipboard right after this insertion: it keeps the
+        // copied block, whose snapshot the insertion does not touch.
+        cancel_copy_mode(s);
+    }
     Ok(out)
+}
+
+/// The parameters of the line insertion a cell insertion with a whole-line shift runs: it keeps
+/// the clipboard the way the cell insertion would.
+fn line_insert_params(p: &Json, key: &str, lines: String) -> Json {
+    let mut params = Json::Object(Default::default());
+    params[key] = Json::String(lines);
+    if keeps_clipboard(p) {
+        params["keepClipboard"] = Json::Bool(true);
+    }
+    params
 }
 
 fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
@@ -618,7 +683,7 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     // A copy that could not be replayed makes every nested record audit-only, so replay never
     // applies the deletion without the paste or the insertion without either.
     let carried = std::mem::replace(&mut s.carried_journal_requires, provenance.2.clone());
-    let result = insert_copied_steps(s, &clip, sheet, at, shift, cut, &provenance);
+    let result = insert_copied_steps(s, &clip, sheet, at, shift, cut);
     s.carried_journal_requires = carried;
     match result {
         Ok((final_range, out)) => {
@@ -647,7 +712,6 @@ fn insert_copied_steps(
     at: CellRef,
     shift: &str,
     cut: bool,
-    provenance: &(Vec<u64>, bool, Vec<String>),
 ) -> Result<(RangeRef, Json)> {
     let sel = clip.selected;
     let rows = sel.is_full_rows();
@@ -657,14 +721,16 @@ fn insert_copied_steps(
         let h = sel.height();
         let start = at.row;
         let r = format!("{}:{}", start as u64 + 1, start as u64 + h as u64);
-        s.execute("home.insertRows", json!({"rows": r, "sheet": sheet}))?;
+        // The insertion keeps the clipboard: the paste right below takes the copied block, and the
+        // recorded insertion keeps it too, so a replay of the journal pastes the same block.
+        s.execute("home.insertRows", json!({"rows": r, "sheet": sheet, "keepClipboard": true}))?;
         let dr = clip.range.start.row.saturating_sub(sel.start.row);
         (RangeRef::rows(start, start.saturating_add(h - 1).min(MAX_ROWS - 1)), CellRef::new(start.saturating_add(dr), clip.range.start.col))
     } else if cols {
         let w = sel.width();
         let start = at.col;
         let end = start.saturating_add(w - 1).min(MAX_COLS - 1);
-        s.execute("home.insertColumns", json!({"cols": RangeRef::cols(start, end).a1(), "sheet": sheet}))?;
+        s.execute("home.insertColumns", json!({"cols": RangeRef::cols(start, end).a1(), "sheet": sheet, "keepClipboard": true}))?;
         let dc = clip.range.start.col.saturating_sub(sel.start.col);
         (RangeRef::cols(start, end), CellRef::new(clip.range.start.row, start.saturating_add(dc)))
     } else {
@@ -672,28 +738,13 @@ fn insert_copied_steps(
             .offset(clip.range.height() as i64 - 1, clip.range.width() as i64 - 1)
             .ok_or_else(|| EngineError::Other("The copied cells don't fit on the sheet at this position.".into()))?;
         let block = RangeRef::new(at, end);
-        s.execute("home.insertCells", json!({"range": block.a1(), "shift": shift, "sheet": sheet}))?;
+        s.execute("home.insertCells", json!({"range": block.a1(), "shift": shift, "sheet": sheet, "keepClipboard": true}))?;
         (block, at)
     };
-    // Inserting ended copy mode; bring the clipboard back for the paste. A cut reads the live
-    // workbook, so it follows the source if the insert pushed it along.
-    let mut clip = clip.clone();
-    if cut {
-        let pushed = clip.sheet == sheet && if rows { sel.start.row >= at.row } else { sel.start.col >= at.col };
-        if pushed {
-            let (dr, dc) = if rows { (inserted.height() as i64, 0) } else { (0, inserted.width() as i64) };
-            clip.range = RangeRef::new(clip.range.start.offset_clamped(dr, dc), clip.range.end.offset_clamped(dr, dc));
-            clip.selected = RangeRef::new(sel.start.offset_clamped(dr, dc), sel.end.offset_clamped(dr, dc));
-        }
-        clip.wb = s.doc()?.wb.clone();
-    }
+    // The insertion kept the clipboard; a cut of this sheet follows the inserted lines, so its
+    // block moved with them.
+    let clip = s.clipboard.clone().ok_or_else(|| EngineError::Other("Nothing to paste.".into()))?;
     let source_lines = clip.selected;
-    s.clipboard = Some(clip.clone());
-    // Inserting cells ended copy mode and cleared the provenance; the paste still consumes the
-    // saved copy, so restore its source groups and discarded flag.
-    s.clipboard_groups = provenance.0.clone();
-    s.clipboard_discarded = provenance.1;
-    s.clipboard_requires = provenance.2.clone();
     let out = s.execute("edit.pasteSpecial", json!({"what": "all", "at": paste_at.a1(), "sheet": sheet}))?;
     if !cut {
         return Ok((inserted, out));

@@ -1234,6 +1234,60 @@ fn a_cut_pastes_requirement_covers_the_insertion_and_source_deletion() {
     }
 }
 
+/// Replays a session's journal into a fresh session, the way a consumer would: the audit-only
+/// entries are skipped and the rest run in order.
+fn replay_journal(source: &Session) -> Session {
+    let records = source.journal_records();
+    let mut replay = Session::new();
+    replay.new_workbook();
+    for record in &records {
+        let audit_only = record.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| !items.is_empty());
+        if audit_only {
+            continue;
+        }
+        let id = record["command"].as_str().expect("command");
+        let params = record["params"].clone();
+        replay.execute(id, params).unwrap_or_else(|error| panic!("{id}: {error}"));
+    }
+    replay
+}
+
+/// The compound Insert Copied Cells replays: the recorded insertion keeps the clipboard, so the
+/// recorded paste still finds the copied block and the replayed sheet matches the live one.
+#[test]
+fn an_insert_copied_cells_replays_with_the_clipboard_intact() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3], [4], [5]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "=A2*10"})).unwrap();
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    s.execute("selection.set", json!({"range": "C4"})).unwrap();
+    s.execute("home.insertCopiedCells", json!({})).unwrap();
+    let replay = replay_journal(&s);
+    for cell in ["A1", "A2", "A3", "A4", "A5", "A6", "B4"] {
+        assert_eq!(v(&replay, cell), v(&s, cell), "{cell} differs in the replay");
+    }
+    assert_eq!(v(&replay, "A4"), Value::Number(2.0), "the replayed sheet holds the pasted row");
+    assert_eq!(v(&replay, "B4"), Value::Number(20.0), "the replayed formula follows its new row");
+}
+
+/// The compound Insert Cut Cells replays: the recorded insertion keeps the clipboard and moves
+/// the cut's block with the inserted lines, so the recorded paste moves the same cells.
+#[test]
+fn an_insert_cut_cells_replays_with_the_clipboard_intact() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3], [4], [5]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=A5"})).unwrap();
+    s.execute("edit.cut", json!({"range": "5:5"})).unwrap();
+    s.execute("home.insertCopiedCells", json!({"at": "A2"})).unwrap();
+    let replay = replay_journal(&s);
+    for row in 1..=6 {
+        let cell = format!("A{row}");
+        assert_eq!(v(&replay, &cell), v(&s, &cell), "{cell} differs in the replay");
+    }
+    assert_eq!(v(&replay, "C1"), v(&s, "C1"), "the reference to the moved row differs in the replay");
+    assert_eq!(v(&s, "C1"), Value::Number(5.0), "the moved row keeps its value");
+}
+
 /// Undoing an Insert Copied Cells keeps the history unsafe: replay applies its nested insertion
 /// and paste, skips the wrapper and skips the audit-only Undo, so a later export stays audit-only.
 #[test]
