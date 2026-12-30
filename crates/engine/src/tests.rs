@@ -7648,6 +7648,7 @@ fn encrypt_with_password_sets_and_removes_the_password_to_open() {
     // The web download goes through file.saveBytes: encrypted too.
     let r = s.execute("file.saveBytes", json!({})).unwrap();
     let bytes = crate::io::base64_decode(r["base64"].as_str().unwrap()).unwrap();
+    assert_eq!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Encrypted);
     assert_eq!(a1_with_password(&bytes, PW), Value::Number(7.0));
 
     // An empty password removes it.

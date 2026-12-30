@@ -840,6 +840,13 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
         _ => return false,
     };
     let mut params = if params.is_object() { params } else { json!({}) };
+    // A CSV export writes the active sheet: name it now, so a held export (waiting on the
+    // save-loss question) still writes the sheet that was chosen, not one activated meanwhile.
+    if fmt == "csv" && params.get("sheet").is_none() {
+        if let Some(sheet) = app.session.active().and_then(|d| d.wb.active()).map(|s| s.name.clone()) {
+            params["sheet"] = json!(sheet);
+        }
+    }
     let title = app.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
     let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
     if let Some(pick) = &app.services.pick_save {

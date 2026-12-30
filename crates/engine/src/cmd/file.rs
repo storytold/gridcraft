@@ -146,7 +146,10 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     if read_only {
         doc.read_only_source = str_param(p, "path").map(str::to_string);
     }
-    if crate::io::FileKind::from_path(&name).is_none() && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
+    if crate::io::FileKind::from_path(&name).is_none()
+        && matches!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Xlsx | gridcraft_xlsx::Format::Encrypted)
+    {
+        // An encrypted package under another name (`budget.dat`) still saves as the xlsx it is.
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
     }
     // A workbook opened with its password saves with it, as in Excel: Save encrypts it again.
