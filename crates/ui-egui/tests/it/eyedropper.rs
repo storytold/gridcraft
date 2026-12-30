@@ -3,6 +3,7 @@
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::core::CellRef;
+use gridcraft_engine::file_access::{AutomationRoots, confine};
 use gridcraft_engine::model::{Color, Style};
 use gridcraft_ui_egui::grid::Geo;
 use serde_json::{Value as Json, json};
@@ -369,4 +370,29 @@ fn the_command_takes_a_known_color_only() {
     for wrong in [json!({}), json!({"color": "border"}), json!({"color": 1})] {
         assert!(h.state_mut().run("ui.eyedropper", wrong).is_err());
     }
+}
+
+/// AutoSave keeps a pick an agent started inside the agent's folders, also when the person clicks.
+#[test]
+fn autosave_follows_who_turned_it_on() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-eyedropper-agent-{}", std::process::id()));
+    let folder = dir.join("agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap();
+    // Who turns it on, where the workbook is, whether AutoSave writes the color.
+    for (name, agent, saves) in [("person.xlsx", None, true), ("agent.xlsx", roots.as_ref(), false), ("agents/inside.xlsx", roots.as_ref(), true)] {
+        let mut h = two_formats();
+        let path = dir.join(name);
+        h.state_mut().run("file.saveAs", json!({"path": path})).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        h.state_mut().ui.autosave = true;
+        confine(agent, || h.state_mut().run("ui.eyedropper", json!({"color": "fill"}))).unwrap();
+        click(&mut h, "A1");
+        assert_eq!(style(&h, "D4").fill, style(&h, "A1").fill, "{name}");
+        h.state_mut().grid.last_autosave = f64::MIN;
+        h.run_steps(2);
+        assert_eq!(std::fs::read(&path).unwrap() != saved, saves, "{name}");
+        assert_eq!(h.state().session.active().unwrap().is_dirty(), !saves, "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

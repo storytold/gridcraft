@@ -35,7 +35,7 @@ impl PickedColor {
 }
 
 /// An armed eyedropper.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Eyedropper {
     color: PickedColor,
     target: Target,
@@ -43,6 +43,9 @@ pub struct Eyedropper {
     pressed: bool,
     /// Escape or typing came while the button was down: its release must not pick or select.
     cancelled: bool,
+    /// The folders of the agent that armed it: whoever clicks, the color is the agent's for AutoSave.
+    #[cfg(not(target_arch = "wasm32"))]
+    agent: Option<crate::AgentRoots>,
 }
 
 /// The cells to color: a selection on a sheet of an open workbook.
@@ -68,7 +71,14 @@ pub(crate) fn arm(app: &mut SheetApp, color: PickedColor) {
     app.grid.placing = None;
     app.session.format_painter = None;
     app.session.draw_tool.clear();
-    app.grid.eyedropper = Target::current(app).map(|target| Eyedropper { color, target, pressed: false, cancelled: false });
+    app.grid.eyedropper = Target::current(app).map(|target| Eyedropper {
+        color,
+        target,
+        pressed: false,
+        cancelled: false,
+        #[cfg(not(target_arch = "wasm32"))]
+        agent: gridcraft_engine::file_access::current(),
+    });
 }
 
 /// Handles the pointer and Escape for an armed eyedropper. True when it used them.
@@ -92,7 +102,11 @@ pub(super) fn interact(app: &mut SheetApp, resp: &Response, geo: &Geo, sh: &Shee
         return true;
     }
     match pointed.filter(|p| pressed && !armed.pressed && !under_object(app, geo, sh, *p)) {
-        Some(p) => apply(app, armed.color, shown_color(wb, sh, geo.cell_at(sh, p), armed.color)),
+        Some(p) => {
+            apply(app, armed.color, shown_color(wb, sh, geo.cell_at(sh, p), armed.color));
+            #[cfg(not(target_arch = "wasm32"))]
+            keep_in_agent_folders(app, wb, armed.agent);
+        }
         None => app.grid.eyedropper = Some(armed),
     }
     pressed
@@ -149,4 +163,14 @@ fn apply(app: &mut SheetApp, color: PickedColor, picked: Option<Color32>) {
         last.clone_from(hex);
     }
     app.run_or_alert(command, json!({"color": hex.as_deref().unwrap_or(none)}));
+}
+
+/// When an agent armed the eyedropper and the pick changed the workbook from `before`, AutoSave
+/// writes it only inside that agent's folders, as it does for the agent's other changes.
+#[cfg(not(target_arch = "wasm32"))]
+fn keep_in_agent_folders(app: &mut SheetApp, before: &Workbook, agent: Option<crate::AgentRoots>) {
+    let (Some(roots), Some(doc)) = (agent, app.session.active()) else { return };
+    if doc.is_dirty() && !std::ptr::eq(&*doc.wb, before) {
+        app.agent_changed.insert(doc.uid, roots);
+    }
 }
