@@ -322,42 +322,62 @@ mod tests {
         }
     }
 
-    /// Security: lifted statistical and cash-flow functions reread (and often sort) their whole
-    /// non-lifted array on every call, so elements x array cells past the budget is `#NUM!`
-    /// before any call runs. `LARGE(SEQUENCE(1e6), SEQUENCE(1e6))` used to run for hours and hung
-    /// opening the few-KB file holding it (#4572).
+    /// Lifted statistical and cash-flow functions reread (and often sort) their whole non-lifted
+    /// array on every call, so elements x array cells past the budget is `#NUM!` before any call
+    /// runs. Checked at a small injected budget of 100 units, with arrays of 5 to 10 cells.
     #[test]
     fn lifted_functions_rereading_their_arrays_stop_past_their_work_budget() {
         use gridcraft_core::Array;
+        const BUDGET: usize = 100;
         let tall = |n: usize| av(Array::filled(n, 1, nv(1.0)).into());
-        // 501 elements over 1,000,000 cells is just past the budget, for each argument layout.
-        for name in ["LARGE", "SMALL", "PERCENTILE.INC", "QUARTILE.EXC", "TRIMMEAN", "PERCENTRANK.INC", "Z.TEST"] {
-            is_err(ev(name, vec![tall(1_000_000), tall(501)]), CellError::Num);
+        let within = |name: &str, args: Vec<Arg>, budget: usize| {
+            let spec = crate::lookup(name).unwrap_or_else(|| panic!("{name} isn't registered"));
+            super::call_lifted_within(spec, &args, &mut TestCtx::default(), budget)
+        };
+        // Array first, one unit a cell: 11 elements x 10 cells is 110 units, just past 100.
+        for name in ["LARGE", "SMALL", "PERCENTILE.INC", "QUARTILE.EXC", "Z.TEST"] {
+            is_err(within(name, vec![tall(10), tall(11)], BUDGET), CellError::Num);
         }
-        is_err(ev("RANK.EQ", vec![tall(501), tall(1_000_000)]), CellError::Num);
-        is_err(ev("NPV", vec![tall(501), tall(1_000_000)]), CellError::Num);
-        is_err(ev("WORKDAY", vec![tall(501), n(1.0), tall(1_000_000)]), CellError::Num);
-        // Arrays a call reads together count together: two of 250,000 cells.
-        is_err(ev("FORECAST", vec![tall(1001), tall(250_000), tall(250_000)]), CellError::Num);
-        is_err(ev("T.TEST", vec![tall(250_000), tall(250_000), tall(1001), n(1.0)]), CellError::Num);
-        // A call that sorts, iterates or fits a model costs more per cell than a scan, so far fewer
-        // elements reach the budget: 63 sorts or 2 smoothing fits over a million cells.
-        is_err(ev("TRIMMEAN", vec![tall(1_000_000), av(col(&[0.1; 63]))]), CellError::Num);
-        is_err(ev("IRR", vec![tall(1_000_000), av(col(&[0.1; 126]))]), CellError::Num);
-        let timeline: Vec<f64> = (1..=500_000u32).map(f64::from).collect();
-        let targets = av(col(&[500_001.0, 500_002.0]));
-        is_err(ev("FORECAST.ETS", vec![targets, tall(500_000), av(col(&timeline))]), CellError::Num);
+        // Array first, weighted 8 a cell (sorts or ranks): 3 elements x 5 cells x 8 is 120 units.
+        is_err(within("TRIMMEAN", vec![tall(5), av(col(&[0.1; 3]))], BUDGET), CellError::Num);
+        is_err(within("PERCENTRANK.INC", vec![tall(5), av(col(&[1.0; 3]))], BUDGET), CellError::Num);
+        // Lifted first: 11 elements x 10 cells is 110 units.
+        is_err(within("RANK.EQ", vec![tall(11), tall(10)], BUDGET), CellError::Num);
+        is_err(within("NPV", vec![tall(11), tall(10)], BUDGET), CellError::Num);
+        // Holidays: the start dates lift (11 elements) over 10 holiday cells, 110 units.
+        is_err(within("WORKDAY", vec![tall(11), n(1.0), tall(10)], BUDGET), CellError::Num);
+        // Arrays a call reads together count together: 5 + 5 cells x 11 elements is 110 units. Either
+        // array alone (55 units) would pass.
+        is_err(within("FORECAST", vec![tall(11), tall(5), tall(5)], BUDGET), CellError::Num);
+        is_err(within("T.TEST", vec![tall(5), tall(5), tall(11), n(1.0)], BUDGET), CellError::Num);
+        // Weighted costs reach the budget with fewer elements. IRR is 4 a cell: 3 elements x 10 cells
+        // x 4 is 120 units (unweighted, 3 x 10 = 30 would pass). FORECAST.ETS is 1024 a cell: 2
+        // elements over 2 values and 2 timeline cells is 8,192 units.
+        let irr_values = || av(col(&[-100.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0]));
+        is_err(within("IRR", vec![irr_values(), av(col(&[0.1; 3]))], BUDGET), CellError::Num);
+        is_err(within("FORECAST.ETS", vec![av(col(&[3.0, 4.0])), av(col(&[1.0, 2.0])), av(col(&[1.0, 2.0]))], BUDGET), CellError::Num);
         for name in super::CELL_COSTS.iter().flat_map(|(names, _)| names.split_ascii_whitespace()) {
             assert!(crate::lookup(name).is_some(), "{name} isn't registered");
         }
-        // One element (a one-cell reference) is a single call, never refused for its arrays' size.
-        assert!(matches!(ev("TRIMMEAN", vec![tall(1_000_000), rf(col(&[0.1]))]), Value::Number(_)));
-        // Within the budget they lift as before.
+        // Two elements over 10 cells of IRR, or over 5 cells of TRIMMEAN, are 80 units: within the
+        // budget, so they lift and return numbers.
+        let irr = rows_of(&within("IRR", vec![irr_values(), av(col(&[0.1, 0.1]))], BUDGET));
+        assert!(irr.iter().flatten().all(|v| matches!(v, Value::Number(_))) && irr.len() == 2);
+        let trimmed = rows_of(&within("TRIMMEAN", vec![tall(5), av(col(&[0.1, 0.1]))], BUDGET));
+        assert!(trimmed.iter().flatten().all(|v| matches!(v, Value::Number(_))) && trimmed.len() == 2);
+        // One element (a one-cell reference) is a single call, never refused for its arrays' size,
+        // even at a budget of 1.
+        assert!(matches!(within("LARGE", vec![tall(10), rf(col(&[1.0]))], 1), Value::Number(_)));
+        assert!(matches!(within("TRIMMEAN", vec![tall(10), rf(col(&[0.1]))], 1), Value::Number(_)));
+        // Within the budget they lift as before, at exactly the budget: 25 elements over 4 cells is
+        // 100 units, and 26 elements (104 units) are past it.
         let data = || av(col(&[4.0, 9.0, 1.0, 7.0]));
-        assert_eq!(rows_of(&ev("LARGE", vec![data(), av(row(&[1.0, 4.0]))])), vec![vec![nv(9.0), nv(1.0)]]);
-        assert_eq!(rows_of(&ev("RANK.EQ", vec![av(col(&[9.0, 1.0])), data()])), vec![vec![nv(1.0)], vec![nv(4.0)]]);
-        // The formula from the report.
-        is_err(ev("LARGE", vec![tall(1_048_576), tall(1_048_576)]), CellError::Num);
+        let ks = |len: u32| av(col(&(0..len).map(|i| f64::from(i % 4 + 1)).collect::<Vec<f64>>()));
+        let largest = rows_of(&within("LARGE", vec![data(), ks(25)], BUDGET));
+        assert_eq!(largest.len(), 25);
+        assert_eq!(largest[..4], [vec![nv(9.0)], vec![nv(7.0)], vec![nv(4.0)], vec![nv(1.0)]]);
+        is_err(within("LARGE", vec![data(), ks(26)], BUDGET), CellError::Num);
+        assert_eq!(rows_of(&within("RANK.EQ", vec![av(col(&[9.0, 1.0])), data()], BUDGET)), vec![vec![nv(1.0)], vec![nv(4.0)]]);
     }
 
     /// Security: CUMIPMT and CUMPRINC loop over their periods once per lifted element; the
