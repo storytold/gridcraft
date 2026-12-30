@@ -120,13 +120,15 @@ impl SheetApp {
         {
             self.deliver_pdf(r);
         }
-        // A save that left something behind (a password a JSON file can't hold) says so once,
-        // in the info bar, after the save has been agreed to.
+        // A save that dropped the workbook's password (a JSON file can't hold it) says so once, in
+        // the info bar. Other save losses were already put to the user before the save ran, so
+        // repeating them here would say the same thing twice.
         if matches!(id, "file.save" | "file.saveAs")
             && let Ok(r) = &r
-            && let Some(text) = r.get("warnings").and_then(Json::as_array).and_then(|w| w.first()).and_then(Json::as_str)
+            && let Some(warnings) = r.get("warnings").and_then(Json::as_array)
+            && warnings.iter().any(|w| w.as_str() == Some(gridcraft_engine::cmd::file::PASSWORD_DROPPED))
         {
-            self.notice = Some(Notice { text: text.to_string(), kind: NoticeKind::Warning, action: None });
+            self.notice = Some(Notice { text: gridcraft_engine::cmd::file::PASSWORD_DROPPED.to_string(), kind: NoticeKind::Warning, action: None });
         }
         // The scan stopped at its cell allowance: say that some cells were not checked.
         if id == "data.circleInvalid"

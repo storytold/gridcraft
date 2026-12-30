@@ -214,7 +214,9 @@ impl SheetApp {
                     deliver(r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx"), &b);
                     // What the download could not keep (its password, for a format that can't hold it)
                     // says so in the info bar, as a save does.
-                    if let Some(text) = r.get("warnings").and_then(Json::as_array).and_then(|w| w.first()).and_then(Json::as_str) {
+                    if let Some(text) =
+                        r.get("warnings").and_then(Json::as_array).and_then(|w| w.iter().filter_map(Json::as_str).find(|t| t.contains("password")))
+                    {
                         self.notice = Some(Notice { text: text.to_string(), kind: NoticeKind::Warning, action: None });
                     }
                     return true;

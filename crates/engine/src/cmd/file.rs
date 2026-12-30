@@ -7,7 +7,7 @@ use crate::{DocState, EngineError};
 
 mod losses;
 pub(crate) use losses::reported;
-pub use losses::{SaveLosses, save_losses};
+pub use losses::{PASSWORD_DROPPED, SaveLosses, save_losses};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
