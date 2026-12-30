@@ -19,22 +19,63 @@ use crate::SheetApp;
 /// Ribbon tips whose English name is not the command's label.
 const TIP_ALIASES: &[(&str, &str)] = &[("insert.link", "Insert Link")];
 
+/// Dialog commands need a menu-style invocation. Sending an empty data payload to
+/// the engine can overwrite existing values (notably the text of a note).
+const DIALOG_COMMANDS: &[(&str, &str)] = &[
+    ("pasteSpecial", "edit.pasteSpecial"),
+    ("formatCells", "home.formatCells"),
+    ("defineName", "formulas.defineName"),
+    ("insertLink", "insert.link"),
+    ("find", "edit.find"),
+    ("goTo", "edit.goTo"),
+    ("rowHeight", "home.rowHeight"),
+    ("columnWidth", "home.columnWidth"),
+    ("nameManager", "formulas.nameManager"),
+    ("insertFunction", "formulas.insertFunction"),
+    ("createFromSelection", "formulas.createFromSelection"),
+    ("pasteName", "formulas.pasteName"),
+    ("spelling", "review.spelling"),
+    ("statistics", "review.workbookStatistics"),
+    ("errorChecking", "formulas.errorChecking"),
+    ("sort", "data.sort"),
+    ("insertCells", "home.insertCells"),
+    ("deleteCells", "home.deleteCells"),
+];
+
+/// A dialog's arguments distinguish Find from Replace and notes from comments.
+pub(crate) fn dialog_command(name: &str, params: &Json) -> Option<&'static str> {
+    match name {
+        "find" if params.get("replace").and_then(Json::as_bool) == Some(true) => Some("edit.replace"),
+        "comment" if params.get("threaded").and_then(Json::as_bool) == Some(false) => Some("review.newNote"),
+        "comment" => Some("review.newComment"),
+        _ => DIALOG_COMMANDS.iter().find(|(dialog, _)| *dialog == name).map(|(_, id)| *id),
+    }
+}
+
+/// Open the same form as the menu without committing any edits.
+pub(crate) fn open_command_dialog(app: &mut SheetApp, id: &str) -> bool {
+    match id {
+        "review.newNote" | "review.newComment" => app.open_dialog("comment", serde_json::json!({"threaded":id == "review.newComment"})),
+        "edit.replace" => app.open_dialog("find", serde_json::json!({"replace":true})),
+        "formulas.pasteName" => app.open_dialog("pasteName", serde_json::json!({"shortcut":true})),
+        _ => {
+            let Some((name, _)) = DIALOG_COMMANDS.iter().find(|(_, command)| *command == id) else { return false };
+            app.open_dialog(name, serde_json::json!({}));
+        }
+    }
+    true
+}
+
 /// Menu and dialog actions that run a catalog command, so a binding can show on that item.
 const ACTION_COMMANDS: &[(&str, &str)] = &[
     ("ui:pasteSpecial", "edit.pasteSpecial"),
-    ("dialog:pasteSpecial", "edit.pasteSpecial"),
     ("ui:formatCells", "home.formatCells"),
-    ("dialog:formatCells", "home.formatCells"),
     ("ui:defineName", "formulas.defineName"),
-    ("dialog:defineName", "formulas.defineName"),
     ("ui:insertLink", "insert.link"),
-    ("dialog:insertLink", "insert.link"),
     ("ui:newComment", "review.newComment"),
     ("ui:newNote", "review.newNote"),
     ("ui:rowHeight", "home.rowHeight"),
     ("ui:columnWidth", "home.columnWidth"),
-    ("dialog:find", "edit.find"),
-    ("dialog:goTo", "edit.goTo"),
 ];
 
 /// GridCraft associates shifted symbols in engine metadata with their physical keys.
@@ -148,28 +189,31 @@ fn builtin_for(spec: &gridcraft_engine::CommandSpec, mac: bool) -> Option<&'stat
     }
 }
 
-/// Look up the catalog shortcut without allocating a display string per command.
-fn metadata_holder(chord: Chord, mac: bool) -> Option<&'static str> {
-    gridcraft_engine::command_specs().iter().find_map(|spec| {
-        let text = builtin_for(spec, mac)?;
-        let stored = Chord::parse(text)?;
-        stored.matches(chord, mac).then_some(spec.id)
-    })
-}
-
-/// Check shortcuts defined in the grid, keymap and ribbon outside catalog metadata.
-fn hardcoded_holder(chord: Chord, mac: bool) -> Option<&'static str> {
+/// Enumerate all commands a chord can invoke, including selection-dependent
+/// ribbon actions. Assignment, restore and preference loading share this check.
+fn builtin_owners(chord: Chord, mac: bool) -> impl Iterator<Item = &'static str> {
     let (key, modifiers) = chord.0.to_egui_input(platform(mac));
-    if key == Key::Delete && modifiers == Modifiers::NONE {
-        return Some("edit.clearContents");
-    }
-    if let Some(shortcut) = crate::keymap::lookup(key, Some(key), modifiers, mac)
-        && let Some(id) = crate::keymap::shortcut_command(&shortcut)
-    {
-        return Some(id);
-    }
-    // Ribbon letter shortcuts run only with the command key held.
-    if modifiers.command { crate::ribbon::bound_command(key, modifiers) } else { None }
+    let catalog = gridcraft_engine::command_specs().iter().filter_map(move |spec| {
+        let stored = Chord::parse(builtin_for(spec, mac)?)?;
+        stored.matches(chord, mac).then_some(spec.id)
+    });
+    let shortcut = crate::keymap::lookup(key, Some(key), modifiers, mac);
+    let direct = match shortcut.as_ref() {
+        Some(binding) => crate::keymap::shortcut_command(binding),
+        None if key == Key::Delete && modifiers == Modifiers::NONE => Some("edit.clearContents"),
+        None if modifiers.command => crate::ribbon::bound_command(key, modifiers),
+        _ => None,
+    };
+    let selection: &[&'static str] = if modifiers.command && shortcut.is_none() {
+        match key {
+            Key::Minus => &["home.deleteRows", "home.deleteColumns", "home.deleteCells"],
+            Key::Plus | Key::Equals if key == Key::Plus || modifiers.shift => &["home.insertRows", "home.insertColumns", "home.insertCells"],
+            _ => &[],
+        }
+    } else {
+        &[]
+    };
+    direct.into_iter().chain(selection.iter().copied()).chain(catalog)
 }
 
 /// Another command that currently owns `chord`, ignoring `except` (the command being changed).
@@ -182,7 +226,7 @@ fn holder(map: &BTreeMap<String, String>, chord: Chord, mac: bool, except: &str)
             return Some(id.clone());
         }
     }
-    for id in [metadata_holder(chord, mac), hardcoded_holder(chord, mac)].into_iter().flatten() {
+    for id in builtin_owners(chord, mac) {
         if id != except && !map.contains_key(id) {
             return Some(id.to_string());
         }
@@ -197,23 +241,13 @@ pub(crate) fn matched(ctx: &egui::Context, key: Key, physical: Option<Key>, modi
     shortcuts.commands.get(&event.0).copied()
 }
 
-/// `true` when a user binding has replaced this command's shortcut.
-pub fn is_overridden(map: &BTreeMap<String, String>, id: &str) -> bool {
-    map.contains_key(id)
-}
-
 /// Runs a command from its user shortcut. Copy, cut and paste go through the system clipboard,
 /// as the built-in chords do.
 pub fn run(app: &mut SheetApp, ctx: &egui::Context, id: &str) {
     match id {
         "edit.copy" | "edit.cut" => app.copy_to_clipboard(ctx, id),
         "edit.paste" => app.paste_from_clipboard(),
-        "edit.find" => app.open_dialog("find", serde_json::json!({})),
-        "edit.replace" => app.open_dialog("find", serde_json::json!({"replace": true})),
-        "edit.goTo" => app.open_dialog("goTo", serde_json::json!({})),
-        "insert.link" => app.open_dialog("insertLink", serde_json::json!({})),
-        "home.formatCells" => app.open_dialog("formatCells", serde_json::json!({})),
-        "edit.pasteSpecial" => app.open_dialog("pasteSpecial", serde_json::json!({})),
+        _ if open_command_dialog(app, id) => {}
         _ => app.run_or_alert(id, serde_json::json!({})),
     }
     app.grid.ensure_visible = true;
@@ -246,7 +280,7 @@ pub fn clear(map: &mut BTreeMap<String, String>, id: &str, mac: bool) -> Result<
             continue;
         }
         let Some(chord) = Chord::parse(stored) else { continue };
-        if metadata_holder(chord, mac) == Some(id) || hardcoded_holder(chord, mac) == Some(id) {
+        if builtin_owners(chord, mac).any(|owner| owner == id) {
             return Err(format!(
                 "{} is still assigned to {}. Move that command before restoring the built-in shortcut.",
                 chord.palette(mac),
@@ -279,6 +313,9 @@ pub fn current_shortcut(map: &BTreeMap<String, String>, action: &str, mac: bool)
 
 /// Resolve dialog and UI aliases before looking up the engine metadata.
 fn resolve_action(action: &str) -> Option<&str> {
+    if let Some(name) = action.strip_prefix("dialog:") {
+        return dialog_command(name, &Json::Null);
+    }
     if let Some((_, id)) = ACTION_COMMANDS.iter().find(|(name, _)| *name == action) {
         return Some(*id);
     }
@@ -287,7 +324,7 @@ fn resolve_action(action: &str) -> Option<&str> {
 
 /// Find and Replace share a dialog, but only Replace sets the replace flag.
 pub(crate) fn menu_action<'a>(action: &'a str, params: &Json) -> &'a str {
-    if action == "dialog:find" && params.get("replace").and_then(Json::as_bool) == Some(true) { "edit.replace" } else { action }
+    action.strip_prefix("dialog:").and_then(|name| dialog_command(name, params)).unwrap_or(action)
 }
 
 /// Show the same shortcut inline and in the hover text, including user overrides.
@@ -322,8 +359,52 @@ pub fn published_tip(ui: &egui::Ui, tip: &str) -> Option<String> {
     ui.data(|data| data.get_temp::<Arc<Shortcuts>>(shortcut_id()).and_then(|tips| tips.labels.get(tip).cloned()))
 }
 
+/// The browser platform is known only at runtime. Validate the whole map before
+/// labels, dispatch or suppression see it. Swaps are valid, ambiguous chords are
+/// discarded, and each discarded override can restore another built-in conflict.
+fn validate_saved(map: &mut BTreeMap<String, String>, mac: bool) {
+    let mut counts = HashMap::new();
+    for chord in map.values().filter_map(|s| Chord::parse(s)) {
+        *counts.entry(chord.0.effective(platform(mac))).or_insert(0) += 1;
+    }
+    map.retain(|_, stored| Chord::parse(stored).is_some_and(|c| counts.get(&c.0.effective(platform(mac))) == Some(&1)));
+    let mut dependents: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut invalid = Vec::new();
+    for (id, stored) in map.iter() {
+        let Some(chord) = Chord::parse(stored) else { continue };
+        for owner in builtin_owners(chord, mac).filter(|owner| *owner != id) {
+            if !map.contains_key(owner) {
+                invalid.push(id.clone());
+                break;
+            }
+            dependents.entry(owner).or_default().push(id.clone());
+        }
+    }
+    while let Some(id) = invalid.pop() {
+        map.remove(&id);
+        if let Some(others) = dependents.remove(id.as_str()) {
+            invalid.extend(others);
+        }
+    }
+}
+
+/// The preferences panel and the control channel use the same conflict checks.
+pub(crate) fn update_binding(app: &mut SheetApp, action: &str, params: &Json) -> Result<Json, String> {
+    let id = params.get("command").and_then(Json::as_str).ok_or("Missing command")?;
+    let map = &mut app.ui.command_hotkeys;
+    match action {
+        "ui.assignHotkey" => {
+            let chord = params.get("chord").and_then(Json::as_str).ok_or("Missing chord")?;
+            assign(map, id, chord, app.mac_shortcuts)?;
+        }
+        "ui.clearHotkey" => clear(map, id, app.mac_shortcuts)?,
+        _ => return Err("Unknown shortcut action".into()),
+    }
+    Ok(Json::Null)
+}
+
 /// Build dispatch and tooltip tables together, only when bindings or platform change.
-pub fn publish(ctx: &egui::Context, app: &SheetApp) {
+pub fn publish(ctx: &egui::Context, app: &mut SheetApp) {
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
     let previous = ctx.data(|data| data.get_temp::<Arc<Shortcuts>>(shortcut_id()));
     if app.ui.command_hotkeys.is_empty() {
@@ -335,6 +416,7 @@ pub fn publish(ctx: &egui::Context, app: &SheetApp) {
     if previous.is_some_and(|tips| tips.mac == mac && tips.bindings == app.ui.command_hotkeys) {
         return;
     }
+    validate_saved(&mut app.ui.command_hotkeys, mac);
     let mut map = HashMap::new();
     let mut commands = HashMap::new();
     for (id, stored) in &app.ui.command_hotkeys {
@@ -506,19 +588,68 @@ mod tests {
     }
 
     #[test]
+    fn shared_selection_chords_require_moving_every_owner() {
+        for (chord, owners) in [
+            ("Cmd+-", ["home.deleteRows", "home.deleteColumns", "home.deleteCells"]),
+            ("Ctrl+Shift+=", ["home.insertRows", "home.insertColumns", "home.insertCells"]),
+            ("Cmd+Plus", ["home.insertRows", "home.insertColumns", "home.insertCells"]),
+        ] {
+            let mut map = BTreeMap::new();
+            for (owner, key) in owners.into_iter().zip(["F13", "F14", "F15"]) {
+                assert!(assign(&mut map, "home.bold", chord, false).is_err(), "{chord} owned by {owner}");
+                assign(&mut map, owner, key, false).unwrap();
+            }
+            assign(&mut map, "home.bold", chord, false).unwrap();
+            for owner in owners {
+                assert!(clear(&mut map, owner, false).is_err(), "{chord} stops restoring {owner}");
+            }
+        }
+    }
+
+    #[test]
+    fn saved_conflicts_are_removed_together_but_swaps_survive() {
+        let mut map = sanitize(&serde_json::json!({
+            "home.bold":"Ctrl+F13","home.italic":"Cmd+F13","home.underline":"Cmd+B",
+            "home.alignRight":"Cmd+U","edit.copy":"Cmd+X","edit.cut":"Cmd+C","home.alignLeft":"F14"
+        }));
+        let mut mac = map.clone();
+        validate_saved(&mut map, false);
+        assert_eq!(map.keys().map(String::as_str).collect::<Vec<_>>(), ["edit.copy", "edit.cut", "home.alignLeft"]);
+        validate_saved(&mut mac, true);
+        assert_eq!(mac.len(), 7);
+    }
+
+    #[test]
+    fn parameterized_shortcuts_and_dialogs_identify_their_catalog_commands() {
+        for (text, mac, id) in [
+            ("Ctrl+Shift+5", false, "home.percent"),
+            ("Ctrl+Shift+F3", false, "formulas.createFromSelection"),
+            ("F3", false, "formulas.pasteName"),
+            ("Cmd+Shift+R", true, "data.sort"),
+            ("Ctrl+Shift+G", false, "review.workbookStatistics"),
+            ("Alt+Shift+F10", false, "formulas.errorChecking"),
+        ] {
+            let (key, mods) = Chord::parse(text).unwrap().0.to_egui_input(platform(mac));
+            let shortcut = crate::keymap::lookup(key, Some(key), mods, mac).unwrap();
+            assert_eq!(crate::keymap::shortcut_command(&shortcut), Some(id), "{text}");
+            assert!(gridcraft_engine::find_command(id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
     fn dispatch_and_tips_follow_changes_and_clear_together() {
         let mut app = SheetApp::new(gridcraft_engine::Session::new(), crate::Services::default());
         let ctx = egui::Context::default();
         for key in [Key::F13, Key::F14] {
             assign(&mut app.ui.command_hotkeys, "home.bold", key.name(), false).unwrap();
-            publish(&ctx, &app);
+            publish(&ctx, &mut app);
             assert_eq!(matched(&ctx, key, None, Modifiers::NONE), Some("home.bold"));
             let tips = ctx.data(|data| data.get_temp::<Arc<Shortcuts>>(shortcut_id())).unwrap();
             assert_eq!(tips.labels["Bold"], key.name());
         }
         assert_eq!(matched(&ctx, Key::F13, None, Modifiers::NONE), None);
         clear(&mut app.ui.command_hotkeys, "home.bold", false).unwrap();
-        publish(&ctx, &app);
+        publish(&ctx, &mut app);
         assert_eq!(matched(&ctx, Key::F14, None, Modifiers::NONE), None);
         assert!(ctx.data(|data| data.get_temp::<Arc<Shortcuts>>(shortcut_id())).is_none());
     }

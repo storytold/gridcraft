@@ -250,3 +250,124 @@ fn delete_still_removes_selected_objects_after_rebinding() {
     key(&mut h, Key::Delete, Modifiers::NONE);
     assert!(style(&h, "A1").font.bold);
 }
+
+#[test]
+fn comment_shortcuts_open_existing_text_without_writing_on_cancel() {
+    for (command, name) in [("review.newNote", "note"), ("review.newComment", "comment")] {
+        let mut h = harness();
+        h.state_mut().run(command, serde_json::json!({"text":"keep this"})).unwrap();
+        hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, command, "F13", false).unwrap();
+        key(&mut h, Key::F13, Modifiers::NONE);
+        let dialog = h.state().dialog.as_ref().unwrap();
+        assert_eq!(dialog.name, name);
+        assert_eq!(dialog.values["text"], "keep this");
+        key(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(h.state().dialog.is_none());
+        let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+        assert_eq!(sheet.comments[&CellRef::new(0, 0)].text, "keep this");
+    }
+}
+
+#[test]
+fn user_shortcuts_open_the_same_dialogs_as_the_menu() {
+    for (id, name) in [
+        ("home.rowHeight", "rowHeight"),
+        ("home.columnWidth", "columnWidth"),
+        ("formulas.nameManager", "nameManager"),
+        ("review.spelling", "spelling"),
+        ("review.workbookStatistics", "statistics"),
+        ("formulas.errorChecking", "errorChecking"),
+    ] {
+        let mut h = harness();
+        hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, id, "F13", false).unwrap();
+        key(&mut h, Key::F13, Modifiers::NONE);
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some(name), "{id}");
+    }
+}
+
+#[test]
+fn clipboard_events_run_reassigned_chords_once_with_or_without_key_events() {
+    for (id, k, event) in [("edit.copy", Key::C, Event::Copy), ("edit.cut", Key::X, Event::Cut), ("edit.paste", Key::V, Event::Paste("42".into()))] {
+        let mut h = harness();
+        hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, id, "F13", false).unwrap();
+        hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.bold", &format!("Cmd+{}", k.name()), false).unwrap();
+        h.input_mut().events.push(event.clone());
+        h.run_steps(2);
+        assert!(style(&h, "A1").font.bold, "{id}");
+        h.input_mut().events.push(event);
+        key(&mut h, k, CTRL);
+        assert!(!style(&h, "A1").font.bold, "{id} fired twice");
+        assert_eq!(a1(&h), Value::Number(1.0));
+    }
+}
+
+#[test]
+fn image_paste_obeys_the_same_override_as_text() {
+    let mut h = harness();
+    let image = Event::PasteImage(std::sync::Arc::new(egui::ColorImage::new([2, 2], vec![egui::Color32::RED; 4])));
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.paste", "F13", false).unwrap();
+    h.input_mut().events.push(image.clone());
+    h.run_steps(2);
+    assert!(h.state().session.active().unwrap().wb.active().unwrap().images.is_empty());
+    hotkeys::clear(&mut h.state_mut().ui.command_hotkeys, "edit.paste", false).unwrap();
+    h.input_mut().events.push(image);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().images.len(), 1);
+}
+
+#[test]
+fn selection_modes_do_not_consume_or_rewrite_custom_keys() {
+    for (mode, chord, k) in [("add", "Cmd+F6", Key::F6), ("extend", "Cmd+Home", Key::Home)] {
+        let mut h = harness();
+        hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.bold", chord, false).unwrap();
+        h.state_mut().run("ui.selectionMode", serde_json::json!({"mode":mode})).unwrap();
+        key(&mut h, k, CTRL);
+        assert!(style(&h, "A1").font.bold, "{mode}");
+    }
+}
+
+#[test]
+fn moving_edit_and_percent_disables_the_old_keys_until_clear() {
+    let mut h = harness();
+    let ctrl_shift = Modifiers { shift: true, ..CTRL };
+    let before = style(&h, "A1").num_fmt;
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.percent", "F13", false).unwrap();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.beginEdit", "F14", false).unwrap();
+    key(&mut h, Key::Num5, ctrl_shift);
+    assert_eq!(style(&h, "A1").num_fmt, before);
+    key(&mut h, Key::F2, Modifiers::NONE);
+    assert!(h.state().editor.is_none());
+    hotkeys::clear(&mut h.state_mut().ui.command_hotkeys, "home.percent", false).unwrap();
+    hotkeys::clear(&mut h.state_mut().ui.command_hotkeys, "edit.beginEdit", false).unwrap();
+    key(&mut h, Key::Num5, ctrl_shift);
+    assert_ne!(style(&h, "A1").num_fmt, before);
+    key(&mut h, Key::F2, Modifiers::NONE);
+    assert!(h.state().editor.is_some());
+}
+
+#[test]
+fn sheet_switches_respect_custom_bindings_and_clear() {
+    let mut h = harness();
+    h.state_mut().run("home.insertSheet", serde_json::json!({"name":"More"})).unwrap();
+    let current = |h: &Harness| h.state().session.active().unwrap().wb.active().unwrap().name.clone();
+    for (cmd, k) in [("sheet.previous", Key::PageUp), ("sheet.next", Key::PageDown)] {
+        let before = current(&h);
+        hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, cmd, "F13", false).unwrap();
+        key(&mut h, k, CTRL);
+        assert_eq!(current(&h), before);
+        hotkeys::clear(&mut h.state_mut().ui.command_hotkeys, cmd, false).unwrap();
+        key(&mut h, k, CTRL);
+        assert_ne!(current(&h), before);
+    }
+}
+
+#[test]
+fn hotkey_commands_reject_conflicts_and_clear_bindings() {
+    let mut h = harness();
+    h.state_mut().run("ui.assignHotkey", serde_json::json!({"command":"home.bold","chord":"F13"})).unwrap();
+    assert!(h.state_mut().run("ui.assignHotkey", serde_json::json!({"command":"home.italic","chord":"F13"})).is_err());
+    key(&mut h, Key::F13, Modifiers::NONE);
+    assert!(style(&h, "A1").font.bold);
+    h.state_mut().run("ui.clearHotkey", serde_json::json!({"command":"home.bold"})).unwrap();
+    assert!(h.state().ui.command_hotkeys.is_empty());
+}

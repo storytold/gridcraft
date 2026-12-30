@@ -58,12 +58,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             return;
         }
         match ev {
-            egui::Event::Copy => copy_unless_overridden(app, ctx, "edit.copy"),
-            egui::Event::Cut => copy_unless_overridden(app, ctx, "edit.cut"),
-            egui::Event::Paste(text) => paste_unless_overridden(app, text),
-            // A picture with no text on the clipboard (a screenshot, a browser image) is pasted as
-            // a floating picture at the active cell, as Excel does.
-            egui::Event::PasteImage(image) => app.paste_color_image(&image),
+            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_) => clipboard_event(app, ctx, ev),
             // PRIMARY middle-click paste belongs to egui's TextEdit; the grid has no caret to
             // insert text at, so a middle click on a cell is deliberately not a paste.
             egui::Event::MiddleClickPaste { .. } => {}
@@ -79,13 +74,16 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             }
             egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } => {
                 use egui::Key;
+                if object_key(app, sh, key, m) {
+                    continue;
+                }
+                if run_overridden_shortcut(app, ctx, key, physical_key, m) {
+                    shortcut_ran = true;
+                    continue;
+                }
                 let Some(m) = selection_mode_key(app, sh, key, m) else { continue };
-                let nudged = object_key(app, sh, key, m);
-                if nudged
-                    || run_overridden_shortcut(app, ctx, key, physical_key, m)
-                    || crate::keymap::dispatch(app, ctx, key, physical_key, m, geo, sh)
-                {
-                    shortcut_ran |= !nudged;
+                if crate::keymap::dispatch(app, ctx, key, physical_key, m, geo, sh) {
+                    shortcut_ran = true;
                     continue;
                 }
                 let cmd = m.command;
@@ -99,8 +97,8 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                     Key::ArrowRight => mv(app, 0, if sh.right_to_left { -1 } else { 1 }),
                     Key::PageDown if !cmd => mv(app, page, 0),
                     Key::PageUp if !cmd => mv(app, -page, 0),
-                    Key::PageDown => app.run_or_alert("sheet.next", json!({})),
-                    Key::PageUp => app.run_or_alert("sheet.previous", json!({})),
+                    Key::PageDown => run_default(app, "sheet.next"),
+                    Key::PageUp => run_default(app, "sheet.previous"),
                     // Add mode: Home and End move the active cell as arrows do, keeping the selected areas.
                     Key::Home if cmd => {
                         let r = sh.freeze.map(|f| f.0).unwrap_or(0);
@@ -132,7 +130,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                         }
                     }
                     Key::Tab => app.move_after_enter(0, if shift { -1 } else { 1 }),
-                    Key::F2 => app.begin_edit(None, false),
+                    Key::F2 => run_default(app, "edit.beginEdit"),
                     Key::Delete | Key::Backspace => delete_or_backspace(app, key),
                     Key::Escape if app.selected_object.is_some() => app.selected_object = None,
                     Key::Escape => cancel_pending_and_selection_mode(app),
@@ -142,7 +140,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                         app.open_dialog("macros", json!({}));
                     }
                     Key::F8 if !cmd => toggle_selection_mode(app, shift),
-                    Key::F9 if !app.ui.command_hotkeys.contains_key("formulas.calculateNow") => app.run_or_alert("formulas.calculateNow", json!({})),
+                    Key::F9 => run_default(app, "formulas.calculateNow"),
                     Key::F4 if !cmd => {}
                     // Ctrl+Shift+letter (⌘⇧letter) runs the macro with that shortcut, unless GridCraft uses it.
                     _ if cmd && shift && !m.alt && crate::macro_ui::run_shortcut(app, key) => {}
@@ -156,6 +154,18 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             }
             _ => {}
         }
+    }
+}
+
+/// Grid defaults outside the keymap also stop responding when their command moves.
+fn run_default(app: &mut SheetApp, id: &str) {
+    if app.ui.command_hotkeys.contains_key(id) {
+        return;
+    }
+    if id == "edit.beginEdit" {
+        app.begin_edit(None, false);
+    } else {
+        app.run_or_alert(id, json!({}));
     }
 }
 
@@ -174,18 +184,38 @@ fn delete_or_backspace(app: &mut SheetApp, key: egui::Key) {
     }
 }
 
-/// Copy and cut keep the system chord unless that command's shortcut was moved.
-fn copy_unless_overridden(app: &mut SheetApp, ctx: &egui::Context, id: &str) {
-    if !crate::hotkeys::is_overridden(&app.ui.command_hotkeys, id) {
-        app.copy_to_clipboard(ctx, id);
+/// On native hosts these events replace the corresponding key press. A backend
+/// may also send both, in which case the clipboard event owns that press.
+fn clipboard_chord(event: &egui::Event) -> Option<(egui::Key, &'static str)> {
+    match event {
+        egui::Event::Copy => Some((egui::Key::C, "edit.copy")),
+        egui::Event::Cut => Some((egui::Key::X, "edit.cut")),
+        egui::Event::Paste(_) | egui::Event::PasteImage(_) => Some((egui::Key::V, "edit.paste")),
+        _ => None,
     }
 }
 
-/// Paste keeps the system chord unless Paste's shortcut was moved.
-fn paste_unless_overridden(app: &mut SheetApp, text: String) {
-    if !crate::hotkeys::is_overridden(&app.ui.command_hotkeys, "edit.paste") {
-        app.paste_external(text);
+/// Deliver the original payload when Paste is still bound to the platform key.
+fn clipboard_event(app: &mut SheetApp, ctx: &egui::Context, event: egui::Event) {
+    let Some((key, default)) = clipboard_chord(&event) else { return };
+    match crate::hotkeys::matched(ctx, key, None, egui::Modifiers::COMMAND) {
+        Some(id) if id != default => return crate::hotkeys::run(app, ctx, id),
+        None if app.ui.command_hotkeys.contains_key(default) => return,
+        _ => {}
     }
+    match event {
+        egui::Event::Paste(text) => app.paste_external(text),
+        egui::Event::PasteImage(image) => app.paste_color_image(&image),
+        _ => app.copy_to_clipboard(ctx, default),
+    }
+}
+
+/// Only suppress a matching plain platform key press, never AltGr or a
+/// genuinely distinct shortcut such as Shift+Cmd+V.
+fn duplicate_clipboard_key(event: &egui::Event, clipboard: &[egui::Key], mac: bool) -> bool {
+    let egui::Event::Key { key, pressed: true, modifiers: m, .. } = event else { return false };
+    let command = if mac { (m.mac_cmd || m.command) && !m.ctrl } else { m.command || m.ctrl };
+    command && !m.shift && !m.alt && clipboard.contains(key)
 }
 
 /// Runs a user binding for this key. AltGr text is not a shortcut.
@@ -348,7 +378,9 @@ fn toggle_selection_mode(app: &mut SheetApp, shift: bool) {
 /// This frame's input events, without those the focused form control took.
 fn grid_events(app: &mut SheetApp, ctx: &egui::Context, sh: &Sheet) -> Vec<egui::Event> {
     let events = ctx.input(|i| i.events.clone());
-    events.into_iter().filter(|ev| !form_control_event(app, sh, ev)).collect()
+    let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+    let clipboard: Vec<_> = events.iter().filter_map(clipboard_chord).map(|(key, _)| key).collect();
+    events.into_iter().filter(|ev| !duplicate_clipboard_key(ev, &clipboard, mac) && !form_control_event(app, sh, ev)).collect()
 }
 
 /// Whether the focused form control takes `ev`: arrows, Page Up and Down, Home, End, Space and

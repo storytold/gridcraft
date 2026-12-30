@@ -267,6 +267,8 @@ pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::mo
 pub struct SheetApp {
     pub session: Session,
     pub ui: UiState,
+    /// The host OS, including the browser platform, for shortcut preference commands.
+    pub(crate) mac_shortcuts: bool,
     /// The window chrome to draw (see [`Chrome`]).
     pub chrome: Chrome,
     /// Scroll position per (window id, sheet uid): each sheet keeps its own when sheets are

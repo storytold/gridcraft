@@ -341,19 +341,11 @@ pub(crate) fn altgr_text(ctx: &egui::Context, m: Modifiers, mac: bool) -> bool {
 /// built-in chord opens them, so a user binding can replace that chord.
 pub(crate) fn shortcut_command(shortcut: &Shortcut) -> Option<&'static str> {
     match shortcut {
+        Shortcut::Run("home.numberFormat", params) if params.get("code").and_then(Json::as_str) == Some("0%") => Some("home.percent"),
         Shortcut::Run(id, _) => Some(id),
+        Shortcut::Edit => Some("edit.beginEdit"),
         Shortcut::QuickAnalysis => Some("ui.quickAnalysis"),
-        Shortcut::Dialog("pasteSpecial", _) => Some("edit.pasteSpecial"),
-        Shortcut::Dialog("defineName", _) => Some("formulas.defineName"),
-        Shortcut::Dialog("formatCells", _) => Some("home.formatCells"),
-        Shortcut::Dialog("nameManager", _) => Some("formulas.nameManager"),
-        Shortcut::Dialog("insertFunction", _) => Some("formulas.insertFunction"),
-        Shortcut::Dialog("spelling", _) => Some("review.spelling"),
-        Shortcut::Dialog("goTo", _) => Some("edit.goTo"),
-        Shortcut::Dialog("find", params) if params.get("replace").and_then(Json::as_bool) == Some(true) => Some("edit.replace"),
-        Shortcut::Dialog("find", _) => Some("edit.find"),
-        Shortcut::Dialog("comment", params) if params.get("threaded").and_then(Json::as_bool) == Some(false) => Some("review.newNote"),
-        Shortcut::Dialog("comment", _) => Some("review.newComment"),
+        Shortcut::Dialog(name, params) => crate::hotkeys::dialog_command(name, params),
         _ => None,
     }
 }

@@ -119,8 +119,8 @@ pub(super) fn page(app: &mut SheetApp, ui: &mut Ui) {
             }
         }
         if ui.add_enabled(!editor.recorded.is_empty() && !selected.is_empty(), egui::Button::new(lang.tr("Assign"))).clicked() {
-            match hotkeys::assign(&mut app.ui.command_hotkeys, &selected, &editor.recorded, mac) {
-                Ok(()) => {
+            match app.run("ui.assignHotkey", serde_json::json!({"command":selected,"chord":editor.recorded})) {
+                Ok(_) => {
                     editor.success = true;
                     editor.notice = "Shortcut assigned.".into();
                     editor.recorded.clear();
@@ -134,8 +134,8 @@ pub(super) fn page(app: &mut SheetApp, ui: &mut Ui) {
         }
         let has_override = app.ui.command_hotkeys.contains_key(&selected);
         if ui.add_enabled(has_override, egui::Button::new(lang.tr("Clear"))).clicked() {
-            match hotkeys::clear(&mut app.ui.command_hotkeys, &selected, mac) {
-                Ok(()) => {
+            match app.run("ui.clearHotkey", serde_json::json!({"command":selected})) {
+                Ok(_) => {
                     editor.success = true;
                     editor.notice = "Shortcut cleared.".into();
                 }

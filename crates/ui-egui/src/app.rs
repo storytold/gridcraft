@@ -31,6 +31,7 @@ impl SheetApp {
         SheetApp {
             session,
             ui: UiState::default(),
+            mac_shortcuts: cfg!(target_os = "macos"),
             chrome: Chrome::default(),
             views: HashMap::new(),
             editor: None,
@@ -134,6 +135,7 @@ impl SheetApp {
 
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        self.mac_shortcuts = ctx.os() == egui::os::OperatingSystem::Mac;
         self.ensure_text_width(ctx);
         // A keytip control request lives one frame: the ribbon consumes it during `ui`, and
         // anything that never reached a control (collapsed ribbon, tab switch) is dropped. One

@@ -94,7 +94,7 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
         app.dialog = None;
         if id == "edit.copyMarkdown" {
             app.copy_to_clipboard(ui.ctx(), &id);
-        } else {
+        } else if !crate::hotkeys::open_command_dialog(app, &id) {
             app.run_or_alert(&id, json!({}));
         }
     }

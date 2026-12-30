@@ -115,6 +115,7 @@ pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
         Key::Minus => match whole_lines(app) {
             Some(true) => Some(("home.deleteRows", json!({}))),
             Some(false) => Some(("home.deleteColumns", json!({}))),
+            None if app.ui.command_hotkeys.contains_key("home.deleteCells") => None,
             None => {
                 app.open_dialog("deleteCells", json!({}));
                 None
@@ -125,6 +126,7 @@ pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
         Key::Plus | Key::Equals if shift || key == Key::Plus => match whole_lines(app).filter(|_| single_area(app)) {
             Some(true) => Some(("home.insertRows", json!({}))),
             Some(false) => Some(("home.insertColumns", json!({}))),
+            None if app.ui.command_hotkeys.contains_key("home.insertCells") => None,
             None => {
                 app.open_dialog("insertCells", json!({}));
                 None
