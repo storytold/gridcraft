@@ -735,7 +735,7 @@ pub(crate) struct OverlayInput<'a> {
 
 pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
     let OverlayInput { app, ui, painter: p, geo, workbook: wb, sheet_index: si, sheet: sh, selection: sel } = input;
-    // Validation dropdown arrow for the active cell.
+    // The active cell's dropdown arrow.
     if app.editor.is_none()
         && let Some(r) = validation_arrow(sh, geo, sel.active)
     {
