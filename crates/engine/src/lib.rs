@@ -667,6 +667,9 @@ pub struct Session {
     group_epoch: u64,
     /// Where the last group ended, so `execute` can tell a command's own changes from its group's.
     group_step: Option<GroupStep>,
+    /// The document and workbook a rolled-back undo group restored during the running command:
+    /// settlement syncs the chart lifetimes from that workbook, not the command's own start.
+    chart_restored: Option<(u64, Arc<Workbook>)>,
     /// For each running command, innermost last: its document and that document's undo length
     /// when it began. Steps before that length are not touched while the command runs (see
     /// [`Session::bound_tail`]).
@@ -838,6 +841,11 @@ impl Session {
         // The workbook and chart lifetimes before the command, kept for the chart-lifetime sync
         // after `before` itself is consumed by the undo step.
         let chart_checkpoint = self.chart_checkpoint(before.as_ref());
+        // A rollback a caller made outside any command has no settlement to consume its restored
+        // baseline; a top-level command starts from the workbook and lifetimes it finds.
+        if self.depth == 0 {
+            self.chart_restored = None;
+        }
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
@@ -926,6 +934,9 @@ impl Session {
                     macros::debug::recover(self);
                     self.trim_history();
                     self.group_step = None;
+                    // A panic returns before settlement, so no command is left to consume a restored
+                    // baseline; the workbook came back to its pre-command state above anyway.
+                    self.chart_restored = None;
                 }
                 return Err(EngineError::Internal(id.to_string(), msg));
             }
@@ -1060,8 +1071,18 @@ impl Session {
     /// Restoration follows the workbook identity, not success: a failed command can keep its edits
     /// (a script's completed steps), and the lifetimes must match the workbook it leaves behind.
     fn settle_chart_lifetimes(&mut self, checkpoint: Option<ChartCheckpoint>) {
+        let restored = self.chart_restored.take();
         let Some(ChartCheckpoint { uid, wb, saved }) = checkpoint else { return };
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid) else { return };
+        if let Some(restored) = restored.filter(|(doc, _)| *doc == uid).map(|(_, wb)| wb) {
+            // An undo group rollback during this command restored the workbook and its lifetimes
+            // together: sync from that workbook, so the restored lifetimes hold while edits made
+            // after the rollback still advance them.
+            if !Arc::ptr_eq(&d.wb, &restored) {
+                d.chart_lifetimes.sync(&restored, &d.wb);
+            }
+            return;
+        }
         if Arc::ptr_eq(&d.wb, &wb) {
             if let Some(saved) = saved {
                 d.chart_lifetimes.restore_entries(&saved);
@@ -1209,6 +1230,7 @@ impl Session {
             d.calc.rebuild(&d.wb);
         }
         d.chart_lifetimes.restore_entries(&g.chart_lifetimes);
+        self.chart_restored = Some((g.doc, d.wb.clone()));
         d.selection = g.selection;
         d.undo.truncate(g.start);
         d.redo = g.redo;

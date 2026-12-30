@@ -724,3 +724,29 @@ fn a_rolled_back_macro_inside_a_script_keeps_the_chart_lifetime() {
     assert!(s.execute("automate.runScript", json!({"name": "Edit"})).is_err(), "the nested macro fails");
     assert_eq!(s.doc_mut().unwrap().chart_lifetime(0, id), pick, "a rolled-back chart replacement keeps the original chart's lifetime");
 }
+
+#[test]
+fn a_debugger_rollback_keeps_the_chart_lifetime_through_settlement() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    s.execute(
+        "macro.save",
+        json!({"name": "Swap", "steps": [
+            {"command": "chart.delete", "params": {"chart": id}},
+            {"command": "insert.chart", "params": {"range": "A1:C4", "type": "column", "at": "E3"}},
+        ]}),
+    )
+    .unwrap();
+    let pick = s.doc_mut().unwrap().chart_lifetime(0, id);
+    s.execute("macro.debug", json!({"action": "start", "name": "Swap", "overwrite": true})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
+    assert_eq!(
+        s.doc_mut().unwrap().chart_lifetime(0, id),
+        pick,
+        "a debugger rollback keeps the original chart's lifetime through command settlement"
+    );
+}
