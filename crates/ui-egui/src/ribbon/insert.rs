@@ -1,7 +1,103 @@
 use super::controls::{act, anchor_keytip, control_keytip, invoke, popup_command, sep};
 use super::{
-    Icon, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, big_button, big_split_button, icons, json, small_button, small_toggle_button, vec2,
+    Align2, Icon, Rect, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, big_button, big_split_button, icons, json, pos2, small_button,
+    small_toggle_button, vec2,
 };
+
+/// The distinct miniature drawn beside a Shapes menu label. Painting and the
+/// regression below share this mapping, so a kind cannot lose its preview
+/// without the test noticing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShapePreview {
+    Rectangle,
+    RoundedRectangle,
+    Ellipse,
+    Triangle,
+    Line,
+    Arrow,
+    TextBox,
+}
+
+fn preview_kind(kind: &str) -> ShapePreview {
+    match kind {
+        "rectangle" => ShapePreview::Rectangle,
+        "roundedRectangle" => ShapePreview::RoundedRectangle,
+        "ellipse" => ShapePreview::Ellipse,
+        "triangle" => ShapePreview::Triangle,
+        "line" => ShapePreview::Line,
+        "arrow" => ShapePreview::Arrow,
+        "textBox" => ShapePreview::TextBox,
+        _ => ShapePreview::Rectangle,
+    }
+}
+
+/// One named, focusable button per row: the miniature is painted inside the
+/// same response as its label, so pointer, keyboard and assistive access
+/// still act on a single control.
+fn shape_preview_button(ui: &mut Ui, label: &str, kind: &str) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let text_width = ui.painter().layout_no_wrap(label.to_string(), crate::theme::ui_font(12.5), t.text).size().x;
+    let response = ui.add(egui::Button::new("").frame(false).min_size(vec2(36.0 + text_width + 16.0, 28.0)));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if response.hovered() {
+        ui.painter().rect_filled(response.rect, 4.0, t.hover);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
+    }
+    let preview = Rect::from_center_size(pos2(response.rect.left() + 18.0, response.rect.center().y), vec2(22.0, 16.0));
+    paint_shape_preview(ui.painter(), preview, preview_kind(kind), t.text, t.accent_soft);
+    ui.painter().text(pos2(response.rect.left() + 36.0, response.rect.center().y), Align2::LEFT_CENTER, label, crate::theme::ui_font(12.5), t.text);
+    response
+}
+
+fn paint_shape_preview(painter: &egui::Painter, rect: Rect, preview: ShapePreview, color: egui::Color32, fill: egui::Color32) {
+    let outline = Stroke::new(1.5, color);
+    match preview {
+        ShapePreview::Rectangle => {
+            painter.rect_filled(rect, 0.0, fill);
+            painter.rect_stroke(rect, 0.0, outline, StrokeKind::Inside);
+        }
+        ShapePreview::RoundedRectangle => {
+            painter.rect_filled(rect, 5.0, fill);
+            painter.rect_stroke(rect, 5.0, outline, StrokeKind::Inside);
+        }
+        ShapePreview::Ellipse => {
+            painter.add(egui::Shape::ellipse_filled(rect.center(), rect.size() / 2.0, fill));
+            painter.add(egui::Shape::ellipse_stroke(rect.center(), rect.size() / 2.0, outline));
+        }
+        ShapePreview::Triangle => {
+            painter.add(egui::Shape::convex_polygon(vec![pos2(rect.center().x, rect.top()), rect.right_bottom(), rect.left_bottom()], fill, outline));
+        }
+        ShapePreview::Line => {
+            painter.line_segment([rect.left_top(), rect.right_bottom()], outline);
+        }
+        ShapePreview::Arrow => {
+            painter.line_segment([rect.left_top(), rect.right_bottom()], outline);
+            let d = (rect.right_bottom() - rect.left_top()).normalized();
+            let n = vec2(-d.y, d.x);
+            let tip = rect.right_bottom();
+            painter.add(egui::Shape::convex_polygon(vec![tip, tip - d * 7.0 + n * 3.5, tip - d * 7.0 - n * 3.5], color, Stroke::NONE));
+        }
+        ShapePreview::TextBox => {
+            painter.rect_stroke(rect, 0.0, outline, StrokeKind::Inside);
+            painter.line_segment([pos2(rect.left() + 4.0, rect.center().y - 3.0), pos2(rect.right() - 4.0, rect.center().y - 3.0)], outline);
+            painter.line_segment([pos2(rect.left() + 4.0, rect.center().y + 3.0), pos2(rect.right() - 8.0, rect.center().y + 3.0)], outline);
+        }
+    }
+}
+
+/// The Shapes popup rows, in display order: each label is the exact name the
+/// popup paints and each kind is the exact `insert.shape` payload it sends.
+const SHAPES_MENU: &[(&str, &str)] = &[
+    ("Rectangle", "rectangle"),
+    ("Rounded Rectangle", "roundedRectangle"),
+    ("Oval", "ellipse"),
+    ("Triangle", "triangle"),
+    ("Line", "line"),
+    ("Arrow", "arrow"),
+    ("Text Box", "textBox"),
+];
 
 /// Draws the Insert tab: PivotTable, Table, Pictures, Shapes, Icons, charts, slicer, sparklines, form controls (button, slider, spin button), checkbox, links, comments, text box, header/footer and symbols.
 pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
@@ -30,16 +126,8 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
     let shapes = big_button(ui, Icon::Shapes, "Shapes", "Shapes", true);
     anchor_keytip(app, ui, &shapes, &["insert.shape"]);
     egui::Popup::menu(&shapes).show(|ui| {
-        for (label, kind) in [
-            ("Rectangle", "rectangle"),
-            ("Rounded Rectangle", "roundedRectangle"),
-            ("Oval", "ellipse"),
-            ("Triangle", "triangle"),
-            ("Line", "line"),
-            ("Arrow", "arrow"),
-            ("Text Box", "textBox"),
-        ] {
-            if ui.button(label).clicked() {
+        for (label, kind) in SHAPES_MENU {
+            if shape_preview_button(ui, label, kind).clicked() {
                 act(app, "insert.shape", json!({"kind": kind}));
             }
         }
@@ -297,5 +385,93 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
     control_keytip(app, ui, &__k, "draw.inkToShape");
     if __k.clicked() {
         act(app, "draw.inkToShape", json!({}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Meaningful painted properties of one rendered row, not raw pixels or
+    /// shape order: which outline families appear and how many free lines.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Signature {
+        plain_rect: bool,
+        rounded_rect: bool,
+        ellipse: bool,
+        path: bool,
+        line_segments: usize,
+    }
+
+    fn collect(shape: &egui::Shape, sig: &mut Signature, texts: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Rect(r) => {
+                if r.corner_radius.nw > 0 {
+                    sig.rounded_rect = true;
+                } else {
+                    sig.plain_rect = true;
+                }
+            }
+            egui::Shape::Ellipse(_) => sig.ellipse = true,
+            egui::Shape::Path(_) => sig.path = true,
+            egui::Shape::LineSegment { .. } => sig.line_segments += 1,
+            egui::Shape::Text(t) => texts.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for s in shapes {
+                    collect(s, sig, texts);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Renders one production row offscreen through `shape_preview_button`,
+    /// the same function the Shapes popup calls, and reports its response
+    /// rect, painted label and preview signature.
+    fn render_row(label: &str, kind: &str) -> (Rect, Signature, Vec<String>) {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::pinned_font_definitions());
+        let rects = RefCell::new(Vec::new());
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 200.0))), ..Default::default() };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let response = shape_preview_button(ui, label, kind);
+            rects.borrow_mut().push(response.rect);
+        });
+        output.textures_delta.clear();
+        let mut sig = Signature { plain_rect: false, rounded_rect: false, ellipse: false, path: false, line_segments: 0 };
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut sig, &mut texts);
+        }
+        let rects = rects.into_inner();
+        assert_eq!(rects.len(), 1, "one row renders exactly one response");
+        (rects[0], sig, texts)
+    }
+
+    #[test]
+    fn shapes_menu_rows_paint_distinct_previews_beside_exact_labels() {
+        assert_eq!(SHAPES_MENU.len(), 7, "the popup keeps its seven existing rows");
+        let mut signatures = Vec::new();
+        for (label, kind) in SHAPES_MENU {
+            let (rect, sig, texts) = render_row(label, kind);
+            assert!(texts.iter().any(|t| t == label), "{kind} row paints its exact label {label:?}; painted: {texts:?}");
+            assert!(rect.width() > 36.0, "{kind} response leaves room beside the preview for its label");
+            assert!(rect.height() >= 28.0, "{kind} response keeps the row height");
+            signatures.push((kind, sig));
+        }
+        let by_kind = |kind: &str| signatures.iter().find(|(k, _)| *k == kind).map(|(_, s)| s).expect(kind);
+        // Close pairs the miniature must not collapse: corner style, arrowhead,
+        // and text lines inside a box versus an empty rectangle.
+        assert!(by_kind("rectangle").plain_rect && !by_kind("rectangle").rounded_rect && by_kind("rectangle").line_segments == 0);
+        assert!(by_kind("roundedRectangle").rounded_rect && !by_kind("roundedRectangle").plain_rect);
+        assert!(by_kind("ellipse").ellipse && !by_kind("ellipse").path);
+        assert!(by_kind("triangle").path && by_kind("triangle").line_segments == 0);
+        assert!(by_kind("line").line_segments >= 1 && !by_kind("line").path);
+        assert!(by_kind("arrow").line_segments >= 1 && by_kind("arrow").path);
+        assert!(by_kind("textBox").plain_rect && by_kind("textBox").line_segments >= 2 && !by_kind("textBox").path);
+        for (i, (kind, sig)) in signatures.iter().enumerate() {
+            assert!(!signatures[..i].iter().any(|(_, other)| other == sig), "{kind} preview is indistinguishable from an earlier row");
+        }
     }
 }
