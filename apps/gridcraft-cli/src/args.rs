@@ -35,7 +35,7 @@ pub(crate) enum Command {
     /// Sheets, used ranges, tables, charts and names of a workbook
     #[command(after_help = EXIT_STATUS)]
     Info(InfoArgs),
-    /// Convert a workbook: xlsx, csv, tsv, json, html or pdf, by the extension of OUT
+    /// Convert a workbook: xlsx, csv, tsv, json, parquet, html or pdf, by the extension of OUT
     #[command(after_help = EXIT_STATUS)]
     Convert(ConvertArgs),
     /// Evaluate one formula, optionally against a workbook
@@ -91,7 +91,7 @@ pub(crate) struct ConvertArgs {
     pub(crate) region: Option<&'static gridcraft_engine::core::Region>,
     /// The workbook to read
     pub(crate) input: PathBuf,
-    /// The file to write (.xlsx, .csv, .tsv, .json, .html or .pdf)
+    /// The file to write (.xlsx, .csv, .tsv, .json, .parquet, .html or .pdf)
     pub(crate) output: PathBuf,
     /// The sheet to write, by name or index
     #[arg(long, value_name = "NAME")]

@@ -1,0 +1,24 @@
+[package]
+name = "gridcraft-parquet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "GridCraft flat Parquet data import and export"
+
+[lints]
+workspace = true
+
+[dependencies]
+gridcraft-core = { workspace = true }
+gridcraft-model = { workspace = true }
+thiserror = { workspace = true }
+bytes = "1"
+parquet = { version = "60", default-features = false, features = ["snap"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+parquet = { version = "60", default-features = false, features = ["brotli", "flate2-rust_backend", "lz4", "zstd"] }
+# The codecs parquet reads without a size limit, to measure a page before it does. Same versions and features.
+brotli = "9"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }

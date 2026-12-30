@@ -26,6 +26,7 @@ craft-html = { workspace = true }
 encoding_rs = { workspace = true }
 craft-pages = { workspace = true }
 craft-gridcraft-format = { workspace = true }
+gridcraft-parquet = { workspace = true }
 gridcraft-chart = { workspace = true }
 gridcraft-pdf = { workspace = true }
 gridcraft-math = { workspace = true }

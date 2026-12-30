@@ -59,11 +59,12 @@ fn folder_confinement_mcp_protocol_rejects_traversal_and_prefix_siblings() {
 fn folder_confinement_all_exports_and_implicit_save_are_checked() {
     let base = fixture("writes");
     let mut b = confined(&base, true);
-    execute(&mut b, "cell.set", json!({"cell":"A1","input":"7"})).unwrap();
+    execute(&mut b, "cell.set", json!({"cell":"A1","input":"Amount"})).unwrap();
     for (command, extension) in [
         ("file.save", "xlsx"),
         ("file.saveAs", "xlsx"),
         ("file.exportCsv", "csv"),
+        ("file.exportParquet", "parquet"),
         ("file.exportHtml", "html"),
         ("file.exportPdf", "pdf"),
         ("file.print", "pdf"),
