@@ -377,18 +377,55 @@ impl std::fmt::Debug for DefinedNames {
         self.list.fmt(f)
     }
 }
-
+/// Document properties (`docProps/core.xml`, plus Manager, Company and HyperlinkBase from
+/// `docProps/app.xml`). Values are
+/// kept as the file stores them; the dates are W3CDTF text such as `2024-01-15T09:30:00Z`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct DocProps {
     pub title: String,
     pub subject: String,
     pub author: String,
     pub company: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub manager: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hyperlink_base: String,
     pub keywords: String,
     pub description: String,
     /// Exact custom document property XML. Missing in older native workbooks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "custom_properties", skip_serializing_if = "Option::is_none")]
     pub custom_properties: Option<crate::CustomProperties>,
+    /// `cp:lastModifiedBy`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_modified_by: String,
+    /// `dcterms:created`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub created: String,
+    /// `dcterms:modified`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub modified: String,
+    /// `cp:lastPrinted`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_printed: String,
+    /// `cp:category`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    /// `cp:contentStatus` (Status).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_status: String,
+    /// `cp:revision`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub revision: String,
+    /// `cp:version`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    /// `dc:identifier`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub identifier: String,
+    /// `dc:language`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
 }
 
 /// One phonetic (furigana) run of a string item (`<rPh>`): the reading `text` and the range of the
@@ -444,8 +481,8 @@ pub struct Workbook {
     #[serde(default, skip_serializing_if = "is_all")]
     pub show_objects: ShowObjects,
     /// Trust Center › Privacy Options › "Remove personal information from file properties on save"
-    /// (`<workbookPr filterPrivacy="1"/>`): kept with the file, and while it is on the author and
-    /// company are left out of the XLSX files GridCraft writes, as Excel leaves them empty. Other
+    /// (`<workbookPr filterPrivacy="1"/>`): kept with the file, and while it is on the author,
+    /// last modified by, manager and company are left out of the XLSX files GridCraft writes. Other
     /// formats aren't filtered: the workbook's own serialization still holds them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remove_personal_info: bool,
