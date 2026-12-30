@@ -840,6 +840,7 @@ fn editor_shortcuts(
     let (action, arrow) = editor_arrow_keys(app, ui, ed, outcome.action);
     outcome.action = action;
     outcome.arrow = arrow;
+    editor_whole_line_keys(app, ui, ed);
     editor_other_shortcuts(app, ui, id, ed);
     outcome
 }
@@ -904,6 +905,42 @@ fn editor_confirm_keys(ui: &mut egui::Ui, ed: &mut crate::editor::EditState) -> 
         true
     };
     (action, cancel, py_trigger)
+}
+
+/// Ctrl+Space, Shift+Space and Ctrl+Shift+Space while a formula waits for a reference: the pointed
+/// reference grows to its whole columns, its whole rows or the whole sheet, as the same keys do to
+/// the selection. The keys work in the cell and in the formula bar, where a space is no caret key.
+fn editor_whole_line_keys(app: &mut SheetApp, ui: &mut egui::Ui, ed: &mut crate::editor::EditState) {
+    if !ed.can_point() {
+        return;
+    }
+    let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+    let pointed = ed.point_at_caret();
+    let line = ui.input_mut(|i| {
+        let (at, line) = i.events.iter().enumerate().find_map(|(at, e)| match e {
+            egui::Event::Key { key: Key::Space, physical_key, pressed: true, modifiers, .. } => {
+                let line = match crate::keymap::lookup(Key::Space, *physical_key, *modifiers, mac)? {
+                    crate::keymap::Shortcut::Run("selection.column", _) => crate::grid::WholeLine::Columns,
+                    // Shift is often still down from typing `(` or `+` when a space follows, so
+                    // Shift+Space stays a space until a reference has been pointed at.
+                    crate::keymap::Shortcut::Run("selection.row", _) if pointed => crate::grid::WholeLine::Rows,
+                    crate::keymap::Shortcut::Run("edit.selectAll", _) => crate::grid::WholeLine::Sheet,
+                    _ => return None,
+                };
+                Some((at, line))
+            }
+            _ => None,
+        })?;
+        // The key press also arrives as a typed space, which must not go into the formula.
+        i.events.remove(at);
+        if let Some(typed) = i.events.iter().skip(at).position(|e| matches!(e, egui::Event::Text(t) if t == " ")) {
+            i.events.remove(at + typed);
+        }
+        Some(line)
+    });
+    if let Some(line) = line {
+        crate::grid::point_whole(app, ed, line);
+    }
 }
 
 fn editor_arrow_keys(

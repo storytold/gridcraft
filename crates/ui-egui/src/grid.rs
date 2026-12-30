@@ -50,7 +50,7 @@ pub use editor::validation_arrow;
 #[cfg(test)]
 use editor::{editor_slack, editor_width, list_picker_height};
 pub use geo::Geo;
-pub use interact::{follow_link, freeze_handles, point_move};
+pub use interact::{WholeLine, follow_link, freeze_handles, point_move, point_whole};
 pub(crate) use quadrant::{LabelHit, QuadrantPaint, paint_quadrant};
 pub use selection::selection_fill;
 pub(crate) use selection::{SelectionPaintInput, paint_selection};
