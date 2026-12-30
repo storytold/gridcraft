@@ -2693,6 +2693,35 @@ fn simplex_phase_two_respects_a_tiny_limiting_row() {
 }
 
 #[test]
+fn simplex_phase_two_keeps_the_cost_of_a_variable_after_a_tiny_pivot() {
+    use super::lp::{Outcome, Sense, solve_lp};
+    // Entering x first scales the coefficient of y to -2e15 or -2e16. Its unit cost matters
+    // once x reaches its cap: increasing y all the way to 1 is feasible and improves the goal.
+    for scale in [1e6, 1e7] {
+        let rows = [(vec![1.0, 0.0], Sense::Le, 1.0), (vec![0.0, 1.0], Sense::Le, 1.0), (vec![5e-10, -scale], Sense::Le, 0.0)];
+        let mut budget = 1_000_000;
+        let out = solve_lp(&[-2.0, -1.0], &rows, &[], &[0.0; 2], &[f64::INFINITY; 2], &mut budget);
+        let Outcome::Solved(x, value, true) = out else { panic!("{scale}: {out:?}") };
+        assert!((value + 3.0).abs() < 1e-6 && x.iter().all(|v| (v - 1.0).abs() < 1e-6), "{scale}: {x:?} {value}");
+    }
+}
+
+#[test]
+fn simplex_phase_two_does_not_certify_a_bad_point_after_an_unavoidable_tiny_pivot() {
+    use super::lp::{Outcome, Sense, solve_lp};
+    // Here y has no improving cost. If the pivot cannot be made reliably, stop at the limit:
+    // the point x = 1, y = 1 is feasible, so a loss of precision cannot imply infeasibility.
+    let rows = [(vec![5e-10, -1e6], Sense::Le, 0.0)];
+    let mut budget = 1_000_000;
+    let out = solve_lp(&[-2.0, 0.0], &rows, &[], &[0.0; 2], &[1.0; 2], &mut budget);
+    match out {
+        Outcome::Limit => {}
+        Outcome::Solved(x, value, true) => assert!((value + 2.0).abs() < 1e-6 && (0.0..=1.0).contains(&x[1]), "{x:?} {value}"),
+        _ => panic!("{out:?}"),
+    }
+}
+
+#[test]
 fn simplex_phase_two_ignores_a_limit_left_by_cancellation() {
     use super::lp::{Outcome, Sense, solve_lp};
     // The inequality repeats the equality. Eliminating x leaves a positive y coefficient of

@@ -648,6 +648,27 @@ enum Pass<'a> {
     PhaseTwo(Fine<'a>),
 }
 
+/// A tiny pivot can magnify a negative entry enough to erase its cost when it enters next.
+/// Prefer an improving column that relaxes this row. If the reverse step is below the noise
+/// floor and there is no such column, the tableau cannot certify a result at this precision.
+fn phase_two_pivot(row: &[f64], j: usize, obj: &[f64], allowed: &[bool], skipped: &mut [bool], bland: bool) -> Result<bool, Step> {
+    let Some(&pivot) = row.get(j).filter(|&&v| v <= EPS) else { return Ok(true) };
+    let mut unstable = false;
+    for (k, (&a, &d)) in row.iter().zip(obj).enumerate() {
+        if a >= -EPS || !allowed.get(k).copied().unwrap_or(false) {
+            continue;
+        }
+        if !bland && d < -EPS && skipped.get(k) == Some(&false) {
+            if let Some(slot) = skipped.get_mut(j) {
+                *slot = true;
+            }
+            return Ok(false);
+        }
+        unstable |= -a * ROW_NOISE >= pivot;
+    }
+    if unstable { Err(Step::Limit) } else { Ok(true) }
+}
+
 /// Both the Phase I retry and Phase II must respect small pivots in the ratio test. Only the
 /// retry also admits smaller reduced costs and skips columns without a leaving row.
 fn simplex(t: &mut [Vec<f64>], basis: &mut [usize], obj: &mut [f64], allowed: &[bool], pass: Pass, budget: &mut u64) -> Step {
@@ -706,6 +727,18 @@ fn simplex(t: &mut [Vec<f64>], basis: &mut [usize], obj: &mut [f64], allowed: &[
             }
             return Step::Unbounded;
         };
+        if matches!(pass, Pass::PhaseTwo(_)) {
+            // A deferred column is eligible again as soon as the basis changes. Never defer
+            // the last improving column, or change Bland's order when breaking a cycle.
+            if let Some(row) = t.get(r) {
+                match phase_two_pivot(row, j, obj, allowed, &mut skipped, bland) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(step) => return step,
+                }
+            }
+            skipped.fill(false);
+        }
         stalled = if ratio <= EPS { stalled + 1 } else { 0 };
         pivot(t, obj, r, j);
         if let Some(b) = basis.get_mut(r) {
