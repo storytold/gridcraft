@@ -282,6 +282,217 @@ fn a_corner_hidden_under_frozen_rows_cannot_be_grabbed() {
     assert!(gridcraft_ui_egui::chartview::chart_data_handle(app, geo, sh, block.right_bottom()).is_some(), "a visible corner still is");
 }
 
+fn outline_count(h: &Harness, range: &str, color: egui::Color32) -> usize {
+    let want = rect(h, range);
+    h.output()
+        .shapes
+        .iter()
+        .filter(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == want && r.stroke.color == color && r.stroke.width == 1.5))
+        .count()
+}
+
+fn separated_columns(kind: &str) -> (Harness, u32) {
+    let mut session = crate::support::blank_session();
+    session.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    session.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    session.execute("range.setValues", json!({"range": "A1", "values": [["", "Y1", "Y2"], [1, 10, 20], [2, 11, 21], [3, 12, 22]]})).unwrap();
+    session.execute("range.setValues", json!({"range": "D2", "values": [[7], [8], [9]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"type": kind, "subtype": "lines", "range": "A1:C4", "at": "F2"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    // An imported chart has a gap between the two Y columns.
+    let wb = std::sync::Arc::make_mut(&mut session.doc_mut().unwrap().wb);
+    let chart = &mut wb.sheet_mut(0).unwrap().charts[0];
+    chart.series[1].values = "Sheet1!$D$2:$D$4".into();
+    chart.source = None;
+    let mut h = crate::support::stepped_harness(session);
+    h.state_mut().select_object_id(Some(id));
+    h.run_steps(2);
+    (h, id)
+}
+
+#[test]
+fn separate_columns_keep_their_values_outlines_without_treating_labels_as_x() {
+    let (h, _) = separated_columns("column");
+    assert!(values_outline_at(&h, "B2:B4"));
+    assert!(values_outline_at(&h, "D2:D4"));
+    assert_eq!(outline_count(&h, "A2:A4", Tokens::get(&h.ctx).ref_color(2, true)), 0);
+}
+
+#[test]
+fn separate_scatter_series_outline_shared_and_independent_x_without_handles() {
+    let (mut h, id) = separated_columns("scatter");
+    let purple = Tokens::get(&h.ctx).ref_color(2, true);
+    let blue = Tokens::get(&h.ctx).ref_color(0, true);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 1);
+    assert_eq!(outline_count(&h, "B2:B4", blue), 1);
+    assert_eq!(outline_count(&h, "D2:D4", blue), 1);
+    assert_eq!(outline_count(&h, "B2:D4", blue), 0);
+    // The second X can coincide with the first series' Y.
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 1, "xRange": "B2:B4"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 1);
+    assert_overlapping_outlines(&h, "B2:B4", "B2:B4", false);
+    // A horizontal X crosses both separated columns. Its endpoint shares D4 with Y.
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 1, "xRange": "B4:D4"})).unwrap();
+    h.run_steps(2);
+    assert_overlapping_outlines(&h, "B4:D4", "D2:D4", false);
+    assert_eq!(outline_count(&h, "B2:B4", blue), 1);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 1, "adjacent columns stay flush");
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 0, "xRange": "D3:D5"})).unwrap();
+    h.run_steps(2);
+    assert_overlapping_outlines(&h, "D3:D5", "D2:D4", false);
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 0, "xRange": "A2:A4"})).unwrap();
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 1, "xRange": "Other!E2:E4"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(outline_count(&h, "E2:E4", purple), 0);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 1);
+    assert_eq!(outline_count(&h, "B2:B4", blue), 1);
+    assert_eq!(outline_count(&h, "D2:D4", blue), 1);
+}
+
+fn assert_overlapping_outlines(h: &Harness, x_range: &str, y_range: &str, draggable: bool) -> (egui::Rect, egui::Rect) {
+    let block = rect(h, y_range);
+    let purple = Tokens::get(&h.ctx).ref_color(2, true);
+    let blue = Tokens::get(&h.ctx).ref_color(0, true);
+    let shapes = &h.output().shapes;
+    let stroke = |bounds: egui::Rect, color: egui::Color32| {
+        shapes
+            .iter()
+            .position(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == bounds && r.stroke.color == color && r.stroke.width == 1.5))
+            .unwrap()
+    };
+    let inset = rect(h, x_range).shrink(2.0);
+    let x = stroke(inset, purple);
+    let y = stroke(block, blue);
+    assert!(x < y);
+    let corner = block.right_bottom();
+    let handle = shapes.iter().position(|s| matches!(&s.shape, Shape::Rect(r) if r.rect.center() == corner && r.fill == blue));
+    assert_eq!(handle.is_some(), draggable);
+    assert!(handle.is_none_or(|i| i > y));
+    assert!(!shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect.center() == corner && r.fill == purple)));
+    let app = h.state();
+    let sh = app.session.doc().unwrap().wb.active().unwrap();
+    let geo = app.grid.geo.as_ref().unwrap();
+    assert_eq!(gridcraft_ui_egui::chartview::chart_data_handle(app, geo, sh, corner).is_some(), draggable);
+    (inset, shapes[x].clip_rect)
+}
+
+#[test]
+fn coincident_scatter_x_stays_visible_while_the_y_handle_moves_away() {
+    let mut session = crate::support::blank_session();
+    session.execute("range.setValues", json!({"range": "A1", "values": [[1, 10], [2, 11], [3, 12], [4, 13]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"type": "scatter", "range": "A1:B3", "at": "F2"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    session.execute("chart.setScatterSeriesX", json!({"chart": id, "series": 0, "xRange": "B1:B3"})).unwrap();
+    let mut h = crate::support::stepped_harness(session);
+    h.state_mut().select_object_id(Some(id));
+    h.run_steps(2);
+    // In this unsplit sheet the clip must cover the entire inside stroke, even during a drag.
+    let check = |h: &Harness, y_range: &str| {
+        let (inset, clip) = assert_overlapping_outlines(h, "B1:B3", y_range, true);
+        assert!(clip.contains_rect(inset), "the X outline is clipped while Y spans {y_range}");
+    };
+    check(&h, "B1:B3");
+    let start = rect(&h, "B3").right_bottom();
+    let end = rect(&h, "B4").right_bottom();
+    press_and_move(&mut h, start, end);
+    check(&h, "B1:B4");
+    button(&mut h, end, false);
+    assert_eq!(values(&h), "Sheet1!$B$1:$B$4");
+    check(&h, "B1:B4");
+    let chart = &h.state().session.doc().unwrap().wb.active().unwrap().charts[0];
+    assert_eq!(chart.series[0].categories.as_deref(), Some("Sheet1!$B$1:$B$3"));
+}
+
+#[test]
+fn a_shorter_scatter_x_keeps_both_sides_of_the_frozen_split_during_resize() {
+    let mut session = crate::support::blank_session();
+    session.execute("range.setValues", json!({"range": "A4", "values": [[1, 10], [2, 11], [3, 12], [4, 13], [5, 14]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"type": "scatter", "range": "A4:B6", "at": "F2"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    session.execute("chart.setValuesRange", json!({"chart": id, "range": "A4:A6"})).unwrap();
+    session.execute("view.freezePanes", json!({"cell": "A5"})).unwrap();
+    let mut h = crate::support::stepped_harness(session);
+    h.state_mut().select_object_id(Some(id));
+    h.run_steps(2);
+    let start = rect(&h, "A6").right_bottom();
+    let end = rect(&h, "A8").right_bottom();
+    press_and_move(&mut h, start, end);
+    assert_overlapping_outlines(&h, "A4:A6", "A4:A8", true);
+    button(&mut h, end, false);
+    assert_eq!(values(&h), "Sheet1!$A$4:$A$8");
+    assert_overlapping_outlines(&h, "A4:A6", "A4:A8", true);
+    let app = h.state();
+    let sheet = app.session.doc().unwrap().wb.active().unwrap();
+    let geo = app.grid.geo.as_ref().unwrap();
+    assert!(gridcraft_ui_egui::chartview::chart_data_handle(app, geo, sheet, start).is_none());
+    let purple = Tokens::get(&h.ctx).ref_color(2, true);
+    let inside = rect(&h, "A4:A6").shrink(2.0);
+    let split = rect(&h, "A5").top();
+    let mut clips = Vec::new();
+    for s in &h.output().shapes {
+        if matches!(&s.shape, Shape::Rect(r) if r.rect == inside && r.stroke.color == purple && r.stroke.width == 1.5) {
+            clips.push(s.clip_rect);
+        }
+    }
+    assert_eq!(clips.len(), 2);
+    assert!(clips.iter().any(|r| r.bottom() == split && r.top() < split));
+    assert!(clips.iter().any(|r| r.top() == split && r.bottom() > split));
+}
+
+#[test]
+fn scatter_outlines_each_x_once_and_only_drags_y_through_alignment() {
+    let mut session = crate::support::blank_session();
+    session.execute("range.setValues", json!({"range": "A1", "values": [["X", "Y1", "Y2"], [1, 10, 20], [2, 11, 21], [3, 12, 22]]})).unwrap();
+    session.execute("range.setValues", json!({"range": "D3", "values": [[4], [5], [6]]})).unwrap();
+    let chart = session.execute("insert.chart", json!({"type": "scatter", "range": "A1:C4", "at": "F2"})).unwrap();
+    let id = chart["chart"].as_u64().unwrap() as u32;
+    let mut h = crate::support::stepped_harness(session);
+    h.state_mut().select_object_id(Some(id));
+    h.run_steps(2);
+    let purple = Tokens::get(&h.ctx).ref_color(2, true);
+    let blue = Tokens::get(&h.ctx).ref_color(0, true);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 1);
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 1, "xRange": "D3:D5"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(outline_count(&h, "D3:D5", purple), 1);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 1);
+    let app = h.state();
+    let sh = app.session.doc().unwrap().wb.active().unwrap();
+    let geo = app.grid.geo.as_ref().unwrap();
+    assert!(gridcraft_ui_egui::chartview::chart_data_handle(app, geo, sh, rect(&h, "D3:D5").right_bottom()).is_none());
+    // Extend the bottom, move the top down into alignment, then shrink away again.
+    for (from, to, preview) in [("C4", "C5", "B2:C5"), ("B2", "B3", "B3:C5"), ("C5", "C4", "B3:C4"), ("B3", "B2", "B2:C4")] {
+        let corner = |cell: &str| if cell.starts_with('B') { rect(&h, cell).left_top() + vec2(1.0, 1.0) } else { rect(&h, cell).right_bottom() };
+        let start = corner(from);
+        let end = corner(to);
+        press_and_move(&mut h, start, end);
+        assert_eq!(outline_count(&h, preview, blue), 1);
+        assert_eq!(outline_count(&h, "A2:A4", purple), 1);
+        assert_eq!(outline_count(&h, "D3:D5", purple), 1);
+        button(&mut h, end, false);
+        assert_eq!(outline_count(&h, preview, blue), 1);
+        assert_eq!(outline_count(&h, "A2:A4", purple), 1);
+        assert_eq!(outline_count(&h, "D3:D5", purple), 1);
+        let wb = &h.state().session.doc().unwrap().wb;
+        let chart = &wb.active().unwrap().charts[0];
+        assert_eq!(chart.series[0].categories.as_deref(), Some("Sheet1!$A$2:$A$4"));
+        assert_eq!(chart.series[1].categories.as_deref(), Some("Sheet1!$D$3:$D$5"));
+        assert_eq!(chart.source, None);
+    }
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 0, "xRange": "D3:D5"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(outline_count(&h, "D3:D5", purple), 1);
+    assert_eq!(outline_count(&h, "A2:A4", purple), 0);
+    let start = rect(&h, "C4").right_bottom();
+    let end = rect(&h, "C6").right_bottom();
+    press_and_move(&mut h, start, end);
+    assert_eq!(outline_count(&h, "D3:D5", purple), 1);
+    button(&mut h, end, false);
+    assert_eq!(outline_count(&h, "B2:C6", blue), 1);
+    assert_eq!(outline_count(&h, "D3:D5", purple), 1);
+}
+
 #[test]
 fn a_selected_chart_outlines_names_categories_and_values_in_their_colours() {
     let mut session = crate::support::blank_session();
@@ -294,10 +505,7 @@ fn a_selected_chart_outlines_names_categories_and_values_in_their_colours() {
     h.state_mut().select_object_id(Some(chart["chart"].as_u64().unwrap() as u32));
     h.run_steps(2);
     let t = Tokens::get(&h.ctx);
-    let stroked = |h: &Harness, range: &str, color: egui::Color32| {
-        let want = rect(h, range);
-        h.output().shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == want && r.stroke.color == color && r.stroke.width == 1.5))
-    };
+    let stroked = |h: &Harness, range: &str, color: egui::Color32| outline_count(h, range, color) > 0;
     assert!(stroked(&h, "B1:C1", t.ref_color(1, true)), "series names in red");
     assert!(stroked(&h, "A2:A4", t.ref_color(2, true)), "category labels in purple");
     assert!(stroked(&h, "B2:C4", t.ref_color(0, true)), "the values as one blue block");

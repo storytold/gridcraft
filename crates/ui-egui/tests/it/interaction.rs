@@ -922,6 +922,78 @@ fn select_data_dialog_sets_the_category_axis_labels() {
 }
 
 #[test]
+fn select_data_applies_an_x_range_to_only_the_selected_scatter_series() {
+    use egui::accesskit::Role;
+
+    let mut s = blank();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["X1", "Live", "Forecast", "X2"], [1, 11, 24, 10], [2, 12, 26, 20], [3, 13, 28, 30]]}),
+    )
+    .unwrap();
+    s.execute("insert.chart", json!({"range": "A1:C4", "type": "scatter"})).unwrap();
+    let id = s.doc().unwrap().wb.active().unwrap().charts[0].id as u64;
+    let mut h = harness(s);
+    h.state_mut().select_object_id(Some(id as u32));
+    h.state_mut().open_dialog("selectData", json!({"chart": id}));
+    h.run_steps(3);
+    let chart_before = h.state().session.active().unwrap().wb.active().unwrap().charts[0].clone();
+    assert_eq!(chart_before.series.len(), 2);
+    h.get_by_label("Edit X for Forecast").click();
+    h.run_steps(2);
+    let x_field = "X values range for Forecast";
+    assert!(h.get_by_role_and_label(Role::TextInput, x_field).is_focused());
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    text(&mut h, "Missing!D2:D4");
+    h.get_by_label("Apply X range").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().charts[0], chart_before, "invalid input must leave the chart unchanged");
+    assert!(h.state().message.is_some(), "invalid input opens an error message");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.get_by_role_and_label(Role::TextInput, x_field).click();
+    h.run_steps(2);
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    text(&mut h, "D2:D4");
+    h.get_by_label("Apply X range").click();
+    h.run_steps(3);
+    let chart_after = &h.state().session.active().unwrap().wb.active().unwrap().charts[0];
+    assert_eq!(chart_after.series[0], chart_before.series[0], "the first series is untouched");
+    assert_eq!(chart_after.series[1].categories.as_deref(), Some("Sheet1!$D$2:$D$4"), "the selected series receives the new X range");
+    assert_eq!(chart_after.series[1].values, chart_before.series[1].values);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    let chart_undo = &h.state().session.active().unwrap().wb.active().unwrap().charts[0];
+    assert_eq!(chart_undo, &chart_before, "one Undo reverses the per-series edit");
+}
+
+#[test]
+fn select_data_stale_series_draft_is_rejected_after_chart_revision_changes() {
+    let mut s = blank();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["X1", "Live", "Forecast", "X2"], [1, 11, 24, 10], [2, 12, 26, 20], [3, 13, 28, 30]]}),
+    )
+    .unwrap();
+    s.execute("insert.chart", json!({"range": "A1:C4", "type": "scatter"})).unwrap();
+    let id = s.doc().unwrap().wb.active().unwrap().charts[0].id as u64;
+    let mut h = harness(s);
+    h.state_mut().open_dialog("selectData", json!({"chart": id}));
+    h.run_steps(3);
+    h.get_by_label("Edit X for Forecast").click();
+    h.run_steps(2);
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    text(&mut h, "D2:D4");
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 0, "xRange": "D2:D4"})).unwrap();
+    let after_other_edit = h.state().session.active().unwrap().wb.active().unwrap().charts[0].clone();
+    assert_eq!(after_other_edit.series[0].categories.as_deref(), Some("Sheet1!$D$2:$D$4"));
+    assert_ne!(after_other_edit.series[1].categories.as_deref(), Some("Sheet1!$D$2:$D$4"));
+    h.get_by_label("Apply X range").click();
+    h.run_steps(2);
+    assert!(h.state().dialog.is_some(), "the stale editor stays available for cancel or reopen");
+    assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().charts[0], after_other_edit);
+    assert!(h.state().message.as_ref().is_some_and(|(_, message)| message.contains("chart or worksheet changed")));
+}
+
+#[test]
 /// Each listed dialog opens, passes accessibility and closes.
 fn dialogs_open_and_close() {
     let mut h = harness(blank());

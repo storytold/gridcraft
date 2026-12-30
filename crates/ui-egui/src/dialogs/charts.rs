@@ -127,6 +127,7 @@ pub(super) fn recommended_charts(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
 
 /// Draws chart range, series keep/remove and category-range controls and runs `chart.selectData` when something changed.
 pub(super) fn select_data(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
+    let lang = app.ui.language;
     let text = |d: &Dialog, k: &str| d.values.get(k).and_then(Json::as_str).unwrap_or("").to_string();
     let edit = |ui: &mut egui::Ui, d: &mut Dialog, key: &str, label: &str| {
         let label = ui.label(label);
@@ -143,29 +144,101 @@ pub(super) fn select_data(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog,
     let mut remove: Vec<u64> =
         d.values.get("remove").and_then(Json::as_array).map(|a| a.iter().filter_map(Json::as_u64).collect()).unwrap_or_default();
     let kept = names.len().saturating_sub(remove.len());
+    let x_ranges = d.values.get("xRanges").and_then(Json::as_array).cloned().unwrap_or_default();
+    let edit_index = d.values.get("xEditIndex").and_then(Json::as_u64).map(|i| i as usize);
     egui::ScrollArea::vertical().id_salt("series").max_height(160.0).show(ui, |ui| {
         for (i, name) in names.iter().enumerate() {
-            let i = i as u64;
-            let removed = remove.contains(&i);
+            let series = i as u64;
+            let removed = remove.contains(&series);
+            let label = if name.is_empty() { lang.tr("Series {number}").replace("{number}", &(i + 1).to_string()) } else { name.clone() };
             ui.horizontal(|ui| {
-                let label = if name.is_empty() { format!("Series{}", i + 1) } else { name.clone() };
-                ui.label(if removed { egui::RichText::new(label).strikethrough().weak() } else { egui::RichText::new(label) });
+                ui.label(if removed { egui::RichText::new(label.as_str()).strikethrough().weak() } else { egui::RichText::new(label.as_str()) });
                 if removed {
                     if ui.small_button("Keep").clicked() {
-                        remove.retain(|x| *x != i);
+                        remove.retain(|x| *x != series);
                     }
                 } else if ui.add_enabled(kept > 1, egui::Button::new("Remove").small()).clicked() {
-                    remove.push(i);
+                    remove.push(series);
+                }
+                if d.values.get("scatter").and_then(Json::as_bool) == Some(true)
+                    && !removed
+                    && edit_index != Some(i)
+                    && ui
+                        .add_enabled(edit_index.is_none(), egui::Button::new(lang.tr("Edit X for {series}").replace("{series}", &label)).small())
+                        .clicked()
+                {
+                    d.values.insert("xEditIndex".into(), json!(i));
+                    d.values.insert("xEditDraft".into(), json!(x_ranges.get(i).and_then(Json::as_str).unwrap_or("")));
+                    d.values.insert("xEditFocus".into(), json!(true));
                 }
             });
+            if edit_index == Some(i) {
+                let mut draft = d.values.get("xEditDraft").and_then(Json::as_str).unwrap_or("").to_string();
+                let current = x_ranges.get(i).and_then(Json::as_str).filter(|range| !range.is_empty()).unwrap_or_else(|| lang.tr("(default)"));
+                ui.label(lang.tr("Current X values: {range}").replace("{range}", current));
+                let label = ui.label(lang.tr("X values range for {series}").replace("{series}", &label));
+                let input = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(300.0).hint_text("A2:A10")).labelled_by(label.id);
+                if d.values.remove("xEditFocus").is_some() {
+                    input.request_focus();
+                }
+                d.values.insert("xEditDraft".into(), json!(draft));
+                ui.horizontal(|ui| {
+                    if ui.button(lang.tr("Apply X range")).clicked() {
+                        let unchanged = text(d, "range") == text(d, "range0") && text(d, "categories") == text(d, "categories0") && remove.is_empty();
+                        let saved_key = d.values.get("sheetKey").and_then(Json::as_array).map(Vec::as_slice);
+                        let same_sheet = matches!(
+                            (app.sheet_key(), saved_key),
+                            (Some((doc, sheet)), Some([saved_doc, saved_sheet]))
+                                if saved_doc.as_u64() == Some(doc) && saved_sheet.as_u64() == Some(sheet)
+                        );
+                        let chart_id = d.values.get("chart").and_then(Json::as_u64);
+                        let saved_revision = d.values.get("revision").and_then(Json::as_u64);
+                        let same_chart_revision = app.session.active().is_some_and(|doc| {
+                            Some(doc.revision) == saved_revision
+                                && doc.wb.active().is_some_and(|sheet| {
+                                    sheet.charts.iter().any(|chart| Some(u64::from(chart.id)) == chart_id && chart.series.get(i).is_some())
+                                })
+                        });
+                        if !unchanged {
+                            app.message = Some((
+                                d.title.clone(),
+                                lang.tr("Apply or discard the other Select Data changes before editing a series X range.").into(),
+                            ));
+                        } else if !same_sheet || !same_chart_revision {
+                            app.message = Some((
+                                d.title.clone(),
+                                lang.tr("The chart or worksheet changed. Close Select Data and reopen it for the current chart.").into(),
+                            ));
+                        } else {
+                            match app.run("chart.setScatterSeriesX", json!({"chart": chart_id, "series": series, "xRange": draft})) {
+                                Ok(_) => {
+                                    *open = false;
+                                }
+                                Err(error) => app.message = Some((d.title.clone(), crate::clean_error(&error))),
+                            }
+                        }
+                    }
+                    if ui.button(lang.tr("Cancel X edit")).clicked() {
+                        d.values.remove("xEditIndex");
+                        d.values.remove("xEditDraft");
+                    }
+                });
+            }
         }
     });
+    if !*open {
+        return;
+    }
     d.values.insert("remove".into(), json!(remove));
     ui.add_space(6.0);
     edit(ui, d, "categories", "Horizontal (Category) Axis Labels:");
     ok_cancel(ui, confirm, open);
     if *confirm {
         *confirm = false;
+        if d.values.contains_key("xEditIndex") {
+            app.message = Some((d.title.clone(), lang.tr("Apply or cancel the series X edit before applying the other Select Data changes.").into()));
+            return;
+        }
         let mut params = serde_json::Map::new();
         params.insert("chart".into(), d.values.get("chart").cloned().unwrap_or(Json::Null));
         let range_changed = text(d, "range") != text(d, "range0");

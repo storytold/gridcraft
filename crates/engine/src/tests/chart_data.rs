@@ -2,7 +2,7 @@
 //! selected chart's values outline runs (#4389, #4390).
 
 use gridcraft_core::RangeRef;
-use gridcraft_model::{Chart, Color};
+use gridcraft_model::{Chart, ChartKind, Color};
 use serde_json::json;
 
 use super::s;
@@ -124,6 +124,56 @@ fn series_in_rows_grow_across_the_columns() {
 fn edit_chart(s: &mut Session, f: impl FnOnce(&mut Chart)) {
     let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
     f(&mut wb.sheet_mut(0).unwrap().charts[0]);
+}
+
+#[test]
+fn scatter_keeps_its_original_x_when_y_leaves_the_source_rows() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 10, 20], [2, 11, 21], [3, 12, 22], [4, 13, 23]]})).unwrap();
+    s.execute("insert.chart", json!({"type": "scatter", "range": "A1:C4"})).unwrap();
+    let before = chart(&s);
+    assert!(before.source.is_some());
+    assert_eq!(data(&s).unwrap().scatter_x(&s.doc().unwrap().wb, 0, &before), [r("A1:A4")]);
+    s.execute("chart.setValuesRange", json!({"range": "B1:D4"})).unwrap();
+    assert_eq!(chart(&s).source.as_deref(), Some("Sheet1!A1:D4"));
+    s.execute("chart.setValuesRange", json!({"range": "B1:D3"})).unwrap();
+    let after = chart(&s);
+    assert_eq!(after.series.len(), 3);
+    assert!(after.series.iter().all(|se| se.categories == before.series[0].categories));
+    assert_eq!(after.source, None);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(chart(&s).source.as_deref(), Some("Sheet1!A1:D4"));
+}
+
+#[test]
+fn scatter_x_stays_independent_across_alignment_in_rows() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3, 4, 5], [5, 4, 3, 2, 1]]})).unwrap();
+    s.execute("insert.chart", json!({"type": "scatter", "subtype": "lines", "range": "A1:E2"})).unwrap();
+    assert_eq!(chart(&s).kind, ChartKind::ScatterLines);
+    s.execute("chart.setScatterSeriesX", json!({"series": 0, "xRange": "B4:F4"})).unwrap();
+    for range in ["B2:F2", "B2:B2", "B2:D2"] {
+        s.execute("chart.setValuesRange", json!({"range": range})).unwrap();
+        assert_eq!(chart(&s).series[0].categories.as_deref(), Some("Sheet1!$B$4:$F$4"));
+        assert_eq!(data(&s).unwrap().scatter_x(&s.doc().unwrap().wb, 0, &chart(&s)), [r("B4:F4")]);
+        assert_eq!(chart(&s).source, None);
+    }
+}
+
+#[test]
+fn scatter_preview_only_outlines_surviving_series_on_the_values_sheet() {
+    let mut s = table();
+    s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    edit_chart(&mut s, |c| {
+        c.kind = ChartKind::Scatter;
+        c.series[0].categories = Some("Other!A2:A4".into());
+        c.series[1].categories = Some("=Sheet1!D5:F5".into());
+    });
+    let wb = &s.doc().unwrap().wb;
+    let d = data(&s).unwrap();
+    assert_eq!(d.scatter_x(wb, 0, &chart(&s)), [r("D5:F5")]);
+    assert!(d.moved(r("B2:B4")).scatter_x(wb, 0, &chart(&s)).is_empty());
 }
 
 #[test]
