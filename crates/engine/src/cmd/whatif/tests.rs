@@ -50,6 +50,37 @@ fn goal_seek_linear_and_nonlinear() {
 }
 
 #[test]
+fn goal_seek_reports_the_value_stored_with_precision_as_displayed() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=A1"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0"})).unwrap();
+    s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+    let r = s.execute("data.goalSeek", json!({"set": "B1", "to": 1, "changing": "A1"})).unwrap();
+    assert_eq!(r["converged"], true, "{r}");
+    assert_eq!(n(&s, "A1"), 1.0, "{r}");
+    assert_eq!(r["value"].as_f64(), Some(n(&s, "A1")), "{r}");
+    assert_eq!(r["result"].as_f64(), Some(1.0), "{r}");
+}
+
+#[test]
+fn goal_seek_leaves_a_locked_editable_cell_unrounded_with_precision_as_displayed() {
+    // A locked cell inside a passwordless Allow Edit Range is editable, and the commit keeps
+    // its digits, so Goal Seek stores and reports the found value as it is.
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=A1"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0"})).unwrap();
+    s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+    s.execute("review.allowEditRanges", json!({"action": "add", "title": "Open", "range": "A1"})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let r = s.execute("data.goalSeek", json!({"set": "B1", "to": 0.37, "changing": "A1"})).unwrap();
+    assert_eq!(r["converged"], true, "{r}");
+    assert!((n(&s, "A1") - 0.37).abs() < 1e-3, "{r}");
+    assert_eq!(r["value"].as_f64(), Some(n(&s, "A1")), "{r}");
+}
+
+#[test]
 fn goal_seek_errors() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
@@ -414,6 +445,57 @@ fn scenario_summary_counts_result_rows_in_its_cell_limit() {
     }
     let err = s.execute("data.scenarioSummary", json!({"resultCells": "C1:C255"})).unwrap_err().to_string();
     assert!(err.contains("too many cells"), "{err}");
+}
+
+#[test]
+fn scenario_summary_precision_as_displayed_rounds_trial_inputs_only() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0.5"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=A1*2"})).unwrap();
+    for (name, value) in [("Half", 0.5), ("Fraction", 0.4), ("Negative", -0.6)] {
+        s.execute("data.scenarioAdd", json!({"name": name, "changing": "A1", "values": [value]})).unwrap();
+    }
+    s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+    let source_values = (n(&s, "A1"), n(&s, "B1"));
+    let stored = super::load_scenarios(&s.doc().unwrap().wb);
+
+    s.execute("data.scenarioSummary", json!({"resultCells": "B1"})).unwrap();
+
+    // Trial inputs follow the source format. Existing report formatting and stored values remain.
+    assert_eq!((n(&s, "'Scenario Summary'!D7"), n(&s, "'Scenario Summary'!E7"), n(&s, "'Scenario Summary'!F7")), (2.0, 0.0, -2.0));
+    assert_eq!((n(&s, "'Scenario Summary'!D5"), n(&s, "'Scenario Summary'!E5"), n(&s, "'Scenario Summary'!F5")), (1.0, 0.0, -1.0));
+    assert_eq!((n(&s, "Sheet1!A1"), n(&s, "Sheet1!B1")), source_values);
+    assert_eq!(super::load_scenarios(&s.doc().unwrap().wb), stored);
+    let d = s.doc().unwrap();
+    let source = d.wb.sheet(0).unwrap();
+    assert_eq!(source.cell(CellRef::new(0, 1)).unwrap().formula.as_ref().map(|f| f.text.as_str()), Some("A1*2"));
+    assert_eq!(d.wb.styles.get(source.style_id(CellRef::new(0, 0))).num_fmt.as_str(), "0");
+    let summary = d.wb.sheet(1).unwrap();
+    assert!(summary.cell(CellRef::new(6, 3)).unwrap().formula.is_none());
+    assert_eq!(d.wb.styles.get(summary.cell(CellRef::new(4, 3)).unwrap().style).num_fmt.as_str(), "0");
+
+    // The summary remains one undoable structural edit.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheets.len(), 1);
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().name, "Sheet1");
+    assert_eq!((n(&s, "A1"), n(&s, "B1")), source_values);
+}
+
+#[test]
+fn scenario_summary_keeps_full_precision_when_precision_as_displayed_is_off() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0.5"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=A1*2"})).unwrap();
+    for (name, value) in [("Half", 0.5), ("Fraction", 0.4), ("Negative", -0.6)] {
+        s.execute("data.scenarioAdd", json!({"name": name, "changing": "A1", "values": [value]})).unwrap();
+    }
+
+    s.execute("data.scenarioSummary", json!({"resultCells": "B1"})).unwrap();
+
+    assert_eq!((n(&s, "'Scenario Summary'!D7"), n(&s, "'Scenario Summary'!E7"), n(&s, "'Scenario Summary'!F7")), (1.0, 0.8, -1.2));
+    assert_eq!((n(&s, "Sheet1!A1"), n(&s, "Sheet1!B1")), (0.5, 1.0));
 }
 
 #[test]
