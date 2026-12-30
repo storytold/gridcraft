@@ -81,7 +81,10 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                 use egui::Key;
                 let Some(m) = selection_mode_key(app, sh, key, m) else { continue };
                 let nudged = object_key(app, sh, key, m);
-                if nudged || run_overridden_shortcut(app, ctx, key, physical_key, m) || crate::keymap::dispatch(app, ctx, key, physical_key, m, geo, sh) {
+                if nudged
+                    || run_overridden_shortcut(app, ctx, key, physical_key, m)
+                    || crate::keymap::dispatch(app, ctx, key, physical_key, m, geo, sh)
+                {
                     shortcut_ran |= !nudged;
                     continue;
                 }
@@ -130,17 +133,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                     }
                     Key::Tab => app.move_after_enter(0, if shift { -1 } else { 1 }),
                     Key::F2 => app.begin_edit(None, false),
-                    // With an object selected, Delete and Backspace delete it, not the cells.
-                    Key::Delete if app.delete_selected_object() => {}
-                    Key::Delete => app.run_or_alert("edit.clearContents", json!({})),
-                    Key::Backspace if app.delete_selected_object() => {}
-                    Key::Backspace => {
-                        // Excel for Mac: Delete clears the cell and starts editing it.
-                        app.run_or_alert("edit.clearContents", json!({}));
-                        if app.session.active().is_some_and(|d| d.selection.is_single_cell()) {
-                            app.begin_edit(Some(String::new()), false);
-                        }
-                    }
+                    Key::Delete | Key::Backspace => delete_or_backspace(app, key),
                     Key::Escape if app.selected_object.is_some() => app.selected_object = None,
                     Key::Escape => cancel_pending_and_selection_mode(app),
                     Key::Space if !cmd && !shift && is_checkbox(sh, app) => app.run_or_alert("cell.toggleCheckbox", json!({})),
@@ -149,7 +142,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                         app.open_dialog("macros", json!({}));
                     }
                     Key::F8 if !cmd => toggle_selection_mode(app, shift),
-                    Key::F9 => app.run_or_alert("formulas.calculateNow", json!({})),
+                    Key::F9 if !app.ui.command_hotkeys.contains_key("formulas.calculateNow") => app.run_or_alert("formulas.calculateNow", json!({})),
                     Key::F4 if !cmd => {}
                     // Ctrl+Shift+letter (⌘⇧letter) runs the macro with that shortcut, unless GridCraft uses it.
                     _ if cmd && shift && !m.alt && crate::macro_ui::run_shortcut(app, key) => {}
@@ -163,6 +156,21 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             }
             _ => {}
         }
+    }
+}
+
+/// Object deletion has priority over cell commands. Only Delete is the default
+/// shortcut of Clear Contents: Backspace starts an edit in a single cell.
+fn delete_or_backspace(app: &mut SheetApp, key: egui::Key) {
+    if app.delete_selected_object() {
+        return;
+    }
+    if key == egui::Key::Delete && app.ui.command_hotkeys.contains_key("edit.clearContents") {
+        return;
+    }
+    app.run_or_alert("edit.clearContents", json!({}));
+    if key == egui::Key::Backspace && app.session.active().is_some_and(|d| d.selection.is_single_cell()) {
+        app.begin_edit(Some(String::new()), false);
     }
 }
 
@@ -183,13 +191,15 @@ fn paste_unless_overridden(app: &mut SheetApp, text: String) {
 /// Runs a user binding for this key. AltGr text is not a shortcut.
 fn run_overridden_shortcut(app: &mut SheetApp, ctx: &egui::Context, key: egui::Key, physical: Option<egui::Key>, modifiers: egui::Modifiers) -> bool {
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
-    if crate::keymap::altgr_text(ctx, modifiers, mac) {
+    // Delete on a selected drawing always belongs to the drawing, even if another command
+    // took the cell shortcut after Clear Contents was moved.
+    if (key == egui::Key::Delete && app.selected_object.is_some()) || crate::keymap::altgr_text(ctx, modifiers, mac) {
         return false;
     }
-    let Some(id) = crate::hotkeys::matched(&app.ui.command_hotkeys, key, physical, modifiers, mac) else {
+    let Some(id) = crate::hotkeys::matched(ctx, key, physical, modifiers) else {
         return false;
     };
-    crate::hotkeys::run(app, ctx, &id);
+    crate::hotkeys::run(app, ctx, id);
     true
 }
 

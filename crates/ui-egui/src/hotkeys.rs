@@ -7,7 +7,9 @@
 //! shortcut comes back when the command has one.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
+use craft_keymap::{Chord as Binding, Key as BindingKey, Mods, Platform};
 use egui::{Key, Modifiers};
 use serde::Deserialize;
 use serde_json::Value as Json;
@@ -35,280 +37,94 @@ const ACTION_COMMANDS: &[(&str, &str)] = &[
     ("dialog:goTo", "edit.goTo"),
 ];
 
-/// One chord. `cmd` is the portable Command/Ctrl key; `ctrl` is Control when the platform has
-/// both (macOS). On Windows and Linux those are the same physical key, so matching treats either
-/// token as that key.
+/// GridCraft associates shifted symbols in engine metadata with their physical keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Chord {
-    ctrl: bool,
-    cmd: bool,
-    alt: bool,
-    shift: bool,
-    key: Key,
+struct Chord(Binding);
+
+/// The shared library folds Ctrl and Cmd identically on Linux and Windows.
+fn platform(mac: bool) -> Platform {
+    if mac { Platform::Mac } else { Platform::Windows }
 }
 
 impl Chord {
+    /// Match the same physical key that the recorder saved.
     fn from_press(key: Key, physical: Option<Key>, modifiers: Modifiers, mac: bool) -> Option<Self> {
-        if is_modifier(key) {
-            return None;
-        }
-        // Navigation follows the logical key, as the built-in keymap does: Num Lock off reports
-        // a digit as the physical key of an arrow.
-        let navigation = matches!(
-            key,
-            Key::ArrowLeft
-                | Key::ArrowRight
-                | Key::ArrowUp
-                | Key::ArrowDown
-                | Key::PageUp
-                | Key::PageDown
-                | Key::Home
-                | Key::End
-                | Key::Insert
-                | Key::Delete
-        );
-        let key = if navigation { key } else { physical.unwrap_or(key) };
-        let (cmd, ctrl) = if mac { (modifiers.command, modifiers.ctrl) } else { (modifiers.command || modifiers.ctrl, false) };
-        Some(Self { ctrl, cmd, alt: modifiers.alt, shift: modifiers.shift, key })
+        // Num Lock off reports a digit as the physical key of an arrow.
+        let key = if crate::keymap::is_navigation(key) { key } else { physical.unwrap_or(key) };
+        Some(Self(Binding::new(Mods::from_egui(&modifiers, platform(mac)), BindingKey::from_egui(key)?)))
     }
 
-    /// `text` is portable notation (`Cmd+Shift+T`, `Ctrl+Alt+V`, `F6`).
+    /// Translate the engine's shifted symbols before reading portable settings.
     fn parse(text: &str) -> Option<Self> {
-        let parts: Vec<&str> = text.split('+').map(str::trim).filter(|part| !part.is_empty()).collect();
-        let mut ctrl = false;
-        let mut cmd = false;
-        let mut alt = false;
-        let mut shift = false;
-        let mut key = None;
-        for (i, part) in parts.iter().enumerate() {
-            let last = i + 1 == parts.len();
-            match part.to_ascii_lowercase().as_str() {
-                "ctrl" | "control" if !last || parts.len() > 1 => ctrl = true,
-                "cmd" | "command" if !last || parts.len() > 1 => cmd = true,
-                "alt" | "option" if !last || parts.len() > 1 => alt = true,
-                "shift" if !last || parts.len() > 1 => shift = true,
-                _ if last => key = key_from_token(part),
-                _ => return None,
-            }
+        if let Some((prefix, token)) = text.rsplit_once('+') {
+            let key = match token {
+                "!" => "1",
+                "@" => "2",
+                "#" => "3",
+                "$" => "4",
+                "%" => "5",
+                "^" => "6",
+                "&" => "7",
+                "*" => "8",
+                "(" => "9",
+                ")" => "0",
+                ">" => ".",
+                "<" => ",",
+                "_" => "-",
+                "~" => "`",
+                _ => return Binding::parse(text).ok().map(Self),
+            };
+            return Binding::parse(&format!("{prefix}+{key}")).ok().map(Self);
         }
-        Some(Self { ctrl, cmd, alt, shift, key: key? })
+        Binding::parse(text).ok().map(Self)
     }
 
+    /// Control and Command are distinct only on macOS.
     fn matches(self, event: Self, mac: bool) -> bool {
-        if self.key != event.key || self.alt != event.alt || self.shift != event.shift {
-            return false;
-        }
-        if mac { self.ctrl == event.ctrl && self.cmd == event.cmd } else { (self.ctrl || self.cmd) == (event.ctrl || event.cmd) }
+        self.0.effective(platform(mac)) == event.0.effective(platform(mac))
     }
 
-    /// Portable form written to preferences. The command key is `Cmd`, so one binding follows the
-    /// platform the way the built-in shortcuts do.
+    /// Keep Plus distinct from the delimiter in preferences.
     fn canonical(self) -> String {
-        self.join(self.cmd)
-    }
-
-    /// The spelling command search uses: `Cmd` on macOS, `Ctrl` elsewhere.
-    fn palette(self, mac: bool) -> String {
-        let mut parts = Vec::new();
-        if self.ctrl {
-            parts.push("Ctrl");
+        let mut text = self.0.portable();
+        if self.0.key == BindingKey::Plus {
+            text.pop();
+            text.push_str("Plus");
         }
-        if self.cmd {
-            parts.push(if mac { "Cmd" } else { "Ctrl" });
-        }
-        if self.alt {
-            parts.push("Alt");
-        }
-        if self.shift {
-            parts.push("Shift");
-        }
-        parts.push(key_token(self.key));
-        dedup_join(&parts)
-    }
-
-    /// Ribbon tooltip spelling: glyph chords on macOS, `Ctrl+` elsewhere.
-    fn ribbon(self, mac: bool) -> String {
-        if !mac {
-            return self.palette(false);
-        }
-        let mut text = String::new();
-        if self.ctrl {
-            text.push('⌃');
-        }
-        if self.cmd {
-            text.push('⌘');
-        }
-        if self.alt {
-            text.push('⌥');
-        }
-        if self.shift {
-            text.push('⇧');
-        }
-        text.push_str(key_token(self.key));
         text
     }
 
-    fn join(self, cmd: bool) -> String {
-        let mut parts = Vec::new();
-        if self.ctrl {
-            parts.push("Ctrl");
-        }
-        if cmd {
-            parts.push("Cmd");
-        }
-        if self.alt {
-            parts.push("Alt");
-        }
-        if self.shift {
-            parts.push("Shift");
-        }
-        parts.push(key_token(self.key));
-        parts.join("+")
+    /// Command search uses written modifier names on every platform.
+    fn palette(self, mac: bool) -> String {
+        if mac { self.0.portable() } else { self.0.display(Platform::Windows) }
     }
 
-    fn event_modifiers(self, mac: bool) -> Modifiers {
-        if mac {
-            Modifiers { alt: self.alt, ctrl: self.ctrl, shift: self.shift, mac_cmd: self.cmd, command: self.cmd }
-        } else {
-            let ctrl = self.cmd || self.ctrl;
-            Modifiers { alt: self.alt, ctrl, shift: self.shift, mac_cmd: false, command: ctrl }
-        }
+    /// Ribbon hints use native modifier symbols on macOS.
+    fn ribbon(self, mac: bool) -> String {
+        self.0.display(platform(mac))
     }
 }
 
-fn dedup_join(parts: &[&str]) -> String {
-    let mut out: Vec<&str> = Vec::new();
-    for part in parts {
-        if out.last() != Some(part) {
-            out.push(part);
-        }
-    }
-    out.join("+")
-}
-
-fn is_modifier(key: Key) -> bool {
-    matches!(
-        key,
-        Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight | Key::SuperLeft | Key::SuperRight
-    )
-}
-
-fn is_function(key: Key) -> bool {
-    let Some(rest) = key.name().strip_prefix('F') else { return false };
-    rest.parse::<u8>().is_ok()
-}
-
-fn is_letter(key: Key) -> bool {
-    let name = key.name();
-    name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic())
-}
-
-fn is_digit(key: Key) -> bool {
-    key.name().len() == 1 && key.name().chars().all(|c| c.is_ascii_digit())
-}
-
-fn is_punctuation(key: Key) -> bool {
-    matches!(
-        key,
-        Key::Comma
-            | Key::Period
-            | Key::Minus
-            | Key::Plus
-            | Key::Equals
-            | Key::Semicolon
-            | Key::Quote
-            | Key::Backtick
-            | Key::Slash
-            | Key::Backslash
-            | Key::OpenBracket
-            | Key::CloseBracket
-            | Key::Colon
-            | Key::Pipe
-            | Key::Questionmark
-            | Key::Exclamationmark
-            | Key::OpenCurlyBracket
-            | Key::CloseCurlyBracket
-    )
-}
-
-/// A chord that would insert a character. Those stay with the cell editor.
-fn types_into_cell(chord: Chord) -> bool {
-    if chord.ctrl || chord.cmd || chord.alt || is_function(chord.key) {
-        return false;
-    }
-    is_letter(chord.key) || is_digit(chord.key) || is_punctuation(chord.key) || (chord.key == Key::Space && !chord.shift)
-}
-
-/// Why a chord cannot be assigned, if it is reserved or would type into a cell.
-fn refusal(chord: Chord) -> Option<&'static str> {
-    if types_into_cell(chord) {
+/// Grid typing, macro invocation and ribbon key tips take precedence over assignments.
+fn refusal(Chord(chord): Chord) -> Option<&'static str> {
+    let key = chord.key;
+    let mods = chord.mods;
+    if chord.is_plain() && (key.is_letter() || key.is_digit() || key.is_symbol() || (key == BindingKey::Space && !mods.shift)) {
         return Some("That key types into a cell. Use Ctrl, Alt, or a function key.");
     }
-    // Ctrl+Shift+letter and Cmd+Shift+letter run macros. They are not application shortcuts.
-    if (chord.cmd || chord.ctrl) && chord.shift && !chord.alt && is_letter(chord.key) {
+    if chord.has_command() && mods.shift && !mods.alt && key.is_letter() {
         return Some("Ctrl+Shift+letter and Cmd+Shift+letter shortcuts are reserved for macros.");
     }
-    // Alt+letter and F10 open key tips. A binding there would never be reached.
-    if chord.alt && !chord.ctrl && !chord.cmd && !chord.shift && is_letter(chord.key) {
+    if mods.alt && !chord.has_command() && !mods.shift && key.is_letter() {
         return Some("Alt+letter shortcuts are reserved for key tips.");
     }
-    if chord.key == Key::F10 && !chord.alt && !chord.ctrl && !chord.cmd && !chord.shift {
+    if key == BindingKey::F10 && mods.is_none() {
         return Some("F10 is reserved for key tips.");
     }
     None
 }
 
-fn key_from_token(token: &str) -> Option<Key> {
-    // Built-in metadata names the shifted character (`Ctrl+Shift+%`, `Cmd+Shift+>`). The key
-    // event reports the unshifted physical key, which is what a recorded chord stores.
-    match token {
-        "%" | "^" | "&" | "*" | "(" | ")" | "!" | "@" | "#" | "$" => shifted_digit(token),
-        ">" => Some(Key::Period),
-        "<" => Some(Key::Comma),
-        "_" => Some(Key::Minus),
-        "~" => Some(Key::Backtick),
-        other => Key::from_name(other),
-    }
-}
-
-fn shifted_digit(token: &str) -> Option<Key> {
-    match token {
-        "!" => Some(Key::Num1),
-        "@" => Some(Key::Num2),
-        "#" => Some(Key::Num3),
-        "$" => Some(Key::Num4),
-        "%" => Some(Key::Num5),
-        "^" => Some(Key::Num6),
-        "&" => Some(Key::Num7),
-        "*" => Some(Key::Num8),
-        "(" => Some(Key::Num9),
-        ")" => Some(Key::Num0),
-        _ => None,
-    }
-}
-
-fn key_token(key: Key) -> &'static str {
-    match key {
-        Key::Equals => "=",
-        Key::Plus => "+",
-        Key::Minus => "-",
-        Key::Period => ".",
-        Key::Comma => ",",
-        Key::Backtick => "`",
-        Key::Quote => "'",
-        Key::Semicolon => ";",
-        Key::OpenBracket => "[",
-        Key::CloseBracket => "]",
-        Key::Slash => "/",
-        Key::Backslash => "\\",
-        Key::ArrowLeft => "Left",
-        Key::ArrowRight => "Right",
-        Key::ArrowUp => "Up",
-        Key::ArrowDown => "Down",
-        other => other.name(),
-    }
-}
-
+/// Name a shortcut's owner in conflict messages, including UI-only commands.
 fn command_label(id: &str) -> String {
     gridcraft_engine::find_command(id).map(|spec| spec.label.to_string()).unwrap_or_else(|| id.to_string())
 }
@@ -316,34 +132,44 @@ fn command_label(id: &str) -> String {
 /// The shortcut the engine shows for this platform, before any user binding.
 fn builtin_text(id: &str, mac: bool) -> Option<String> {
     let spec = gridcraft_engine::find_command(id)?;
-    let keys = if mac {
+    let keys = builtin_for(spec, mac)?;
+    Some(if mac { keys.to_string() } else { keys.replace("Cmd+", "Ctrl+") })
+}
+
+/// A matching Mac-only chord is not available on Windows or Linux.
+fn builtin_for(spec: &gridcraft_engine::CommandSpec, mac: bool) -> Option<&'static str> {
+    if mac {
         spec.shortcut_mac.or(spec.shortcut)
     } else if spec.shortcut_mac.is_some() && spec.shortcut_mac == spec.shortcut {
         // An identical Mac override marks a Mac-only shortcut.
         None
     } else {
         spec.shortcut
-    }?;
-    Some(if mac { keys.to_string() } else { keys.split('+').map(|part| if part == "Cmd" { "Ctrl" } else { part }).collect::<Vec<_>>().join("+") })
+    }
 }
 
+/// Look up the catalog shortcut without allocating a display string per command.
 fn metadata_holder(chord: Chord, mac: bool) -> Option<&'static str> {
     gridcraft_engine::command_specs().iter().find_map(|spec| {
-        let text = builtin_text(spec.id, mac)?;
-        let stored = Chord::parse(&text)?;
+        let text = builtin_for(spec, mac)?;
+        let stored = Chord::parse(text)?;
         stored.matches(chord, mac).then_some(spec.id)
     })
 }
 
+/// Check shortcuts defined in the grid, keymap and ribbon outside catalog metadata.
 fn hardcoded_holder(chord: Chord, mac: bool) -> Option<&'static str> {
-    let modifiers = chord.event_modifiers(mac);
-    if let Some(shortcut) = crate::keymap::lookup(chord.key, Some(chord.key), modifiers, mac)
+    let (key, modifiers) = chord.0.to_egui_input(platform(mac));
+    if key == Key::Delete && modifiers == Modifiers::NONE {
+        return Some("edit.clearContents");
+    }
+    if let Some(shortcut) = crate::keymap::lookup(key, Some(key), modifiers, mac)
         && let Some(id) = crate::keymap::shortcut_command(&shortcut)
     {
         return Some(id);
     }
     // Ribbon letter shortcuts run only with the command key held.
-    if modifiers.command { crate::ribbon::bound_command(chord.key, modifiers) } else { None }
+    if modifiers.command { crate::ribbon::bound_command(key, modifiers) } else { None }
 }
 
 /// Another command that currently owns `chord`, ignoring `except` (the command being changed).
@@ -365,9 +191,10 @@ fn holder(map: &BTreeMap<String, String>, chord: Chord, mac: bool, except: &str)
 }
 
 /// The command a user binding gives this key, if one does.
-pub fn matched(map: &BTreeMap<String, String>, key: Key, physical: Option<Key>, modifiers: Modifiers, mac: bool) -> Option<String> {
-    let event = Chord::from_press(key, physical, modifiers, mac)?;
-    map.iter().find(|(_, stored)| Chord::parse(stored).is_some_and(|bound| bound.matches(event, mac))).map(|(id, _)| id.clone())
+pub(crate) fn matched(ctx: &egui::Context, key: Key, physical: Option<Key>, modifiers: Modifiers) -> Option<&'static str> {
+    let shortcuts = ctx.data(|data| data.get_temp::<Arc<Shortcuts>>(shortcut_id()))?;
+    let event = Chord::from_press(key, physical, modifiers, shortcuts.mac)?;
+    shortcuts.commands.get(&event.0).copied()
 }
 
 /// `true` when a user binding has replaced this command's shortcut.
@@ -381,6 +208,12 @@ pub fn run(app: &mut SheetApp, ctx: &egui::Context, id: &str) {
     match id {
         "edit.copy" | "edit.cut" => app.copy_to_clipboard(ctx, id),
         "edit.paste" => app.paste_from_clipboard(),
+        "edit.find" => app.open_dialog("find", serde_json::json!({})),
+        "edit.replace" => app.open_dialog("find", serde_json::json!({"replace": true})),
+        "edit.goTo" => app.open_dialog("goTo", serde_json::json!({})),
+        "insert.link" => app.open_dialog("insertLink", serde_json::json!({})),
+        "home.formatCells" => app.open_dialog("formatCells", serde_json::json!({})),
+        "edit.pasteSpecial" => app.open_dialog("pasteSpecial", serde_json::json!({})),
         _ => app.run_or_alert(id, serde_json::json!({})),
     }
     app.grid.ensure_visible = true;
@@ -408,20 +241,17 @@ pub fn clear(map: &mut BTreeMap<String, String>, id: &str, mac: bool) -> Result<
     if !map.contains_key(id) {
         return Ok(());
     }
-    if let Some(text) = builtin_text(id, mac)
-        && let Some(builtin) = Chord::parse(&text)
-    {
-        for (other, stored) in map.iter() {
-            if other == id {
-                continue;
-            }
-            if Chord::parse(stored).is_some_and(|bound| bound.matches(builtin, mac)) {
-                return Err(format!(
-                    "{} is still assigned to {}. Move that command before restoring the built-in shortcut.",
-                    builtin.palette(mac),
-                    command_label(other)
-                ));
-            }
+    for (other, stored) in map.iter() {
+        if other == id {
+            continue;
+        }
+        let Some(chord) = Chord::parse(stored) else { continue };
+        if metadata_holder(chord, mac) == Some(id) || hardcoded_holder(chord, mac) == Some(id) {
+            return Err(format!(
+                "{} is still assigned to {}. Move that command before restoring the built-in shortcut.",
+                chord.palette(mac),
+                command_label(other)
+            ));
         }
     }
     map.remove(id);
@@ -447,6 +277,7 @@ pub fn current_shortcut(map: &BTreeMap<String, String>, action: &str, mac: bool)
     search_shortcut(map, id, builtin_text(id, mac), mac)
 }
 
+/// Resolve dialog and UI aliases before looking up the engine metadata.
 fn resolve_action(action: &str) -> Option<&str> {
     if let Some((_, id)) = ACTION_COMMANDS.iter().find(|(name, _)| *name == action) {
         return Some(*id);
@@ -454,45 +285,71 @@ fn resolve_action(action: &str) -> Option<&str> {
     gridcraft_engine::find_command(action).map(|spec| spec.id)
 }
 
-/// Hover text for a menu item, including its current shortcut when it has one.
-pub fn hover_label(app: &SheetApp, label: &str, action: &str, mac: bool) -> Option<String> {
-    let keys = current_shortcut(&app.ui.command_hotkeys, action, mac)?;
-    Some(format!("{} ({keys})", app.ui.language.tr(label)))
+/// Find and Replace share a dialog, but only Replace sets the replace flag.
+pub(crate) fn menu_action<'a>(action: &'a str, params: &Json) -> &'a str {
+    if action == "dialog:find" && params.get("replace").and_then(Json::as_bool) == Some(true) { "edit.replace" } else { action }
 }
 
-/// Adds the current shortcut to a menu item's hover tooltip.
-pub fn with_shortcut(app: &SheetApp, ui: &egui::Ui, response: egui::Response, label: &str, action: &str) -> egui::Response {
+/// Show the same shortcut inline and in the hover text, including user overrides.
+pub(crate) fn menu_button(app: &SheetApp, ui: &mut egui::Ui, label: &str, action: &str, button: egui::Button<'_>) -> egui::Response {
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
-    match hover_label(app, label, action, mac) {
-        Some(text) => response.on_hover_text(text),
-        None => response,
-    }
+    let Some(keys) = current_shortcut(&app.ui.command_hotkeys, action, mac) else {
+        return ui.add(button);
+    };
+    let hover = format!("{} ({keys})", app.ui.language.tr(label));
+    let response = ui.add(button.shortcut_text(keys.clone()));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(app.ui.language.tr(label));
+        node.set_keyboard_shortcut(keys);
+    });
+    response.on_hover_text(hover)
 }
 
-fn tip_id() -> egui::Id {
+fn shortcut_id() -> egui::Id {
     egui::Id::unique("gridcraft.command_hotkey_tips")
+}
+
+/// A cheap shared snapshot: reading a tooltip should not clone the whole table.
+struct Shortcuts {
+    mac: bool,
+    bindings: BTreeMap<String, String>,
+    labels: HashMap<String, String>,
+    commands: HashMap<Binding, &'static str>,
 }
 
 /// The override a ribbon tooltip should show for `tip`, when the user has set one.
 pub fn published_tip(ui: &egui::Ui, tip: &str) -> Option<String> {
-    ui.data(|data| data.get_temp::<HashMap<String, String>>(tip_id()).and_then(|map| map.get(tip).cloned()))
+    ui.data(|data| data.get_temp::<Arc<Shortcuts>>(shortcut_id()).and_then(|tips| tips.labels.get(tip).cloned()))
 }
 
-/// Publishes user shortcuts for ribbon tooltips, keyed by the English control name.
+/// Build dispatch and tooltip tables together, only when bindings or platform change.
 pub fn publish(ctx: &egui::Context, app: &SheetApp) {
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+    let previous = ctx.data(|data| data.get_temp::<Arc<Shortcuts>>(shortcut_id()));
+    if app.ui.command_hotkeys.is_empty() {
+        if previous.is_some() {
+            ctx.data_mut(|data| data.remove::<Arc<Shortcuts>>(shortcut_id()));
+        }
+        return;
+    }
+    if previous.is_some_and(|tips| tips.mac == mac && tips.bindings == app.ui.command_hotkeys) {
+        return;
+    }
     let mut map = HashMap::new();
+    let mut commands = HashMap::new();
     for (id, stored) in &app.ui.command_hotkeys {
         let Some(chord) = Chord::parse(stored) else { continue };
         let shown = chord.ribbon(mac);
         if let Some(spec) = gridcraft_engine::find_command(id) {
+            commands.entry(chord.0.effective(platform(mac))).or_insert(spec.id);
             map.insert(spec.label.to_string(), shown.clone());
         }
         if let Some((_, alias)) = TIP_ALIASES.iter().find(|(command, _)| *command == id) {
             map.insert((*alias).to_string(), shown);
         }
     }
-    ctx.data_mut(|data| data.insert_temp(tip_id(), map));
+    let tips = Shortcuts { mac, bindings: app.ui.command_hotkeys.clone(), labels: map, commands };
+    ctx.data_mut(|data| data.insert_temp(shortcut_id(), Arc::new(tips)));
 }
 
 /// A saved `commandHotkeys` value. Anything that is not a map of command ids to chords is dropped
@@ -502,11 +359,12 @@ pub fn lenient<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTre
     Ok(sanitize(&value))
 }
 
+/// Retain valid bindings even if another entry is malformed or its command disappeared.
 fn sanitize(value: &Json) -> BTreeMap<String, String> {
     let Some(object) = value.as_object() else { return BTreeMap::new() };
     let mut map = BTreeMap::new();
     for (id, stored) in object {
-        if id.is_empty() {
+        if gridcraft_engine::find_command(id).is_none() {
             continue;
         }
         let Some(text) = stored.as_str() else { continue };
@@ -533,8 +391,8 @@ pub fn record(key: Key, physical: Option<Key>, modifiers: Modifiers, mac: bool) 
 ///
 /// A frame that never sees the key event (a discarded pass, the font gate) still leaves the key
 /// down. Recording reads that, once, instead of losing the chord.
-pub fn record_held(down: &[Key], ignore: &[Key], modifiers: Modifiers, mac: bool) -> Result<String, &'static str> {
-    let Some(key) = down.iter().copied().find(|key| !is_modifier(*key) && !ignore.contains(key)) else {
+pub fn record_held<'a>(down: impl IntoIterator<Item = &'a Key>, ignore: &[Key], modifiers: Modifiers, mac: bool) -> Result<String, &'static str> {
+    let Some(key) = down.into_iter().copied().find(|key| BindingKey::from_egui(*key).is_some() && !ignore.contains(key)) else {
         return Err("");
     };
     record(key, Some(key), modifiers, mac)
@@ -551,6 +409,27 @@ mod tests {
 
     fn press(key: Key, modifiers: Modifiers, mac: bool) -> Chord {
         Chord::from_press(key, Some(key), modifiers, mac).unwrap()
+    }
+
+    #[test]
+    fn recorded_punctuation_round_trips_without_changing_its_display() {
+        for key in [Key::Plus, Key::Equals, Key::Minus, Key::Period, Key::Slash, Key::Num5] {
+            let stored = record(key, None, CTRL, false).unwrap();
+            assert_eq!(Chord::parse(&stored), Some(press(key, CTRL, false)), "{stored}");
+        }
+        let plus = record(Key::Plus, None, CTRL, false).unwrap();
+        assert_eq!(plus, "Cmd+Plus");
+        assert_eq!(display_chord(&plus, false).as_deref(), Some("Ctrl++"));
+        assert_eq!(Chord::parse(&plus).unwrap().ribbon(true), "⌘+");
+        for bad in ["Ctrl", "ShiftLeft", "Alt+", "Ctrl++A", "Cmd+Ctrl+Shift", "Ctrl+Ctrl+A"] {
+            assert!(Chord::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn holding_a_key_before_record_does_not_bind_it() {
+        assert_eq!(record_held(&[Key::B], &[Key::B], CTRL, false), Err(""));
+        assert_eq!(record_held(&[Key::B, Key::F6], &[Key::B], CTRL, false).unwrap(), "Cmd+F6");
     }
 
     #[test]
@@ -588,7 +467,9 @@ mod tests {
         assert!(record(Key::F10, Some(Key::F10), Modifiers::NONE, false).unwrap_err().contains("F10 is reserved"));
         assert!(record(Key::B, Some(Key::B), Modifiers::NONE, false).unwrap_err().contains("types into a cell"));
 
-        let recorded = record(Key::Q, Some(Key::Q), CTRL, false).unwrap();
+        assert!(assign(&mut map, "home.alignRight", "Cmd+Q", false).is_err());
+        assert!(assign(&mut map, "home.alignRight", "Ctrl+Q", true).is_err());
+        let recorded = record(Key::F13, Some(Key::F13), CTRL, false).unwrap();
         assign(&mut map, "home.alignRight", &recorded, false).unwrap();
         let err = assign(&mut map, "home.alignLeft", &recorded, false).unwrap_err();
         assert!(err.contains("Align Right") && err.contains("Move that command"), "{err}");
@@ -615,13 +496,53 @@ mod tests {
         let ui: crate::UiState = serde_json::from_str(r#"{"dark":true,"commandHotkeys":"nope"}"#).unwrap();
         assert!(ui.dark && ui.command_hotkeys.is_empty());
         let ui: crate::UiState =
-            serde_json::from_str(r#"{"dark":true,"commandHotkeys":{"home.bold":"Cmd+Q","edit.copy":7,"nope":"not a chord"}}"#).unwrap();
+            serde_json::from_str(r#"{"dark":true,"commandHotkeys":{"home.bold":"Cmd+Q","edit.copy":7,"nope":"not a chord","unknown.id":"F6","home.italic":"Ctrl+Shift+M"}}"#).unwrap();
         assert_eq!(ui.command_hotkeys.get("home.bold").map(String::as_str), Some("Cmd+Q"));
         assert_eq!(ui.command_hotkeys.len(), 1);
         assert!(ui.dark);
         let saved = serde_json::to_value(&ui).unwrap();
         assert_eq!(saved["commandHotkeys"]["home.bold"], "Cmd+Q");
         assert!(serde_json::to_value(crate::UiState::default()).unwrap().get("commandHotkeys").is_none());
+    }
+
+    #[test]
+    fn dispatch_and_tips_follow_changes_and_clear_together() {
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        for key in [Key::F13, Key::F14] {
+            assign(&mut app.ui.command_hotkeys, "home.bold", key.name(), false).unwrap();
+            publish(&ctx, &app);
+            assert_eq!(matched(&ctx, key, None, Modifiers::NONE), Some("home.bold"));
+            let tips = ctx.data(|data| data.get_temp::<Arc<Shortcuts>>(shortcut_id())).unwrap();
+            assert_eq!(tips.labels["Bold"], key.name());
+        }
+        assert_eq!(matched(&ctx, Key::F13, None, Modifiers::NONE), None);
+        clear(&mut app.ui.command_hotkeys, "home.bold", false).unwrap();
+        publish(&ctx, &app);
+        assert_eq!(matched(&ctx, Key::F14, None, Modifiers::NONE), None);
+        assert!(ctx.data(|data| data.get_temp::<Arc<Shortcuts>>(shortcut_id())).is_none());
+    }
+
+    #[test]
+    fn replace_and_find_menu_items_resolve_independently() {
+        let mut map = BTreeMap::new();
+        let replace = menu_action("dialog:find", &serde_json::json!({"replace": true}));
+        let find = menu_action("dialog:find", &serde_json::json!({}));
+        assert_eq!(current_shortcut(&map, replace, false).as_deref(), Some("Ctrl+H"));
+        assign(&mut map, "edit.replace", "F13", false).unwrap();
+        assert_eq!(current_shortcut(&map, replace, false).as_deref(), Some("F13"));
+        assert_eq!(current_shortcut(&map, find, false).as_deref(), Some("Ctrl+F"));
+        clear(&mut map, "edit.replace", false).unwrap();
+        assert_eq!(current_shortcut(&map, replace, false).as_deref(), Some("Ctrl+H"));
+    }
+
+    #[test]
+    fn clearing_also_checks_alternate_keymap_shortcuts() {
+        let mut map = BTreeMap::new();
+        assign(&mut map, "edit.find", "F13", false).unwrap();
+        assign(&mut map, "home.bold", "Shift+F5", false).unwrap();
+        assert!(clear(&mut map, "edit.find", false).is_err());
+        assert!(map.contains_key("edit.find"));
     }
 
     #[test]

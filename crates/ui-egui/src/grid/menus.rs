@@ -216,8 +216,8 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     ui.separator();
                     continue;
                 }
-                let response = ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(190.0, 20.0)));
-                let response = crate::hotkeys::with_shortcut(app, ui, response, label, id);
+                let button = egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(190.0, 20.0));
+                let response = crate::hotkeys::menu_button(app, ui, label, id, button);
                 if response.clicked() {
                     close = true;
                     match id {
@@ -481,8 +481,8 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     ui.separator();
                     continue;
                 }
-                let response = ui.add(egui::Button::new(lang.tr(label)).frame(false).min_size(vec2(190.0, 20.0)));
-                let response = crate::hotkeys::with_shortcut(app, ui, response, label, action);
+                let button = egui::Button::new(lang.tr(label)).frame(false).min_size(vec2(190.0, 20.0));
+                let response = crate::hotkeys::menu_button(app, ui, label, action, button);
                 if response.clicked() {
                     close = true;
                     match action {
@@ -610,8 +610,8 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
                     ui.separator();
                     continue;
                 }
-                let response = ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(180.0, 20.0)));
-                let response = crate::hotkeys::with_shortcut(app, ui, response, label, id);
+                let button = egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(180.0, 20.0));
+                let response = crate::hotkeys::menu_button(app, ui, label, id, button);
                 if response.clicked() {
                     close = true;
                     match id {

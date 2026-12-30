@@ -29,6 +29,7 @@ pub(crate) fn bound_command(key: Key, m: Modifiers) -> Option<&'static str> {
         Key::T if shift => "formulas.autoSum",
         Key::T => "insert.table",
         Key::E => "edit.flashFill",
+        Key::Q if !shift && !m.alt && !m.mac_cmd => "ui.quickAnalysis",
         Key::Num1 => "home.formatCells",
         Key::Num9 if shift => "home.unhideRows",
         Key::Num9 => "home.hideRows",

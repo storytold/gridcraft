@@ -2,8 +2,8 @@
 //! and on menu hover, and are edited from File › Options › Hotkeys.
 
 use egui::{Event, Key, Modifiers};
-use egui_kittest::kittest::Queryable as _;
-use gridcraft_engine::core::CellRef;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_engine::model::HAlign;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::backstage::Page;
@@ -82,7 +82,9 @@ fn command_search_and_the_cell_menu_show_the_current_shortcut() {
         h.run_steps(2);
     }
     h.ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Copy").hover();
+    let copy = h.get_by_role_and_label(egui::accesskit::Role::Button, "Copy");
+    assert_eq!(copy.accesskit_node().data().keyboard_shortcut(), Some("F8"));
+    copy.hover();
     h.run_steps(6);
     assert!(h.query_by_value("Copy (F8)").is_some(), "the cell menu tooltip shows the override");
 }
@@ -108,6 +110,8 @@ fn options_hotkeys_page_assigns_a_recorded_chord() {
     h.run_steps(2);
     assert_eq!(h.state().ui.command_hotkeys.get("home.alignRight").map(String::as_str), Some("F6"));
 
+    assert_eq!(h.get_by_label_contains("Shortcut assigned.").accesskit_node().live(), egui::accesskit::Live::Polite);
+
     // A taken chord, a macro chord, a key tip and F10 stay visible refusals.
     h.get_by_label("Record").click();
     h.run_steps(2);
@@ -132,6 +136,10 @@ fn options_hotkeys_page_assigns_a_recorded_chord() {
     h.run_steps(2);
     press(&mut h, Key::F10, Modifiers::NONE);
     h.get_by_label_contains("F10 is reserved for key tips");
+    h.get_by_label("Clear").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Shortcut cleared.");
+    assert!(!h.state().ui.command_hotkeys.contains_key("home.alignRight"));
 }
 
 fn press(h: &mut Harness, key: Key, modifiers: Modifiers) {
@@ -143,4 +151,102 @@ fn press(h: &mut Harness, key: Key, modifiers: Modifiers) {
     h.input_mut().events.push(Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers });
     h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
+}
+
+fn a1(h: &Harness) -> Value {
+    h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0))
+}
+
+#[test]
+fn moving_clear_contents_disables_delete_until_restored() {
+    let mut h = harness();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.clearContents", "F6", false).unwrap();
+    key(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!(a1(&h), Value::Number(1.0));
+    key(&mut h, Key::F6, Modifiers::NONE);
+    assert_eq!(a1(&h), Value::Empty);
+    hotkeys::clear(&mut h.state_mut().ui.command_hotkeys, "edit.clearContents", false).unwrap();
+    h.state_mut().session.execute("cell.set", serde_json::json!({"cell":"A1","input":"3"})).unwrap();
+    key(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!(a1(&h), Value::Empty);
+}
+
+#[test]
+fn no_search_results_cannot_clear_a_hidden_command() {
+    let mut h = harness();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.bold", "F6", false).unwrap();
+    h.state_mut().open_backstage(Page::Options);
+    h.run_steps(4);
+    h.get_by_label("Hotkeys").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search commands").click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("home.bold".into()));
+    h.run_steps(3);
+    h.get_by_label_contains("Current shortcut: F6");
+    h.input_mut().events.push(Event::Text("zzz".into()));
+    h.run_steps(3);
+    h.get_by_label_contains("No commands match.");
+    h.get_by_label_contains("Current shortcut: None");
+    for label in ["Clear", "Record", "Assign"] {
+        assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+    }
+    assert!(h.state().ui.command_hotkeys.contains_key("home.bold"));
+}
+
+#[test]
+fn system_clipboard_events_respect_moved_bindings() {
+    let mut h = harness();
+    for (id, chord) in [("edit.cut", "F13"), ("edit.copy", "F14"), ("edit.paste", "F15")] {
+        hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, id, chord, false).unwrap();
+    }
+    h.input_mut().events.extend([Event::Copy, Event::Cut, Event::Paste("42".into())]);
+    h.run_steps(2);
+    assert!(h.state().session.clipboard.is_none());
+    assert_eq!(a1(&h), Value::Number(1.0));
+    key(&mut h, Key::F14, Modifiers::NONE);
+    assert!(h.state().session.clipboard.is_some());
+    hotkeys::clear(&mut h.state_mut().ui.command_hotkeys, "edit.paste", false).unwrap();
+    h.input_mut().events.push(Event::Paste("42".into()));
+    h.run_steps(2);
+    assert_eq!(a1(&h), Value::Number(42.0));
+}
+
+#[test]
+fn custom_replace_opens_the_replace_tab() {
+    let mut h = harness();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.replace", "F13", false).unwrap();
+    key(&mut h, Key::H, CTRL);
+    assert!(h.state().dialog.is_none());
+    key(&mut h, Key::F13, Modifiers::NONE);
+    assert_eq!(h.state().dialog.as_ref().unwrap().tab, "Replace");
+}
+
+#[test]
+fn altgr_text_does_not_run_a_custom_shortcut() {
+    let mut h = harness();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.bold", "Ctrl+Alt+Q", false).unwrap();
+    let modifiers = Modifiers { alt: true, ..CTRL };
+    h.input_mut().events.push(Event::Key { key: Key::Q, physical_key: Some(Key::Q), pressed: true, repeat: false, modifiers });
+    h.input_mut().events.push(Event::Text("@".into()));
+    h.run_steps(2);
+    assert!(!style(&h, "A1").font.bold);
+    assert_eq!(h.state().editor.as_ref().unwrap().text, "@");
+}
+
+#[test]
+fn delete_still_removes_selected_objects_after_rebinding() {
+    use gridcraft_engine::model::{ObjKind, ObjRef};
+    let mut h = harness();
+    let shape = h.state_mut().session.execute("insert.shape", serde_json::json!({"kind":"rectangle","at":"C3","width":100,"height":60})).unwrap();
+    let id = shape["shape"].as_u64().unwrap() as u32;
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Shape, id));
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.clearContents", "F6", false).unwrap();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.bold", "Delete", false).unwrap();
+    key(&mut h, Key::Delete, Modifiers::NONE);
+    assert!(h.state().selected_object.is_none());
+    assert!(!style(&h, "A1").font.bold);
+    assert_eq!(a1(&h), Value::Number(1.0));
+    key(&mut h, Key::Delete, Modifiers::NONE);
+    assert!(style(&h, "A1").font.bold);
 }

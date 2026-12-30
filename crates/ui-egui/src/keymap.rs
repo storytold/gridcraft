@@ -59,7 +59,7 @@ fn borders(preset: &str) -> Shortcut {
 
 /// Navigation keys go by the logical key: with Num Lock off the numpad's arrows and Page Down
 /// report the digit keys (Num6, Num3) as their physical keys.
-fn is_navigation(key: Key) -> bool {
+pub(crate) fn is_navigation(key: Key) -> bool {
     use Key::*;
     matches!(key, ArrowLeft | ArrowRight | ArrowUp | ArrowDown | PageUp | PageDown | Home | End | Insert | Delete)
 }
@@ -342,6 +342,7 @@ pub(crate) fn altgr_text(ctx: &egui::Context, m: Modifiers, mac: bool) -> bool {
 pub(crate) fn shortcut_command(shortcut: &Shortcut) -> Option<&'static str> {
     match shortcut {
         Shortcut::Run(id, _) => Some(id),
+        Shortcut::QuickAnalysis => Some("ui.quickAnalysis"),
         Shortcut::Dialog("pasteSpecial", _) => Some("edit.pasteSpecial"),
         Shortcut::Dialog("defineName", _) => Some("formulas.defineName"),
         Shortcut::Dialog("formatCells", _) => Some("home.formatCells"),
