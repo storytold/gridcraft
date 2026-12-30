@@ -1790,4 +1790,38 @@ mod agent_input_frames {
         }
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's edit outside its folders");
     }
+
+    /// Keys the person typed in the frame an agent's last pointer move is applied in can wait for a
+    /// later pass too (what follows the Esc that leaves their draft): they are the person's, and
+    /// AutoSave writes what they enter.
+    #[test]
+    fn the_persons_keys_held_after_an_agents_move_stay_the_persons() {
+        let dir = temp("held-person");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx);
+        app.begin_edit(Some("left".into()), false);
+        for _ in 0..3 {
+            frame(&mut app, &ctx);
+        }
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.move", json!({"x": 600, "y": 500}))]);
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        let mut keys = typed(&[egui::Key::Escape]);
+        keys.push(egui::Event::Text("mine".into()));
+        keys.extend(typed(&[egui::Key::Enter]));
+        frame_typed(&mut app, &ctx, keys);
+        for _ in 0..10 {
+            app.grid.last_autosave = f64::MIN;
+            frame(&mut app, &ctx);
+        }
+        assert_eq!(app.run("cell.get", json!({"cell": "A1"})).unwrap()["input"], json!("mine"));
+        assert!(std::fs::read(&outside).unwrap() != saved, "AutoSave took the person's edit for the agent's");
+    }
 }

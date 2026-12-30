@@ -32,24 +32,42 @@ impl SheetApp {
     }
 }
 
-/// A held paste's text, and the HTML the clipboard had along with it as it came.
-type PasteHtml = (String, Option<String>);
-
-/// One window's held keyboard events, in the order they came, and the HTML of the pastes among
-/// them.
-#[derive(Default)]
-struct Held {
-    events: Vec<egui::Event>,
-    html: Vec<PasteHtml>,
+/// A keyboard event as it came.
+struct Came {
+    event: egui::Event,
+    /// Of a paste a pass held, the HTML the clipboard had along with it then.
+    html: Option<Option<String>>,
+    /// Whether an agent sent it ([`SheetApp::synthetic`]), not the person.
+    agent: bool,
 }
 
 /// Keyboard input passes left for their window's next pass ([`SheetApp::hold_keys`]).
 #[derive(Default)]
 pub(crate) struct HeldKeys {
-    /// By the workbook window they were typed in, whichever native window draws it next.
-    windows: std::collections::HashMap<Option<u64>, Held>,
-    /// The HTML of the held pastes the window drawn now took back, for the paste that uses it.
-    replayed: Vec<PasteHtml>,
+    /// In the order they came, by the workbook window they were typed in, whichever native window
+    /// draws it next.
+    windows: std::collections::HashMap<Option<u64>, Vec<Came>>,
+    /// This pass's keyboard events, those held for it first.
+    pass: Vec<Came>,
+}
+
+impl HeldKeys {
+    /// The place in [`Self::pass`] of each of `events`, what is left of this pass's input: matched
+    /// from the end, as what has been taken since is ahead of what is left.
+    fn places(&self, events: &[egui::Event]) -> Vec<Option<usize>> {
+        let mut left = self.pass.len();
+        let mut places: Vec<Option<usize>> = events
+            .iter()
+            .rev()
+            .map(|e| {
+                let at = self.pass[..left].iter().rposition(|came| came.event == *e)?;
+                left = at;
+                Some(at)
+            })
+            .collect();
+        places.reverse();
+        places
+    }
 }
 
 /// What is typed, pressed, pasted (text or a picture) or composed.
@@ -98,26 +116,27 @@ impl SheetApp {
     /// window's next pass. A paste among them keeps the HTML the clipboard has along with its text
     /// now: by its turn, the clipboard may hold something else.
     pub(crate) fn hold_keys_where(&mut self, ctx: &egui::Context, pick: impl Fn(usize) -> bool) {
-        let events: Vec<egui::Event> = ctx.input_mut(|i| {
-            let (held, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events).into_iter().enumerate().partition(|(n, e)| is_keyboard(e) && pick(*n));
-            i.events = rest.into_iter().map(|(_, e)| e).collect();
-            held.into_iter().map(|(_, e)| e).collect()
-        });
-        if events.is_empty() {
+        let events = ctx.input(|i| i.events.clone());
+        let holds = |n: usize| is_keyboard(&events[n]) && pick(n);
+        if !(0..events.len()).any(holds) {
             return;
         }
-        let mut html = Vec::new();
-        for event in &events {
-            if let egui::Event::Paste(text) = event {
+        let places = self.held_keys.places(&events);
+        let mut held = Vec::new();
+        for (n, event) in events.iter().enumerate().filter(|(n, _)| holds(*n)) {
+            let came = places[n].map(|at| &self.held_keys.pass[at]);
+            let (html, agent) = came.map_or((None, false), |came| (came.html.clone(), came.agent));
+            let html = match event {
                 // Held again, it keeps the HTML it came with.
-                let came_with = self.held_paste_html(text).unwrap_or_else(|| self.services.paste_html.as_mut().and_then(|read| read()));
-                html.push((text.clone(), came_with));
-            }
+                egui::Event::Paste(_) => html.or_else(|| Some(self.services.paste_html.as_mut().and_then(|read| read()))),
+                _ => None,
+            };
+            held.push(Came { event: event.clone(), html, agent });
         }
+        let mut n = 0..events.len();
+        ctx.input_mut(|i| i.events.retain(|_| n.next().is_some_and(|n| !holds(n))));
         // Ahead of what an earlier split of this pass held: they came after these.
-        let held = self.held_keys.windows.entry(self.ui_window).or_default();
-        held.events.splice(0..0, events);
-        held.html.splice(0..0, html);
+        self.held_keys.windows.entry(self.ui_window).or_default().splice(0..0, held);
         ctx.request_repaint();
     }
 
@@ -134,22 +153,34 @@ impl SheetApp {
         let (session, here, native) = (&self.session, self.ui_window, self.native_windows);
         let drawn = |w: &Option<u64>| *w == here || native && w.and_then(|w| session.window(w)).is_some_and(|w| !w.hidden);
         self.held_keys.windows.retain(|w, _| drawn(w));
-        let held = self.held_keys.windows.remove(&here).unwrap_or_default();
-        self.held_keys.replayed = held.html;
-        if !held.events.is_empty() {
-            ctx.input_mut(|i| drop(i.events.splice(0..0, held.events)));
-        }
+        let mut pass = self.held_keys.windows.remove(&here).unwrap_or_default();
+        // An agent's input comes in the root viewport's pass, after the person's (`raw_input_hook`).
+        let agents = self.synthetic.front().filter(|_| self.synthetic_pending && ctx.viewport_id() == egui::ViewportId::ROOT);
+        let agents = agents.map_or(0, |step| step.iter().filter(|e| is_keyboard(e)).count());
+        ctx.input_mut(|i| {
+            let typed: Vec<egui::Event> = i.events.iter().filter(|e| is_keyboard(e)).cloned().collect();
+            drop(i.events.splice(0..0, pass.iter().map(|came| came.event.clone())));
+            let from = typed.len().saturating_sub(agents);
+            pass.extend(typed.into_iter().enumerate().map(|(n, event)| Came { event, html: None, agent: n >= from }));
+        });
+        self.held_keys.pass = pass;
     }
 
-    /// The HTML the clipboard had along with `text` when this pass's window held a paste of it,
-    /// taken by the paste that uses it.
-    pub(crate) fn held_paste_html(&mut self, text: &str) -> Option<Option<String>> {
-        let n = self.held_keys.replayed.iter().position(|(t, _)| t == text)?;
-        Some(self.held_keys.replayed.remove(n).1)
+    /// The HTML the clipboard had along with the paste at `at` in this pass's input, where an
+    /// earlier pass held it.
+    pub(crate) fn held_paste_html(&self, ctx: &egui::Context, at: usize) -> Option<Option<String>> {
+        let place = ctx.input(|i| self.held_keys.places(&i.events)).get(at).copied()??;
+        self.held_keys.pass[place].html.clone()
     }
 
     /// Whether keys a pass held still wait for a later one: input not yet applied.
     pub(crate) fn holds_keys(&self) -> bool {
         !self.held_keys.windows.is_empty()
+    }
+
+    /// Whether any of them were sent by an agent. The person's own don't keep its input going.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn holds_an_agents_keys(&self) -> bool {
+        self.held_keys.windows.values().flatten().any(|came| came.agent)
     }
 }

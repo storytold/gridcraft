@@ -511,7 +511,18 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         let ends = |e: &egui::Event| {
             matches!(e, egui::Event::Key { key: Enter | Tab | Escape | ArrowUp | ArrowDown | ArrowLeft | ArrowRight, pressed: true, .. })
         };
-        app.hold_keys_after(ui.ctx(), ends);
+        // Tab may turn what is typed before it into Python code (`=PY`), and is taken before this pass's
+        // text goes in: with text before it, it waits for the next pass, and the keys after it with it.
+        let tab_after_text = ui.input(|i| {
+            let first = i.events.iter().position(ends)?;
+            let tab = matches!(i.events.get(first)?, egui::Event::Key { key: Tab, .. });
+            let text = i.events.iter().take(first).any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_)));
+            (tab && text).then_some(first)
+        });
+        match tab_after_text {
+            Some(first) => app.hold_keys_where(ui.ctx(), |n| n >= first),
+            None => app.hold_keys_after(ui.ctx(), ends),
+        }
     }
     let EditorKeyOutcome { action, arrow, cancel, to_python } = editor_shortcuts(app, ui, id, &mut ed, mine, has_focus);
     // The text widget.
@@ -908,6 +919,10 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
             caret = Some(ed.caret);
         }
     }
+    // Esc ends the edit: the keys typed after it, in the same pass too, go to the grid it gives back.
+    if !blocked {
+        app.hold_keys_after(ui.ctx(), |ev| matches!(python_key(ev), Some(PythonKey::Cancel)));
+    }
     let name = app.ui.language.tr("Formula Bar").to_string();
     let stop = |ev: &egui::Event| python_key(ev).is_some();
     let options = FieldOptions {
@@ -930,7 +945,10 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
         Some(PythonKey::Commit) => {
             app.commit_python_edit();
         }
-        Some(PythonKey::Cancel) => app.cancel_edit(),
+        Some(PythonKey::Cancel) => {
+            app.cancel_edit();
+            SheetApp::drop_keys(ui.ctx());
+        }
         Some(PythonKey::Leave) => app.toggle_python_mode(),
         None => {}
     }

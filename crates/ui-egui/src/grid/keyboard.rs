@@ -49,7 +49,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
     // Alt shortcuts type their character too on Windows and Linux (Alt+= sends Text("=")): once
     // a shortcut ran, that text must not start an edit over what it just did.
     let mut shortcut_ran = false;
-    for (n, (_, ev)) in events.iter().enumerate() {
+    for (n, (at, ev)) in events.iter().enumerate() {
         if keys_to_the_editor(app, ctx, &events[n..], shortcut_ran) {
             return;
         }
@@ -67,7 +67,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             egui::Event::Cut => {
                 app.copy_to_clipboard(ctx, "edit.cut");
             }
-            egui::Event::Paste(text) => app.paste_external(text),
+            egui::Event::Paste(text) => app.paste_typed(ctx, *at, text),
             // A picture with no text on the clipboard (a screenshot, a browser image) is pasted as
             // a floating picture at the active cell, as Excel does.
             egui::Event::PasteImage(image) => app.paste_color_image(&image),
@@ -178,16 +178,17 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
 
 /// Once a key has opened an edit (typed text, F2, Ctrl+Enter, Backspace), the grid's keys end for
 /// this pass: the ones after it, `rest`, go to the editor in the next, instead of the next letter
-/// starting an edit over the one it opened. After a shortcut they are dropped, its own text with
-/// them (Alt+= types `=`), as they were before an edit was open. Says whether an edit is open.
+/// starting an edit over the one it opened. After a shortcut that opened it (Ctrl+; and its date)
+/// its own text is dropped first (Alt+= types `=`), what comes until another key is pressed. Says
+/// whether an edit is open.
 fn keys_to_the_editor(app: &mut SheetApp, ctx: &egui::Context, rest: &[(usize, egui::Event)], shortcut_ran: bool) -> bool {
     if app.editor.is_none() {
         return false;
     }
-    if !shortcut_ran {
-        let rest: Vec<usize> = rest.iter().map(|(at, _)| *at).collect();
-        app.hold_keys_where(ctx, |at| rest.contains(&at));
-    }
+    let own_text = |e: &egui::Event| matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: false, .. });
+    let own = if shortcut_ran { rest.iter().take_while(|(_, e)| own_text(e)).count() } else { 0 };
+    let rest: Vec<usize> = rest.iter().skip(own).map(|(at, _)| *at).collect();
+    app.hold_keys_where(ctx, |at| rest.contains(&at));
     SheetApp::drop_keys(ctx);
     true
 }

@@ -38,6 +38,18 @@ impl SheetApp {
     /// clipboard is pasted instead, which reports "Nothing to paste.". Other text means the
     /// clipboard has moved on, so the cut's text is forgotten and pastes normally later.
     pub fn paste_external(&mut self, text: String) {
+        self.paste_with(text, None);
+    }
+
+    /// The paste at `at` in this pass's input. One held for a later pass takes the HTML the
+    /// clipboard had along with it as it came.
+    pub(crate) fn paste_typed(&mut self, ctx: &egui::Context, at: usize, text: String) {
+        let html = self.held_paste_html(ctx, at);
+        self.paste_with(text, html);
+    }
+
+    /// [`Self::paste_external`], with the clipboard's HTML where it was read before.
+    fn paste_with(&mut self, text: String, html: Option<Option<String>>) {
         if Self::same_clipboard_text(Some(&text), self.cut_text.as_deref()) {
             if self.session.clipboard.is_none() {
                 return self.run_or_alert("edit.paste", json!({}));
@@ -45,8 +57,7 @@ impl SheetApp {
         } else {
             self.cut_text = None;
         }
-        // A paste held for a later pass reads the HTML the clipboard had along with it then.
-        let html = self.held_paste_html(&text).unwrap_or_else(|| self.services.paste_html.as_mut().and_then(|read| read()));
+        let html = html.unwrap_or_else(|| self.services.paste_html.as_mut().and_then(|read| read()));
         let params = match html {
             Some(html) => json!({"text": text, "html": html}),
             None => json!({"text": text}),

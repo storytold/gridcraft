@@ -455,3 +455,72 @@ fn a_held_paste_takes_the_html_it_came_with() {
     let value = h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse("A2").unwrap());
     assert_eq!((input(&h, "A1"), value), ("a".into(), gridcraft_engine::core::Value::number(10000.0)));
 }
+
+/// A paste of the same text typed after a held one takes the HTML the clipboard has by then, not the
+/// held one's: `a` and a paste in one frame, Enter and a paste in the next, after another copy.
+#[test]
+fn a_paste_after_a_held_one_takes_its_own_html() {
+    let html = |n: u32| format!(r#"<table><tr><td x:num="{n}">Rp10,000.00</td></tr></table>"#);
+    let clipboard = std::sync::Arc::new(std::sync::Mutex::new(html(10000)));
+    let read = clipboard.clone();
+    let services = gridcraft_ui_egui::Services { paste_html: Some(Box::new(move || Some(read.lock().unwrap().clone()))), ..Default::default() };
+    let builder = crate::common::builder().allow_missing_glyphs().with_size(egui::vec2(1200.0, 800.0));
+    let mut h = crate::common::harness_with(builder, crate::common::prepare(SheetApp::new(crate::support::blank_session(), services)), 4);
+    h.input_mut().events.extend([Event::Text("a".into()), Event::Paste("Rp10,000.00".into())]);
+    h.step();
+    *clipboard.lock().unwrap() = html(20000);
+    let mut typed: Vec<Event> = key(egui::Key::Enter).into();
+    typed.push(Event::Paste("Rp10,000.00".into()));
+    h.input_mut().events.extend(typed);
+    h.run_steps(6);
+    let value = h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse("A2").unwrap());
+    assert_eq!((input(&h, "A1"), value), ("aRp10,000.00".into(), gridcraft_engine::core::Value::number(20000.0)));
+}
+
+/// Keys typed within one frame after a shortcut that opens an edit are the edit's: Ctrl+; puts the
+/// date in it, and the Enter, Esc or paste after it act there. They were dropped with the text the
+/// shortcut types itself.
+#[test]
+fn keys_typed_with_a_shortcut_that_opens_an_edit_go_into_it() {
+    let shortcut = || {
+        let k = |pressed| Event::Key {
+            key: egui::Key::Semicolon,
+            physical_key: Some(egui::Key::Semicolon),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        // Some browsers send the text of the key too: it types nothing.
+        vec![k(true), Event::Text(";".into()), k(false)]
+    };
+    let with = |after: Vec<Event>| {
+        let mut h = fixture();
+        h.input_mut().events.extend(shortcut().into_iter().chain(after));
+        h.run_steps(6);
+        h
+    };
+    let date = editor_text(&with(vec![])).expect("the date in an open edit");
+    assert!(!date.contains(';') && date.chars().any(|c| c.is_ascii_digit()), "{date}");
+    let h = with(key(egui::Key::Enter).into());
+    assert!(editor_text(&h).is_none() && !input(&h, "A1").is_empty(), "Enter put the date in");
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::parse("A2").unwrap(), "and went down");
+    let h = with(key(egui::Key::Escape).into());
+    assert!(editor_text(&h).is_none() && input(&h, "A1").is_empty(), "Esc left the cell as it was");
+    let h = with(vec![Event::Paste("x".into())]);
+    assert_eq!(editor_text(&h), Some(format!("{date}x")), "a paste goes in after the date");
+}
+
+/// `=PY` and Tab start Python code; Esc after them ends it, and what is typed next, in the same
+/// frame too, begins the cell.
+#[test]
+fn a_letter_typed_after_the_esc_that_ends_python_code_begins_the_cell() {
+    let mut h = fixture();
+    let mut typed: Vec<Event> = ["=", "P", "Y"].map(|t| Event::Text(t.into())).into();
+    typed.extend(key(egui::Key::Tab));
+    typed.extend(key(egui::Key::Escape));
+    typed.push(Event::Text("x".into()));
+    h.input_mut().events.extend(typed);
+    h.run_steps(8);
+    assert_eq!(editor_text(&h).as_deref(), Some("x"));
+    assert!(!h.state().editor.as_ref().unwrap().python);
+}
