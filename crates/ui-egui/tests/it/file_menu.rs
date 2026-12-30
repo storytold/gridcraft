@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::{Session, core::CellRef, core::Value};
 use gridcraft_ui_egui::i18n::Language;
-use gridcraft_ui_egui::{Services, SheetApp};
+use gridcraft_ui_egui::{DecimalSeparator, Services, SheetApp};
 
 fn harness(services: Services) -> egui_kittest::Harness<'static, SheetApp> {
     crate::support::services_harness(services, 4)
@@ -1004,6 +1004,7 @@ fn options_sets_maximum_iterations_and_change_only_while_iteration_is_on() {
     h.get_by_role_and_label(Role::CheckBox, "Enable iterative calculation").click();
     h.run_steps(3);
     h.state_mut().run("app.language.set", serde_json::json!({"language": Language::Es.code()})).unwrap();
+    h.state_mut().ui.decimal_separator = DecimalSeparator::Comma;
     h.state_mut().run("file.options", serde_json::json!({})).unwrap();
     h.run_steps(3);
     let change = field(&h, "Cambio máximo:");

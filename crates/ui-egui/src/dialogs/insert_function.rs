@@ -56,7 +56,8 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
         d.list_index = 0;
     }
     d.values.insert("category".into(), json!(category));
-    let locale = language.formula_locale();
+    // The locale of an open edit (like Function Arguments), or the interface preference without one.
+    let locale = app.editor.as_ref().map_or(language.formula_locale(app.ui.decimal_separator), |e| e.locale);
     // The names and descriptions searched are the ones shown, so in the interface language.
     let q = d.search.trim().to_lowercase();
     let matches = |f: &lib::FnEntry| {

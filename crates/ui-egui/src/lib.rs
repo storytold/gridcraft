@@ -95,6 +95,28 @@ pub use services::{Chrome, Inbox, Services};
 pub use state::{NoticeKind, OpenWindow, SaveAnswer, SaveLossAnswer, SheetView};
 pub mod desktop_theme;
 
+/// The decimal separator used in formula entry and display. This is a UI preference
+/// (File ▸ Options ▸ General) that can differ from the system locale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DecimalSeparator {
+    #[default]
+    Dot,
+    Comma,
+}
+
+impl DecimalSeparator {
+    /// The default separator for `language` when no preference was saved: Comma for the languages
+    /// whose formula syntax uses decimal commas (Spanish and Polish), Dot otherwise.
+    pub fn default_for(language: i18n::Language) -> Self {
+        match language {
+            i18n::Language::Es | i18n::Language::Pl => Self::Comma,
+            _ => Self::Dot,
+        }
+    }
+}
+
+/// Parses a direction keyword into an `egui::ResizeDirection`, or `None` for an unknown one.
 fn parse_resize_direction(value: &str) -> Option<egui::ResizeDirection> {
     match value {
         "north" => Some(egui::ResizeDirection::North),
@@ -110,7 +132,7 @@ fn parse_resize_direction(value: &str) -> Option<egui::ResizeDirection> {
 }
 
 /// Persisted UI preferences.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
     /// The manual preference, retained when following the system appearance.
@@ -136,6 +158,10 @@ pub struct UiState {
     /// AutoSave (the title-bar switch): save saved-to-file .xlsx workbooks shortly after every
     /// change. A preference like the rest of this struct — it stays on across restarts (#1901).
     pub autosave: bool,
+    /// Decimal separator for formula entry and display (File ▸ Options ▸ General). Dot is the
+    /// default; Comma forces the Spanish formula locale (function names, list separator), or the
+    /// Polish one on a Polish interface.
+    pub decimal_separator: DecimalSeparator,
     pub recent: Vec<String>,
     /// One-shot keytip request for a ribbon control: set when a keytip action resolves to
     /// [`keytips::Action::Control`], consumed (and cleared) by the control's render site.
@@ -187,6 +213,7 @@ impl Default for UiState {
             edit_directly_in_cells: true,
             highlight_active_row: false,
             autosave: false,
+            decimal_separator: DecimalSeparator::default(),
             recent: vec![],
             keytip_invoke: None,
             keytip_invoke_next: None,
@@ -196,12 +223,109 @@ impl Default for UiState {
     }
 }
 
+/// A shadow of `UiState` for deserialization: `decimal_separator` is `Option` to detect
+/// legacy saves without the field. The other fields mirror `UiState` and use its defaults.
+#[derive(Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Raw {
+    dark: bool,
+    system_theme: bool,
+    ribbon_tab: String,
+    ribbon_collapsed: bool,
+    formula_bar_expanded: bool,
+    formula_bar_lines: usize,
+    status_bar: bool,
+    animations: bool,
+    autocomplete: bool,
+    edit_directly_in_cells: bool,
+    highlight_active_row: bool,
+    autosave: bool,
+    #[serde(deserialize_with = "i18n::lenient")]
+    language: i18n::Language,
+    decimal_separator: Option<DecimalSeparator>,
+    recent: Vec<String>,
+    #[serde(deserialize_with = "lenient_interface_scale")]
+    interface_scale: u16,
+}
+
+impl Default for Raw {
+    fn default() -> Self {
+        let u = UiState::default();
+        Raw {
+            dark: u.dark,
+            system_theme: u.system_theme,
+            ribbon_tab: u.ribbon_tab,
+            ribbon_collapsed: u.ribbon_collapsed,
+            formula_bar_expanded: u.formula_bar_expanded,
+            formula_bar_lines: u.formula_bar_lines,
+            status_bar: u.status_bar,
+            animations: u.animations,
+            autocomplete: u.autocomplete,
+            edit_directly_in_cells: u.edit_directly_in_cells,
+            highlight_active_row: u.highlight_active_row,
+            autosave: u.autosave,
+            language: u.language,
+            decimal_separator: None,
+            recent: u.recent,
+            interface_scale: u.interface_scale,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for UiState {
+    /// A saved `ui.json` reads as a plain struct; a `decimalSeparator` absent from a state saved
+    /// before the preference existed defaults from the language, so Spanish and Polish keep their
+    /// formula syntax (decimal commas) and an explicitly saved Dot is retained. Missing keys keep
+    /// the default value, as the derived `#[serde(default)]` did before.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = Raw::deserialize(deserializer)?;
+        let decimal_separator = raw.decimal_separator.unwrap_or_else(|| DecimalSeparator::default_for(raw.language));
+        Ok(UiState {
+            dark: raw.dark,
+            system_theme: raw.system_theme,
+            ribbon_tab: raw.ribbon_tab,
+            ribbon_collapsed: raw.ribbon_collapsed,
+            formula_bar_expanded: raw.formula_bar_expanded,
+            formula_bar_lines: raw.formula_bar_lines,
+            status_bar: raw.status_bar,
+            animations: raw.animations,
+            autocomplete: raw.autocomplete,
+            edit_directly_in_cells: raw.edit_directly_in_cells,
+            highlight_active_row: raw.highlight_active_row,
+            autosave: raw.autosave,
+            decimal_separator,
+            recent: raw.recent,
+            keytip_invoke: None,
+            keytip_invoke_next: None,
+            language: raw.language,
+            interface_scale: raw.interface_scale,
+        })
+    }
+}
+
 impl UiState {
     /// The state saved by an earlier run, as the app starts with it. The ribbon tab is written to
     /// the preferences but not restored: Excel opens on Home every launch, so a contextual tab
     /// (Table Design) cannot come back with nothing selected to justify it.
     pub fn at_startup(mut self) -> Self {
         self.ribbon_tab = "Home".into();
+        self
+    }
+
+    /// The state saved by an earlier run, with the interface language resolved to `language`
+    /// (the saved one, or the system/browser language when the save has none). A save without
+    /// `decimalSeparator` predates the preference, so its separator follows the resolved
+    /// language instead of the deserialization-time English default; an explicitly saved
+    /// separator is kept.
+    pub fn at_startup_with_language(mut self, language: i18n::Language, decimal_separator_saved: bool) -> Self {
+        self = self.at_startup();
+        self.language = language;
+        if !decimal_separator_saved {
+            self.decimal_separator = DecimalSeparator::default_for(language);
+        }
         self
     }
 

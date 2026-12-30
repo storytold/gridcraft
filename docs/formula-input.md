@@ -1,8 +1,13 @@
 # Formula language
 
-View → Interface language is the existing, persisted language preference. Choose **Español**
-for Spanish formula entry and display. On first run the preference follows the system language.
-English and the other interface languages currently use the English formula table and separators.
+The formula entry and display language is chosen by the interface language together with the
+**Decimal separator** preference (File ▸ Options ▸ General). Dot selects English formula syntax;
+Comma selects Polish syntax on a Polish interface and Spanish syntax otherwise. Choose **Español**
+and set the decimal separator to **Comma** for Spanish formula entry and display; **Polski** with
+**Comma** for the Polish table. The decimal separator is Dot by default, and on first run the
+interface language follows the system language, so a Spanish or Polish interface starts with
+Comma. The other interface languages use the English formula table with Dot, and the Spanish table
+with Comma.
 
 | Spanish | Canonical English |
 | --- | --- |
@@ -21,7 +26,8 @@ and reference unions, and backslashes between array columns (`{1\2;3\4}`). For e
 `=SI(VERDADERO;SUMA(1,5;2,25);0)` evaluates to 3.75. English mode retains comma arguments,
 decimal points and comma array columns; it does not silently translate Spanish aliases.
 
-**Polish** (`FormulaLocale::Pl`, selected by the Polish interface language) follows Polish Excel:
+**Polish** (`FormulaLocale::Pl`, selected by the Polish interface language with a Comma decimal
+separator) follows Polish Excel:
 434 Polish function names (`SUMA`, `JEŻELI`, `WYSZUKAJ.PIONOWO`, `X.WYSZUKAJ`…; the other
 functions keep their English names there too, e.g. `MAX`, `COS`, `LET`), `PRAWDA`/`FAŁSZ`, the
 same separators as Spanish, Polish error values (`#DZIEL/0!`, `#N/D`, `#ARG!`, `#ROZLANIE!`…) and

@@ -1,4 +1,5 @@
 use super::{Key, Language, Modifiers, SheetApp, Ui, dim, i18n, json, section, vec2};
+use crate::DecimalSeparator;
 
 /// Excel's File › Options page: General (display theme, interface language, default zoom for new
 /// workbooks, default Accounting currency and its position, Show formula bar and the default column
@@ -13,6 +14,7 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
     section(ui, lang, "Options|General");
     general_options(app, ui, lang);
+    let decimal_separator = app.ui.decimal_separator;
     ui.add_space(6.0);
     let mut formula_bar = app.session.prefs.formula_bar;
     if ui.checkbox(&mut formula_bar, lang.tr("Show formula bar")).changed() {
@@ -65,7 +67,7 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     ui.add_space(18.0);
     section(ui, lang, "Formulas");
     ui.label(lang.tr("Workbook calculation"));
-    calc_options(app, ui, lang, &calc);
+    calc_options(app, ui, lang, &calc, decimal_separator);
     ui.add_space(6.0);
     dim(ui, lang.tr("Calculation settings are saved with the workbook."));
 }
@@ -160,8 +162,8 @@ fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     );
 }
 
-/// The display theme, interface language, default zoom, default currency and currency position
-/// controls of the General section.
+/// The display theme, interface language, default zoom, default currency, currency position and
+/// decimal separator controls of the General section.
 fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     egui::Grid::new("backstage_options_general").num_columns(2).spacing(vec2(18.0, 10.0)).show(ui, |ui| {
         let label = ui.label(lang.tr("Display theme"));
@@ -247,11 +249,35 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
             .response
             .labelled_by(label.id);
         ui.end_row();
+
+        let label = ui.label(lang.tr("Decimal separator"));
+        let sep = app.ui.decimal_separator;
+        egui::ComboBox::from_id_salt("backstage_decimal_separator")
+            .width(160.0)
+            .selected_text(lang.tr(decimal_separator_label(sep)))
+            .show_ui(ui, |ui| {
+                for s in [DecimalSeparator::Dot, DecimalSeparator::Comma] {
+                    if ui.selectable_label(s == sep, lang.tr(decimal_separator_label(s))).clicked() {
+                        app.run_or_alert("options.decimalSeparator", json!({"separator": s}));
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
     });
 }
 
+/// The interface name of a decimal separator choice ("Dot" / "Comma").
+fn decimal_separator_label(sep: DecimalSeparator) -> &'static str {
+    match sep {
+        DecimalSeparator::Dot => "Dot",
+        DecimalSeparator::Comma => "Comma",
+    }
+}
+
 /// The calculation mode, and iterative calculation, of the active workbook.
-fn calc_options(app: &mut SheetApp, ui: &mut Ui, lang: Language, calc: &gridcraft_engine::model::CalcSettings) {
+fn calc_options(app: &mut SheetApp, ui: &mut Ui, lang: Language, calc: &gridcraft_engine::model::CalcSettings, decimal_separator: DecimalSeparator) {
     use gridcraft_engine::model::CalcMode;
     for (mode, id, label) in [
         (CalcMode::Automatic, "automatic", "Automatic"),
@@ -268,13 +294,20 @@ fn calc_options(app: &mut SheetApp, ui: &mut Ui, lang: Language, calc: &gridcraf
         app.run_or_alert("formulas.calculationOptions", json!({"iterative": iterative}));
     }
     // Maximum Iterations and Maximum Change apply only while iteration is on, as in Excel.
-    iteration_options(app, ui, lang, calc, iterative);
+    iteration_options(app, ui, lang, calc, iterative, decimal_separator);
     // TODO: add "Set precision as displayed" here once `formulas.calculationOptions` takes
     // `precisionAsDisplayed` (PR #1366); the model already stores it.
 }
 
 /// Maximum Iterations and Maximum Change, live only while iterative calculation is on.
-fn iteration_options(app: &mut SheetApp, ui: &mut Ui, lang: Language, calc: &gridcraft_engine::model::CalcSettings, iterative: bool) {
+fn iteration_options(
+    app: &mut SheetApp,
+    ui: &mut Ui,
+    lang: Language,
+    calc: &gridcraft_engine::model::CalcSettings,
+    iterative: bool,
+    decimal_separator: DecimalSeparator,
+) {
     ui.add_enabled_ui(iterative, |ui| {
         ui.horizontal(|ui| {
             ui.add_space(24.0);
@@ -303,7 +336,7 @@ fn iteration_options(app: &mut SheetApp, ui: &mut Ui, lang: Language, calc: &gri
                     response.labelled_by(label.id);
                 }
                 if let Some(text) = committed.filter(|_| iterative) {
-                    match parse_max_change(&text, lang.formula_locale()) {
+                    match parse_max_change(&text, lang.formula_locale(decimal_separator)) {
                         Some(d) if d != calc.max_change => {
                             app.run_or_alert("formulas.calculationOptions", json!({"maxChange": d}));
                         }

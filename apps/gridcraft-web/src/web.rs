@@ -85,6 +85,7 @@ pub fn start() {
                         && (!Language::INDIAN.contains(&browser) || gridcraft_ui_egui::framework::web_covers(browser))
                     {
                         app.ui.language = browser;
+                        app.ui.decimal_separator = gridcraft_ui_egui::DecimalSeparator::default_for(browser);
                     }
                     // Preferences from an earlier visit (#1562), as the desktop app reads `ui.json`
                     // and `prefs.json`; a saved language replaces the browser's.
