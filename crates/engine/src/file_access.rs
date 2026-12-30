@@ -168,12 +168,7 @@ impl AutomationRoots {
                 Access::Write => Err(format!("automation filesystem access is not granted: write authority is absent: {path}")),
             };
         };
-        // A UNC path names a remote share: resolving it would reach the network before the root
-        // check could refuse it. A share the roots explicitly authorize stays allowed.
-        if cfg!(windows) && is_unc_path(path) && !under_unc_root(path, root) {
-            return Err(format!("automation path rejected: UNC paths outside the automation roots are not allowed: {path}"));
-        }
-        let resolved = resolve(path)?;
+        let resolved = resolve(path, root)?;
         if inside(&resolved, &root.resolved) {
             return resolved
                 .strip_prefix(&root.resolved)
@@ -347,7 +342,7 @@ fn parent_in(dir: &cap_std::fs::Dir, relative: &Path) -> std::io::Result<(cap_st
 
 /// `path` made absolute with its links followed; for a path that doesn't exist (yet), its nearest
 /// existing folder's links followed and the rest appended.
-fn resolve(path: &str) -> Result<PathBuf, String> {
+fn resolve(path: &str, root: &Root) -> Result<PathBuf, String> {
     if path.is_empty() {
         return Err("automation path rejected: path is empty".into());
     }
@@ -356,6 +351,14 @@ fn resolve(path: &str) -> Result<PathBuf, String> {
         return Err(format!("automation path rejected: reserved device names are not allowed: {path}"));
     }
     let absolute = std::path::absolute(path).map_err(|e| format!("automation path rejected: cannot resolve {path}: {e}"))?;
+    // A UNC path names a remote share: resolving it would reach the network before the root check
+    // could refuse it, so it is refused before canonicalize. The absolute spelling is the one that
+    // counts: a device path can hide a share behind a parent step
+    // (`\\.\C:\..\UNC\host\share` names `\\.\UNC\host\share` once it is absolute). A share the
+    // roots explicitly authorize stays allowed.
+    if cfg!(windows) && unc_outside_roots(&absolute.to_string_lossy(), root) {
+        return Err(format!("automation path rejected: UNC paths outside the automation roots are not allowed: {path}"));
+    }
     // The names below the nearest existing folder, last first.
     let mut missing: Vec<OsString> = vec![];
     let mut at = absolute.as_path();
@@ -430,6 +433,12 @@ fn normalized_unc(path: &str) -> String {
         }
     }
     text
+}
+
+/// Whether the path, in the spelling the file system will use, names a remote share the automation
+/// roots do not authorize.
+fn unc_outside_roots(absolute: &str, root: &Root) -> bool {
+    is_unc_path(absolute) && !under_unc_root(absolute, root)
 }
 
 /// Whether a UNC path lies under a root the operator authorized as a UNC share.
@@ -697,6 +706,28 @@ mod tests {
         assert!(!under_unc_root(r"\\server\share\allowed2\book.xlsx", &root));
         assert!(!under_unc_root(r"\\server\share\other\book.xlsx", &root));
         assert!(!under_unc_root(r"\\?\GLOBALROOT\Device\Mup\server\share\allowed\book.xlsx", &root));
+    }
+
+    /// The UNC guard reads the absolute spelling: `GetFullPathNameW` resolves a parent step out of
+    /// a device path, so `\\.\C:\..\UNC\host\share\model.json` is not a UNC path as written but
+    /// names `\\.\UNC\host\share\model.json` once made absolute. The guard must refuse that form
+    /// before canonicalize reaches the share, and keep allowing a share the roots authorize.
+    #[test]
+    fn a_device_path_hiding_a_share_is_guarded_in_its_absolute_form() {
+        let local = Root {
+            resolved: PathBuf::from("/work"),
+            shown: PathBuf::from("/work"),
+            dir: cap_std::fs::Dir::open_ambient_dir(".", cap_std::ambient_authority()).unwrap(),
+        };
+        assert!(!is_unc_path(r"\\.\C:\..\UNC\host\share\model.json"), "the raw spelling hides the share");
+        assert!(unc_outside_roots(r"\\.\UNC\host\share\model.json", &local), "the absolute spelling names it");
+        let allowed = Root {
+            resolved: PathBuf::from(r"\\server\share\allowed"),
+            shown: PathBuf::from(r"\\server\share\allowed"),
+            dir: cap_std::fs::Dir::open_ambient_dir(".", cap_std::ambient_authority()).unwrap(),
+        };
+        assert!(!unc_outside_roots(r"\\.\UNC\server\share\allowed\book.xlsx", &allowed), "an authorized share stays allowed");
+        assert!(unc_outside_roots(r"\\.\UNC\server\share\other\book.xlsx", &allowed), "another share on the server is refused");
     }
 
     #[test]

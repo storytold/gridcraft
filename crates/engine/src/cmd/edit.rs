@@ -111,7 +111,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 paste_special
             )
         },
-        cmd!(noundo "edit.clearClipboard", "Cancel Copy", [], Some("Escape"), "{}", has_doc, clear_clipboard),
+        cmd!(
+            noundo
+            "edit.clearClipboard",
+            "Cancel Copy",
+            [],
+            Some("Escape"),
+            "{keepFormatPainter?: bool (keep the format painter: only the copied cells are cancelled)}",
+            has_doc,
+            clear_clipboard
+        ),
         cmd!("edit.clearAll", "Clear All", ["Home", "Editing", "Clear"], None, "{range?}", has_doc, |s, p| clear(s, p, "all")),
         cmd!("edit.clearFormats", "Clear Formats", ["Home", "Editing", "Clear"], None, "{range?}", has_doc, |s, p| clear(s, p, "formats")),
         cmd!("edit.clearContents", "Clear Contents", ["Home", "Editing", "Clear"], Some("Delete"), "{range?}", has_doc, |s, p| clear(
@@ -231,6 +240,14 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         d.calc.rebuild(&d.wb);
         d.revision += 1;
     }
+    // A cut pending on the document named cells of the workbook the Undo just replaced: the
+    // restored cells there are not the ones it cut, so the cut is cancelled. The journal records
+    // the cancellation, so a replay drops the cut too.
+    if restored.is_some()
+        && let Some(uid) = doc_uid
+    {
+        s.cancel_pending_cut(uid);
+    }
     // The undone edit's dependencies go with it: a later export must not carry them. When the
     // Undo itself is skipped by replay, an undone edit replay applied still stays in the replayed
     // workbook, so the unsafe flag must stay set.
@@ -287,6 +304,14 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         super::extra::keep_watch_list(&now, &mut d.wb);
         d.calc.rebuild(&d.wb);
         d.revision += 1;
+    }
+    // A cut pending on the document named cells of the workbook the Redo just replaced: the
+    // redone cells there are not the ones it cut, so the cut is cancelled. The journal records
+    // the cancellation, so a replay drops the cut too.
+    if restored.is_some()
+        && let Some(uid) = doc_uid
+    {
+        s.cancel_pending_cut(uid);
     }
     // Replay applies the redone changes only when the Redo record itself is replayable, which
     // also depends on the dependencies the Redo restored (the journal's own requirements).

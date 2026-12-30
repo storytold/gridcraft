@@ -241,9 +241,13 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
     copy_impl(s, p, true)
 }
 
-pub(super) fn clear_clipboard(s: &mut Session, _: &Json) -> Result<Json> {
+pub(super) fn clear_clipboard(s: &mut Session, p: &Json) -> Result<Json> {
     s.clipboard = None;
-    s.format_painter = None;
+    // A cancellation the engine journals (a rollback or an Undo/Redo that dropped a cut) keeps
+    // the format painter; Escape ("Cancel Copy") clears both.
+    if bool_param(p, "keepFormatPainter") != Some(true) {
+        s.format_painter = None;
+    }
     ok()
 }
 

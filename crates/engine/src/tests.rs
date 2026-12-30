@@ -1482,6 +1482,62 @@ fn rolling_back_a_group_that_remapped_a_cut_cancels_the_cut() {
     assert!(s.clipboard.is_none(), "the remapped cut is cancelled with the insertion that moved it");
     assert!(s.execute("edit.paste", json!({"at": "B1"})).is_err(), "there is no stale cut to paste");
     assert_eq!([v(&s, "A2"), v(&s, "B1")], [Value::from("two"), Value::Empty], "the cut's original cell is untouched");
+    // A later text paste takes the external-text path live and in the replay: the journal records
+    // the cancellation, so the replay does not resurrect the cut the rollback dropped.
+    s.execute("edit.paste", json!({"at": "B1", "text": "two"})).unwrap();
+    assert_eq!([v(&s, "A2"), v(&s, "B1")], [Value::from("two"), Value::from("two")], "the text paste writes B1 and leaves A2");
+    let replay = replay_journal(&s);
+    assert_eq!(v(&replay, "A2"), Value::from("two"), "the replay drops the cancelled cut too");
+    assert_eq!(v(&replay, "B1"), v(&s, "B1"), "the replay takes the same text-paste path");
+}
+
+/// Undoing the insertion that moved a pending cut cancels the cut: the restored workbook holds
+/// other cells where the cut was remapped to, so a later paste must not move them.
+#[test]
+fn undoing_an_insertion_that_moved_a_cut_cancels_the_cut() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A2", "input": "two"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "three"})).unwrap();
+    s.execute("edit.cut", json!({"range": "A2"})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "1:1", "keepClipboard": true})).unwrap();
+    assert_eq!(s.clipboard.as_ref().map(|c| c.range.a1()).as_deref(), Some("A3"), "the cut follows the inserted row");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!([v(&s, "A2"), v(&s, "A3")], [Value::from("two"), Value::from("three")], "the undo restores the workbook");
+    assert!(s.clipboard.is_none(), "the cut named cells the restored workbook no longer holds");
+    assert!(s.execute("edit.paste", json!({"at": "B1"})).is_err(), "there is no stale cut to paste");
+    assert_eq!([v(&s, "A2"), v(&s, "B1")], [Value::from("two"), Value::Empty], "the cut's cell is untouched");
+    // Redo restores the inserted workbook; the cut stays cancelled.
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(s.clipboard.is_none(), "the redo does not bring the cut back");
+    assert!(s.execute("edit.paste", json!({"at": "B1"})).is_err(), "there is still no cut to paste");
+}
+
+/// Redo cancels the cut made after the Undo it re-applies: the redone workbook may hold other
+/// cells where the cut names them.
+#[test]
+fn redoing_cancels_a_cut_made_after_the_undo() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A2", "input": "two"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": 5})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.cut", json!({"range": "A2"})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::Number(5.0), "the redo restores the edit");
+    assert!(s.clipboard.is_none(), "the redo cancels the pending cut");
+    assert!(s.execute("edit.paste", json!({"at": "C1"})).is_err(), "there is no cut to paste");
+}
+
+/// Undo cancels a pending cut but leaves an ordinary copy alone: a copy carries its cells.
+#[test]
+fn undoing_keeps_an_ordinary_copy_pending() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A2", "input": "two"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": 5})).unwrap();
+    s.execute("edit.copy", json!({"range": "A2"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.clipboard.is_some(), "the copy stays pending");
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::from("two"));
 }
 
 /// The final selection Insert Cut Cells sets is a recorded step of its own: a later edit with no

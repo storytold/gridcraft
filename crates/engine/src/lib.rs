@@ -728,6 +728,11 @@ pub struct Session {
     /// Replay requirements of the copy or cut record that filled the clipboard: a paste consuming
     /// that clipboard reuses its source and inherits every requirement.
     clipboard_requires: Vec<String>,
+    /// The document whose pending cut was cancelled while the running command runs (a rollback
+    /// or an Undo/Redo replaced the workbook that named it). A failed compound command can put the
+    /// clipboard back, so the journal records the cancellation only once the outermost command
+    /// has settled (see [`Session::flush_cut_cancellation`]).
+    cut_cancelled: Option<u64>,
     /// Replay requirements carried onto every journal record a compound command's nested steps
     /// write: Insert Copied Cells' insertion, paste and source deletion share one replay unit.
     carried_journal_requires: Vec<String>,
@@ -1348,6 +1353,7 @@ impl Session {
                     // Only the `macro.debug` call itself can lose the run's place: a command nested
                     // in a step that panics is an error of that step, which the run handles.
                     macros::debug::recover(self);
+                    self.flush_cut_cancellation();
                     self.trim_history();
                     self.group_step = None;
                 }
@@ -1471,6 +1477,7 @@ impl Session {
         // The history limit applies once the outermost command has collapsed its steps, so the
         // lengths it compared stay true. Meanwhile the steps made inside it are bounded on their own.
         if self.depth == 0 {
+            self.flush_cut_cancellation();
             self.trim_history();
             self.group_step = None;
         } else if let Some(uid) = doc_uid {
@@ -1770,23 +1777,55 @@ impl Session {
         }
     }
 
+    /// Cancels a pending cut of `doc` (with its provenance): a rollback or an Undo/Redo just
+    /// replaced the workbook whose cells it named, so a later paste must not move unrelated cells.
+    /// An ordinary copy keeps its snapshot and is left as it is.
+    pub(crate) fn cancel_pending_cut(&mut self, doc: u64) {
+        if !self.clipboard.as_ref().is_some_and(|c| c.cut && c.doc_uid == doc) {
+            return;
+        }
+        self.clipboard = None;
+        self.clipboard_groups.clear();
+        self.clipboard_discarded = false;
+        self.clipboard_requires.clear();
+        self.cut_cancelled = Some(doc);
+        if self.depth == 0 {
+            self.flush_cut_cancellation();
+        }
+    }
+
+    /// Journals a cancelled cut once the outermost command has settled: the record clears the
+    /// clipboard only (the format painter stays), so a replay drops the cut the live session
+    /// dropped. Nothing is recorded when the clipboard came back (a failed compound command puts
+    /// the cut it saved back) or while a preview runs (a dry run journals nothing).
+    fn flush_cut_cancellation(&mut self) {
+        let Some(doc) = self.cut_cancelled.take() else { return };
+        if self.clipboard.as_ref().is_some_and(|c| c.cut && c.doc_uid == doc) {
+            return;
+        }
+        if self.journal_paused > 0 {
+            return;
+        }
+        let params = json!({"keepFormatPainter": true});
+        let (journal_params, requires) = self.journal_entry("edit.clearClipboard", &params);
+        self.push_journal("edit.clearClipboard", journal_params, requires, doc, Vec::new());
+    }
+
     /// Ends an undo group by putting back the workbook, selection, undo and redo history as they
     /// were when it began.
     pub fn group_rollback(&mut self, token: GroupToken) -> Result<()> {
         let g = self.take_group(&token)?;
+        // A kept cut that an insertion remapped in this group names cells the rollback is about
+        // to put back somewhere else; cancel it rather than let a later paste move unrelated
+        // cells. The cancellation is journaled too, so a replay drops the cut as the live session
+        // did (a failed compound command that puts the clipboard back records nothing).
+        if g.remapped_cut {
+            self.cancel_pending_cut(g.doc);
+        }
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
         if !Arc::ptr_eq(&d.wb, &g.wb) {
             d.wb = g.wb;
             d.calc.rebuild(&d.wb);
-        }
-        // A kept cut that an insertion remapped in this group names cells the rollback just put
-        // back somewhere else; cancel it rather than let a later paste move unrelated cells. An
-        // ordinary copy keeps its snapshot and is left as it is.
-        if g.remapped_cut && self.clipboard.as_ref().is_some_and(|c| c.cut && c.doc_uid == g.doc) {
-            self.clipboard = None;
-            self.clipboard_groups.clear();
-            self.clipboard_discarded = false;
-            self.clipboard_requires.clear();
         }
         d.selection = g.selection;
         d.undo.truncate(g.start);
