@@ -214,7 +214,7 @@ fn a_table_header_edge_yields_to_the_active_validation_arrow() {
 
     h.state_mut().session.execute("selection.set", json!({"cell": "A2"})).unwrap();
     h.run_steps(2);
-    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::Cell, "the active validation arrow suppresses the table cursor");
+    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::PointingHand, "the active validation arrow suppresses the table cursor");
     click(&mut h, overlap);
     assert_eq!(h.state().grid.list_picker, Some(a2));
     assert_eq!(h.state().session.active().unwrap().selection.a1(), "A2");

@@ -153,6 +153,25 @@ fn tall_cell_dropdown_stays_inside_and_centred() {
 }
 
 #[test]
+fn former_validation_arrow_click_points_in_a_formula_bar_edit() {
+    let mut h = harness_with_row_height(160.0);
+    let (arrow, cell) = arrow_and_cell(&h);
+    let former_arrow_center = arrow.center();
+    assert!(cell.contains(former_arrow_center), "the recorded arrow centre lies inside B2: {former_arrow_center:?} in {cell:?}");
+
+    h.state_mut().begin_edit(Some("=".into()), true);
+    h.run_steps(2);
+    assert!(h.state().editor.as_ref().is_some_and(|ed| ed.can_point()), "the formula-bar edit is in point mode");
+
+    click_at(&mut h, former_arrow_center);
+
+    let editor = h.state().editor.as_ref().expect("the formula-bar edit is still open");
+    assert_eq!(editor.text, "=B2", "the former arrow centre points at B2 instead of opening the list");
+    assert_eq!(editor.point_cell, CellRef::parse("B2"), "the pointed cell is B2");
+    assert!(h.state().grid.list_picker.is_none(), "the validation list stays closed while editing");
+}
+
+#[test]
 fn merged_cell_dropdown_keeps_the_prior_rectangle() {
     let mut h = harness_with_row_height(160.0);
     h.state_mut().session.execute("home.mergeCells", json!({"range": "B2:C3"})).unwrap();

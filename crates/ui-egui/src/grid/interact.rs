@@ -633,6 +633,7 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
     // Data validation list arrow next to the active cell.
     if let Some(r) = validation_arrow(sh, geo, sel.active)
         && r.contains(p)
+        && app.editor.is_none()
     {
         app.grid.list_picker = Some(sel.active);
         return;
