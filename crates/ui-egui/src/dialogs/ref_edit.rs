@@ -14,9 +14,9 @@ use super::{Dialog, Field, Icon, Json, SheetApp, json, theme, vec2};
 pub(super) struct RefBoxes {
     /// The reference box that grid selections are written into.
     pub(super) target: Option<String>,
-    /// The selection last written into the target (or present when picking began); only a
+    /// The areas selected when the target was last written (or when picking began); only a
     /// different selection replaces what the box holds.
-    seen: String,
+    seen: Vec<RangeRef>,
     /// The sheet shown when `seen` was taken: changing sheets only refreshes `seen`, since the
     /// other sheet's own selection is not a pick.
     seen_sheet: (String, u64),
@@ -334,8 +334,13 @@ pub(super) fn begin_pick(app: &SheetApp, d: &mut Dialog, key: &str) {
     d.refs.refocus = false;
     // Focusing the box keeps its text: only a press after this one picks.
     d.refs.pressed = false;
-    d.refs.seen = selection_ref(app, d, key);
+    d.refs.seen = selected_areas(app);
     d.refs.seen_sheet = active_sheet_key(app);
+}
+
+/// The areas selected on the sheet shown.
+fn selected_areas(app: &SheetApp) -> Vec<RangeRef> {
+    app.session.active().map(|doc| doc.selection.ranges.clone()).unwrap_or_default()
 }
 
 /// The shown sheet's name and unique id: a sheet that was given the name of another is still not it.
@@ -407,18 +412,18 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
         if r.gained_focus() {
             begin_pick(app, d, key);
         } else if d.refs.target.as_deref() == Some(key) {
-            let sel = selection_ref(app, d, key);
+            let selected = selected_areas(app);
             let sheet = active_sheet_key(app);
             let pressed = std::mem::take(&mut d.refs.pressed);
             if sheet != d.refs.seen_sheet && !pressed {
                 // Another sheet was shown: its selection is where that sheet was left, not a pick.
-                d.refs.seen = sel;
+                d.refs.seen = selected;
                 d.refs.seen_sheet = sheet;
-            } else if pressed || sel != d.refs.seen {
+            } else if pressed || selected != d.refs.seen {
                 // The person selected on the grid, even the cell already selected: the selection
                 // becomes the reference.
-                s = sel.clone();
-                d.refs.seen = sel;
+                s = selection_ref(app, d, key);
+                d.refs.seen = selected;
                 d.refs.seen_sheet = sheet;
                 d.refs.refocus = true;
             }

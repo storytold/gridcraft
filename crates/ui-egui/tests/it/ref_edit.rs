@@ -2839,6 +2839,22 @@ fn create_sparklines_takes_the_first_cell_picked_as_its_location() {
     assert_eq!(sparklines(&h).into_iter().map(|(cell, _)| cell).collect::<Vec<_>>(), ["D8"]);
 }
 
+#[test]
+fn extending_the_selection_picks_the_location_again() {
+    let mut s = workbook();
+    s.execute("selection.set", json!({"range": "B2:E2"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("sparkline", json!({"type": "line"}));
+    h.run_steps(4);
+    click_button(&mut h, "Collapse dialog", 1);
+    h.state_mut().dialog.as_mut().unwrap().values.insert("location".into(), json!("F2"));
+    h.run_steps(3);
+    assert_eq!(field(&h, "location"), "F2", "nothing was selected since");
+    key(&mut h, Key::ArrowRight, Modifiers::SHIFT);
+    assert_eq!(selection(&h).1, "B2:F2");
+    assert_eq!(field(&h, "location"), "$B$2");
+}
+
 /// The sparklines of the sheet shown, as (cell, data range).
 fn sparklines(h: &H) -> Vec<(String, String)> {
     let sheet = h.state().session.active().unwrap().wb.active().unwrap();
