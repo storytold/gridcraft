@@ -326,10 +326,7 @@ fn spend(budget: &mut u64, cost: u64) -> Result<(), Outcome> {
     Ok(())
 }
 
-/// `scale` is per normalized row the size of the cell value its coefficients were differenced from
-/// (the larger of the cell's value at the start point and the right side as given and as
-/// normalized; a bound row has only its right side).
-fn phase_one(tableau: &mut Tableau, check: &Feasible, scale: &[f64], budget: &mut u64) -> Result<(), Outcome> {
+fn phase_one(tableau: &mut Tableau, check: &Feasible, unit: &[usize], fine: Fine, budget: &mut u64) -> Result<(), Outcome> {
     if tableau.artificial_cols == 0 {
         return Ok(());
     }
@@ -346,18 +343,15 @@ fn phase_one(tableau: &mut Tableau, check: &Feasible, scale: &[f64], budget: &mu
             }
         }
     }
-    // The input rows and each one's unit column, to tell a later tableau entry from rounding.
-    let (input, unit) = (tableau.rows.clone(), tableau.basis.clone());
     let all = vec![true; tableau.width];
-    if matches!(simplex(&mut tableau.rows, &mut tableau.basis, &mut objective, &all, None, budget), Step::Limit) {
+    if matches!(simplex(&mut tableau.rows, &mut tableau.basis, &mut objective, &all, Pass::PhaseOne, budget), Step::Limit) {
         return Err(Outcome::Limit);
     }
     // A point that breaks a row may only lack a pivot below `EPS`: the improvement is `1e-10` where
     // a variable is large. Pivot on those that are more than rounding (a ratio test keeps every
     // value non-negative), then judge the point.
     if check.violates(&basic_point(tableau)) {
-        let fine = |row: &[f64], j: usize| !is_rounding(row, &input, &unit, scale, j);
-        if matches!(simplex(&mut tableau.rows, &mut tableau.basis, &mut objective, &all, Some(&fine), budget), Step::Limit) {
+        if matches!(simplex(&mut tableau.rows, &mut tableau.basis, &mut objective, &all, Pass::Retry(fine), budget), Step::Limit) {
             return Err(Outcome::Limit);
         }
         if check.violates(&basic_point(tableau)) {
@@ -392,7 +386,7 @@ fn phase_one(tableau: &mut Tableau, check: &Feasible, scale: &[f64], budget: &mu
             } else if v.abs() > ROW_NOISE {
                 // Telling it from rounding sums over the rows.
                 spend(budget, rows + 1)?;
-                if !is_rounding(row, &input, &unit, scale, c) {
+                if fine(row, c) {
                     closers.push((c, v.abs()));
                 }
             }
@@ -495,13 +489,16 @@ fn pivoted_point(tableau: &Tableau, r: usize, j: usize) -> Vec<f64> {
 /// input row `k`'s unit column. An input coefficient is a difference of two cell values, so it
 /// carries an error of a few units in the last place of that row's value, `scale_k`, however small
 /// the coefficient is; that error is added to the terms before `TERM_TOL` is applied.
-fn is_rounding(row: &[f64], input: &[Vec<f64>], unit: &[usize], scale: &[f64], j: usize) -> bool {
-    let mut terms = 0.0;
-    for ((&u, from), s) in unit.iter().zip(input).zip(scale) {
+fn is_rounding(row: &[f64], input: &[LpRow], unit: &[usize], scale: &[f64], j: usize) -> bool {
+    let Some(value) = row.get(j) else { return true };
+    // The normalized rows already hold all decision columns. Every other column starts as a
+    // signed unit vector, so its one contributing term has magnitude |value|. No tableau copy.
+    let mut terms = if input.first().is_some_and(|r| j < r.0.len()) { 0.0 } else { value.abs() };
+    for ((&u, (from, _, _)), s) in unit.iter().zip(input).zip(scale) {
         let m = row.get(u).copied().unwrap_or(0.0).abs();
         terms += m * from.get(j).copied().unwrap_or(0.0).abs() + m * s;
     }
-    row.get(j).is_none_or(|v| v.abs() <= TERM_TOL * terms)
+    value.abs() <= TERM_TOL * terms
 }
 
 /// The values of the decision columns at the tableau's current basis.
@@ -645,13 +642,22 @@ enum Step {
 /// Whether a tableau entry of `ROW_NOISE` to `EPS` is more than rounding, given its row and column.
 type Fine<'a> = &'a dyn Fn(&[f64], usize) -> bool;
 
-/// Minimises with the reduced costs in `obj` (last entry: −objective). Columns not `allowed`
-/// never enter. With `fine`, a reduced cost or a pivot entry down to `ROW_NOISE` counts when it is
-/// more than rounding, and a column with no such pivot is skipped, not called unbounded.
-fn simplex(t: &mut [Vec<f64>], basis: &mut [usize], obj: &mut [f64], allowed: &[bool], fine: Option<Fine>, budget: &mut u64) -> Step {
+enum Pass<'a> {
+    PhaseOne,
+    Retry(Fine<'a>),
+    PhaseTwo(Fine<'a>),
+}
+
+/// Both the Phase I retry and Phase II must respect small pivots in the ratio test. Only the
+/// retry also admits smaller reduced costs and skips columns without a leaving row.
+fn simplex(t: &mut [Vec<f64>], basis: &mut [usize], obj: &mut [f64], allowed: &[bool], pass: Pass, budget: &mut u64) -> Step {
     let n = obj.len().saturating_sub(1);
     let cost = (t.len() as u64 + 1).saturating_mul(n as u64 + 1).max(1);
-    let floor = if fine.is_some() { ROW_NOISE } else { EPS };
+    let (floor, fine) = match pass {
+        Pass::PhaseOne => (EPS, None),
+        Pass::Retry(f) => (ROW_NOISE, Some(f)),
+        Pass::PhaseTwo(f) => (EPS, Some(f)),
+    };
     let mut skipped = vec![false; n];
     let mut stalled = 0u32;
     loop {
@@ -692,7 +698,7 @@ fn simplex(t: &mut [Vec<f64>], basis: &mut [usize], obj: &mut [f64], allowed: &[
             }
         }
         let Some((r, ratio)) = leave else {
-            if fine.is_some() {
+            if matches!(pass, Pass::Retry(_)) {
                 if let Some(slot) = skipped.get_mut(j) {
                     *slot = true;
                 }
@@ -748,7 +754,8 @@ pub(super) fn solve_lp_tableau(
         })
         .collect();
     let check = Feasible { rows, cell_size, cols: &cols, offset: &offset, carried: linked_offsets(rows, &offset), caps };
-    if let Err(outcome) = phase_one(&mut tableau, &check, &scale, budget) {
+    let fine = |row: &[f64], j: usize| !is_rounding(row, &normalized, &ident, &scale, j);
+    if let Err(outcome) = phase_one(&mut tableau, &check, &ident, &fine, budget) {
         return (outcome, None);
     }
     let Tableau { rows: mut t, mut basis, width, decision_cols: ny, slack_cols: n_slack, .. } = tableau;
@@ -770,7 +777,7 @@ pub(super) fn solve_lp_tableau(
         }
     }
     let allowed: Vec<bool> = (0..width).map(|j| !is_art(j)).collect();
-    let step = simplex(&mut t, &mut basis, &mut obj, &allowed, None, budget);
+    let step = simplex(&mut t, &mut basis, &mut obj, &allowed, Pass::PhaseTwo(&fine), budget);
     if matches!(step, Step::Limit) {
         return (Outcome::Limit, None);
     }
