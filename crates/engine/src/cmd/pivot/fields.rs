@@ -1,8 +1,8 @@
 use super::create::pivot_json;
 use super::params::{area_param, func_param, position_param, show_as_param};
 use super::{
-    Json, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotShowAs, PivotTable, PivotValue, Result, Session, Workbook, bad,
-    bool_param, edit, find_pivot, json, ok, other, pv, str_param, u32_param,
+    EngineError, Json, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotShowAs, PivotTable, PivotValue, Result, Session,
+    Workbook, bad, bool_param, edit, find_pivot, json, ok, other, pv, str_param, u32_param,
 };
 
 // ---------------------------------------------------------------- layout editing (pure)
@@ -275,9 +275,23 @@ pub(super) fn update(s: &mut Session, p: &Json, f: impl FnOnce(&mut PivotTable, 
 /// toggle, and lists the fields of the PivotTable at the active cell (or `pivot`).
 pub(super) fn field_list(s: &mut Session, p: &Json) -> Result<Json> {
     let on = bool_param(p, "on").unwrap_or(s.field_list_hidden);
+    // Unnamed, it acts on the report at the active cell, where the pane shows: not on another
+    // report of the sheet, as pivot.fields falls back to.
+    let target = if p.get("pivot").is_some_and(|v| !v.is_null()) {
+        p.clone()
+    } else {
+        let d = s.doc()?;
+        let at = d.selection.active;
+        let id =
+            d.wb.active().and_then(|sh| sh.pivots.iter().find(|pt| pt.last_range.is_some_and(|r| r.contains(at)) || pt.anchor == at)).map(|pt| pt.id);
+        match id {
+            Some(id) => json!({"pivot": id}),
+            None => return Err(EngineError::Disabled("pivot".into(), "select a cell in a PivotTable (or pass `pivot`)".into())),
+        }
+    };
     // With no PivotTable there (at the active cell, or named) it is an error, as it was when this
     // command only listed the fields, and the pane stays as it was.
-    let mut out = fields(s, p)?;
+    let mut out = fields(s, &target)?;
     s.field_list_hidden = !on;
     if let Some(m) = out.as_object_mut() {
         m.insert("on".into(), json!(on));
