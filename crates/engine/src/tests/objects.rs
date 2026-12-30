@@ -603,3 +603,22 @@ fn chart_lifetime_advances_on_replacement_and_series_rebuild() {
     let swapped = s.doc_mut().unwrap().chart_lifetime(0, id);
     assert_ne!(swapped.generation, replaced.generation, "a macro replacing the chart advances the lifetime");
 }
+
+#[test]
+fn chart_lifetime_follows_a_moved_sheet_and_ignores_display_edits() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    let life = s.doc_mut().unwrap().chart_lifetime(0, id);
+    // Smoothing and trendlines change how the same series is drawn, not which series is plotted.
+    s.execute("chart.addElement", json!({"chart": id, "element": "smooth", "on": true})).unwrap();
+    s.execute("chart.addElement", json!({"chart": id, "element": "trendline", "type": "linear"})).unwrap();
+    assert_eq!(s.doc_mut().unwrap().chart_lifetime(0, id), life, "a display edit keeps the series lifetime");
+    // Inserting a sheet before it and moving it keep the chart's lifetime with its sheet.
+    s.execute("home.insertSheet", json!({"name": "Extra", "before": 0})).unwrap();
+    assert_eq!(s.doc_mut().unwrap().chart_lifetime(1, id), life, "inserting a sheet before the chart's sheet keeps its lifetime");
+    s.execute("sheet.move", json!({"sheet": 1, "to": 0})).unwrap();
+    assert_eq!(s.doc_mut().unwrap().chart_lifetime(0, id), life, "moving the chart's sheet keeps its lifetime");
+}

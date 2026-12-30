@@ -2306,7 +2306,9 @@ enum PictureTarget {
 #[derive(Clone)]
 struct PendingPicture {
     wb: u64,
-    sheet: usize,
+    /// The target sheet's stable identity: its index is resolved from this when the result
+    /// arrives, so inserting or moving a sheet before the chart's sheet keeps the pick on it.
+    sheet_uid: u64,
     window: u64,
     chart: u32,
     /// The chart's lifetime when the pick started: a replacement reusing the id (inserted by a
@@ -2404,6 +2406,12 @@ fn picture_target_format(
     Some(format)
 }
 
+/// The sheet a pending pick targets, resolved by its stable uid; `None` when that sheet was
+/// deleted from the workbook.
+fn pending_pick_sheet(wb: &gridcraft_engine::model::Workbook, pick: &PendingPicture) -> Option<usize> {
+    wb.sheets.iter().position(|sheet| sheet.uid.get() == pick.sheet_uid)
+}
+
 /// Whether a pending pick still belongs to the chart and series it started on: the chart's
 /// lifetime generation must match, and a series target's series list must be both unchanged and
 /// the same series lifetime (a delete followed by a rebuild restores the same name and range).
@@ -2439,15 +2447,19 @@ fn poll_picture_picks(app: &mut SheetApp, ctx: &egui::Context) {
             keep.push(pick);
             continue;
         };
-        let active = app.session.active().map(|d| (d.uid, d.wb.active_sheet()));
-        if active != Some((pick.wb, pick.sheet)) {
+        let Some(doc) = app.session.active().filter(|d| d.uid == pick.wb) else {
+            pick.arrived = Some((fill, name));
+            keep.push(pick);
+            continue;
+        };
+        let Some(sheet) = pending_pick_sheet(&doc.wb, &pick) else { continue };
+        if doc.wb.active_sheet() != sheet {
             pick.arrived = Some((fill, name));
             keep.push(pick);
             continue;
         }
-        let lifetime = app.session.active_mut().map(|d| d.chart_lifetime(pick.sheet, pick.chart)).unwrap_or_default();
-        let Some(chart) = app.session.active().and_then(|d| d.wb.sheet(pick.sheet)).and_then(|sh| sh.charts.iter().find(|c| c.id == pick.chart))
-        else {
+        let lifetime = app.session.active_mut().map(|d| d.chart_lifetime(sheet, pick.chart)).unwrap_or_default();
+        let Some(chart) = app.session.active().and_then(|d| d.wb.sheet(sheet)).and_then(|sh| sh.charts.iter().find(|c| c.id == pick.chart)) else {
             continue;
         };
         if !picture_pick_still_valid(&pick, &crate::chartview::series_identity(chart), lifetime) {
@@ -2563,6 +2575,7 @@ fn chart_picture_controls(app: &mut SheetApp, ui: &mut Ui, slot: &PictureSlot, f
             let inbox = crate::Inbox::default();
             start(inbox.clone());
             let sheet = app.session.active().map(|d| d.wb.active_sheet()).unwrap_or(0);
+            let sheet_uid = app.session.active().and_then(|d| d.wb.sheet(sheet)).map(|sh| sh.uid.get()).unwrap_or_default();
             let chart_lifetime = app.session.active_mut().map(|d| d.chart_lifetime(sheet, slot.chart)).unwrap_or_default();
             let series_identity = matches!(slot.target, PictureTarget::Series(_))
                 .then(|| {
@@ -2577,7 +2590,7 @@ fn chart_picture_controls(app: &mut SheetApp, ui: &mut Ui, slot: &PictureSlot, f
             pending_pictures.retain(|pick| !(pick.wb == wb && pick.window == window && pick.chart == slot.chart && pick.target == slot.target));
             pending_pictures.push(PendingPicture {
                 wb,
-                sheet,
+                sheet_uid,
                 window,
                 chart: slot.chart,
                 chart_lifetime,
@@ -3254,7 +3267,7 @@ fn chart_number_f32_default(ui: &mut Ui, label: &str, value: &mut Option<f32>, d
 #[cfg(test)]
 mod chart_picture_tests {
     use super::*;
-    use gridcraft_engine::model::{ChartDataLabels, ChartFormat, ChartPointLabels, ChartSeriesFormat, ChartSurface};
+    use gridcraft_engine::model::{ChartDataLabels, ChartFormat, ChartPointLabels, ChartSurface};
 
     fn identity(name: &str) -> crate::chartview::ChartSeriesIdentity {
         crate::chartview::ChartSeriesIdentity { name: Some(name.to_string()), values: format!("Sheet1!${name}$1:${name}$3"), categories: None }
@@ -3263,7 +3276,7 @@ mod chart_picture_tests {
     fn pick(target: PictureTarget, series: Option<Vec<crate::chartview::ChartSeriesIdentity>>, lifetime: ChartLifetime) -> PendingPicture {
         PendingPicture {
             wb: 1,
-            sheet: 0,
+            sheet_uid: 0,
             window: 2,
             chart: 7,
             chart_lifetime: lifetime,
@@ -3300,6 +3313,21 @@ mod chart_picture_tests {
             "a replacement reusing the chart id rejects the result"
         );
         assert!(picture_pick_still_valid(&pending, &[], ChartLifetime { generation: 3, series: 0 }), "the same chart lifetime keeps the result");
+    }
+
+    #[test]
+    fn a_pending_pick_follows_its_sheet_when_a_sheet_is_inserted_before_it() {
+        use gridcraft_engine::model::{Sheet, Workbook};
+        let chart_sheet = std::sync::Arc::new(Sheet::new("Chart"));
+        let mut wb = Workbook::new();
+        wb.sheets = vec![std::sync::Arc::new(Sheet::new("Data")), chart_sheet.clone()];
+        let pending = pick(PictureTarget::ChartArea, None, ChartLifetime { generation: 1, series: 0 });
+        let pending = PendingPicture { sheet_uid: chart_sheet.uid.get(), ..pending };
+        assert_eq!(pending_pick_sheet(&wb, &pending), Some(1), "the pick resolves its sheet at its current index");
+        wb.sheets.insert(0, std::sync::Arc::new(Sheet::new("Inserted")));
+        assert_eq!(pending_pick_sheet(&wb, &pending), Some(2), "inserting a sheet before it moves the pick's sheet, not the pick");
+        wb.sheets.retain(|sheet| sheet.uid.get() != chart_sheet.uid.get());
+        assert_eq!(pending_pick_sheet(&wb, &pending), None, "a deleted sheet drops the pick");
     }
 
     #[test]

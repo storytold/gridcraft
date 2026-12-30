@@ -256,35 +256,46 @@ struct ChartCheckpoint {
     saved: Option<ChartLifetimes>,
 }
 
-/// Every chart lifetime of one open workbook, keyed by `(sheet index, chart id)`, advanced across
-/// workbook changes (insertion, deletion, macros, undo/redo) by [`Session::execute`].
+/// Every chart lifetime of one open workbook, keyed by `(sheet uid, chart id)`, advanced across
+/// workbook changes (insertion, deletion, moves, macros, undo/redo) by [`Session::execute`]. The
+/// sheet's stable identity keeps a chart's lifetime when its sheet is moved.
 #[derive(Clone, Debug, Default)]
 struct ChartLifetimes {
-    entries: std::collections::HashMap<(usize, u32), ChartLifetime>,
+    entries: std::collections::HashMap<(u64, u32), ChartLifetime>,
     next_generation: u64,
     next_series: u64,
 }
 
+/// Whether a chart's series list changed structurally: a series added, deleted or rebound to other
+/// data. Display-only edits (smoothing, trendlines, colour) keep the series lifetime.
+fn series_structure_changed(before: &[gridcraft_model::Series], after: &[gridcraft_model::Series]) -> bool {
+    before.len() != after.len()
+        || before
+            .iter()
+            .zip(after)
+            .any(|(a, b)| (&a.name, &a.categories, &a.values, &a.bubble_sizes) != (&b.name, &b.categories, &b.values, &b.bubble_sizes))
+}
+
 impl ChartLifetimes {
-    fn get(&mut self, sheet: usize, id: u32) -> ChartLifetime {
-        if let Some(&life) = self.entries.get(&(sheet, id)) {
+    fn get(&mut self, sheet_uid: u64, id: u32) -> ChartLifetime {
+        if let Some(&life) = self.entries.get(&(sheet_uid, id)) {
             return life;
         }
         self.next_generation = self.next_generation.wrapping_add(1);
         let life = ChartLifetime { generation: self.next_generation, series: 0 };
-        self.entries.insert((sheet, id), life);
+        self.entries.insert((sheet_uid, id), life);
         life
     }
 
-    /// Advances the lifetimes across a workbook change `before` → `after`: a chart at a slot that
-    /// held one before keeps its generation (a fresh one otherwise), and a chart whose series list
-    /// changed gets a fresh series lifetime. Charts no longer present are dropped.
+    /// Advances the lifetimes across a workbook change `before` → `after`: a chart on a sheet that
+    /// held it before keeps its generation (a fresh one otherwise), and a chart whose series list
+    /// changed structurally gets a fresh series lifetime. Charts no longer present are dropped.
     fn sync(&mut self, before: &Workbook, after: &Workbook) {
         let mut entries = std::collections::HashMap::with_capacity(self.entries.len());
-        for (si, sheet) in after.sheets.iter().enumerate() {
-            let previous = before.sheet(si);
+        for sheet in &after.sheets {
+            let previous = before.sheets.iter().find(|sh| sh.uid.get() == sheet.uid.get());
             for chart in &sheet.charts {
-                let key = (si, chart.id);
+                let key = (sheet.uid.get(), chart.id);
                 let old_chart = previous.and_then(|sh| sh.charts.iter().find(|c| c.id == chart.id));
                 let mut life = match (self.entries.get(&key).copied(), old_chart) {
                     (Some(life), Some(_)) => life,
@@ -293,7 +304,7 @@ impl ChartLifetimes {
                         ChartLifetime { generation: self.next_generation, series: 0 }
                     }
                 };
-                if old_chart.is_some_and(|old_chart| old_chart.series != chart.series) {
+                if old_chart.is_some_and(|old_chart| series_structure_changed(&old_chart.series, &chart.series)) {
                     self.next_series = self.next_series.wrapping_add(1);
                     life.series = self.next_series;
                 }
@@ -448,10 +459,12 @@ impl DocState {
             chart_lifetimes: ChartLifetimes::default(),
         }
     }
-    /// The lifetime of chart `id` on sheet `sheet`, recorded on first read: a pending picture pick
-    /// captures it and compares it later to reject a replaced chart or a rebuilt series.
+    /// The lifetime of chart `id` on the sheet at index `sheet`, recorded on first read: a pending
+    /// picture pick captures it and compares it later to reject a replaced chart or a rebuilt
+    /// series. The lifetime follows the sheet's stable identity, so moving the sheet keeps it.
     pub fn chart_lifetime(&mut self, sheet: usize, id: u32) -> ChartLifetime {
-        self.chart_lifetimes.get(sheet, id)
+        let sheet_uid = self.wb.sheet(sheet).map(|sh| sh.uid.get());
+        sheet_uid.map(|uid| self.chart_lifetimes.get(uid, id)).unwrap_or_default()
     }
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)
