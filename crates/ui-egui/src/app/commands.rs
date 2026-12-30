@@ -154,6 +154,19 @@ impl SheetApp {
     }
 
     pub fn run_or_alert(&mut self, id: &str, params: Json) {
+        // Only menu and keyboard invocations infer boundaries. Pointer moves already supply them.
+        let params = if id == "pageLayout.movePageBreak" && params.as_object().is_some_and(|p| p.is_empty()) {
+            let Some(args) = crate::page_breaks::selection_move(self) else {
+                let hint = self
+                    .ui
+                    .language
+                    .tr("Select the first cell after a page break, then use Shift+Arrow to select its new position along one row or column.");
+                return self.alert(hint.to_string());
+            };
+            args
+        } else {
+            params
+        };
         // A menu/shortcut opens the settings first; the Print page's button submits explicitly.
         if id == "file.print" {
             if self.services.print_native.is_some() {

@@ -76,12 +76,16 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     for sequence in keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["pageLayout.breaks"]) {
         keytip(app, ui, sequence, br.rect.center_bottom());
     }
+    if let Some(sequence) = keytip_table::item_letter(app.keytips.prefix().unwrap_or_default(), "pageLayout.movePageBreak") {
+        keytip(app, ui, sequence, br.rect.center_bottom());
+    }
     egui::Popup::menu(&br).show(|ui| {
         menu_items(
             app,
             ui,
             &[
                 ("Insert Page Break", "pageLayout.breaks", json!({"insert": true})),
+                ("Move Page Break", "pageLayout.movePageBreak", json!({})),
                 ("Remove Page Break", "pageLayout.breaks", json!({"remove": true})),
                 ("Reset All Page Breaks", "pageLayout.breaks", json!({"reset": true})),
             ],
