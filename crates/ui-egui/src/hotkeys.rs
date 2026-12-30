@@ -392,6 +392,8 @@ fn validate_saved(map: &mut BTreeMap<String, String>, mac: bool) {
 pub(crate) fn update_binding(app: &mut SheetApp, action: &str, params: &Json) -> Result<Json, String> {
     let id = params.get("command").and_then(Json::as_str).ok_or("Missing command")?;
     let map = &mut app.ui.command_hotkeys;
+    // Control requests can arrive before the first frame publishes saved shortcuts.
+    validate_saved(map, app.mac_shortcuts);
     match action {
         "ui.assignHotkey" => {
             let chord = params.get("chord").and_then(Json::as_str).ok_or("Missing chord")?;
@@ -634,6 +636,22 @@ mod tests {
             assert_eq!(crate::keymap::shortcut_command(&shortcut), Some(id), "{text}");
             assert!(gridcraft_engine::find_command(id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn commands_before_first_publish_use_validated_bindings() {
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        for id in ["home.bold", "home.underline"] {
+            app.ui.command_hotkeys.insert(id.to_string(), "F13".to_string());
+        }
+
+        // Dropping the duplicate F13 bindings gives Bold its default shortcut back.
+        let conflict = app.run("ui.assignHotkey", serde_json::json!({"command": "home.italic", "chord": "Cmd+B"})).unwrap_err();
+        assert!(conflict.contains("Bold"), "{conflict}");
+        app.run("ui.assignHotkey", serde_json::json!({"command": "home.italic", "chord": "F13"})).unwrap();
+        publish(&ctx, &mut app);
+        assert_eq!(matched(&ctx, Key::F13, None, Modifiers::NONE), Some("home.italic"));
     }
 
     #[test]
