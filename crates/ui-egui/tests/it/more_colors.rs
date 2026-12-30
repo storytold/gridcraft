@@ -205,6 +205,33 @@ fn fill_color_tabs_through_swatches_to_more_colors_and_enter_opens_more_colors_r
 }
 
 #[test]
+fn a_swatch_arrow_continues_from_tab_focus() {
+    let mut h = harness();
+    open_fill_palette(&mut h);
+    press(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(h.get_by_label("No Fill").is_focused());
+    for _ in 0..14 {
+        press(&mut h, Key::Tab, Modifiers::NONE);
+    }
+    let focused = |h: &Harness| h.ctx.memory(|m| m.focused()).expect("focused swatch");
+    let start = focused(&h);
+    press(&mut h, Key::Tab, Modifiers::NONE);
+    let right = focused(&h);
+    press(&mut h, Key::Tab, Modifiers::NONE);
+    let after = focused(&h);
+    assert_ne!(start, right);
+    assert_ne!(right, after);
+    for _ in 0..2 {
+        press(&mut h, Key::Tab, Modifiers::SHIFT);
+    }
+    assert_eq!(focused(&h), start);
+    press(&mut h, Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(focused(&h), right);
+    press(&mut h, Key::Tab, Modifiers::NONE);
+    assert_eq!(focused(&h), after);
+}
+
+#[test]
 fn conditional_formatting_arrows_walk_submenus_and_stay_inside_open_submenu() {
     use egui::accesskit::Role;
     let mut h = harness();
