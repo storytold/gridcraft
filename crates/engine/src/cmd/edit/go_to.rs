@@ -1,5 +1,5 @@
 use super::selection::{select_region, selection_set};
-use super::{CellRef, EngineError, Json, RangeRef, Result, Session, bad, bool_param, coalesce, json, split_sheet, str_param};
+use super::{CellRef, EngineError, Json, RangeRef, Result, Session, Value, bad, bool_param, coalesce, json, split_sheet, str_param};
 
 /// How many references the Go To dialog keeps for going back to.
 pub(super) const GO_TO_RECENT: usize = 10;
@@ -17,13 +17,15 @@ pub(in super::super) fn go_to(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let Some(reference) = str_param(p, "reference").or_else(|| str_param(p, "range")) else { return Err(bad("edit.goTo", "missing `reference`")) };
     let d = s.doc()?;
+    let active_sheet = d.wb.active_sheet();
     let mut names = Resolver::new(&d.wb);
     let mut target: Option<usize> = None;
     let mut areas: Vec<RangeRef> = Vec::new();
     let mut named = false;
+    let mut qualified_sheet = false;
     for part in reference_parts(reference) {
         let mut found = Vec::new();
-        let Some((sheet, _, by_name)) = names.target(d.wb.active_sheet(), part, 0, Some(&mut found)) else {
+        let Some((sheet, _, by_name)) = names.target(active_sheet, part, 0, Some(&mut found)) else {
             return Err(EngineError::Other("Reference isn't valid.".into()));
         };
         // One selection holds the areas of one sheet.
@@ -32,6 +34,7 @@ pub(in super::super) fn go_to(s: &mut Session, p: &Json) -> Result<Json> {
         }
         target = Some(sheet);
         named |= by_name;
+        qualified_sheet = qualified_sheet || split_sheet(part).0.is_some();
         areas.extend(found);
         if areas.len() > GO_TO_MAX_AREAS {
             return Err(EngineError::Other(format!("Go To selects at most {GO_TO_MAX_AREAS} areas.")));
@@ -39,7 +42,11 @@ pub(in super::super) fn go_to(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let Some(sheet) = target else { return Err(EngineError::Other("Reference isn't valid.".into())) };
     let range = areas.iter().map(RangeRef::a1).collect::<Vec<_>>().join(",");
-    let out = selection_set(s, &json!({"sheet": sheet, "range": range}))?;
+    let mut selection = json!({"range": range});
+    if qualified_sheet || sheet != active_sheet {
+        selection["sheet"] = json!(sheet);
+    }
+    let out = selection_set(s, &selection)?;
     if bool_param(p, "record") == Some(true) && !named {
         let d = s.doc_mut()?;
         let prefix = gridcraft_core::quote_sheet(&d.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default());
@@ -214,8 +221,69 @@ pub fn go_to_names(wb: &gridcraft_model::Workbook, sheet: usize) -> Vec<String> 
     out
 }
 
+const SPECIAL_NUMBERS: u8 = 1;
+const SPECIAL_TEXT: u8 = 2;
+const SPECIAL_LOGICALS: u8 = 4;
+const SPECIAL_ERRORS: u8 = 8;
+const SPECIAL_ALL: u8 = SPECIAL_NUMBERS | SPECIAL_TEXT | SPECIAL_LOGICALS | SPECIAL_ERRORS;
+
+fn special_value_types(kind: &str, value_types: Option<&Json>) -> Result<Option<u8>> {
+    let Some(value_types) = value_types.filter(|v| !v.is_null()) else { return Ok(None) };
+    if !matches!(kind, "constants" | "formulas") {
+        return Err(bad("edit.goToSpecial", "valueTypes applies only to constants or formulas"));
+    }
+    let types = value_types.as_array().ok_or_else(|| bad("edit.goToSpecial", "valueTypes must be an array"))?;
+    let mut filter = 0;
+    for value_type in types {
+        filter |= match value_type.as_str() {
+            Some("numbers") => SPECIAL_NUMBERS,
+            Some("text") => SPECIAL_TEXT,
+            Some("logicals") => SPECIAL_LOGICALS,
+            Some("errors") => SPECIAL_ERRORS,
+            _ => return Err(bad("edit.goToSpecial", "valueTypes entries must be numbers, text, logicals or errors")),
+        };
+    }
+    // An all-types selection includes formula results that have no value-type bit.
+    Ok((filter != SPECIAL_ALL).then_some(filter))
+}
+
+fn special_value_type(value: &Value) -> u8 {
+    match value {
+        Value::Number(_) => SPECIAL_NUMBERS,
+        Value::Text(_) => SPECIAL_TEXT,
+        Value::Bool(_) => SPECIAL_LOGICALS,
+        Value::Error(_) => SPECIAL_ERRORS,
+        Value::Empty | Value::Array(_) => 0,
+    }
+}
+
+fn select_current_array(s: &mut Session) -> Result<Json> {
+    let d = s.doc()?;
+    let sheet = d.wb.active().ok_or(EngineError::NoDocument)?;
+    let active = d.selection.active;
+    // An overlapping formula can retain its declared range even when it failed to fill it.
+    // Follow the calculated spill owner when the active cell has no stored value of its own.
+    let anchor = if sheet.cell(active).is_some_and(|cell| cell.formula.is_some() || !cell.value.is_empty()) {
+        active
+    } else {
+        sheet.spill_anchor(active).unwrap_or(active)
+    };
+    let range = sheet
+        .cell(anchor)
+        .and_then(|cell| cell.formula.as_ref()?.array)
+        .filter(|range| {
+            range.start == anchor && range.contains(active) && (range.start == range.end || sheet.spill_ranges.get(&anchor) == Some(range))
+        })
+        .ok_or_else(|| EngineError::Other("No cells were found.".into()))?;
+    selection_set(s, &json!({"range": range.a1(), "active": active.a1()}))
+}
+
 pub(super) fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
     let kind = str_param(p, "kind").unwrap_or("blanks");
+    if kind == "currentArray" {
+        return select_current_array(s);
+    }
+    let value_filter = special_value_types(kind, p.get("valueTypes"))?;
     let d = s.doc()?;
     let Some(sheet) = d.wb.active() else { return Err(EngineError::NoDocument) };
     let scope = if d.selection.is_single_cell() { sheet.used_range().unwrap_or(RangeRef::cell(d.selection.active)) } else { d.selection.bounds() };
@@ -246,7 +314,7 @@ pub(super) fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
             "dataValidation" => sheet.validations.iter().any(|dv| dv.ranges.iter().any(|r| r.contains(c))),
             _ => return Err(bad("edit.goToSpecial", format!("unknown kind `{kind}`"))),
         };
-        if ok {
+        if ok && value_filter.is_none_or(|filter| filter & special_value_type(&v) != 0) {
             hits.push(c);
         }
     }

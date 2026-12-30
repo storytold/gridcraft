@@ -10,10 +10,10 @@ use std::collections::{HashMap, HashSet};
 
 use gridcraft_core::date::datetime_from_serial;
 pub use gridcraft_core::quote_sheet;
-use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, split_sheet};
+use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text, split_sheet};
 use gridcraft_model::{
-    BorderLine, BorderStyle, Cell, Chart, Color, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc,
-    PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
+    BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter,
+    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Sheet, Style, StyleId, Workbook,
 };
 
 use crate::pivot_calc::CalcSet;
@@ -32,7 +32,6 @@ pub use items::{distinct_labels, func_caption, item_label};
 use output::data_cols_exceed_sheet;
 pub use output::{CellKind, OutCell, Output, RowKind};
 use output::{cell_style, look};
-
 /// Largest source block read (cells).
 pub const MAX_SOURCE_CELLS: u64 = 10_000_000;
 /// Largest report written (cells).
@@ -61,11 +60,60 @@ pub struct Source {
     /// Numeric with a date number format.
     pub dates: Vec<bool>,
     pub rows: Vec<Vec<Value>>,
+    /// The sheet row of each record (blank rows are skipped).
+    pub record_rows: Vec<u32>,
 }
 
 impl Source {
+    /// The column named `name`: the exact header (case-insensitive) first, then, when exactly one
+    /// header matches it without its leading and trailing spaces, that one (so `Region` finds
+    /// `Region `).
     pub fn col(&self, name: &str) -> Option<usize> {
-        self.headers.iter().position(|h| h.eq_ignore_ascii_case(name))
+        self.headers.iter().position(|h| h.eq_ignore_ascii_case(name)).or_else(|| {
+            let mut found = self.headers.iter().enumerate().filter(|(_, h)| h.trim().to_lowercase() == name.trim().to_lowercase());
+            match (found.next(), found.next()) {
+                (Some((i, _)), None) => Some(i),
+                _ => None,
+            }
+        })
+    }
+    /// Per record: the column's cell is a number whose own format is a date (Excel caches such
+    /// a number as `<d>` and sorts it after errors), and no cell of the column holds that number
+    /// with a non-date format: a number in any General cell is a number item, whatever the row
+    /// order or report filter. Looks up each distinct style once.
+    pub fn date_cells(&self, wb: &Workbook, col: usize) -> Vec<bool> {
+        let (Some(sh), Ok(off)) = (wb.sheet(self.sheet), u32::try_from(col)) else {
+            return vec![false; self.rows.len()];
+        };
+        let c = self.range.start.col + off;
+        let mut memo: HashMap<StyleId, bool> = HashMap::new();
+        let mut dates: Vec<bool> = self
+            .rows
+            .iter()
+            .zip(&self.record_rows)
+            .map(|(rec, &row)| {
+                rec.get(col).is_some_and(Value::is_number)
+                    && *memo
+                        .entry(sh.style_id(CellRef::new(row, c)))
+                        .or_insert_with_key(|id| crate::display::number_format(wb.styles.get(*id).num_fmt.as_str()).is_date())
+            })
+            .collect();
+        if !dates.contains(&true) {
+            return dates;
+        }
+        let number = |rec: &Vec<Value>| match rec.get(col) {
+            Some(Value::Number(n)) => Some(n.to_bits()),
+            _ => None,
+        };
+        let general: HashSet<u64> = dates.iter().zip(&self.rows).filter(|(d, _)| !**d).filter_map(|(_, rec)| number(rec)).collect();
+        if !general.is_empty() {
+            for (d, rec) in dates.iter_mut().zip(&self.rows) {
+                if *d && number(rec).is_some_and(|n| general.contains(&n)) {
+                    *d = false;
+                }
+            }
+        }
+        dates
     }
 }
 
@@ -77,10 +125,26 @@ pub fn range_text(sheet_name: &str, r: RangeRef) -> String {
 
 /// Resolves source text (range, table name or defined name) to (sheet, range including header).
 pub fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<(usize, RangeRef), String> {
-    resolve_inner(wb, text, default_sheet, 0)
+    resolve_source_with_names(wb, text, default_sheet, |_| {})
 }
 
-fn resolve_inner(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -> Result<(usize, RangeRef), String> {
+/// Resolves a source and visits the names followed along the supported alias chain.
+pub(crate) fn resolve_source_with_names(
+    wb: &Workbook,
+    text: &str,
+    default_sheet: usize,
+    mut visit: impl FnMut(&DefinedName),
+) -> Result<(usize, RangeRef), String> {
+    resolve_inner(wb, text, default_sheet, 0, &mut visit)
+}
+
+fn resolve_inner(
+    wb: &Workbook,
+    text: &str,
+    default_sheet: usize,
+    depth: u32,
+    visit: &mut impl FnMut(&DefinedName),
+) -> Result<(usize, RangeRef), String> {
     const INVALID: &str = "The reference isn't valid.";
     let t = text.trim().trim_start_matches('=').trim();
     if t.is_empty() || depth > 4 {
@@ -113,14 +177,21 @@ fn resolve_inner(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) ->
     if sheet.is_none()
         && let Some(n) = wb.name(t, default_sheet)
     {
-        let f = n.formula.clone();
-        return resolve_inner(wb, &f, default_sheet, depth + 1);
+        visit(n);
+        return resolve_inner(wb, &n.formula, default_sheet, depth + 1, visit);
     }
     Err(INVALID.into())
 }
 
 const FIELD_NAME_ERR: &str =
     "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns.";
+
+/// The text of a source header. A refresh names the fields by it and the XLSX writer matches the
+/// cached names by it, so both must read the same: the value as the cell shows it, also while the
+/// sheet shows formulas. Excel names the field by the header as it is, spaces included.
+pub fn header_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
+    crate::display::value_text_as(wb, &sheet.value(c), wb.styles.get(sheet.style_id(c)).num_fmt.as_str())
+}
 
 /// Reads the source list.
 pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<Source, String> {
@@ -136,8 +207,8 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
     let mut next_suffix: HashMap<String, usize> = HashMap::new();
     let mut formats = Vec::new();
     for c in r.start.col..=r.end.col {
-        let h = crate::display::cell_text(wb, sh, CellRef::new(r.start.row, c)).trim().to_string();
-        if h.is_empty() {
+        let h = header_text(wb, sh, CellRef::new(r.start.row, c));
+        if h.trim().is_empty() {
             return Err(FIELD_NAME_ERR.into());
         }
         let key = h.to_ascii_lowercase();
@@ -159,6 +230,7 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
     }
     let w = headers.len();
     let mut rows = Vec::new();
+    let mut record_rows = Vec::new();
     let mut numeric = vec![true; w];
     let mut any = vec![false; w];
     if r.end.row > r.start.row {
@@ -179,6 +251,7 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
                     }
                 }
             }
+            record_rows.push(row);
             rows.push(rec);
         }
     }
@@ -186,7 +259,7 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
         *n = *n && *a;
     }
     let dates = numeric.iter().zip(formats.iter()).map(|(n, f)| *n && crate::display::parsed(f).is_date()).collect();
-    Ok(Source { sheet: si, range: r, headers, formats, numeric, dates, rows })
+    Ok(Source { sheet: si, range: r, headers, formats, numeric, dates, rows, record_rows })
 }
 
 /// Computes a PivotTable report from the workbook.
@@ -199,7 +272,14 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
 /// holds other data. Returns the written area.
 pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Result<RangeRef, String> {
     let pt = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).cloned().ok_or("There's no such PivotTable.")?;
-    let out = compute(wb, &pt, sheet)?;
+    let src = read_source(wb, &pt.source, sheet)?;
+    let out = compute_from(wb, &pt, &src, None)?;
+    // The headers as read, a repeated one not numbered, so a save can tell a numbered copy from a
+    // header that ends in a number.
+    let header_texts: Vec<String> = wb
+        .sheet(src.sheet)
+        .map(|sh| (src.range.start.col..=src.range.end.col).map(|c| header_text(wb, sh, CellRef::new(src.range.start.row, c))).collect())
+        .unwrap_or_else(|| src.headers.clone());
     let h = out.height().max(1);
     let w = out.width.max(1);
     let k = out.body_offset;
@@ -309,11 +389,12 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     }
     for (col, wpt) in widths {
         if wpt > shm.col_width(col) && !shm.is_col_hidden(col) {
-            shm.cols.entry(col).or_default().size = Some(wpt);
+            shm.cols.entry(col).or_default().set_size(Some(wpt));
         }
     }
     if let Some(p) = shm.pivots.get_mut(idx) {
         p.last_range = Some(area);
+        p.cache_fields = header_texts;
     }
     let sheet_name = shm.name.clone();
     rebind_charts(wb, &sheet_name, &pt.name, origin, &out);
@@ -364,5 +445,33 @@ mod fit_tests {
         assert!(!data_cols_exceed_sheet(64, false, 256));
         assert!(!data_cols_exceed_sheet(16_384, false, 0));
         assert!(data_cols_exceed_sheet(16_385, false, 0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(headers: &[&str]) -> Source {
+        Source {
+            sheet: 0,
+            range: RangeRef::parse("A1:C2").unwrap(),
+            headers: headers.iter().map(|h| h.to_string()).collect(),
+            formats: vec![],
+            numeric: vec![],
+            dates: vec![],
+            rows: vec![],
+            record_rows: vec![],
+        }
+    }
+
+    #[test]
+    fn column_lookup_trims_and_compares_case_for_every_script() {
+        let s = source(&["RÉGION ", "Sales", "Qty"]);
+        assert_eq!(s.col("RÉGION "), Some(0));
+        assert_eq!(s.col("région"), Some(0), "non-ASCII case differs and the header has a trailing space");
+        assert_eq!(s.col("sales"), Some(1));
+        // Two headers that match once trimmed are ambiguous: neither is picked.
+        assert_eq!(source(&["Region ", " Region"]).col("Region"), None);
     }
 }

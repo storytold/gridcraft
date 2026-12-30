@@ -18,6 +18,8 @@ impl SheetApp {
             self.message = Some(("Text Box".into(), clean_error(&e)));
             return;
         }
+        // Editing a cell ends Extend and Add mode, as in Excel.
+        self.grid.set_selection_mode(crate::grid::SelectionMode::Off);
         let Some(d) = self.session.active() else { return };
         let Some(sh) = d.wb.active() else { return };
         let at = sh.merge_at(d.selection.active).map(|m| m.start).unwrap_or(d.selection.active);
@@ -44,6 +46,7 @@ impl SheetApp {
                 return;
             }
             let mut ed = editor::EditState::python(d.uid, d.wb.active_sheet(), at, py.code.clone()).on_sheet(&d.wb);
+            ed.numbers = self.session.regional_number_entry().then_some(d.wb.region);
             ed.py_cell = true;
             ed.window = self.session.active_window();
             self.editor = Some(ed);
@@ -71,6 +74,8 @@ impl SheetApp {
         let mut ed = editor::EditState::new(d.uid, d.wb.active_sheet(), at, text, replace, from_formula_bar).on_sheet(&d.wb);
         ed.window = self.session.active_window();
         ed.locale = locale;
+        // The marks the editor text was shown in: the workbook's, so seeding and reading agree.
+        ed.numbers = self.session.regional_number_entry().then_some(d.wb.region);
         // A list validation with an in-cell dropdown is searched as the user types; its list
         // replaces column AutoComplete.
         let list = sh
@@ -119,6 +124,11 @@ impl SheetApp {
         true
     }
 
+    /// Function Arguments is open: it mirrors its draft into the cell edit, and only its OK enters it.
+    pub(crate) fn function_arguments_open(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|d| d.name == "functionArguments")
+    }
+
     /// The cell draft belongs to a window or workbook other than the one showing.
     pub(super) fn draft_elsewhere(&self) -> bool {
         self.editor.as_ref().is_some_and(|ed| {
@@ -153,6 +163,8 @@ impl SheetApp {
         }
         // Only an explicit acceptance takes the list's entry; a failed commit asks again.
         let accepted = std::mem::take(&mut ed.list_accept);
+        // A list entry is spelled canonically by the list, not typed in the edit's number marks.
+        let listed = accepted && ed.list_choice().is_some();
         let text = match (ed.list_choice().filter(|_| accepted), &ed.completion) {
             // The searched validation list's highlighted entry, as the list spells it.
             (Some(choice), _) => choice.to_string(),
@@ -174,10 +186,15 @@ impl SheetApp {
             self.message = Some(("GridCraft".into(), m));
             return true;
         }
-        let text = match self.session.active().map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell)) {
+        let text = match self
+            .session
+            .active()
+            .filter(|_| !listed)
+            .map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell, ed.numbers))
+        {
             Some(Ok(text)) => text,
             Some(Err(error)) => {
-                self.message = Some(("GridCraft".into(), error.to_string()));
+                self.message = Some(("GridCraft".into(), formula_locale::entry_error(&text, &error, ed.locale, self.ui.language)));
                 self.editor = Some(ed);
                 self.session.mode = gridcraft_engine::Mode::Edit;
                 return false;
@@ -335,6 +352,7 @@ impl SheetApp {
         let code = py.map(|py| py.code.clone()).unwrap_or_default();
         // The draft belongs to this window, as `begin_edit`'s do: switching windows commits it here.
         let mut ed = editor::EditState::python(d.uid, d.wb.active_sheet(), at, code).on_sheet(&d.wb);
+        ed.numbers = self.session.regional_number_entry().then_some(d.wb.region);
         ed.py_cell = py.is_some();
         ed.window = self.session.active_window();
         self.editor = Some(ed);
@@ -532,6 +550,44 @@ mod protected_cell_tests {
 }
 
 #[cfg(test)]
+mod localized_formula_entry_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use gridcraft_engine::Session;
+
+    #[test]
+    fn formula_parse_message_is_accessible_and_keeps_the_original_draft() {
+        let mut session = Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = crate::i18n::Language::Es;
+        let formula = "=SUMA(1,2,3)";
+
+        app.begin_edit(Some(formula.into()), false);
+        assert!(!app.commit_edit(0, 0, false, false));
+        assert_eq!(app.editor.as_ref().map(|ed| ed.text.as_str()), Some(formula));
+        let message = app.message.as_ref().map(|(_, text)| text.clone()).expect("failed entry shows a message");
+        assert!(message.starts_with("Hay un problema con esta fórmula:"), "{message}");
+        assert!(message.contains("“=SUMA(1,2,3)”"), "{message}");
+        assert!(message.contains("“;” entre los argumentos de función"), "{message}");
+
+        // The existing message modal exposes its displayed text as an accessible label, while
+        // the editor remains open so keyboard and assistive-technology users can correct it.
+        let harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 300.0))
+            .with_context_setup(|ctx| {
+                let _guard = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                ctx.set_fonts(crate::theme::pinned_font_definitions());
+                crate::theme::apply(ctx, false);
+            })
+            .build_ui_state(|ui, app: &mut SheetApp| crate::widgets::message_box(app, ui.ctx()), app);
+        harness.check_accessibility();
+        let _ = harness.get_by_label(&message).accesskit_node().locate();
+        assert_eq!(harness.state().editor.as_ref().map(|ed| ed.text.as_str()), Some(formula));
+    }
+}
+
+#[cfg(test)]
 mod merged_cell_enter_tests {
     use super::*;
     use gridcraft_engine::Session;
@@ -586,5 +642,160 @@ mod merged_cell_enter_tests {
         // Row 4 is hidden: Enter lands on C5, the run's column, not B5.
         app.move_after_enter(1, 0);
         assert_eq!(sel(&app), "C5");
+    }
+}
+
+#[cfg(test)]
+mod regional_number_tests {
+    use super::*;
+    use gridcraft_engine::core::{CellRef, Region, Value, region::EN_US};
+
+    static CUSTOM: Region = Region { decimal: ',', group: '\u{202f}', ..EN_US };
+
+    #[test]
+    fn custom_system_marks_round_trip_between_cell_and_editor() {
+        let mut session = gridcraft_engine::Session::new();
+        session.set_system_region(&CUSTOM);
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.begin_edit(Some("1\u{202f}234,50".into()), false);
+        assert!(app.commit_edit(0, 0, false, false));
+        let at = CellRef::new(0, 0);
+        {
+            let d = app.session.doc().unwrap();
+            let sh = d.wb.active().unwrap();
+            assert_eq!(sh.value(at), Value::Number(1234.5));
+            assert_eq!(gridcraft_engine::display::cell_text(&d.wb, sh, at), "1\u{202f}234,50");
+        }
+        app.begin_edit(None, true);
+        assert_eq!(app.editor.as_ref().map(|ed| ed.text.as_str()), Some("1234,5"));
+        assert!(app.commit_edit(0, 0, false, false));
+        // Automation is deliberately still canonical. A user who types the wrong mark does not
+        // get a plausible but different number by falling through to that parser.
+        app.run("cell.set", json!({"cell": "B1", "input": "12.5"})).unwrap();
+        app.begin_edit(Some("1.234".into()), false);
+        assert!(app.commit_edit(0, 0, false, false));
+        let d = app.session.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        assert_eq!(sh.value(at), Value::text("1.234"));
+        assert_eq!(sh.value(CellRef::new(0, 1)), Value::Number(12.5));
+    }
+
+    #[test]
+    fn typed_dates_follow_the_region_the_grid_shows() {
+        for (tag, typed, (y, m, d)) in [("en-GB", "01/02/2024", (2024, 2, 1)), ("de-DE", "05.12.2026", (2026, 12, 5))] {
+            let mut session = gridcraft_engine::Session::new();
+            session.set_system_region(gridcraft_engine::core::region::find(tag).unwrap());
+            session.new_workbook();
+            let mut app = SheetApp::new(session, Default::default());
+            app.begin_edit(Some(typed.into()), false);
+            assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+            let serial = gridcraft_engine::core::date::serial_from_ymd(gridcraft_engine::core::DateSystem::D1900, y, m, d).unwrap();
+            assert_eq!(a1(&app), Value::Number(serial), "{typed} in {tag}");
+            let doc = app.session.doc().unwrap();
+            let sh = doc.wb.active().unwrap();
+            assert_eq!(gridcraft_engine::display::cell_text(&doc.wb, sh, CellRef::new(0, 0)), typed, "shown as typed");
+            // F2 shows it the same way and Enter keeps it.
+            assert_eq!(gridcraft_engine::display::edit_text(&doc.wb, sh, CellRef::new(0, 0)), typed);
+        }
+    }
+
+    #[test]
+    fn a_signed_formula_language_decimal_stays_text_under_regional_marks() {
+        // Spanish formulas write 1,5; an en-US regional format writes 1.5. Neither -1,5 nor 1,5 is a number.
+        let mut session = gridcraft_engine::Session::new();
+        session.set_system_region(&EN_US);
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = crate::i18n::Language::Es;
+        app.begin_edit(Some("-1,5".into()), false);
+        assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+        assert_eq!(a1(&app), Value::text("-1,5"));
+    }
+
+    fn custom_app() -> SheetApp {
+        let mut session = gridcraft_engine::Session::new();
+        session.set_system_region(&CUSTOM);
+        session.new_workbook();
+        SheetApp::new(session, Default::default())
+    }
+
+    fn a1(app: &SheetApp) -> Value {
+        app.session.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 0))
+    }
+
+    #[test]
+    fn a_region_change_neither_commits_nor_reinterprets_an_open_edit() {
+        // From the desktop command layer: the draft stays open, the user still decides.
+        let mut app = custom_app();
+        app.begin_edit(Some("1,5".into()), false);
+        app.run("app.region", json!({"region": "en-US"})).unwrap();
+        assert!(app.editor.is_some(), "changing the region does not enter the draft");
+        assert!(app.commit_edit(0, 0, false, false));
+        assert_eq!(a1(&app), Value::Number(1.5), "typed with a decimal comma, read with one");
+        // From a script, which reaches the engine directly.
+        let mut app = custom_app();
+        app.begin_edit(Some("2,5".into()), false);
+        app.session.execute("app.region", json!({"region": "en-US"})).unwrap();
+        assert!(app.commit_edit(0, 0, false, false));
+        assert_eq!(a1(&app), Value::Number(2.5));
+    }
+
+    #[test]
+    fn an_accepted_list_entry_keeps_its_canonical_number() {
+        let mut app = custom_app();
+        app.run("range.setValues", json!({"range": "H1", "values": [[1.5], [2]]})).unwrap();
+        app.run("data.validation", json!({"range": "A1", "type": "list", "formula1": "=$H$1:$H$2", "dropdown": true, "errorStyle": "stop"})).unwrap();
+        app.run("selection.set", json!({"cell": "A1"})).unwrap();
+        app.begin_edit(Some("1".into()), false);
+        let ed = app.editor.as_mut().unwrap();
+        assert_eq!(ed.list_choice(), Some("1.5"));
+        ed.list_accept = true;
+        assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+        assert_eq!(a1(&app), Value::Number(1.5));
+    }
+
+    #[test]
+    fn an_accepted_list_entry_is_not_converted_by_the_formula_language() {
+        // Spanish formula syntax reads `1,5` as a number; the list's text entry must stay as is.
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("range.setValues", json!({"range": "H1", "values": [["1,5"], ["2,5"]]})).unwrap();
+        app.run("data.validation", json!({"range": "A1", "type": "list", "formula1": "=$H$1:$H$2", "dropdown": true, "errorStyle": "stop"})).unwrap();
+        app.run("selection.set", json!({"cell": "A1"})).unwrap();
+        app.ui.language = crate::i18n::Language::Es;
+        app.begin_edit(Some("1".into()), false);
+        let ed = app.editor.as_mut().unwrap();
+        assert_eq!(ed.list_choice(), Some("1,5"));
+        ed.list_accept = true;
+        assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+        assert_eq!(a1(&app), Value::text("1,5"));
+    }
+
+    #[test]
+    fn an_edit_reads_back_in_the_marks_its_text_was_shown_in() {
+        // A failed script can restore a workbook's old region while the session keeps the new one.
+        let mut app = custom_app();
+        app.run("cell.set", json!({"cell": "A1", "input": "1.5"})).unwrap();
+        std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().wb).region = &EN_US;
+        app.begin_edit(None, false);
+        let ed = app.editor.as_mut().unwrap();
+        assert_eq!(ed.text, "1.5", "seeded in the workbook's marks");
+        ed.text = "2.5".into();
+        assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+        assert_eq!(a1(&app), Value::Number(2.5));
+    }
+
+    #[test]
+    fn a_draft_started_in_python_mode_keeps_the_regional_marks() {
+        let mut app = custom_app();
+        app.begin_python_edit();
+        app.toggle_python_mode();
+        let ed = app.editor.as_mut().unwrap();
+        assert!(!ed.python);
+        ed.text = "1,5".into();
+        assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+        assert_eq!(a1(&app), Value::Number(1.5));
     }
 }
