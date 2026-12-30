@@ -6,10 +6,9 @@ use serde_json::json;
 
 #[test]
 fn escape_after_hiding_a_statistic_returns_to_its_opener_or_zoom() {
-    for (opener, toggle, hidden, target) in [
-        ("Average: 4, Copy", "Count", "Count: 3, Copy", "Average: 4, Copy"),
-        ("Sum: 12, Copy", "Sum", "Sum: 12, Copy", "100%, Zoom"),
-    ] {
+    for (opener, toggle, hidden, target) in
+        [("Average: 4, Copy", "Count", "Count: 3, Copy", "Average: 4, Copy"), ("Sum: 12, Copy", "Sum", "Sum: 12, Copy", "100%, Zoom")]
+    {
         let mut session = blank_session();
         for (cell, input) in [("A1", "4"), ("A2", "-1"), ("A3", "9")] {
             session.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
@@ -83,10 +82,14 @@ fn file_button_and_comment_link_paint_their_named_labels_in_style() {
     h.run_steps(3);
     let painted = |role, label: &str| {
         let rect = h.get_by_role_and_label(role, label).rect();
-        h.output().shapes.iter().find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.job.text == label && rect.contains(t.galley.rect.translate(t.pos.to_vec2()).center()) => Some(t),
-            _ => None,
-        }).expect("painted text inside the named control")
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.job.text == label && rect.contains(t.galley.rect.translate(t.pos.to_vec2()).center()) => Some(t),
+                _ => None,
+            })
+            .expect("painted text inside the named control")
     };
     let file = painted(Role::Button, "File");
     let format = &file.galley.job.sections[0].format;
