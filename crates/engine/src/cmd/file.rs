@@ -255,6 +255,15 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()}))
 }
 
+/// Refuses to close the workbook with uid `doc` while a macro is being debugged in it: the run
+/// would go without a word. `force` closes the workbook and ends the run.
+fn refuse_while_debugging(s: &Session, id: &str, doc: u64) -> Result<()> {
+    if s.macro_debug.as_ref().is_some_and(|m| m.doc == doc) {
+        return Err(crate::EngineError::Disabled(id.into(), crate::macros::debug::BUSY.into()));
+    }
+    Ok(())
+}
+
 /// File › Close closes the active window; the workbook closes with its last window.
 fn close(s: &mut Session, p: &Json) -> Result<Json> {
     if !bool_param(p, "document").unwrap_or(false)
@@ -267,6 +276,9 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let force = bool_param(p, "force").unwrap_or(false);
     let d = s.doc()?;
+    if !force {
+        refuse_while_debugging(s, "file.close", d.uid)?;
+    }
     if d.is_dirty() && !force {
         s.ui_requests.push(crate::UiRequest::Dialog("saveChanges".into(), json!({"title": d.display_title()})));
         return Ok(json!({"closed": false, "dirty": true}));
@@ -366,6 +378,9 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"closed": true, "document": false}));
     }
     let force = bool_param(p, "force").unwrap_or(false);
+    if !force {
+        refuse_while_debugging(s, "window.close", doc)?;
+    }
     let d = s.documents().iter().find(|d| d.uid == doc).ok_or(crate::EngineError::NoDocument)?;
     if d.is_dirty() && !force {
         let title = d.display_title();

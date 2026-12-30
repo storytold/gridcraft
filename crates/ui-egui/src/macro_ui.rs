@@ -26,6 +26,9 @@ pub struct MacroUi {
     pub recent: Vec<String>,
     /// A question from a macro command, answered with one of its buttons.
     pub question: Option<Question>,
+    /// Asking whether to stop debugging with no step editor open to ask: the close or quit that
+    /// goes on after the answer.
+    pub after_stop: Option<crate::macro_editor::AfterStop>,
     /// The step editor, while it is open.
     pub editor: Option<crate::macro_editor::Editor>,
     /// A debugger result from a question's button, for the editor to take in.
@@ -34,7 +37,7 @@ pub struct MacroUi {
 
 impl Default for MacroUi {
     fn default() -> Self {
-        MacroUi { relative: true, recent: vec![], question: None, editor: None, debug_result: None }
+        MacroUi { relative: true, recent: vec![], question: None, after_stop: None, editor: None, debug_result: None }
     }
 }
 
