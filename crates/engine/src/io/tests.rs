@@ -1562,6 +1562,7 @@ fn a_web_page_opens_wherever_its_tag_falls_against_the_first_64_kib() {
             assert_eq!(v("A2"), gridcraft_core::Value::text("SECOND_ROW"), "{case}");
         }
     }
+}
 
 #[test]
 fn html_import_preserves_outer_cells_and_rows_after_nested_table() {
