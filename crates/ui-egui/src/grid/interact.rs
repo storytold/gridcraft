@@ -145,7 +145,13 @@ pub(super) fn interact(
         && object_under(app, geo, sh, p).is_some_and(|(o, _, handle)| o.kind == ObjKind::Slicer && handle.is_none())
         && let Some((id, act)) = crate::chartview::slicer_click(geo, sh, wb, wb.active_sheet(), p)
     {
-        app.selected_object = Some(ObjRef::new(ObjKind::Slicer, id));
+        // Shift+click picks the slicer into or out of the object selection instead of
+        // toggling its values.
+        if mods.shift {
+            app.toggle_object_selection(ObjRef::new(ObjKind::Slicer, id));
+            return;
+        }
+        app.selected_objects = vec![ObjRef::new(ObjKind::Slicer, id)];
         match act {
             crate::chartview::SlicerAction::Toggle(value) => {
                 let _ = app.run("slicer.toggle", json!({"slicer": id, "value": value, "multi": mods.command || mods.ctrl}));
@@ -177,12 +183,43 @@ pub(super) fn interact(
         if let Some(p) = at
             && let Some((obj, _, _)) = under
         {
-            app.selected_object = Some(obj);
-            if resp.double_clicked() && app.open_object(obj) != crate::objects::OpenAction::Select {
+            if primary_clicked && !primary_drag {
+                // Shift+click adds the object to the selection or takes it out; a plain click
+                // selects it alone, collapsing a multiple selection it was part of.
+                if mods.shift && handle.is_none() {
+                    app.toggle_object_selection(obj);
+                    return;
+                }
+                app.selected_objects = vec![obj];
+                if resp.double_clicked() && app.open_object(obj) != crate::objects::OpenAction::Select {
+                    return;
+                }
                 return;
             }
+            // A drag keeps the selection it starts in: Shift+drag adds the grabbed object,
+            // and dragging one of several selected objects moves them all together.
+            if handle.is_none() {
+                if mods.shift {
+                    if !app.is_object_selected(obj) {
+                        app.selected_objects.push(obj);
+                    }
+                } else if !app.is_object_selected(obj) {
+                    app.selected_objects = vec![obj];
+                }
+            } else {
+                app.selected_objects = vec![obj];
+            }
             if primary_drag && let Some(a) = sh.object_anchor(obj) {
-                app.grid.drag = Drag::Object { obj, start: p, orig: (a.cell, a.dx, a.dy, a.width, a.height), handle, stepped: false };
+                let group = if handle.is_none() {
+                    app.selected_objects
+                        .iter()
+                        .filter(|o| **o != obj)
+                        .filter_map(|o| sh.object_anchor(*o).map(|ga| (*o, ga.cell, ga.dx, ga.dy)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                app.grid.drag = Drag::Object { obj, start: p, orig: (a.cell, a.dx, a.dy, a.width, a.height), group, handle, stepped: false };
                 // The first recognised drag frame already holds movement away from the press.
                 if let Some(now) = pos {
                     drag_object(app, geo, sh, now);
@@ -204,7 +241,7 @@ pub(super) fn interact(
             }
             return;
         }
-        app.selected_object = None;
+        app.selected_objects.clear();
     }
     // A right-click on a chart, picture, shape, slicer or form control opens the object's menu, not
     // the cell's under it; a right press that wobbles into a drag counts too (#2067). On a form
@@ -214,7 +251,11 @@ pub(super) fn interact(
         && let Some(p) = if secondary_drag { pointer.press_origin().map(|p| geo.mirror_pos(p)).or(pos) } else { pos }
         && let Some((obj, _)) = crate::chartview::hit(app, geo, sh, p)
     {
-        app.selected_object = Some(obj);
+        // Right-clicking one of several selected objects keeps the selection, so the menu
+        // acts on all of them; right-clicking another object selects it alone.
+        if !app.is_object_selected(obj) {
+            app.selected_objects = vec![obj];
+        }
         if obj.kind == ObjKind::Control {
             app.grid.focused_control = None;
         }
@@ -848,6 +889,9 @@ fn handle_context_menu_and_keyboard(app: &mut SheetApp, input: &InteractionInput
     if resp.secondary_clicked()
         && let Some(p) = pos
     {
+        // A right-click on the cells or headers (an object's right-click returned earlier)
+        // drops the object selection, so the menu's Copy and Delete act on the cells.
+        app.selected_objects.clear();
         if in_cells && !sel.contains(geo.cell_at(sh, p)) {
             let _ = app.session.run("selection.set", json!({"cell": geo.cell_at(sh, p).a1()}));
         }
@@ -1450,10 +1494,12 @@ pub(super) fn hidden_row_edge(geo: &Geo, sh: &Sheet, y: f32) -> Option<u32> {
 /// Arrow-key nudge of a selected object, sheet points (Ctrl/Alt: fine).
 const NUDGE: f32 = 6.0;
 
-/// Arrow keys aimed at the selected object rather than the cells: they nudge it.
+/// Arrow keys aimed at the selected objects rather than the cells: they nudge them together.
 pub(super) fn object_key(app: &mut SheetApp, sh: &Sheet, key: egui::Key, m: egui::Modifiers) -> bool {
     use egui::Key;
-    let Some(o) = app.selected_object else { return false };
+    if app.selected_objects.is_empty() {
+        return false;
+    }
     let step = if m.ctrl || m.alt { 1.0 } else { NUDGE };
     // Arrows follow the screen: a right-to-left sheet is mirrored.
     let sx = if sh.right_to_left { -step } else { step };
@@ -1468,13 +1514,27 @@ pub(super) fn object_key(app: &mut SheetApp, sh: &Sheet, key: egui::Key, m: egui
     if m.shift || m.mac_cmd {
         return false;
     }
-    let Some(a) = sh.object_anchor(o) else { return false };
-    let x0 = (sh.col_left(a.cell.col) as f32 + a.dx + d.x).max(0.0);
-    let y0 = (sh.row_top(a.cell.row) as f32 + a.dy + d.y).max(0.0);
-    let nc = CellRef::new(sh.row_at(f64::from(y0)), sh.col_at(f64::from(x0)));
-    let params =
-        json!({"kind": o.kind.name(), "id": o.id, "at": nc.a1(), "dx": x0 - sh.col_left(nc.col) as f32, "dy": y0 - sh.row_top(nc.row) as f32});
-    app.run_or_alert("object.move", params);
+    // The whole selection moves by the same step, stopped at the sheet's edge together so
+    // their relative positions hold.
+    let placed: Vec<(ObjRef, f32, f32)> = app
+        .selected_objects
+        .iter()
+        .filter_map(|o| sh.object_anchor(*o).map(|a| (*o, sh.col_left(a.cell.col) as f32 + a.dx, sh.row_top(a.cell.row) as f32 + a.dy)))
+        .collect();
+    if placed.is_empty() {
+        return false;
+    }
+    let dx = d.x.max(-placed.iter().map(|(_, x, _)| *x).fold(f32::INFINITY, f32::min));
+    let dy = d.y.max(-placed.iter().map(|(_, _, y)| *y).fold(f32::INFINITY, f32::min));
+    let objects: Vec<_> = placed
+        .iter()
+        .map(|(o, x, y)| {
+            let (x0, y0) = (x + dx, y + dy);
+            let nc = CellRef::new(sh.row_at(f64::from(y0)), sh.col_at(f64::from(x0)));
+            json!({"kind": o.kind.name(), "id": o.id, "at": nc.a1(), "dx": x0 - sh.col_left(nc.col) as f32, "dy": y0 - sh.row_top(nc.row) as f32})
+        })
+        .collect();
+    app.run_or_alert("object.move", json!({"objects": objects}));
     true
 }
 
@@ -1496,8 +1556,36 @@ fn rotate_object(app: &mut SheetApp, obj: ObjRef, rect: Rect, p: Pos2, snap: boo
 /// Moves the dragged object, or resizes it from the grabbed handle, to follow the pointer at `p`
 /// (logical coordinates). The whole drag coalesces into one undo step of its own.
 fn drag_object(app: &mut SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) {
-    let Drag::Object { obj, start, orig, handle, stepped } = app.grid.drag.clone() else { return };
+    let Drag::Object { obj, start, orig, group, handle, stepped } = app.grid.drag.clone() else { return };
     let d = (p - start) / geo.z;
+    if handle.is_none() && !group.is_empty() {
+        // The whole selection follows the pointer, stopped at the sheet's edge together so
+        // their relative positions hold; the drag is one undo step, as a single move is.
+        let placed: Vec<(ObjRef, f32, f32)> = std::iter::once((obj, orig.0, orig.1, orig.2))
+            .chain(group.iter().map(|(o, cell, dx, dy)| (*o, *cell, *dx, *dy)))
+            .map(|(o, cell, dx, dy)| (o, sh.col_left(cell.col) as f32 + dx, sh.row_top(cell.row) as f32 + dy))
+            .collect();
+        let dx = d.x.max(-placed.iter().map(|(_, x, _)| *x).fold(f32::INFINITY, f32::min));
+        let dy = d.y.max(-placed.iter().map(|(_, _, y)| *y).fold(f32::INFINITY, f32::min));
+        let objects: Vec<_> = placed
+            .iter()
+            .map(|(o, x, y)| {
+                let (x0, y0) = (x + dx, y + dy);
+                let nc = CellRef::new(sh.row_at(f64::from(y0)), sh.col_at(f64::from(x0)));
+                json!({"kind": o.kind.name(), "id": o.id, "at": nc.a1(), "dx": x0 - sh.col_left(nc.col) as f32, "dy": y0 - sh.row_top(nc.row) as f32})
+            })
+            .collect();
+        let revision = app.session.active().map(|doc| doc.revision);
+        let _ = app.session.run("object.move", json!({"objects": objects}));
+        if stepped {
+            coalesce_last_undo(app);
+        } else if app.session.active().map(|doc| doc.revision) != revision
+            && let Drag::Object { stepped, .. } = &mut app.grid.drag
+        {
+            *stepped = true;
+        }
+        return;
+    }
     let (cell, dx, dy, w, h) = orig;
     let x0 = sh.col_left(cell.col) as f32 + dx;
     let y0 = sh.row_top(cell.row) as f32 + dy;

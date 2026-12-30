@@ -10,17 +10,93 @@ impl SheetApp {
         // after the engine accepts it. Without a preset, the engine uses "bottom".
         let border_preset =
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
+        // A cut pastes once: remember the names it published, bound to that copy's
+        // identity, so a second Paste does not write them into cells after the
+        // object clipboard is spent, and the marker is only ever restored for the
+        // very transfer that left it. This follows the copy identity across any
+        // command — a macro step that copies or pastes objects included, not only
+        // a top-level `object.copy`/`object.paste`.
+        let clip_before = self.session.object_clipboard.as_ref().map(|c| (c.copy_id(), c.is_cut()));
+        let published_cut = match clip_before {
+            Some((copy_id, true)) if self.object_clipboard_published && self.object_clipboard_id == Some(copy_id) => {
+                self.object_clipboard_text.clone().flatten().map(|names| (copy_id, names))
+            }
+            _ => None,
+        };
+        let published = published_cut.is_some();
+        // Cut payloads the session already holds before the command —
+        // queued recovered cuts, and committed pastes a close or undo
+        // during the command returns directly, never queued: only one
+        // of these promoted behind a spent published cut keeps its
+        // names. A fresh cut the command makes (a programmatic or
+        // macro `object.copy` with `cut: true`) is a new copy and is
+        // noted as one, whatever text the host clipboard held for it.
+        // Only a published cut's spending can promote a recovered one
+        // behind it, so the collection is skipped for every other
+        // command — cell edits and selection changes included.
+        let queued_recovered = if published { self.session.recoverable_cut_ids() } else { Vec::new() };
         let r = self.run_command(id, params);
-        if r.is_ok()
-            && let Some(preset) = border_preset
-        {
-            self.grid.last_border = preset;
-        }
-        // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
-        // that GridCraft's copy is newer while that text is still there.
-        if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
-            self.clipboard_text_at_copy = self.system_clipboard_text();
-            self.cut_text = if id == "edit.cut" { self.clipboard_text_at_copy.clone() } else { None };
+        if r.is_ok() {
+            let clip_after = self.session.object_clipboard.as_ref().map(|c| (c.copy_id(), c.is_cut()));
+            // The pending cut this command spent or suspended (a paste, a macro
+            // running one, undoing the cut, redoing its paste): its published
+            // names become the spent marker.
+            if let Some((copy_id, names)) = published_cut
+                && clip_after.map(|(id, _)| id) != Some(copy_id)
+            {
+                self.spent_object_cut_text = Some(names);
+                self.spent_object_cut_id = Some(copy_id);
+            }
+            // A cut pending again with the spent marker's identity (undoing its
+            // paste, redoing the cut): the names are the live cut's again. A
+            // different cut pending after an undo keeps the marker spent, so the
+            // newer transfer's host text is never claimed for the older payload.
+            if let Some((copy_id, true)) = clip_after
+                && self.spent_object_cut_id == Some(copy_id)
+                && self.spent_object_cut_text.is_some()
+            {
+                self.object_clipboard_text = Some(self.spent_object_cut_text.take());
+                self.spent_object_cut_id = None;
+                self.object_clipboard_published = true;
+                self.object_clipboard_image = Some(None);
+                self.object_clipboard_id = Some(copy_id);
+            }
+            if let Some(preset) = border_preset {
+                self.grid.last_border = preset;
+            }
+            // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
+            // that GridCraft's copy is newer while that text is still there.
+            if matches!(id, "edit.copy" | "edit.cut") {
+                self.clipboard_text_at_copy = self.system_clipboard_text();
+                self.cut_text = if id == "edit.cut" { self.clipboard_text_at_copy.clone() } else { None };
+                self.spent_object_cut_text = None;
+                self.spent_object_cut_id = None;
+                self.forget_object_copy();
+            } else if let Some((copy_id, true)) = clip_after
+                && published
+                && queued_recovered.contains(&copy_id)
+                && clip_before.map(|(id, _)| id) != Some(copy_id)
+            {
+                // Another recovered cut was promoted behind the published
+                // cut this command spent: it is the current copy now,
+                // under the same published names text, and the spent
+                // marker set above stands. Noting it as a new copy would
+                // clear both, and the names would paste into cells once
+                // this cut is spent too.
+                self.object_clipboard_id = Some(copy_id);
+                self.object_clipboard_published = true;
+            } else if let Some((copy_id, _)) = clip_after
+                && clip_before.map(|(id, _)| id) != Some(copy_id)
+                && self.object_clipboard_id != Some(copy_id)
+            {
+                // A new object copy this command made without publishing it — a
+                // top-level `object.copy`, or a macro or script step running one:
+                // note what the system clipboard holds, so Paste pastes the
+                // objects while that text is still there instead of treating the
+                // copy as stale and clearing it. A cut re-armed by undo keeps its
+                // earlier note (its identity is already the noted one).
+                self.note_object_copy();
+            }
         }
         r
     }
@@ -113,7 +189,7 @@ impl SheetApp {
             && let Ok(r) = &r
             && let Some(chart) = r.get("chart").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok())
         {
-            self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart));
+            self.selected_objects = vec![gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart)];
         }
         if id == "file.exportPdf"
             && let Ok(r) = &r
@@ -446,7 +522,7 @@ impl SheetApp {
     pub fn after_engine(&mut self) {
         // The requests belong to the window the command left active.
         self.follow_active_window();
-        self.prune_selected_object();
+        self.prune_selected_objects();
         self.prune_views();
         for req in self.session.take_ui_requests() {
             match req {

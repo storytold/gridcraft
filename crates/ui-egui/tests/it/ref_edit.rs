@@ -2150,7 +2150,7 @@ fn remove_duplicates_pick_under_shape_1388() {
     click_at(&mut h, pos);
 
     assert_eq!(field(&h, "range"), "$D$6");
-    assert!(h.state().selected_object.is_none());
+    assert!(h.state().selected_object().is_none());
     assert_eq!(h.state().session.active().unwrap().wb, before);
 }
 
@@ -2173,7 +2173,7 @@ fn remove_duplicates_drag_over_shape_is_read_only_1388() {
     drag(&mut h, "D6", "G9");
 
     assert_eq!(field(&h, "range"), "$D$6:$G$9");
-    assert!(h.state().selected_object.is_none());
+    assert!(h.state().selected_object().is_none());
     assert_eq!(h.state().session.active().unwrap().wb, before);
 }
 
@@ -2196,11 +2196,11 @@ fn remove_duplicates_pick_and_drag_over_chart_is_read_only_1388() {
     let pos = cell_pos(&h, "D6");
     click_at(&mut h, pos);
     assert_eq!(field(&h, "range"), "$D$6");
-    assert!(h.state().selected_object.is_none());
+    assert!(h.state().selected_object().is_none());
 
     drag(&mut h, "D6", "F9");
     assert_eq!(field(&h, "range"), "$D$6:$F$9");
-    assert!(h.state().selected_object.is_none());
+    assert!(h.state().selected_object().is_none());
     assert_eq!(h.state().session.active().unwrap().wb, before);
 }
 
@@ -2355,7 +2355,7 @@ fn remove_duplicates_slicer_tile_pick_is_read_only_1388() {
 
     assert_eq!(h.state().dialog.as_ref().unwrap().name, "removeDuplicates");
     assert_eq!(field(&h, "range"), expected_cell);
-    assert!(h.state().selected_object.is_none());
+    assert!(h.state().selected_object().is_none());
     assert_eq!(h.state().session.active().unwrap().wb, before, "slicer tile must not change table filtering during reference picking");
 }
 

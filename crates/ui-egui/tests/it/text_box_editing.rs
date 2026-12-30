@@ -102,7 +102,7 @@ fn double_click_edits_multiline_text_and_commits_on_outside_click() {
     let (mut h, id) = fixture();
     edit_box(&mut h, id);
     h.check_accessibility();
-    assert_eq!(h.state().selected_object.map(|o| o.id), Some(id));
+    assert_eq!(h.state().selected_object().map(|o| o.id), Some(id));
     let anchor = shape(&h, id).anchor;
     let start = shape_rect(&h, id).min + vec2(5.0, 10.0);
     drag(&mut h, start, start + vec2(60.0, 0.0));
@@ -189,7 +189,12 @@ fn saving_and_switching_context_commit_to_the_original_text_box() {
     // Save and Save As must work while the editor still owns keyboard focus.
     let downloaded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = downloaded.clone();
-    h.state_mut().services.download = Some(Box::new(move |_, bytes| *sink.lock().unwrap() = bytes.to_vec()));
+    h.state_mut().services.download = Some(Box::new(move |_, bytes, done| {
+        *sink.lock().unwrap() = bytes.to_vec();
+        if let Some(done) = done {
+            done(true);
+        }
+    }));
     for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
         edit_box(&mut h, id);
         replace(&mut h, "Saved from the text editor");

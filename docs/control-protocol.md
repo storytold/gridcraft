@@ -73,7 +73,7 @@ connection; nothing sent after it runs. Blank lines are skipped.
 | `cell.get` | `{cell?}` | One cell: value, formula, displayed text, style, merge, comment, link |
 | `ui.inspect` | | UI state: ribbon tab, editor (`python` is true in Python mode; a draft in Python mode or of a Python cell's code has `text` null (a draft typed over a Python cell holds only what was typed and is shown) and `hidden` true while that cell's code is hidden on a protected sheet, or once the draft's sheet is gone; the sheet is found by its identity, whatever was inserted, deleted or moved before it), open dialog, Backstage page, message, selected object, grid rect, scroll, perf, `windows` (as `window.list`) and `activeWindow` |
 | `view.scrollTo` | `{x?, y?}` | Set one or both finite absolute scroll offsets in the active sheet of the active window without changing its selection or draft. Omitted axes keep their offsets. Uses the unzoomed coordinates reported by `ui.inspect.scroll`. The origin is the start of the scrollable grid in sheet views and the start of the page desk in Page Layout, where offsets include margins and gaps. Negative offsets clamp to zero, and the grid clamps the upper extent when it renders. Returns `null`. Read `ui.inspect` after a rendered frame for the effective offsets. |
-| `ui.object.select` | `{id?, kind?}` | Selects a floating object on the active sheet and replies `{selected, rect}`, the rect in window points; with no `id` it clears the selection and replies `null` |
+| `ui.object.select` | `{id?, kind?}` or `{objects: [{kind, id}...]}` | Selects a floating object on the active sheet and replies `{selected, rect}`, the rect in window points; `objects` selects several at once, takes precedence over `id`, and replies `{selected: [...]}`; omitting both `id` and `objects` (even when `kind` is supplied) clears the selection and replies `null` |
 | `ui.click` / `ui.drag` / `ui.move` | `{x, y, toX?, toY?, button?, count?, shift?, cmd?, alt?}` | Real pointer input in window points; refused with an error if it would leave more than 10,000 synthetic events or 8 MiB of synthetic input queued (pointer, key, text and move events share this budget) |
 | `ui.cell.click` / `ui.cell.drag` | `{cell}` / `{from, to}` | Pointer input at a cell's centre (works in point mode while editing); same shared queue limits |
 | `ui.key` / `ui.text` | `{key, shift?, cmd?, alt?, ctrl?}` / `{text}` | Keyboard input (typing in the grid starts editing); same shared queue limits, and one `ui.text` string may be at most 1 MiB |
@@ -107,11 +107,72 @@ include `window` or `doc` to run it in that window, as with `engine.execute`; th
 (`window.*`, `view.newWindow`, `view.hideWindow`, `view.unhideWindow`, `view.switchWindows`) read
 them as their own parameters.
 
-`ui.inspect` reports the selected floating object as `selectedObject: {kind, id}` (or `null`),
-where `kind` is `chart`, `image`, `shape`, `equation`, `slicer` or `control` (a form button, slider or spin
+`ui.inspect` reports the selected floating objects as `selectedObjects: [{kind, id}...]`, and
+`selectedObject: {kind, id}` (or `null`) when exactly one is selected, where `kind` is `chart`,
+`image`, `shape`, `equation`, `slicer` or `control` (a form button, slider or spin
 button); the same names go in the `kind` parameter
-of `object.delete`, `object.move`, `object.setAnchorMode` and the `arrange.*` commands. An
-equation is a shape too, so its id works under `shape`; a plain shape's id given as `equation`,
+of `object.delete`, `object.move`, `object.setAnchorMode` and the `arrange.*` commands.
+`object.duplicate`, `object.copy`, `object.delete` and `object.move` also take
+`{objects: [{kind, id}...]}` to act on several objects at once; the ones that change the
+workbook (`object.duplicate`, `object.delete`, `object.move`, and `object.copy` with
+`cut: true`) do so as one undo step, while a plain `object.copy` only fills the clipboard.
+`object.paste` pastes what `object.copy` copied; a cut pastes once. Inside a workbook
+macro, and as a command button's command, `object.paste` pastes only objects copied
+from that workbook, never whatever another workbook last copied, and a copy or
+clear made inside one cannot discard another workbook's pending or suspended
+cut, or invalidate the recovery of a completed paste between two other
+workbooks, either — including an unsaved insertion whose payload only the
+destination's record still holds. A cut whose paste another workbook saved
+and then undid pastes elsewhere only once that workbook saves the removal,
+so the transfer never lands durably in two files; closing it without saving
+the removal instead restores the saved insertion and consumes the cut.
+Saving a destination whose cut originals are back in their workbook is
+refused in the full-fidelity formats, XLSX and JSON, while its insertion
+is absent from its saved state, until the pasted copy is deleted or the
+originals are cut again; a destination that already saved its insertion
+before the originals came back can save again, and the source side is
+guarded instead. Saving the source with the originals back beside a
+saved insertion is likewise refused in XLSX and JSON until the originals
+are deleted, or the destination deletes its copy and saves that removal
+— deleting the destination copy alone does not release it, and reopening
+the destination file to delete the copy and save the removal there
+releases it just as saving the removal before closing did. CSV and
+web-page saves are not refused, as they carry no floating objects; a PDF
+is exported as a print, not saved. Closing the source while its saved
+file still holds the originals is likewise refused while a destination
+already saved the insertion, even after that destination has closed.
+`file.saveBytes` with `acknowledge: true` tells the engine the host
+delivered the encoded workbook as a saved copy (a browser download): a
+cut insertion those bytes hold claims its transfer like a saved
+destination, so undoing the paste does not redirect the cut beside the
+downloaded copy, and discarding the destination does not return the
+payload; encoding without the acknowledgment records nothing. A host
+whose delivery may still be cancelled — the browser save picker —
+passes `prepareAcknowledge: true` instead and answers for the returned
+`acknowledgment` token with `file.acknowledgeSaveBytes`
+`{acknowledgment, delivered}` once delivery is known: only a completed
+delivery claims the insertion the encoded bytes held, and cancelling
+the picker leaves no claim and the transfer recoverable. A macro step
+or command button can encode the workbook but cannot acknowledge or
+prepare an acknowledgment: acknowledging delivery is the host's
+assertion, and a macro's returned bytes are discarded. Saving a
+destination to a different file keeps the first file's claim while it
+still holds the insertion, so saving the removal to the new file does
+not redirect the cut beside the old one. Closing an
+unsaved destination returns its cut payload even when a cell copy is
+current: the payload queues behind that copy, preserving it, and
+`edit.clearClipboard` — Escape, ending the cell copy — promotes the
+recovered cut; pasting an ordinary cell copy leaves it current and the
+cut still queued, and a later `edit.copy` or `edit.cut` discards the
+queue, as a new copy replaces the clipboard it waits behind. A pasted button's macro installs without its keyboard
+shortcut, which was assigned only in the source workbook; a button whose
+macro the source workbook does not define never binds to a same-named
+macro in the destination — it is pointed at a fresh name no macro
+defines, so its binding stays unresolved. A cut made inside a
+macro run that is still open (paused in the debugger, say) pastes into another
+workbook only once that run commits. An
+equation is a shape too, so its id works under `shape`, and naming it
+under both kinds in one `objects` list names it once; a plain shape's id given as `equation`,
 a `kind` that is present but not one of these names (`null` included), or an id of no object of
 the kind, is an error. `arrange.align` and `arrange.group` check every id in `ids` the same way;
 with fewer than two ids they change nothing.

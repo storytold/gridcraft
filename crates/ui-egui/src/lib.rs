@@ -91,7 +91,7 @@ mod services;
 mod state;
 
 pub use clock::{monotonic_ms, now_ms};
-pub use services::{Chrome, Inbox, Services};
+pub use services::{Chrome, DeliveryDone, Inbox, Services};
 pub use state::{NoticeKind, OpenWindow, SaveAnswer, SaveLossAnswer, SheetView};
 pub mod desktop_theme;
 
@@ -274,6 +274,11 @@ pub struct SheetApp {
     /// Dismissible info bar under the ribbon (open-time notices).
     pub notice: Option<Notice>,
     pub services: Services,
+    /// Download deliveries that have ended, by acknowledgment token,
+    /// waiting for the next frame to tell the engine (see
+    /// [`DeliveryDone`]): the browser save picker answers
+    /// asynchronously, long after the bytes were encoded.
+    delivery_results: std::sync::Arc<std::sync::Mutex<Vec<(u64, bool)>>>,
     pub printing: printing::State,
     /// File › Print's page range (Pages … to …), set there or by `ui.printSettings`. Each window
     /// has its own, parked with its other interface state while another window is active.
@@ -357,8 +362,35 @@ pub struct SheetApp {
     /// false (a bare test/embedder that never runs the hook) capture code falls back to egui's
     /// current input instead of reusing a stale recorded value.
     pub(crate) capture_geometry_from_raw: bool,
-    /// The floating object selected on the sheet (chart, picture, shape, equation or slicer).
-    pub selected_object: Option<gridcraft_engine::model::ObjRef>,
+    /// The floating objects selected on the sheet (charts, pictures, shapes, equations,
+    /// slicers, form controls), in the order they were picked. Shift+click adds and removes;
+    /// a plain click selects one. Resize and rotate handles show only for a single selection.
+    pub selected_objects: Vec<gridcraft_engine::model::ObjRef>,
+    /// The system clipboard's text when objects were last copied without publishing to it:
+    /// `Some(text)` while that object copy is the current copy, where `text` is what the system
+    /// clipboard held then (`None` for no text). While the system clipboard still holds that
+    /// text, Paste pastes the objects; other text means something was copied elsewhere since,
+    /// and Paste pastes that text into the cells instead.
+    object_clipboard_text: Option<Option<String>>,
+    /// A fingerprint of the picture the system clipboard held when objects were last copied
+    /// (`Some(None)` for no picture), set and cleared with `object_clipboard_text`: a different
+    /// picture pasted since was copied elsewhere and wins over the objects.
+    object_clipboard_image: Option<Option<app::clipboard::PictureFingerprint>>,
+    /// The object names a cut published to the system clipboard, kept after the cut pasted:
+    /// the names are still there, and a second Paste must not write them into cells. Cleared
+    /// by the next copy.
+    spent_object_cut_text: Option<String>,
+    /// The copy identity `spent_object_cut_text` belongs to, and the one
+    /// `object_clipboard_text` was noted or published for: a marker is only ever
+    /// restored for the very transfer that left it, never assigned to a different
+    /// cut that happens to be pending after an undo.
+    spent_object_cut_id: Option<u64>,
+    object_clipboard_id: Option<u64>,
+    /// Whether `object_clipboard_text` is the names this window published for the object
+    /// copy, rather than text it merely sampled from the system clipboard when a script
+    /// copied: only published names become the spent-cut marker, so pre-existing host
+    /// text is never claimed as the cut's.
+    object_clipboard_published: bool,
     /// Rendered charts kept between frames ([`chartcache`]).
     pub(crate) chart_cache: std::sync::Mutex<chartcache::ChartCache>,
     /// Laid-out sparklines kept between frames ([`sparkcache`]).

@@ -469,7 +469,9 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                 }
                 items.extend([("Format Control…", "ui:formatControl"), ("-", "")]);
             }
-            items.push(("Delete", "object.delete"));
+            // Cut, Copy, Duplicate and Delete act on the whole selection when the object
+            // right-clicked is one of several selected.
+            items.extend([("Cut", "ui:cutObjects"), ("Copy", "ui:copyObjects"), ("Duplicate", "ui:duplicateObjects"), ("Delete", "object.delete")]);
             if kind == "chart" {
                 items.extend([("-", ""), ("Select Data…", "ui:selectData"), ("Format Chart Area…", "ui:formatChart")]);
             }
@@ -487,9 +489,13 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                         "ui:editText" => app.open_dialog("formatControl", json!({"id": id, "textOnly": true})),
                         "ui:assignAction" => app.open_dialog("assignAction", json!({"id": id})),
                         "ui:formatControl" => app.open_dialog("formatControl", json!({"id": id})),
+                        "ui:cutObjects" => app.copy_selected_objects(true, Some(ui.ctx())),
+                        "ui:copyObjects" => app.copy_selected_objects(false, Some(ui.ctx())),
+                        "ui:duplicateObjects" => {
+                            app.duplicate_selected_objects();
+                        }
                         _ => {
-                            app.run_or_alert("object.delete", json!({"kind": kind, "id": id}));
-                            app.selected_object = None;
+                            app.delete_selected_objects();
                         }
                     }
                 }

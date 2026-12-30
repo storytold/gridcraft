@@ -156,7 +156,8 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
         "dialog": app.dialog.as_ref().map(|d| json!({"name": d.name, "title": d.title, "values": d.values, "tab": d.tab})),
         "backstage": app.backstage.as_ref().map(|b| b.page.id()),
         "message": app.message.as_ref().map(|(t, m)| json!({"title": t, "text": m})),
-        "selectedObject": app.selected_object,
+        "selectedObject": app.selected_object(),
+        "selectedObjects": app.selected_objects,
         // The id when the selection is a chart, as before `selectedObject`.
         "selectedChart": app.selected_chart(),
         "mode": format!("{:?}", app.session.mode),
@@ -239,11 +240,31 @@ fn dialog_cancel(app: &mut SheetApp) -> Outcome {
 
 /// `ui.object.select {id?, kind?}`: selects the object with that id on the active sheet (its kind
 /// is found from the id when left out, and must match when given); no `id` clears the selection.
-/// Replies with the object and its rect in window points, for `ui.click` and `ui.drag`.
+/// `{objects: [{kind, id}...]}` selects several at once. Replies with the object and its rect in
+/// window points, for `ui.click` and `ui.drag`.
 fn select_object(app: &mut SheetApp, p: &Json) -> Outcome {
     use gridcraft_engine::model::{ObjKind, ObjRef};
+    if let Some(list) = p.get("objects") {
+        let Some(list) = list.as_array() else { return err("`objects` must be an array of {kind, id}") };
+        let Some(sh) = app.session.active().and_then(|d| d.wb.active()) else { return err("no document") };
+        let mut picked: Vec<ObjRef> = Vec::new();
+        for entry in list {
+            let found = entry.get("id").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok()).and_then(|id| {
+                match entry.get("kind").and_then(Json::as_str) {
+                    Some(k) => ObjKind::parse(k).map(|k| ObjRef::new(k, id)).filter(|o| sh.has_object(*o)),
+                    None => sh.object_ref(id),
+                }
+            });
+            let Some(o) = found else { return err("no such object on the active sheet") };
+            if !picked.contains(&o) {
+                picked.push(o);
+            }
+        }
+        app.selected_objects = picked;
+        return ok(json!({"selected": app.selected_objects}));
+    }
     let Some(id) = p.get("id").and_then(Json::as_u64) else {
-        app.selected_object = None;
+        app.selected_objects.clear();
         return ok(Json::Null);
     };
     let Some(sh) = app.session.active().and_then(|d| d.wb.active()) else { return err("no document") };
@@ -256,7 +277,7 @@ fn select_object(app: &mut SheetApp, p: &Json) -> Outcome {
         let geo = crate::grid::Geo::new(sh, r, app.view().scroll);
         crate::chartview::object_rect(&geo, sh, o).map(|r| geo.mirror_rect(r))
     });
-    app.selected_object = Some(o);
+    app.selected_objects = vec![o];
     ok(json!({"selected": o, "rect": rect.map(|r| [r.left(), r.top(), r.width(), r.height()])}))
 }
 

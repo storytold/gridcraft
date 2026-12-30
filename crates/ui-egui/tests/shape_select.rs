@@ -37,7 +37,7 @@ fn fixture_of(kind: &str) -> (Harness, u32) {
             SheetApp::new(session, Default::default()),
         );
     h.run_steps(4);
-    h.state_mut().selected_object = None;
+    h.state_mut().selected_objects.clear();
     h.run_steps(2);
     (h, id)
 }
@@ -77,7 +77,7 @@ fn clicking_a_shape_selects_it() {
     h.run_steps(2);
     button(&mut h, c, true);
     button(&mut h, c, false);
-    assert_eq!(h.state().selected_object.map(|o| o.id), Some(id));
+    assert_eq!(h.state().selected_object().map(|o| o.id), Some(id));
     assert_eq!(h.state().session.active().unwrap().selection.current().start, CellRef::parse("A1").unwrap());
 }
 
@@ -205,7 +205,7 @@ fn a_turned_shape_is_hit_inside_its_turned_outline() {
     h.run_steps(2);
     button(&mut h, below, true);
     button(&mut h, below, false);
-    assert_eq!(h.state().selected_object.map(|o| o.id), Some(id));
+    assert_eq!(h.state().selected_object().map(|o| o.id), Some(id));
 }
 
 fn key(h: &mut Harness, key: egui::Key, modifiers: Modifiers) {
@@ -232,7 +232,7 @@ fn escape_deselects_the_shape() {
     let (mut h, id) = fixture();
     select(&mut h, id);
     key(&mut h, egui::Key::Escape, Modifiers::NONE);
-    assert_eq!(h.state().selected_object, None);
+    assert_eq!(h.state().selected_object(), None);
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn resizing_rotated_flat_lines_and_arrows_keeps_them_flat_and_undoes() {
         let (mut h, id) = fixture_of(kind);
         h.state_mut().run("object.move", json!({"kind": "shape", "id": id, "rotation": 90})).unwrap();
         h.run_steps(2);
-        h.state_mut().selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Shape, id));
+        h.state_mut().selected_objects = vec![gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Shape, id)];
         h.run_steps(2);
 
         let before_anchor = anchor(&h, id);
@@ -287,7 +287,7 @@ fn arrow_keys_follow_the_screen_on_a_right_to_left_sheet() {
     let (mut h, id) = fixture();
     h.state_mut().session.execute("view.rightToLeft", json!({"on": true})).unwrap();
     h.run_steps(2);
-    h.state_mut().selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Shape, id));
+    h.state_mut().selected_objects = vec![gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Shape, id)];
     h.run_steps(2);
     let x = |h: &Harness| {
         let a = anchor(h, id);

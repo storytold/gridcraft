@@ -113,7 +113,10 @@ pub fn angle_to(f: Rect, p: Pos2, snap: bool) -> f32 {
 
 /// Draw frame `f` turned `deg`: outline, handles and, with `rotate`, the rotation handle.
 pub fn paint(p: &Painter, f: Rect, deg: f32, rotate: bool, resize: bool) {
-    let line = Stroke::new(1.0, egui::Color32::from_gray(120));
+    // Accent-coloured and a touch thicker than the object's own border, so the frame stays
+    // visible on a white chart card and in a multi-selection.
+    let accent = crate::theme::Tokens::get(p.ctx()).accent;
+    let line = Stroke::new(1.5, accent);
     if deg == 0.0 {
         p.rect_stroke(f, 0.0, line, StrokeKind::Outside);
     } else {
@@ -123,7 +126,7 @@ pub fn paint(p: &Painter, f: Rect, deg: f32, rotate: bool, resize: bool) {
     }
     let knob = |c: Pos2| {
         p.circle_filled(c, HANDLE_R, egui::Color32::WHITE);
-        p.circle_stroke(c, HANDLE_R, Stroke::new(1.0, egui::Color32::from_gray(100)));
+        p.circle_stroke(c, HANDLE_R, Stroke::new(1.5, accent));
     };
     if rotate {
         let r = rotate_handle(f, deg);

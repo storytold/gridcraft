@@ -89,7 +89,7 @@ pub fn place(app: &mut SheetApp, ui: &Ui, resp: &egui::Response, geo: &Geo, sh: 
     match app.run(insert_id(kind), params) {
         Ok(v) => {
             if let Some(id) = v["control"].as_u64().and_then(|id| u32::try_from(id).ok()) {
-                app.selected_object = Some(ObjRef::new(ObjKind::Control, id));
+                app.selected_objects = vec![ObjRef::new(ObjKind::Control, id)];
                 // A new button asks what it should run, as Excel's Assign Macro does.
                 if kind == ControlKind::Button {
                     app.open_dialog("assignAction", json!({"id": id}));

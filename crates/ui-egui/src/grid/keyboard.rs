@@ -135,9 +135,9 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                     Key::Tab => app.move_after_enter(0, if shift { -1 } else { 1 }),
                     Key::F2 => app.begin_edit(None, false),
                     // With an object selected, Delete and Backspace delete it, not the cells.
-                    Key::Delete if app.delete_selected_object() => {}
+                    Key::Delete if app.delete_selected_objects() => {}
                     Key::Delete => app.run_or_alert("edit.clearContents", json!({})),
-                    Key::Backspace if app.delete_selected_object() => {}
+                    Key::Backspace if app.delete_selected_objects() => {}
                     Key::Backspace => {
                         // Excel for Mac: Delete clears the cell and starts editing it.
                         app.run_or_alert("edit.clearContents", json!({}));
@@ -145,7 +145,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                             app.begin_edit(Some(String::new()), false);
                         }
                     }
-                    Key::Escape if app.selected_object.is_some() => app.selected_object = None,
+                    Key::Escape if !app.selected_objects.is_empty() => app.selected_objects.clear(),
                     Key::Escape => cancel_pending_and_selection_mode(app),
                     Key::Space if !cmd && !shift && is_checkbox(sh, app) => app.run_or_alert("cell.toggleCheckbox", json!({})),
                     // F8 Extend Selection, Shift+F8 Add or Remove Selection: each toggles its mode.
@@ -329,7 +329,7 @@ fn form_control_event(app: &mut SheetApp, sh: &Sheet, ev: &egui::Event) -> bool 
     match ev {
         egui::Event::Text(text) => {
             text == " "
-                && app.selected_object.is_none()
+                && app.selected_objects.is_empty()
                 && app.grid.focused_control.is_some()
                 && (crate::form_controls::focused_button(app, sh) || is_checkbox(sh, app))
         }

@@ -446,15 +446,15 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         crate::form_controls::paint(p, r, c, geo.z, crate::form_controls::look(app, geo, c, r, hover));
         done(start, r);
     }
-    // The selected object's frame and handles go over every object, and move with it on a
-    // right-to-left sheet.
-    if let Some(o) = app.selected_object
-        && let Some(r) = object_rect(geo, sh, o)
-        && r.intersects(p.clip_rect())
-    {
+    // Every selected object's frame goes over every object, and moves with it on a right-to-left
+    // sheet. Every selected object shows its handles, so a multi-selection stays visible; the
+    // rotation handle shows only for a single selection.
+    let single = app.selected_objects.len() == 1;
+    for o in &app.selected_objects {
+        let Some(r) = object_rect(geo, sh, *o).filter(|r| r.intersects(p.clip_rect())) else { continue };
         let start = p.add(egui::Shape::Noop);
-        let (deg, rotates, resizes) = frame_of(sh, o);
-        crate::frame::paint(p, r, deg, rotates, resizes);
+        let (deg, rotates, resizes) = frame_of(sh, *o);
+        crate::frame::paint(p, r, deg, single && rotates, resizes);
         done(start, r);
     }
     painted
@@ -658,7 +658,7 @@ pub fn object_rect(geo: &Geo, sh: &Sheet, o: ObjRef) -> Option<Rect> {
     sh.object_anchor(o).map(|a| anchor_rect(geo, sh, &a))
 }
 
-/// The resize handle of the selected object under `p`, with the object and its rect. Handles
+/// The resize handle of a selected object under `p`, with the object and its rect. Handles
 /// reach a little outside their object, so they win over [`hit`], but like it only over the cell
 /// area: a handle that lies under the headers, the formula bar or a scroll bar leaves the press
 /// to them. Nothing while objects are hidden.
@@ -666,13 +666,19 @@ pub fn selected_handle(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option
     if !geo.cells.contains(p) || app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
         return None;
     }
-    let o = app.selected_object?;
-    let r = object_rect(geo, sh, o)?;
-    let (deg, _, resizes) = frame_of(sh, o);
-    if !resizes {
-        return None;
+    // Handles show on every selected object, so every one is hit-tested: dragging a handle
+    // resizes that object, while dragging a body moves the whole selection.
+    for o in app.selected_objects.iter().rev() {
+        let Some(r) = object_rect(geo, sh, *o) else { continue };
+        let (deg, _, resizes) = frame_of(sh, *o);
+        if !resizes {
+            continue;
+        }
+        if let Some(h) = crate::objects::handle_at(r, crate::frame::turn(p, r.center(), -deg)) {
+            return Some((*o, r, h));
+        }
     }
-    crate::objects::handle_at(r, crate::frame::turn(p, r.center(), -deg)).map(|h| (o, r, h))
+    None
 }
 
 /// The selected object and its rect when `p` is on its rotation handle.
@@ -680,7 +686,7 @@ pub fn selected_rotate(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option
     if !geo.cells.contains(p) || app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
         return None;
     }
-    let o = app.selected_object?;
+    let o = app.selected_object()?;
     let r = object_rect(geo, sh, o)?;
     let (deg, rotates, _) = frame_of(sh, o);
     (rotates && matches!(crate::frame::grab_at(r, deg, true, p), Some(crate::frame::Grab::Rotate))).then_some((o, r))

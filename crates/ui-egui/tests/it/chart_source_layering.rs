@@ -143,7 +143,7 @@ fn unselected_hidden_and_offscreen_charts_do_not_highlight_sources() {
         let (mut h, id) = fixture(false, false);
         assert!(!source_strokes(&h).is_empty(), "selected visible chart highlights its source");
         match state {
-            "unselected" => h.state_mut().selected_object = None,
+            "unselected" => h.state_mut().selected_objects.clear(),
             "hidden" => {
                 h.state_mut().run("view.showObjects", json!({"on": false})).unwrap();
             }

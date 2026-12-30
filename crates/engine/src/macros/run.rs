@@ -841,7 +841,11 @@ impl Machine {
         // Only an approved file step reaches the file system: any other step runs as a script's
         // does, so a command that reads or writes a file under another parameter name can't.
         let sandbox = (!file_step).then(crate::io::ScriptSandbox::enter);
+        // The step runs as this workbook's macro, so `object.paste` can refuse to
+        // import another workbook's copied objects (see `Session::authored_doc`).
+        let outer_authored_doc = s.authored_doc.replace(self.doc);
         let r = s.execute(id, resolved);
+        s.authored_doc = outer_authored_doc;
         drop(sandbox);
         let edits = s.docs.iter_mut().find(|d| d.uid == self.doc).and_then(|d| d.edits.take()).unwrap_or_default();
         // Macros never open dialogs or web pages, and never start editing a cell; messages for
@@ -1052,6 +1056,21 @@ struct Saved {
     trust: Trust,
     go_to_recent: Vec<String>,
     clipboard: Option<crate::Clipboard>,
+    object_clipboard: Option<crate::ObjectClipboard>,
+    undone_object_cut: Option<crate::ObjectClipboard>,
+    recovered_object_cuts: Vec<crate::ObjectClipboard>,
+    transfer_pastes: Vec<crate::TransferPaste>,
+    saved_destination_claims: Vec<crate::TransferPaste>,
+    pending_exported_claims: Vec<(u64, Vec<crate::TransferPaste>)>,
+    closed_source_cuts: std::collections::HashSet<u64>,
+    clipboard_cleared_seq: u64,
+    clipboard_seq: u64,
+    spent_object_cuts: std::collections::HashSet<u64>,
+    pending_paste_cuts: Vec<crate::PendingPaste>,
+    pending_cut_records: Vec<crate::PendingCut>,
+    clipboard_log: Vec<crate::ClipboardChange>,
+    committed_object_cuts: std::collections::HashSet<u64>,
+    restored_object_cuts: std::collections::HashSet<u64>,
     prefs: crate::Prefs,
     /// `Session::default_zoom_writes`, which goes with the preferences.
     default_zoom_writes: u64,
@@ -1084,6 +1103,21 @@ impl Saved {
             trust: d.map_or(Trust::Local, |d| d.trust),
             go_to_recent: d.map(|d| d.go_to_recent.clone()).unwrap_or_default(),
             clipboard: s.clipboard.clone(),
+            object_clipboard: s.object_clipboard.clone(),
+            undone_object_cut: s.undone_object_cut.clone(),
+            recovered_object_cuts: s.recovered_object_cuts.clone(),
+            transfer_pastes: s.transfer_pastes.clone(),
+            saved_destination_claims: s.saved_destination_claims.clone(),
+            pending_exported_claims: s.pending_exported_claims.clone(),
+            closed_source_cuts: s.closed_source_cuts.clone(),
+            clipboard_cleared_seq: s.clipboard_cleared_seq,
+            clipboard_seq: s.clipboard_seq,
+            spent_object_cuts: s.spent_object_cuts.clone(),
+            pending_paste_cuts: s.pending_paste_cuts.clone(),
+            pending_cut_records: s.pending_cut_records.clone(),
+            clipboard_log: s.clipboard_log.clone(),
+            committed_object_cuts: s.committed_object_cuts.clone(),
+            restored_object_cuts: s.restored_object_cuts.clone(),
             prefs: s.prefs.clone(),
             default_zoom_writes: s.default_zoom_writes,
             mode: s.mode,
@@ -1118,6 +1152,21 @@ impl Saved {
         }
         s.active = self.active.min(s.docs.len().saturating_sub(1));
         s.clipboard = self.clipboard;
+        s.object_clipboard = self.object_clipboard;
+        s.undone_object_cut = self.undone_object_cut;
+        s.recovered_object_cuts = self.recovered_object_cuts;
+        s.transfer_pastes = self.transfer_pastes;
+        s.saved_destination_claims = self.saved_destination_claims;
+        s.pending_exported_claims = self.pending_exported_claims;
+        s.closed_source_cuts = self.closed_source_cuts;
+        s.clipboard_cleared_seq = self.clipboard_cleared_seq;
+        s.clipboard_seq = self.clipboard_seq;
+        s.spent_object_cuts = self.spent_object_cuts;
+        s.pending_paste_cuts = self.pending_paste_cuts;
+        s.pending_cut_records = self.pending_cut_records;
+        s.clipboard_log = self.clipboard_log;
+        s.committed_object_cuts = self.committed_object_cuts;
+        s.restored_object_cuts = self.restored_object_cuts;
         s.prefs = self.prefs;
         s.default_zoom_writes = self.default_zoom_writes;
         s.mode = self.mode;

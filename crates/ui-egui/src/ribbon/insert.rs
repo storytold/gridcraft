@@ -189,7 +189,7 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
             control_keytip(app, ui, &r, id);
             if r.clicked() {
                 app.grid.placing = if placing == Some(kind) { None } else { Some(kind) };
-                app.selected_object = None;
+                app.selected_objects.clear();
             }
         }
     });

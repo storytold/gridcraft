@@ -186,11 +186,14 @@ pub enum Drag {
         grab: CellRef,
         to: Option<CellRef>,
     },
-    /// Moving a floating object, or resizing it from one of its eight handles.
+    /// Moving a floating object, or resizing it from one of its eight handles. `group` holds
+    /// the other selected objects and their anchors as the drag began: a body drag moves the
+    /// whole selection together, keeping their relative positions.
     Object {
         obj: gridcraft_engine::model::ObjRef,
         start: Pos2,
         orig: (CellRef, f32, f32, f32, f32),
+        group: Vec<(gridcraft_engine::model::ObjRef, CellRef, f32, f32)>,
         handle: Option<crate::objects::Handle>,
         /// This drag has made its undo step; later frames merge into it, and never into the
         /// step of an earlier drag.

@@ -115,6 +115,20 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let i = target_sheet(s, p)?;
     let copy = bool_param(p, "copy").unwrap_or(false);
     let to = p.get("to").and_then(Json::as_u64).map(|v| v as usize).ok_or_else(|| bad("sheet.move", "missing `to`"))?;
+    // Fresh ids for a copied sheet's objects, allocated before the edit
+    // so they avoid the saved workbook's ids and ids transfer records
+    // still cite, not only the current workbook's.
+    let copied_ids = if copy {
+        let count =
+            s.doc()?.wb.sheet(i).map(|sh| sh.charts.len() + sh.images.len() + sh.shapes.len() + sh.slicers.len() + sh.controls.len()).unwrap_or(0);
+        let ids = s.free_object_ids(count);
+        if ids.len() < count {
+            return Err(bad("sheet.move", "no free object ids are left for the copied objects"));
+        }
+        ids
+    } else {
+        Vec::new()
+    };
     edit(s, |cx| {
         let n = cx.wb.sheets.len();
         let Some(src) = cx.wb.sheets.get(i).cloned() else { return Err(bad("sheet.move", "no such sheet")) };
@@ -159,14 +173,8 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             sh.tables.clear(); // table names must be unique
             sh.preserved = None; // kept file content (form controls, OLE objects…) stays with the original
             // Object ids are unique across the workbook (selection and the `{kind, id}` commands
-            // rely on it), so the copied objects get fresh ones (free ones, even when a file used
-            // the largest id).
-            let count = sh.charts.len() + sh.images.len() + sh.shapes.len() + sh.slicers.len() + sh.controls.len();
-            let ids = cx.wb.free_object_ids(count);
-            if ids.len() < count {
-                return Err(bad("sheet.move", "no free object ids are left for the copied objects"));
-            }
-            let mut ids = ids.into_iter();
+            // rely on it), so the copied objects get the fresh ones allocated above.
+            let mut ids = copied_ids.into_iter();
             let mut fresh = || ids.next().unwrap_or(u32::MAX);
             sh.charts.iter_mut().for_each(|o| o.id = fresh());
             sh.images.iter_mut().for_each(|o| o.id = fresh());

@@ -211,7 +211,7 @@ fn insert_button(s: &mut Session, p: &Json) -> Result<Json> {
     let anchor = new_anchor(s, p, (96.0, 28.0))?;
     let action = action_param(s, CMD, p)?;
     let d = s.doc()?;
-    let id = d.wb.next_object_id();
+    let id = s.next_object_id();
     let text = text_param(CMD, p, "text")?.unwrap_or_else(|| format!("Button {id}"));
     let sheet = d.wb.active_sheet();
     let control = FormControl { id, kind: ControlKind::Button, anchor, text, action, ..FormControl::default() };
@@ -232,7 +232,7 @@ fn insert_number_control(s: &mut Session, p: &Json, kind: ControlKind) -> Result
     let anchor = new_anchor(s, p, size)?;
     let d = s.doc()?;
     let sheet = d.wb.active_sheet();
-    let id = d.wb.next_object_id();
+    let id = s.next_object_id();
     let mut c = FormControl { id, kind, anchor, horizontal, ..FormControl::default() };
     numbers(cmd, p, &mut c)?;
     if let Some(link) = link_param(cmd, &d.wb, sheet, p)? {
@@ -559,7 +559,14 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
             let _sandbox = (!file_command).then(crate::io::ScriptSandbox::enter);
             s.grouped(&name, |s| {
                 let queued = s.ui_requests.len();
+                // As a macro step: the command is fixed when the button is
+                // authored, but what `object.paste` would import is chosen
+                // later from the session clipboard, and the approval above is
+                // keyed by document, command and parameters, not the clipboard
+                // item. The button pastes only its own workbook's objects.
+                let outer_authored_doc = s.authored_doc.replace(doc);
                 let r = s.execute(&id, params.clone());
+                s.authored_doc = outer_authored_doc;
                 // As a macro step: a command that would open a dialog or a web page is refused
                 // and its group rolled back; messages for the person stay queued.
                 let blocked = take_requests(s, queued, &name);

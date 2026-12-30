@@ -149,7 +149,7 @@ fn double_click_edits_an_equation_in_one_undo_step() {
         }
         h.run_steps(2);
     }
-    assert_eq!(h.state().selected_object, Some(o));
+    assert_eq!(h.state().selected_object(), Some(o));
     assert_eq!(dialog_latex(&h).as_deref(), Some("a^2 + b^2 = c^2"), "the editor opens on the equation's source");
     assert_eq!(h.state().dialog.as_ref().unwrap().title, "Edit Equation");
     h.state_mut().dialog.as_mut().unwrap().values.insert("latex".into(), json!("a^2 + b^2 = c^2 + d^2"));

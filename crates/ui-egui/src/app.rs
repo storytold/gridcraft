@@ -11,7 +11,7 @@ use super::{
     keytips, macro_ui, panes, pivot_pane, printing, ribbon, tabs, text_box, theme, widgets,
 };
 
-mod clipboard;
+pub(crate) mod clipboard;
 mod commands;
 mod editing;
 #[cfg(test)]
@@ -41,6 +41,7 @@ impl SheetApp {
             toast: None,
             notice: None,
             services,
+            delivery_results: Default::default(),
             printing: Default::default(),
             print_pages: Default::default(),
             print_feedback_seen: None,
@@ -86,7 +87,13 @@ impl SheetApp {
             capture_epoch: 0,
             capture_geometry: None,
             capture_geometry_from_raw: false,
-            selected_object: None,
+            selected_objects: Vec::new(),
+            object_clipboard_text: None,
+            object_clipboard_image: None,
+            spent_object_cut_text: None,
+            spent_object_cut_id: None,
+            object_clipboard_id: None,
+            object_clipboard_published: false,
             chart_cache: Default::default(),
             spark_cache: Default::default(),
             name_volatility: Default::default(),
@@ -171,6 +178,7 @@ impl SheetApp {
         updates_ui::tick(self, ctx);
         // Files read asynchronously (web file picker, dropped files).
         self.poll_async_opens();
+        self.poll_delivery_results();
         self.autosave(ctx);
         self.update_title(ctx);
         self.request_hidden_paint(ctx);

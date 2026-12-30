@@ -19,6 +19,7 @@ fn trim_clipboard_range(sh: &gridcraft_model::Sheet, range: RangeRef) -> RangeRe
 }
 
 fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
+    s.check_authored_clipboard_replace(if cut { "edit.cut" } else { "edit.copy" })?;
     let multiple = || EngineError::Other("This action won't work on multiple selections.".into());
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
@@ -60,8 +61,15 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
     // scripts get it only when they ask for it.
     let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
-    let clip = Clipboard { wb, sheet, range, cut, doc_uid: d.uid, text: text.clone(), areas, selected, trust: d.trust };
+    let (doc_uid, trust) = (d.uid, d.trust);
+    let id = s.next_clipboard_id();
+    let clip = Clipboard { id, wb, sheet, range, cut, doc_uid, text: text.clone(), areas, selected, trust };
+    s.clipboard_seq = s.clipboard_seq.saturating_add(1);
     s.clipboard = Some(clip);
+    // One copy at a time: copying cells replaces any copied objects.
+    s.object_clipboard = None;
+    s.undone_object_cut = None;
+    s.recovered_object_cuts.clear();
     let mut result = json!({"range": range.a1(), "text": text});
     if let Some(html) = html {
         result["html"] = Json::String(html);
@@ -309,7 +317,30 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 pub(super) fn clear_clipboard(s: &mut Session, _: &Json) -> Result<Json> {
+    s.check_authored_clipboard_replace("edit.clearClipboard")?;
+    // Recovered cuts queued behind a cell copy are not what this clear
+    // cancels: ending the cell copy promotes the first of them, so an
+    // unfinished move a discarded destination returned behind the copy
+    // is not abandoned by the Escape that ends the copy. The explicit-
+    // clear sequence does not move either: nothing object-shaped was
+    // cleared. (A queue behind a pending object cut is cleared with
+    // that cut below, as before.)
+    if s.clipboard.is_some() && s.object_clipboard.is_none() && s.undone_object_cut.is_none() && !s.recovered_object_cuts.is_empty() {
+        s.clipboard_seq = s.clipboard_seq.saturating_add(1);
+        s.clipboard = None;
+        s.format_painter = None;
+        s.promote_recovered_cut();
+        return ok();
+    }
+    s.clipboard_seq = s.clipboard_seq.saturating_add(1);
+    // An explicit clear is a replacement close recovery must respect:
+    // discarding an unsaved destination afterwards does not resurrect
+    // a cut cleared since its paste.
+    s.clipboard_cleared_seq = s.clipboard_seq;
     s.clipboard = None;
+    s.object_clipboard = None;
+    s.undone_object_cut = None;
+    s.recovered_object_cuts.clear();
     s.format_painter = None;
     ok()
 }
@@ -348,7 +379,13 @@ pub(super) fn paste(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let to = cell_param_on(s, p, "to", sheet)?.ok_or_else(|| bad("range.move", "missing `to`"))?;
+    // The temporary cut below replaces the whole clipboard, objects included: a
+    // refused move puts all of it back, not only the cells.
     let kept = s.clipboard.take();
+    let kept_objects = s.object_clipboard.clone();
+    let kept_undone = s.undone_object_cut.clone();
+    let kept_recovered = s.recovered_object_cuts.clone();
+    let kept_seq = s.clipboard_seq;
     let moved = cut(s, p).and_then(|_| {
         let src = s.clipboard.as_ref().map(|c| c.range).unwrap_or_default();
         let dest = to.offset(i64::from(src.height()) - 1, i64::from(src.width()) - 1).map(|end| RangeRef::new(to, end));
@@ -371,6 +408,19 @@ pub(super) fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
     });
     if moved.is_err() {
         s.clipboard = kept;
+        s.object_clipboard = kept_objects;
+        s.undone_object_cut = kept_undone;
+        // The temporary cut cleared the recovered queue too: a refused
+        // drag must not discard a returned cut waiting behind the
+        // clipboard, which can be its only remaining payload.
+        s.recovered_object_cuts = kept_recovered;
+        s.clipboard_seq = kept_seq;
+    } else if !kept_recovered.is_empty() && s.recovered_object_cuts.is_empty() {
+        // The move spent its temporary cut and left the clipboard empty:
+        // the recovered cuts it displaced are still waiting, and the
+        // first of them takes the clipboard.
+        s.recovered_object_cuts = kept_recovered;
+        s.promote_recovered_cut();
     }
     moved
 }

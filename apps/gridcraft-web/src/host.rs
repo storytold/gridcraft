@@ -76,9 +76,19 @@ impl Bridge {
     pub fn connect(&self, services: &mut Services, inbox: Inbox, ctx: egui::Context) {
         self.listen(inbox, ctx);
         let bridge = self.clone();
-        services.download = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, false)));
+        services.download = Some(Box::new(move |name, bytes, done| {
+            let delivered = bridge.post_save(name, bytes, false);
+            if let Some(done) = done {
+                done(delivered);
+            }
+        }));
         let bridge = self.clone();
-        services.host_save_as = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, true)));
+        services.host_save_as = Some(Box::new(move |name, bytes, done| {
+            let delivered = bridge.post_save(name, bytes, true);
+            if let Some(done) = done {
+                done(delivered);
+            }
+        }));
     }
 
     /// `?author=`: the host's name for the user signs new notes and comments.
@@ -106,13 +116,20 @@ impl Bridge {
         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
     }
 
-    fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) {
+    /// Hands the file to the host page; whether it was delivered, so
+    /// a workbook save claims its cut insertions only once the host
+    /// actually holds the copy.
+    fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) -> bool {
         let name = file_name(Some(path), "document");
         match self.save_target.post(SaveMessage::new(&name, bytes, save_as)) {
-            Ok(()) => self.saved.borrow_mut().push(name),
+            Ok(()) => {
+                self.saved.borrow_mut().push(name);
+                true
+            }
             Err(e) => {
                 let error = e.as_string().unwrap_or_else(|| format!("{e:?}"));
                 log::error!("couldn't hand {path} to the page: {error}");
+                false
             }
         }
     }

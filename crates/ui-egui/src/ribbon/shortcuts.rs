@@ -21,6 +21,8 @@ pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
         Key::Z => Some(("edit.undo", json!({}))),
         Key::Y => Some(("edit.redo", json!({}))),
         Key::A => Some(("edit.selectAll", json!({}))),
+        // With objects selected Ctrl/Cmd+D duplicates them, as in Excel; else it fills down.
+        Key::D if app.duplicate_selected_objects() => None,
         Key::D => Some(("edit.fillDown", json!({}))),
         Key::R => Some(("edit.fillRight", json!({}))),
         Key::S if shift => Some(("file.saveAs", json!({}))),

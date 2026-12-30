@@ -210,7 +210,7 @@ pub fn find(sh: &Sheet, id: u32) -> Option<&FormControl> {
 /// logical position).
 pub fn look(app: &SheetApp, geo: &Geo, c: &FormControl, r: Rect, hover: Option<Pos2>) -> Look {
     let gesture = app.grid.control.as_ref().filter(|g| g.id == c.id);
-    let selected = app.selected_object == Some(ObjRef::new(ObjKind::Control, c.id));
+    let selected = app.is_object_selected(ObjRef::new(ObjKind::Control, c.id));
     let hover = if selected { None } else { hover.and_then(|p| part_at(r, c, geo.z, inner(geo, r, p))) };
     let pressed = gesture.map(|g| g.part).filter(|part| *part == Part::Thumb || hover == Some(*part));
     Look { hover, pressed, focused: app.grid.focused_control == Some(c.id) && !selected, show_value: gesture.is_some_and(|g| g.part == Part::Thumb) }
@@ -315,21 +315,21 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
     }
     let Some(p) = pointer.press_origin().map(|p| geo.mirror_pos(p)).or(pos) else { return false };
     // The selected object's handles reach past its frame and win over a control beneath them.
-    if let Some(r) = app.selected_object.and_then(|o| crate::chartview::object_rect(geo, sh, o))
+    if let Some(r) = app.selected_object().and_then(|o| crate::chartview::object_rect(geo, sh, o))
         && crate::objects::handle_at(r, p).is_some()
     {
         return false;
     }
     let hit = crate::chartview::hit(app, geo, sh, p).filter(|(o, _)| o.kind == ObjKind::Control);
     // Ctrl or Cmd+click selects; a selected control moves and resizes instead of working.
-    let Some((o, r)) = hit.filter(|(o, _)| !mods.command && !mods.ctrl && app.selected_object != Some(*o)) else {
+    let Some((o, r)) = hit.filter(|(o, _)| !mods.command && !mods.ctrl && !mods.shift && !app.is_object_selected(*o)) else {
         app.grid.focused_control = None;
         return false;
     };
     let Some(c) = find(sh, o.id).cloned() else { return false };
     let p = inner(geo, r, p);
     let Some(part) = part_at(r, &c, geo.z, p) else { return false };
-    app.selected_object = None;
+    app.selected_objects.clear();
     app.grid.focused_control = Some(c.id);
     let undo_start = app.session.active().map_or(0, |d| d.undo.len());
     let grab = if part == Part::Thumb {
@@ -379,7 +379,7 @@ pub fn key_to_grid(app: &mut SheetApp, sh: &Sheet) {
 pub fn key(app: &mut SheetApp, sh: &Sheet, key: egui::Key, repeat: bool) -> bool {
     use egui::Key;
     let Some(c) = app.grid.focused_control.and_then(|id| find(sh, id)).cloned() else { return false };
-    if app.selected_object.is_some() {
+    if !app.selected_objects.is_empty() {
         return false;
     }
     match (c.kind, key) {

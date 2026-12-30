@@ -1430,6 +1430,7 @@ mod tests {
             styles: Default::default(),
             persons: Default::default(),
             next_id: 1,
+            used_object_ids: Default::default(),
             num_fmts: Default::default(),
             cell_pictures: vec![],
             cf_ext_ids: vec![],

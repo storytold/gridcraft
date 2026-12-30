@@ -90,7 +90,7 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
     let hit = if idle { crate::chartview::hit(app, geo, sh, p) } else { None };
     // A form control works on click unless it is selected (or Ctrl or Cmd is held).
     let mods = ctx.input(|i| i.modifiers);
-    let works = hit.is_some_and(|(o, _)| o.kind == ObjKind::Control && app.selected_object != Some(o) && !mods.command && !mods.ctrl);
+    let works = hit.is_some_and(|(o, _)| o.kind == ObjKind::Control && !app.is_object_selected(o) && !mods.command && !mods.ctrl && !mods.shift);
     let on_object = hit.is_some();
     // A corner of the selected chart's values outline resizes the chart's data, where no object covers it.
     let data_handle = if idle && !on_object { crate::chartview::chart_data_handle(app, geo, sh, p).map(|(.., h)| h) } else { None };
