@@ -3382,3 +3382,27 @@ fn debugger_model_edits_commit_status_and_replay_after_keep() {
     let replayed = replay.execute("dataModel.evaluate", json!({"measure": "Total"})).unwrap();
     assert_eq!(live["value"], replayed["value"], "replay applies the committed debugger edit: {live} vs {replayed}");
 }
+
+/// Undoing an automation script keeps the history unsafe: the script runs its steps without an
+/// undo group, and its wrapper's history entry carries the nested replay flag so replay's skipped
+/// Undo still leaves the nested edit applied.
+#[test]
+fn undoing_a_script_keeps_the_history_unsafe_flag() {
+    let dir = std::env::temp_dir().join(format!("gc-export-script-undo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    s.execute("automate.newScript", json!({"name": "Edit", "commands": [{"command": "cell.set", "params": {"cell": "A1", "input": "after"}}]}))
+        .unwrap();
+    s.execute("automate.runScript", json!({"name": "Edit"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(false), "undoing the script leaves its nested edit in replay: {export}");
+    assert!(
+        export.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "the export follows the still-unsafe history: {export}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

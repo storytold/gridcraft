@@ -716,6 +716,9 @@ pub struct Session {
     /// Replay requirements of the copy or cut record that filled the clipboard: a paste consuming
     /// that clipboard reuses its source and inherits every requirement.
     clipboard_requires: Vec<String>,
+    /// Replay requirements carried onto every journal record a compound command's nested steps
+    /// write: Insert Copied Cells' insertion, paste and source deletion share one replay unit.
+    carried_journal_requires: Vec<String>,
     /// Per document, group ids whose state arrived through pasted content.
     derived_groups: std::collections::BTreeMap<u64, Vec<u64>>,
     /// Group ids that have already rolled back (ids are never reused).
@@ -984,6 +987,11 @@ impl Session {
     fn finish_journal(&mut self, id: &str, params: &Json, doc_uid: Option<u64>, flags: JournalFlags) -> bool {
         let JournalFlags { consumes_clipboard, paste_uses_discarded_clipboard, changed, history_before } = flags;
         let (journal_params, mut requires) = self.journal_entry(id, params);
+        for requirement in &self.carried_journal_requires {
+            if !requires.iter().any(|r| r == requirement) {
+                requires.push(requirement.clone());
+            }
+        }
         let copy_captured = matches!(id, "edit.copy" | "edit.cut");
         let mut output_groups: Vec<u64> = if consumes_clipboard {
             self.clipboard_groups.clone()
@@ -1417,6 +1425,11 @@ impl Session {
                     // replayed workbook even when the wrapper's own record is skipped.
                     replay_applied |= d.undo.get(len..).is_some_and(|entries| entries.iter().any(|entry| entry.replay_applied));
                     d.undo.truncate(len);
+                } else if let Some((_, len)) = start {
+                    // A wrapper that runs commands without an undo group (`automate.runScript`)
+                    // leaves their steps beneath its own: replayable nested records stay in the
+                    // replayed workbook even when the wrapper's own record is skipped.
+                    replay_applied |= d.undo.get(len..).is_some_and(|entries| entries.iter().any(|entry| entry.replay_applied));
                 }
                 push_entry(&mut d.undo, label, wb, &d.wb, sel, deps_before.clone(), replay_applied);
                 d.redo.clear();

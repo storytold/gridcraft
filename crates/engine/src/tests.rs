@@ -1188,6 +1188,75 @@ fn insert_cut_cells_moves_whole_rows() {
     assert_eq!(v(&s, "B5"), Value::Empty);
 }
 
+/// A failed Insert Copied Cells rolls back the nested row insertion with its journal record, so
+/// replay cannot apply a row the live operation discarded.
+#[test]
+fn a_failed_insert_copied_cells_rolls_back_the_nested_journal_record() {
+    let mut s = protected(json!({"insertRows": true}));
+    s.execute("edit.copy", json!({"range": "1:1"})).unwrap();
+    let start = s.journal.len();
+    let before = s.doc().unwrap().wb.clone();
+    let error = s.execute("home.insertCopiedCells", json!({"at": "A3"})).expect_err("the paste into locked cells is refused");
+    assert!(error.to_string().contains("protected sheet"), "{error}");
+    assert_eq!(*s.doc().unwrap().wb, *before, "the workbook is back as it was");
+    let records = s.journal_records();
+    let insertion = records[start..].iter().find(|r| r["command"] == "home.insertRows").expect("insertion record");
+    assert_eq!(insertion["replayable"], json!(false), "{insertion}");
+    assert!(
+        insertion.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("rollback"))),
+        "the rolled-back insertion must not replay: {insertion}"
+    );
+    assert!(!records[start..].iter().any(|r| r["command"] == "home.insertCopiedCells"), "the failed wrapper is not journaled");
+}
+
+/// A cut whose copy carried a replay requirement keeps its insertion, paste and source deletion
+/// audit-only together, so replay cannot delete the source without moving the paste.
+#[test]
+fn a_cut_pastes_requirement_covers_the_insertion_and_source_deletion() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3], [4]]})).unwrap();
+    let source = s.group_begin("Source").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.group_rollback(source).unwrap();
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    s.execute("edit.cut", json!({"range": "2:2"})).unwrap();
+    let start = s.journal.len();
+    s.execute("home.insertCopiedCells", json!({"at": "A4"})).unwrap();
+    let records = s.journal_records();
+    for command in ["home.insertRows", "edit.pasteSpecial", "home.deleteRows"] {
+        let record = records[start..].iter().find(|r| r["command"] == command).unwrap_or_else(|| panic!("missing {command}"));
+        assert_eq!(record["replayable"], json!(false), "{command}: {record}");
+        assert!(
+            record.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("history"))),
+            "{command} must inherit the copy's history requirement: {record}"
+        );
+    }
+}
+
+/// Undoing an Insert Copied Cells keeps the history unsafe: replay applies its nested insertion
+/// and paste, skips the wrapper and skips the audit-only Undo, so a later export stays audit-only.
+#[test]
+fn undoing_insert_copied_cells_keeps_the_history_unsafe_flag() {
+    let dir = std::env::temp_dir().join(format!("gc-export-insert-copied-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "copied"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("home.insertCopiedCells", json!({"at": "A2"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(false), "undoing the insert leaves its nested records in replay: {export}");
+    assert!(
+        export.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "the export follows the still-unsafe history: {export}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn inserting_or_deleting_cells_cancels_copy_mode() {
     let mut s = s();

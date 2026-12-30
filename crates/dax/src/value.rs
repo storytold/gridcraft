@@ -502,6 +502,48 @@ fn currency_cents_of_major(major: f64) -> Option<i64> {
     Some(if major.is_sign_negative() { -cents } else { cents })
 }
 
+/// The major-unit float of a stored cents amount, rounded once from the exact ratio.
+///
+/// `cents as f64 / 10_000.0` rounds the cents to a float before dividing, which double-rounds
+/// large amounts: `144_115_188_075_870_000` cents is exactly `14_411_518_807_587` major units,
+/// but the cast loses precision and the division gives `14_411_518_807_587.002`. Rounding the
+/// exact integer ratio `cents / 10_000` to the nearest float (ties to even) keeps the value
+/// exact in both [`relationship_key_of`] and [`exact_number`].
+fn currency_major_of_cents(cents: i64) -> f64 {
+    if cents == 0 {
+        return 0.0;
+    }
+    let negative = cents < 0;
+    let magnitude = u128::from(cents.unsigned_abs());
+    const DENOM: u128 = 10_000;
+    // The largest `b` with `DENOM * 2^b <= magnitude`: the ratio lies in [2^b, 2^(b+1)).
+    let ratio_at_least = |b: i32| -> bool { if b >= 0 { (DENOM << b as u32) <= magnitude } else { DENOM <= (magnitude << (-b as u32)) } };
+    let bits = 128 - magnitude.leading_zeros() as i32;
+    let mut b = bits - 14;
+    while ratio_at_least(b + 1) {
+        b += 1;
+    }
+    while !ratio_at_least(b) {
+        b -= 1;
+    }
+    // Scale the ratio so its significand is a 53-bit integer, then round it to nearest even.
+    let shift = 52 - b;
+    let numerator = magnitude << shift as u32;
+    let mut significand = numerator / DENOM;
+    let remainder = numerator % DENOM;
+    if remainder * 2 > DENOM || (remainder * 2 == DENOM && significand & 1 == 1) {
+        significand += 1;
+    }
+    if significand == 1_u128 << 53 {
+        significand >>= 1;
+        b += 1;
+    }
+    let exponent = (b + 1023) as u64;
+    let fraction = (significand - (1_u128 << 52)) as u64;
+    let sign = if negative { 1_u64 << 63 } else { 0 };
+    f64::from_bits(sign | exponent << 52 | fraction)
+}
+
 /// [`relationship_key`] for a key that is already normalized-except-for-variant.
 pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
     match key {
@@ -512,7 +554,7 @@ pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
             if as_float as i128 == i128::from(*number) { ScalarKey::Decimal(order_bits(as_float)) } else { key.clone() }
         }
         ScalarKey::Currency(number) => {
-            let major = *number as f64 / 10_000.0;
+            let major = currency_major_of_cents(*number);
             // The major unit folds onto the Decimal key only when scaling it back by 10,000
             // recovers the stored amount exactly: `Currency(9007199254740989952)`
             // (900719925474098.9952) would otherwise join `Decimal(900719925474099.0)` although
@@ -584,7 +626,7 @@ fn exact_number(value: &Scalar) -> Option<f64> {
             if as_float as i128 == i128::from(*number) { Some(as_float) } else { None }
         }
         Scalar::Currency(number) => {
-            let major = *number as f64 / 10_000.0;
+            let major = currency_major_of_cents(*number);
             if currency_cents_of_major(major) == Some(*number) { Some(major) } else { None }
         }
         Scalar::Decimal(number) | Scalar::DateTime(number) => Some(*number),
@@ -835,6 +877,20 @@ mod tests {
         assert_eq!(relationship_key_of_value(&whole), relationship_key_of_value(&neighbour));
         assert!(whole.strict_eq(&neighbour));
         assert!(whole.strict_eq(&integer));
+        // A stored amount whose major unit divides exactly is not rounded through an intermediate
+        // float: 144_115_188_075_870_000 cents is exactly 14_411_518_807_587 major units.
+        let large_exact = Scalar::Currency(144_115_188_075_870_000);
+        let large_decimal = Scalar::Decimal(14_411_518_807_587.0);
+        let large_integer = Scalar::Integer(14_411_518_807_587);
+        assert_eq!(relationship_key_of_value(&large_exact), relationship_key_of_value(&large_decimal));
+        assert_eq!(relationship_key_of_value(&large_exact), relationship_key_of_value(&large_integer));
+        assert!(large_exact.strict_eq(&large_decimal));
+        assert!(large_exact.strict_eq(&large_integer));
+        // A neighbour that only rounds onto that major unit keeps its own key.
+        let large_neighbour = Scalar::Currency(144_115_188_075_870_001);
+        assert_eq!(relationship_key_of_value(&large_neighbour), ScalarKey::from(&large_neighbour));
+        assert_ne!(relationship_key_of_value(&large_neighbour), relationship_key_of_value(&large_decimal));
+        assert!(!large_neighbour.strict_eq(&large_decimal));
         // A smaller fractional amount still folds, and NaN stays unequal.
         assert_eq!(relationship_key_of_value(&Scalar::Currency(5_000)), relationship_key_of_value(&Scalar::Decimal(0.5)));
         assert!(Scalar::Currency(5_000).strict_eq(&Scalar::Decimal(0.5)));

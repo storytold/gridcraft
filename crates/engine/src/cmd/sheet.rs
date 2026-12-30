@@ -612,29 +612,25 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
             return Err(EngineError::Other("The cut rows or columns can't be inserted inside themselves.".into()));
         }
     }
-    let revision = d.revision;
-    let before = (d.wb.clone(), d.selection.clone());
-    // Inside an undo group the nested steps add no undo entries of their own.
-    let nested_entries = !s.in_group(d.uid);
+    // The nested insertion, paste and source deletion form one undo step and roll back together
+    // (including their journal records and dependency state) when any step fails.
+    let group = s.group_begin("Insert Copied Cells")?;
+    // A copy that could not be replayed makes every nested record audit-only, so replay never
+    // applies the deletion without the paste or the insertion without either.
+    let carried = std::mem::replace(&mut s.carried_journal_requires, provenance.2.clone());
     let result = insert_copied_steps(s, &clip, sheet, at, shift, cut, &provenance);
-    let d = s.doc_mut()?;
-    // The nested steps collapse into this command's single undo step.
-    if nested_entries {
-        for _ in 0..d.revision.saturating_sub(revision) {
-            d.undo.pop();
-        }
-    }
+    s.carried_journal_requires = carried;
     match result {
         Ok((final_range, out)) => {
+            s.group_end(group)?;
+            let d = s.doc_mut()?;
             d.selection = crate::Selection { active: final_range.start, anchor: final_range.start, ranges: vec![final_range] };
             // Like inserting cells, this ends copy mode (the copied block may have moved).
             cancel_copy_mode(s);
             Ok(out)
         }
         Err(e) => {
-            d.wb = before.0;
-            d.selection = before.1;
-            d.calc.rebuild(&d.wb);
+            let _ = s.group_rollback(group);
             s.clipboard = Some(clip);
             s.clipboard_groups = provenance.0;
             s.clipboard_discarded = provenance.1;
