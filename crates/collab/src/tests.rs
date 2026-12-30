@@ -795,10 +795,11 @@ fn a_move_of_an_implicit_column_is_not_an_identity_line_change() {
     let mut peers = room(2, 81);
     // Sheet1 has 64 materialised column ids (block 0): column 70 is an implicit line.
     let u = peers[0]
-        .edit(|wb| vec![StructOp { sheet: "Sheet1".into(), sheet_uid: 0, axis: Axis::Cols, at: 70, count: 1, insert: false, move_to: Some(80) }])
+        .edit(|_wb| vec![StructOp { sheet: "Sheet1".into(), sheet_uid: 0, axis: Axis::Cols, at: 70, count: 1, insert: false, move_to: Some(80) }])
         .expect("an update");
     peers[1].rep.apply_update(&u).expect("apply");
-    let r = peers[1].rep.refresh(&peers[1].wb).expect("refresh").expect("changes");
+    let current = peers[1].wb.clone();
+    let r = peers[1].rep.refresh(&current).expect("refresh").expect("changes");
     peers[1].wb = Arc::new(r.wb);
     let uid = peers[1].wb.sheets[0].uid.get();
     let change = r.line_changes.iter().find(|c| c.uid == uid).expect("the sheet's line change");

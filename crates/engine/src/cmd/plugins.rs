@@ -773,7 +773,7 @@ mod forbidden_batch_tests {
     fn button_dispatch_cannot_bypass_batch_restrictions() {
         let mut s = Session::new();
         s.new_workbook();
-        let id = |r: Json| r["id"].as_u64().and_then(|v| u32::try_from(v).ok()).expect("a control id");
+        let id = |r: Json| r["control"].as_u64().and_then(|v| u32::try_from(v).ok()).expect("a control id");
         let export = id(s.execute("insert.button", json!({"text": "Export"})).unwrap());
         s.execute("control.assign", json!({"id": export, "command": "file.exportCsv", "params": {"path": "out.csv"}})).unwrap();
         assert_eq!(

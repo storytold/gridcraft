@@ -2519,5 +2519,5 @@ fn a_range_only_op_pins_an_active_proxy_to_the_worksheet_it_first_resolved_to() 
     let (queue, _) = c.take();
     let wire = serde_json::to_string(&queue).unwrap();
     assert!(!wire.contains("getActiveWorksheet"), "the pinned proxy no longer resolves the active worksheet: {wire}");
-    assert!(wire.contains("getItem") && wire.contains("sheet1"), "the assignment names Sheet1: {wire}");
+    assert!(wire.contains("getItem") && wire.to_ascii_lowercase().contains("sheet1"), "the assignment names Sheet1: {wire}");
 }

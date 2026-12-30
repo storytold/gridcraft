@@ -1506,29 +1506,6 @@ fn merge_validations(target: &mut Vec<gridcraft_model::Validation>, old: &[gridc
     }
 }
 
-fn merge_map<K: Ord + Clone, V: Clone + PartialEq>(
-    target: &mut std::collections::BTreeMap<K, V>,
-    old: &std::collections::BTreeMap<K, V>,
-    new: &std::collections::BTreeMap<K, V>,
-) {
-    for (k, o) in old {
-        match new.get(k) {
-            None => {
-                target.remove(k);
-            }
-            Some(n) if n != o => {
-                target.insert(k.clone(), n.clone());
-            }
-            _ => {}
-        }
-    }
-    for (k, n) in new {
-        if !old.contains_key(k) {
-            target.insert(k.clone(), n.clone());
-        }
-    }
-}
-
 fn merge_keyed<T: Clone + PartialEq, K: PartialEq>(target: &mut Vec<T>, old: &[T], new: &[T], key: impl Fn(&T) -> K) {
     for o in old {
         let k = key(o);
@@ -1646,7 +1623,7 @@ fn rename_sheet_formulas(sh: &mut gridcraft_model::Sheet, renames: &[(String, St
             continue;
         }
         let text = if f.text.starts_with('=') { format!("={}", gridcraft_formula::print(&e)) } else { gridcraft_formula::print(&e) };
-        let mut rewritten = (*f).clone();
+        let mut rewritten = (**f).clone();
         rewritten.text = text;
         rewritten.expr = Some(Arc::new(e));
         cell.formula = Some(Arc::new(rewritten));

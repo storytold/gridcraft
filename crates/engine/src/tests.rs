@@ -9842,10 +9842,10 @@ fn rebase_maps_peer_cell_edit_after_group_insert_and_merges_collections() {
     let mut tables = vec![1u32];
     crate::merge_keyed(&mut tables, &[], &[2u32], |x| *x);
     assert_eq!(tables, vec![1, 2], "a group deletion and a peer addition both survive");
-    let mut comments = BTreeMap::from([(1u32, "old")]);
-    crate::merge_map(&mut comments, &BTreeMap::new(), &BTreeMap::from([(2u32, "new")]));
-    assert_eq!(comments.get(&1), Some(&"old"));
-    assert_eq!(comments.get(&2), Some(&"new"));
+    let mut comments = BTreeMap::from([(CellRef::new(0, 0), "old")]);
+    crate::merge_cell_map(&mut comments, &BTreeMap::new(), &BTreeMap::from([(CellRef::new(0, 1), "new")]), &|c| Some(c));
+    assert_eq!(comments.get(&CellRef::new(0, 0)), Some(&"old"));
+    assert_eq!(comments.get(&CellRef::new(0, 1)), Some(&"new"));
 }
 
 #[test]

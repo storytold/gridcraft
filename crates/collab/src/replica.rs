@@ -167,7 +167,8 @@ impl LineDiff {
         // Identity must also account for the implicit lines the new projection materialized and
         // the implicit tail beyond them: a moved or consumed implicit line is not the identity.
         let materialized_kept = materialized.iter().all(|(old_pos, new_pos)| old_pos == new_pos);
-        let consumed = i64::from(diff.new_next) - i64::from(diff.old_next);
+        // The block counters are bounded, but the subtraction is kept overflow-safe anyway.
+        let consumed = diff.new_next.min(i64::MAX as u64) as i64 - diff.old_next.min(i64::MAX as u64) as i64;
         let covered = consumed == 0 || materialized.len() as i64 >= consumed * i64::from(BLOCK);
         let tail_kept = consumed >= 0 && i64::from(diff.new_len) - i64::from(diff.old_len) == consumed * i64::from(BLOCK) && covered;
         diff.identity = diff.identity && materialized_kept && tail_kept;
@@ -1381,7 +1382,7 @@ impl Replica {
                 // that runs to the end of the sheet needs no materialisation: nothing follows it.
                 let end = op.at.saturating_add(op.count);
                 let last = end.saturating_sub(1).min(limit - 1);
-                if (end >= limit || self.ensure_line(txn, root, arr, line, last, limit)) {
+                if end >= limit || self.ensure_line(txn, root, arr, line, last, limit) {
                     let stop = end.min(line.len());
                     if op.at < stop {
                         let gone: HashSet<Arc<str>> = line.ids.drain(op.at as usize..stop as usize).collect();
