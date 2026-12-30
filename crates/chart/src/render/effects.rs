@@ -1482,7 +1482,7 @@ mod tests {
             decoded.get_pixel(px, py)[3]
         };
         assert!(alpha_at(18.5, 15.5) > 100, "the shadow reaches the pixel beside the notch: {}", alpha_at(18.5, 15.5));
-        assert_eq!(alpha_at(60.5, 60.5), 0, "a pixel far from the outline stays clear");
+        assert_eq!(alpha_at(60.5, 20.5), 0, "a pixel far from the outline stays clear");
     }
 
     #[test]

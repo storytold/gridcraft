@@ -514,12 +514,25 @@ fn clip_plot(poly: &[[f32; 2]], plot: Bx) -> Vec<[f32; 2]> {
 }
 
 fn clip_plot_prims(ctx: &mut Ctx, start: usize, plot: Bx) {
-    for p in &mut ctx.out[start..] {
-        if let Prim::Polygon { pts, .. } = p {
-            *pts = clip_plot(pts, plot);
+    // Only the suffix from `start` belongs to this run: earlier primitives were already clipped
+    // and must not be rescanned (a per-run area flush can emit a run per point pair).
+    let mut kept = start;
+    for read in start..ctx.out.len() {
+        let keep = match &mut ctx.out[read] {
+            Prim::Polygon { pts, .. } => {
+                *pts = clip_plot(pts, plot);
+                pts.len() >= 3
+            }
+            _ => true,
+        };
+        if keep {
+            if kept != read {
+                ctx.out.swap(kept, read);
+            }
+            kept += 1;
         }
     }
-    ctx.out.retain(|p| !matches!(p, Prim::Polygon { pts, .. } if pts.len() < 3));
+    ctx.out.truncate(kept);
 }
 
 /// Draws an area run with the series picture when it has one, else its pattern, else the
@@ -1236,5 +1249,39 @@ mod tests {
         let fams = [Fam::Col; 3];
         let spans = series_spans(&data, &fams, &[false; 3], MAX_CATS);
         assert_eq!(spans.iter().map(Vec::len).collect::<Vec<_>>(), [0, MAX_CATS, 0]);
+    }
+
+    #[test]
+    fn clip_plot_prims_only_filters_the_new_suffix() {
+        let plot = Bx { x: 10.0, y: 10.0, w: 20.0, h: 20.0 };
+        let earlier_short = Prim::Polygon { pts: vec![[0.0, 0.0], [1.0, 1.0]], fill: Some([255, 0, 0, 255]), stroke: None };
+        let earlier_outside = Prim::Polygon { pts: vec![[100.0, 100.0], [101.0, 100.0], [100.0, 101.0]], fill: Some([0, 255, 0, 255]), stroke: None };
+        let inside = Prim::Polygon { pts: vec![[15.0, 15.0], [25.0, 15.0], [25.0, 25.0]], fill: Some([0, 0, 255, 255]), stroke: None };
+        let outside = Prim::Polygon { pts: vec![[50.0, 50.0], [51.0, 50.0], [50.0, 51.0]], fill: Some([0, 0, 255, 255]), stroke: None };
+        let mut ctx = Ctx {
+            out: vec![earlier_short, earlier_outside],
+            m: &crate::ApproxMeasure,
+            format: &gridcraft_model::ChartFormat::default(),
+            size: [64.0, 64.0],
+            plot: Some(plot),
+            pattern_ranges: Vec::new(),
+            series_ranges: Vec::new(),
+            tile_groups: Vec::new(),
+            legend_ranges: Vec::new(),
+            label_ranges: Vec::new(),
+            raster: Default::default(),
+            image_tiles: super::fill::MAX_DRAWING_IMAGE_TILES,
+            pattern_left: super::pattern::MAX_DRAWING_PATTERN_PRIMS,
+        };
+        let start = ctx.out.len();
+        ctx.out.extend([inside, outside]);
+        clip_plot_prims(&mut ctx, start, plot);
+        assert_eq!(ctx.out.len(), 3, "only the run's own suffix is filtered: {ctx:?}");
+        assert!(matches!(&ctx.out[0], Prim::Polygon { pts, .. } if pts.len() == 2), "an earlier short polygon is not rescanned or dropped");
+        assert!(matches!(&ctx.out[1], Prim::Polygon { pts, .. } if pts.len() == 3), "an earlier polygon is left as emitted");
+        assert!(
+            matches!(&ctx.out[2], Prim::Polygon { pts, .. } if pts.as_slice() == [[15.0, 15.0], [25.0, 15.0], [25.0, 25.0]]),
+            "the run's polygon inside the plot survives"
+        );
     }
 }

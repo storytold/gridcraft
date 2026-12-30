@@ -599,7 +599,7 @@ fn chart_lifetime_advances_on_replacement_and_series_rebuild() {
         ]}),
     )
     .unwrap();
-    s.execute("macro.run", json!({"name": "Swap"})).unwrap();
+    s.execute("macro.run", json!({"name": "Swap", "overwrite": true})).unwrap();
     let swapped = s.doc_mut().unwrap().chart_lifetime(0, id);
     assert_ne!(swapped.generation, replaced.generation, "a macro replacing the chart advances the lifetime");
 }

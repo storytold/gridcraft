@@ -802,7 +802,7 @@ fn the_browser_picture_picker_rejects_a_chart_replaced_by_a_macro() {
             ]}),
         )
         .unwrap();
-    h.state_mut().run("macro.run", json!({"name": "Swap"})).unwrap();
+    h.state_mut().run("macro.run", json!({"name": "Swap", "overwrite": true})).unwrap();
     h.run_steps(2);
     let charts = &h.state().session.active().unwrap().wb.sheet(0).unwrap().charts;
     assert_eq!(charts.len(), 1, "the macro leaves one chart");

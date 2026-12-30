@@ -249,6 +249,13 @@ pub struct ChartLifetime {
     pub series: u64,
 }
 
+/// The pre-command workbook and chart lifetimes [`Session::execute`] settles at the end.
+struct ChartCheckpoint {
+    uid: u64,
+    wb: Arc<Workbook>,
+    saved: Option<ChartLifetimes>,
+}
+
 /// Every chart lifetime of one open workbook, keyed by `(sheet index, chart id)`, advanced across
 /// workbook changes (insertion, deletion, macros, undo/redo) by [`Session::execute`].
 #[derive(Clone, Debug, Default)]
@@ -806,14 +813,9 @@ impl Session {
             return Err(EngineError::Disabled(id.to_string(), macros::debug::BUSY.into()));
         }
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
-        // The document and workbook before the command, kept for the chart-lifetime sync after
-        // `before` itself is consumed by the undo step.
-        let before_charts = before.as_ref().map(|(uid, wb, _)| (*uid, wb.clone()));
-        // The chart lifetimes a top-level command starts with: a command that leaves the
-        // workbook as it found it (a dry run, a rejected edit) puts them back, while a command
-        // that changed it advances them for every chart replaced or series list rebuilt.
-        let lifetimes_before =
-            if self.depth == 0 { self.active().map(|d| d.chart_lifetimes.clone()).filter(|l| !l.entries.is_empty()) } else { None };
+        // The workbook and chart lifetimes before the command, kept for the chart-lifetime sync
+        // after `before` itself is consumed by the undo step.
+        let chart_checkpoint = self.chart_checkpoint(before.as_ref());
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
@@ -874,8 +876,9 @@ impl Session {
                         d.undo = undo;
                         d.redo = redo;
                     }
-                    if let Some(saved) = lifetimes_before {
-                        d.chart_lifetimes = saved;
+                    // A panic returns early, before the chart lifetimes settle below.
+                    if let Some(saved) = chart_checkpoint.as_ref().and_then(|c| c.saved.as_ref()) {
+                        d.chart_lifetimes = saved.clone();
                     }
                     // A group open before the command and ended or rolled back inside it stays
                     // ended (its token went with the command), and keeps a step from its start to
@@ -1016,16 +1019,30 @@ impl Session {
         // tied to a replaced chart or a rebuilt series is rejected whatever made the change: a
         // command, a macro step or undo/redo. A command that left the workbook as it was restores
         // the lifetimes it started with.
-        if let Some((uid, wb)) = &before_charts
-            && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
-        {
-            if result.is_ok() && !Arc::ptr_eq(&d.wb, wb) {
-                d.chart_lifetimes.sync(wb, &d.wb);
-            } else if let Some(saved) = lifetimes_before {
-                d.chart_lifetimes = saved;
-            }
-        }
+        self.settle_chart_lifetimes(chart_checkpoint, result.is_ok());
         result
+    }
+
+    /// The workbook and chart lifetimes before a command, or `None` when no document is active.
+    /// The chart lifetimes are kept only for a top-level command: a command that leaves the
+    /// workbook as it found it (a dry run, a rejected edit, a panic) puts them back, while a
+    /// command that changed it advances them for every chart replaced or series list rebuilt.
+    fn chart_checkpoint(&self, before: Option<&(u64, Arc<Workbook>, Selection)>) -> Option<ChartCheckpoint> {
+        let (uid, wb, _) = before?;
+        let saved = if self.depth == 0 { self.active().map(|d| d.chart_lifetimes.clone()).filter(|l| !l.entries.is_empty()) } else { None };
+        Some(ChartCheckpoint { uid: *uid, wb: wb.clone(), saved })
+    }
+
+    /// Settles the chart lifetimes after a command: advances them across the change the command
+    /// made, or restores the lifetimes it started with when the workbook came back unchanged.
+    fn settle_chart_lifetimes(&mut self, checkpoint: Option<ChartCheckpoint>, succeeded: bool) {
+        let Some(ChartCheckpoint { uid, wb, saved }) = checkpoint else { return };
+        let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid) else { return };
+        if succeeded && !Arc::ptr_eq(&d.wb, &wb) {
+            d.chart_lifetimes.sync(&wb, &d.wb);
+        } else if let Some(saved) = saved {
+            d.chart_lifetimes = saved;
+        }
     }
 
     /// Runs `f` as one undo step labelled `label` on the active document: whatever commands `f`
