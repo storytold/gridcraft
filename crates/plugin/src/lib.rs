@@ -172,9 +172,10 @@ impl ResultCache {
     }
 }
 
-/// The bytes a kept result takes: its key, the entry itself and the result's own storage.
+/// The bytes a kept result takes: both copies of its key (`entries` and `order` each own one),
+/// the entry itself and the result's own storage.
 fn entry_bytes(key: &str, value: &Value) -> usize {
-    key.len().saturating_add(std::mem::size_of::<(Value, bool)>()).saturating_add(value_bytes(value))
+    key.len().saturating_mul(2).saturating_add(std::mem::size_of::<(Value, bool)>()).saturating_add(value_bytes(value))
 }
 
 /// The bytes a value's own storage takes.

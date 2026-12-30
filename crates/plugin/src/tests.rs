@@ -30,9 +30,10 @@ fn the_remembered_results_are_bounded_by_bytes_as_well_as_by_count() {
 fn the_keys_count_toward_the_budget() {
     let mut cache = crate::ResultCache::with_limits(10, 200);
     let overhead = crate::entry_bytes("", &Value::Empty);
-    let text = Value::Text("x".repeat(200usize.saturating_sub(overhead + 1)).into());
-    assert!(cache.insert("k".into(), &text, false), "the result itself fits");
-    assert!(!cache.insert("kkkkkkkkkk".into(), &text, false), "the key counts toward the budget");
+    let text = Value::Text("x".repeat(200usize.saturating_sub(overhead + 2)).into());
+    assert!(cache.insert("k".into(), &text, false), "the result itself and both key copies fit");
+    assert!(!cache.insert("kkkkkkkkkk".into(), &text, false), "both key copies count toward the budget");
+    assert_eq!(cache.bytes(), 200, "the single-character key is charged for both its owned copies");
 }
 
 #[test]
