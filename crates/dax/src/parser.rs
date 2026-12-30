@@ -748,7 +748,11 @@ impl Parser {
                         && args.len() == 1
                         && matches!(&args[0].kind, ExprKind::Binary { .. })
                         && ((matches!(&args[0].kind, ExprKind::Binary { op, .. } if op.precedence() < UnaryOp::Not.precedence()))
-                            || contains_low_precedence_binary(&args[0]))
+                            || contains_low_precedence_binary(&args[0])
+                            // The printer wraps an operand that would print starting with `(` in a
+                            // second pair of parentheses (`NOT ((1 + 2) * 3)`); that text is the
+                            // prefix unary node, not the function form.
+                            || crate::printer::printed_starts_with_paren(&args[0], UnaryOp::Not.precedence()))
                     {
                         let operand = args[0].clone();
                         let span = token.span.to(operand.span);

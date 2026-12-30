@@ -3400,6 +3400,9 @@ fn top_n_skip_direction(expr: &BoundExpr) -> Option<bool> {
         }
         // The binder turns a bare `ASC`/`DESC` into a keyword. A quoted string stays a sort key.
         BoundExpr::Keyword(word) if word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC") => Some(word.eq_ignore_ascii_case("ASC")),
+        // A zero-argument `TRUE()`/`FALSE()` call is the function spelling of the same flag.
+        BoundExpr::Call { spec, args } if args.is_empty() && spec.name.eq_ignore_ascii_case("TRUE") => Some(true),
+        BoundExpr::Call { spec, args } if args.is_empty() && spec.name.eq_ignore_ascii_case("FALSE") => Some(false),
         _ => None,
     }
 }

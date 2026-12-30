@@ -248,7 +248,7 @@ fn is_lowered_not(bp: u8, expr: &Expr) -> bool {
 
 /// Whether printing `expr` at `min_bp` starts with a parenthesized subexpression, which would
 /// make the text right after a prefix `NOT ` look like the function form `NOT (...)`.
-fn printed_starts_with_paren(expr: &Expr, min_bp: u8) -> bool {
+pub(crate) fn printed_starts_with_paren(expr: &Expr, min_bp: u8) -> bool {
     let mut current = expr;
     let mut min_bp = min_bp;
     loop {

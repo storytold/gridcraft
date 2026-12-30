@@ -5,6 +5,18 @@ mod inner {
     use gridcraft_dax::value::{Scalar, TableValue};
     use gridcraft_dax::{Binder, Evaluator, parse_expression};
 
+    #[test]
+    fn linest_accepts_a_boolean_variable_as_the_const_argument() {
+        // `VAR flag = FALSE()` is the optional const argument, not an extra X predictor: a false
+        // flag forces the intercept to zero exactly like the literal `FALSE`.
+        let variable = eval("VAR flag = FALSE() RETURN SUMX(LINEST(Sales[Amount], Sales[Quantity], flag), [Intercept])").expect("LINEST");
+        let literal = eval("SUMX(LINEST(Sales[Amount], Sales[Quantity], FALSE), [Intercept])").expect("LINEST literal");
+        assert_eq!(variable, literal);
+        assert_eq!(variable, Scalar::Decimal(0.0));
+        let free = eval("SUMX(LINEST(Sales[Amount], Sales[Quantity]), [Intercept])").expect("LINEST free");
+        assert_ne!(free, variable);
+    }
+
     fn model() -> DataModel {
         let mut model = DataModel {
             tables: vec![

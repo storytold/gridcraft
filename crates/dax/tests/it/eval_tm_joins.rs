@@ -604,6 +604,20 @@ mod inner {
     }
 
     #[test]
+    fn substitute_with_index_accepts_function_form_direction_flags() {
+        // `TRUE()`/`FALSE()` are the function spellings of the 1/0 direction flags: they must not
+        // be read as another sort expression that leaves the preceding key descending.
+        let right = "UNION ( ROW ( \"K\", 1 ), ROW ( \"K\", 2 ), ROW ( \"K\", 3 ) )";
+        let shuffled = "UNION ( ROW ( \"K\", 3, \"A\", \"c\" ), ROW ( \"K\", 1, \"A\", \"a\" ), ROW ( \"K\", 2, \"A\", \"b\" ) )";
+        let numeric_ascending = table(&format!("SUBSTITUTEWITHINDEX ( {shuffled}, \"Idx\", {right}, [K], 1 )"));
+        let call_ascending = table(&format!("SUBSTITUTEWITHINDEX ( {shuffled}, \"Idx\", {right}, [K], TRUE() )"));
+        assert_eq!(call_ascending.rows, numeric_ascending.rows);
+        let numeric_descending = table(&format!("SUBSTITUTEWITHINDEX ( {shuffled}, \"Idx\", {right}, [K], 0 )"));
+        let call_descending = table(&format!("SUBSTITUTEWITHINDEX ( {shuffled}, \"Idx\", {right}, [K], FALSE() )"));
+        assert_eq!(call_descending.rows, numeric_descending.rows);
+    }
+
+    #[test]
     fn substitute_with_index_keeps_origins_of_retained_columns() {
         const INPUT: &str = "SUMMARIZECOLUMNS ( Sales[Region], Sales[ProductKey] )";
         const INDEX: &str = "SUMMARIZECOLUMNS ( Sales[ProductKey] )";

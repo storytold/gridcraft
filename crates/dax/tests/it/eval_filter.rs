@@ -144,6 +144,54 @@ mod inner {
         table.column(table.column_index(name).expect("column exists"))
     }
 
+    #[test]
+    fn lookupvalue_applies_related_criteria_jointly() {
+        // Dim(K, Color, Category) holds two rows with the same key: no single row has Color "Red"
+        // and Category "Y", so the lookup finds no fact row instead of manufacturing a match.
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![
+                        ModelColumn { name: "K".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)]],
+                },
+                ModelTable {
+                    name: "Dim".into(),
+                    columns: vec![
+                        ModelColumn { name: "K".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Color".into(), data_type: Some("String".into()) },
+                        ModelColumn { name: "Category".into(), data_type: Some("String".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::String("Red".into()), Scalar::String("X".into())],
+                        vec![Scalar::Integer(1), Scalar::String("Blue".into()), Scalar::String("Y".into())],
+                    ],
+                },
+            ],
+            relationships: vec![Relationship {
+                from_table: "Fact".into(),
+                from_column: "K".into(),
+                to_table: "Dim".into(),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| -> Scalar {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).expect("evaluates")
+        };
+        assert_eq!(run("LOOKUPVALUE(Fact[V], Dim[Color], \"Red\", Dim[Category], \"Y\")"), Scalar::Blank);
+        assert_eq!(run("LOOKUPVALUE(Fact[V], Dim[Color], \"Red\", Dim[Category], \"X\")"), Scalar::Integer(10));
+    }
+
     // ---------------------------------------------------------------------------------------------
     // INDEX
     // ---------------------------------------------------------------------------------------------

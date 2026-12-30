@@ -1039,6 +1039,9 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
             Some(BoundExpr::Literal(Literal::Decimal(value))) => Some(*value != 0.0),
             Some(BoundExpr::Keyword(word)) if word.eq_ignore_ascii_case("ASC") => Some(true),
             Some(BoundExpr::Keyword(word)) if word.eq_ignore_ascii_case("DESC") => Some(false),
+            // A zero-argument `TRUE()`/`FALSE()` call is the function spelling of the same flag.
+            Some(BoundExpr::Call { spec, args }) if args.is_empty() && spec.name.eq_ignore_ascii_case("TRUE") => Some(true),
+            Some(BoundExpr::Call { spec, args }) if args.is_empty() && spec.name.eq_ignore_ascii_case("FALSE") => Some(false),
             _ => None,
         };
         // An omitted order sorts descending, like RANKX and SUBSTITUTEWITHINDEX's documented

@@ -12,7 +12,7 @@
 //!   documented syntax describes instead of returning `not_implemented`.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::Literal;
 use crate::value::{distinct_key, folded_key, relationship_key};
@@ -1531,6 +1531,9 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         Related { matchers: Vec<(usize, BTreeSet<ScalarKey>)> },
     }
     let mut pairs: Vec<SearchTerm> = Vec::new();
+    // Search columns of the same related table are applied together: one row of that table must
+    // satisfy every criterion, so its relationship keys come from the rows that match them all.
+    let mut related: BTreeMap<usize, Vec<(usize, Scalar)>> = BTreeMap::new();
     let mut index = 1;
     while index < pair_end {
         let (table, column) = column_ref(&args[index], "LOOKUPVALUE search column")?;
@@ -1538,60 +1541,63 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         if table == result_table {
             pairs.push(SearchTerm::Direct { column, needle });
         } else {
-            let model = ev.model();
-            let mut matchers: Vec<(usize, BTreeSet<ScalarKey>)> = Vec::new();
-            let rows = ev.table(table, &FilterContext::default()).rows;
-            for (relationship_index, relationship) in model.relationships.iter().enumerate() {
-                let pair = (result_table.min(table), result_table.max(table));
-                let allowed = match ctx.filters.lookup_selection.get(&pair) {
-                    Some(selected) => relationship_index == *selected,
-                    None => !relationship.inactive,
-                };
-                if !allowed || relationship.inactive && ctx.filters.lookup_selection.get(&pair) != Some(&relationship_index) {
-                    continue;
-                }
-                let flow = ctx
-                    .filters
-                    .relationships
-                    .get(&relationship_index)
-                    .copied()
-                    .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-                let from = model.table_index(&relationship.from_table);
-                let to = model.table_index(&relationship.to_table);
-                let (result_key_name, search_key_name) = if from == Some(result_table) && to == Some(table) {
-                    // Result is the many side, search table the one side: a search filter propagates
-                    // to the result rows through one-to-many flow.
-                    if !flow.one_to_many {
-                        continue;
-                    }
-                    (&relationship.from_column, &relationship.to_column)
-                } else if from == Some(table) && to == Some(result_table) {
-                    if !flow.many_to_one {
-                        continue;
-                    }
-                    (&relationship.to_column, &relationship.from_column)
-                } else {
-                    continue;
-                };
-                let Some(result_key) = model.column_index(result_table, result_key_name) else { continue };
-                let Some(search_key) = model.column_index(table, search_key_name) else { continue };
-                let mut keys = BTreeSet::new();
-                for row in &rows {
-                    if row.get(column).is_some_and(|value| search_equal(value, &needle))
-                        && let Some(key) = row.get(search_key).map(relationship_key)
-                        && !crate::value::is_nan_key(&key)
-                    {
-                        keys.insert(key);
-                    }
-                }
-                matchers.push((result_key, keys));
-            }
-            if matchers.is_empty() {
-                return Err(EvalError::new("LOOKUPVALUE search columns must belong to the result column's table or a related table"));
-            }
-            pairs.push(SearchTerm::Related { matchers });
+            related.entry(table).or_default().push((column, needle));
         }
         index += 2;
+    }
+    for (table, criteria) in related {
+        let model = ev.model();
+        let mut matchers: Vec<(usize, BTreeSet<ScalarKey>)> = Vec::new();
+        let rows = ev.table(table, &FilterContext::default()).rows;
+        for (relationship_index, relationship) in model.relationships.iter().enumerate() {
+            let pair = (result_table.min(table), result_table.max(table));
+            let allowed = match ctx.filters.lookup_selection.get(&pair) {
+                Some(selected) => relationship_index == *selected,
+                None => !relationship.inactive,
+            };
+            if !allowed || relationship.inactive && ctx.filters.lookup_selection.get(&pair) != Some(&relationship_index) {
+                continue;
+            }
+            let flow = ctx
+                .filters
+                .relationships
+                .get(&relationship_index)
+                .copied()
+                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+            let from = model.table_index(&relationship.from_table);
+            let to = model.table_index(&relationship.to_table);
+            let (result_key_name, search_key_name) = if from == Some(result_table) && to == Some(table) {
+                // Result is the many side, search table the one side: a search filter propagates
+                // to the result rows through one-to-many flow.
+                if !flow.one_to_many {
+                    continue;
+                }
+                (&relationship.from_column, &relationship.to_column)
+            } else if from == Some(table) && to == Some(result_table) {
+                if !flow.many_to_one {
+                    continue;
+                }
+                (&relationship.to_column, &relationship.from_column)
+            } else {
+                continue;
+            };
+            let Some(result_key) = model.column_index(result_table, result_key_name) else { continue };
+            let Some(search_key) = model.column_index(table, search_key_name) else { continue };
+            let mut keys = BTreeSet::new();
+            for row in &rows {
+                if criteria.iter().all(|(column, needle)| row.get(*column).is_some_and(|value| search_equal(value, needle)))
+                    && let Some(key) = row.get(search_key).map(relationship_key)
+                    && !crate::value::is_nan_key(&key)
+                {
+                    keys.insert(key);
+                }
+            }
+            matchers.push((result_key, keys));
+        }
+        if matchers.is_empty() {
+            return Err(EvalError::new("LOOKUPVALUE search columns must belong to the result column's table or a related table"));
+        }
+        pairs.push(SearchTerm::Related { matchers });
     }
     if pairs.is_empty() {
         return Err(EvalError::new("LOOKUPVALUE needs at least one search pair"));

@@ -801,6 +801,17 @@ mod inner {
     }
 
     #[test]
+    fn topnskip_accepts_function_form_direction_flags() {
+        // `TRUE()`/`FALSE()` in the direction slot are order flags, not another sort key.
+        let ascending = eval_table("TOPNSKIP(2, 1, Sales, Sales[Amount], 1)").expect("numeric ascending");
+        let call_ascending = eval_table("TOPNSKIP(2, 1, Sales, Sales[Amount], TRUE())").expect("function ascending");
+        assert_eq!(call_ascending.rows, ascending.rows);
+        let descending = eval_table("TOPNSKIP(2, 1, Sales, Sales[Amount], 0)").expect("numeric descending");
+        let call_descending = eval_table("TOPNSKIP(2, 1, Sales, Sales[Amount], FALSE())").expect("function descending");
+        assert_eq!(call_descending.rows, descending.rows);
+    }
+
+    #[test]
     fn topnskip_returns_exactly_the_requested_rows() {
         let empty = eval_table("TOPNSKIP(0, 0, Scores, Scores[Score], 0)").expect("zero rows");
         assert!(empty.rows.is_empty());

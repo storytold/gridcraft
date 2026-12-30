@@ -92,7 +92,8 @@ fn decimal(name: &str, value: f64) -> Result<Scalar, EvalError> {
 /// (`TRUE`, `FALSE`, `TRUE()`, `FALSE()`, `NOT(TRUE())`, ...). Anything referencing a column,
 /// measure or table is an X expression/column.
 fn const_flag(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context) -> Option<bool> {
-    if !is_constant_expr(expr) {
+    // A variable that holds a Boolean is the `const` argument too: `VAR flag = FALSE()`.
+    if !is_constant_expr(expr) && !matches!(expr, BoundExpr::Variable { .. }) {
         return None;
     }
     match ev.eval(expr, ctx) {

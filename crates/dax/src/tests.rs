@@ -268,6 +268,18 @@ fn caller_built_prefix_not_over_parenthesized_comparison_round_trips() {
 }
 
 #[test]
+fn caller_built_prefix_not_over_arithmetic_operand_round_trips() {
+    // The printer wraps an operand that would print starting with `(`: `NOT ((1 + 2) * 3)` must
+    // parse back to the unary node rather than the function form.
+    let operand = expression("(1 + 2) * 3");
+    let span = operand.span;
+    let ast = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(operand) }, span);
+    let printed = print_expression(&ast);
+    let reparsed = expression(&printed);
+    assert_eq!(reparsed, ast, "printed {printed:?}");
+}
+
+#[test]
 fn in_operator_with_lists_and_table_expressions() {
     for (src, canonical) in [
         ("1 IN { 1 }", "1 IN { 1 }"),
