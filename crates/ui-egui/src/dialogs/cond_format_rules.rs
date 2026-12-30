@@ -24,6 +24,7 @@ pub(super) fn manage_rules(app: &mut SheetApp, ui: &mut egui::Ui) {
     let mut action: Option<Json> = None;
     let mut edit: Option<(usize, Json)> = None;
     let row_height = ui.spacing().interact_size.y;
+    let row_step = row_height + ui.spacing().item_spacing.y;
     egui::ScrollArea::both().max_height(LIST_HEIGHT).auto_shrink([false, true]).show_rows(ui, row_height, count, |ui, rows| {
         let Some(sh) = app.session.active().and_then(|d| d.wb.active()) else { return };
         for i in rows {
@@ -31,19 +32,45 @@ pub(super) fn manage_rules(app: &mut SheetApp, ui: &mut egui::Ui) {
             let rule = serde_json::to_value(&cf.rule).unwrap_or(Json::Null);
             let kind = rule.as_object().and_then(|o| o.keys().next().cloned()).unwrap_or_default();
             let ranges = cf.ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(",");
-            ui.horizontal(|ui| {
-                ui.caption(format!("{}. {kind}  applies to {ranges}", i + 1));
-                if kind.contains("ColorScale") && ui.small_button(lang.tr("Edit")).clicked() {
-                    edit = Some((i, rule.clone()));
-                }
-                if ui.small_button("▲").clicked() {
-                    action = Some(json!({"moveUp": i}));
-                }
-                if ui.small_button("▼").clicked() {
-                    action = Some(json!({"moveDown": i}));
-                }
-                if ui.small_button("Delete").clicked() {
-                    action = Some(json!({"delete": i}));
+            ui.push_id(i, |ui| {
+                let focused_rect = ui
+                    .horizontal(|ui| {
+                        let mut focused_rect: Option<egui::Rect> = None;
+                        let mut track = |resp: &egui::Response| {
+                            if resp.gained_focus() {
+                                focused_rect = Some(resp.rect);
+                            }
+                        };
+                        ui.caption(format!("{}. {kind}  applies to {ranges}", i + 1));
+                        if kind.contains("ColorScale") {
+                            let resp = ui.small_button(lang.tr("Edit"));
+                            track(&resp);
+                            if resp.clicked() {
+                                edit = Some((i, rule.clone()));
+                            }
+                        }
+                        let up = ui.small_button("▲");
+                        track(&up);
+                        if up.clicked() {
+                            action = Some(json!({"moveUp": i}));
+                        }
+                        let down = ui.small_button("▼");
+                        track(&down);
+                        if down.clicked() {
+                            action = Some(json!({"moveDown": i}));
+                        }
+                        let del = ui.small_button("Delete");
+                        track(&del);
+                        if del.clicked() {
+                            action = Some(json!({"delete": i}));
+                        }
+                        focused_rect
+                    })
+                    .inner;
+                if let Some(rect) = focused_rect {
+                    // Reveal one neighbor above and below so virtualized `show_rows` draws the
+                    // next/previous row before the next Tab or Shift+Tab press.
+                    ui.scroll_to_rect(rect.expand2(vec2(0.0, row_step)), None);
                 }
             });
         }
@@ -284,9 +311,9 @@ fn scale_preview(ui: &mut egui::Ui, stops: &[Json]) {
     ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(190)), StrokeKind::Inside);
 }
 
-fn stop_combo(ui: &mut egui::Ui, id: (&'static str, usize), current: &mut String, options: &[(&str, &str)], lang: crate::i18n::Language) {
+fn stop_combo(ui: &mut egui::Ui, id: (&'static str, usize), name: &str, current: &mut String, options: &[(&str, &str)], lang: crate::i18n::Language) {
     let shown = options.iter().find(|(v, _)| *v == current).map(|(_, l)| lang.tr(l)).unwrap_or(current.as_str());
-    crate::controls::Picker::new(id).selected_text(shown).width(120.0).show_ui(ui, |ui| {
+    crate::controls::Picker::new(id).accessible_name(name).selected_text(shown).width(120.0).show_ui(ui, |ui| {
         for (v, l) in options {
             if ui.choice(current == v, lang.tr(l)).clicked() {
                 *current = (*v).to_string();
@@ -301,6 +328,7 @@ fn colour_scale_editor(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Lan
         ui.caption(lang.tr("Format Style:"));
         let mut style = d.values.get("style").and_then(Json::as_str).unwrap_or("3color").to_string();
         crate::controls::Picker::new("newFormattingRule.style")
+            .accessible_name(lang.tr("Format style"))
             .selected_text(lang.tr(if style == "2color" { "2-Color Scale" } else { "3-Color Scale" }))
             .width(150.0)
             .show_ui(ui, |ui| {
@@ -334,14 +362,15 @@ fn colour_scale_editor(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Lan
             &[("num", "Number"), ("percent", "Percent"), ("percentile", "Percentile"), ("formula", "Formula")]
         };
         ui.horizontal(|ui| {
-            ui.caption(lang.tr(if i == 0 {
-                "Minimum"
+            let (stop_label, stop_type_name) = if i == 0 {
+                ("Minimum", "Minimum type")
             } else if i + 1 == count {
-                "Maximum"
+                ("Maximum", "Maximum type")
             } else {
-                "Midpoint"
-            }));
-            stop_combo(ui, ("newFormattingRule.stopType", i), &mut ty, options, lang);
+                ("Midpoint", "Midpoint type")
+            };
+            ui.caption(lang.tr(stop_label));
+            stop_combo(ui, ("newFormattingRule.stopType", i), lang.tr(stop_type_name), &mut ty, options, lang);
             match ty.as_str() {
                 "min" | "max" => {
                     ui.caption(lang.tr(if ty == "min" { "Lowest value" } else { "Highest value" }));
@@ -383,8 +412,22 @@ fn colour_scale_editor(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Lan
             }
             let c = parse_hex_color(obj.get("color").and_then(Json::as_str).unwrap_or("#FFFFFF"));
             let mut rgb = [c.r(), c.g(), c.b()];
-            if ui.color_edit_button_srgb(&mut rgb).changed() {
+            let color_popup_id = ui.auto_id_with("popup");
+            let color_was_open = egui::Popup::is_id_open(ui.ctx(), color_popup_id);
+            let color_resp = ui.color_edit_button_srgb(&mut rgb);
+            let color_now_open = egui::Popup::is_id_open(ui.ctx(), color_popup_id);
+            if color_resp.changed() {
                 obj.insert("color".into(), json!(hex_color(Color32::from_rgb(rgb[0], rgb[1], rgb[2]))));
+            }
+            if color_was_open || color_now_open {
+                // Keep Enter inside the color popup (R/G/B boxes or opening swatch) so it does not
+                // also confirm the outer New Formatting Rule dialog.
+                ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            }
+            if color_was_open && !color_now_open && crate::framework::escape_pressed(ui.ctx()) {
+                crate::framework::consume_escape(ui.ctx());
+                color_resp.request_focus();
+                ui.ctx().request_repaint();
             }
         });
         obj.insert("type".into(), json!(ty));
@@ -405,7 +448,7 @@ fn preset_combo(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Language) 
     ];
     let mut preset = d.values.get("preset").and_then(Json::as_str).unwrap_or("lightRedFillDarkRedText").to_string();
     let shown = PRESETS.iter().find(|(v, _)| *v == preset).map(|(_, l)| lang.tr(l)).unwrap_or(preset.as_str());
-    crate::controls::Picker::new("newFormattingRule.preset").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+    crate::controls::Picker::new("newFormattingRule.preset").accessible_name(lang.tr("Preset")).selected_text(shown).width(260.0).show_ui(ui, |ui| {
         for (v, l) in PRESETS {
             if ui.choice(preset == *v, lang.tr(l)).clicked() {
                 preset = (*v).to_string();

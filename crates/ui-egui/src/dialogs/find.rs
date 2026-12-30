@@ -185,12 +185,17 @@ fn go_to_sheets(app: &SheetApp, ui: &mut egui::Ui, row_height: f32) -> Option<(u
     let doc = app.session.active()?;
     let sheets: Vec<_> = doc.wb.sheets.iter().filter(|sheet| sheet.visibility == Visibility::Visible).collect();
     ui.caption(app.ui.language.tr("Visible sheets"));
+    let row_step = row_height + ui.spacing().item_spacing.y;
     let mut target = None;
     egui::ScrollArea::vertical().id_salt("go-to-sheets").max_height(100.0).show_rows(ui, row_height, sheets.len(), |ui, rows| {
         for sheet in sheets.get(rows).unwrap_or_default() {
             let id = (doc.uid, sheet.uid.get());
             let scope = egui::UiBuilder::new().scope_id(ui.scope_id().with(id));
-            if ui.scope_builder(scope, |ui| ui.action(&sheet.name)).inner.clicked() {
+            let resp = ui.scope_builder(scope, |ui| ui.action(&sheet.name)).inner;
+            if resp.gained_focus() {
+                ui.scroll_to_rect(resp.rect.expand2(egui::vec2(0.0, row_step)), None);
+            }
+            if resp.clicked() {
                 target = Some(id);
             }
         }
@@ -206,7 +211,8 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         d.result.as_ref().and_then(Json::as_array).map(|a| a.iter().filter_map(Json::as_str).map(str::to_owned).collect()).unwrap_or_default();
     let current = d.values.get("reference").and_then(Json::as_str).unwrap_or("").to_string();
     // A workbook can hold thousands of names: only the rows in view are laid out.
-    let row_height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+    let row_height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y);
+    let row_step = row_height + ui.spacing().item_spacing.y;
     if let Some((doc_id, sheet_id)) = go_to_sheets(app, ui, row_height) {
         // A sheet button owns Enter, even if committing the edit opens a validation alert.
         ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
@@ -236,6 +242,9 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         |ui, rows| {
             for n in entries.get(rows).unwrap_or_default() {
                 let resp = ui.choice(current == *n, n);
+                if resp.gained_focus() {
+                    ui.scroll_to_rect(resp.rect.expand2(egui::vec2(0.0, row_step)), None);
+                }
                 if resp.clicked() || resp.double_clicked() {
                     d.values.insert("reference".into(), json!(n));
                     refocus = true;

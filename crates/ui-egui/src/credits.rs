@@ -223,7 +223,8 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
         }
         ui.rule();
         ui.caption("Sort");
-        crate::controls::Picker::new("credits_sort").selected_text(v.key.label().0).show_ui(ui, |ui| {
+        let sort_name = crate::i18n::current(ui.ctx()).tr("Sort");
+        crate::controls::Picker::new("credits_sort").accessible_name(sort_name).selected_text(v.key.label().0).show_ui(ui, |ui| {
             for k in SortKey::ALL {
                 if ui.choice(v.key == k, k.label().0).clicked() {
                     v.key = k;

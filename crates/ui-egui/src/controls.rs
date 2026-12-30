@@ -32,21 +32,23 @@ struct EnterPassThrough(egui::IdSet);
 #[derive(Clone, Default)]
 struct EscapePassThrough(egui::IdSet);
 
+/// How [`forward_claimed_keys`] interacts with an open egui popup's keyboard navigation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PopupKeyNav {
+    /// The popup manages its own arrow and Tab/focus navigation (e.g., ribbon Font/Number/Size lists).
+    SelfManaged,
+    /// The popup manages its own arrow keys (e.g., color palette swatch grid); Tab still enters normally.
+    TabOnly,
+}
+
 /// Per-pass state tracking whether a focused radio or checkbox forwarded Enter this pass and
-/// tracking the focusable egui controls inside any open host popup so arrows/Tab can enter it.
-#[derive(Clone, Copy, Default)]
+/// per-popup keyboard navigation overrides for open host popups.
+#[derive(Clone, Default)]
 struct PassKeyState {
     pass: u64,
     enter_forwarded: bool,
-    popup_prev: PopupControls,
-    popup_cur: PopupControls,
-}
-
-#[derive(Clone, Copy, Default)]
-struct PopupControls {
-    first: Option<egui::Id>,
-    last: Option<egui::Id>,
-    focused: bool,
+    popup_nav_prev: egui::IdMap<PopupKeyNav>,
+    popup_nav_cur: egui::IdMap<PopupKeyNav>,
 }
 
 /// Scoped flags active while rendering inside a dialog or confirmation popup.
@@ -55,11 +57,14 @@ struct KeyScope {
     confirm_enter: bool,
     close_on_escape: bool,
     track_stops: bool,
+    picker_popup: bool,
 }
 
-/// Last focusable Craft control recorded within the active `with_dialog_stops` scope.
+/// Last focusable Craft control recorded within the active `with_dialog_stops` scope, paired with
+/// the `Memory::focus_candidates()` length when it was recorded so trailing plain egui controls
+/// are still found after it.
 #[derive(Clone, Copy, Default)]
-struct TrackedDialogStop(Option<craft_ui::runtime::focus::FocusTarget>);
+struct TrackedDialogStop(Option<(usize, craft_ui::runtime::focus::FocusTarget)>);
 
 /// Whether `ui` sits inside an egui popup or menu that owns its own keyboard focus and navigation.
 pub(super) fn in_egui_popup(ui: &Ui) -> bool {
@@ -93,17 +98,27 @@ pub(crate) fn with_confirm_enter_scope<R>(ctx: &egui::Context, f: impl FnOnce() 
     out
 }
 
-/// Runs `f` while tracking the last focusable control drawn in the dialog so Shift+Tab can land
-/// on the last stop instead of always jumping to the first.
+/// Runs `f` while tracking the last focusable control drawn in the dialog (Craft or plain egui)
+/// so Shift+Tab can land on the last stop instead of always jumping to the first.
 pub(crate) fn with_dialog_stops<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> (R, Option<craft_ui::runtime::focus::FocusTarget>) {
     let prev_scope = current_key_scope(ctx);
     let prev_stop = ctx.data(|data| data.get_temp::<TrackedDialogStop>(egui::Id::NULL)).unwrap_or_default();
+    let before_candidates = ctx.memory(|m| m.focus_candidates().len());
     ctx.data_mut(|data| {
         data.insert_temp(egui::Id::NULL, KeyScope { track_stops: true, ..prev_scope });
         data.insert_temp(egui::Id::NULL, TrackedDialogStop(None));
     });
     let out = f();
-    let last = ctx.data(|data| data.get_temp::<TrackedDialogStop>(egui::Id::NULL)).unwrap_or_default().0;
+    let tracked = ctx.data(|data| data.get_temp::<TrackedDialogStop>(egui::Id::NULL)).unwrap_or_default().0;
+    let last = ctx.memory(|m| {
+        let candidates = m.focus_candidates();
+        let trailing_egui = match tracked {
+            Some((at, _)) if candidates.len() > at => candidates.last().map(|c| craft_ui::runtime::focus::FocusTarget::Id(c.id)),
+            None if candidates.len() > before_candidates => candidates.last().map(|c| craft_ui::runtime::focus::FocusTarget::Id(c.id)),
+            _ => None,
+        };
+        trailing_egui.or_else(|| tracked.map(|(_, target)| target))
+    });
     ctx.data_mut(|data| {
         data.insert_temp(egui::Id::NULL, prev_scope);
         data.insert_temp(egui::Id::NULL, prev_stop);
@@ -116,10 +131,37 @@ pub(super) fn record_dialog_stop(ui: &Ui, id: egui::Id) {
         return;
     }
     if current_key_scope(ui.ctx()).track_stops {
+        let len = ui.ctx().memory(|m| m.focus_candidates().len());
         ui.ctx().data_mut(|data| {
-            data.insert_temp(egui::Id::NULL, TrackedDialogStop(Some(craft_ui::runtime::focus::FocusTarget::Id(id))));
+            data.insert_temp(egui::Id::NULL, TrackedDialogStop(Some((len, craft_ui::runtime::focus::FocusTarget::Id(id)))));
         });
     }
+}
+
+/// Declares that the open egui popup containing `ui` manages its own arrow (or arrow + Tab) keys.
+pub(crate) fn set_popup_key_nav(ui: &Ui, nav: PopupKeyNav) {
+    if craft_ui::runtime::measure::active(ui.ctx()) {
+        return;
+    }
+    let layer_id = ui.layer_id().id;
+    ui.ctx().data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
+        state.popup_nav_cur.insert(layer_id, nav);
+    });
+}
+
+fn in_picker_popup(ctx: &egui::Context) -> bool {
+    current_key_scope(ctx).picker_popup
+}
+
+fn with_picker_popup_scope<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    let prev = current_key_scope(ctx);
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::NULL, KeyScope { picker_popup: true, ..prev });
+    });
+    let out = f();
+    ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, prev));
+    out
 }
 
 pub(super) fn in_close_on_escape_scope(ctx: &egui::Context) -> bool {
@@ -150,71 +192,94 @@ pub(super) fn pass_escape_to_window(ctx: &egui::Context, id: egui::Id) {
     });
 }
 
-/// Records a focusable egui widget drawn inside an open egui popup so arrow keys or Tab can move
-/// focus into the popup even when focus started on nothing or on a Craft control.
-pub(super) fn record_popup_control(ui: &Ui, id: egui::Id, focused: bool) {
-    if !ui.is_enabled() || craft_ui::runtime::measure::active(ui.ctx()) {
-        return;
-    }
-    ui.ctx().data_mut(|data| {
-        let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
-        if state.popup_cur.first.is_none() {
-            state.popup_cur.first = Some(id);
-        }
-        state.popup_cur.last = Some(id);
-        state.popup_cur.focused |= focused;
-    });
-}
-
-/// Consumes a plain Enter that was forwarded this pass by a focused Craft radio or checkbox.
+/// Consumes a plain Enter that was forwarded this pass by a focused Craft radio or checkbox,
+/// returning `true` only when the Enter key event is still present in egui input (not already
+/// consumed by a higher overlay such as a modal message box).
 pub(crate) fn consume_forwarded_enter(ctx: &egui::Context) -> bool {
     let forwarded = ctx.data_mut(|data| {
         let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
         std::mem::replace(&mut state.enter_forwarded, false)
     });
-    if forwarded {
-        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    }
-    forwarded
+    forwarded && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
 }
 
 /// Returns plain Enter or Escape claimed by a focused control to egui's input so the active
 /// dialog, message box, or filter menu handles it cleanly, and lets arrow/Tab keys enter an open
-/// egui popup whose controls do not yet hold egui focus.
+/// egui popup only when no widget inside any open popup holds focus.
 pub(crate) fn forward_claimed_keys(ctx: &egui::Context) {
     let pass = ctx.cumulative_pass_nr();
-    let (already_ran, popup_prev) = ctx.data_mut(|data| {
+    let (already_ran, popup_nav_prev) = ctx.data_mut(|data| {
         let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
         if state.pass == pass {
-            (true, state.popup_prev)
+            (true, state.popup_nav_prev.clone())
         } else {
             state.pass = pass;
             state.enter_forwarded = false;
-            state.popup_prev = std::mem::take(&mut state.popup_cur);
-            (false, state.popup_prev)
+            state.popup_nav_prev = std::mem::take(&mut state.popup_nav_cur);
+            (false, state.popup_nav_prev.clone())
         }
     });
-    if !already_ran && egui::Popup::is_any_open(ctx) && !popup_prev.focused {
-        let enter_popup = craft_ui::runtime::keys::pass_events(ctx).iter().find_map(|(_, ev)| match ev {
-            egui::Event::Key { key, pressed: true, modifiers, .. }
-                if !modifiers.ctrl && !modifiers.alt && !modifiers.command && !modifiers.mac_cmd =>
-            {
-                match key {
-                    egui::Key::ArrowDown => popup_prev.first,
-                    egui::Key::Tab if !modifiers.shift => popup_prev.first,
-                    egui::Key::ArrowUp => popup_prev.last.or(popup_prev.first),
-                    egui::Key::Tab if modifiers.shift => popup_prev.last.or(popup_prev.first),
-                    _ => None,
+    if !already_ran && egui::Popup::is_any_open(ctx) {
+        let mut parent_of: egui::IdMap<egui::Id> = egui::IdMap::default();
+        ctx.viewport(|viewport| {
+            for (parent_layer, state) in &viewport.prev_pass.layers {
+                for &popup_id in &state.open_popups {
+                    parent_of.insert(popup_id, parent_layer.id);
                 }
             }
-            _ => None,
         });
-        if let Some(target) = enter_popup {
-            ctx.memory_mut(|m| {
-                m.request_focus(target);
-                m.move_focus(egui::FocusDirection::None);
-            });
-            ctx.request_repaint();
+        let mut active_open: egui::IdSet = egui::IdSet::default();
+        for (&popup_id, &parent_id) in &parent_of {
+            let open = if parent_of.contains_key(&parent_id) {
+                egui::Popup::is_id_open(ctx, parent_id)
+                    && egui::containers::menu::MenuState::from_id(ctx, parent_id, |s| s.open_item == Some(popup_id))
+            } else {
+                egui::Popup::is_id_open(ctx, popup_id)
+                    || egui::containers::menu::MenuState::from_id(ctx, parent_id, |s| s.open_item == Some(popup_id))
+            };
+            if open {
+                active_open.insert(popup_id);
+            }
+        }
+        let focused = ctx.memory(|m| m.focused());
+        let focused_in_popup = focused
+            .is_some_and(|id| ctx.viewport(|viewport| viewport.prev_pass.widgets.get(id).is_some_and(|w| active_open.contains(&w.layer_id.id))));
+        if !focused_in_popup && !active_open.is_empty() {
+            let layer_order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+            let target_layer = layer_order.into_iter().rev().find(|layer| layer.order != egui::Order::Tooltip && active_open.contains(&layer.id));
+            if let Some(layer) = target_layer {
+                let nav = popup_nav_prev.get(&layer.id).copied();
+                if nav != Some(PopupKeyNav::SelfManaged) {
+                    let (first, last) = ctx.viewport(|viewport| {
+                        let mut iter = viewport.prev_pass.widgets.get_layer(layer).filter(|w| w.enabled && w.sense.is_focusable()).map(|w| w.id);
+                        let first = iter.next();
+                        let last = iter.last().or(first);
+                        (first, last)
+                    });
+                    let allow_arrows = nav != Some(PopupKeyNav::TabOnly);
+                    let enter_popup = craft_ui::runtime::keys::pass_events(ctx).iter().find_map(|(_, ev)| match ev {
+                        egui::Event::Key { key, pressed: true, modifiers, .. }
+                            if !modifiers.ctrl && !modifiers.alt && !modifiers.command && !modifiers.mac_cmd =>
+                        {
+                            match key {
+                                egui::Key::ArrowDown if allow_arrows => first,
+                                egui::Key::Tab if !modifiers.shift => first,
+                                egui::Key::ArrowUp if allow_arrows => last,
+                                egui::Key::Tab if modifiers.shift => last,
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    });
+                    if let Some(target) = enter_popup {
+                        ctx.memory_mut(|m| {
+                            m.request_focus(target);
+                            m.move_focus(egui::FocusDirection::None);
+                        });
+                        ctx.request_repaint();
+                    }
+                }
+            }
         }
     }
     let focused = craft_ui::runtime::focus::focused_rec(ctx).map(|rec| rec.stop.id).or_else(|| ctx.memory(|m| m.focused()));
@@ -254,10 +319,12 @@ pub(crate) fn forward_claimed_keys(ctx: &egui::Context) {
 }
 
 /// One radio option inside a [`RadioGroup`]: Space selects it, arrow keys move within the group,
-/// and Enter passes through to confirm the enclosing dialog.
+/// and Enter passes through to confirm an enclosing dialog (or selects the option outside dialogs).
 pub fn radio<V: craft_behavior::Value>(ui: &mut Ui, value: V, label: impl Into<String>) -> Response {
     let response = Radio::new(value).label(label.into()).show(ui);
-    pass_enter_to_dialog(ui.ctx(), response.id);
+    if current_key_scope(ui.ctx()).confirm_enter {
+        pass_enter_to_dialog(ui.ctx(), response.id);
+    }
     record_dialog_stop(ui, response.id);
     response
 }
@@ -313,6 +380,10 @@ struct MenuScrollTarget(Option<egui::Id>);
 
 fn menu_scroll_target_key(layer: egui::Id) -> egui::Id {
     layer.with("gridcraft.menu_scroll_target")
+}
+
+fn menu_last_focused_key(layer: egui::Id) -> egui::Id {
+    layer.with("gridcraft.menu_last_focused")
 }
 
 fn set_menu_scroll_target(ui: &Ui, target: egui::Id) {
@@ -424,9 +495,7 @@ impl EditorUi for Ui {
     fn check_enabled(&mut self, enabled: bool, on: &mut bool, text: impl Into<WidgetText>) -> Response {
         let text = text.into();
         if in_egui_popup(self) {
-            let resp = self.add_enabled(enabled, egui::Checkbox::new(on, text));
-            record_popup_control(self, resp.id, resp.has_focus());
-            return resp;
+            return self.add_enabled(enabled, egui::Checkbox::new(on, text));
         }
         let was = *on;
         let label = text.text().to_owned();
@@ -442,7 +511,6 @@ impl EditorUi for Ui {
         if in_egui_popup(self) {
             let mut checked = *state == craft_behavior::Mixed::Same(true);
             let mut resp = self.add(egui::Checkbox::new(&mut checked, text).indeterminate(*state == craft_behavior::Mixed::Mixed));
-            record_popup_control(self, resp.id, resp.has_focus());
             if resp.changed() {
                 *state = craft_behavior::Mixed::Same(checked);
                 resp.mark_changed();
@@ -462,9 +530,7 @@ impl EditorUi for Ui {
         if in_egui_popup(self) {
             let mut activated = false;
             for (value, name) in entries {
-                let resp = self.radio(*current == value, name);
-                record_popup_control(self, resp.id, resp.has_focus());
-                if resp.clicked() {
+                if self.radio(*current == value, name).clicked() {
                     *current = value;
                     activated = true;
                 }
@@ -486,9 +552,7 @@ impl EditorUi for Ui {
     fn link_action(&mut self, text: impl Into<WidgetText>) -> Response {
         let text = text.into();
         if in_egui_popup(self) {
-            let resp = self.link(text);
-            record_popup_control(self, resp.id, resp.has_focus());
-            return resp;
+            return self.link(text);
         }
         let response = craft_ui::buttons::Link::new(text.text().to_owned()).show(self).response;
         record_dialog_stop(self, response.id);
@@ -524,9 +588,7 @@ impl EditorUi for Ui {
         let text = text.into();
         let url = url.into();
         if in_egui_popup(self) {
-            let resp = self.hyperlink_to(text, url);
-            record_popup_control(self, resp.id, resp.has_focus());
-            return resp;
+            return self.hyperlink_to(text, url);
         }
         // The host dispatches Craft's request at the next input boundary.
         let response = craft_ui::buttons::Link::new(text.text().to_owned()).url(url).show(self).response;
@@ -729,10 +791,28 @@ impl Widget for Action {
                 button = button.min_size(self.minimum);
             }
             let response = ui.add(button);
-            record_popup_control(ui, response.id, response.has_focus());
+            if let Some(selected) = self.selected
+                && in_picker_popup(ui.ctx())
+            {
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_role(egui::accesskit::Role::ListBoxOption);
+                    node.set_selected(selected);
+                    node.clear_toggled();
+                });
+            }
             record_menu_row(ui, response.id, self.selected == Some(true), response.has_focus());
-            if response.gained_focus() || take_menu_scroll_target(ui, response.id) {
+            let last_focused_key = menu_last_focused_key(ui.layer_id().id);
+            let prev_focused = ui.ctx().data(|data| data.get_temp::<Option<egui::Id>>(last_focused_key)).flatten();
+            let arrow_pressed = ui.input(|i| i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp));
+            let focus_arrived = response.has_focus() && prev_focused != Some(response.id);
+            if response.gained_focus()
+                || take_menu_scroll_target(ui, response.id)
+                || (response.has_focus() && (focus_arrived || arrow_pressed) && !ui.clip_rect().contains_rect(response.rect))
+            {
                 response.scroll_to_me(None);
+            }
+            if response.has_focus() {
+                ui.ctx().data_mut(|data| data.insert_temp(last_focused_key, Some(response.id)));
             }
             if response.clicked() && response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)) {
                 if egui::containers::menu::MenuConfig::find(ui).close_behavior == egui::PopupCloseBehavior::CloseOnClick {
@@ -839,6 +919,7 @@ fn wrapped_choice(ui: &mut Ui, label: String, selected: bool, max_width: f32, mi
 /// Escape closes the list before the underlying dialog.
 pub struct Picker {
     label: Option<WidgetText>,
+    name: Option<String>,
     widget_key: egui::IdSalt,
     value: WidgetText,
     width: Option<f32>,
@@ -847,7 +928,7 @@ pub struct Picker {
 
 impl Picker {
     pub fn new(widget_key: impl egui::AsIdSalt) -> Self {
-        Self { label: None, widget_key: egui::IdSalt::new(widget_key), value: WidgetText::default(), width: None, max_width: None }
+        Self { label: None, name: None, widget_key: egui::IdSalt::new(widget_key), value: WidgetText::default(), width: None, max_width: None }
     }
     pub fn labelled(key: impl egui::AsIdSalt, label: impl Into<WidgetText>) -> Self {
         Self { label: Some(label.into()), ..Self::new(key) }
@@ -855,6 +936,10 @@ impl Picker {
     pub fn from_label(label: impl Into<WidgetText>) -> Self {
         let label = label.into();
         Self::labelled(label.text().to_owned(), label)
+    }
+    pub fn accessible_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
     }
     pub fn selected_text(mut self, value: impl Into<WidgetText>) -> Self {
         self.value = value.into();
@@ -885,14 +970,17 @@ impl Picker {
         let list = id.with("popup");
         let was_open = egui::Popup::is_id_open(ui.ctx(), list);
         let value = self.value.text().to_owned();
-        let mut trigger = Button::new(value.clone())
-            .id(id)
-            .frame(craft_ui::buttons::ButtonFrame::Dropdown)
-            .tight()
-            .align(craft_ui::primitives::HAlign::Start)
-            .trailing_icon(craft_ui::controls::disclosure::DisclosureGlyph::dropdown_of(craft_ui::controls::disclosure::DropdownArrow::Triangle))
-            .popup(craft_ui::contract::PopupKind::Listbox)
-            .expanded(was_open);
+        let mut trigger = match self.name {
+            Some(name) => Button::new(name).painted(value.clone()),
+            None => Button::new(value.clone()),
+        }
+        .id(id)
+        .frame(craft_ui::buttons::ButtonFrame::Dropdown)
+        .tight()
+        .align(craft_ui::primitives::HAlign::Start)
+        .trailing_icon(craft_ui::controls::disclosure::DisclosureGlyph::dropdown_of(craft_ui::controls::disclosure::DropdownArrow::Triangle))
+        .popup(craft_ui::contract::PopupKind::Listbox)
+        .expanded(was_open);
         let measured = craft_ui::runtime::measure::run(ui.ctx(), || trigger.measure_in(ui, craft_behavior::Proposal::Ideal));
         let avail = ui.available_width();
         let cap = match (self.max_width, avail.is_finite() && avail > 0.0) {
@@ -927,13 +1015,16 @@ impl Picker {
                 ui.set_min_width(ui.available_width());
                 let rows_key = menu_rows_key(ui.layer_id().id);
                 ui.ctx().data_mut(|data| data.insert_temp(rows_key, MenuRows::default()));
-                let inner = egui::ScrollArea::vertical()
-                    .max_height(height)
-                    .show(ui, |ui| {
-                        ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
-                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), contents).inner
-                    })
-                    .inner;
+                let ctx = ui.ctx().clone();
+                let inner = with_picker_popup_scope(&ctx, || {
+                    egui::ScrollArea::vertical()
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+                            ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), contents).inner
+                        })
+                        .inner
+                });
                 if !was_open {
                     ui.ctx().data_mut(|data| data.insert_temp(needs_focus_key, true));
                 }
@@ -979,7 +1070,10 @@ impl Picker {
         let inner = shown.map(|outer| outer.inner);
         let now_open = egui::Popup::is_id_open(ui.ctx(), list);
         if !now_open {
-            ui.ctx().data_mut(|data| data.remove_temp::<bool>(needs_focus_key));
+            ui.ctx().data_mut(|data| {
+                data.remove_temp::<bool>(needs_focus_key);
+                data.remove_temp::<Option<egui::Id>>(menu_last_focused_key(list));
+            });
         }
         if was_open && !now_open {
             let closed_by_key = take_menu_closed_by_key(ui.ctx(), list);
@@ -1078,9 +1172,7 @@ impl Widget for Input<'_> {
             if let Some(hint) = self.hint {
                 edit = edit.hint_text(hint);
             }
-            let resp = ui.add(edit);
-            record_popup_control(ui, resp.id, resp.has_focus());
-            return resp;
+            return ui.add(edit);
         }
         let mut field = craft_ui::text::TextField::new("", Bind::bound(self.value)).limit(self.char_limit).keeps_on_escape();
         if let Some(rows) = self.multiline_rows {

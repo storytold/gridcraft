@@ -414,6 +414,13 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     let mut cur: Option<(usize, usize)> = ui.data_mut(|d| d.get_temp(pal_id)).unwrap_or(None);
     let more_id = pal_id.with("more");
     let mut more: Option<MoreColors> = ui.data_mut(|d| d.get_temp(more_id)).unwrap_or(None);
+    let controls_id = pal_id.with("controls");
+    let prev_controls: egui::IdSet = ui.data(|d| d.get_temp(controls_id)).unwrap_or_default();
+    let focused = ui.ctx().memory(|m| m.focused());
+    let control_focused = focused.is_some_and(|id| prev_controls.contains(&id));
+    if more.is_none() && egui::containers::menu::is_in_menu(ui) {
+        crate::controls::set_popup_key_nav(ui, crate::controls::PopupKeyNav::TabOnly);
+    }
     let (mut dl, mut dr, mut du, mut dd, mut ent) = (false, false, false, false, false);
     if more.is_none() {
         ui.input(|i| {
@@ -421,10 +428,14 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
             dr = i.key_pressed(egui::Key::ArrowRight);
             du = i.key_pressed(egui::Key::ArrowUp);
             dd = i.key_pressed(egui::Key::ArrowDown);
-            ent = i.key_pressed(egui::Key::Enter);
+            ent = cur.is_some() && !control_focused && i.key_pressed(egui::Key::Enter);
         });
     }
     if dl || dr || du || dd {
+        if let Some(id) = focused.filter(|id| prev_controls.contains(id)) {
+            ui.ctx().memory_mut(|m| m.surrender_focus(id));
+        }
+        ui.ctx().memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         cur = match cur {
             None => Some((
                 0,
@@ -455,13 +466,13 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
             }
         };
     }
-    if dl || dr || du || dd || ent {
+    if dl || dr || du || dd {
         ui.ctx().input_mut(|i| {
             i.events.retain(|e| {
                 !matches!(
                     e,
                     egui::Event::Key {
-                        key: egui::Key::ArrowLeft | egui::Key::ArrowRight | egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::Enter,
+                        key: egui::Key::ArrowLeft | egui::Key::ArrowRight | egui::Key::ArrowUp | egui::Key::ArrowDown,
                         pressed: true,
                         ..
                     }
@@ -469,6 +480,12 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
             });
         });
     }
+    if ent {
+        ui.ctx().input_mut(|i| {
+            i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. }));
+        });
+    }
+    let mut cur_controls = egui::IdSet::default();
     let theme_hex = |base: u32, tint: f64| -> String {
         let rgb = [(base >> 16) as u8, (base >> 8) as u8, base as u8];
         let c = gridcraft_engine::model::style::apply_tint(rgb, tint);
@@ -485,7 +502,9 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
         });
         ui.data_mut(|d| d.remove_temp::<Option<(usize, usize)>>(pal_id));
     }
-    if ui.action(none_label).clicked() {
+    let none_btn = ui.action(none_label);
+    cur_controls.insert(none_btn.id);
+    if none_btn.clicked() {
         picked = Some("none".to_string());
     }
     ui.caption(egui::RichText::new("Theme Colors").small());
@@ -499,9 +518,10 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
                 let c = gridcraft_engine::model::style::apply_tint(rgb, *tint);
                 let col32 = Color32::from_rgb(c[0], c[1], c[2]);
                 let (r, resp) = ui.allocate_exact_size(vec2(16.0, 14.0), Sense::click());
+                cur_controls.insert(resp.id);
                 ui.painter().rect_filled(r, 1.0, col32);
                 ui.painter().rect_stroke(r, 1.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
-                if resp.hovered() || cur == Some((row, col)) {
+                if resp.hovered() || resp.has_focus() || cur == Some((row, col)) {
                     ui.painter().rect_stroke(r.expand(1.0), 1.0, Stroke::new(1.5, t.cat(Cat::Orange)), StrokeKind::Outside);
                 }
                 if resp.clicked() {
@@ -520,8 +540,9 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
                 .map(theme::color32)
                 .unwrap_or(Color32::BLACK);
             let (r, resp) = ui.allocate_exact_size(vec2(16.0, 14.0), Sense::click());
+            cur_controls.insert(resp.id);
             ui.painter().rect_filled(r, 1.0, c);
-            if resp.hovered() || cur == Some((ROWS - 1, col)) {
+            if resp.hovered() || resp.has_focus() || cur == Some((ROWS - 1, col)) {
                 ui.painter().rect_stroke(r.expand(1.0), 1.0, Stroke::new(1.5, t.cat(Cat::Orange)), StrokeKind::Outside);
             }
             if resp.clicked() {
@@ -538,9 +559,10 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
             for hex in &recent {
                 let c = parse_hex(hex).map_or(Color32::BLACK, |c| Color32::from_rgb(c[0], c[1], c[2]));
                 let (r, resp) = ui.allocate_exact_size(vec2(16.0, 14.0), Sense::click());
+                cur_controls.insert(resp.id);
                 ui.painter().rect_filled(r, 1.0, c);
                 ui.painter().rect_stroke(r, 1.0, Stroke::new(1.0, Color32::from_gray(200)), StrokeKind::Inside);
-                if resp.hovered() {
+                if resp.hovered() || resp.has_focus() {
                     ui.painter().rect_stroke(r.expand(1.0), 1.0, Stroke::new(1.5, Color32::from_rgb(0xE8, 0x7D, 0x2B)), StrokeKind::Outside);
                 }
                 if resp.on_hover_text(hex).clicked() {
@@ -551,10 +573,22 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     }
     if more_colors {
         ui.rule();
+        let more_btn = ui.action("More Colors…");
+        cur_controls.insert(more_btn.id);
+        if more_btn.clicked() {
+            let start = recent.first().and_then(|h| parse_hex(h)).unwrap_or([0x44, 0x72, 0xC4]);
+            more = Some(MoreColors::new(start));
+            ui.ctx().input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+            });
+        }
     }
-    if more_colors && ui.action("More Colors…").clicked() {
-        let start = recent.first().and_then(|h| parse_hex(h)).unwrap_or([0x44, 0x72, 0xC4]);
-        more = Some(MoreColors::new(start));
+    if picked.is_some() {
+        ui.ctx().input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+        });
     }
     if let Some(m) = more.as_mut() {
         let mut done = false;
@@ -597,6 +631,7 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     ui.ctx().data_mut(|d| d.insert_temp(recent_colors_id(), recent));
     ui.data_mut(|d| d.insert_temp(more_id, more));
     ui.data_mut(|d| d.insert_temp(pal_id, cur));
+    ui.data_mut(|d| d.insert_temp(controls_id, cur_controls));
     picked
 }
 

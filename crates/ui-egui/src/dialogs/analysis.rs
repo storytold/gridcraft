@@ -280,36 +280,46 @@ pub(super) fn analysis_toolpak(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
     egui::ScrollArea::vertical().id_salt("toolpakForm").max_height(room).show(ui, |ui| form_fields(app, ui, d));
     ui.rule();
     ui.caption(egui::RichText::new("Output options").strong());
-    let to = d.values.get("outputTo").and_then(Json::as_str).unwrap_or("newSheet").to_string();
-    for (key, choice, text_label) in [("output", "range", "Output Range:"), ("newSheet", "newSheet", "New Worksheet Ply:")] {
-        ui.horizontal(|ui| {
-            let r = ui.radio(to == choice, text_label);
-            if r.clicked() {
-                d.values.insert("outputTo".into(), json!(choice));
-                // Another output option ends picking into Output Range, so a later selection on
-                // the grid doesn't choose it again.
-                if key != "output" && d.refs.target.as_deref() == Some("output") {
-                    d.refs.target = None;
-                    super::ref_edit::clear_picker_drag(app);
-                }
-            }
-            if key == "output" {
-                let before = d.values.get(key).cloned();
-                let was_target = d.refs.target.as_deref() == Some(key);
-                ref_edit(app, ui, d, key, RefLabel::By(r.id), 190.0);
-                // Clicking into the box, typing or picking an output range chooses it; only a
-                // change does, so an option chosen later stays chosen.
-                if d.refs.target.as_deref() == Some(key) && (!was_target || d.values.get(key) != before.as_ref()) {
-                    d.values.insert("outputTo".into(), json!(choice));
-                }
-            } else {
-                let mut t = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
-                if ui.add(egui::TextEdit::singleline(&mut t).desired_width(160.0)).changed() {
-                    d.values.insert(key.into(), json!(t));
-                    d.values.insert("outputTo".into(), json!(choice));
-                }
+    let mut to = d.values.get("outputTo").and_then(Json::as_str).unwrap_or("newSheet").to_string();
+    let prev_to = to.clone();
+    let mut auto_select: Option<String> = None;
+    {
+        use craft_ui::contract::ShowContainer as _;
+        craft_ui::choice::RadioGroup::new("Output options", craft_ui::contract::Bind::bound(&mut to)).show(ui, |ui, _| {
+            for (key, choice, text_label) in [("output", "range", "Output Range:"), ("newSheet", "newSheet", "New Worksheet Ply:")] {
+                ui.horizontal(|ui| {
+                    let _r = crate::controls::radio(ui, choice.to_owned(), text_label);
+                    if key == "output" {
+                        let before = d.values.get(key).cloned();
+                        let was_target = d.refs.target.as_deref() == Some(key);
+                        ref_edit(app, ui, d, key, RefLabel::Named("Output Range"), 190.0);
+                        // Clicking into the box, typing or picking an output range chooses it; only a
+                        // change does, so an option chosen later stays chosen.
+                        if d.refs.target.as_deref() == Some(key) && (!was_target || d.values.get(key) != before.as_ref()) {
+                            auto_select = Some(choice.to_owned());
+                        }
+                    } else {
+                        let mut t = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
+                        if ui.add(egui::TextEdit::singleline(&mut t).desired_width(160.0)).accessible_name("New Worksheet Ply").changed() {
+                            d.values.insert(key.into(), json!(t));
+                            auto_select = Some(choice.to_owned());
+                        }
+                    }
+                });
             }
         });
+    }
+    if let Some(choice) = auto_select {
+        to = choice;
+    }
+    if to != prev_to {
+        d.values.insert("outputTo".into(), json!(to));
+        // Another output option ends picking into Output Range, so a later selection on
+        // the grid doesn't choose it again.
+        if to != "range" && d.refs.target.as_deref() == Some("output") {
+            d.refs.target = None;
+            super::ref_edit::clear_picker_drag(app);
+        }
     }
     ok_cancel(ui, confirm, open);
 }
@@ -349,10 +359,12 @@ fn solver_options(ui: &mut egui::Ui, d: &mut Dialog, edit: impl Fn(&mut egui::Ui
     // window takes all the height it is offered.
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.action(" Cancel ").clicked() {
+            let cancel = ui.action(" Cancel ").clicked();
+            if cancel {
                 cancel_solver_options(d);
             }
-            if ui.action("  OK  ").clicked() {
+            let ok = ui.action("  OK  ").clicked();
+            if ok || (!cancel && crate::controls::consume_forwarded_enter(ui.ctx())) {
                 done = true;
             }
         });
@@ -654,10 +666,12 @@ pub(super) fn solver(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, conf
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let solve = ui.add(crate::controls::Action::primary("  Solve  "));
-            if solve.clicked() && !text(d, "objective").trim().is_empty() {
+            let close = ui.action(" Close ").clicked();
+            let enter = !close && crate::controls::consume_forwarded_enter(ui.ctx());
+            if (solve.clicked() || enter) && !text(d, "objective").trim().is_empty() {
                 *confirm = true;
             }
-            if ui.action(" Close ").clicked() {
+            if close {
                 *open = false;
             }
         });

@@ -660,10 +660,13 @@ pub fn record_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     }
     ui.add_space(6.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.action("Cancel").clicked() {
+        let cancel = ui.action("Cancel").clicked();
+        if cancel {
             *open = false;
         }
-        if ui.add_enabled(problem.is_none(), crate::controls::Action::new("OK")).clicked() {
+        let ok_clicked = ui.add_enabled(problem.is_none(), crate::controls::Action::new("OK")).clicked();
+        let enter = !cancel && crate::controls::consume_forwarded_enter(ui.ctx());
+        if problem.is_none() && (ok_clicked || enter) {
             let mut p = json!({"name": name.trim(), "description": desc, "relative": app.macros.relative});
             if !key.trim().is_empty() {
                 p["shortcut"] = json!(key.trim());

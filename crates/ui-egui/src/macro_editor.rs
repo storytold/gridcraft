@@ -48,6 +48,8 @@ pub struct Picker {
     /// The step whose command is being changed; `None` adds a step.
     pub replace: Option<String>,
     pub index: usize,
+    pub focus_initialized: bool,
+    pub announced: Option<String>,
 }
 
 /// The editor's state while it is open.
@@ -1596,13 +1598,18 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
         ed.picker = None;
         return;
     }
+    let (down, up) =
+        ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)));
     let r = ui.add(
         egui::TextEdit::singleline(&mut pk.search)
             .hint_text("Search commands, e.g. bold, sort, set…")
             .desired_width(f32::INFINITY)
             .id_salt("me_pick"),
     );
-    r.request_focus();
+    if !pk.focus_initialized {
+        r.request_focus();
+        pk.focus_initialized = true;
+    }
     if r.changed() {
         pk.index = 0;
     }
@@ -1611,16 +1618,32 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
     if pk.replace.is_some() {
         items.retain(|(id, ..)| !id.starts_with('@'));
     }
-    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-        pk.index = (pk.index + 1).min(items.len().saturating_sub(1));
+    let last = items.len().saturating_sub(1);
+    if down {
+        pk.index = (pk.index + 1).min(last);
     }
-    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+    if up {
         pk.index = pk.index.saturating_sub(1);
     }
-    let mut chosen = ui.input(|i| i.key_pressed(egui::Key::Enter)).then_some(pk.index);
+    pk.index = pk.index.min(last);
+    let current_text = items.get(pk.index).map(|(_, label, menu)| format!("{label}  {menu}"));
+    if current_text != pk.announced {
+        if let Some(text) = &current_text {
+            craft_ui::runtime::access::announce(ui.ctx(), text.clone(), craft_ui::runtime::access::Politeness::Polite);
+        }
+        pk.announced = current_text;
+    }
+    let field_owns_enter = r.has_focus() || r.lost_focus() || ui.ctx().memory(|m| m.focused()).is_none();
+    let mut chosen = (field_owns_enter && ui.input(|i| i.key_pressed(egui::Key::Enter))).then_some(pk.index);
     egui::ScrollArea::vertical().id_salt("me_pick_list").auto_shrink([false, false]).show(ui, |ui| {
+        let width = ui.available_width();
         for (i, (id, label, menu)) in items.iter().enumerate() {
-            let r = ui.add(crate::controls::Action::choice(i == pk.index, label.as_str()).min_size(vec2(ui.available_width(), 20.0)));
+            // Keep result rows out of the Tab order so arrows move the highlight, Tab can leave
+            // the search field cleanly, and live announcements report the highlighted command.
+            let r = ui.add(egui::Button::selectable(i == pk.index, label.as_str()).truncate().min_size(vec2(width, 20.0)).sense(Sense::CLICK));
+            if (down || up) && i == pk.index && !ui.clip_rect().contains_rect(r.rect) {
+                r.scroll_to_me(Some(if down { egui::Align::Max } else { egui::Align::Min }));
+            }
             if r.clicked() {
                 chosen = Some(i);
             }
@@ -1883,8 +1906,9 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
                 (CompareOp::NotEmpty, "isn't empty"),
                 (CompareOp::Contains, "contains"),
             ];
+            let lang = crate::i18n::current(ui.ctx());
             let label = ops.iter().find(|(o, _)| *o == op).map_or("", |x| x.1);
-            crate::controls::Picker::new(("me_op", &path)).selected_text(label).show_ui(ui, |ui| {
+            crate::controls::Picker::new(("me_op", &path)).accessible_name(lang.tr("Comparison")).selected_text(label).show_ui(ui, |ui| {
                 for (o, l) in ops {
                     ui.choose(&mut op2, o, l);
                 }
@@ -2117,13 +2141,15 @@ fn inputs_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) 
     if i.kind == InputKind::Range && ncols > 0 {
         ui.caption("Each column must hold:");
         let headers = if k == 0 { example_headers(app, &ed.example, i.header) } else { vec![] };
+        let lang = crate::i18n::current(ui.ctx());
         egui::Grid::new("me_types").num_columns(2).show(ui, |ui| {
             for c in 0..ncols {
                 let label = headers.get(c).filter(|h| !h.is_empty()).cloned().unwrap_or_else(|| format!("Column {}", c + 1));
-                ui.caption(label);
+                ui.caption(label.as_str());
                 let mut ty = i.col_types.get(c).copied().unwrap_or(ColType::Any);
                 let before_ty = ty;
-                crate::controls::Picker::new(("me_ty", c)).selected_text(type_name(ty)).show_ui(ui, |ui| {
+                let picker_name = format!("{}: {label}", lang.tr("Column type"));
+                crate::controls::Picker::new(("me_ty", c)).accessible_name(picker_name).selected_text(type_name(ty)).show_ui(ui, |ui| {
                     for x in [ColType::Any, ColType::Number, ColType::Text, ColType::Date, ColType::Bool] {
                         ui.choose(&mut ty, x, type_name(x));
                     }

@@ -268,19 +268,29 @@ fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
 fn journal_dialog(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let rows = journal_rows(&mut d.journal_cache, &app.session.journal);
     let row_height = ui.spacing().interact_size.y;
+    let row_step = row_height + ui.spacing().item_spacing.y;
     let copy_label = app.ui.language.tr("Copy");
     let mut copy_index = None;
     egui::ScrollArea::vertical().max_height(360.0).show_rows(ui, row_height, rows.len(), |ui, range| {
         for row in rows.get(range).unwrap_or_default() {
             ui.push_id(row.index, |ui| {
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), row_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.compact_action(copy_label).on_hover_text("Copy full entry").clicked() {
-                        copy_index = Some(row.index);
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        crate::controls::selectable_mono_line(ui, &row.preview);
+                let row_resp =
+                    ui.allocate_ui_with_layout(vec2(ui.available_width(), row_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let copy = ui.compact_action(copy_label).on_hover_text("Copy full entry");
+                        if copy.clicked() {
+                            copy_index = Some(row.index);
+                        }
+                        let mut gained = copy.gained_focus();
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            gained |= crate::controls::selectable_mono_line(ui, &row.preview).gained_focus();
+                        });
+                        gained
                     });
-                });
+                if row_resp.inner {
+                    // Reveal one neighbor above and below so virtualized `show_rows` draws the
+                    // next/previous row before the next Tab or Shift+Tab press.
+                    ui.scroll_to_rect(row_resp.response.rect.expand2(vec2(0.0, row_step)), None);
+                }
             });
         }
     });

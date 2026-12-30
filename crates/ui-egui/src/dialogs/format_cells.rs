@@ -77,7 +77,11 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                             "[h]:mm:ss",
                             "@",
                         ] {
-                            if ui.compact_action(c).clicked() {
+                            let resp = ui.compact_action(c);
+                            if resp.gained_focus() {
+                                resp.scroll_to_me(None);
+                            }
+                            if resp.clicked() {
                                 code = c.to_string();
                                 number_format_edited = true;
                             }

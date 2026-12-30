@@ -468,16 +468,42 @@ fn fitting_statistics(widths: &[f32], room: f32, gap: f32) -> usize {
     kept
 }
 
+fn status_bar_context_key_pressed(ctx: &egui::Context) -> bool {
+    let in_egui = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Menu) || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if in_egui {
+        return true;
+    }
+    craft_ui::runtime::keys::pass_events(ctx).iter().any(|(_, ev)| {
+        matches!(ev, egui::Event::Key { key: egui::Key::Menu, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
+            || matches!(ev, egui::Event::Key { key: egui::Key::F10, pressed: true, repeat: false, modifiers, .. } if modifiers.shift_only())
+    })
+}
+
 /// Draws status mode/messages, zoom controls/view-mode buttons and selection statistics.
 pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
+    let menu_id = egui::Id::unique("gridcraft.status_bar.menu");
+    let menu_anchor_key = menu_id.with("anchor");
+    let mut open_menu_at: Option<Rect> = None;
+    let mut focused_rect: Option<Rect> = None;
+    let mut bar_layer = ui.layer_id();
+    let mut bar_rect = Rect::NOTHING;
     egui::Panel::bottom("status_bar").exact_size(26.0).frame(egui::Frame::NONE.fill(t.status_bar).inner_margin(egui::Margin::symmetric(12, 0))).show(
         ui,
         |ui| {
-            // A right-click anywhere on the status bar opens the statistics menu, the text included, so its labels are not
-            // selectable. The zoom and view controls sense clicks and handle their own.
+            bar_layer = ui.layer_id();
+            bar_rect = ui.max_rect();
+            // A right-click anywhere on the status bar (or context-menu key / Shift+F10 on a
+            // focused status-bar control) opens the statistics menu, the text included, so its
+            // labels are not selectable.
             let background = ui.interact(ui.max_rect(), egui::Id::unique("gridcraft.status_bar"), Sense::click());
-            background.context_menu(|ui| status_bar_menu(app, ui));
+            if background.secondary_clicked() {
+                let pos = ui.ctx().pointer_interact_pos().unwrap_or_else(|| background.rect.center());
+                open_menu_at = Some(Rect::from_min_size(pos, vec2(0.0, 0.0)));
+            }
+            if background.has_focus() {
+                focused_rect = Some(background.rect);
+            }
             let text = |ui: &mut Ui, rich: egui::RichText| {
                 ui.add(crate::controls::Caption::new(rich));
             };
@@ -527,24 +553,43 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     // Zoom percentage and slider.
                     let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
                     let visible = format!("{zoom}%");
-                    let zoom_name = format!("{}, {visible}", app.ui.language.tr("Zoom"));
-                    if crate::controls::status_bar_button(ui, &zoom_name, &visible).clicked() {
+                    let zoom_name = format!("{visible}, {}", app.ui.language.tr("Zoom"));
+                    let zoom_btn = crate::controls::status_bar_button(ui, &zoom_name, &visible);
+                    if zoom_btn.has_focus() {
+                        focused_rect = Some(zoom_btn.rect);
+                    }
+                    if zoom_btn.clicked() {
                         app.open_dialog("zoom", json!({}));
                     }
+                    if zoom_btn.interact(Sense::click()).secondary_clicked() {
+                        let pos = ui.ctx().pointer_interact_pos().unwrap_or_else(|| zoom_btn.rect.center());
+                        open_menu_at = Some(Rect::from_min_size(pos, vec2(0.0, 0.0)));
+                    }
                     ui.add_space(4.0);
-                    if crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, "Zoom In", vec2(18.0, 18.0)).clicked() {
+                    let zoom_in = crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, "Zoom In", vec2(18.0, 18.0));
+                    if zoom_in.has_focus() {
+                        focused_rect = Some(zoom_in.rect);
+                    }
+                    if zoom_in.clicked() {
                         let z = ((zoom as f32 / 10.0).floor() * 10.0 + 10.0).min(400.0);
                         app.run_or_alert("view.zoom", json!({"percent": z}));
                     }
                     let mut z = zoom as f32;
                     let slider = ui.add(egui::Slider::new(&mut z, 10.0..=400.0).show_value(false).logarithmic(true));
                     ui.ctx().accesskit_node_builder(slider.id, |node| node.set_label(app.ui.language.tr("Zoom")));
+                    if slider.has_focus() {
+                        focused_rect = Some(slider.rect);
+                    }
                     if slider.changed() {
                         let from = crate::grid::Trace::key(app);
                         let _ = app.session.run("view.zoom", json!({"percent": z.round()}));
                         crate::grid::Trace::keep_through_zoom(app, from);
                     }
-                    if crate::widgets::icon_button(ui, Icon::Minus, t.text_dim, "Zoom Out", vec2(18.0, 18.0)).clicked() {
+                    let zoom_out = crate::widgets::icon_button(ui, Icon::Minus, t.text_dim, "Zoom Out", vec2(18.0, 18.0));
+                    if zoom_out.has_focus() {
+                        focused_rect = Some(zoom_out.rect);
+                    }
+                    if zoom_out.clicked() {
                         let z = ((zoom as f32 / 10.0).ceil() * 10.0 - 10.0).max(10.0);
                         app.run_or_alert("view.zoom", json!({"percent": z}));
                     }
@@ -556,13 +601,30 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     ] {
                         let (r, resp) = ui.allocate_exact_size(vec2(26.0, 20.0), Sense::click());
                         let cur = app.session.active().and_then(|d| d.wb.active().map(|s| s.view.as_str())).unwrap_or("normal");
-                        if cur == mode {
+                        let selected = cur == mode;
+                        if selected {
                             ui.painter().rect_filled(r, 3.0, t.pressed);
+                            ui.painter().rect_stroke(r, 3.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
                         } else if resp.hovered() {
                             ui.painter().rect_filled(r, 3.0, t.hover);
                         }
+                        if resp.has_focus() {
+                            ui.painter().rect_stroke(r.shrink(1.0), 3.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+                            focused_rect = Some(r);
+                        }
                         icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), icon, t.text_dim);
-                        if resp.on_hover_text(tip).clicked() {
+                        let label = app.ui.language.tr(tip);
+                        let enabled = ui.is_enabled();
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label));
+                        ui.ctx().accesskit_node_builder(resp.id, |node| {
+                            node.set_label(label);
+                            node.set_toggled(if selected { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False });
+                        });
+                        if resp.secondary_clicked() {
+                            let pos = ui.ctx().pointer_interact_pos().unwrap_or_else(|| r.center());
+                            open_menu_at = Some(Rect::from_min_size(pos, vec2(0.0, 0.0)));
+                        }
+                        if resp.on_hover_text(label).clicked() {
                             app.run_or_alert(cmd, json!({}));
                         }
                     }
@@ -581,21 +643,48 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     let span = stats.len();
                     for p in stats.into_iter().skip(span - keep).rev() {
                         let value = p.split_once(": ").map_or(p.as_str(), |(_, v)| v).to_owned();
-                        let name = format!("{copy_word} {p}");
+                        let name = format!("{p}, {copy_word}");
                         let resp = crate::controls::status_bar_button(ui, &name, &p)
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(app.ui.language.tr("Click to copy"));
+                        if resp.has_focus() {
+                            focused_rect = Some(resp.rect);
+                        }
                         if resp.clicked() {
                             ui.ctx().copy_text(value);
                         }
                         // The button senses clicks, so it also has to open the statistics menu on right-click.
-                        resp.interact(Sense::click()).context_menu(|ui| status_bar_menu(app, ui));
+                        if resp.interact(Sense::click()).secondary_clicked() {
+                            let pos = ui.ctx().pointer_interact_pos().unwrap_or_else(|| resp.rect.center());
+                            open_menu_at = Some(Rect::from_min_size(pos, vec2(0.0, 0.0)));
+                        }
                         ui.add_space(10.0);
                     }
                 });
             });
         },
     );
+    if open_menu_at.is_none()
+        && let Some(rect) = focused_rect
+        && status_bar_context_key_pressed(ui.ctx())
+    {
+        open_menu_at = Some(rect);
+    }
+    let open_cmd = open_menu_at.map(|rect| {
+        ui.ctx().data_mut(|d| d.insert_temp(menu_anchor_key, rect));
+        egui::SetOpenCommand::Bool(true)
+    });
+    if open_cmd.is_some() || egui::Popup::is_id_open(ui.ctx(), menu_id) {
+        let anchor = ui.ctx().data(|d| d.get_temp::<Rect>(menu_anchor_key)).unwrap_or(bar_rect);
+        egui::Popup::new(menu_id, ui.ctx().clone(), anchor, bar_layer)
+            .kind(egui::PopupKind::Menu)
+            .align(egui::RectAlign::TOP_START)
+            .align_alternatives(&[egui::RectAlign::TOP_END, egui::RectAlign::BOTTOM_START, egui::RectAlign::BOTTOM_END])
+            .style(egui::containers::menu::menu_style)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .open_memory(open_cmd)
+            .show(|ui| status_bar_menu(app, ui));
+    }
 }
 
 /// The statistics the status bar shows for a selection of more than one cell, left to right: Average, Count,
