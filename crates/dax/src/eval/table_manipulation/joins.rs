@@ -154,6 +154,7 @@ struct GeneratedEntry {
     right_rows: Vec<Vec<Scalar>>,
     right_cleared: Vec<(usize, usize)>,
     right_row_cleared: Option<Vec<Vec<(usize, usize)>>>,
+    right_unavailable: Vec<Vec<usize>>,
 }
 
 fn extend_generate_schema(ev: &Evaluator<'_>, left: &TableValue, right: &TableValue, schema: &mut Option<ScanSchema>) -> Result<(), EvalError> {
@@ -243,6 +244,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
             right_rows: right.rows,
             right_cleared: right.cleared_filters,
             right_row_cleared: right.row_cleared_filters,
+            right_unavailable: right.row_unavailable,
         });
     }
 
@@ -284,8 +286,13 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         && evaluated.iter().all(|entry| entry.right_row_cleared.is_none() && entry.right_cleared.iter().all(|pair| left_cleared.contains(pair)));
     let mut rows = Vec::with_capacity(output_rows);
     let mut row_cleared: Vec<Vec<(usize, usize)>> = Vec::new();
+    // A generated row holds the left row followed by the right table's columns: each operand's
+    // unavailable computed cells shift to the output positions they occupy.
+    let tracking_unavailable = !left.row_unavailable.is_empty() || evaluated.iter().any(|entry| !entry.right_unavailable.is_empty());
+    let left_width = left.columns.len();
+    let mut row_unavailable: Vec<Vec<usize>> = Vec::new();
     for (position, entry) in evaluated.into_iter().enumerate() {
-        let GeneratedEntry { left_row, right_rows, right_cleared, right_row_cleared } = entry;
+        let GeneratedEntry { left_row, right_rows, right_cleared, right_row_cleared, right_unavailable } = entry;
         // The left row and the right table evaluated for that row can each have removed filters:
         // keep the association per emitted row instead of applying one blanket union.
         let left_base = left.row_cleared_filters.as_ref().and_then(|rows| rows.get(position).cloned()).unwrap_or_else(|| left_cleared.clone());
@@ -293,6 +300,10 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
             if keep_empty {
                 let mut row = left_row;
                 row.extend(vec![Scalar::Blank; fill]);
+                if tracking_unavailable {
+                    // The padded right cells are ordinary blanks; only the left row's markers stay.
+                    row_unavailable.push(left.unavailable_in_row(position).to_vec());
+                }
                 if !uniform_provenance {
                     let mut combined = left_base;
                     for pair in right_cleared {
@@ -310,6 +321,13 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         for (right_position, right_row) in right_rows.into_iter().enumerate() {
             let mut row = left_row.clone();
             row.extend(right_row);
+            if tracking_unavailable {
+                let mut combined = left.unavailable_in_row(position).to_vec();
+                for &column in right_unavailable.get(right_position).map(Vec::as_slice).unwrap_or(&[]) {
+                    combined.push(left_width + column);
+                }
+                row_unavailable.push(combined);
+            }
             if !uniform_provenance {
                 let mut combined = left_base.clone();
                 let right_specific =
@@ -325,7 +343,10 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
             rows.push(row);
         }
     }
-    let result = TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(union_cleared);
+    let mut result = TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(union_cleared);
+    if tracking_unavailable {
+        result = result.with_row_unavailable(row_unavailable);
+    }
     Ok(if !uniform_provenance && per_row_cleared { result.with_effective_row_cleared_filters(row_cleared) } else { result })
 }
 
@@ -673,6 +694,12 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
         left.row_cleared_filters.is_some() || right.row_cleared_filters.is_some() || (outer && left.cleared_filters != matched_cleared);
     let mut rows = Vec::new();
     let mut row_cleared: Vec<Vec<(usize, usize)>> = Vec::new();
+    // A joined row keeps every left column and appends the right-only columns: the operands'
+    // unavailable computed cells move to the output positions they occupy, and a common column
+    // the right operand contributes is dropped with its marker.
+    let tracking_unavailable = !left.row_unavailable.is_empty() || !right.row_unavailable.is_empty();
+    let left_width = left.columns.len();
+    let mut row_unavailable: Vec<Vec<usize>> = Vec::new();
     let mut output_bytes = 0usize;
     let blank = Scalar::Blank;
     for (left_index, left_row) in left.rows.iter().enumerate() {
@@ -696,6 +723,18 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
                     let mut row = left_row.clone();
                     row.extend(right_only.iter().map(|column| right.rows[*index].get(*column).cloned().unwrap_or(Scalar::Blank)));
                     rows.push(row);
+                    if tracking_unavailable {
+                        let mut combined = left.unavailable_in_row(left_index).to_vec();
+                        let right_row = right.unavailable_in_row(*index);
+                        if !right_row.is_empty() {
+                            for (slot, &column) in right_only.iter().enumerate() {
+                                if right_row.contains(&column) {
+                                    combined.push(left_width + slot);
+                                }
+                            }
+                        }
+                        row_unavailable.push(combined);
+                    }
                     if varying_removals {
                         let mut removals = left.row_removals(left_index);
                         for removal in right.row_removals(*index) {
@@ -719,6 +758,10 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
                 let mut row = left_row.clone();
                 row.extend(vec![Scalar::Blank; right_only.len()]);
                 rows.push(row);
+                if tracking_unavailable {
+                    // The padded right cells are ordinary blanks; only the left row's markers stay.
+                    row_unavailable.push(left.unavailable_in_row(left_index).to_vec());
+                }
                 if varying_removals {
                     let removals = left.row_removals(left_index);
                     output_bytes = output_bytes.saturating_add(removals.len().saturating_mul(std::mem::size_of::<(usize, usize)>()));
@@ -734,7 +777,10 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
             return Err(EvalError::new("natural join result is too large"));
         }
     }
-    let result = TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(matched_cleared);
+    let mut result = TableValue::new(columns, rows).with_column_origins(origins).with_cleared_filters(matched_cleared);
+    if tracking_unavailable {
+        result = result.with_row_unavailable(row_unavailable);
+    }
     Ok(if varying_removals { result.with_effective_row_cleared_filters(row_cleared) } else { result })
 }
 
@@ -1007,7 +1053,8 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
         .with_column_origins(table.origins.clone())
         .with_cleared_filters(table.cleared_filters.iter().copied())
         .with_projected_row_positions(&table, &indices)
-        .with_projected_row_cleared_filters(&table, &indices))
+        .with_projected_row_cleared_filters(&table, &indices)
+        .with_projected_row_unavailable(&table, &indices))
 }
 
 /// `SUBSTITUTEWITHINDEX(<Table>, <Name>, <SemiJoinIndexTable>, <Expression> [, <Order>] ...)`.
@@ -1114,8 +1161,19 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
         rows.push(output);
         kept_indices.push(row_index);
     }
-    Ok(TableValue::new(columns, rows)
+    // A retained source cell keeps its unavailable marker at the position it takes once the
+    // replaced common columns are gone; a dropped column takes its marker with it, and the
+    // appended index column is always available.
+    let retained: Vec<usize> = (0..table.columns.len()).filter(|column| !dropped.contains(column)).collect();
+    let unavailable = crate::value::project_row_unavailable(&table.row_unavailable, &kept_indices, |column| {
+        retained.iter().position(|&kept| kept == column)
+    });
+    let mut result = TableValue::new(columns, rows)
         .with_column_origins(origins)
         .with_cleared_filters(table.cleared_filters.iter().copied())
-        .with_projected_row_cleared_filters(&table, &kept_indices))
+        .with_projected_row_cleared_filters(&table, &kept_indices);
+    if !unavailable.is_empty() {
+        result = result.with_row_unavailable(unavailable);
+    }
+    Ok(result)
 }

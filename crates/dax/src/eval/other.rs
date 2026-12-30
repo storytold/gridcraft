@@ -589,6 +589,12 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         // inside a measure `ctx.filters` pins the current row, and inside SUMMARIZECOLUMNS it holds
         // the group's own value, so ranking over it would answer 1 everywhere.
         let selection = ctx.window_filters.as_deref().unwrap_or(&ctx.filters);
+        // The saved window selection skipped the check of a correlated filter table because it is
+        // wider than the context the filter was evaluated in; the inferred relation reads the
+        // selection's rows, so the filter must now hold every combination they admit.
+        if let Some(saved) = ctx.window_filters.as_deref() {
+            ev.validate_window_selection(saved)?;
+        }
         table = default_relation(ev, candidate, &spec.order, &spec.partition, selection, ctx);
     }
 
@@ -1472,11 +1478,17 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
     let positioned = table.row_positions.as_ref().zip(table.row_position_axis).and_then(|(positions, axis)| {
         kept_indices.iter().map(|&index| positions.get(index).copied()).collect::<Option<Vec<_>>>().map(|projected| (projected, axis))
     });
+    // Kept rows keep their unavailable computed-cell markers too: sampling must not turn a
+    // placeholder into an available BLANK.
+    let unavailable = crate::value::project_row_unavailable(&table.row_unavailable, &kept_indices, Some);
     let mut sampled = TableValue::new(table.columns, kept)
         .with_lineage_if(table.lineage)
         .with_column_origins(table.origins)
         .with_cleared_filters(table.cleared_filters.iter().copied())
         .with_row_cleared_filters(provenance);
+    if !unavailable.is_empty() {
+        sampled = sampled.with_row_unavailable(unavailable);
+    }
     if let Some((positions, (fingerprint, rows))) = positioned {
         sampled = sampled.with_row_positions(positions, fingerprint, rows);
     }

@@ -625,6 +625,28 @@ impl TableValue {
         self.row_unavailable.get(row).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// Carries the unavailable computed columns of the source rows into this table, keeping the
+    /// column positions: the result holds the same columns as the source.
+    pub fn with_projected_row_unavailable(self, source: &TableValue, indices: &[usize]) -> Self {
+        self.with_remapped_row_unavailable(source, indices, Some)
+    }
+
+    /// Carries the unavailable computed columns of the source rows into this table, mapping every
+    /// source column position to the position it takes here: a column this table does not carry
+    /// (`None`) drops its marker together with the column.
+    pub fn with_remapped_row_unavailable(
+        mut self,
+        source: &TableValue,
+        indices: &[usize],
+        map: impl Fn(usize) -> Option<usize>,
+    ) -> Self {
+        if source.row_unavailable.is_empty() {
+            return self;
+        }
+        self.row_unavailable = project_row_unavailable(&source.row_unavailable, indices, map);
+        self
+    }
+
     /// Projects the source table's RANGE row-position map through the selected row indexes, so a
     /// filtered or reordered selection keeps its source-axis identity instead of losing it.
     pub fn with_projected_row_positions(mut self, source: &TableValue, indices: &[usize]) -> Self {
@@ -717,6 +739,23 @@ impl TableValue {
             row_unavailable,
         }
     }
+}
+
+/// The unavailable computed columns of the source's selected rows, with every source column
+/// position mapped to its position in the result: `map` gives the result position of a source
+/// column, or `None` when the result carries no column for it and the marker goes with the column.
+pub(crate) fn project_row_unavailable(
+    source: &[Vec<usize>],
+    indices: &[usize],
+    map: impl Fn(usize) -> Option<usize>,
+) -> Vec<Vec<usize>> {
+    if source.is_empty() {
+        return Vec::new();
+    }
+    indices
+        .iter()
+        .map(|&index| source.get(index).map(|row| row.iter().filter_map(|&column| map(column)).collect()).unwrap_or_default())
+        .collect()
 }
 
 /// A runtime evaluation error.

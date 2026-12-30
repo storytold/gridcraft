@@ -775,7 +775,8 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
         .with_column_origins(table.origins.clone())
         .with_projected_row_positions(&table, &selected)
         .with_cleared_filters(table.cleared_filters.iter().copied())
-        .with_projected_row_cleared_filters(&table, &selected))
+        .with_projected_row_cleared_filters(&table, &selected)
+        .with_projected_row_unavailable(&table, &selected))
 }
 
 /// Reads a literal Order argument without evaluating arbitrary expressions, so a column-valued

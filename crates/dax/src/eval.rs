@@ -920,6 +920,10 @@ pub struct FilterContext {
     local_filters: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
     /// Correlated table filters carried by this context, revalidated after a removal modifier.
     active_correlations: Vec<ActiveCorrelation>,
+    /// Correlated table filters whose check was deferred because the context is a saved window
+    /// selection: the selection is wider than the context the filter table was evaluated in, so
+    /// the check runs when a window relation reads the selection.
+    deferred_correlations: Vec<ActiveCorrelation>,
 }
 
 impl PartialEq for FilterContext {
@@ -1043,6 +1047,32 @@ impl FilterContext {
         self.active_correlations.len()
     }
 
+    /// Retires removed or replaced columns from the deferred correlation checks of a saved window
+    /// selection, dropping any correlation that no longer spans two filtered tables.
+    pub(crate) fn retire_deferred_correlations(&mut self, replaced: &BTreeSet<(usize, usize)>) {
+        let deferred = std::mem::take(&mut self.deferred_correlations);
+        let mut kept_deferred = Vec::new();
+        for mut correlation in deferred {
+            let groups: BTreeMap<usize, Vec<(usize, usize)>> = correlation
+                .groups
+                .iter()
+                .filter_map(|(table, entries)| {
+                    let kept: Vec<(usize, usize)> = entries
+                        .iter()
+                        .filter(|(_, column)| self.column_is_filtered(*table, *column) && !replaced.contains(&(*table, *column)))
+                        .copied()
+                        .collect();
+                    (!kept.is_empty()).then_some((*table, kept))
+                })
+                .collect();
+            correlation.groups = groups;
+            if correlation.groups.len() >= 2 {
+                kept_deferred.push(correlation);
+            }
+        }
+        self.deferred_correlations = kept_deferred;
+    }
+
     /// Whether the context still restricts `(table, column)`: a scalar filter, or a column of one
     /// of the table's tuple groups.
     fn column_is_filtered(&self, table: usize, column: usize) -> bool {
@@ -1057,6 +1087,7 @@ impl FilterContext {
         self.membership.clear();
         self.local_filters.clear();
         self.active_correlations.clear();
+        self.deferred_correlations.clear();
     }
 
     /// Installs a membership restriction on `(table, column)` derived from `origin`'s filter. The
@@ -2492,6 +2523,26 @@ impl<'a> Evaluator<'a> {
             filters.override_row(cells, &cleared);
         }
         (filters, replaced)
+    }
+
+    /// Checks the correlated table filters a saved window selection carries: the selection is
+    /// wider than the context the filter table was evaluated in, so the check was skipped when
+    /// it was saved and now runs where a window relation reads the selection's rows. A filter
+    /// table whose projection widens them cannot be applied, the same refusal the effective
+    /// context gives.
+    pub(crate) fn validate_window_selection(&self, selection: &FilterContext) -> Result<(), EvalError> {
+        for correlation in &selection.deferred_correlations {
+            if correlation.groups.len() < 2 {
+                continue;
+            }
+            let check = CorrelationCheck {
+                filters: selection,
+                relationships: &selection.relationships,
+                retain_inherited: correlation.retain_inherited,
+            };
+            reject_correlated_table_filter(self, &check, correlation.table.as_ref(), &correlation.groups)?;
+        }
+        Ok(())
     }
 
     /// Re-checks the first `limit` accepted correlations against the final context.
@@ -4674,6 +4725,8 @@ impl<'a> Evaluator<'a> {
         }
         if validate {
             filters.retire_correlations(&replaced);
+        } else {
+            filters.retire_deferred_correlations(&replaced);
         }
         let inherited_correlations = if validate { filters.active_correlations.len() } else { 0 };
         let mut inherited = filters.clone();
@@ -5096,7 +5149,18 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(())
             }
-            FilterOp::CorrelationCheck { .. } if !validate => Ok(()),
+            // A saved window selection is wider than the context the filter table was evaluated
+            // in (a row or group transition can make a valid filter look widening), so the check
+            // cannot run here: the correlation is remembered and checked when a window relation
+            // reads the selection.
+            FilterOp::CorrelationCheck { table, groups, retain_inherited } if !validate => {
+                filters.deferred_correlations.push(ActiveCorrelation {
+                    table: Arc::new(table.clone()),
+                    groups: groups.clone(),
+                    retain_inherited: *retain_inherited,
+                });
+                Ok(())
+            }
             FilterOp::CorrelationCheck { table, groups, retain_inherited } => {
                 let scope: &FilterContext = filters;
                 let check = CorrelationCheck { filters: scope, relationships: &scope.relationships, retain_inherited: *retain_inherited };

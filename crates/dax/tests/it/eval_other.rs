@@ -1509,4 +1509,34 @@ mod inner {
         let numbers: Vec<Scalar> = table.rows.iter().map(|row| row[index].clone()).collect();
         assert_eq!(numbers, vec![Scalar::Integer(2), Scalar::Integer(1)]);
     }
+
+    #[test]
+    fn sampled_cartesian_points_keep_unavailable_markers() {
+        // The computed column `X` exists only for the filtered iterated row, so the axis rows
+        // V = 5 and V = 1 inside RANGE(3, ...) hold a placeholder for it. The sampler keeps the
+        // V = 1 row: its marker has to travel with the sampled row so reading `[X]` still reports
+        // the unavailable cell.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Axis".into(),
+                columns: vec![column("V"), column("W")],
+                rows: vec![
+                    vec![Scalar::Integer(9), Scalar::Integer(1)],
+                    vec![Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(5), Scalar::Integer(1)],
+                    vec![Scalar::Integer(5), Scalar::Integer(1)],
+                ],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = r#"ADDCOLUMNS(ADDCOLUMNS(FILTER(Axis, Axis[V] = 9), "X", 1), "R", SUMX(SAMPLECARTESIANPOINTSBYCOVER(4, RANGE(3, TRUE, ROWS, ORDERBY(Axis[V], DESC)), Axis[V], Axis[W]), [X]))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("the sampled unavailable row must keep its marker");
+        assert!(error.message.contains("cannot supply computed column `[X]`"), "{}", error.message);
+    }
 }

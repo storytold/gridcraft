@@ -473,6 +473,12 @@ fn relation_and_clause(ev: &Evaluator<'_>, args: &[BoundExpr], start: usize, ctx
         Some(relation) => relation,
         None => {
             let filters = ctx.window_filters.as_deref().unwrap_or(&ctx.filters);
+            // The saved window selection skipped the check of a correlated filter table because it
+            // is wider than the context the filter was evaluated in; the inferred relation reads
+            // the selection's rows, so the filter must now hold every combination they admit.
+            if let Some(selection) = ctx.window_filters.as_deref() {
+                ev.validate_window_selection(selection)?;
+            }
             default_relation(ev, &clause, filters)?
         }
     };
@@ -2053,11 +2059,14 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     }
     let origins: Vec<Option<(usize, usize)>> = effective_origins.into_iter().skip(width).collect();
     let lineage = if origins.iter().any(Option::is_some) { table.lineage } else { None };
+    // A marker on a dropped leading column goes with it; the remaining positions shift down by
+    // the number of removed columns, so a later lookup still reports the unavailable cell.
     Ok(TableValue::new(table.columns[width..].to_vec(), rows)
         .with_lineage_if(lineage)
         .with_column_origins(origins)
         .with_cleared_filters(table.cleared_filters.iter().copied())
-        .with_projected_row_cleared_filters(&table, &kept_indices))
+        .with_projected_row_cleared_filters(&table, &kept_indices)
+        .with_remapped_row_unavailable(&table, &kept_indices, |column| column.checked_sub(width)))
 }
 
 /// Splits a `GROUPCROSSAPPLY`/`FILTERCLUSTER` argument list into group-by columns, filter tables,

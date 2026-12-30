@@ -4575,6 +4575,77 @@ mod inner {
     }
 
     #[test]
+    fn a_window_relation_refuses_a_widened_saved_selection() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let pair = |a: i64, b: i64| vec![Scalar::Integer(a), Scalar::Integer(b)];
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![column("AK"), column("BJ")],
+                    rows: vec![pair(1, 1), pair(1, 2), pair(2, 2)],
+                },
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "Fact".into(),
+                    from_column: "AK".into(),
+                    to_table: "A".into(),
+                    to_column: "K".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "Fact".into(),
+                    from_column: "BJ".into(),
+                    to_table: "B".into(),
+                    to_column: "J".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+            ],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        // Inside the Fact row context the effective filters keep only the current row, so the
+        // diagonal TREATAS projection is exact there. The saved window selection lacks the row
+        // transition and admits (AK = 1, BJ = 2), which the filter table never listed; the
+        // inferred INDEX relation must not read that widened set silently.
+        let source = r#"ADDCOLUMNS(Fact, "Pick", CALCULATE(SUMX(INDEX(2, ORDERBY(Fact[AK], ASC, Fact[BJ], ASC)), Fact[BJ]), TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[K], B[J])))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("the window relation must not read the widened selection");
+        assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+    }
+
+    #[test]
+    fn dependon_keeps_unavailable_column_markers() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![column("K"), column("Next")],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(2)], vec![Scalar::Integer(2), Scalar::Integer(3)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        // `X` is computed for the filtered table only, so the axis row (K = 2) inside RANGE(1)
+        // cannot supply it. DEPENDON keeps that row and drops `K`: the marker has to shift with
+        // the column so reading `[X]` still reports the unavailable cell.
+        let source = r#"ADDCOLUMNS(ADDCOLUMNS(FILTER(T, T[K] = 1), "X", 99), "R", SUMX(DEPENDON(RANGE(1), T[Next]), [X]))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("the unavailable computed column must be reported");
+        assert!(error.message.contains("cannot supply computed column `[X]`"), "{}", error.message);
+    }
+
+    #[test]
     fn index_disambiguates_using_the_evaluated_expression_key() {
         let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
         let mut model = DataModel {
