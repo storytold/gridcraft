@@ -356,7 +356,7 @@ mod tests {
         assert!(!control.updates_rt.updater.take_close(false), "dirty work defers the pending close");
         assert_eq!(
             control.updates_rt.updater.run(&mut control.framework_dialogs, true),
-            Action::Close,
+            craft_update::updater::Action::Close,
             "an undismissed pending restart asks to quit once clean"
         );
         assert_eq!(control.updates_rt.updater.status(), &Status::Ready, "explicit restart does not dismiss Ready");
@@ -467,6 +467,67 @@ mod tests {
             harness.state().toast.as_ref().map(|(text, _)| text.as_str()),
             Some("Installing update…"),
             "a missing updater note still shows passive progress"
+        );
+        let toast_rect = harness.ctx.memory(|memory| memory.area_rect(egui::Id::unique("toast"))).expect("the progress toast Area rendered");
+        assert!(toast_rect.is_positive(), "the rendered toast has a content-sized rect");
+        let toast_target = {
+            let app = harness.state();
+            let sh = app.session.active().unwrap().wb.active().unwrap();
+            let rect = app.grid.rect.unwrap();
+            let geo = crate::grid::Geo::new(sh, rect, app.view().scroll);
+            let pos = toast_rect.center();
+            assert!(toast_rect.contains(pos), "the click point lies inside the actual toast rect");
+            let a1 = geo.cell_rect(sh, gridcraft_engine::core::CellRef::parse("A1").unwrap()).center();
+            (geo.cell_at(sh, pos), pos, a1)
+        };
+        assert_ne!(
+            toast_target.0,
+            gridcraft_engine::core::CellRef::parse("A1").unwrap(),
+            "the toast target is a cell other than the initial selection"
+        );
+        harness.input_mut().events.push(egui::Event::PointerMoved(toast_target.1));
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: toast_target.1,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().session.active().map(|document| document.selection.active),
+            Some(toast_target.0),
+            "the passive progress toast must not intercept clicks on the cell beneath it"
+        );
+        let scroll_before = harness.state().view().scroll;
+        harness.input_mut().events.push(egui::Event::PointerMoved(toast_target.1));
+        harness.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -3.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        harness.run_steps(2);
+        assert!(harness.state().view().scroll.y > scroll_before.y, "a wheel event over the toast scrolls the grid beneath it");
+        if let Some(view) = harness.state_mut().view_mut() {
+            view.scroll = scroll_before;
+        }
+        harness.input_mut().events.push(egui::Event::PointerMoved(toast_target.2));
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: toast_target.2,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().session.active().map(|document| document.selection.active),
+            Some(gridcraft_engine::core::CellRef::parse("A1").unwrap()),
+            "selection returns to A1 for the edit below"
         );
         assert_eq!(harness.state().updates_rt.updater.status(), &Status::Idle, "simulated frames never update the real updater");
         assert!(!harness.state().updates_rt.manual, "installing must not re-arm a manual check");

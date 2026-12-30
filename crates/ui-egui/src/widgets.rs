@@ -664,16 +664,17 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
     }
     let msg = app.ui.language.tr_error(&msg);
     let Some(rect) = app.grid.rect else { return };
-    egui::Area::new(egui::Id::unique("toast")).fixed_pos(pos2(rect.center().x - 160.0, rect.bottom() - 48.0)).order(egui::Order::Tooltip).show(
-        ctx,
-        |ui| {
+    egui::Area::new(egui::Id::unique("toast"))
+        .fixed_pos(pos2(rect.center().x - 160.0, rect.bottom() - 48.0))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(320.0);
                 let label = ui.label(msg);
                 ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
             });
-        },
-    );
+        });
     ctx.request_repaint_after(std::time::Duration::from_millis(200));
 }
 
