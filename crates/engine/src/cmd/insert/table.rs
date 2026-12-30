@@ -239,7 +239,7 @@ fn totals_formats(wb: &mut Workbook, si: usize, ti: usize, only: Option<usize>) 
         let format = |c: CellRef| &wb.styles.get(sh.style_id(c)).num_fmt;
         // The row above, the last of the data.
         let above = format(CellRef::new(t.range.end.row - 1, x));
-        if format(total).as_str() == "General" && above.as_str() != "General" {
+        if format(total).is_general() && !above.is_general() {
             found.push((total, sh.style_id(total), above.clone()));
         }
     }

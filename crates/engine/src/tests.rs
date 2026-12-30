@@ -3645,6 +3645,18 @@ fn table_totals_take_their_columns_number_format() {
     s.execute("home.numberFormat", json!({"range": "B4", "code": "0"})).unwrap();
     s.execute("table.totalFunction", json!({"table": "Orders", "column": "Price", "function": "max"})).unwrap();
     assert_eq!(shown(&s, "B4"), "3");
+    // A locale's format shows as General but is a format of its own, for a column and for a total.
+    s.execute("home.formatCells", json!({"range": "B2:B3", "style": {"numFmt": "General", "xlsxBuiltinNumFmt": 57}})).unwrap();
+    let locale = |s: &Session| {
+        let wb = &s.doc().unwrap().wb;
+        wb.styles.get(wb.sheet(0).unwrap().style_id(CellRef::parse("B4").unwrap())).num_fmt.xlsx_builtin_id()
+    };
+    s.execute("home.formatCells", json!({"range": "B4", "style": {"numFmt": "General"}})).unwrap();
+    s.execute("table.totalFunction", json!({"table": "Orders", "column": "Price", "function": "min"})).unwrap();
+    assert_eq!(locale(&s), Some(57));
+    s.execute("home.formatCells", json!({"range": "B4", "style": {"numFmt": "General", "xlsxBuiltinNumFmt": 58}})).unwrap();
+    s.execute("table.totalFunction", json!({"table": "Orders", "column": "Price", "function": "max"})).unwrap();
+    assert_eq!(locale(&s), Some(58));
 }
 
 #[test]
