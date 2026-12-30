@@ -3,6 +3,9 @@
   <?ifndef HasCraftFontLicences ?>
   <?define HasCraftFontLicences=0 ?>
   <?endif?>
+  <?ifndef HasOfficeJs ?>
+  <?define HasOfficeJs=0 ?>
+  <?endif?>
   <Package Name="GridCraft" Manufacturer="Learning Machines LLC" Version="$(var.Version)" UpgradeCode="5511327B-F305-41BE-92D0-EB84944E7C4D" Scope="perUserOrMachine" Compressed="yes" Language="1033">
     <SummaryInformation Description="GridCraft spreadsheet" Manufacturer="Learning Machines LLC" />
     <?include $(sys.SOURCEFILEDIR)install-policy.wxi?>
@@ -129,7 +132,9 @@
 
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="CraftSuiteFolder" Name="ArtCraft">
-        <Directory Id="INSTALLFOLDER" Name="GridCraft" />
+        <Directory Id="INSTALLFOLDER" Name="GridCraft">
+          <Directory Id="OfficeJsFolder" Name="office-js" />
+        </Directory>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
@@ -138,6 +143,9 @@
     <Feature Id="Main" Title="GridCraft" Level="1">
       <?if $(var.HasCraftFontLicences) = 1 ?>
       <ComponentGroupRef Id="CraftFontLicences" />
+      <?endif?>
+      <?if $(var.HasOfficeJs) = 1 ?>
+      <ComponentGroupRef Id="CraftOfficeJs" />
       <?endif?>
       <ComponentGroupRef Id="GridcraftFiles" />
     </Feature>
@@ -149,6 +157,11 @@
     <?if $(var.HasCraftFontLicences) = 1 ?>
     <ComponentGroup Id="CraftFontLicences" Directory="INSTALLFOLDER">
       <Files Include="$(var.DocsDir)\**" />
+    </ComponentGroup>
+    <?endif?>
+    <?if $(var.HasOfficeJs) = 1 ?>
+    <ComponentGroup Id="CraftOfficeJs" Directory="OfficeJsFolder">
+      <Files Include="$(var.OfficeJsDir)\**" />
     </ComponentGroup>
     <?endif?>
     <ComponentGroup Id="GridcraftFiles" Directory="INSTALLFOLDER">

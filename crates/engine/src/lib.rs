@@ -602,9 +602,11 @@ fn merge_rebase_names(
     let mut merged: Vec<gridcraft_model::DefinedName> = Vec::new();
     for (snap, scope_uid) in snap_names {
         let k = (snap.name.to_ascii_lowercase(), *scope_uid);
+        // The maps are keyed by the scope's sheet identity, so a reordered sheet's numeric index
+        // is not part of the comparison: only the definition's content decides what changed.
         match (old_map.get(&k), new_map.get(&k)) {
-            (Some(o), None) if **o == *snap => continue,
-            (Some(o), Some(nw)) if **o != **nw && **o == *snap => {
+            (Some(o), None) if same_definition(o, snap) => continue,
+            (Some(o), Some(nw)) if !same_definition(o, nw) && same_definition(o, snap) => {
                 if let Some(scope) = scope_of_final(&wb.sheets, *scope_uid) {
                     let mut v = (*nw).clone();
                     v.scope = scope;
@@ -634,6 +636,13 @@ fn merge_rebase_names(
     wb.names = merged;
 }
 
+/// Whether two defined names are the same definition: their scope is the same sheet (the lookup
+/// maps scope by sheet uid), so the sheet's numeric index is not compared — a sheet reorder
+/// renumbers it without being an edit to the name.
+fn same_definition(a: &gridcraft_model::DefinedName, b: &gridcraft_model::DefinedName) -> bool {
+    a.name.eq_ignore_ascii_case(&b.name) && a.formula == b.formula && a.comment == b.comment && a.hidden == b.hidden
+}
+
 /// Whether a peer changed the cell's input. A formula's or Python cell's cached result is not
 /// input: only a constant cell's value change counts.
 fn cell_input_changed(old: &gridcraft_model::Cell, new: &gridcraft_model::Cell) -> bool {
@@ -655,12 +664,11 @@ fn merge_rebased_cell(
     new: Option<&gridcraft_model::Cell>,
     style_changed: bool,
 ) {
-    let Some(n) = new else {
-        if old.is_some() {
-            let _ = sh.cells.remove(pos);
-        }
-        return;
-    };
+    // An absent cell is the default cell: the store keeps no blank cell, so a peer that cleared
+    // a cell's content or formatting leaves nothing behind. Comparing and merging it as the
+    // default keeps the fields the peer did not change (its content) as the snapshot has them.
+    let default = gridcraft_model::Cell::default();
+    let n = new.unwrap_or(&default);
     match (old, sh.cells.get(pos).cloned()) {
         (Some(o), Some(t)) => {
             let mut v = t;
@@ -1037,6 +1045,17 @@ fn rebase_open_groups(
     new: &Arc<Workbook>,
     line_changes: &[gridcraft_collab::SheetLineChange],
 ) {
+    // A peer's sheet rename rewrote the formulas that named the sheet. Apply the same rename to
+    // comparisons and to the snapshot, so a rename-only rewrite is not a content edit and the
+    // rollback keeps references that still name the sheet.
+    let renames: Vec<(String, String)> = old
+        .sheets
+        .iter()
+        .filter_map(|os| {
+            let ns = new.sheets.iter().find(|n| n.uid.get() == os.uid.get())?;
+            (os.name != ns.name).then(|| (os.name.clone(), ns.name.clone()))
+        })
+        .collect();
     // Per sheet, the insert/delete edits its remote line change implies (for formula refs).
     let sheet_edits: Vec<(u64, String, Vec<gridcraft_formula::adjust::Edit>)> = old
         .sheets
@@ -1058,6 +1077,9 @@ fn rebase_open_groups(
         // remote line change while the group is open moves the lines its inverse must target.
         rebase_rollback_struct(g, &old.sheets, line_changes);
         let mut wb = (*g.wb).clone();
+        if !renames.is_empty() {
+            wb.rewrite_references(&|_, e| renames.iter().fold(e, |e, (from, to)| gridcraft_formula::adjust::rename_sheet(e, from, to)));
+        }
         let interned = |wb: &mut Workbook, new: &Workbook, cell: &gridcraft_model::Cell| wb.styles.intern(new.styles.get(cell.style).clone());
         for os in &old.sheets {
             let Some(ns) = new.sheets.iter().find(|n| n.uid.get() == os.uid.get()).or_else(|| new.sheets.iter().find(|n| n.name == os.name)) else {
@@ -1111,7 +1133,15 @@ fn rebase_open_groups(
             } else {
                 None
             };
-            let os_eff = os_mapped.as_ref().unwrap_or(os.as_ref());
+            let base_os: &gridcraft_model::Sheet = os_mapped.as_ref().unwrap_or(os.as_ref());
+            // The old sheet's formulas still name the sheet the peer renamed: rename them too so
+            // the comparison with `ns` sees the peer's rewrite as unchanged.
+            let os_named = (!renames.is_empty()).then(|| {
+                let mut sh = base_os.clone();
+                rename_sheet_formulas(&mut sh, &renames);
+                sh
+            });
+            let os_eff: &gridcraft_model::Sheet = os_named.as_ref().unwrap_or(base_os);
             let local_struct = g.local_struct.clone();
             let rollback_struct = g.rollback_struct.clone();
             // A formula's cached result is not content the group owns: comparing cells without it
@@ -1123,15 +1153,18 @@ fn rebase_open_groups(
                 .into_iter()
                 .filter_map(|c| {
                     let (before, after) = (os_eff.cells.get(c), ns.cells.get(c));
+                    // A cell the peer removed is the default cell, whose style is the default.
                     let style_changed = match (before, after) {
                         (Some(o), Some(n)) => old.styles.get(o.style) != new.styles.get(n.style),
+                        (Some(o), None) => old.styles.get(o.style) != new.styles.get(gridcraft_model::StyleId::DEFAULT),
                         (None, Some(n)) => old.styles.get(gridcraft_model::StyleId::DEFAULT) != new.styles.get(n.style),
-                        _ => false,
+                        (None, None) => false,
                     };
                     let same = match (before, after) {
                         (Some(o), Some(n)) => !cell_input_changed(o, n) && !style_changed,
+                        (Some(o), None) => !cell_input_changed(o, &gridcraft_model::Cell::default()) && !style_changed,
                         (None, None) => true,
-                        _ => false,
+                        (None, Some(_)) => false,
                     };
                     (!same).then(|| {
                         let cell = after.cloned().map(|mut cell| {
@@ -1170,7 +1203,11 @@ fn rebase_open_groups(
             for (target_sheet, ed) in &foreign {
                 adjust_sheet_formulas(target, &os.name, target_sheet, ed);
             }
-            rebase_sheet_properties(target, os_eff, ns, &old.styles, &new.styles, styles);
+            let uid = os.uid.get();
+            let sheet_name = os.name.as_str();
+            let map_row = |p: u32| apply_local_struct(&rollback_struct, uid, sheet_name, gridcraft_collab::Axis::Rows, p, true);
+            let map_col = |p: u32| apply_local_struct(&rollback_struct, uid, sheet_name, gridcraft_collab::Axis::Cols, p, true);
+            rebase_sheet_properties(target, os_eff, ns, &old.styles, &new.styles, styles, &map_row, &map_col);
             target.name = ns.name.clone();
             let formula_edits = rollback_formula_edits_by_sheet(&rollback_struct, &new.sheets);
             for (c, mut ns_cell, style_changed) in changes {
@@ -1336,9 +1373,13 @@ fn merge_line_map(
     old_styles: &gridcraft_model::StyleTable,
     new_styles: &gridcraft_model::StyleTable,
     to: &mut gridcraft_model::StyleTable,
+    map: &dyn Fn(u32) -> Option<u32>,
 ) {
     for (k, nv) in ns {
-        match (os.get(k), target.get(k).copied()) {
+        // The peer's positions are in the live coordinates; the snapshot keeps the group's own
+        // (pre-rollback) coordinates, so a surviving line lands where rollback restores it.
+        let Some(tk) = map(*k) else { continue };
+        match (os.get(k), target.get(&tk).copied()) {
             (None, _) => {
                 // The peer added the line's properties: apply the addition to the snapshot.
                 let mut v = *nv;
@@ -1346,7 +1387,7 @@ fn merge_line_map(
                     let st = new_styles.get(id).clone();
                     to.intern(st)
                 });
-                target.insert(*k, v);
+                target.insert(tk, v);
             }
             (Some(ov), None) => {
                 // The snapshot had no entry (the group added it): start from default properties
@@ -1355,22 +1396,51 @@ fn merge_line_map(
                 let mut v = gridcraft_model::LineInfo::default();
                 merge_line_delta(&mut v, ov, nv, old_styles, new_styles, to);
                 if v != gridcraft_model::LineInfo::default() {
-                    target.insert(*k, v);
+                    target.insert(tk, v);
                 }
             }
             (Some(ov), Some(tv)) => {
                 let mut v = tv;
                 merge_line_delta(&mut v, ov, nv, old_styles, new_styles, to);
                 if v != tv {
-                    target.insert(*k, v);
+                    target.insert(tk, v);
                 }
             }
         }
     }
     for k in os.keys() {
-        if !ns.contains_key(k) {
+        if !ns.contains_key(k)
+            && let Some(tk) = map(*k)
+        {
             // The peer deleted the line's properties: rollback keeps that deletion.
-            target.remove(k);
+            target.remove(&tk);
+        }
+    }
+}
+
+/// Three-way merges a cell-attached map (comments, hyperlinks, cell pictures) whose keys are
+/// live cell positions, writing at the snapshot's coordinates. The peer's edit on a surviving
+/// cell lands on the cell rollback restores it to.
+fn merge_cell_map<V: Clone + PartialEq>(
+    target: &mut std::collections::BTreeMap<CellRef, V>,
+    os: &std::collections::BTreeMap<CellRef, V>,
+    ns: &std::collections::BTreeMap<CellRef, V>,
+    map: &dyn Fn(CellRef) -> Option<CellRef>,
+) {
+    for (k, nv) in ns {
+        let Some(tk) = map(*k) else { continue };
+        match os.get(k) {
+            Some(ov) if ov == nv => {}
+            _ => {
+                target.insert(tk, nv.clone());
+            }
+        }
+    }
+    for k in os.keys() {
+        if !ns.contains_key(k)
+            && let Some(tk) = map(*k)
+        {
+            target.remove(&tk);
         }
     }
 }
@@ -1495,6 +1565,7 @@ fn merge_prop<T: PartialEq + Clone>(target: &mut T, old: &T, new: &T) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rebase_sheet_properties(
     target: &mut gridcraft_model::Sheet,
     os: &gridcraft_model::Sheet,
@@ -1502,6 +1573,8 @@ fn rebase_sheet_properties(
     old_styles: &gridcraft_model::StyleTable,
     new_styles: &gridcraft_model::StyleTable,
     to: &mut gridcraft_model::StyleTable,
+    map_row: &dyn Fn(u32) -> Option<u32>,
+    map_col: &dyn Fn(u32) -> Option<u32>,
 ) {
     merge_prop(&mut target.tab_color, &os.tab_color, &ns.tab_color);
     merge_prop(&mut target.visibility, &os.visibility, &ns.visibility);
@@ -1526,9 +1599,10 @@ fn rebase_sheet_properties(
     merge_keyed(&mut target.cond_formats, &os.cond_formats, &ns.cond_formats, |c| c.priority);
     merge_validations(&mut target.validations, &os.validations, &ns.validations);
     merge_keyed(&mut target.tables, &os.tables, &ns.tables, |t| t.id);
-    merge_map(&mut target.comments, &os.comments, &ns.comments);
-    merge_map(&mut target.hyperlinks, &os.hyperlinks, &ns.hyperlinks);
-    merge_map(&mut target.cell_pictures, &os.cell_pictures, &ns.cell_pictures);
+    let map_cell = |c: CellRef| -> Option<CellRef> { Some(CellRef::new(map_row(c.row)?, map_col(c.col)?)) };
+    merge_cell_map(&mut target.comments, &os.comments, &ns.comments, &map_cell);
+    merge_cell_map(&mut target.hyperlinks, &os.hyperlinks, &ns.hyperlinks, &map_cell);
+    merge_cell_map(&mut target.cell_pictures, &os.cell_pictures, &ns.cell_pictures, &map_cell);
     merge_keyed(&mut target.charts, &os.charts, &ns.charts, |c| c.id);
     merge_keyed(&mut target.images, &os.images, &ns.images, |i| i.id);
     merge_keyed(&mut target.shapes, &os.shapes, &ns.shapes, |s| s.id);
@@ -1538,8 +1612,46 @@ fn rebase_sheet_properties(
     merge_keyed(&mut target.pivots, &os.pivots, &ns.pivots, |p| p.id);
     merge_keyed(&mut target.edit_ranges, &os.edit_ranges, &ns.edit_ranges, |e| e.title.clone());
     merge_prop(&mut target.autofilter, &os.autofilter, &ns.autofilter);
-    merge_line_map(&mut target.cols, &os.cols, &ns.cols, old_styles, new_styles, to);
-    merge_line_map(&mut target.rows, &os.rows, &ns.rows, old_styles, new_styles, to);
+    merge_line_map(&mut target.cols, &os.cols, &ns.cols, old_styles, new_styles, to, map_col);
+    merge_line_map(&mut target.rows, &os.rows, &ns.rows, old_styles, new_styles, to, map_row);
+}
+
+/// The formulas of `sh` with the peer's sheet renames applied, as the peer's rename command
+/// rewrote them (a rename is not a content edit to the cells it rewrote).
+fn rename_sheet_formulas(sh: &mut gridcraft_model::Sheet, renames: &[(String, String)]) {
+    if renames.is_empty() {
+        return;
+    }
+    let positions: Vec<CellRef> = sh.cells.iter().filter(|(_, c)| c.formula.is_some()).map(|(p, _)| p).collect();
+    for p in positions {
+        let Some(mut cell) = sh.cells.get(p).cloned() else { continue };
+        let Some(f) = cell.formula.as_ref() else { continue };
+        let parsed = match f.expr.clone() {
+            Some(e) => e,
+            None => match gridcraft_formula::parse(f.text.trim_start_matches('=')) {
+                Ok(e) => Arc::new(e),
+                Err(_) => continue,
+            },
+        };
+        let mut e = (*parsed).clone();
+        let mut changed = false;
+        for (from, to) in renames {
+            let next = gridcraft_formula::adjust::rename_sheet(e.clone(), from, to);
+            if next != e {
+                changed = true;
+                e = next;
+            }
+        }
+        if !changed {
+            continue;
+        }
+        let text = if f.text.starts_with('=') { format!("={}", gridcraft_formula::print(&e)) } else { gridcraft_formula::print(&e) };
+        let mut rewritten = (*f).clone();
+        rewritten.text = text;
+        rewritten.expr = Some(Arc::new(e));
+        cell.formula = Some(Arc::new(rewritten));
+        sh.cells.set(p, cell);
+    }
 }
 
 /// Applies only the remote chat changes between `old` and `new` to a rollback snapshot, preserving

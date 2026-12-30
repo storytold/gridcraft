@@ -109,6 +109,14 @@ fn change<T>(s: &mut Session, f: impl FnOnce(&mut Chat) -> std::result::Result<T
     let mut chat = (*d.wb.chat).clone();
     let out = f(&mut chat).map_err(|e| bad(id, e))?;
     Arc::make_mut(&mut d.wb).chat = Arc::new(chat);
+    // The chat is never undone (Undo/Redo keep the current one), so an undo/redo snapshot needs
+    // no copy of the chat it was made with: point every snapshot at the current chat. Without
+    // this, each chat change leaves an older copy (all of its messages) alive per history step.
+    for entry in d.undo.iter_mut().chain(d.redo.iter_mut()) {
+        if !Arc::ptr_eq(&entry.wb.chat, &d.wb.chat) {
+            Arc::make_mut(&mut entry.wb).chat = d.wb.chat.clone();
+        }
+    }
     d.revision += 1;
     Ok(out)
 }
@@ -225,5 +233,28 @@ fn typing(s: &mut Session, p: &Json) -> Result<Json> {
 pub(crate) fn keep_chat(from: &gridcraft_model::Workbook, to: &mut Arc<gridcraft_model::Workbook>) {
     if !Arc::ptr_eq(&from.chat, &to.chat) && *from.chat != *to.chat {
         Arc::make_mut(to).chat = from.chat.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn chat_changes_do_not_keep_older_chat_copies_in_the_undo_history() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("chat.send", json!({"text": "one"})).unwrap();
+        let id = s.doc().unwrap().wb.chat.messages[0].id.clone();
+        for i in 0..3 {
+            s.execute("cell.set", json!({"cell": "A1", "input": i.to_string()})).unwrap();
+            s.execute("chat.edit", json!({"id": id, "text": format!("edited {i}")})).unwrap();
+        }
+        let d = s.doc().unwrap();
+        assert!(d.undo.len() >= 2, "the cell edits are undo steps");
+        for (i, e) in d.undo.iter().enumerate() {
+            assert!(Arc::ptr_eq(&e.wb.chat, &d.wb.chat), "undo step {i} retains an obsolete chat copy");
+        }
     }
 }

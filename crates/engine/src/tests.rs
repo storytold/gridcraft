@@ -10174,3 +10174,146 @@ fn rebase_applies_remote_chat_edits_and_drops_local_chat_changes() {
     assert_eq!(chat.get("aaaaaaaa").and_then(|m| m.text.as_deref()), Some("edited remotely"));
     assert!(chat.get("bbbbbbbb").is_none(), "the group's own chat change is not kept");
 }
+
+fn empty_group(doc: u64, wb: std::sync::Arc<crate::model::Workbook>) -> crate::OpenGroup {
+    crate::OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![],
+        rollback_struct: vec![],
+    }
+}
+
+#[test]
+fn rebase_keeps_snapshot_content_when_a_peer_clears_a_formatted_empty_cells_formatting() {
+    use gridcraft_model::{Cell, Style};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    let mut bold = Style::default();
+    bold.font.bold = true;
+    let mut snap = (*s.doc().unwrap().wb).clone();
+    {
+        let style = snap.styles.intern(bold.clone());
+        let sh = Arc::make_mut(&mut snap.sheets[0]);
+        let mut cell = sh.cells.get(CellRef::new(0, 0)).cloned().unwrap();
+        cell.style = style;
+        sh.cells.set(CellRef::new(0, 0), cell);
+    }
+    // The group cleared A1's content (published), leaving an empty bold cell.
+    let mut old = snap.clone();
+    {
+        let style = old.styles.intern(bold);
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        sh.cells.set(CellRef::new(0, 0), Cell { style, ..Default::default() });
+    }
+    // The peer cleared A1's formatting: the resulting default cell is not stored at all.
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        let _ = sh.cells.remove(CellRef::new(0, 0));
+    }
+    let mut groups = vec![empty_group(doc, Arc::new(snap))];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let wb = &groups[0].wb;
+    let cell = wb.active().unwrap().cells.get(CellRef::new(0, 0)).cloned().expect("the snapshot cell is kept");
+    assert_eq!(cell.value, Value::Number(10.0), "the peer cleared only formatting: rollback restores 10");
+    assert!(!wb.styles.get(cell.style).font.bold, "the peer's cleared formatting is applied");
+}
+
+#[test]
+fn rebase_treats_a_peer_sheet_rename_as_a_rename_not_a_formula_edit() {
+    use gridcraft_model::{Cell, Formula};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    // The group replaced A1 with a formula naming Sheet1 (published), then a peer renamed the
+    // sheet; the rename command rewrote the formula's qualifier.
+    let mut old = (*snap).clone();
+    {
+        let sh = Arc::make_mut(&mut old.sheets[0]);
+        sh.cells.set(CellRef::new(0, 0), Cell { formula: Some(Arc::new(Formula::new("=Sheet1!B1"))), ..Default::default() });
+    }
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        sh.name = "Renamed".into();
+        sh.cells.set(CellRef::new(0, 0), Cell { formula: Some(Arc::new(Formula::new("=Renamed!B1"))), ..Default::default() });
+    }
+    let mut groups = vec![empty_group(doc, snap)];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let wb = &groups[0].wb;
+    let sh = wb.active().unwrap();
+    assert_eq!(sh.name, "Renamed", "the peer's sheet rename is kept");
+    let cell = sh.cells.get(CellRef::new(0, 0)).cloned().expect("the snapshot cell is kept");
+    assert_eq!(cell.value, Value::Number(10.0), "a rename-only rewrite is not a content edit: rollback restores 10");
+    assert!(cell.formula.is_none(), "the peer's rename does not turn the snapshot value into the group's formula");
+}
+
+#[test]
+fn rebase_keeps_a_peer_name_edit_when_the_group_reordered_the_scope_sheet() {
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("home.insertSheet", json!({"name": "Data"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=1", "scope": "Data"})).unwrap();
+    let snap = (*s.doc().unwrap().wb).clone(); // the snapshot's sheets are [Sheet1, Data]
+    // The group moved Data to the front: the command renumbered the name's scope index to 0.
+    s.execute("sheet.move", json!({"sheet": "Data", "to": 0})).unwrap();
+    let old = (*s.doc().unwrap().wb).clone();
+    let mut new = old.clone();
+    for n in new.names.iter_mut() {
+        if n.name == "Rate" {
+            n.formula = "2".into();
+        }
+    }
+    let mut groups = vec![empty_group(doc, Arc::new(snap))];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let wb = &groups[0].wb;
+    let rate = wb.names.iter().find(|n| n.name == "Rate").expect("the name is kept");
+    assert_eq!(rate.formula, "2", "the peer's formula change is applied although the group moved the scope's sheet");
+    let scope = rate.scope.expect("still sheet-scoped");
+    assert_eq!(wb.sheets.get(scope).map(|sh| sh.name.as_str()), Some("Data"), "the scope still names Data");
+}
+
+#[test]
+fn rebase_maps_a_peers_row_property_to_the_original_row_after_a_group_insert() {
+    use gridcraft_collab::{Axis, StructOp};
+    use gridcraft_model::LineInfo;
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let old = (*snap).clone();
+    // With the group's published insert at the top, the peer hides live row 2: the original row 1.
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        sh.rows.insert(1, LineInfo { hidden: true, ..Default::default() });
+    }
+    let ins = StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None };
+    let mut g = empty_group(doc, snap);
+    g.local_struct = vec![ins.clone()];
+    g.rollback_struct = vec![ins];
+    let mut groups = vec![g];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let rows = &groups[0].wb.active().unwrap().rows;
+    assert!(rows.get(&0).is_some_and(|r| r.hidden), "the peer's hide lands on the snapshot row it changed (original row index 0)");
+    assert!(rows.get(&1).is_none_or(|r| !r.hidden), "the snapshot's next row is not hidden");
+}

@@ -586,8 +586,9 @@ fn send_or_retain(r: &mut Room, method: &str, params: Json) -> bool {
 }
 
 /// Retries refused collab messages oldest first, stopping at the first refusal; once the queue
-/// drains, announces our state with one `sync1` if messages had to be dropped; true once
-/// nothing is pending (or there was none).
+/// drains, sends our state as bounded repair updates (whose delete set carries the deletions a
+/// state vector cannot describe) and announces it with one `sync1` if messages had to be
+/// dropped; true once nothing is pending (or there was none).
 fn retry_pending(r: &mut Room) -> bool {
     while let Some(send) = r.pending_sends.pop_front() {
         if !notify(r, &send.method, send.params.clone()) {
@@ -597,6 +598,31 @@ fn retry_pending(r: &mut Room) -> bool {
         r.pending_bytes = r.pending_bytes.saturating_sub(send.bytes);
     }
     if r.pending_resync {
+        // A state vector does not describe deletions: a peer with the same clocks never asks
+        // for the dropped updates that removed something. Send our own state as bounded updates
+        // (their delete set carries the deletions) and keep the obligation until the transport
+        // accepted every one of them.
+        let chunks = match r.replica.full_state_chunks(gridcraft_collab::MAX_UPDATE) {
+            Ok(chunks) => chunks,
+            Err(e) => {
+                log::warn!("collab {}: can't rebuild the state for a resync: {e}", r.room);
+                return false;
+            }
+        };
+        for chunk in chunks {
+            match seal(r, "collab/sync2", &chunk) {
+                Ok(u) => {
+                    let params = json!({"room": r.room, "update": u});
+                    if !notify(r, "collab/sync2", params) {
+                        return false;
+                    }
+                }
+                Err(e) => {
+                    log::warn!("collab {}: can't seal a resync update: {e}", r.room);
+                    return false;
+                }
+            }
+        }
         let params = json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())});
         if !notify(r, "collab/sync1", params) {
             return false;
@@ -1827,5 +1853,44 @@ mod tests {
         check.apply_update(&reported).unwrap();
         let after = check.refresh(&before).unwrap().expect("the reported update refreshes the workbook").wb;
         assert_eq!(after.sheet(0).unwrap().value(CellRef::parse("A1").unwrap()), Value::Text("fresh".into()));
+    }
+
+    #[test]
+    fn a_dropped_deletion_reaches_the_peer_after_a_resync() {
+        let mut s = Session::new();
+        s.new_workbook();
+        put(&mut s, "A1", "keep");
+        put(&mut s, "B1", "gone");
+        s.collab_join_in_memory(json!({"room": "r", "mode": "share"})).unwrap();
+        let room_state = s.collab_recovery().into_iter().find(|(room, _, _)| room == "r").expect("the shared room's state").2;
+        let mut peer = Replica::new(54321);
+        peer.apply_update(&room_state).unwrap();
+        let base = Arc::new(peer.refresh(&Arc::new(Workbook::new())).unwrap().expect("the room's workbook").wb);
+        assert_eq!(base.sheet(0).unwrap().value(CellRef::parse("B1").unwrap()), Value::Text("gone".into()));
+        // The transport refuses updates and the queue has no budget: the deletion's update is
+        // dropped (and a state vector alone would not describe it).
+        let room = s.collab.rooms.iter_mut().find(|r| r.room == "r").unwrap();
+        room.in_memory = false;
+        room.plugin = "no-such-transport".into();
+        room.pending_budget = 0;
+        s.execute("cell.set", json!({"cell": "B1", "input": ""})).unwrap();
+        let room = s.collab.rooms.iter_mut().find(|r| r.room == "r").unwrap();
+        assert!(room.pending_resync, "the dropped deletion leaves a resync obligation");
+        assert!(room.pending_sends.is_empty(), "the dropped update was not queued");
+        room.in_memory = true;
+        assert!(retry_pending(room), "the resync sends our state with the deletion");
+        let updates: Vec<Vec<u8>> = room
+            .outbox
+            .borrow()
+            .iter()
+            .filter(|m| m["method"] == "collab/sync2")
+            .filter_map(|m| m["params"].get("update").and_then(Json::as_str).and_then(|t| gridcraft_collab::b64_decode(t).ok()))
+            .collect();
+        assert!(!updates.is_empty(), "the resync carries bounded repair updates, not only a state vector");
+        for u in &updates {
+            peer.apply_update(u).unwrap();
+        }
+        let after = peer.refresh(&base).unwrap().expect("the peer refreshes").wb;
+        assert_eq!(after.sheet(0).unwrap().value(CellRef::parse("B1").unwrap()), Value::Empty, "the dropped deletion reaches the peer");
     }
 }

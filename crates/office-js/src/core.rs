@@ -60,6 +60,22 @@ fn wire_path(path: &[Json]) -> Path {
         .collect()
 }
 
+/// The step of `path` that resolves an active worksheet through a retained proxy:
+/// `(index in path, proxy id)`.
+fn active_proxy_step(path: &[Json]) -> Option<(usize, u64)> {
+    for (i, step) in path.iter().enumerate() {
+        if i == 0 || path[i - 1].get("p").and_then(Json::as_str) != Some("worksheets") {
+            continue;
+        }
+        if step.get("m").and_then(Json::as_str) == Some("getActiveWorksheet")
+            && let Some(proxy) = step.get("proxy").and_then(Json::as_u64)
+        {
+            return Some((i, proxy));
+        }
+    }
+    None
+}
+
 /// Whether `path` ends at the active worksheet (`worksheets.getActiveWorksheet()`).
 fn renames_active_worksheet(path: &[Json]) -> bool {
     let (Some(last), Some(parent)) = (path.last(), path.len().checked_sub(2).and_then(|i| path.get(i))) else {
@@ -263,6 +279,8 @@ pub struct Ctx {
     batch_sheet_renames: Vec<u64>,
     /// Active-worksheet renames queued in the current batch (moved to `Pending` on `take()`).
     batch_active_renames: Vec<(u64, Option<u64>, String)>,
+    /// Active proxies for which this batch already queued a load of the worksheet's name.
+    batch_proxy_loads: HashSet<u64>,
     cache: HashMap<String, Map<String, Json>>,
 }
 
@@ -276,9 +294,31 @@ impl Ctx {
         !self.queue.is_empty()
     }
 
-    /// Queues loading `props` of the object at `path`. A property path (`format/font/bold`)
-    /// loads that property of the object it leads to; no properties loads the defaults.
+    /// Queues a load of the name of the worksheet an unresolved active proxy resolves to, in the
+    /// same batch as its first use: the host resolves the proxy while it runs the batch, and its
+    /// reply tells the library which worksheet it was, pinning the proxy to it so later requests
+    /// through the proxy still identify that worksheet after the active worksheet changes.
+    fn pin_active_proxy(&mut self, path: &[Json]) {
+        let Some((i, proxy)) = active_proxy_step(path) else { return };
+        if self.active_proxy_names.contains_key(&proxy) || !self.batch_proxy_loads.insert(proxy) {
+            return;
+        }
+        let ws = path.get(..=i).unwrap_or(path).to_vec();
+        self.load_into(&ws, &["name".to_string()]);
+    }
+
+    /// Queues loading `props` of the object at `path`, after pinning an unresolved active proxy
+    /// the path uses (unless the load is the worksheet's own name, which pins it already).
     pub fn load(&mut self, path: &[Json], props: &[String]) {
+        let loads_name = active_proxy_step(path).is_some_and(|(i, _)| i + 1 == path.len()) && props.iter().any(|p| p.trim() == "name");
+        if !loads_name {
+            self.pin_active_proxy(path);
+        }
+        self.load_into(path, props);
+    }
+
+    /// Queues loading `props` of the object at `path`: the action itself, without pinning.
+    fn load_into(&mut self, path: &[Json], props: &[String]) {
         let mut own = Vec::new();
         let mut nested: Vec<(Path, Vec<String>)> = Vec::new();
         for p in props.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
@@ -360,6 +400,7 @@ impl Ctx {
 
     /// Queues setting a property; the new value is known at once.
     pub fn set(&mut self, path: &[Json], prop: &str, value: Json) {
+        self.pin_active_proxy(path);
         let base = renamed_table(path);
         let raw_path = path.to_vec();
         let path = self.with_current_names(path);
@@ -899,9 +940,10 @@ impl Ctx {
     }
 
     /// Binds a worksheet proxy to the worksheet whose name it loaded, and moves the values
-    /// cached under the active-worksheet path to that worksheet's path.
-    fn bind_proxy_name(&mut self, proxy: u64, name: &str) {
-        let captured = self.rename_epoch();
+    /// cached under the active-worksheet path to that worksheet's path. `captured` is the rename
+    /// epoch the proxy was created at: a rename of that worksheet after it is followed, an
+    /// earlier one is already part of `name`.
+    fn bind_proxy_name(&mut self, proxy: u64, name: &str, captured: u64) {
         if self.active_proxy_names.get(&proxy).is_some_and(|(known, _)| known.eq_ignore_ascii_case(name)) {
             return;
         }
@@ -1103,6 +1145,7 @@ impl Ctx {
 
     /// Queues a method called for its effect.
     pub fn call(&mut self, path: &[Json], method: &str, args: Vec<Json>) {
+        self.pin_active_proxy(path);
         self.queue.push(json!({"op": "call", "path": wire_path(&self.with_current_names(path)), "method": method, "args": args, "_path_raw": path}));
     }
 
@@ -1114,6 +1157,7 @@ impl Ctx {
     /// The queued actions, taken for one sync, and the loads waiting for its answer.
     pub fn take(&mut self) -> (Vec<Json>, Pending) {
         let actions = self.queue.len();
+        self.batch_proxy_loads.clear();
         let renames = std::mem::take(&mut self.batch_renames);
         for rename in &renames {
             self.outstanding_renames.insert(rename.op);
@@ -1360,7 +1404,12 @@ impl Ctx {
                 continue;
             }
             let Some(proxy) = last.get("proxy").and_then(Json::as_u64) else { continue };
-            self.bind_proxy_name(proxy, name);
+            // A proxy the host's own rename recorded this batch is already pinned to its sheet.
+            if self.active_proxy_names.contains_key(&proxy) {
+                continue;
+            }
+            let captured = last.get("epoch").and_then(Json::as_u64).unwrap_or_else(|| self.rename_epoch());
+            self.bind_proxy_name(proxy, name, captured);
         }
         for (i, raw_path, load_epoch) in loads {
             // The wire path was normalized when the load was queued; replaying worksheet renames
@@ -2102,7 +2151,7 @@ fn active_worksheet_proxies_keep_their_own_identity_across_another_sheets_rename
     let second = child(&sheets, second_step);
     c.set(&second, "name", json!("Budget"));
     let (_, pending) = c.take();
-    c.apply(pending, &json!({"results": [null], "renames": [{"old": "Sheet2", "new": "Budget", "active": true}]})).unwrap();
+    c.apply(pending, &json!({"results": [{"name": "Sheet2"}, null], "renames": [{"old": "Sheet2", "new": "Budget", "active": true}]})).unwrap();
     assert_eq!(
         c.with_current_names(&first),
         child(&sheets, method("getItem", vec![json!("Sheet1")])),
@@ -2203,10 +2252,16 @@ fn binding_an_active_proxy_moves_only_its_own_cached_values() {
     p1_step["proxy"] = json!(c.allocate_sheet_proxy());
     let p1 = child(&sheets, p1_step);
     let range1 = child(&p1, method("getRange", vec![json!("A1")]));
+    // The first operation through the proxy also asks for the worksheet's name, pinning it.
     c.load(&range1, &["values".into()]);
     let (_, pending) = c.take();
-    c.apply(pending, &json!({"results": [{"values": [[1]]}]})).unwrap();
+    c.apply(pending, &json!({"results": [{"name": "Sheet1"}, {"values": [[1]]}]})).unwrap();
     assert_eq!(c.get(&c.with_current_names(&range1), "values"), Some(&json!([[1]])));
+    assert_eq!(
+        c.with_current_names(&range1),
+        child(&child(&sheets, method("getItem", vec![json!("Sheet1")])), method("getRange", vec![json!("A1")])),
+        "the proxy is pinned to the worksheet its first operation resolved to"
+    );
     // Sheet2 is active now; a new active proxy loads only its name.
     let mut p2_step = method("getActiveWorksheet", vec![]);
     p2_step["epoch"] = json!(c.rename_epoch());
@@ -2325,15 +2380,16 @@ fn a_load_through_an_unresolved_active_proxy_survives_same_sheet_rename() {
     let range1 = child(&p1, method("getRange", vec![json!("A1")]));
     c.load(&range1, &["values".into()]);
     let (_, pending) = c.take();
-    c.apply(pending, &json!({"results": [{"values": [[1]]}]})).unwrap();
-    // Another active proxy renames the same active worksheet before P1's name is resolved.
+    c.apply(pending, &json!({"results": [{"name": "Sheet1"}, {"values": [[1]]}]})).unwrap();
+    // Another active proxy renames the same active worksheet; p2's own name load (queued with
+    // its rename) returns the name before the rename, and the host's rename pins p2.
     let mut p2_step = method("getActiveWorksheet", vec![]);
     p2_step["epoch"] = json!(c.rename_epoch());
     p2_step["proxy"] = json!(c.allocate_sheet_proxy());
     let p2 = child(&sheets, p2_step);
     c.set(&p2, "name", json!("Archive"));
     let (_, pending) = c.take();
-    c.apply(pending, &json!({"results": [null], "renames": [{"old": "Sheet1", "new": "Archive", "active": true}]})).unwrap();
+    c.apply(pending, &json!({"results": [{"name": "Sheet1"}, null], "renames": [{"old": "Sheet1", "new": "Archive", "active": true}]})).unwrap();
     assert_eq!(
         c.get(&c.with_current_names(&range1), "values"),
         Some(&json!([[1]])),
@@ -2428,10 +2484,40 @@ fn cache_movement_respects_the_proxy_rename_epoch() {
     let range2 = child(&p2, method("getRange", vec![json!("A1")]));
     c.set(&range2, "values", json!([[1]]));
     let (_, pending) = c.take();
-    c.apply(pending, &json!({"results": [null, null], "renames": [{"old": "Sheet1", "new": "Archive", "active": true}]})).unwrap();
+    c.apply(pending, &json!({"results": [null, {"name": "Archive"}, null], "renames": [{"old": "Sheet1", "new": "Archive", "active": true}]}))
+        .unwrap();
     assert_eq!(
         c.get(&c.with_current_names(&range2), "values"),
         Some(&json!([[1]])),
         "a proxy created after the rename keeps its per-proxy cached values on the active path"
     );
+}
+
+#[test]
+fn a_range_only_op_pins_an_active_proxy_to_the_worksheet_it_first_resolved_to() {
+    let mut c = Ctx::new();
+    let sheets = vec![prop("workbook"), prop("worksheets")];
+    // With Sheet1 active, retain P1 from getActiveWorksheet() and load only a range's values.
+    let mut p1_step = method("getActiveWorksheet", vec![]);
+    p1_step["epoch"] = json!(c.rename_epoch());
+    p1_step["proxy"] = json!(c.allocate_sheet_proxy());
+    let p1 = child(&sheets, p1_step);
+    let range1 = child(&p1, method("getRange", vec![json!("A1")]));
+    c.load(&range1, &["values".into()]);
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [{"name": "Sheet1"}, {"values": [[1]]}]})).unwrap();
+    // Another active proxy (on Sheet2, now active) renames its own worksheet to Archive.
+    let mut p2_step = method("getActiveWorksheet", vec![]);
+    p2_step["epoch"] = json!(c.rename_epoch());
+    p2_step["proxy"] = json!(c.allocate_sheet_proxy());
+    let p2 = child(&sheets, p2_step);
+    c.set(&p2, "name", json!("Archive"));
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [{"name": "Sheet2"}, null], "renames": [{"old": "Sheet2", "new": "Archive", "active": true}]})).unwrap();
+    // Assigning through P1's retained range still targets Sheet1, not the active Archive.
+    c.set(&range1, "values", json!([[7]]));
+    let (queue, _) = c.take();
+    let wire = serde_json::to_string(&queue).unwrap();
+    assert!(!wire.contains("getActiveWorksheet"), "the pinned proxy no longer resolves the active worksheet: {wire}");
+    assert!(wire.contains("getItem") && wire.contains("sheet1"), "the assignment names Sheet1: {wire}");
 }

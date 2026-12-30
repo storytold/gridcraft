@@ -1248,23 +1248,16 @@ fn atomic_write(
         } else {
             // Atomic create-only publication: a hard link fails when the destination appeared
             // after the check, instead of replacing an unrelated file. Filesystems without hard
-            // links fall back to exclusively claiming the destination before replacing the claim.
+            // links claim the destination exclusively and write into it: the claim stays ours
+            // until the write commits, so a file another writer publishes meanwhile is never
+            // replaced by this save.
             match dir.hard_link(&tmp, dir, name) {
                 Ok(()) => dir.remove_file(&tmp),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
                 Err(_) => {
-                    let mut opts = cap_std::fs::OpenOptions::new();
-                    opts.write(true).create_new(true);
-                    let claim = dir.open_with(name, &opts)?;
-                    drop(claim);
-                    match dir.rename(&tmp, dir, name) {
-                        Ok(()) => Ok(()),
-                        Err(e) => {
-                            let _ = dir.remove_file(name);
-                            let _ = dir.remove_file(&tmp);
-                            Err(e)
-                        }
-                    }
+                    let published = publish_claim(dir, name, bytes, &|| {});
+                    let _ = dir.remove_file(&tmp);
+                    published
                 }
             }
         }
@@ -1280,6 +1273,56 @@ fn atomic_write(
         let _ = directory.sync_all();
     }
     result
+}
+
+/// Publishes `bytes` at `name` on a file system without hard links: the destination is claimed
+/// exclusively and the bytes are written into it, so a file another writer publishes meanwhile
+/// is never replaced by this save. `after_claim` runs once the claim exists (a test hook).
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_claim(dir: &cap_std::fs::Dir, name: &std::ffi::OsStr, bytes: &[u8], after_claim: &dyn Fn()) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = cap_std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        opts.mode(0o644);
+    }
+    let mut claim = dir.open_with(name, &opts)?;
+    #[cfg(unix)]
+    let claimed = claim.metadata().ok();
+    #[cfg(not(unix))]
+    let claimed = ();
+    after_claim();
+    let written = claim
+        .write_all(bytes)
+        .and_then(|()| claim.flush())
+        .and_then(|()| claim.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }));
+    drop(claim);
+    #[cfg(unix)]
+    let still_ours = |m: &cap_std::fs::Metadata| -> bool {
+        use cap_std::fs::MetadataExt as _;
+        claimed.is_some_and(|c| c.dev() == m.dev() && c.ino() == m.ino())
+    };
+    #[cfg(not(unix))]
+    let still_ours = |_: &cap_std::fs::Metadata| -> bool { true };
+    match written {
+        Ok(()) => {
+            // If another writer replaced the destination after our claim, our bytes went to the
+            // unlinked claim: their file survives, and the save reports the collision.
+            let replaced = dir.metadata(name).is_ok_and(|m| !still_ours(&m));
+            if replaced {
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the save target appeared while saving"));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if dir.metadata(name).is_ok_and(|m| still_ours(&m)) {
+                let _ = dir.remove_file(name);
+            }
+            Err(e)
+        }
+    }
 }
 
 /// True when a flush failed only because the file system cannot do it: on Unix ENOTTY (25, what

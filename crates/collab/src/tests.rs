@@ -789,3 +789,49 @@ fn a_large_sync_diff_is_split_into_bounded_updates() {
     let none = peers[0].rep.diffs_for(&current, 1024).expect("no diff");
     assert!(none.iter().all(|c| c.len() <= 1024));
 }
+
+#[test]
+fn a_move_of_an_implicit_column_is_not_an_identity_line_change() {
+    let mut peers = room(2, 81);
+    // Sheet1 has 64 materialised column ids (block 0): column 70 is an implicit line.
+    let u = peers[0]
+        .edit(|wb| vec![StructOp { sheet: "Sheet1".into(), sheet_uid: 0, axis: Axis::Cols, at: 70, count: 1, insert: false, move_to: Some(80) }])
+        .expect("an update");
+    peers[1].rep.apply_update(&u).expect("apply");
+    let r = peers[1].rep.refresh(&peers[1].wb).expect("refresh").expect("changes");
+    peers[1].wb = Arc::new(r.wb);
+    let uid = peers[1].wb.sheets[0].uid.get();
+    let change = r.line_changes.iter().find(|c| c.uid == uid).expect("the sheet's line change");
+    assert!(!change.cols.is_identity(), "moving an implicit column materialised its block: the mapping is not the identity");
+    assert_eq!(change.cols.map(70), Some(80), "the moved implicit column maps to its new position");
+    assert!(change.rows.is_identity(), "no row moved");
+    let sel = peers[0].rep.selection_to_ids(0, &[RangeRef::cell(CellRef::new(0, 80))]).expect("ids");
+    assert_eq!(peers[1].rep.selection_from_ids(&sel), Some((0, vec![RangeRef::cell(CellRef::new(0, 80))])));
+}
+
+#[test]
+fn a_row_delete_past_the_materialised_prefix_shifts_a_concurrent_deep_row() {
+    let mut peers = room(2, 82);
+    // Peer 0 deletes rows 60..70 (rows 60..64 materialised; 64..70 implicit).
+    let del = peers[0]
+        .edit(|wb| {
+            delete_lines(Arc::make_mut(&mut wb.sheets[0]), Axis::Rows, 60, 10);
+            vec![StructOp { sheet: "Sheet1".into(), sheet_uid: 0, axis: Axis::Rows, at: 60, count: 10, insert: false, move_to: None }]
+        })
+        .expect("an update");
+    // Meanwhile peer 1 enters a value at old row 100, materialising its block id.
+    let set = peers[1]
+        .edit(|wb| {
+            Arc::make_mut(&mut wb.sheets[0]).set_value(CellRef::new(100, 0), Value::Text("deep".into()));
+            vec![]
+        })
+        .expect("an update");
+    peers[1].receive(&del);
+    peers[0].receive(&set);
+    for p in &peers {
+        let sh = &p.wb.sheets[0];
+        assert_eq!(sh.value(CellRef::new(90, 0)), Value::Text("deep".into()), "the value shifted up by the ten deleted rows");
+        assert_eq!(sh.value(CellRef::new(100, 0)), Value::Empty);
+    }
+    assert_eq!(fingerprint(&peers[0].wb), fingerprint(&peers[1].wb));
+}

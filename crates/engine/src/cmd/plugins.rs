@@ -630,6 +630,31 @@ fn forbidden_batch_command(id: &str) -> bool {
         )
 }
 
+/// Whether a batch command is forbidden, including through a button it dispatches: a
+/// `control.press` runs the button's own action, so the batch's restrictions apply to that
+/// action too - a command-action button that runs a forbidden command, and a macro-action button
+/// that runs a macro, are both refused. `control.assign` is refused for the same reason: a batch
+/// must not arm a button and then press it.
+fn batch_command_forbidden(s: &Session, id: &str, params: &Json) -> Option<String> {
+    if forbidden_batch_command(id) {
+        return Some(id.to_string());
+    }
+    match id {
+        "control.press" => {
+            let control_id = params.get("id").and_then(Json::as_u64).and_then(|v| u32::try_from(v).ok())?;
+            let d = s.doc().ok()?;
+            let sh = d.wb.sheet(d.wb.active_sheet())?;
+            let control = sh.controls.iter().find(|c| c.id == control_id)?;
+            match control.action.as_ref()? {
+                gridcraft_model::ControlAction::Command { id, .. } => forbidden_batch_command(id).then(|| id.clone()),
+                gridcraft_model::ControlAction::Macro { .. } => Some("macro.run".to_string()),
+            }
+        }
+        "control.assign" => Some(id.to_string()),
+        _ => None,
+    }
+}
+
 fn run(s: &mut Session, p: &Json) -> Result<Json> {
     const ID: &str = "plugins.run";
     let plugin = str_param(p, "plugin").ok_or_else(|| bad(ID, "missing `plugin`"))?;
@@ -682,7 +707,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         s.journal_paused = paused_before;
         return Ok(json!({"ran": 0, "office": office}));
     }
-    if let Some((id, _)) = reply.commands.iter().find(|(id, _)| forbidden_batch_command(id)) {
+    if let Some(id) = reply.commands.iter().find_map(|(id, params)| batch_command_forbidden(s, id, params)) {
         restore_before_host(s, &before_host, &settings_before);
         super::office::restore_token_store(tokens_before.clone());
         s.journal_paused = paused_before;
@@ -743,6 +768,29 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
 #[cfg(test)]
 mod forbidden_batch_tests {
     use super::*;
+
+    #[test]
+    fn button_dispatch_cannot_bypass_batch_restrictions() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let id = |r: Json| r["id"].as_u64().and_then(|v| u32::try_from(v).ok()).expect("a control id");
+        let export = id(s.execute("insert.button", json!({"text": "Export"})).unwrap());
+        s.execute("control.assign", json!({"id": export, "command": "file.exportCsv", "params": {"path": "out.csv"}})).unwrap();
+        assert_eq!(
+            batch_command_forbidden(&s, "control.press", &json!({"id": export})).as_deref(),
+            Some("file.exportCsv"),
+            "a button that runs a file-writing command can't be pressed from a plugin batch"
+        );
+        // A command-action button whose command may run from a batch still can.
+        let bold = id(s.execute("insert.button", json!({"text": "Bold"})).unwrap());
+        s.execute("control.assign", json!({"id": bold, "command": "home.bold", "params": {"range": "A1"}})).unwrap();
+        assert_eq!(batch_command_forbidden(&s, "control.press", &json!({"id": bold})), None);
+        // A macro-action button runs a macro, which a batch can't run either.
+        s.execute("macro.save", json!({"name": "Mark", "steps": []})).unwrap();
+        let mac = id(s.execute("insert.button", json!({"text": "Run", "macro": "Mark"})).unwrap());
+        assert_eq!(batch_command_forbidden(&s, "control.press", &json!({"id": mac})).as_deref(), Some("macro.run"));
+        assert_eq!(batch_command_forbidden(&s, "control.assign", &json!({})).as_deref(), Some("control.assign"));
+    }
 
     #[test]
     fn macro_consent_commands_are_refused_in_plugin_batches() {

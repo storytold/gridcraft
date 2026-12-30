@@ -164,6 +164,13 @@ impl LineDiff {
             materialized.push((old_pos, new_pos as u32));
         }
         materialized.sort_unstable_by_key(|&(old_pos, _)| old_pos);
+        // Identity must also account for the implicit lines the new projection materialized and
+        // the implicit tail beyond them: a moved or consumed implicit line is not the identity.
+        let materialized_kept = materialized.iter().all(|(old_pos, new_pos)| old_pos == new_pos);
+        let consumed = i64::from(diff.new_next) - i64::from(diff.old_next);
+        let covered = consumed == 0 || materialized.len() as i64 >= consumed * i64::from(BLOCK);
+        let tail_kept = consumed >= 0 && i64::from(diff.new_len) - i64::from(diff.old_len) == consumed * i64::from(BLOCK) && covered;
+        diff.identity = diff.identity && materialized_kept && tail_kept;
         diff.materialized = materialized;
         diff
     }
@@ -1343,7 +1350,9 @@ impl Replica {
                 continue;
             }
             if op.insert {
-                if op.at < line.len() && op.count > 0 {
+                // Materialise the implicit lines up to the insertion point: an insertion past the
+                // materialised prefix must shift the lines after it, not be dropped.
+                if op.count > 0 && op.at < limit && self.ensure_line(txn, root, arr, line, op.at, limit) {
                     let yi = y_index(arr, txn, op.at);
                     let mut new = Vec::new();
                     let mut fresh: Vec<Arc<str>> = Vec::new();
@@ -1365,12 +1374,20 @@ impl Replica {
                     }
                     line.reindex();
                 }
-            } else {
-                let end = op.at.saturating_add(op.count).min(line.len());
-                if op.at < end {
-                    let gone: HashSet<Arc<str>> = line.ids.drain(op.at as usize..end as usize).collect();
-                    remove_ids(arr, txn, &gone);
-                    line.reindex();
+            } else if op.count > 0 && op.at < limit {
+                // Delete the full span. When it crosses into implicit lines, materialise those
+                // first so they are removed from the shared array too: removing only the
+                // materialised prefix would shift the later lines by the wrong amount. A deletion
+                // that runs to the end of the sheet needs no materialisation: nothing follows it.
+                let end = op.at.saturating_add(op.count);
+                let last = end.saturating_sub(1).min(limit - 1);
+                if (end >= limit || self.ensure_line(txn, root, arr, line, last, limit)) {
+                    let stop = end.min(line.len());
+                    if op.at < stop {
+                        let gone: HashSet<Arc<str>> = line.ids.drain(op.at as usize..stop as usize).collect();
+                        remove_ids(arr, txn, &gone);
+                        line.reindex();
+                    }
                 }
             }
         }

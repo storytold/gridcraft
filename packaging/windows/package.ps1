@@ -80,6 +80,45 @@ if (-not $SkipBuild) {
 
 $Bin = Join-Path $TargetDir "$Target\release"
 
+# Office.js task-pane assets (`cargo xtask office-js`): needed on both paths, including -SkipBuild
+# where a separate build job only uploads the binaries. Build them here when absent; install the
+# pinned toolchain pieces on a clean runner first.
+$OfficeJs = Join-Path $TargetDir 'office-js'
+$OfficeJsFiles = 'office_js.js', 'office_js_bg.wasm', 'bootstrap.js'
+$HaveOfficeJs = @($OfficeJsFiles | Where-Object { -not (Test-Path (Join-Path $OfficeJs $_)) }).Count -eq 0
+if (-not ($SkipBuild -and $HaveOfficeJs)) {
+  if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+    throw "missing $OfficeJs\office_js.js and rustup is unavailable"
+  }
+  if (-not ((& rustup target list --installed) -contains 'wasm32-unknown-unknown')) {
+    Invoke-Native 'rustup target add wasm32-unknown-unknown' { rustup target add wasm32-unknown-unknown }
+  }
+  $bindgen = $null
+  $inBindgen = $false
+  foreach ($line in Get-Content (Join-Path $Root 'Cargo.lock')) {
+    if ($line -eq 'name = "wasm-bindgen"') { $inBindgen = $true; continue }
+    if ($inBindgen) {
+      if ($line -match '^version = "([^"]+)"') { $bindgen = $Matches[1] }
+      $inBindgen = $false
+      if ($bindgen) { break }
+    }
+  }
+  if (-not $bindgen) { throw 'no wasm-bindgen entry in Cargo.lock' }
+  $have = $null
+  if (Get-Command wasm-bindgen -ErrorAction SilentlyContinue) {
+    $have = @(& wasm-bindgen --version | ForEach-Object { ($_ -split '\s+')[1] })[0]
+  }
+  if ($have -ne $bindgen) {
+    Invoke-Native "cargo install wasm-bindgen-cli $bindgen" { cargo install wasm-bindgen-cli --version $bindgen --locked --force }
+  }
+  Invoke-Native 'cargo xtask office-js' { cargo xtask office-js }
+}
+foreach ($f in $OfficeJsFiles) {
+  if (-not (Test-Path (Join-Path $OfficeJs $f))) {
+    throw "missing $OfficeJs\$f (cargo xtask office-js failed; run cargo xtask office-js)"
+  }
+}
+
 # Check both binaries' PE headers before packaging. Machine (COFF header) must match -Arch, so an
 # x64 build can never ship labelled arm64. Subsystem (optional header): 2 = Windows GUI, 3 = console.
 # The app must be GUI (no console window opens with it); the CLI must stay console so its output
@@ -105,6 +144,10 @@ $Stage = Join-Path $TargetDir "windows-package\$Arch"
 Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 Copy-Item (Join-Path $Bin 'gridcraft.exe'), (Join-Path $Bin 'gridcraft-cli.exe') $Stage
+# Office.js task-pane assets beside the executable (the app reads `office-js` next to itself).
+$StageOfficeJs = Join-Path $Stage 'office-js'
+New-Item -ItemType Directory -Force -Path $StageOfficeJs | Out-Null
+Copy-Item -Path (Join-Path $OfficeJs '*') -Destination $StageOfficeJs
 
 & (Join-Path $PSScriptRoot 'sign.ps1') (Join-Path $Stage 'gridcraft.exe') (Join-Path $Stage 'gridcraft-cli.exe')
 
@@ -129,6 +172,7 @@ Invoke-Native 'wix build' {
   wix build (Join-Path $PSScriptRoot 'gridcraft.wxs') -arch $Arch `
     -d "Version=$MsiVersion" -d "BinDir=$Stage" -d "IconPath=$(Join-Path $Root 'assets\app-icon\gridcraft.ico')" `
     -d "DocsDir=$Docs" -d "HasCraftFontLicences=$HasCraftFontLicences" `
+    -d "HasOfficeJs=1" -d "OfficeJsDir=$StageOfficeJs" `
     -o $Msi
 }
 # Check the compiled scope, path and registration contract before signing.
@@ -142,6 +186,7 @@ $Portable = Join-Path $TargetDir "windows-package\gridcraft-$Version-windows-$Ar
 Remove-Item -Recurse -Force $Portable -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Portable | Out-Null
 Copy-Item (Join-Path $Stage '*.exe') $Portable
+Copy-Item -Recurse $StageOfficeJs (Join-Path $Portable 'office-js')
 foreach ($f in 'README.md', 'LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'ATTRIBUTION.md') {
   $p = Join-Path $Root $f
   if (Test-Path $p) { Copy-Item $p $Portable }

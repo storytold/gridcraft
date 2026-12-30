@@ -1274,3 +1274,22 @@ fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<
     assert_eq!(wb.macros, saved.macros);
     Ok(())
 }
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[test]
+fn a_create_only_fallback_never_replaces_a_file_published_after_its_claim() {
+    let fixture = save_fixture("claim-race");
+    let dir = cap_std::fs::Dir::open_ambient_dir(fixture.path(), cap_std::ambient_authority()).unwrap();
+    let target = fixture.path().join("book.xlsx");
+    // Another writer publishes through replacement mode once our claim exists, before we wrote.
+    let result = publish_claim(&dir, std::ffi::OsStr::new("book.xlsx"), b"our bytes", &|| {
+        write_file(target.to_str().unwrap(), b"published meanwhile").unwrap();
+    });
+    assert_eq!(std::fs::read(&target).unwrap(), b"published meanwhile", "the file published after the claim survives");
+    assert!(result.is_err(), "the save reports the collision instead of claiming its bytes landed");
+    // With no contention the claim publishes its bytes.
+    let clean = fixture.path().join("clean.xlsx");
+    let dir = cap_std::fs::Dir::open_ambient_dir(fixture.path(), cap_std::ambient_authority()).unwrap();
+    publish_claim(&dir, std::ffi::OsStr::new("clean.xlsx"), b"our bytes", &|| {}).unwrap();
+    assert_eq!(std::fs::read(&clean).unwrap(), b"our bytes");
+}
