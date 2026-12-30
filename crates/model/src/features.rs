@@ -1340,8 +1340,8 @@ pub struct ShapeFormat {
     pub no_fill: bool,
     /// No outline (`a:ln/a:noFill`), whatever `Shape::line` says.
     pub no_line: bool,
-    /// Outline width in points. Absent for shapes with the existing default outline.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Outline width in points (`a:ln@w`, stored as EMU). Absent for the default outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_width_pt: Option<f64>,
     /// Text size in points (`a:rPr sz` / 100); `None` is the default size.
     pub font_size: Option<f32>,
@@ -1353,6 +1353,14 @@ pub struct ShapeFormat {
     pub text_color: Option<Color>,
     /// Text outline (`a:rPr/a:ln`): colour and width in points.
     pub text_outline: Option<(Color, f32)>,
+    /// `text_outline` is the navy outline the writer generates for 3-D WordArt, not a user's
+    /// setting: disabling 3-D clears it (save/reopen restores the flag from that exact value).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated_outline: bool,
+    /// `wordArt.set outline: false` on 3-D WordArt: the writer must not generate the navy
+    /// outline such a shape would otherwise get.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outline_removed: bool,
     /// Text drop shadow colour (`a:rPr/a:effectLst/a:outerShdw`); `None` is no shadow.
     pub text_shadow: Option<Color>,
     /// `None`: the shape's default (left for text boxes, centred for other shapes).
@@ -1361,13 +1369,306 @@ pub struct ShapeFormat {
     pub anchor: Option<ShapeTextAnchor>,
     /// Paragraphs run right to left (`a:pPr rtl`).
     pub rtl: bool,
+    /// No text wrapping (`a:bodyPr wrap="none"`): Excel's WordArt text effect default.
+    #[serde(default)]
+    pub no_wrap: bool,
+    /// The drawing frame's `xdr:cNvSpPr@txBox`: `Some(true)` is a text box, `Some(false)` a
+    /// WordArt/shape frame (Excel keeps a 3-D card on these), `None` unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_box: Option<bool>,
+    /// 3-D format of the shape and its text (`a:scene3d`/`a:sp3d` on `xdr:spPr`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub three_d: Option<Shape3d>,
 }
 
 impl ShapeFormat {
+    /// Effective drawing-frame form: an explicit `txBox` wins; an omitted flag is a text frame
+    /// for text boxes and equations, and Excel's 3-D card frame for WordArt and plain shapes.
+    pub fn text_box_frame(&self, kind: ShapeKind) -> bool {
+        self.tx_box.unwrap_or(matches!(kind, ShapeKind::TextBox | ShapeKind::Equation))
+    }
+
+    /// The authored outline width, clamped to DrawingML's range; `None` is the default width.
     pub fn stroke_width_pt(&self) -> Option<f64> {
         self.line_width_pt.filter(|w| w.is_finite()).map(|w| w.clamp(0.0, 1584.0))
     }
 }
+
+/// A shape's 3-D format: bevels/material/extrusion (`a:sp3d`) and the camera/lighting
+/// (`a:scene3d`). Shapes and charts share the same DrawingML pieces.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Shape3d {
+    #[serde(default)]
+    pub format: Sp3d,
+    #[serde(default)]
+    pub scene: Option<Scene3d>,
+}
+
+/// The bevel applied to a 3-D shape's top or bottom face (`a:bevelT`/`a:bevelB`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BevelPreset {
+    #[default]
+    Circle,
+    RelaxedInset,
+    Cross,
+    CoolSlant,
+    Angle,
+    SoftRound,
+    Convex,
+    Slope,
+    Divot,
+    Riblet,
+    HardEdge,
+    ArtDeco,
+}
+
+impl BevelPreset {
+    /// The `a:bevelT@prst` name Excel writes.
+    pub fn xml(self) -> &'static str {
+        match self {
+            BevelPreset::Circle => "circle",
+            BevelPreset::RelaxedInset => "relaxedInset",
+            BevelPreset::Cross => "cross",
+            BevelPreset::CoolSlant => "coolSlant",
+            BevelPreset::Angle => "angle",
+            BevelPreset::SoftRound => "softRound",
+            BevelPreset::Convex => "convex",
+            BevelPreset::Slope => "slope",
+            BevelPreset::Divot => "divot",
+            BevelPreset::Riblet => "riblet",
+            BevelPreset::HardEdge => "hardEdge",
+            BevelPreset::ArtDeco => "artDeco",
+        }
+    }
+
+    pub fn from_xml(name: &str) -> Option<Self> {
+        Some(match name {
+            "circle" => BevelPreset::Circle,
+            "relaxedInset" => BevelPreset::RelaxedInset,
+            "cross" => BevelPreset::Cross,
+            "coolSlant" => BevelPreset::CoolSlant,
+            "angle" => BevelPreset::Angle,
+            "softRound" => BevelPreset::SoftRound,
+            "convex" => BevelPreset::Convex,
+            "slope" => BevelPreset::Slope,
+            "divot" => BevelPreset::Divot,
+            "riblet" => BevelPreset::Riblet,
+            "hardEdge" => BevelPreset::HardEdge,
+            "artDeco" => BevelPreset::ArtDeco,
+            _ => return None,
+        })
+    }
+}
+
+/// A bevel's width and height in points (Excel's 0–1584 pt range).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bevel3d {
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub preset: BevelPreset,
+}
+
+impl Default for Bevel3d {
+    fn default() -> Self {
+        Self { width: 3.0, height: 3.0, preset: BevelPreset::Circle }
+    }
+}
+
+/// A 3-D rotation in degrees (`a:rot` in a camera or light rig).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rotation3d {
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default)]
+    pub z: f32,
+}
+
+/// DrawingML 3-D shape properties (`a:sp3d`): bevels, material, extrusion and contour.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sp3d {
+    #[serde(default)]
+    pub bevel_top: Option<Bevel3d>,
+    #[serde(default)]
+    pub bevel_bottom: Option<Bevel3d>,
+    /// The `a:sp3d@prstMaterial` preset (`legacyMetal`, `matte`, `plastic`, `clear`, …).
+    #[serde(default)]
+    pub material: Option<String>,
+    /// Extrusion height in points (`a:sp3d/a:extrusionH`, stored as EMU in XLSX).
+    #[serde(default)]
+    pub extrusion_height: Option<f32>,
+    /// Contour width in points (`a:sp3d/a:contourW`, stored as EMU in XLSX).
+    #[serde(default)]
+    pub contour_width: Option<f32>,
+    /// Z offset in points (`a:sp3d/a:z`).
+    #[serde(default)]
+    pub z: Option<f32>,
+}
+
+/// A light rig (`a:lightRig`): preset, direction and optional rotation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LightRig3d {
+    pub rig: String,
+    pub direction: String,
+    #[serde(default)]
+    pub rotation: Option<Rotation3d>,
+}
+
+impl Default for LightRig3d {
+    fn default() -> Self {
+        Self { rig: "threePt".into(), direction: "t".into(), rotation: None }
+    }
+}
+
+/// A camera (`a:camera`): preset, field of view, zoom and rotation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Camera3d {
+    pub preset: String,
+    #[serde(default)]
+    pub fov: Option<f32>,
+    #[serde(default)]
+    pub zoom: Option<f32>,
+    #[serde(default)]
+    pub rotation: Option<Rotation3d>,
+}
+
+impl Default for Camera3d {
+    fn default() -> Self {
+        Self { preset: "orthographicFront".into(), fov: None, zoom: None, rotation: None }
+    }
+}
+
+/// A shape's 3-D scene (`a:scene3d`): camera, light rig and optional backdrop.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Scene3d {
+    pub camera: Camera3d,
+    pub light: LightRig3d,
+    #[serde(default)]
+    pub backdrop: Option<String>,
+}
+
+/// Preset materials (`ST_PresetMaterialType`): every value the DrawingML schema accepts, so a
+/// stored material always passes `shape.set3D` validation when another 3-D property is edited.
+pub const MATERIALS_3D: &[&str] = &[
+    "legacyMatte",
+    "legacyPlastic",
+    "legacyMetal",
+    "legacyWireframe",
+    "matte",
+    "plastic",
+    "metal",
+    "warmMatte",
+    "translucentPowder",
+    "powder",
+    "dkEdge",
+    "softEdge",
+    "clear",
+    "flat",
+    "softmetal",
+];
+
+/// Light rigs (`ST_LightRigType`): the schema's full list, so a stored rig always validates.
+pub const LIGHT_RIGS_3D: &[&str] = &[
+    "legacyFlat1",
+    "legacyFlat2",
+    "legacyFlat3",
+    "legacyFlat4",
+    "legacyNormal1",
+    "legacyNormal2",
+    "legacyNormal3",
+    "legacyNormal4",
+    "legacyHarsh1",
+    "legacyHarsh2",
+    "legacyHarsh3",
+    "legacyHarsh4",
+    "threePt",
+    "balanced",
+    "soft",
+    "harsh",
+    "flood",
+    "contrasting",
+    "morning",
+    "sunrise",
+    "sunset",
+    "chilly",
+    "freezing",
+    "flat",
+    "twoPt",
+    "glow",
+    "brightRoom",
+];
+
+/// Light directions (`ST_LightRigDirection`).
+pub const LIGHT_DIRECTIONS_3D: &[&str] = &["t", "tl", "tr", "b", "bl", "br", "l", "r"];
+
+/// Camera presets (`ST_PresetCameraType`): the schema's full list, so a stored preset (an
+/// imported `legacyOblique…`, say) always validates when another 3-D property is edited.
+pub const CAMERA_PRESETS_3D: &[&str] = &[
+    "legacyObliqueTopLeft",
+    "legacyObliqueTop",
+    "legacyObliqueTopRight",
+    "legacyObliqueLeft",
+    "legacyObliqueFront",
+    "legacyObliqueRight",
+    "legacyObliqueBottomLeft",
+    "legacyObliqueBottom",
+    "legacyObliqueBottomRight",
+    "legacyPerspectiveTopLeft",
+    "legacyPerspectiveTop",
+    "legacyPerspectiveTopRight",
+    "legacyPerspectiveLeft",
+    "legacyPerspectiveFront",
+    "legacyPerspectiveRight",
+    "legacyPerspectiveBottomLeft",
+    "legacyPerspectiveBottom",
+    "legacyPerspectiveBottomRight",
+    "orthographicFront",
+    "isometricTopUp",
+    "isometricTopDown",
+    "isometricBottomUp",
+    "isometricBottomDown",
+    "isometricLeftUp",
+    "isometricLeftDown",
+    "isometricRightUp",
+    "isometricRightDown",
+    "isometricOffAxis1Left",
+    "isometricOffAxis1Right",
+    "isometricOffAxis1Top",
+    "isometricOffAxis2Left",
+    "isometricOffAxis2Right",
+    "isometricOffAxis2Top",
+    "isometricOffAxis3Left",
+    "isometricOffAxis3Right",
+    "isometricOffAxis3Bottom",
+    "isometricOffAxis4Left",
+    "isometricOffAxis4Right",
+    "isometricOffAxis4Bottom",
+    "obliqueTopLeft",
+    "obliqueTop",
+    "obliqueTopRight",
+    "obliqueLeft",
+    "obliqueRight",
+    "obliqueBottomLeft",
+    "obliqueBottom",
+    "obliqueBottomRight",
+    "perspectiveFront",
+    "perspectiveLeft",
+    "perspectiveRight",
+    "perspectiveAbove",
+    "perspectiveBelow",
+    "perspectiveAboveLeftFacing",
+    "perspectiveAboveRightFacing",
+    "perspectiveContrastingLeftFacing",
+    "perspectiveContrastingRightFacing",
+    "perspectiveHeroicLeftFacing",
+    "perspectiveHeroicRightFacing",
+    "perspectiveHeroicExtremeLeftFacing",
+    "perspectiveHeroicExtremeRightFacing",
+    "perspectiveRelaxed",
+    "perspectiveRelaxedModerately",
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SparklineKind {

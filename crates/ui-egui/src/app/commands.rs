@@ -115,10 +115,15 @@ impl SheetApp {
         {
             self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart));
         }
-        if id == "file.exportPdf"
-            && let Ok(r) = &r
-        {
-            self.deliver_pdf(r);
+        // A PDF is a print of the workbook whether it comes from exportPdf or a Save As to a
+        // `.pdf` path: apply the page-limit notice (and web download) at this shared boundary.
+        let pdf_result = match (&r, id) {
+            (Ok(result), "file.exportPdf") => result.get("truncated").is_some() || result.get("base64").is_some() || result.get("path").is_some(),
+            (Ok(result), "file.save" | "file.saveAs") => result.get("truncated").is_some() || result.get("base64").is_some(),
+            _ => false,
+        };
+        if pdf_result && let Ok(result) = &r {
+            self.deliver_pdf(result);
         }
         // The scan stopped at its cell allowance: say that some cells were not checked.
         if id == "data.circleInvalid"
@@ -552,7 +557,20 @@ impl SheetApp {
                 if let Some(pick) = &self.services.pick_save {
                     if let Some(path) = pick(&suggested) {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
-                        self.run_or_alert("file.save", json!({"path": path}));
+                        let params = json!({"path": path});
+                        // Ask about anything XLSX cannot keep before writing the picked path.
+                        if self.hold_save(SaveRequest::Command { id: "file.save".into(), params: params.clone() }) {
+                            return;
+                        }
+                        match self.run("file.save", params) {
+                            // The shared command boundary applies the PDF truncation notice, so
+                            // this picker path does not duplicate it.
+                            Ok(_) => {}
+                            // A refused cell draft already put its message in `self.message`; keep
+                            // its rule title rather than replacing it with a generic alert.
+                            Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
+                            Err(e) => self.alert(e),
+                        }
                     }
                 } else if self.services.download.is_some() {
                     let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);

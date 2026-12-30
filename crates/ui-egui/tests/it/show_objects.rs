@@ -145,7 +145,8 @@ fn zero_width_shape_outlines_paint_a_device_pixel_at_each_zoom() {
         let thin = width(Color32::from_rgb(0x7A, 0x41, 0x25));
         assert!(thin > previous_thin_width && thin * output.pixels_per_point < 1.0, "positive subpixel width at {zoom}%");
         previous_thin_width = thin;
-        assert_eq!(width(Color32::from_rgb(0x99, 0x67, 0xE3)), 1.0, "legacy default width at {zoom}%");
+        // An absent width renders as the exported 0.75 pt default, so it zooms with the sheet.
+        assert_eq!(width(Color32::from_rgb(0x99, 0x67, 0xE3)), zoom as f32 / 100.0, "exported default width at {zoom}%");
 
         let hidden = output
             .shapes

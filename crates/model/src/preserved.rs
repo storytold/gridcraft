@@ -231,20 +231,15 @@ impl Preserved {
     }
 }
 
-/// A kept part the reader could not keep: its package name, its unpacked size and why it was
-/// dropped.
-///
-/// GridCraft keeps unmodelled content so that a save never loses it. A part above the per-part
-/// limit, or one that no longer fits the keep budget (the kept bytes or the part slots another
-/// kept part already used), can't be kept, and unlike a part it can rebuild, it can't be put back
-/// either, so the writer refuses to save a workbook holding one of these instead of silently
-/// losing the part.
+/// A package part the reader could not keep, for example because it exceeded a per-part limit, the
+/// keep budget ran out, or its package metadata (such as a content type) was missing or invalid.
+/// The writer refuses to save a workbook that lost one, rather than drop it silently.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DroppedPart {
     /// The package part name (`xl/model/item.data`).
     pub name: String,
-    /// Its unpacked size in bytes, `None` when the package has no size for it (a missing part).
+    /// Its unpacked size in bytes, `None` when the package has no size for it.
     pub size: Option<u64>,
-    /// Why the keep failed: the limit or the budget it exhausted.
+    /// Why the keep failed: a limit or budget it exceeded, or the package error that stopped it.
     pub reason: String,
 }

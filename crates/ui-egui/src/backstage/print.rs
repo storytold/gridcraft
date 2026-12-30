@@ -39,6 +39,7 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
     let pages: Vec<Json> = preview.and_then(|p| p.get("pageList")).and_then(Json::as_array).cloned().unwrap_or_default();
     // The whole job's page count: a page range previews only its pages, under their numbers in the job.
     let total = preview.and_then(|p| p.get("total")).and_then(Json::as_u64).unwrap_or(pages.len() as u64);
+    let truncated = preview.and_then(|p| p.get("truncated")).and_then(Json::as_bool).unwrap_or(false);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(340.0);
@@ -87,6 +88,12 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
         });
         ui.add_space(24.0);
         ui.vertical(|ui| {
+            if truncated {
+                // The cached preview is incomplete; keep the warning visible while the user
+                // inspects its pages, not only when exporting or submitting the job.
+                ui.colored_label(t.danger, lang.tr("This preview was cut short by the page limit; later pages are not shown."));
+                ui.add_space(8.0);
+            }
             if pages.is_empty() {
                 dim(ui, lang.tr("Nothing to print."));
                 return;

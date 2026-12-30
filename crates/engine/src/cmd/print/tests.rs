@@ -113,6 +113,502 @@ fn arabic_face_available() -> bool {
     !doc.missing_arabic_font()
 }
 
+/// An object-only sheet still starts at A1 so anchors keep their cell, but blank leading pages
+/// before a far object must not spend the shared page budget and omit the object.
+#[test]
+fn an_object_only_sheet_starts_at_the_first_objects_page_band() {
+    use gridcraft_core::CellRef;
+    use gridcraft_model::{Anchor, Color, Shape, ShapeKind};
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().shapes.push(Shape {
+        id: 1,
+        kind: ShapeKind::Rectangle,
+        anchor: Anchor { cell: CellRef::new(99_999, 0), width: 100.0, height: 60.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: String::new(),
+        format: Default::default(),
+        rotation: 0.0,
+        math: Default::default(),
+    });
+    let (lays, truncated) = super::layout::layouts_limited(&wb, &PrintOptions::default());
+    assert!(!truncated, "a single far object no longer exhausts the shared page budget");
+    assert_eq!(lays.iter().map(|l| l.pages.len()).sum::<usize>(), 1, "one page holds the object");
+    let area = lays[0].area;
+    assert!(area.start.row > 99_000 && area.end.row >= 99_999, "blank leading pages are skipped: {area:?}");
+    // A sheet that fits is not reported as cut.
+    let plain = Workbook::new();
+    let (_, truncated) = super::layout::layouts_limited(&plain, &PrintOptions::default());
+    assert!(!truncated, "an ordinary sheet fits the budget");
+}
+
+#[test]
+fn flat_text_outline_reach_scales_with_the_print_scale() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind, ShapeTextAlign};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(1, 2), gridcraft_core::Value::Number(1.0));
+        sh.print.scale = 400;
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(1, 2), dx: 3.0, width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "A".into(),
+            format: ShapeFormat { text_outline: Some((Color::Rgb(0), 20.0)), align: Some(ShapeTextAlign::Left), ..ShapeFormat::default() },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.start.col < 2, "the 20 pt outline at 400% reaches into the previous column: {r:?}");
+}
+
+#[test]
+fn zero_by_zero_fit_to_is_disabled_for_measurement_and_pagination() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind, ShapeTextAlign};
+    let build = |fit: Option<(u16, u16)>| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_value(CellRef::new(49, 3), gridcraft_core::Value::Number(1.0));
+            sh.print.scale = 400;
+            sh.print.fit_to = fit;
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::TextBox,
+                anchor: Anchor { cell: CellRef::new(49, 3), dx: 8.0, dy: 8.0, width: 120.0, height: 40.0, ..Anchor::default() },
+                fill: Color::Auto,
+                line: Color::Auto,
+                text: "A".into(),
+                format: ShapeFormat { text_outline: Some((Color::Rgb(0), 20.0)), align: Some(ShapeTextAlign::Left), ..ShapeFormat::default() },
+                rotation: 0.0,
+                math: Default::default(),
+            });
+        }
+        wb
+    };
+    let plain_wb = build(None);
+    let zero_wb = build(Some((0, 0)));
+    let plain = super::layout::print_range(plain_wb.sheet(0).unwrap()).unwrap();
+    assert_eq!(
+        super::layout::print_range(zero_wb.sheet(0).unwrap()),
+        Some(plain),
+        "a zero-by-zero fit-to setting is disabled for automatic range measurement too"
+    );
+    let layout_of = |wb: &Workbook| {
+        let lay = super::layout::layout_sheet(wb, 0, &PrintOptions::default(), None).unwrap();
+        (lay.area, lay.pages.len(), lay.k())
+    };
+    assert_eq!(layout_of(&zero_wb), layout_of(&plain_wb), "pagination uses the same effective fit as the bounds it measured");
+}
+
+#[test]
+fn fitted_no_wrap_text_measures_at_the_largest_render_scale() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::Number(1.0));
+        sh.print.scale = 50;
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(0, 0), width: 200.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "i".repeat(5_000),
+            format: ShapeFormat { no_wrap: true, font_size: Some(4000.0), ..ShapeFormat::default() },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let fitted = super::layout::print_range_with(wb.sheet(0).unwrap(), true).unwrap();
+    let plain = super::layout::print_range_with(wb.sheet(0).unwrap(), false).unwrap();
+    assert_eq!(fitted.start, plain.start);
+    assert!(fitted.end.row > plain.end.row, "fitted no-wrap measures at scale 1.0's narrower wrap limit: fitted={fitted:?} plain={plain:?}");
+}
+
+#[test]
+fn a_non_text_shape_camera_does_not_expand_the_print_range() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let range = |camera: bool| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_value(CellRef::new(1, 2), gridcraft_core::Value::Number(1.0));
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::Rectangle,
+                anchor: Anchor { cell: CellRef::new(1, 2), width: 100.0, height: 20.0, ..Anchor::default() },
+                fill: Color::Rgb(0x336699),
+                line: Color::Auto,
+                text: "A".into(),
+                format: ShapeFormat {
+                    three_d: Some(Shape3d {
+                        format: Sp3d::default(),
+                        scene: camera.then(|| Scene3d {
+                            camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 90.0 }), ..Camera3d::default() },
+                            ..Scene3d::default()
+                        }),
+                    }),
+                    ..ShapeFormat::default()
+                },
+                rotation: 0.0,
+                math: Default::default(),
+            });
+        }
+        super::layout::print_range(wb.sheet(0).unwrap()).unwrap()
+    };
+    assert_eq!(range(true), range(false), "a plain rectangle ignores its 3-D camera when paginating");
+}
+
+#[test]
+fn fitted_text_effects_measure_their_size_and_conversion_at_one_scale() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::Number(1.0));
+        sh.print.scale = 400;
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(0, 0), width: 100.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "A".into(),
+            format: ShapeFormat { font_size: Some(4000.0), no_wrap: true, text_shadow: Some(Color::Rgb(0)), ..ShapeFormat::default() },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let opts = PrintOptions { fit_to_page: Some(true), ..Default::default() };
+    let (lays, truncated) = super::layout::layouts_limited(&wb, &opts);
+    assert!(!truncated);
+    let pages: usize = lays.iter().map(|l| l.pages.len()).sum();
+    assert_eq!(pages, 1, "a fitted shadow must not combine the 400% numerator with the 10% denominator: {pages} pages");
+}
+
+#[test]
+fn projected_frame_stroke_expands_print_range_and_painted_bounds() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    let shape = Shape {
+        id: 1,
+        kind: ShapeKind::TextBox,
+        anchor: Anchor { cell: CellRef::new(49, 3), dy: 5.0, width: 100.0, height: 20.0, ..Anchor::default() },
+        fill: Color::Rgb(0x336699),
+        line: Color::Rgb(0x112233),
+        text: String::new(),
+        format: ShapeFormat {
+            line_width_pt: Some(30.0),
+            three_d: Some(Shape3d {
+                format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                scene: Some(Scene3d {
+                    camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 90.0 }), ..Camera3d::default() },
+                    ..Scene3d::default()
+                }),
+            }),
+            ..ShapeFormat::default()
+        },
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(49, 3), gridcraft_core::Value::Number(1.0));
+        sh.shapes.push(shape.clone());
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.start.row <= 46, "the 30 pt projected frame stroke reaches row 46: {r:?}");
+    let rect = super::objects::anchor_rect(wb.sheet(0).unwrap(), &shape.anchor);
+    let (_, y0, _, _) = super::objects::painted_bounds(&shape, rect, 1.0, 0.75, false);
+    assert!(y0 <= 925.0, "painted bounds include the projected frame stroke: y0={y0}");
+}
+
+#[test]
+fn painted_bounds_measure_no_wrap_text_on_ordinary_shapes() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let shape = Shape {
+        id: 1,
+        kind: ShapeKind::Rectangle,
+        anchor: Anchor::default(),
+        fill: Color::Rgb(0x336699),
+        line: Color::Auto,
+        text: "i".repeat(100),
+        format: ShapeFormat { font: Some("Courier".into()), font_size: Some(11.0), no_wrap: true, ..ShapeFormat::default() },
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    let (_, _, width, _) = super::objects::painted_bounds(&shape, (100.0, 100.0, 40.0, 20.0), 1.0, 0.75, false);
+    assert!(width > 500.0, "a no-wrap Rectangle label paints past its 40 px anchor and must be measured: width={width}");
+}
+
+#[test]
+fn painted_bounds_cover_the_maximum_bevel_fringe_reach() {
+    use gridcraft_model::{Anchor, Bevel3d, BevelPreset, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let shape = Shape {
+        id: 1,
+        kind: ShapeKind::WordArt,
+        anchor: Anchor::default(),
+        fill: Color::Rgb(0x336699),
+        line: Color::Auto,
+        text: "A".into(),
+        format: ShapeFormat {
+            three_d: Some(Shape3d {
+                format: Sp3d {
+                    bevel_top: Some(Bevel3d { width: 4.0, height: 4.0, preset: BevelPreset::Circle }),
+                    extrusion_height: Some(0.0),
+                    ..Default::default()
+                },
+                scene: None,
+            }),
+            ..ShapeFormat::default()
+        },
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    let (_, y0, _, _) = super::objects::painted_bounds(&shape, (100.0, 100.0, 400.0, 200.0), 1.0, 1.0, false);
+    assert!((93.0..=93.75).contains(&y0), "the 4 pt bevel fringe can reach 4*sqrt(1+1.2^2) ~ 6.25 sheet pixels: y0={y0}");
+}
+
+#[test]
+fn painted_bounds_are_cached_across_pages() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(1, 1), width: 80.0, height: 30.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "cached label".into(),
+            format: ShapeFormat::default(),
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:B400", "rowBreaks": [100, 200, 300]})).unwrap();
+    super::objects::reset_painted_bounds_calls();
+    let r = s.execute("file.exportPdf", json!({})).unwrap();
+    assert!(r["pages"].as_u64().unwrap() >= 4, "{r}");
+    assert_eq!(super::objects::painted_bounds_calls(), 1, "one shape is measured once per layout, not once per page");
+}
+
+#[test]
+fn header_footer_room_counts_each_line_slack() {
+    let room = super::hf_text_room("a\nb\nc");
+    assert_eq!(room, super::objects::text_room("a") + super::objects::text_room("b") + super::objects::text_room("c"));
+    assert!(super::hf_text_room("a\nb") > super::objects::text_room("a\nb"), "each line pays its own wrapper slack");
+    assert_eq!(super::hf_text_room(""), 0);
+}
+
+#[test]
+fn a_fitted_object_only_sheet_keeps_a_far_object_within_budget() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeKind};
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().shapes.push(Shape {
+        id: 1,
+        kind: ShapeKind::Rectangle,
+        anchor: Anchor { cell: CellRef::new(99_999, 0), width: 100.0, height: 60.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: String::new(),
+        format: Default::default(),
+        rotation: 0.0,
+        math: Default::default(),
+    });
+    let opts = PrintOptions { fit_to_page: Some(true), ..Default::default() };
+    let (lays, truncated) = super::layout::layouts_limited(&wb, &opts);
+    assert!(!truncated, "fit-to-page trims leading blank pages before fitting");
+    let pages: usize = lays.iter().map(|l| l.pages.len()).sum();
+    assert!(pages <= 4, "the fitted sheet stays small: {pages}");
+    let area = lays[0].area;
+    assert!(area.start.row > 99_000 && area.end.row >= 99_999, "the far object is kept: {area:?}");
+}
+
+#[test]
+fn object_only_trim_keeps_painted_content_above_the_first_anchor() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.print.row_breaks = vec![100];
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(100, 3), width: 1000.0, height: 20.0, ..Anchor::default() },
+            fill: Color::Rgb(0x336699),
+            line: Color::Auto,
+            text: "A".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d {
+                    format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                    scene: Some(Scene3d {
+                        camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 90.0 }), ..Camera3d::default() },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let layout = super::layout::layout_sheet(&wb, 0, &PrintOptions::default(), None).unwrap();
+    assert!(layout.area.start.row < 100, "the projected card extends above the anchor's band: {:?}", layout.area);
+    assert!(layout.area.end.row >= 100);
+}
+
+#[test]
+fn equation_latex_source_does_not_expand_the_print_range() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let range = |text: String| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_value(CellRef::new(1, 2), gridcraft_core::Value::Number(1.0));
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::Equation,
+                anchor: Anchor { cell: CellRef::new(1, 2), width: 40.0, height: 40.0, ..Anchor::default() },
+                fill: Color::Auto,
+                line: Color::Auto,
+                text,
+                format: ShapeFormat::default(),
+                rotation: 0.0,
+                math: Default::default(),
+            });
+        }
+        super::layout::print_range(wb.sheet(0).unwrap()).unwrap()
+    };
+    let short = range("x".into());
+    let long = range(format!("x{}", "\n".repeat(200)));
+    assert_eq!(short, long, "the equation's LaTeX source is not measured as wrapped text");
+}
+
+#[test]
+fn removed_3d_wordart_outline_does_not_expand_the_print_range() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, ShapeTextAlign, Sp3d};
+    let range = |removed: bool| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_value(CellRef::new(1, 2), gridcraft_core::Value::Number(1.0));
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::WordArt,
+                anchor: Anchor { cell: CellRef::new(1, 2), width: 40.0, height: 20.0, ..Anchor::default() },
+                fill: Color::Rgb(0x336699),
+                line: Color::Auto,
+                text: "A".into(),
+                format: ShapeFormat {
+                    align: Some(ShapeTextAlign::Left),
+                    outline_removed: removed,
+                    three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() }, scene: None }),
+                    ..ShapeFormat::default()
+                },
+                rotation: 0.0,
+                math: Default::default(),
+            });
+        }
+        super::layout::print_range_with(wb.sheet(0).unwrap(), true).unwrap()
+    };
+    let drawn = range(false);
+    let removed = range(true);
+    assert!(
+        drawn != removed
+            && drawn.start.row <= removed.start.row
+            && drawn.start.col <= removed.start.col
+            && drawn.end.row >= removed.end.row
+            && drawn.end.col >= removed.end.col,
+        "the generated outline expanded the fitted page while removal kept the tighter bounds: drawn={drawn:?} removed={removed:?}"
+    );
+}
+
+#[test]
+fn a_projected_card_clip_is_installed_outside_the_body_clip() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    s.execute("pageLayout.pageSetup", json!({"printArea": "D2:E3"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::TextBox,
+            anchor: Anchor { cell: CellRef::new(1, 3), width: 100.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Rgb(0x336699),
+            line: Color::Auto,
+            text: "A".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d {
+                    format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                    scene: Some(Scene3d {
+                        camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 60.0 }), ..Camera3d::default() },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let page = pdf_pages(&mut s).remove(0);
+    let line_start = |at: usize| page[..at].rfind('\n').map_or(0, |i| i + 1);
+    let clip_lines: Vec<(usize, &str)> =
+        page.match_indices(" re W n").map(|(at, _)| (line_start(at), page[line_start(at)..at + " re W n".len()].trim_end())).collect();
+    let (band_at, _) = clip_lines.iter().find(|(_, l)| l.starts_with("0 ")).copied().expect("the card clip spans the page width");
+    let (body_at, _) =
+        clip_lines.iter().rev().find(|&&(at, l)| at < band_at && !l.starts_with("0 ")).copied().expect("a body clip precedes the page-wide clip");
+    assert!(page[body_at..band_at].lines().any(|l| l == "Q"), "the body clip is restored before the card's page-wide clip:\n{page}");
+}
+
+#[test]
+fn full_turn_camera_rotations_print_like_an_unturned_card() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let page = |z: f32| {
+        let mut s = s();
+        s.execute("pageLayout.pageSetup", json!({"printArea": "D2:E3"})).unwrap();
+        {
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            wb.sheet_mut(0).unwrap().shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::TextBox,
+                anchor: Anchor { cell: CellRef::new(1, 3), width: 100.0, height: 40.0, ..Anchor::default() },
+                fill: Color::Rgb(0x336699),
+                line: Color::Auto,
+                text: "A".into(),
+                format: ShapeFormat {
+                    three_d: Some(Shape3d {
+                        format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                        scene: Some(Scene3d {
+                            camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z }), ..Camera3d::default() },
+                            ..Scene3d::default()
+                        }),
+                    }),
+                    ..ShapeFormat::default()
+                },
+                rotation: 0.0,
+                math: Default::default(),
+            });
+        }
+        pdf_pages(&mut s).remove(0)
+    };
+    let upright = page(0.0);
+    assert!(upright.contains("(A) Tj"), "the unturned card prints its label: {upright}");
+    assert!(!upright.lines().any(|l| l.starts_with("0 ") && l.ends_with(" re W n")), "an unturned card keeps the body clip: {upright}");
+    for turn in [360.0, -360.0] {
+        assert_eq!(page(turn), upright, "a {turn} degree camera rotation leaves the card and clip unturned");
+    }
+}
+
 #[test]
 fn editing_page_boundaries_follow_paper_and_orientation_without_changing_print_range() {
     let mut wb = Workbook::new();
@@ -1601,8 +2097,22 @@ fn hostile_settings_never_panic_and_cap_pages() {
     let pv = s.execute("file.printPreview", json!({})).unwrap();
     assert!(pv["pages"].as_u64().unwrap() <= MAX_PAGES as u64);
     assert_eq!(pv["pages"].as_u64().unwrap(), MAX_PAGES as u64);
+    assert_eq!(pv["truncated"], true, "a capped preview must say it is incomplete");
+    let one = s.execute("file.printPreview", json!({"page": 1})).unwrap();
+    assert_eq!(one["truncated"], true, "a single-page preview must say the same");
     let r = s.execute("file.exportPdf", json!({})).unwrap();
     assert_eq!(r["pages"], MAX_PAGES);
+    assert_eq!(r["truncated"], true, "an unbounded export of a capped layout is incomplete");
+    let one = s.execute("file.exportPdf", json!({"from": 1, "to": 1})).unwrap();
+    assert_eq!((one["pages"].as_u64(), one["truncated"].as_bool()), (Some(1), Some(false)), "the selected one-page output is complete");
+    let beyond = s.execute("file.exportPdf", json!({"from": 1, "to": MAX_PAGES as u64 + 1})).unwrap();
+    assert_eq!(beyond["truncated"], true, "a request past the capped layout is incomplete");
+    let reversed = s.execute("file.exportPdf", json!({"from": MAX_PAGES as u64 + 1, "to": 1})).unwrap();
+    assert_eq!(reversed["truncated"], true, "a reversed range reaching past the capped layout is incomplete");
+    let pv_one = s.execute("file.printPreview", json!({"from": 1, "to": 1})).unwrap();
+    assert_eq!(pv_one["truncated"], false, "a complete selected preview is not flagged as truncated");
+    let pv_rev = s.execute("file.printPreview", json!({"from": MAX_PAGES as u64 + 1, "to": 1})).unwrap();
+    assert_eq!(pv_rev["truncated"], true, "a reversed preview range reaching past the cap is incomplete");
     // Over, then down stops at the cap as well, along the first row of pages.
     s.execute("pageLayout.pageSetup", json!({"pageOrder": "overThenDown"})).unwrap();
     let pv = s.execute("file.printPreview", json!({})).unwrap();
@@ -2395,6 +2905,309 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         let shown = crate::display::value_text_as(wb, &v, code);
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
+}
+
+#[test]
+fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    s.execute("home.fillColor", json!({"range": "A1:D6", "color": "#336699"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: gridcraft_core::CellRef::new(1, 1), width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "HOLLOW".into(),
+            format: ShapeFormat {
+                text_outline: Some((Color::Rgb(0x000000), 1.5)),
+                three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(4.0), ..Sp3d::default() }, scene: None }),
+                // An explicit text-box frame, not the card an omitted flag gives a WordArt.
+                tx_box: Some(true),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let page = pdf_pages(&mut s).remove(0);
+    assert!(contains(page.as_bytes(), "HOLLOW"), "the WordArt still prints: {page}");
+    assert!(!contains(page.as_bytes(), "1 1 1 rg"), "a hollow front with no card keeps the cell visible: {page}");
+    assert!(!contains(page.as_bytes(), "0.784 0.784 0.784 rg"), "no default gray card face is painted: {page}");
+    assert!(!page.contains(" h f"), "no card polygon is painted: {page}");
+}
+
+/// A near-limit page reserves visible shape geometry as well as required text: an empty Ellipse's
+/// polygon must not spend the room a later required text run needs, so the decorative extrusion
+/// stops earlier. With plentiful room the extrusion still draws in full.
+#[test]
+fn near_limit_page_reserves_shape_geometry_before_text_extrusion() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let wordart = Shape {
+        id: 1,
+        kind: ShapeKind::WordArt,
+        anchor: Anchor { cell: CellRef::new(2, 1), width: 60.0, height: 20.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: "W".into(),
+        format: ShapeFormat {
+            three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(60.0), ..Sp3d::default() }, scene: None }),
+            tx_box: Some(true),
+            ..ShapeFormat::default()
+        },
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    let ellipse = Shape {
+        id: 2,
+        kind: ShapeKind::Ellipse,
+        anchor: Anchor { cell: CellRef::new(2, 3), width: 40.0, height: 20.0, ..Anchor::default() },
+        fill: Color::Rgb(0x336699),
+        line: Color::Auto,
+        text: String::new(),
+        format: ShapeFormat::default(),
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    let required_text = Shape {
+        id: 3,
+        kind: ShapeKind::TextBox,
+        anchor: Anchor { cell: CellRef::new(2, 5), width: 60.0, height: 20.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: "KEEP".into(),
+        format: ShapeFormat::default(),
+        rotation: 0.0,
+        math: Default::default(),
+    };
+    let run = |with_ellipse: bool, room: Option<usize>| -> Vec<u8> {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.shapes.push(wordart.clone());
+            if with_ellipse {
+                sh.shapes.push(ellipse.clone());
+            }
+            sh.shapes.push(required_text.clone());
+        }
+        let lay = super::layout::layout_sheet(&wb, 0, &PrintOptions::default(), Some(RangeRef::parse("A1:H12").unwrap())).unwrap();
+        let sh = wb.sheet(0).unwrap();
+        let k = lay.k();
+        let shape_bounds: Vec<_> = sh
+            .shapes
+            .iter()
+            .map(|shp| super::objects::painted_bounds(shp, super::objects::anchor_rect(sh, &shp.anchor), lay.scale, k, sh.right_to_left))
+            .collect();
+        let b = super::draw::make_block(&wb, 0, sh, (0, 11), (0, 7), (40.0, 40.0), &lay);
+        let mut doc = PdfDoc::new();
+        let pg = doc.add_page(lay.page_w, lay.page_h);
+        if let Some(room) = room {
+            // Leave `room` bytes below the 64 MiB content limit, as earlier output on a near-limit
+            // page would.
+            let chunk = "x".repeat(1024 * 1024);
+            while pg.content_room() > room + 2 * chunk.len() {
+                pg.text(0.0, 10.0, 8.0, Font::Helvetica, [0, 0, 0], &chunk);
+            }
+            let tail = pg.content_room().saturating_sub(room);
+            if tail > 1024 {
+                pg.text(0.0, 10.0, 8.0, Font::Helvetica, [0, 0, 0], &"x".repeat(tail - 1024));
+            }
+        }
+        let mut pics = super::objects::PicCache::default();
+        super::objects::draw_objects(
+            pg,
+            super::objects::ObjectPass { wb: &wb, si: 0, sh, b: &b, pics: &mut pics, hf_room: 0, shape_bounds: &shape_bounds },
+        );
+        doc.finish().expect("a near-limit page keeps room for its required text")
+    };
+    let wordart_runs = |pdf: &[u8]| String::from_utf8_lossy(pdf).matches("(W) Tj").count();
+    let has_keep = |pdf: &[u8]| String::from_utf8_lossy(pdf).contains("(KEEP) Tj");
+    // 4,000 bytes free: three extrusion steps without the Ellipse, none once its 72-point
+    // polygon is reserved.
+    let without = run(false, Some(4_000));
+    let without_runs = wordart_runs(&without);
+    drop(without);
+    let with = run(true, Some(4_000));
+    let with_runs = wordart_runs(&with);
+    assert!(has_keep(&with), "the required text after the Ellipse still prints");
+    assert!(with_runs < without_runs, "the Ellipse's reserved geometry stops the extrusion earlier: with={with_runs} without={without_runs}");
+    drop(with);
+    // Plentiful room: the full 24 extrusion copies plus the front and outline run.
+    let full = run(true, None);
+    assert_eq!(wordart_runs(&full), 26, "a plentiful page draws the full extrusion");
+    assert!(has_keep(&full), "the required text prints on a plentiful page");
+}
+
+#[test]
+fn a_wordart_without_a_tx_box_flag_gets_its_card_face() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: gridcraft_core::CellRef::new(1, 1), width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "CARD".into(),
+            format: ShapeFormat {
+                text_outline: Some((Color::Rgb(0x000000), 1.5)),
+                three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(4.0), ..Sp3d::default() }, scene: None }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let page = pdf_pages(&mut s).remove(0);
+    assert!(contains(page.as_bytes(), "CARD"), "the WordArt still prints: {page}");
+    assert!(contains(page.as_bytes(), "0.784 0.784 0.784 rg"), "the card face paints behind the letters: {page}");
+    assert!(page.contains(" m ") && page.contains(" h f"), "the card polygon itself is painted: {page}");
+}
+
+#[test]
+fn an_imported_huge_extrusion_depth_is_capped_for_pagination() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(1, 1), gridcraft_core::Value::Number(1.0));
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: CellRef::new(1, 1), width: 60.0, height: 20.0, ..Anchor::default() },
+            fill: Color::Rgb(0x336699),
+            line: Color::Auto,
+            text: "D".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(100_000.0), ..Sp3d::default() }, scene: None }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.end.row < 200, "an extreme imported depth is capped at the 1584 pt edit range: {r:?}");
+}
+
+#[test]
+fn a_rotated_flat_face_paginates_its_shape_rotation_not_the_camera() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(2, 1), gridcraft_core::Value::Number(1.0));
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::Rectangle,
+            anchor: Anchor { cell: CellRef::new(2, 1), width: 1000.0, height: 20.0, ..Anchor::default() },
+            fill: Color::Rgb(0x336699),
+            line: Color::Auto,
+            text: String::new(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d {
+                    format: Sp3d::default(),
+                    scene: Some(Scene3d {
+                        camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 90.0 }), ..Camera3d::default() },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 90.0,
+            math: Default::default(),
+        });
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.end.row - r.start.row > 20, "the flat face paints its 1000 px width vertically: {r:?}");
+}
+
+#[test]
+fn right_to_left_paginates_a_rotated_unwrapped_text_box_above_its_anchor() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, ShapeTextAlign, Sp3d};
+    let start_row = |rotation: f32| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.right_to_left = true;
+            sh.set_value(CellRef::new(10, 1), gridcraft_core::Value::Number(1.0));
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::WordArt,
+                anchor: Anchor { cell: CellRef::new(10, 1), dx: 36.0, dy: 0.0, width: 40.0, height: 20.0, ..Anchor::default() },
+                fill: Color::Auto,
+                line: Color::Auto,
+                text: "A".repeat(30),
+                format: ShapeFormat {
+                    align: Some(ShapeTextAlign::Right),
+                    no_wrap: true,
+                    tx_box: Some(true),
+                    // Three-D is what puts a text box's overflow into the paginated extent.
+                    three_d: Some(Shape3d {
+                        format: Sp3d::default(),
+                        scene: Some(Scene3d {
+                            camera: Camera3d { rotation: Some(Rotation3d::default()), ..Camera3d::default() },
+                            ..Scene3d::default()
+                        }),
+                    }),
+                    ..ShapeFormat::default()
+                },
+                rotation,
+                math: Default::default(),
+            });
+        }
+        super::layout::print_range(wb.sheet(0).unwrap()).unwrap().start.row
+    };
+    // The used cell keeps the unrotated range at its own row; the mirrored 90° text paints above it.
+    assert_eq!(start_row(0.0), 10, "no rotation keeps the anchor's row");
+    assert!(start_row(90.0) < 8, "the mirrored rotation paints above the anchor row: {}", start_row(90.0));
+}
+
+/// A card at zero depth with a rotated camera still has to sit under its front text.
+fn zero_depth_page(rotation: Option<f32>) -> String {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:F8"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: gridcraft_core::CellRef::new(1, 1), width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Rgb(0xC8C8C8),
+            line: Color::Auto,
+            text: "D".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d {
+                    format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                    scene: Some(Scene3d {
+                        camera: Camera3d {
+                            preset: "orthographicFront".into(),
+                            rotation: rotation.map(|z| Rotation3d { x: 0.0, y: 0.0, z }),
+                            ..Camera3d::default()
+                        },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    pdf_pages(&mut s).remove(0)
+}
+
+#[test]
+fn zero_depth_wordart_draws_the_projected_card_face() {
+    let flat = zero_depth_page(None);
+    let turned = zero_depth_page(Some(30.0));
+    let fills = |page: &str| page.matches(" f\n").count();
+    assert_eq!(fills(&turned), fills(&flat), "the projected face replaces the flat one:\n{turned}");
 }
 
 #[test]

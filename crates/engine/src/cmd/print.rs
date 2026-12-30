@@ -58,7 +58,7 @@ const MAX_CHART_PRIMS: usize = 4_000_000;
 #[cfg(test)]
 use layout::bands;
 pub(crate) use layout::split_bands;
-pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
+pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, layouts_limited, page_break_bands, paper_size, print_range};
 use layout::{seg_size, segments};
 use objects::{PicCache, draw_objects};
 pub use text::cell_print_text_override;
@@ -130,6 +130,12 @@ pub struct RenderedPdf {
     pub missing_indic_font: bool,
 }
 
+/// Page-stream bytes a header/footer section's shaped text needs: every line pays its own fixed
+/// wrapper slack, not just the section as a whole.
+fn hf_text_room(text: &str) -> usize {
+    text.lines().map(objects::text_room).sum()
+}
+
 // No usable face was found, or the face found lacks a character or a readable outline.
 const MISSING_ARABIC_FONT: &str = "Some Arabic text in this PDF shows as missing characters because no available font could draw it.";
 const MISSING_INDIC_FONT: &str = "Some Devanagari or Gujarati text in this PDF shows as missing characters because no available font could draw it.";
@@ -183,6 +189,16 @@ fn render_pdf_with_image_budget(
         // Draft leaves the gridlines out of the print; the sheet's own option stays as it is.
         let gridlines = lay.settings.gridlines && !lay.settings.draft;
         let (aw, ah) = lay.avail();
+        // Painted bounds depend only on the shape, effective print scale and right-to-left setting,
+        // so measure each shape once per sheet layout and reuse the bounds across all its pages
+        // (reservation and drawing) instead of re-wrapping text on every page. Draft output paints
+        // no shapes, and layouts with no selected page need no bounds at all.
+        let renders_pages = lay.pages.iter().enumerate().any(|(pi, _)| pages.contains(&(page_no + pi + 1)));
+        let shape_bounds: Vec<(f64, f64, f64, f64)> = if lay.settings.draft || !renders_pages {
+            Vec::new()
+        } else {
+            sh.shapes.iter().map(|shp| objects::painted_bounds(shp, objects::anchor_rect(sh, &shp.anchor), lay.scale, k, sh.right_to_left)).collect()
+        };
         for (pi, (ri, ci)) in lay.pages.iter().enumerate() {
             page_no += 1;
             if !pages.contains(&page_no) {
@@ -225,17 +241,6 @@ fn render_pdf_with_image_budget(
                 }
                 y += seg_size(sh, *rs, true) * k;
             }
-            if !lay.settings.draft
-                && let Some(b) = &body
-            {
-                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics);
-            }
-            if lay.settings.headings {
-                let fill = [0xF2, 0xF2, 0xF2];
-                let ox = if sh.right_to_left { lay.page_w - ox - lay.heading_w * k } else { ox };
-                pg.fill_rect(ox, oy, lay.heading_w * k, lay.heading_h * k, fill);
-                pg.rect_stroke(ox, oy, lay.heading_w * k, lay.heading_h * k, 0.3, [0xA0, 0xA0, 0xA0]);
-            }
             let cx = HfContext {
                 page: page_no,
                 pages: total,
@@ -245,6 +250,30 @@ fn render_pdf_with_image_budget(
                 date: date.clone(),
                 time: time.clone(),
             };
+            // The header and footer print after the objects; reserve their text first, so depth
+            // copies cannot spend the space they need.
+            let hf_room = if lay.settings.draft {
+                0
+            } else {
+                let which = lay.settings.hf_page(pi == 0, page_no);
+                [(lay.settings.hf(which, false), true), (lay.settings.hf(which, true), false)]
+                    .into_iter()
+                    .filter(|(spec, _)| !spec.is_empty())
+                    .flat_map(|(spec, _)| expand_header_footer(spec, &cx))
+                    .map(|sec| hf_text_room(&sec.text))
+                    .sum::<usize>()
+            };
+            if !lay.settings.draft
+                && let Some(b) = &body
+            {
+                draw_objects(pg, objects::ObjectPass { wb, si: lay.sheet, sh, b, pics: &mut pics, hf_room, shape_bounds: &shape_bounds });
+            }
+            if lay.settings.headings {
+                let fill = [0xF2, 0xF2, 0xF2];
+                let ox = if sh.right_to_left { lay.page_w - ox - lay.heading_w * k } else { ox };
+                pg.fill_rect(ox, oy, lay.heading_w * k, lay.heading_h * k, fill);
+                pg.rect_stroke(ox, oy, lay.heading_w * k, lay.heading_h * k, 0.3, [0xA0, 0xA0, 0xA0]);
+            }
             draw_header_footer(pg, lay, lay.settings.hf_page(pi == 0, page_no), &cx);
         }
     }
@@ -265,30 +294,39 @@ fn render_pdf_with_image_budget(
 
 // ---------------------------------------------------------------- commands
 
-/// The PDF's bytes and page count, and the warning (also shown in the window) for text it could
-/// not draw, which headless callers get in the command's result.
-fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Option<&'static str>)> {
+/// Whether a selected page range omits pages from a layout that was cut short by the page limit.
+/// Unbounded requests keep the whole-layout status; a bounded range is complete when both of its
+/// endpoints fall within the pages that exist.
+fn selection_truncated(truncated: bool, opts: &PrintOptions, total: usize) -> bool {
+    truncated && opts.to.is_none_or(|to| opts.from.map_or(to, |from| from.max(to)) > total)
+}
+
+/// The PDF's bytes and page count, whether truncation cut pages, and the warning (also shown in
+/// the window) for text it could not draw, which headless callers get in the command's result.
+fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, bool, Option<&'static str>)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
-    let lays = layouts(&d.wb, &opts);
-    let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
+    let (lays, truncated) = layouts_limited(&d.wb, &opts);
+    let total = lays.iter().map(|l| l.pages.len()).sum::<usize>();
+    let (first, last) = opts.page_span(total, cmd)?;
+    let truncated = selection_truncated(truncated, &opts, total);
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
     let warning = missing_font_warning(&pdf);
     if let Some(warning) = warning {
         s.ui_requests.push(crate::UiRequest::Message(warning.into()));
     }
-    Ok((pdf.bytes, pdf.pages, warning))
+    Ok((pdf.bytes, pdf.pages, truncated, warning))
 }
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages, warning) = build_pdf(s, p, "file.exportPdf")?;
+    let (bytes, pages, truncated, warning) = build_pdf(s, p, "file.exportPdf")?;
     let mut out = match str_param(p, "path").filter(|x| !x.is_empty()) {
         Some(path) => {
             crate::io::write_file(path, &bytes)?;
-            json!({"pages": pages, "bytes": bytes.len(), "path": path})
+            json!({"pages": pages, "truncated": truncated, "bytes": bytes.len(), "path": path})
         }
-        None => json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)}),
+        None => json!({"pages": pages, "truncated": truncated, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)}),
     };
     if let Some(warning) = warning {
         out["warning"] = json!(warning);
@@ -297,8 +335,8 @@ pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn print(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages, warning) = build_pdf(s, p, "file.print")?;
-    let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
+    let (bytes, pages, truncated, warning) = build_pdf(s, p, "file.print")?;
+    let mut out = json!({"pages": pages, "truncated": truncated, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
     if let Some(warning) = warning {
         out["warning"] = json!(warning);
     }
@@ -315,9 +353,10 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "file.printPreview";
     let opts = PrintOptions::from_params(p, CMD)?;
     let d = s.doc()?;
-    let lays = layouts(&d.wb, &opts);
+    let (lays, truncated) = layouts_limited(&d.wb, &opts);
     let total: usize = lays.iter().map(|l| l.pages.len()).sum();
     let (first, last) = opts.page_span(total, CMD)?;
+    let truncated = selection_truncated(truncated, &opts, total);
     let mut list = Vec::new();
     let mut n = 0usize;
     for lay in &lays {
@@ -354,9 +393,9 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
             .find(|pg| pg["page"].as_u64() == Some(page as u64))
             .cloned()
             .ok_or_else(|| bad(CMD, format!("page {page} is outside the pages to print ({first} to {last})")))?;
-        return Ok(json!({"pages": list.len(), "total": total, "page": one}));
+        return Ok(json!({"pages": list.len(), "total": total, "truncated": truncated, "page": one}));
     }
-    Ok(json!({"pages": list.len(), "total": total, "pageList": list}))
+    Ok(json!({"pages": list.len(), "total": total, "truncated": truncated, "pageList": list}))
 }
 
 fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {

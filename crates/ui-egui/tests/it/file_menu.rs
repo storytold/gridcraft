@@ -167,6 +167,19 @@ fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
 }
 
 #[test]
+fn a_truncated_print_preview_shows_a_persistent_warning() {
+    let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "near"})).unwrap();
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "XFD1048576", "input": "far"})).unwrap();
+    h.state_mut().run("ui.backstage", serde_json::json!({"page": "print"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(page(&h), Some("print"));
+    let warning = Language::En.tr("This preview was cut short by the page limit; later pages are not shown.");
+    let painted = h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == warning));
+    assert!(painted, "the print preview warns that the page limit cut it short");
+}
+
+#[test]
 fn print_preview_uses_error_modes_and_preserves_visible_formulas() {
     use egui::Shape;
     use gridcraft_engine::model::ErrorPrintMode;
@@ -809,6 +822,29 @@ fn default_zoom_from_command_search_opens_the_options_page_and_a_percent_sets_it
 
     h.state_mut().run_or_alert("view.defaultZoom", serde_json::json!({"percent": 150}));
     assert_eq!(h.state().session.prefs.default_zoom, 150);
+}
+
+#[test]
+fn a_save_as_picker_refusal_keeps_the_draft_rule_title() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-saveas-draft-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Book.xlsx").to_string_lossy().into_owned();
+    let target = path.clone();
+    let mut h = harness(Services { pick_save: Some(Box::new(move |_| Some(target.clone()))), ..Default::default() });
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "Red"})).unwrap();
+    h.state_mut()
+        .run("data.validation", serde_json::json!({"range": "A1", "type": "list", "formula1": "\"Red,Green\"", "errorTitle": "Pick a colour"}))
+        .unwrap();
+    h.state_mut().run("selection.set", serde_json::json!({"range": "A1"})).unwrap();
+    h.key_press(egui::Key::F2);
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Text("Purple".into()));
+    h.run_steps(2);
+    h.state_mut().open_dialog("saveAs", serde_json::json!({}));
+    let (title, _) = h.state().message.clone().expect("the refused draft is reported");
+    assert_eq!(title, "Pick a colour", "the Save As picker path keeps the rule title instead of replacing it");
+    assert!(!std::path::Path::new(&path).exists(), "nothing was written");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

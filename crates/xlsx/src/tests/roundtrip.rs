@@ -456,6 +456,11 @@ fn sample() -> Workbook {
             align: Some(ShapeTextAlign::Right),
             anchor: Some(ShapeTextAnchor::Bottom),
             rtl: true,
+            no_wrap: false,
+            // The writer emits txBox="1" for a text box, and the reader restores Some(true):
+            // the fixture has to hold what the round trip produces.
+            tx_box: Some(true),
+            three_d: None,
             ..Default::default()
         },
         rotation: 0.0,

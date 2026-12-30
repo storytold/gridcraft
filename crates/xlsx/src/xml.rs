@@ -1341,3 +1341,22 @@ mod shared_xstring_parity {
         assert_eq!(encode_xstring("\r\n\t\0"), "_x000D_\n\t_x0000_");
     }
 }
+
+/// Whether any start tag repeats an attribute name. The lenient part parser drops duplicates,
+/// which is right for reading user files but wrong before writing a model string back as markup.
+pub fn has_duplicate_attributes(xml: &[u8]) -> bool {
+    let mut reader = Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e) | Event::Empty(e)) => {
+                if e.attributes().with_checks(true).any(|attr| attr.is_err()) {
+                    return true;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+        buf.clear();
+    }
+}

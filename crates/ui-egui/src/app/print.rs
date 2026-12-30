@@ -1,8 +1,21 @@
 use super::{Json, SheetApp, json, now_ms, printing};
 
 impl SheetApp {
+    /// The shared page budget cut the document short: say so, whatever the destination.
+    pub(super) fn truncated_notice(&mut self, result: &Json, what: &str) {
+        if result.get("truncated").and_then(Json::as_bool) == Some(true) {
+            let notice = format!("The {what} was cut short by the page limit; later pages were left out.");
+            // Keep a warning the engine queued for the same action (e.g. a missing Arabic font).
+            self.message = Some(match self.message.take() {
+                Some((title, earlier)) => (title, format!("{earlier} {notice}")),
+                None => ("GridCraft".into(), notice),
+            });
+        }
+    }
+
     /// Web: `file.exportPdf` without a path returns the PDF as base64; hand it to the browser as a download.
-    pub(super) fn deliver_pdf(&self, result: &Json) {
+    pub(super) fn deliver_pdf(&mut self, result: &Json) {
+        self.truncated_notice(result, "export");
         if result.get("path").is_some() {
             return;
         }
@@ -32,6 +45,7 @@ impl SheetApp {
             }
             other => *other = json!({"path": path}),
         }
+        // `deliver_pdf` already applied the truncation notice for this export.
         if let Err(e) = self.run("file.exportPdf", params) {
             self.alert(e);
         }
@@ -51,6 +65,7 @@ impl SheetApp {
             return Err("Select an available printer in File > Print before submitting.".into());
         }
         let pdf = self.run("file.print", params)?;
+        self.truncated_notice(&pdf, "print");
         let encoded = pdf.get("base64").and_then(Json::as_str).ok_or("The print command did not produce a PDF.")?;
         let bytes = gridcraft_engine::io::base64_decode(encoded).ok_or("Couldn't decode the generated PDF.")?;
         let len = bytes.len();
@@ -62,7 +77,12 @@ impl SheetApp {
         } else {
             return Err("Printing is unavailable here; export a PDF instead.".into());
         }
-        Ok(json!({"printing": true, "bytes": len, "pending": self.services.print_native.is_some()}))
+        Ok(json!({
+            "printing": true,
+            "bytes": len,
+            "pending": self.services.print_native.is_some(),
+            "truncated": pdf.get("truncated").and_then(Json::as_bool).unwrap_or(false),
+        }))
     }
 
     /// Terminal feedback also reaches the normal window when printing starts through control.

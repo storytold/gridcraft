@@ -1031,7 +1031,7 @@ fn an_oversized_model_part_refuses_to_save() {
         other => panic!("expected DroppedPart, got {other:?}"),
     }
     let message = error.to_string();
-    for needle in ["xl/model/item.data", "too large", "saving is refused"] {
+    for needle in ["xl/model/item.data", "Data Model and its PivotTables", "too large", "saving is refused"] {
         assert!(message.contains(needle), "{needle} missing from: {message}");
     }
 }
