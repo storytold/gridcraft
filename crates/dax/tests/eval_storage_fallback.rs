@@ -50,10 +50,11 @@ fn ragged_rows_keep_the_row_scan_semantics() {
 }
 
 #[test]
-fn related_finds_a_large_fractional_currency_in_both_paths() {
-    // Currency(10_000_000_000_005_000) is exactly Decimal(1_000_000_000_000.5), so the
-    // relationship key folds them together. The indexed join must find the dim row, and the
-    // row-scan fallback an unrelated ragged table activates must agree through `strict_eq`.
+fn related_rejects_a_large_fractional_currency_in_both_paths() {
+    // Currency(10_000_000_000_005_000) is above 2^53, where the float major unit rounds onto its
+    // neighbour; the relationship key leaves it as a Currency key and `strict_eq` declines the
+    // fold too. The indexed join and the row-scan fallback an unrelated ragged table activates
+    // must agree: neither matches the Decimal row.
     let mut model = DataModel {
         tables: vec![
             ModelTable {
@@ -88,7 +89,7 @@ fn related_finds_a_large_fractional_currency_in_both_paths() {
     assert!(indexed.storage().expect("storage").is_faithful());
     let expr = parse_expression(formula).expect("parse");
     let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
-    assert_eq!(indexed.evaluate(&bound).expect("indexed evaluate"), Scalar::Integer(1));
+    assert_eq!(indexed.evaluate(&bound).expect("indexed evaluate"), Scalar::Integer(0));
     assert_eq!(indexed.storage_stats().row_scan_fallbacks, 0);
 
     // An unrelated ragged table makes the storage unfaithful, so `RELATED` takes the row scan.
@@ -104,7 +105,7 @@ fn related_finds_a_large_fractional_currency_in_both_paths() {
     assert!(!scan.storage().expect("storage").is_faithful(), "the ragged table must force the row scan");
     let expr = parse_expression(formula).expect("parse");
     let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
-    assert_eq!(scan.evaluate(&bound).expect("row-scan evaluate"), Scalar::Integer(1));
+    assert_eq!(scan.evaluate(&bound).expect("row-scan evaluate"), Scalar::Integer(0));
     assert!(scan.storage_stats().row_scan_fallbacks > 0, "{:?}", scan.storage_stats());
 }
 

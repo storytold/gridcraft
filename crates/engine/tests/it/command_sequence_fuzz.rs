@@ -1209,6 +1209,7 @@ fn redo_stops_at_the_oldest_step_its_history_kept() {
         selection: selection.clone(),
         retained_bytes: 0,
         deps: gridcraft_engine::HistoryDeps::default(),
+        replay_applied: true,
     };
     let end = Arc::new((*h.wb()).clone());
     let kept = Arc::new((*h.wb()).clone());

@@ -925,6 +925,9 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         power_pivot_disabled_big(ui, Icon::DataService, "From Data\nService", "Data services are not available in GridCraft.", 82.0);
         power_pivot_disabled_big(ui, Icon::OtherSources, "From Other\nSources", "Other sources are not available.", 82.0);
         if power_pivot_button(ui, Icon::Connections, "Existing\nConnections", "Choose the model file the Data View reads").clicked() {
+            // Opening another dialog discards a pending Browse pick, as the File menu does.
+            d.model_inbox = None;
+            d.values.remove("modelPickRevision");
             d.values.insert("overlay".into(), json!("existingConnections"));
             d.values.insert("error".into(), json!(""));
         }
@@ -1484,7 +1487,7 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
         ui.set_min_width(ui.available_width());
         if columns.is_empty() {
             ui.add_space(10.0);
-            ui.label(egui::RichText::new(tr(ui, "Load a model and choose a table tab to see its rows.")).italics().color(t.text_dim));
+            ui.label(egui::RichText::new(tr(ui, "Load a model and choose a table tab to see its rows.")).italics().color(t.cell_text));
             return;
         }
         egui::ScrollArea::both().id_salt("pp_data_grid").max_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
@@ -1583,6 +1586,7 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                     egui::Frame::NONE.fill(t.header_bg).inner_margin(egui::Margin::symmetric(5, 1)).show(ui, |ui| {
                         ui.add_sized([30.0, 18.0], egui::Label::new(gutter));
                     });
+                    let mut matched_rect = None;
                     for (index, cell) in row.as_array().into_iter().flatten().enumerate() {
                         let text = cell.as_str().map(str::to_string).unwrap_or_else(|| json_scalar_text(cell));
                         let mark = highlighted
@@ -1590,9 +1594,10 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                             && column_indexes.get(index).and_then(Json::as_u64).unwrap_or(index as u64) as i64 == find_column;
                         if mark {
                             let label = egui::Label::new(egui::RichText::new(text).color(t.text)).selectable(false);
-                            egui::Frame::NONE.fill(t.accent_soft).inner_margin(egui::Margin::symmetric(2, 0)).show(ui, |ui| {
+                            let frame = egui::Frame::NONE.fill(t.accent_soft).inner_margin(egui::Margin::symmetric(2, 0)).show(ui, |ui| {
                                 ui.add(label);
                             });
+                            matched_rect = Some(frame.response.rect);
                         } else {
                             let label = egui::Label::new(egui::RichText::new(text).color(t.cell_text)).selectable(false);
                             ui.add(label);
@@ -1601,7 +1606,11 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                     ui.label("");
                     ui.end_row();
                     if highlighted && find_scroll && !scrolled {
-                        ui.scroll_to_rect(ui.min_rect(), Some(egui::Align::Center));
+                        // Scroll to the matched cell itself (both axes), not the whole grid painted
+                        // so far; when no cell is marked (findColumnIndex -1) the attempt is done.
+                        if let Some(rect) = matched_rect {
+                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        }
                         scrolled = true;
                     }
                 }
@@ -1609,9 +1618,9 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
             ui.add_space(2.0);
             let visible = data.get("visible_rows").and_then(Json::as_u64).unwrap_or(texts.len() as u64) as usize;
             if visible > MAX_ROWS {
-                ui.label(egui::RichText::new(format!("Showing the first {MAX_ROWS} of {visible} rows.")).small().color(t.text_dim));
+                ui.label(egui::RichText::new(format!("Showing the first {MAX_ROWS} of {visible} rows.")).small().color(t.cell_text));
             } else if visible < data.get("total_rows").and_then(Json::as_u64).unwrap_or(visible as u64) as usize {
-                ui.label(egui::RichText::new(format!("Showing {visible} filtered rows.")).small().color(t.text_dim));
+                ui.label(egui::RichText::new(format!("Showing {visible} filtered rows.")).small().color(t.cell_text));
             }
         });
     });
@@ -1960,18 +1969,25 @@ fn power_pivot_reconcile_measure(old: &Json, new: &Json, d: &mut Dialog) {
         .and_then(Json::as_str)
         .map(str::to_string);
     let measures = new.get("measures").and_then(Json::as_array);
-    let index = name
-        .as_deref()
-        .and_then(|name| measures.and_then(|measures| measures.iter().position(|m| m.get("name").and_then(Json::as_str) == Some(name))));
+    let index = name.as_deref().and_then(|name| {
+        measures.and_then(|measures| {
+            measures.iter().position(|m| m.get("name").and_then(Json::as_str).is_some_and(|candidate| candidate.eq_ignore_ascii_case(name)))
+        })
+    });
     if let Some(index) = index {
         let new_format =
             measures.and_then(|measures| measures.get(index)).and_then(|measure| measure.get("format")).and_then(Json::as_str).unwrap_or("");
         let old_row = old.get("measures").and_then(Json::as_array).and_then(|measures| measures.get(selected as usize));
         let new_row = measures.and_then(|measures| measures.get(index));
         let same_revision = old.get("revision").and_then(Json::as_u64) == new.get("revision").and_then(Json::as_u64);
-        let same_measure = old_row.and_then(|row| row.get("name")).and_then(Json::as_str)
-            == new_row.and_then(|row| row.get("name")).and_then(Json::as_str)
-            && old_row.and_then(|row| row.get("format")).and_then(Json::as_str).unwrap_or("") == new_format;
+        // The engine matches measure names ignoring ASCII case, so a case-only rename is the same
+        // measure: keep its format input rather than treating it as a deletion plus an add.
+        let same_name = old_row
+            .and_then(|row| row.get("name"))
+            .and_then(Json::as_str)
+            .zip(new_row.and_then(|row| row.get("name")).and_then(Json::as_str))
+            .is_some_and(|(old_name, new_name)| old_name.eq_ignore_ascii_case(new_name));
+        let same_measure = same_name && old_row.and_then(|row| row.get("format")).and_then(Json::as_str).unwrap_or("") == new_format;
         d.values.insert("measureIndex".into(), json!(index as i64));
         if !(same_revision && same_measure && selected as usize == index) {
             d.values.insert("formatInput".into(), json!(new_format));

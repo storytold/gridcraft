@@ -3038,6 +3038,68 @@ fn undoing_a_group_keeps_an_earlier_unsafe_history() {
     );
 }
 
+/// Undoing a workbook-changing macro keeps the history unsafe: replay applies the macro's nested
+/// edits, skips the wrapper and skips the audit-only Undo, so a later export must stay audit-only.
+#[test]
+fn undoing_a_macro_keeps_the_history_unsafe_flag() {
+    let dir = std::env::temp_dir().join(format!("gc-export-macro-undo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    put(
+        &mut s,
+        json!({"name": "Edit", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "cell.set", "params": {"cell": "A1", "input": "changed"}}
+        ]}),
+    );
+    s.execute("macro.run", json!({"name": "Edit"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(false), "undoing the macro leaves its nested edit in replay: {export}");
+    assert!(
+        export.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "the export follows the still-unsafe history: {export}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A paste consuming a copy recorded while the history was unsafe inherits the copy's replay
+/// requirement, in this workbook and in another one.
+#[test]
+fn a_paste_of_an_audit_only_copy_is_audit_only() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "source"})).unwrap();
+    put(
+        &mut s,
+        json!({"name": "Change", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "cell.set", "params": {"cell": "B1", "input": "changed"}}
+        ]}),
+    );
+    s.execute("macro.run", json!({"name": "Change"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    let records = s.journal_records();
+    let copy = records.iter().rev().find(|r| r["command"] == "edit.copy").expect("copy record");
+    assert_eq!(copy["replayable"], json!(false), "the copy after the macro is audit-only: {copy}");
+    let paste = records.iter().rev().find(|r| r["command"] == "edit.paste").expect("paste record");
+    assert_eq!(paste["replayable"], json!(false), "the paste reuses the audit-only copy: {paste}");
+    assert!(
+        paste.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "the paste inherits the copy's history requirement: {paste}"
+    );
+    // Pasted into another workbook, the requirement travels with the clipboard.
+    s.new_workbook();
+    s.execute("edit.paste", json!({"at": "A1"})).unwrap();
+    let paste = s.journal_records().into_iter().rev().find(|r| r["command"] == "edit.paste").expect("paste record");
+    assert_eq!(paste["replayable"], json!(false), "the paste into another workbook keeps the requirement: {paste}");
+    assert!(
+        paste.get("requires").and_then(Json::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "the clipboard carries its requirements across workbooks: {paste}"
+    );
+}
+
 /// A rolled-back group restores the history safety it began with, so an audit-only paste it
 /// contained leaves the document replayable.
 #[test]

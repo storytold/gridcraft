@@ -545,6 +545,7 @@ fn bulk_formula_history_is_bounded_and_latest_edit_still_undoes() {
             &current,
             crate::Selection::default(),
             crate::HistoryDeps::default(),
+            true,
             budget,
         );
     }

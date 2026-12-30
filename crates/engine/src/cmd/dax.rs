@@ -753,7 +753,9 @@ fn outside_quotes(text: &str, at: usize) -> bool {
             _ => {}
         }
     }
-    !quoted && !bracket
+    // A character escaped by a preceding backslash (the loop stopped before consuming it) is a
+    // literal, not a format point.
+    !quoted && !bracket && !escaped
 }
 
 fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
@@ -863,22 +865,25 @@ fn format_sections(code: &str) -> Vec<&str> {
     out
 }
 
-/// Whether a section carries numeric placeholders outside quoted literals and the `@` text slot.
+/// Whether a section carries numeric placeholders outside quoted literals, `[...]` clauses (a
+/// condition's `10` or a locale tag is not a numeric skeleton) and the `@` text slot.
 fn has_numeric_placeholder(section: &str) -> bool {
-    let (mut quoted, mut escaped) = (false, false);
+    let (mut quoted, mut bracket, mut escaped) = (false, false, false);
     for c in section.chars() {
         if escaped {
             escaped = false;
             continue;
         }
-        if c == '\\' && !quoted {
+        if c == '\\' && !quoted && !bracket {
             escaped = true;
             continue;
         }
-        if c == '"' {
-            quoted = !quoted;
-        } else if !quoted && matches!(c, '0' | '#' | '?') {
-            return true;
+        match c {
+            '"' if !bracket => quoted = !quoted,
+            '[' if !quoted => bracket = true,
+            ']' if !quoted => bracket = false,
+            _ if !quoted && !bracket && matches!(c, '0' | '#' | '?') => return true,
+            _ => {}
         }
     }
     false
@@ -1069,7 +1074,10 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
         // The guarded reader refuses access inside a macro's ScriptSandbox, so a path load needs
         // explicit file-read permission; inline JSON loads are unaffected.
         let bytes = crate::io::read_file(path)?;
-        String::from_utf8(bytes).map_err(|error| EngineError::Other(format!("{path}: invalid UTF-8 model: {error}")))?
+        let text = String::from_utf8(bytes).map_err(|error| EngineError::Other(format!("{path}: invalid UTF-8 model: {error}")))?;
+        // A leading UTF-8 BOM is valid UTF-8 but not JSON whitespace; the browser picker strips
+        // it before loading the same file, so the native path does too.
+        if text.starts_with('\u{feff}') { text['\u{feff}'.len_utf8()..].to_string() } else { text }
     } else {
         return Err(EngineError::Other("dataModel.load needs `path`, `json` or `model`".into()));
     };
@@ -1107,10 +1115,11 @@ fn validate_model_names(model: &DataModel) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// A measure must return a value: a formula that names a table cannot be evaluated.
+/// A measure must return a value: a formula whose result kind is a table (a table reference, a
+/// table constructor or a table-returning call) cannot be evaluated.
 fn reject_table_formula(model: &DataModel, cmd: &str, name: &str, expr: &Expr) -> Result<()> {
     if let Ok(bound) = Binder::new(model).bind_expression(expr)
-        && matches!(bound, gridcraft_dax::BoundExpr::Table(_))
+        && bound.is_table_result()
     {
         return Err(bad(cmd, format!("measure `{name}` must return a value, not a table")));
     }
@@ -2400,16 +2409,40 @@ mod tests {
         assert!(error.to_string().contains("blank"), "{error}");
     }
 
-    /// A measure whose formula is a table cannot be evaluated, so it is refused when it is added.
+    /// A measure whose formula is a table cannot be evaluated, so it is refused when it is added
+    /// or updated — table references, table constructors and table-returning calls alike.
     #[test]
     fn a_table_valued_measure_formula_is_refused() {
         let json = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],"relationships":[],"measures":[]}"#;
         let mut s = Session::new();
         s.execute("dataModel.load", json!({"json": json})).expect("load");
-        let error = s.execute("dataModel.addMeasure", json!({"name": "Total", "formula": "Sales", "table": "Sales"})).expect_err("a table formula");
-        assert!(error.to_string().contains("must return a value"), "{error}");
+        for formula in ["Sales", "{1}", "FILTER(Sales, Sales[Amount] > 0)"] {
+            let error =
+                s.execute("dataModel.addMeasure", json!({"name": "Total", "formula": formula, "table": "Sales"})).expect_err("a table formula");
+            assert!(error.to_string().contains("must return a value"), "{formula}: {error}");
+        }
         s.execute("dataModel.addMeasure", json!({"name": "Total", "formula": "SUM(Sales[Amount])", "table": "Sales"}))
             .expect("a scalar formula still works");
+        for formula in ["{1}", "FILTER(Sales, Sales[Amount] > 0)"] {
+            let error = s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": formula})).expect_err("a table formula");
+            assert!(error.to_string().contains("must return a value"), "{formula}: {error}");
+        }
+    }
+
+    /// A UTF-8 model file with a leading BOM loads through `path`, as the browser picker does.
+    #[test]
+    fn a_path_load_strips_a_leading_utf8_bom() {
+        let dir = std::env::temp_dir().join(format!("gridcraft-dax-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("bom.json");
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(SALES_MODEL.as_bytes());
+        std::fs::write(&path, bytes).expect("write model");
+        let mut s = Session::new();
+        let status = s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load BOM-prefixed model");
+        assert_eq!(status["tables"][0]["name"], "Sales");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3033,6 +3066,23 @@ mod tests {
         assert!(error.to_string().contains("at most 128"), "{error}");
         let status = s.execute("dataModel.status", json!({})).expect("status");
         assert_eq!(measure(&status, "Total")["format"], json!(long), "the rejected adjustment leaves the old format");
+    }
+
+    /// An escaped period is a literal, not a decimal point, and a `[...]` clause holds no numeric
+    /// placeholders, so decimal adjustments leave such literals alone.
+    #[test]
+    fn escaped_periods_and_bracket_clauses_are_not_section_placeholders() {
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": SALES_MODEL})).expect("load");
+        s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": r"0\.00"})).expect("escaped period");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": -1})).expect("decrease escaped");
+        assert_eq!(measure(&status, "Total Sales")["format"], json!(r"0\.00"), "an escaped period is not a decimal point");
+        s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0.00"})).expect("decimal");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": -1})).expect("decrease decimal");
+        assert_eq!(measure(&status, "Total Sales")["format"], json!("0.0"));
+        s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": r#"[>=10]"none""#})).expect("literal-only condition");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("increase literal-only");
+        assert_eq!(measure(&status, "Total Sales")["format"], json!(r#"[>=10]"none""#), "a bracket condition is not a numeric placeholder");
     }
 
     /// A key shared by two relationships cannot disambiguate a related sort.

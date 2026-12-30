@@ -376,20 +376,34 @@ fn resolve(path: &str) -> Result<PathBuf, String> {
 ///
 /// Compare canonical spellings exactly. Manual Unicode case folding can conflate distinct
 /// directories on case-sensitive Windows volumes; a mismatch must fail closed.
-/// Windows UNC spellings: `\\server\share`, `//server/share` and `\\?\UNC\server\share`.
+/// Windows UNC spellings: `\\server\share`, `//server/share`, `\\?\UNC\server\share` and
+/// `\\.\UNC\server\share` (any case).
 fn is_unc_path(path: &str) -> bool {
-    let text = path.trim_start().replace('/', "\\");
-    text.starts_with(r"\\?\UNC\") || (text.starts_with(r"\\") && !text.starts_with(r"\\?\") && !text.starts_with(r"\\.\"))
+    let text = path.trim_start().replace('/', "\\").to_ascii_lowercase();
+    text.starts_with(r"\\?\unc\")
+        || text.starts_with(r"\\.\unc\")
+        || (text.starts_with(r"\\") && !text.starts_with(r"\\?\") && !text.starts_with(r"\\.\"))
+}
+
+/// The path in one UNC spelling for comparison: trimmed, `/` as `\`, ASCII-lowercased, with the
+/// Windows extended prefixes (`\\?\UNC\`, `\\.\UNC\`) folded onto the plain `\\server\share` form.
+fn normalized_unc(path: &str) -> String {
+    let text = path.trim_start().replace('/', "\\").to_ascii_lowercase();
+    for prefix in [r"\\?\unc\", r"\\.\unc\"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            return format!(r"\\{rest}");
+        }
+    }
+    text
 }
 
 /// Whether a UNC path lies under a root the operator authorized as a UNC share.
 fn under_unc_root(path: &str, root: &Root) -> bool {
-    let normalized = |text: &str| text.trim_start().replace('/', "\\").to_ascii_lowercase();
-    let root_text = normalized(&root.shown.to_string_lossy());
+    let root_text = normalized_unc(&root.shown.to_string_lossy());
     if !root_text.starts_with(r"\\") {
         return false;
     }
-    let path_text = normalized(path);
+    let path_text = normalized_unc(path);
     path_text.strip_prefix(&root_text).is_some_and(|rest| rest.starts_with('\\'))
 }
 
@@ -616,6 +630,32 @@ mod tests {
         assert!(inside(Path::new("scope/Case/child"), Path::new("scope/Case")));
         assert!(!inside(Path::new("scope/case/child"), Path::new("scope/Case")));
         assert!(!inside(Path::new("scope/Case2/child"), Path::new("scope/Case")));
+    }
+
+    #[test]
+    fn unc_spellings_are_recognized_and_match_their_authorized_root() {
+        assert!(is_unc_path(r"\\server\share\book.xlsx"));
+        assert!(is_unc_path(r"//server/share/book.xlsx"));
+        assert!(is_unc_path(r"\\?\UNC\server\share\book.xlsx"));
+        assert!(is_unc_path(r"\\?\unc\server\share\book.xlsx"));
+        assert!(is_unc_path(r"\\.\UNC\server\share\book.xlsx"));
+        assert!(is_unc_path(r"\\.\unc\server\share\book.xlsx"));
+        assert!(!is_unc_path(r"\\?\C:\book.xlsx"));
+        assert!(!is_unc_path(r"\\.\C:\book.xlsx"));
+        assert!(!is_unc_path(r"C:\book.xlsx"));
+        assert_eq!(normalized_unc(r"\\?\unc\Server\Share\Allowed"), r"\\server\share\allowed");
+        assert_eq!(normalized_unc(r"\\.\UNC\Server\Share\Allowed"), r"\\server\share\allowed");
+        let root = Root {
+            resolved: PathBuf::from(r"\\server\share\allowed"),
+            shown: PathBuf::from(r"\\server\share\allowed"),
+            dir: cap_std::fs::Dir::open_ambient_dir(".", cap_std::ambient_authority()).unwrap(),
+        };
+        assert!(under_unc_root(r"\\server\share\allowed\book.xlsx", &root));
+        assert!(under_unc_root(r"\\?\UNC\server\share\allowed\book.xlsx", &root));
+        assert!(under_unc_root(r"\\?\unc\SERVER\share\allowed\book.xlsx", &root));
+        assert!(under_unc_root(r"\\.\UNC\server\share\allowed\book.xlsx", &root));
+        assert!(!under_unc_root(r"\\server\share\allowed2\book.xlsx", &root));
+        assert!(!under_unc_root(r"\\server\share\other\book.xlsx", &root));
     }
 
     #[test]

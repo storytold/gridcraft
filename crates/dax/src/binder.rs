@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{BinaryOp, Literal, NameRef, UnaryOp};
 use crate::model::DataModel;
-use crate::{Call, Expr, ExprKind, FunctionSpec, ParamKind, lookup, parse_expression, validate_call};
+use crate::{Call, Expr, ExprKind, FunctionSpec, ParamKind, ReturnType, lookup, parse_expression, validate_call};
 
 /// A name-resolution error with the source span.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -86,6 +86,20 @@ pub enum BoundExpr {
 pub struct BoundVariable {
     pub name: String,
     pub expr: BoundExpr,
+}
+
+impl BoundExpr {
+    /// Whether this expression evaluates to a table (a table constructor, a table-returning call
+    /// or a `VAR ... RETURN` whose body is one), so it cannot be used where a scalar is required
+    /// (a measure formula, an arithmetic operand).
+    pub fn is_table_result(&self) -> bool {
+        match self {
+            BoundExpr::Table(_) | BoundExpr::TableConstructor(_) => true,
+            BoundExpr::Call { spec, .. } => spec.return_type == ReturnType::Table,
+            BoundExpr::VarReturn { body, .. } => body.is_table_result(),
+            _ => false,
+        }
+    }
 }
 
 /// A bound measure with its direct measure dependencies.

@@ -98,6 +98,10 @@ pub struct HistoryEntry {
     pub retained_bytes: usize,
     /// The document's dependency bookkeeping before this edit: undoing it restores them.
     pub deps: HistoryDeps,
+    /// Whether replaying the journal applies this edit's change (its own record or replayable
+    /// nested records carry it). Undoing it while the journal's Undo record is skipped leaves
+    /// replay with the change while the live workbook drops it.
+    pub replay_applied: bool,
 }
 
 /// An undo group opened with [`Session::group_begin`]. Hand it back to [`Session::group_end`]
@@ -150,6 +154,9 @@ struct OpenGroup {
     /// Whether the document's history held a non-replayable step when the group began: undoing or
     /// rolling back the group restores that state instead of clearing it.
     history_unsafe: bool,
+    /// Whether a replayable journal record changed this document while the group was open: an
+    /// Undo that replay skips still leaves those edits in the replayed workbook.
+    replay_applied: bool,
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
@@ -355,8 +362,16 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
     bytes
 }
 
-fn push_history(history: &mut Vec<HistoryEntry>, label: String, wb: Arc<Workbook>, next: &Workbook, selection: Selection, deps: HistoryDeps) {
-    push_history_with_budget(history, label, wb, next, selection, deps, UNDO_BYTES_LIMIT);
+fn push_history(
+    history: &mut Vec<HistoryEntry>,
+    label: String,
+    wb: Arc<Workbook>,
+    next: &Workbook,
+    selection: Selection,
+    deps: HistoryDeps,
+    replay_applied: bool,
+) {
+    push_history_with_budget(history, label, wb, next, selection, deps, replay_applied, UNDO_BYTES_LIMIT);
 }
 
 fn push_history_with_budget(
@@ -366,17 +381,26 @@ fn push_history_with_budget(
     next: &Workbook,
     selection: Selection,
     deps: HistoryDeps,
+    replay_applied: bool,
     byte_budget: usize,
 ) {
-    push_entry(history, label, wb, next, selection, deps);
+    push_entry(history, label, wb, next, selection, deps, replay_applied);
     trim_to_budget(history, byte_budget);
 }
 
 /// Adds a step without applying the limits: inside a command they wait for the outermost
 /// command to collapse its steps (see [`Session::trim_history`]).
-fn push_entry(history: &mut Vec<HistoryEntry>, label: String, wb: Arc<Workbook>, next: &Workbook, selection: Selection, deps: HistoryDeps) {
+fn push_entry(
+    history: &mut Vec<HistoryEntry>,
+    label: String,
+    wb: Arc<Workbook>,
+    next: &Workbook,
+    selection: Selection,
+    deps: HistoryDeps,
+    replay_applied: bool,
+) {
     let retained_bytes = history_retained_bytes(&wb, next);
-    history.push(HistoryEntry { label, wb, selection, retained_bytes, deps });
+    history.push(HistoryEntry { label, wb, selection, retained_bytes, deps, replay_applied });
 }
 
 /// Drops the oldest steps past [`UNDO_LIMIT`] or `byte_budget`, always keeping the latest one
@@ -689,6 +713,9 @@ pub struct Session {
     clipboard_groups: Vec<u64>,
     /// Whether a rollback discarded edits captured by the current clipboard.
     clipboard_discarded: bool,
+    /// Replay requirements of the copy or cut record that filled the clipboard: a paste consuming
+    /// that clipboard reuses its source and inherits every requirement.
+    clipboard_requires: Vec<String>,
     /// Per document, group ids whose state arrived through pasted content.
     derived_groups: std::collections::BTreeMap<u64, Vec<u64>>,
     /// Group ids that have already rolled back (ids are never reused).
@@ -952,8 +979,9 @@ impl Session {
         }
     }
 
-    /// Journals a successful command and keeps the clipboard provenance in step with it.
-    fn finish_journal(&mut self, id: &str, params: &Json, doc_uid: Option<u64>, flags: JournalFlags) {
+    /// Journals a successful command and keeps the clipboard provenance in step with it. Returns
+    /// whether replaying the journal applies the command's change (its record is replayable).
+    fn finish_journal(&mut self, id: &str, params: &Json, doc_uid: Option<u64>, flags: JournalFlags) -> bool {
         let JournalFlags { consumes_clipboard, paste_uses_discarded_clipboard, changed, history_before } = flags;
         let (journal_params, mut requires) = self.journal_entry(id, params);
         let copy_captured = matches!(id, "edit.copy" | "edit.cut");
@@ -998,11 +1026,21 @@ impl Session {
         if (paste_uses_discarded_clipboard || inherited_rolled_back) && !requires.iter().any(|r| r == "discarded") {
             requires.push("discarded".to_string());
         }
+        // A paste reuses the clipboard its copy filled: when that copy could not be replayed, the
+        // paste's input comes from the same skipped source and is audit-only too.
+        if consumes_clipboard {
+            for requirement in &self.clipboard_requires {
+                if !requires.iter().any(|r| r == requirement) {
+                    requires.push(requirement.clone());
+                }
+            }
+        }
         if copy_captured {
             // The live clipboard keeps its source groups even if this journal entry is later
             // cleared or evicted; a rollback checks them directly.
             self.clipboard_groups = output_groups.clone();
             self.clipboard_discarded = inherited_rolled_back;
+            self.clipboard_requires = requires.clone();
         }
         if !requires.is_empty()
             && changed
@@ -1010,6 +1048,12 @@ impl Session {
             && let Some(doc) = doc_uid
         {
             self.history_unsafe.insert(doc);
+        }
+        let replay_applied = changed && requires.is_empty();
+        if replay_applied && let Some(doc) = doc_uid {
+            for group in self.groups.iter_mut().filter(|group| group.doc == doc) {
+                group.replay_applied = true;
+            }
         }
         self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0), output_groups);
         if consumes_clipboard
@@ -1024,8 +1068,10 @@ impl Session {
         if self.clipboard.is_none() {
             self.clipboard_groups.clear();
             self.clipboard_discarded = false;
+            self.clipboard_requires.clear();
         }
         recent::note(&mut self.prefs.recent_functions, id, params);
+        replay_applied
     }
 
     /// The journaled parameters and audit requirements for a successful command.
@@ -1180,6 +1226,9 @@ impl Session {
             derived_groups: self.active().and_then(|d| self.derived_groups.get(&d.uid).cloned()).unwrap_or_default(),
             history_unsafe: self.active().is_some_and(|d| self.history_unsafe.contains(&d.uid)),
         };
+        // Whether this command's journal record replays its workbook change (filled in by
+        // `finish_journal`).
+        let mut journal_replayed = false;
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
@@ -1246,7 +1295,7 @@ impl Session {
                         && let Some((_, label, wb, selection)) = groups_before.into_iter().min_by_key(|g| g.0)
                         && !Arc::ptr_eq(&wb, &d.wb)
                     {
-                        push_entry(&mut d.undo, label, wb, &d.wb, selection, deps_before.clone());
+                        push_entry(&mut d.undo, label, wb, &d.wb, selection, deps_before.clone(), false);
                         d.redo.clear();
                     }
                     d.calc.rebuild(&d.wb);
@@ -1297,7 +1346,7 @@ impl Session {
             let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
             self.record_command(id, &params, &result, place, opened_dialog, changed);
             if self.journal_paused == 0 {
-                self.finish_journal(
+                journal_replayed = self.finish_journal(
                     id,
                     &params,
                     doc_uid,
@@ -1308,6 +1357,7 @@ impl Session {
         if result.is_ok() && self.clipboard.is_none() {
             self.clipboard_groups.clear();
             self.clipboard_discarded = false;
+            self.clipboard_requires.clear();
         }
         if id == "control.press" && self.wrapper_journal_depth == Some(self.depth + 1) {
             self.wrapper_journal_depth = None;
@@ -1344,11 +1394,12 @@ impl Session {
                     && (d.undo.len() > step.len || !Arc::ptr_eq(&step.after, &d.wb))
                 {
                     d.undo.truncate(step.len);
-                    push_entry(&mut d.undo, label, step.after.clone(), &d.wb, step.selection.clone(), deps_before.clone());
+                    push_entry(&mut d.undo, label, step.after.clone(), &d.wb, step.selection.clone(), deps_before.clone(), journal_replayed);
                     d.redo.clear();
                 }
             } else {
                 let mut label = label;
+                let mut replay_applied = journal_replayed;
                 if epoch_changed && let Some((_, len)) = start {
                     // A command whose only step is its group's keeps that name ("Run Macro: Totals").
                     // That is so only when the one entry the command added is a group's step from
@@ -1362,9 +1413,12 @@ impl Session {
                     {
                         label = last.label.clone();
                     }
+                    // Replayable nested records a group opened by this command wrote stay in the
+                    // replayed workbook even when the wrapper's own record is skipped.
+                    replay_applied |= d.undo.get(len..).is_some_and(|entries| entries.iter().any(|entry| entry.replay_applied));
                     d.undo.truncate(len);
                 }
-                push_entry(&mut d.undo, label, wb, &d.wb, sel, deps_before.clone());
+                push_entry(&mut d.undo, label, wb, &d.wb, sel, deps_before.clone(), replay_applied);
                 d.redo.clear();
             }
             // Inside a group the redo history waits for the group: `group_end` clears it when the
@@ -1424,6 +1478,7 @@ impl Session {
         let g = OpenGroup {
             derived_groups: self.derived_groups.get(&d.uid).cloned().unwrap_or_default(),
             history_unsafe: self.history_unsafe.contains(&d.uid),
+            replay_applied: false,
             workbook_edited: false,
             id: self.next_group,
             doc: d.uid,
@@ -1463,6 +1518,7 @@ impl Session {
                 &d.wb,
                 g.selection,
                 HistoryDeps { derived_groups: g.derived_groups.clone(), history_unsafe: g.history_unsafe },
+                g.replay_applied,
             );
             d.redo.clear();
             d.revision += 1;

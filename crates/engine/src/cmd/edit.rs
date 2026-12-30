@@ -199,31 +199,45 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         derived_groups: doc_uid.and_then(|uid| s.derived_groups.get(&uid).cloned()).unwrap_or_default(),
         history_unsafe: doc_uid.is_some_and(|uid| s.history_unsafe.contains(&uid)),
     };
+    // An undo of an unsafe history is journaled as audit-only; replay skips it.
+    let undo_skipped = deps_current.history_unsafe;
     let mut label = String::new();
     let mut restored: Option<crate::HistoryDeps> = None;
+    let mut replayed = false;
     {
         let d = s.doc_mut()?;
         let now = d.wb.clone();
+        // Each pushed entry carries the dependency state of the workbook it restores: the
+        // command's own state first, then the popped entry's for the next step.
+        let mut deps_for_pushed = deps_current;
         for _ in 0..steps {
             let Some(e) = d.undo.pop() else { break };
             let cur_wb = d.wb.clone();
             // Redo goes back to the undone edit's cells, not wherever the user clicked before undoing (#1855).
             let cur_selection = e.selection.clone();
             label = e.label.clone();
-            restored = Some(e.deps.clone());
             d.wb = e.wb;
             d.selection = e.selection;
             // Step by step: a rename and a new sheet undone together match up only one step apart.
             super::extra::keep_view_modes(d, &cur_wb);
             super::view::keep_zoom(d, &cur_wb);
-            crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, deps_current.clone());
+            // The redo record is not applied by replay until a redo runs.
+            crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, deps_for_pushed, false);
+            deps_for_pushed = e.deps;
+            replayed |= e.replay_applied;
+            restored = Some(deps_for_pushed.clone());
         }
         super::extra::keep_watch_list(&now, &mut d.wb);
         d.calc.rebuild(&d.wb);
         d.revision += 1;
     }
-    // The undone edit's dependencies go with it: a later export must not carry them.
-    if let (Some(uid), Some(deps)) = (doc_uid, restored) {
+    // The undone edit's dependencies go with it: a later export must not carry them. When the
+    // Undo itself is skipped by replay, an undone edit replay applied still stays in the replayed
+    // workbook, so the unsafe flag must stay set.
+    if let (Some(uid), Some(mut deps)) = (doc_uid, restored) {
+        if undo_skipped && replayed {
+            deps.history_unsafe = true;
+        }
         s.derived_groups.insert(uid, deps.derived_groups);
         if deps.history_unsafe {
             s.history_unsafe.insert(uid);
@@ -241,28 +255,38 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         derived_groups: doc_uid.and_then(|uid| s.derived_groups.get(&uid).cloned()).unwrap_or_default(),
         history_unsafe: doc_uid.is_some_and(|uid| s.history_unsafe.contains(&uid)),
     };
+    // A redo of an unsafe history is journaled as audit-only; replay skips it.
+    let redo_skipped = deps_current.history_unsafe;
     let mut label = String::new();
     let mut restored: Option<crate::HistoryDeps> = None;
     {
         let d = s.doc_mut()?;
         let now = d.wb.clone();
+        let mut deps_for_pushed = deps_current;
         for _ in 0..steps {
             let Some(e) = d.redo.pop() else { break };
             let cur_wb = d.wb.clone();
             let cur_selection = d.selection.clone();
             label = e.label.clone();
-            restored = Some(e.deps.clone());
             d.wb = e.wb;
             d.selection = e.selection;
             super::extra::keep_view_modes(d, &cur_wb);
             super::view::keep_zoom(d, &cur_wb);
-            crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection, deps_current.clone());
+            // Replay applies the redo change only when the redo record itself is replayable.
+            crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection, deps_for_pushed, !redo_skipped);
+            deps_for_pushed = e.deps;
+            restored = Some(deps_for_pushed.clone());
         }
         super::extra::keep_watch_list(&now, &mut d.wb);
         d.calc.rebuild(&d.wb);
         d.revision += 1;
     }
-    if let (Some(uid), Some(deps)) = (doc_uid, restored) {
+    if let (Some(uid), Some(mut deps)) = (doc_uid, restored) {
+        if redo_skipped {
+            // Replay skipped the Redo too, so the workbook it restored cannot match the replayed
+            // one; keep later outputs audit-only.
+            deps.history_unsafe = true;
+        }
         s.derived_groups.insert(uid, deps.derived_groups);
         if deps.history_unsafe {
             s.history_unsafe.insert(uid);
