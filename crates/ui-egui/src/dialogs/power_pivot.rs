@@ -640,6 +640,7 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
     power_pivot_guarded(d, id, &mut params);
     match app.session.run(id, params) {
         Ok(result) => {
+            let mut row_error = String::new();
             let revision_changed = previous.get("revision").and_then(Json::as_u64) != result.get("revision").and_then(Json::as_u64);
             if result.get("loaded").is_some() {
                 if let Some(view) = result.get("view") {
@@ -671,6 +672,9 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                     let column = d.values.get("column").cloned();
                     let column_index = d.values.get("columnIndex").cloned();
                     power_pivot_select_table(app, d, table_index, None);
+                    // A row query that the new model refuses (a blank table name) leaves its own
+                    // error: keep it instead of clearing it below.
+                    row_error = d.values.get("error").and_then(Json::as_str).unwrap_or("").to_string();
                     if measure_selected {
                         if let Some(column) = column {
                             d.values.insert("column".into(), column);
@@ -681,7 +685,9 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                     }
                 }
             }
-            d.values.insert("error".into(), json!(""));
+            if row_error.is_empty() {
+                d.values.insert("error".into(), json!(""));
+            }
             d.result = None;
             true
         }

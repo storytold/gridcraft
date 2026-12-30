@@ -3013,6 +3013,27 @@ fn undo_after_a_discarded_paste_is_not_replayable() {
     assert_eq!(record["replayable"], json!(true), "an ordinary undo stays replayable: {record}");
 }
 
+/// An audit-only Undo leaves later outputs audit-only, so a replay cannot write the pre-undo value.
+#[test]
+fn an_audit_only_undo_makes_later_outputs_audit_only() {
+    let dir = std::env::temp_dir().join(format!("gc-export-undo-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
+    let group = s.group_begin("Edit").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.group_rollback(group).unwrap();
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(false), "the export follows the audit-only history: {export}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Reacquiring a released model snapshot keeps the group's first revision marker.
 #[test]
 fn reacquiring_a_model_snapshot_keeps_the_first_revision_marker() {

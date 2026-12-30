@@ -964,6 +964,15 @@ impl Session {
             output_groups.sort_unstable();
             output_groups.dedup();
         }
+        // A document whose history holds a non-replayable step (an audit-only Undo) cannot
+        // produce a replayable export either: the replayed file would hold the pre-undo value.
+        if let Some(doc) = doc_uid
+            && self.history_unsafe.contains(&doc)
+            && (is_external_output(id) || matches!(id, "edit.copy" | "edit.cut" | "range.move"))
+            && !requires.iter().any(|r| r == "history")
+        {
+            requires.push("history".to_string());
+        }
         let inherited_rolled_back = output_groups.iter().any(|id| self.rolled_back_groups.contains(id));
         if (paste_uses_discarded_clipboard || inherited_rolled_back) && !requires.iter().any(|r| r == "discarded") {
             requires.push("discarded".to_string());

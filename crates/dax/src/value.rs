@@ -477,13 +477,10 @@ pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
         }
         ScalarKey::Currency(number) => {
             let major = *number as f64 / 10_000.0;
-            // The division must land back on the stored amount, and the major unit must be an
-            // exact float, or two distinct currencies would then share one key.
-            if major.fract() == 0.0 && (major as i64) as f64 == major && (major * 10_000.0).round() as i64 == *number {
-                ScalarKey::Decimal(order_bits(major))
-            } else {
-                key.clone()
-            }
+            // The division must land back on the stored amount, and the major unit must be the
+            // same float the division produced, or two distinct currencies would share one key.
+            let cents = (major * 10_000.0).round();
+            if cents as i64 == *number && cents / 10_000.0 == major { ScalarKey::Decimal(order_bits(major)) } else { key.clone() }
         }
         // A NaN serial has no ordering and never joins, so it keeps its own variant instead of
         // folding onto a `Decimal` NaN with the same bits.
@@ -760,6 +757,13 @@ impl EvalError {
 
 #[cfg(test)]
 mod tests {
+
+    /// A fractional currency amount joins the same key as the equal decimal.
+    #[test]
+    fn a_fractional_currency_joins_an_equal_decimal() {
+        assert_eq!(relationship_key_of_value(&Scalar::Currency(5_000)), relationship_key_of_value(&Scalar::Decimal(0.5)));
+        assert_eq!(relationship_key_of_value(&Scalar::Currency(199_900)), relationship_key_of_value(&Scalar::Decimal(19.99)));
+    }
     use super::*;
 
     #[test]

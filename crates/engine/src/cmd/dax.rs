@@ -1075,6 +1075,7 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let mut model: DataModel = serde_json::from_str(&text).map_err(|error| EngineError::Other(format!("invalid model JSON: {error}")))?;
     model.parse_formulas().map_err(|error| EngineError::Other(error.to_string()))?;
+    validate_model_names(&model).map_err(EngineError::Other)?;
     // The same document carries the model metadata the binder does not use. A document written
     // before those keys existed yields defaults, so it loads exactly as it did.
     let metadata = ModelMetadata::from_model_json(&text).map_err(|error| EngineError::Other(error.to_string()))?;
@@ -1084,6 +1085,36 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     s.dax_metadata = metadata;
     bump_model_revision(s);
     status(s, &Json::Null)
+}
+
+/// Table, column and measure names must not be blank: every later command names them.
+fn validate_model_names(model: &DataModel) -> std::result::Result<(), String> {
+    for table in &model.tables {
+        if table.name.trim().is_empty() {
+            return Err("a table name must not be blank".to_string());
+        }
+        for column in &table.columns {
+            if column.name.trim().is_empty() {
+                return Err(format!("a column of table `{}` must not be blank", table.name));
+            }
+        }
+    }
+    for measure in &model.measures {
+        if measure.name.trim().is_empty() {
+            return Err("a measure name must not be blank".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// A measure must return a value: a formula that names a table cannot be evaluated.
+fn reject_table_formula(model: &DataModel, cmd: &str, name: &str, expr: &Expr) -> Result<()> {
+    if let Ok(bound) = Binder::new(model).bind_expression(expr)
+        && matches!(bound, gridcraft_dax::BoundExpr::Table(_))
+    {
+        return Err(bad(cmd, format!("measure `{name}` must return a value, not a table")));
+    }
+    Ok(())
 }
 
 /// Evaluates one implicit measure from its formula, with the same reply shape as the explicit path.
@@ -1547,6 +1578,7 @@ fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
         None => None,
     };
     let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{name}`: {error}")))?;
+    reject_table_formula(&model, CMD, name, &expr)?;
     let before = unbindable_measures(&model);
     model.measures.push(Measure { name: name.to_string(), formula: formula.to_string(), table, format: measure_format(p, CMD)?, expr: Some(expr) });
     validate_evaluable(&before, &model, CMD, name)?;
@@ -1577,6 +1609,7 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
     if p.get("formula").is_some() {
         let formula = required_str(p, CMD, "formula")?.trim();
         let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{}`: {error}", model.measures[index].name)))?;
+        reject_table_formula(&model, CMD, &model.measures[index].name, &expr)?;
         model.measures[index].formula = formula.to_string();
         model.measures[index].expr = Some(expr);
     }
@@ -2354,6 +2387,30 @@ mod tests {
         "relationships": [],
         "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales"}]
     }"#;
+
+    /// A model with a blank table, column or measure name is refused before it replaces the model.
+    #[test]
+    fn a_model_with_blank_identifiers_is_refused() {
+        let mut s = Session::new();
+        let blank_table = r#"{"tables":[{"name":" ","columns":[{"name":"X"}],"rows":[[1]]}],"relationships":[],"measures":[]}"#;
+        let error = s.execute("dataModel.load", json!({"json": blank_table})).expect_err("a blank table name");
+        assert!(error.to_string().contains("blank"), "{error}");
+        let blank_column = r#"{"tables":[{"name":"T","columns":[{"name":" "}],"rows":[[1]]}],"relationships":[],"measures":[]}"#;
+        let error = s.execute("dataModel.load", json!({"json": blank_column})).expect_err("a blank column name");
+        assert!(error.to_string().contains("blank"), "{error}");
+    }
+
+    /// A measure whose formula is a table cannot be evaluated, so it is refused when it is added.
+    #[test]
+    fn a_table_valued_measure_formula_is_refused() {
+        let json = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],"relationships":[],"measures":[]}"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let error = s.execute("dataModel.addMeasure", json!({"name": "Total", "formula": "Sales", "table": "Sales"})).expect_err("a table formula");
+        assert!(error.to_string().contains("must return a value"), "{error}");
+        s.execute("dataModel.addMeasure", json!({"name": "Total", "formula": "SUM(Sales[Amount])", "table": "Sales"}))
+            .expect("a scalar formula still works");
+    }
 
     #[test]
     fn load_accepts_json_text_and_objects() {
