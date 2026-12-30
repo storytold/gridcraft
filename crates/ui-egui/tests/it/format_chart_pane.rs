@@ -1,11 +1,13 @@
 //! The Format pane's Excel-shaped frame: the element-specific title, the category tabs, the
 //! gallery tiles that select a page, the section order per element, and the Alt Text section.
 
+use std::sync::{Arc, Mutex};
+
 use egui::{Event, Key, Modifiers, accesskit::Role};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
-use gridcraft_engine::model::{ChartEffects, ChartGradientPath};
-use gridcraft_ui_egui::{Services, SheetApp};
+use gridcraft_engine::model::{ChartEffects, ChartFormat, ChartGradient, ChartGradientPath, ChartGradientStop};
+use gridcraft_ui_egui::{Inbox, Services, SheetApp};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -523,16 +525,51 @@ fn switching_back_to_solid_clears_the_gradient() {
 }
 
 #[test]
-fn a_radial_gradient_keeps_its_path_and_drops_the_angle() {
+fn radial_gradient_choices_are_disabled_and_imported_paths_round_trip() {
     let (mut h, id) = open_pane();
     open_fill_section(&mut h);
     click_fill_radio(&mut h, "Gradient Fill");
-    click_fill_radio(&mut h, "Radial");
+    let radial =
+        h.get_all_by_role_and_label(Role::RadioButton, "Radial").find(|node| node.rect().left() > 800.0).expect("the Gradient Fill offers Radial");
+    assert!(radial.accesskit_node().is_disabled(), "the unsupported radial choice is disabled");
+    let sets = chart_set_count(&h);
+    radial.click_accesskit();
+    h.run_steps(2);
+    let gradient = chart_area_gradient(&h, id).expect("the linear gradient stays");
+    assert_eq!(gradient.path, Some(ChartGradientPath::Linear));
+    assert_eq!(chart_set_count(&h), sets, "a disabled radial choice sends nothing");
+
+    // An imported radial gradient stays selected and round-trips through stop edits; switching
+    // back to Linear is still allowed.
+    let mut imported = ChartFormat::default();
+    imported.chart_area.gradient = Some(ChartGradient {
+        stops: vec![
+            ChartGradientStop { pos: 0, color: [255, 0, 0, 255], alpha: None },
+            ChartGradientStop { pos: 1000, color: [0, 0, 255, 255], alpha: None },
+        ],
+        angle: None,
+        path: Some(ChartGradientPath::Circle),
+    });
+    h.state_mut().run_or_alert("chart.set", json!({"chart": id, "format": serde_json::to_value(imported).unwrap()}));
+    h.run_steps(2);
+    let radial = h
+        .get_all_by_role_and_label(Role::RadioButton, "Radial")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("Radial stays visible for an imported radial gradient");
+    assert!(radial.accesskit_node().is_disabled());
+    let circle =
+        h.get_all_by_role_and_label(Role::RadioButton, "Circle").find(|node| node.rect().left() > 800.0).expect("the imported path radios are shown");
+    assert!(circle.accesskit_node().is_disabled());
+    click_pane_button(&mut h, "Add Stop");
     let gradient = chart_area_gradient(&h, id).expect("the radial gradient stays");
-    assert_eq!(gradient.angle, None, "a radial gradient has no linear angle");
-    assert_eq!(gradient.path, Some(ChartGradientPath::Circle));
-    click_fill_radio(&mut h, "Rectangle");
-    assert_eq!(chart_area_gradient(&h, id).and_then(|gradient| gradient.path), Some(ChartGradientPath::Rect), "the path radios choose another shape");
+    assert_eq!(gradient.path, Some(ChartGradientPath::Circle), "editing stops keeps the imported radial path");
+    assert_eq!(gradient.angle, None);
+    assert_eq!(gradient.stops.len(), 3);
+
+    click_fill_radio(&mut h, "Linear");
+    let gradient = chart_area_gradient(&h, id).expect("the gradient stays");
+    assert_eq!(gradient.path, Some(ChartGradientPath::Linear));
+    assert!(gradient.angle.is_some(), "switching to Linear restores a linear angle");
 }
 
 #[test]
@@ -653,6 +690,58 @@ fn switching_back_to_solid_clears_the_pattern() {
     assert_eq!(chart_set_count(&h), sets + 1, "the change is one chart.set");
 }
 
+fn png_bytes() -> Vec<u8> {
+    let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([0x11, 0x22, 0x33, 0xFF]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+/// A pane whose host only offers the browser's asynchronous picture picker.
+fn browser_picture_harness(kind: &str) -> (Harness, u32, Arc<Mutex<Vec<Inbox>>>) {
+    let requests: Arc<Mutex<Vec<Inbox>>> = Default::default();
+    let send = requests.clone();
+    let services = Services { pick_picture_async: Some(Box::new(move |inbox| send.lock().unwrap().push(inbox))), ..Default::default() };
+    let (h, id) = open_pane_with_services(services, kind);
+    (h, id, requests)
+}
+
+#[test]
+fn the_browser_picture_picker_lands_on_the_original_chart_element() {
+    let (mut h, id, requests) = browser_picture_harness("column");
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Picture Fill");
+    let sets = chart_set_count(&h);
+    click_pane_button(&mut h, "Choose Image…");
+    let inbox = requests.lock().unwrap().pop().expect("the browser picker starts an asynchronous request");
+    assert_eq!(chart_set_count(&h), sets, "the fill waits for the picker result");
+    select_element(&mut h, "Chart Area", "Series 1 — North");
+    let bytes = png_bytes();
+    inbox.lock().unwrap().push(("browser.png".into(), bytes.clone()));
+    h.run_steps(3);
+    let format = chart_format(&h, id);
+    let picture = format.chart_area.picture.expect("the original chart area receives the picture");
+    assert_eq!(picture.data.as_slice(), bytes.as_slice());
+    assert_eq!(picture.mime, "image/png");
+    assert!(format.series.get(&0).and_then(|series| series.picture.as_ref()).is_none(), "the newly selected series is not targeted");
+    assert_eq!(chart_set_count(&h), sets + 1, "the arrived picture is one chart.set");
+}
+
+#[test]
+fn the_browser_picture_picker_rejects_bytes_that_do_not_decode() {
+    let (mut h, id, requests) = browser_picture_harness("line");
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Picture Fill");
+    click_pane_button(&mut h, "Choose Image…");
+    let inbox = requests.lock().unwrap().pop().expect("the browser picker starts an asynchronous request");
+    let sets = chart_set_count(&h);
+    inbox.lock().unwrap().push(("broken.png".into(), b"\x89PNG\r\n\x1a\n".to_vec()));
+    h.run_steps(3);
+    assert!(chart_area_gradient(&h, id).is_none() && chart_format(&h, id).chart_area.picture.is_none(), "undecodable bytes are not stored");
+    assert_eq!(chart_set_count(&h), sets, "a rejected picker result sends no chart.set");
+    assert!(h.state().message.is_some(), "the failure is reported to the user");
+}
+
 /// A two-pixel PNG on disk and a pane harness whose picture picker returns it.
 fn picture_harness(tag: &str, kind: &str) -> (Harness, u32, std::path::PathBuf, Vec<u8>) {
     let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([0x11, 0x22, 0x33, 0xFF]));
@@ -761,6 +850,20 @@ fn the_picture_fill_binds_the_text_role() {
     pick_picture_fill(&mut h);
     assert!(chart_format(&h, id).text.get("chart").and_then(|text| text.picture.clone()).is_some(), "the text role takes a picture");
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn arrow_key_chart_selection_updates_a_focusable_accessible_chart_surface() {
+    let (session, id) = chart_session("line");
+    let mut h = crate::support::harness(session, 4);
+    h.state_mut().select_object_id(Some(id));
+    h.run_steps(2);
+    let surface = h.get_by_role_and_label(Role::Image, "Chart: Chart Area");
+    assert!(!surface.is_focused());
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    let surface = h.get_by_role_and_label(Role::Image, "Chart: Plot Area");
+    assert!(surface.is_focused(), "arrow-key selection moves focus to the chart surface when the pane is closed");
 }
 
 /// Clicks a text field, replaces its text and presses Enter.

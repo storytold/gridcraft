@@ -208,6 +208,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         app.selected_object = None;
     }
     let objects = crate::chartview::paint_objects(app, &painter.with_clip_rect(geo.cells), &geo, &wb, si, sh);
+    crate::chartview::register_accessible_chart(app, ui, &geo, sh);
     paint_overlays(OverlayInput {
         app,
         ui,

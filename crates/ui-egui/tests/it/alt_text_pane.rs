@@ -110,6 +110,75 @@ fn typing_a_title_sets_it_in_one_undo_step() {
 }
 
 #[test]
+fn alt_text_drafts_do_not_leak_between_windows() {
+    fn title_value(h: &Harness) -> String {
+        h.get_by_role_and_label(Role::TextInput, "Alt text title").value().unwrap_or_default()
+    }
+    let (mut h, id) = open_alt_text();
+    let first = h.state().session.active_window().unwrap();
+    h.get_by_role_and_label(Role::TextInput, "Alt text title").focus();
+    h.run_steps(1);
+    h.input_mut().events.push(Event::Text("Window one draft".into()));
+    h.run_steps(1);
+    assert_eq!(title_value(&h), "Window one draft", "the draft is held by the focused field");
+
+    h.state_mut().run_or_alert("view.newWindow", json!({}));
+    h.run_steps(2);
+    let second = h.state().session.active_window().unwrap();
+    assert_ne!(first, second);
+    h.state_mut().select_object_id(Some(id));
+    h.state_mut().grid.pane = Some("altText".into());
+    h.run_steps(2);
+    assert_eq!(title_value(&h), "", "another window shows the committed alt title, not the first window's draft");
+
+    h.state_mut().run_or_alert("view.switchWindows", json!({"window": first}));
+    h.run_steps(2);
+    assert_eq!(title_value(&h), "Window one draft", "the first window keeps its own draft");
+}
+
+#[test]
+fn alt_text_drafts_do_not_leak_between_workbooks_with_the_same_chart_id() {
+    fn title_value(h: &Harness) -> String {
+        h.get_by_role_and_label(Role::TextInput, "Alt text title").value().unwrap_or_default()
+    }
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "Sales"], ["Q1", 10], ["Q2", 30]]})).unwrap();
+    session.execute("selection.set", json!({"range": "A1:B3"})).unwrap();
+    let chart = session.execute("insert.chart", json!({"type": "column", "at": "D3"})).unwrap();
+    let id = chart["chart"].as_u64().unwrap() as u32;
+    let first_uid = session.active().unwrap().uid;
+    let mut h = crate::support::harness(session, 4);
+    h.state_mut().select_object_id(Some(id));
+    h.state_mut().grid.pane = Some("altText".into());
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Alt text title").focus();
+    h.run_steps(1);
+    h.input_mut().events.push(Event::Text("Book one draft".into()));
+    h.run_steps(1);
+    assert_eq!(title_value(&h), "Book one draft");
+
+    h.state_mut().run_or_alert("file.new", json!({}));
+    h.run_steps(2);
+    let second_uid = h.state().session.active().unwrap().uid;
+    assert_ne!(first_uid, second_uid);
+    h.state_mut().run("range.setValues", json!({"range": "A1", "values": [["Quarter", "Sales"], ["Q1", 10], ["Q2", 30]]})).unwrap();
+    h.state_mut().run("selection.set", json!({"range": "A1:B3"})).unwrap();
+    let second = h.state_mut().run("insert.chart", json!({"type": "column", "at": "D3"})).unwrap();
+    let second_id = second["chart"].as_u64().unwrap() as u32;
+    assert_eq!(second_id, id, "two workbooks number their first chart the same");
+    h.state_mut().select_object_id(Some(second_id));
+    h.state_mut().grid.pane = Some("altText".into());
+    h.run_steps(2);
+    assert_eq!(title_value(&h), "", "another workbook's chart with the same id does not inherit the draft");
+
+    h.state_mut().run_or_alert("view.switchWindows", json!({"doc": first_uid}));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().uid, first_uid);
+    assert_eq!(title_value(&h), "Book one draft", "the first workbook keeps its own draft");
+}
+
+#[test]
 fn marking_the_chart_decorative_clears_the_description() {
     let (mut h, id) = open_alt_text();
     let description = field(&h, "Alt text description");

@@ -42,6 +42,41 @@ fn delete_chart_title_keeps_chart_and_axis_delete_is_guarded() {
 }
 
 #[test]
+fn deleting_a_series_remaps_other_windows_selections() {
+    use super::interact::delete_selected_object;
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range":"A1","values":[["Q","A","B","C"],["Q1",1,2,3],["Q2",2,3,1],["Q3",3,1,2]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"range":"A1:D4","type":"column"})).unwrap();
+    assert_eq!(session.active().unwrap().wb.active().unwrap().charts[0].series.len(), 3);
+    let id = result["chart"].as_u64().unwrap() as u32;
+    let mut app = SheetApp::new(session, Default::default());
+    app.select_object_id(Some(id));
+    let ctx = egui::Context::default();
+    let wb = app.session.active().unwrap().uid;
+    let active_window = app.session.active_window().unwrap_or(0);
+    crate::chartview::set_element_scope(&ctx, (wb, 999));
+    crate::chartview::select_element(&ctx, id, crate::chartview::ChartElement::Series(1));
+    crate::chartview::set_element_scope(&ctx, (wb, active_window));
+    crate::chartview::select_element(&ctx, id, crate::chartview::ChartElement::Series(0));
+    let sh = app.session.active().unwrap().wb.active().unwrap().clone();
+    assert!(delete_selected_object(&mut app, &ctx, &sh));
+    assert_eq!(app.session.active().unwrap().wb.active().unwrap().charts[0].series.len(), 2);
+    crate::chartview::set_element_scope(&ctx, (wb, 999));
+    assert_eq!(
+        crate::chartview::selected_element(&ctx, id),
+        crate::chartview::ChartElement::Series(0),
+        "the other window keeps its series identity through the shift"
+    );
+    crate::chartview::set_element_scope(&ctx, (wb, active_window));
+    assert_eq!(
+        crate::chartview::selected_element(&ctx, id),
+        crate::chartview::ChartElement::Series(usize::MAX),
+        "the removed series becomes the non-destructive sentinel"
+    );
+}
+
+#[test]
 fn explicit_left_and_right_keep_their_side_on_a_right_to_left_sheet() {
     use super::{HAlign, painted_halign};
     // Painted before the mirror: swapped, so they land where the user put them.

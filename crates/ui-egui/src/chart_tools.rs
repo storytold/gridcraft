@@ -279,6 +279,26 @@ mod tests {
     }
 
     #[test]
+    fn shape_outline_clears_and_restores_column_borders_without_touching_line_markers() {
+        let element = ChartElement::Series(0);
+        let mut format = ChartFormat::default();
+        format.series.entry(0).or_default().border_width = Some(2.0);
+        assert!(clear_line(&mut format, element, ChartKind::ColumnClustered));
+        assert_eq!(format.series[&0].border_width, Some(0.0), "a column series border is cleared through its width");
+        assert!(set_line(&mut format, element, [1, 2, 3, 255], ChartKind::ColumnClustered));
+        assert!(format.series[&0].border_width.is_some_and(|width| width > 0.0), "outline colour restores a positive border width");
+        format.series.get_mut(&0).unwrap().border_width = Some(0.0);
+        assert!(set_line(&mut format, element, [4, 5, 6, 255], ChartKind::ColumnClustered));
+        assert!(format.series[&0].border_width.is_some_and(|width| width > 0.0), "an explicitly zero border is restored");
+
+        let mut line = ChartFormat::default();
+        assert!(set_line(&mut line, element, [7, 8, 9, 255], ChartKind::LineMarkers));
+        assert!(line.series[&0].border_width.is_none(), "a line series keeps its unset marker-border fallback");
+        assert!(clear_line(&mut line, element, ChartKind::LineMarkers));
+        assert!(line.series[&0].border_width.is_none(), "clearing a line outline leaves its marker-border fallback unset");
+    }
+
+    #[test]
     fn text_colour_clears_competing_text_fills() {
         let mut format = ChartFormat::default();
         let text = format.text.entry("title".to_owned()).or_default();
@@ -419,8 +439,26 @@ fn positive_width(width: &mut Option<f32>, default: f32) {
         *width = Some(default);
     }
 }
+/// Whether a series of `kind` draws its outline through `border_width` (bars, areas, slices)
+/// rather than using it only as the fallback for line-series marker borders.
+fn series_outline_uses_border_width(kind: ChartKind) -> bool {
+    !matches!(
+        kind,
+        ChartKind::Line
+            | ChartKind::LineMarkers
+            | ChartKind::LineStacked
+            | ChartKind::LineStacked100
+            | ChartKind::LineStacked100Markers
+            | ChartKind::Scatter
+            | ChartKind::ScatterLines
+            | ChartKind::Bubble
+            | ChartKind::Radar
+            | ChartKind::Stock
+    )
+}
+
 /// Sets the selected element's outline colour; returns whether the element has a modelled outline.
-pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [u8; 4]) -> bool {
+pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [u8; 4], kind: ChartKind) -> bool {
     match element {
         ChartElement::ChartArea => {
             format.chart_area.border = Some(color);
@@ -435,6 +473,9 @@ pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [
             series.line_color = Some(color);
             positive_width(&mut series.line_width, 2.25);
             series.no_line = false;
+            if series_outline_uses_border_width(kind) {
+                positive_width(&mut series.border_width, 1.0);
+            }
         }
         ChartElement::XAxis => {
             format.x_axis.line.color = Some(color);
@@ -456,7 +497,7 @@ pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [
 }
 
 /// Removes the selected element's outline, when the element has a modelled one.
-pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement) -> bool {
+pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement, kind: ChartKind) -> bool {
     match element {
         ChartElement::ChartArea => {
             format.chart_area.border = None;
@@ -470,6 +511,9 @@ pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement) -> boo
             let series = format.series.entry(i).or_default();
             series.no_line = true;
             series.line_color = None;
+            if series_outline_uses_border_width(kind) {
+                series.border_width = Some(0.0);
+            }
         }
         ChartElement::XAxis => {
             format.x_axis.line.color = None;

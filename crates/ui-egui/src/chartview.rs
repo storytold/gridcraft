@@ -72,7 +72,7 @@ impl ChartElement {
 /// The (workbook, window) pair the chart-element selection and its bounds are scoped to: two
 /// windows on one sheet, or two workbooks that both contain chart `1`, keep their own choices.
 /// Published by `SheetApp::follow_active_window`; `(0, 0)` outside the app (tests).
-fn element_scope(ctx: &egui::Context) -> (u64, u64) {
+pub(crate) fn element_scope(ctx: &egui::Context) -> (u64, u64) {
     ctx.data_mut(|d| d.get_temp(egui::Id::unique("chart_element_scope"))).unwrap_or_default()
 }
 
@@ -89,28 +89,34 @@ fn element_generation(ctx: &egui::Context, id: u32) -> u64 {
     ctx.data_mut(|d| d.get_temp(egui::Id::unique(("chart_element_generation", wb, id)))).unwrap_or(0)
 }
 
-/// The element-selection key for `id` in the current workbook, window and chart lifetime.
-pub(crate) fn element_id(ctx: &egui::Context, id: u32) -> egui::Id {
-    let (wb, window) = element_scope(ctx);
-    let generation = element_generation(ctx, id);
-    egui::Id::unique(("chart_element", wb, window, id, generation))
+/// The cached-bounds key for one window's selection of `id` in a chart lifetime.
+fn bounds_id_for(wb: u64, window: u64, id: u32, generation: u64) -> egui::Id {
+    egui::Id::unique(("chart_element_bounds", wb, window, id, generation))
 }
 
 /// The cached-bounds key, scoped with the element selection it belongs to.
 pub(crate) fn bounds_id(ctx: &egui::Context, id: u32) -> egui::Id {
     let (wb, window) = element_scope(ctx);
     let generation = element_generation(ctx, id);
-    egui::Id::unique(("chart_element_bounds", wb, window, id, generation))
+    bounds_id_for(wb, window, id, generation)
+}
+
+/// Every window's selection of chart `id` in the current workbook and chart lifetime, keyed by
+/// window id. Storing the whole map lets a series removal reach selections in other windows.
+fn selections_key(wb: u64, id: u32, generation: u64) -> egui::Id {
+    egui::Id::unique(("chart_element_selections", wb, id, generation))
 }
 
 /// Drops an element selection and its bounds: a chart inserted over a deleted one may reuse
 /// the id, and must not inherit the previous chart's selection in any window.
 pub(crate) fn clear_element(ctx: &egui::Context, id: u32) {
-    let (element, bounds) = (element_id(ctx, id), bounds_id(ctx, id));
-    let wb = element_scope(ctx).0;
+    let (wb, window) = element_scope(ctx);
+    let generation = element_generation(ctx, id);
+    let key = selections_key(wb, id, generation);
+    let bounds = bounds_id_for(wb, window, id, generation);
     let generation_key = egui::Id::unique(("chart_element_generation", wb, id));
     ctx.data_mut(|d| {
-        d.remove::<ChartElement>(element);
+        d.remove::<std::collections::BTreeMap<u64, ChartElement>>(key);
         d.remove::<(ChartElement, Rect)>(bounds);
         let generation: u64 = d.get_temp(generation_key).unwrap_or(0);
         d.insert_temp(generation_key, generation.wrapping_add(1));
@@ -119,17 +125,101 @@ pub(crate) fn clear_element(ctx: &egui::Context, id: u32) {
 
 /// Reads transient chart-element selection without changing the worksheet's data selection.
 pub(crate) fn selected_element(ctx: &egui::Context, id: u32) -> ChartElement {
-    let key = element_id(ctx, id);
-    ctx.data_mut(|d| d.get_temp(key)).unwrap_or_default()
+    let (wb, window) = element_scope(ctx);
+    let generation = element_generation(ctx, id);
+    let key = selections_key(wb, id, generation);
+    ctx.data_mut(|d| {
+        d.get_temp::<std::collections::BTreeMap<u64, ChartElement>>(key).and_then(|selections| selections.get(&window).copied()).unwrap_or_default()
+    })
 }
 
 /// Changes the selected group and invalidates geometry cached for the previous group.
 pub(crate) fn select_element(ctx: &egui::Context, id: u32, element: ChartElement) {
-    let (key, bounds_key) = (element_id(ctx, id), bounds_id(ctx, id));
+    let (wb, window) = element_scope(ctx);
+    let generation = element_generation(ctx, id);
+    let key = selections_key(wb, id, generation);
+    let bounds_key = bounds_id_for(wb, window, id, generation);
     if selected_element(ctx, id) != element {
         ctx.data_mut(|d| d.remove::<(ChartElement, Rect)>(bounds_key));
     }
-    ctx.data_mut(|d| d.insert_temp(key, element));
+    ctx.data_mut(|d| {
+        let mut selections = d.get_temp::<std::collections::BTreeMap<u64, ChartElement>>(key).unwrap_or_default();
+        selections.insert(window, element);
+        d.insert_temp(key, selections);
+    });
+}
+
+/// Remaps every window's selection on chart `id` after series `removed` was deleted: selections
+/// above it shift down with their series, the removed series becomes the non-destructive
+/// out-of-range sentinel, and other elements and workbooks stay untouched.
+pub(crate) fn remap_removed_series(ctx: &egui::Context, id: u32, removed: usize) {
+    if removed == usize::MAX {
+        return;
+    }
+    let wb = element_scope(ctx).0;
+    let generation = element_generation(ctx, id);
+    let key = selections_key(wb, id, generation);
+    let mut selections = ctx.data_mut(|d| d.get_temp::<std::collections::BTreeMap<u64, ChartElement>>(key)).unwrap_or_default();
+    let mut changed_windows = Vec::new();
+    for (window, element) in &mut selections {
+        let next = match *element {
+            ChartElement::Series(index) if index == removed => ChartElement::Series(usize::MAX),
+            ChartElement::Series(index) if index != usize::MAX && index > removed => ChartElement::Series(index - 1),
+            other => other,
+        };
+        if next != *element {
+            *element = next;
+            changed_windows.push(*window);
+        }
+    }
+    if changed_windows.is_empty() {
+        return;
+    }
+    ctx.data_mut(|d| {
+        for window in changed_windows {
+            d.remove::<(ChartElement, Rect)>(bounds_id_for(wb, window, id, generation));
+        }
+        d.insert_temp(key, selections);
+    });
+}
+
+/// The selected chart's focusable accessibility surface, registered while it is painted.
+fn surface_focus_key(wb: u64, window: u64, id: u32) -> egui::Id {
+    egui::Id::unique(("chart_surface_focus_id", wb, window, id))
+}
+
+/// The focusable surface widget id for chart `id`, if it was drawn this frame.
+pub(crate) fn surface_focus_target(ctx: &egui::Context, id: u32) -> Option<egui::Id> {
+    let (wb, window) = element_scope(ctx);
+    ctx.data_mut(|d| d.get_temp::<egui::Id>(surface_focus_key(wb, window, id)))
+}
+
+/// Gives the selected chart a focusable accessible surface whose name carries its selected
+/// element, so arrow-key cycling reaches the accessibility tree even with the pane closed.
+pub(crate) fn register_accessible_chart(app: &SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
+    let (wb, window) = element_scope(ui.ctx());
+    let Some(id) = app.selected_chart() else { return };
+    let key = surface_focus_key(wb, window, id);
+    let visible = !app.session.active().is_some_and(|d| objects_hidden(&d.wb))
+        && sh.charts.iter().any(|chart| chart.id == id)
+        && object_rect(geo, sh, ObjRef::new(ObjKind::Chart, id)).is_some_and(|rect| {
+            let visible = geo.mirror_rect(rect).intersect(geo.cells);
+            if visible.width() <= 0.0 || visible.height() <= 0.0 {
+                false
+            } else {
+                let target = egui::Id::unique(("chart_surface", wb, window, id));
+                let element = selected_element(ui.ctx(), id);
+                let label = format!("{}: {}", crate::widgets::tr(ui, "Chart"), crate::widgets::tr(ui, element.label()));
+                let response = ui.interact(visible, target, egui::Sense::focusable_noninteractive());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, label.clone()));
+                ui.ctx().accesskit_node_builder(target, |node| node.set_live(egui::accesskit::Live::Polite));
+                ui.ctx().data_mut(|d| d.insert_temp(key, target));
+                true
+            }
+        });
+    if !visible {
+        ui.ctx().data_mut(|d| d.remove::<egui::Id>(key));
+    }
 }
 
 /// The colours series `i` is drawn with: its palette colour plus any explicit formatting overrides.
@@ -1956,6 +2046,36 @@ mod hit_tests {
         clear_element(&ctx, 4);
         set_element_scope(&ctx, (8, 2));
         assert_eq!(selected_element(&ctx, 4), ChartElement::Title);
+    }
+
+    #[test]
+    fn removing_a_series_remaps_every_windows_selection() {
+        let ctx = egui::Context::default();
+        set_element_scope(&ctx, (7, 1));
+        select_element(&ctx, 4, ChartElement::Series(0));
+        set_element_scope(&ctx, (7, 2));
+        select_element(&ctx, 4, ChartElement::Series(1));
+        let bounds_key = bounds_id(&ctx, 4);
+        ctx.data_mut(|d| d.insert_temp(bounds_key, (ChartElement::Series(1), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)))));
+        set_element_scope(&ctx, (7, 3));
+        select_element(&ctx, 4, ChartElement::Series(2));
+        set_element_scope(&ctx, (7, 4));
+        select_element(&ctx, 4, ChartElement::Title);
+        set_element_scope(&ctx, (8, 2));
+        select_element(&ctx, 4, ChartElement::Series(1));
+
+        set_element_scope(&ctx, (7, 1));
+        remap_removed_series(&ctx, 4, 0);
+        assert_eq!(selected_element(&ctx, 4), ChartElement::Series(usize::MAX), "the removed series becomes a non-destructive sentinel");
+        set_element_scope(&ctx, (7, 2));
+        assert_eq!(selected_element(&ctx, 4), ChartElement::Series(0), "a higher series keeps its identity after the shift");
+        assert!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(bounds_key)).is_none(), "the shifted selection's cached bounds are invalidated");
+        set_element_scope(&ctx, (7, 3));
+        assert_eq!(selected_element(&ctx, 4), ChartElement::Series(1));
+        set_element_scope(&ctx, (7, 4));
+        assert_eq!(selected_element(&ctx, 4), ChartElement::Title, "unrelated elements stay selected");
+        set_element_scope(&ctx, (8, 2));
+        assert_eq!(selected_element(&ctx, 4), ChartElement::Series(1), "another workbook keeps its own selection");
     }
 
     #[test]

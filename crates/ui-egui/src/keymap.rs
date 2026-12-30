@@ -370,24 +370,30 @@ fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate
     elements
 }
 
-/// Whether focus currently sits on chart `id`'s Current Selection combo.
+/// Whether focus currently sits on chart `id`'s Current Selection combo or its painted chart
+/// surface (used when the pane is closed).
 pub(crate) fn chart_selection_focused(ctx: &egui::Context, id: u32) -> bool {
     let target = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id))));
-    target.is_some_and(|target| ctx.memory(|memory| memory.focused() == Some(target)) && !egui::ComboBox::is_open(ctx, target))
+    if target.is_some_and(|target| ctx.memory(|memory| memory.focused() == Some(target)) && !egui::ComboBox::is_open(ctx, target)) {
+        return true;
+    }
+    crate::chartview::surface_focus_target(ctx, id).is_some_and(|target| ctx.memory(|memory| memory.focused() == Some(target)))
 }
 
 /// The pane's Current Selection combo is the accessible control for the chosen chart element:
 /// its selected text names the element, so focusing it also announces the change to screen readers.
+/// With the pane closed, the painted chart's focusable accessible surface carries the element name.
 fn chart_selection_focus(ctx: &egui::Context, id: u32) {
-    // Only focus the combo the pane actually rendered; a fallback id would park focus on a
-    // phantom widget when the Current Selection control is absent.
-    let Some(target) = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id)))) else {
-        return;
-    };
+    // Only focus a widget that was actually rendered; a fallback id would park focus on a phantom
+    // widget when neither the Current Selection control nor the chart surface exists.
+    let target = ctx
+        .data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id))))
+        .or_else(|| crate::chartview::surface_focus_target(ctx, id));
+    let Some(target) = target else { return };
     ctx.memory_mut(|memory| {
         memory.request_focus(target);
-        // The combo owns its arrow keys, like the grid does; otherwise the next arrow starts
-        // egui's directional focus movement instead of reaching the control.
+        // The combo/surface owns its arrow keys, like the grid does; otherwise the next arrow
+        // starts egui's directional focus movement instead of reaching the control.
         memory.set_focus_lock_filter(target, egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false });
     });
 }
@@ -552,5 +558,16 @@ mod chart_cycle_tests {
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_current_selection_id", 7)), widget));
         chart_selection_focus(&ctx, 7);
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+    }
+
+    #[test]
+    fn chart_selection_focus_falls_back_to_the_painted_chart_surface() {
+        let ctx = egui::Context::default();
+        let surface = egui::Id::unique("the chart surface");
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_surface_focus_id", 0_u64, 0_u64, 7_u32)), surface));
+        chart_selection_focus(&ctx, 7);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(surface));
+        assert!(chart_selection_focused(&ctx, 7), "focus on the chart surface belongs to the chart's key routing");
+        assert!(!chart_selection_focused(&ctx, 8), "another chart's surface is not this chart's focus");
     }
 }
