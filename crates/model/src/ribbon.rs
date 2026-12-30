@@ -6,14 +6,52 @@
 //! (pictures, menus, callbacks other than a button's `onAction`) stay in the file unchanged
 //! ([`crate::Preserved`]); their buttons still show and run, read-only.
 
-use serde::{Deserialize, Serialize};
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Most tabs, groups per tab and buttons per group a workbook ribbon may hold.
 pub const MAX_RIBBON_ITEMS: usize = 256;
 
+/// A workbook's ribbon: its tabs, groups and buttons.
+///
+/// The tabs are shared: a copy of a ribbon (every undo step copies the workbook) shares them
+/// until one of the copies changes them, so a workbook with a big ribbon doesn't keep a copy of
+/// it per undo step.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ribbon(Arc<RibbonTabs>);
+
+/// The tabs of a [`Ribbon`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ribbon {
+pub struct RibbonTabs {
     pub tabs: Vec<RibbonTab>,
+}
+
+impl Deref for Ribbon {
+    type Target = RibbonTabs;
+
+    fn deref(&self) -> &RibbonTabs {
+        &self.0
+    }
+}
+
+impl DerefMut for Ribbon {
+    fn deref_mut(&mut self) -> &mut RibbonTabs {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl Serialize for Ribbon {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Ribbon {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Ribbon, D::Error> {
+        RibbonTabs::deserialize(d).map(|tabs| Ribbon(Arc::new(tabs)))
+    }
 }
 
 /// A tab: one of the built-in tabs (`idMso`, `TabHome`) gaining groups, or a tab of its own.
@@ -69,6 +107,17 @@ pub struct RibbonButton {
 }
 
 impl Ribbon {
+    /// A ribbon with these tabs.
+    pub fn from_tabs(tabs: Vec<RibbonTab>) -> Ribbon {
+        Ribbon(Arc::new(RibbonTabs { tabs }))
+    }
+
+    /// Whether this ribbon and another share their tabs: a copy of a ribbon does, until one of
+    /// the copies changes them.
+    pub fn shares(&self, other: &Ribbon) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
     }

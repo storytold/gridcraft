@@ -112,3 +112,18 @@ fn a_damaged_chat_is_skipped_with_a_warning() {
     assert!(!report.warnings.iter().any(|w| w.contains("chat")), "{:?}", report.warnings);
     assert_eq!(wb.chat.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["aaaaaaaa"]);
 }
+
+#[test]
+fn a_chat_part_with_far_more_entries_than_the_limit_is_read() {
+    // A chat holds at most 10,000 messages: the rest of the part is read and dropped, and the
+    // workbook opens with the messages that are kept.
+    let mut entries: Vec<String> = Vec::new();
+    for i in 0..12_000 {
+        entries.push(format!(r##"{{"id": "{i:08}", "author": {{"id": "u-ann", "name": "Ann Lee", "color": "#3B7DD8"}}, "at": 1, "text": "m"}}"##));
+    }
+    let part = format!(r#"{{"version": 1, "messages": [{}]}}"#, entries.join(","));
+    let (wb, report) = read_xlsx(&with_chat_part(part.as_bytes())).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.contains("chat")), "{:?}", report.warnings);
+    assert_eq!(wb.chat.messages.len(), 10_000);
+    assert_eq!(wb.chat.messages.last().map(|m| m.id.as_str()), Some("00009999"));
+}

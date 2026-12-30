@@ -5,6 +5,37 @@ use crate::values::{MAX_ARG_BYTES, from_json, to_json, within_arg_limit};
 use crate::{Manifest, parse_reply};
 
 #[test]
+fn the_remembered_results_are_bounded_by_bytes_as_well_as_by_count() {
+    // 100 distinct argument sets, each answered with a large result: the cache keeps what fits
+    // in its byte budget, not all of them.
+    let mut cache = crate::ResultCache::with_limits(10_000, 64 * 1024);
+    let large = Value::Text("x".repeat(16 * 1024).into());
+    for i in 0..100 {
+        assert!(cache.insert(format!("k{i}"), &large, false), "the result is returned to the caller either way");
+    }
+    assert!(cache.bytes() <= 64 * 1024, "the budget holds: {} bytes", cache.bytes());
+    assert!(cache.len() < 100, "the oldest results go first: {} kept", cache.len());
+    assert!(cache.get("k99").is_some(), "the newest is kept");
+    assert!(cache.get("k0").is_none(), "the oldest is gone");
+    // A result bigger than the whole budget is not kept at all.
+    let huge = Value::Text("x".repeat(128 * 1024).into());
+    assert!(!cache.insert("huge".into(), &huge, false));
+    assert!(cache.get("huge").is_none());
+    cache.clear();
+    assert_eq!(cache.len(), 0);
+    assert_eq!(cache.bytes(), 0);
+}
+
+#[test]
+fn the_keys_count_toward_the_budget() {
+    let mut cache = crate::ResultCache::with_limits(10, 200);
+    let overhead = crate::entry_bytes("", &Value::Empty);
+    let text = Value::Text("x".repeat(200usize.saturating_sub(overhead + 1)).into());
+    assert!(cache.insert("k".into(), &text, false), "the result itself fits");
+    assert!(!cache.insert("kkkkkkkkkk".into(), &text, false), "the key counts toward the budget");
+}
+
+#[test]
 fn argument_text_bytes_are_bounded() {
     let small = Value::Text("x".repeat(1024).into());
     assert!(within_arg_limit(&[small]));

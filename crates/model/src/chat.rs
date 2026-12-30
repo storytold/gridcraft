@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value as Json, json};
 
@@ -270,9 +271,14 @@ impl Chat {
 
     /// Reads a file part. `Err` (the caller warns and opens the file without a chat) when it
     /// isn't JSON or isn't a chat.
+    ///
+    /// The messages are read one by one and only the ones kept are held, so a part with
+    /// millions of entries costs no more memory than the chat it holds.
     pub fn from_part(bytes: &[u8]) -> Result<Chat, String> {
-        let j: Json = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
-        Chat::from_json(&j)
+        let mut de = serde_json::Deserializer::from_slice(bytes);
+        let chat = ChatPart.deserialize(&mut de).map_err(|e| if e.is_data() { e.to_string() } else { format!("not JSON: {e}") })?;
+        de.end().map_err(|e| format!("not JSON: {e}"))?;
+        Ok(chat)
     }
 
     /// `chat.send`: appends `m` (its text checked, its reply existing, the chat not full).
@@ -359,6 +365,665 @@ impl Chat {
     }
 }
 
+// --------------------------------------------------- the file part, read entry by entry
+
+/// The part's JSON, read without building the whole tree: the messages are read one by one and
+/// only the ones kept are held. A part with millions of entries therefore costs no more memory
+/// than the chat it holds.
+struct ChatPart;
+
+impl<'de> DeserializeSeed<'de> for ChatPart {
+    type Value = Chat;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Chat, D::Error> {
+        d.deserialize_map(ChatPartVisitor)
+    }
+}
+
+struct ChatPartVisitor;
+
+impl<'de> Visitor<'de> for ChatPartVisitor {
+    type Value = Chat;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a chat")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Chat, A::Error> {
+        let mut version: Option<Option<i64>> = None;
+        let mut cleared_at: Option<i64> = None;
+        let mut messages: Option<Vec<ChatMessage>> = None;
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "version" => version = Some(map.next_value::<MaybeVersion>()?.0),
+                "clearedAt" => cleared_at = map.next_value::<MaybeMs>()?.0,
+                "messages" => messages = Some(map.next_value_seed(Messages)?),
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        if let Some(v) = version {
+            let v = v.ok_or_else(|| de::Error::custom("the chat has an unknown version"))?;
+            if v != PART_VERSION {
+                return Err(de::Error::custom(format!("unknown chat version {v}")));
+            }
+        }
+        let messages = messages.ok_or_else(|| de::Error::custom("the chat has no list of messages"))?;
+        Ok(Chat { cleared_at: cleared_at.filter(|c| valid_ms(*c)), messages })
+    }
+}
+
+/// The part's messages, read one by one: the first of each id is kept, up to [`MAX_MESSAGES`].
+struct Messages;
+
+impl<'de> DeserializeSeed<'de> for Messages {
+    type Value = Vec<ChatMessage>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Vec<ChatMessage>, D::Error> {
+        d.deserialize_seq(MessagesVisitor)
+    }
+}
+
+struct MessagesVisitor;
+
+impl<'de> Visitor<'de> for MessagesVisitor {
+    type Value = Vec<ChatMessage>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a list of messages")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<ChatMessage>, A::Error> {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut kept: Vec<ChatMessage> = Vec::new();
+        while kept.len() < MAX_MESSAGES {
+            let Some(raw) = seq.next_element::<RawMessage>()? else { break };
+            let Some(m) = raw.into_message() else { continue };
+            if seen.insert(m.id.clone()) {
+                kept.push(m);
+            }
+        }
+        // The rest of the list is read and dropped: a chat holds at most MAX_MESSAGES messages.
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(kept)
+    }
+}
+
+/// A message as the part holds it, read leniently: a field of the wrong kind reads as absent, so
+/// the message is left out (as a reader of the part expects) instead of spoiling the whole chat.
+#[derive(Default)]
+struct RawMessage {
+    id: Option<String>,
+    author: Option<ChatAuthor>,
+    at: Option<i64>,
+    text: Option<String>,
+    reply_to: Option<String>,
+    edited: Option<i64>,
+    deleted: bool,
+}
+
+impl RawMessage {
+    /// The message, when it is a valid one.
+    fn into_message(self) -> Option<ChatMessage> {
+        let m = ChatMessage {
+            id: self.id?,
+            author: self.author?,
+            at: self.at?,
+            text: self.text,
+            reply_to: self.reply_to,
+            edited: self.edited,
+            deleted: self.deleted,
+        };
+        m.valid().then(|| m.normalized())
+    }
+}
+
+impl<'de> Deserialize<'de> for RawMessage {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<RawMessage, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = RawMessage;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a chat message")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RawMessage, A::Error> {
+                let mut m = RawMessage::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "id" => m.id = map.next_value::<MaybeId>()?.0,
+                        "author" => m.author = map.next_value::<MaybeAuthor>()?.0,
+                        "at" => m.at = map.next_value::<MaybeMs>()?.0,
+                        "text" => m.text = map.next_value::<MaybeText>()?.0,
+                        "replyTo" => m.reply_to = map.next_value::<MaybeId>()?.0,
+                        "edited" => m.edited = map.next_value::<MaybeMs>()?.0,
+                        "deleted" => m.deleted = map.next_value::<MaybeBool>()?.0,
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(m)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RawMessage, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(RawMessage::default())
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<RawMessage, E> {
+                Ok(RawMessage::default())
+            }
+
+            fn visit_string<E: de::Error>(self, _: String) -> Result<RawMessage, E> {
+                Ok(RawMessage::default())
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<RawMessage, E> {
+                Ok(RawMessage::default())
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<RawMessage, E> {
+                Ok(RawMessage::default())
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<RawMessage, E> {
+                Ok(RawMessage::default())
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<RawMessage, E> {
+                Ok(RawMessage::default())
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<RawMessage, E> {
+                Ok(RawMessage::default())
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<RawMessage, E> {
+                Ok(RawMessage::default())
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<RawMessage, D::Error> {
+                d.deserialize_any(V)
+            }
+        }
+
+        d.deserialize_any(V)
+    }
+}
+
+/// A string that is a message id: anything else reads as absent.
+struct MaybeId(Option<String>);
+
+impl<'de> Deserialize<'de> for MaybeId {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<MaybeId, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<String>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a message id")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(valid_id(v).then(|| v.to_string()))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(valid_id(&v).then_some(v))
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(V)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        d.deserialize_any(V).map(MaybeId)
+    }
+}
+
+/// A string that is a message's text: a text that is empty or too long reads as absent.
+struct MaybeText(Option<String>);
+
+impl<'de> Deserialize<'de> for MaybeText {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<MaybeText, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<String>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a message text")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(valid_text(v).ok().map(|_| v.to_string()))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(valid_text(&v).ok().map(|_| v))
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(V)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        d.deserialize_any(V).map(MaybeText)
+    }
+}
+
+/// A time: an integer, or a whole number that fits the clock. Anything else reads as absent.
+struct MaybeMs(Option<i64>);
+
+impl<'de> Deserialize<'de> for MaybeMs {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<MaybeMs, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<i64>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a time")
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(Some(v))
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(i64::try_from(v).ok())
+            }
+
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(if v.is_finite() && v.fract() == 0.0 && v.abs() <= MAX_MS as f64 { Some(v as i64) } else { None })
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_string<E: de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(V)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        d.deserialize_any(V).map(MaybeMs)
+    }
+}
+
+/// The part's version: an integer, or nothing (a version that isn't a whole number is unknown).
+struct MaybeVersion(Option<i64>);
+
+impl<'de> Deserialize<'de> for MaybeVersion {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<MaybeVersion, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<i64>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a version number")
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(Some(v))
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(i64::try_from(v).ok())
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_string<E: de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(V)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        d.deserialize_any(V).map(MaybeVersion)
+    }
+}
+
+/// A flag: true when the value is true, false for anything else.
+struct MaybeBool(bool);
+
+impl<'de> Deserialize<'de> for MaybeBool {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<MaybeBool, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = bool;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a flag")
+            }
+
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(v)
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+
+            fn visit_string<E: de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(V)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(false)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(false)
+            }
+        }
+
+        d.deserialize_any(V).map(MaybeBool)
+    }
+}
+
+/// An author: an object with an id, a name and a colour, as the reader expects it.
+struct MaybeAuthor(Option<ChatAuthor>);
+
+impl<'de> Deserialize<'de> for MaybeAuthor {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<MaybeAuthor, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<ChatAuthor>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a message author")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut id: Option<String> = None;
+                let mut name: Option<String> = None;
+                let mut color: Option<String> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "id" => id = map.next_value::<MaybeStr>()?.0,
+                        "name" => name = map.next_value::<MaybeStr>()?.0,
+                        "color" => color = map.next_value::<MaybeStr>()?.0,
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                let (Some(id), Some(name), Some(color)) = (id, name, color) else { return Ok(None) };
+                let author = ChatAuthor { id, name, color };
+                Ok(author.valid().then_some(author))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_string<E: de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(V)
+            }
+        }
+
+        d.deserialize_any(V).map(MaybeAuthor)
+    }
+}
+
+/// A string of any kind: anything that isn't a string reads as absent.
+struct MaybeStr(Option<String>);
+
+impl<'de> Deserialize<'de> for MaybeStr {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<MaybeStr, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<String>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Some(v.to_string()))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Some(v))
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(V)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        d.deserialize_any(V).map(MaybeStr)
+    }
+}
+
 /// `2026-10-16 09:30 UTC` (or `+02:00` with an offset).
 pub fn format_time(ms: i64, offset_min: i32) -> String {
     let local = ms.saturating_add(i64::from(offset_min) * 60_000);
@@ -441,6 +1106,30 @@ mod tests {
         let read = Chat::sanitized(None, std::iter::once(msg("BAD", "a", "x")).chain(many));
         assert_eq!(read.messages.len(), MAX_MESSAGES);
         assert_eq!(read.messages.last().map(|m| m.id.as_str()), Some("00009999"));
+    }
+
+    #[test]
+    fn a_part_with_more_entries_than_the_limit_keeps_the_first_ten_thousand() {
+        // A part with far more entries than a chat holds: the extra ones are read and dropped.
+        let mut entries: Vec<String> = Vec::new();
+        for i in 0..MAX_MESSAGES + 500 {
+            entries.push(format!(r##"{{"id": "{i:08}", "author": {{"id": "a", "name": "A", "color": "#000000"}}, "at": 1, "text": "m"}}"##));
+        }
+        let part = format!(r#"{{"version": 1, "messages": [{}]}}"#, entries.join(","));
+        let c = Chat::from_part(part.as_bytes()).unwrap();
+        assert_eq!(c.messages.len(), MAX_MESSAGES);
+        assert_eq!(c.messages.last().map(|m| m.id.as_str()), Some("00009999"));
+    }
+
+    #[test]
+    fn a_part_of_raw_entries_is_read_without_keeping_them() {
+        // Millions of entries that aren't messages: none of them is kept, and the message behind
+        // them still is.
+        let mut entries: Vec<String> = (0..50_000).map(|_| "0".to_string()).collect();
+        entries.push(r##"{"id": "aaaaaaaa", "author": {"id": "a", "name": "A", "color": "#000000"}, "at": 1, "text": "m"}"##.to_string());
+        let part = format!(r#"{{"version": 1, "messages": [{}]}}"#, entries.join(","));
+        let c = Chat::from_part(part.as_bytes()).unwrap();
+        assert_eq!(c.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["aaaaaaaa"]);
     }
 
     #[test]

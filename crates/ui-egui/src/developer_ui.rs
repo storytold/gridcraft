@@ -281,11 +281,11 @@ fn book(app: &mut SheetApp) -> RibbonRead {
     }
     let (r, editable) = gridcraft_engine::cmd::developer::current_ribbon(&app.session);
     let mut tabs: Vec<(String, Vec<RibbonGroup>)> = Vec::new();
-    for t in r.tabs {
-        let name = gridcraft_engine::cmd::developer::tab_name(&t);
+    for t in r.tabs.iter() {
+        let name = gridcraft_engine::cmd::developer::tab_name(t);
         match tabs.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
-            Some((_, groups)) => groups.extend(t.groups),
-            None => tabs.push((name, t.groups)),
+            Some((_, groups)) => groups.extend(t.groups.iter().cloned()),
+            None => tabs.push((name, t.groups.clone())),
         }
     }
     let tabs = std::rc::Rc::new(tabs);
@@ -774,22 +774,32 @@ fn macro_name_taken(list: &[Json], name: &str) -> bool {
     list.iter().any(|m| m.get("procedure").and_then(Json::as_str).is_some_and(|p| p.eq_ignore_ascii_case(name)))
 }
 
+/// The source of the module named `name`, ready to have another procedure appended to it. VBA
+/// module names are case-insensitive, so `module1` is the module `Module1`.
+fn module_source(modules: &[Json], name: &str) -> String {
+    modules
+        .iter()
+        .find(|m| m.get("name").and_then(Json::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .and_then(|m| m.get("source").and_then(Json::as_str))
+        .map(|t| format!("{}\r\n\r\n", t.trim_end()))
+        .unwrap_or_default()
+}
+
+/// The source of a new procedure in the module named `name`: the module's own procedures first,
+/// so a module found under another spelling keeps them.
+fn macro_source(modules: &[Json], name: &str, procedure: &str) -> String {
+    format!("{}Sub {procedure}()\r\n\r\nEnd Sub\r\n", module_source(modules, name))
+}
+
 /// Adds `Sub name()` to Module1 (made when missing); the module's name.
 fn create_macro(app: &mut SheetApp, name: &str, plugin: Option<&str>) -> Result<String, String> {
     let module = "Module1".to_string();
     let read = app.session.run("developer.modules", plugin_params(json!({}), plugin));
-    let existing = match read {
-        Ok(r) => r
-            .get("modules")
-            .and_then(Json::as_array)
-            .cloned()
-            .and_then(|m| m.into_iter().find(|x| x.get("name").and_then(Json::as_str) == Some("Module1")))
-            .and_then(|m| m.get("source").and_then(Json::as_str).map(str::to_string))
-            .map(|t| format!("{}\r\n\r\n", t.trim_end()))
-            .unwrap_or_default(),
+    let modules = match read {
+        Ok(r) => r.get("modules").and_then(Json::as_array).cloned().unwrap_or_default(),
         Err(e) => return Err(e.to_string()),
     };
-    let source = format!("{existing}Sub {name}()\r\n\r\nEnd Sub\r\n");
+    let source = macro_source(&modules, &module, name);
     app.session.run("developer.saveModule", plugin_params(json!({"name": module, "source": source}), plugin))?;
     Ok(module)
 }
@@ -1048,6 +1058,16 @@ mod tests {
         assert!(macro_name_taken(&list, "foo"));
         assert!(macro_name_taken(&list, "FOO"));
         assert!(!macro_name_taken(&list, "foobar"));
+    }
+
+    #[test]
+    fn an_existing_module_is_found_in_any_case() {
+        // VBA module names are case-insensitive: `module1` is the module `Module1`.
+        let modules = vec![json!({"name": "module1", "kind": "standard", "source": "Sub Old()\r\nEnd Sub"})];
+        let source = macro_source(&modules, "Module1", "New");
+        assert_eq!(source, "Sub Old()\r\nEnd Sub\r\n\r\nSub New()\r\n\r\nEnd Sub\r\n", "the module's own procedures are kept");
+        let other = macro_source(&modules, "Module2", "New");
+        assert!(!other.contains("Sub Old()"), "another module holds none of them: {other}");
     }
 
     #[test]

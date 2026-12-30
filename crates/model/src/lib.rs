@@ -27,7 +27,7 @@ pub use macros::*;
 pub use password::PasswordHash;
 pub use preserved::{Preserved, PreservedChart, PreservedPart, PreservedRel, PreservedSheet, PreservedXml};
 pub use python::{PyCode, PyOutput};
-pub use ribbon::{Ribbon, RibbonButton, RibbonGroup, RibbonTab};
+pub use ribbon::{Ribbon, RibbonButton, RibbonGroup, RibbonTab, RibbonTabs};
 pub use sheet::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetUid, SheetViewMode, Visibility, points_to_chars};
 pub use store::CellStore;
 pub use style::{

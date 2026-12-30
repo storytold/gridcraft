@@ -434,7 +434,7 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
     }
     if let Some(mut ribbon) = crate::custom_ui::parse_exact(data) {
         if let Some(meta) = root_rels.iter().find(|r| r.kind == crate::RIBBON_REL && !r.external) {
-            match cx.pkg.read_optional_limited(&meta.target, RIBBON_PART_MAX) {
+            match cx.pkg.read_optional_limited(&meta.target, RIBBON_META_MAX) {
                 Ok(Some(bytes)) => {
                     crate::custom_ui::apply_plugins(&bytes, &mut ribbon);
                     ids.push(meta.id.clone());
@@ -455,6 +455,10 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
 /// Ribbon and chat are optional metadata: a damaged or oversized part must not poison the
 /// package's shared inflation budget for later required parts.
 const RIBBON_PART_MAX: u64 = crate::package::MAX_PART;
+/// GridCraft's own ribbon metadata (the add-in of each button) is small: one entry per button.
+/// It is read with a bound of its own, so a part that claims to be huge is left out instead of
+/// filling the memory.
+const RIBBON_META_MAX: u64 = 16 * 1024 * 1024;
 /// Chat is workbook content the writer can produce at any size; ribbon is small metadata.
 const CHAT_PART_MAX: u64 = crate::package::MAX_PART;
 

@@ -2237,12 +2237,10 @@ fn a_workbooks_ribbon_buttons_show_on_their_tabs_and_run_their_macros() {
     };
     let group = |b| vec![RibbonGroup { id: "g".into(), label: "G".into(), buttons: vec![b] }];
     let mut session = blank();
-    std::sync::Arc::make_mut(&mut session.active_mut().unwrap().wb).ribbon = Some(Ribbon {
-        tabs: vec![
-            RibbonTab { id: "tTools".into(), label: "Tools".into(), groups: group(button("b1", "Go")), ..Default::default() },
-            RibbonTab { builtin: Some("TabHome".into()), groups: group(button("b2", "Hello")), ..Default::default() },
-        ],
-    });
+    std::sync::Arc::make_mut(&mut session.active_mut().unwrap().wb).ribbon = Some(Ribbon::from_tabs(vec![
+        RibbonTab { id: "tTools".into(), label: "Tools".into(), groups: group(button("b1", "Go")), ..Default::default() },
+        RibbonTab { builtin: Some("TabHome".into()), groups: group(button("b2", "Hello")), ..Default::default() },
+    ]));
     let mut h = harness(session);
     h.run_steps(2);
     // On Home, after Home's own groups.

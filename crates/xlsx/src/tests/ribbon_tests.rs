@@ -98,25 +98,23 @@ fn a_ribbon_of_macro_buttons_is_modelled() {
 #[test]
 fn a_buttons_macro_add_in_survives_save_without_invalid_ribbonx() {
     let mut wb = Workbook::new();
-    wb.ribbon = Some(Ribbon {
-        tabs: vec![RibbonTab {
-            id: "t".into(),
-            label: "T".into(),
-            groups: vec![RibbonGroup {
-                id: "g".into(),
-                label: "G".into(),
-                buttons: vec![RibbonButton {
-                    id: "b".into(),
-                    label: "Run".into(),
-                    on_action: "Module1.Go".into(),
-                    plugin: Some("t.addin.b".into()),
-                    tag: Some("keep".into()),
-                    ..Default::default()
-                }],
+    wb.ribbon = Some(Ribbon::from_tabs(vec![RibbonTab {
+        id: "t".into(),
+        label: "T".into(),
+        groups: vec![RibbonGroup {
+            id: "g".into(),
+            label: "G".into(),
+            buttons: vec![RibbonButton {
+                id: "b".into(),
+                label: "Run".into(),
+                on_action: "Module1.Go".into(),
+                plugin: Some("t.addin.b".into()),
+                tag: Some("keep".into()),
+                ..Default::default()
             }],
-            ..Default::default()
         }],
-    });
+        ..Default::default()
+    }]));
     let out = write_xlsx(&wb).unwrap();
     let xml = part(&out, "customUI/customUI14.xml").expect("ribbon xml");
     assert!(!xml.contains("t.addin.b"), "the plugin id stays out of RibbonX: {xml}");
@@ -176,17 +174,15 @@ fn a_ribbon_is_written_for_a_new_workbook_and_not_when_empty() {
     let mut wb = Workbook::new();
     wb.ribbon = Some(Ribbon::default());
     assert!(part(&write_xlsx(&wb).unwrap(), "customUI/customUI14.xml").is_none(), "an empty ribbon writes nothing");
-    wb.ribbon = Some(Ribbon {
-        tabs: vec![RibbonTab {
-            builtin: Some("TabDeveloper".into()),
-            groups: vec![RibbonGroup {
-                id: "g1".into(),
-                label: "My <macros>".into(),
-                buttons: vec![RibbonButton { id: "b1".into(), label: "Run \"it\"".into(), on_action: "Module1.Go".into(), ..Default::default() }],
-            }],
-            ..Default::default()
+    wb.ribbon = Some(Ribbon::from_tabs(vec![RibbonTab {
+        builtin: Some("TabDeveloper".into()),
+        groups: vec![RibbonGroup {
+            id: "g1".into(),
+            label: "My <macros>".into(),
+            buttons: vec![RibbonButton { id: "b1".into(), label: "Run \"it\"".into(), on_action: "Module1.Go".into(), ..Default::default() }],
         }],
-    });
+        ..Default::default()
+    }]));
     let out = write_xlsx(&wb).unwrap();
     assert_eq!(read_xlsx(&out).unwrap().0.ribbon, wb.ribbon);
     assert!(parse_exact(b"<customUI><ribbon startFromScratch=\"true\"/></customUI>").is_none());

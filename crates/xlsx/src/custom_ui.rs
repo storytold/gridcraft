@@ -5,12 +5,18 @@
 //! macro buttons); anything richer stays in the file as kept content, and [`parse_buttons`] still
 //! finds its macro buttons so they show and run.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use gridcraft_model::ribbon::MAX_RIBBON_ITEMS;
 use gridcraft_model::{Ribbon, RibbonButton, RibbonGroup, RibbonTab};
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::xml::{self, El, esc_attr};
+
+/// The longest add-in id a plugin's manifest can have.
+const MAX_PLUGIN_ID: usize = 128;
 
 pub const NS_CUSTOM_UI14: &str = "http://schemas.microsoft.com/office/2009/07/customui";
 pub const REL_CUSTOM_UI14: &str = "http://schemas.microsoft.com/office/2007/relationships/ui/extensibility";
@@ -225,13 +231,210 @@ pub fn write_plugins(r: &Ribbon) -> Option<Vec<u8>> {
 }
 
 /// Applies GridCraft's ribbon metadata to the parsed buttons (matched by id).
+///
+/// The metadata is read entry by entry and only the add-ins of this ribbon's own buttons are
+/// kept, so a part with millions of entries costs no more memory than the ribbon.
 pub fn apply_plugins(bytes: &[u8], r: &mut Ribbon) {
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else { return };
-    let Some(plugins) = v.get("plugins").and_then(serde_json::Value::as_object) else { return };
+    let wanted: HashSet<String> = r.tabs.iter().flat_map(|t| &t.groups).flat_map(|g| &g.buttons).map(|b| b.id.clone()).collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let mut found: HashMap<String, String> = HashMap::new();
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let part = PluginsPart { wanted: &wanted, found: &mut found };
+    if part.deserialize(&mut de).is_err() || de.end().is_err() {
+        return;
+    }
     for b in r.tabs.iter_mut().flat_map(|t| &mut t.groups).flat_map(|g| &mut g.buttons) {
-        if let Some(p) = plugins.get(&b.id).and_then(serde_json::Value::as_str).filter(|p| !p.is_empty()) {
-            b.plugin = Some(p.to_string());
+        if let Some(p) = found.get(&b.id).filter(|p| !p.is_empty()) {
+            b.plugin = Some(p.clone());
         }
+    }
+}
+
+/// The metadata part, read entry by entry.
+struct PluginsPart<'a> {
+    wanted: &'a HashSet<String>,
+    found: &'a mut HashMap<String, String>,
+}
+
+impl<'de> DeserializeSeed<'de> for PluginsPart<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(PluginsPartVisitor { wanted: self.wanted, found: self.found })
+    }
+}
+
+struct PluginsPartVisitor<'a> {
+    wanted: &'a HashSet<String>,
+    found: &'a mut HashMap<String, String>,
+}
+
+impl<'de> Visitor<'de> for PluginsPartVisitor<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the ribbon's add-in metadata")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            if key == "plugins" {
+                // The last `plugins` object wins, as a reader of the whole tree would have it.
+                self.found.clear();
+                map.next_value_seed(PluginsMap { wanted: self.wanted, found: &mut *self.found })?;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_string<E: de::Error>(self, _: String) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+/// The `plugins` object of the metadata part.
+struct PluginsMap<'a> {
+    wanted: &'a HashSet<String>,
+    found: &'a mut HashMap<String, String>,
+}
+
+impl<'de> DeserializeSeed<'de> for PluginsMap<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_map(PluginsMapVisitor { wanted: self.wanted, found: self.found })
+    }
+}
+
+struct PluginsMapVisitor<'a> {
+    wanted: &'a HashSet<String>,
+    found: &'a mut HashMap<String, String>,
+}
+
+impl<'de> Visitor<'de> for PluginsMapVisitor<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the ribbon's add-ins")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            if self.wanted.contains(&key) {
+                if let Some(p) = map.next_value::<PluginId>()?.0 {
+                    self.found.insert(key, p);
+                }
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An add-in id: a string short enough to be a plugin's id. Anything else reads as absent.
+struct PluginId(Option<String>);
+
+impl<'de> Deserialize<'de> for PluginId {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<PluginId, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<String>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an add-in id")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok((!v.is_empty() && v.len() <= MAX_PLUGIN_ID).then(|| v.to_string()))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok((!v.is_empty() && v.len() <= MAX_PLUGIN_ID).then_some(v))
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(V)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        d.deserialize_any(V).map(PluginId)
     }
 }
 
@@ -310,5 +513,52 @@ mod idq_namespace_tests {
         let nested = br#"<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui"><ribbon xmlns:x="urn:outer"><tabs xmlns:x="urn:inner"><tab id="t" label="T"><group id="g" label="G"><button idQ="x:run" label="N" onAction="M"/></group></tab></tabs></ribbon></customUI>"#;
         let b = &parse_buttons(nested).tabs[0].groups[0].buttons[0];
         assert_eq!(b.id, "{urn:inner}run", "nearest ancestor namespace wins");
+    }
+}
+
+#[cfg(test)]
+mod plugin_metadata_tests {
+    use super::*;
+
+    fn ribbon() -> Ribbon {
+        let mut r = Ribbon::default();
+        r.tabs.push(RibbonTab {
+            id: "t".into(),
+            groups: vec![RibbonGroup {
+                id: "g".into(),
+                buttons: vec![RibbonButton { id: "b1".into(), on_action: "Module1.Go".into(), ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        r
+    }
+
+    #[test]
+    fn only_the_buttons_of_the_ribbon_get_their_add_in() {
+        let mut r = ribbon();
+        apply_plugins(br#"{"plugins":{"b1":"t.addin.b","b2":"t.addin.c"}}"#, &mut r);
+        assert_eq!(r.button("b1").unwrap().plugin.as_deref(), Some("t.addin.b"));
+        assert!(r.button("b2").is_none(), "a button that isn't there gets nothing");
+    }
+
+    #[test]
+    fn a_metadata_part_with_many_entries_is_read_without_keeping_them() {
+        // Far more entries than the ribbon has buttons: only its own button's add-in is kept.
+        let mut entries: Vec<String> = (0..50_000).map(|i| format!(r#""x{i}":"t.addin.x""#)).collect();
+        entries.push(r#""b1":"t.addin.b""#.to_string());
+        let part = format!(r#"{{"plugins":{{{}}}}}"#, entries.join(","));
+        let mut r = ribbon();
+        apply_plugins(part.as_bytes(), &mut r);
+        assert_eq!(r.button("b1").unwrap().plugin.as_deref(), Some("t.addin.b"));
+    }
+
+    #[test]
+    fn a_damaged_metadata_part_leaves_the_ribbon_alone() {
+        let mut r = ribbon();
+        apply_plugins(b"{not json", &mut r);
+        assert!(r.button("b1").unwrap().plugin.is_none());
+        apply_plugins(br#"{"plugins":{"b1":7}}"#, &mut r);
+        assert!(r.button("b1").unwrap().plugin.is_none(), "an add-in that isn't a name is left out");
     }
 }

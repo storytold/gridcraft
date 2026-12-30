@@ -299,7 +299,9 @@ pub struct Workbook {
     #[serde(default, with = "crate::b64::opt")]
     pub vba_project: Option<Arc<Vec<u8>>>,
     /// The workbook's own ribbon tabs, groups and macro buttons (`customUI14.xml`). `None` = none,
-    /// or a richer customisation kept unchanged in `preserved`.
+    /// or a richer customisation kept unchanged in `preserved`. Shared with the workbook's
+    /// snapshots (every undo step copies the workbook), so a copy doesn't keep a ribbon of its
+    /// own until one of them changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ribbon: Option<crate::Ribbon>,
     /// Field separator of the CSV this workbook was read from, so saving it as CSV writes the same
@@ -1045,5 +1047,19 @@ mod tests {
         assert!(many.windows(2).all(|w| w[0] < w[1]), "ascending without repeats");
         assert!(!many.contains(&0) && !many.contains(&(u32::MAX - 1)) && !many.contains(&u32::MAX));
         assert_eq!(wb.free_object_ids(0), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_workbook_copy_shares_its_ribbon() {
+        let mut wb = Workbook::new();
+        wb.ribbon = Some(crate::Ribbon::from_tabs(vec![crate::RibbonTab { id: "t".into(), ..Default::default() }]));
+        let copy = wb.clone();
+        let (original, shared) = (wb.ribbon.as_ref().unwrap(), copy.ribbon.as_ref().unwrap());
+        assert!(original.shares(shared), "a copy of the workbook shares its ribbon");
+        // A change in the copy gives it a ribbon of its own, and leaves the original alone.
+        let mut changed = copy.clone();
+        changed.ribbon.as_mut().unwrap().tabs[0].label = "Changed".into();
+        assert!(!changed.ribbon.as_ref().unwrap().shares(original), "a change gives the copy its own ribbon");
+        assert_eq!(original.tabs[0].label, "", "the original keeps its ribbon");
     }
 }

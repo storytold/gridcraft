@@ -27,7 +27,7 @@ pub mod values;
 pub mod version;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -91,6 +91,100 @@ const INIT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FAILURES: u32 = 3;
 /// Results remembered per plugin for non-volatile functions.
 const CACHE_LIMIT: usize = 10_000;
+/// The bytes the remembered results of one plugin may take. A result that doesn't fit this
+/// budget is returned to the caller without being remembered.
+const CACHE_BYTES_LIMIT: usize = 64 * 1024 * 1024;
+
+/// The results a plugin's non-volatile functions returned, kept until they are invalidated.
+///
+/// Bounded twice: by the number of entries and by the bytes they take (the keys and the
+/// results counted). The oldest entry goes when either bound is reached, so a plugin that
+/// answers with large results cannot fill the app's memory.
+struct ResultCache {
+    entries: HashMap<String, (Value, bool)>,
+    /// The keys in the order they were kept, so the oldest is the first to go.
+    order: VecDeque<String>,
+    /// The bytes the kept entries take.
+    bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl ResultCache {
+    fn new() -> ResultCache {
+        ResultCache::with_limits(CACHE_LIMIT, CACHE_BYTES_LIMIT)
+    }
+
+    fn with_limits(max_entries: usize, max_bytes: usize) -> ResultCache {
+        ResultCache { entries: HashMap::new(), order: VecDeque::new(), bytes: 0, max_entries, max_bytes }
+    }
+
+    fn get(&self, key: &str) -> Option<&(Value, bool)> {
+        self.entries.get(key)
+    }
+
+    /// Keeps a result. `false` when it doesn't fit the budget: the caller still gets it, but it
+    /// isn't remembered.
+    fn insert(&mut self, key: String, value: &Value, blanks: bool) -> bool {
+        let size = entry_bytes(&key, value);
+        if size > self.max_bytes {
+            return false;
+        }
+        if let Some((old, _)) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(entry_bytes(&key, &old));
+            self.order.retain(|k| k != &key);
+        }
+        while self.entries.len() >= self.max_entries || self.bytes.saturating_add(size) > self.max_bytes {
+            let Some(oldest) = self.order.pop_front() else { break };
+            if let Some((old, _)) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(entry_bytes(&oldest, &old));
+            }
+        }
+        self.entries.insert(key.clone(), (value.clone(), blanks));
+        self.order.push_back(key);
+        self.bytes = self.bytes.saturating_add(size);
+        true
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.bytes = 0;
+    }
+
+    /// Keeps the entries `keep` accepts; the rest go, with their bytes.
+    fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        let ResultCache { entries, order, bytes, .. } = self;
+        entries.retain(|k, _| keep(k));
+        order.retain(|k| entries.contains_key(k));
+        *bytes = entries.iter().map(|(k, (v, _))| entry_bytes(k, v)).sum();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The bytes the kept entries take.
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+/// The bytes a kept result takes: its key, the entry itself and the result's own storage.
+fn entry_bytes(key: &str, value: &Value) -> usize {
+    key.len().saturating_add(std::mem::size_of::<(Value, bool)>()).saturating_add(value_bytes(value))
+}
+
+/// The bytes a value's own storage takes.
+fn value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Empty | Value::Number(_) | Value::Bool(_) | Value::Error(_) => 0,
+        Value::Text(t) => t.len(),
+        Value::Array(a) => a.data.iter().map(|v| std::mem::size_of::<Value>().saturating_add(value_bytes(v))).sum(),
+    }
+}
 
 // ---------------------------------------------------------------- manifest
 
@@ -457,7 +551,7 @@ pub struct Plugin {
     starting_cancel: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     /// Results of non-volatile functions by name, arguments and calling workbook: the value, and
     /// whether it holds explicit blanks.
-    cache: Mutex<HashMap<String, (Value, bool)>>,
+    cache: Mutex<ResultCache>,
     /// Incremented whenever an invalidation clears this plugin's cache, so a reply computed
     /// before it is not stored afterwards.
     invalidated: std::sync::atomic::AtomicU64,
@@ -565,7 +659,7 @@ impl Plugin {
             state: Mutex::new((State::Idle, 0)),
             starting: Mutex::new(()),
             starting_cancel: Mutex::new(None),
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(ResultCache::new()),
             invalidated: std::sync::atomic::AtomicU64::new(0),
             latest_generation: std::sync::atomic::AtomicU64::new(0),
             counted_failure_generation: std::sync::atomic::AtomicU64::new(0),
@@ -1061,10 +1155,8 @@ impl Plugin {
                 if let Some(k) = key {
                     let mut cache = lock(&self.cache);
                     if self.invalidated.load(std::sync::atomic::Ordering::SeqCst) == generation {
-                        if cache.len() >= CACHE_LIMIT {
-                            cache.clear();
-                        }
-                        cache.insert(k, (v.clone(), blanks));
+                        // A result too big to keep is returned to this recalculation only.
+                        cache.insert(k, &v, blanks);
                     }
                 }
                 v
@@ -1791,7 +1883,7 @@ pub fn invalidate(plugin_id: &str, names: Option<&[String]>) -> Result<Vec<Strin
         let mut cache = lock(&plugin.cache);
         plugin.invalidated.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let prefixes: Vec<String> = names.iter().map(|n| format!("{n}\u{0}")).collect();
-        cache.retain(|k, _| !prefixes.iter().any(|p| k.starts_with(p.as_str())));
+        cache.retain(|k| !prefixes.iter().any(|p| k.starts_with(p.as_str())));
     }
     let mut pending = lock(invalidated());
     for n in &names {
