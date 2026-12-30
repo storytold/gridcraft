@@ -1,6 +1,6 @@
 //! The Eyedropper of the Fill Color and Font Color menus: the next click on a cell picks its color.
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, vec2};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::file_access::{AutomationRoots, confine};
@@ -395,4 +395,33 @@ fn autosave_follows_who_turned_it_on() {
         assert_eq!(h.state().session.active().unwrap().is_dirty(), !saves, "{name}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pick the sheet's protection refuses leaves the person's own changes theirs, also when the
+/// zoom glides on in the same frame.
+#[test]
+fn a_refused_pick_is_nobodys_change() {
+    let roots = AutomationRoots::none();
+    let mut h = two_formats();
+    h.state_mut().run("review.protectSheet", json!({})).unwrap();
+    h.ctx.all_styles_mut(|s| s.animation_time = 0.1);
+    confine(Some(&roots), || h.state_mut().run("ui.eyedropper", json!({"color": "fill"}))).unwrap();
+    let at = center(&h, "A1");
+    pointer(&mut h, vec![Event::PointerMoved(at), button(at, true)]);
+    h.input_mut().events.push(Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        phase: TouchPhase::Move,
+        modifiers: Modifiers::COMMAND,
+        source: MouseWheelSource::Unknown,
+    });
+    h.step();
+    let zoom = |h: &Harness| h.state().session.active().unwrap().wb.active().unwrap().zoom;
+    let before = zoom(&h);
+    h.input_mut().events.push(button(at, false));
+    h.step();
+    assert_ne!(zoom(&h), before, "the zoom changed in the frame of the pick");
+    assert_eq!(runs(&h, "home.fillColor"), 2, "the pick was refused");
+    assert!(h.state().grid.eyedropper.is_none() && h.state().session.active().unwrap().is_dirty());
+    assert!(h.state().agent_changed.is_empty());
 }

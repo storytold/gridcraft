@@ -103,9 +103,12 @@ pub(super) fn interact(app: &mut SheetApp, resp: &Response, geo: &Geo, sh: &Shee
     }
     match pointed.filter(|p| pressed && !armed.pressed && !under_object(app, geo, sh, *p)) {
         Some(p) => {
+            // `wb` can be older: a zoom still gliding changed the workbook earlier in this frame.
+            #[cfg(not(target_arch = "wasm32"))]
+            let before = app.session.active().map(|d| d.wb.clone());
             apply(app, armed.color, shown_color(wb, sh, geo.cell_at(sh, p), armed.color));
             #[cfg(not(target_arch = "wasm32"))]
-            keep_in_agent_folders(app, wb, armed.agent);
+            keep_in_agent_folders(app, before.as_deref(), armed.agent);
         }
         None => app.grid.eyedropper = Some(armed),
     }
@@ -168,8 +171,8 @@ fn apply(app: &mut SheetApp, color: PickedColor, picked: Option<Color32>) {
 /// When an agent armed the eyedropper and the pick changed the workbook from `before`, AutoSave
 /// writes it only inside that agent's folders, as it does for the agent's other changes.
 #[cfg(not(target_arch = "wasm32"))]
-fn keep_in_agent_folders(app: &mut SheetApp, before: &Workbook, agent: Option<crate::AgentRoots>) {
-    let (Some(roots), Some(doc)) = (agent, app.session.active()) else { return };
+fn keep_in_agent_folders(app: &mut SheetApp, before: Option<&Workbook>, agent: Option<crate::AgentRoots>) {
+    let (Some(roots), Some(before), Some(doc)) = (agent, before, app.session.active()) else { return };
     if doc.is_dirty() && !std::ptr::eq(&*doc.wb, before) {
         app.agent_changed.insert(doc.uid, roots);
     }
