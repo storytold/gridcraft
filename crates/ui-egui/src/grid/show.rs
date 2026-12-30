@@ -54,6 +54,11 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         Rect::from_min_max(available.min, pos2(available.right() - bar, available.bottom()))
     };
     let resp = ui.allocate_rect(rect, crate::dialogs::grid_sense(app));
+    // Popups remember a screen position. They follow the grid when what is above or beside it
+    // moves it, as the window tab strip does when a second window opens.
+    if let Some(old) = app.grid.rect {
+        app.grid.shift_popups(rect.min - old.min);
+    }
     app.grid.rect = Some(rect);
     let Some(d) = app.session.active() else { return };
     let wb: Arc<Workbook> = d.wb.clone();

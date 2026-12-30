@@ -493,6 +493,20 @@ impl GridState {
         self.add_pending = None;
     }
 
+    /// Moves the open popups with the grid.
+    pub(crate) fn shift_popups(&mut self, by: egui::Vec2) {
+        let anchors = [
+            self.filter_menu.as_mut().map(|m| &mut m.2),
+            self.context_menu.as_mut(),
+            self.fill_menu.as_mut().map(|m| &mut m.2),
+            self.object_menu.as_mut().map(|m| &mut m.0),
+            self.header_menu.as_mut().map(|m| &mut m.0),
+        ];
+        for anchor in anchors.into_iter().flatten() {
+            *anchor += by;
+        }
+    }
+
     /// Drops pending filter popup edits when switching columns or closing the popup.
     pub(crate) fn clear_filter_menu_state(&mut self) {
         self.filter_checks = None;
