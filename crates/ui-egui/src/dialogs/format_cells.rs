@@ -137,7 +137,8 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     ui.selectable_value(&mut st.font.name, f.clone(), f.clone());
                 }
             });
-            ui.add(egui::Slider::new(&mut st.font.size, 6.0..=72.0).text(lang.tr("Size")));
+            // Match the ribbon's size range and keep existing sizes until the user edits them.
+            ui.add(egui::Slider::new(&mut st.font.size, 1.0..=409.0).clamping(egui::SliderClamping::Edits).logarithmic(true).text(lang.tr("Size")));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut st.font.bold, lang.tr("Bold"));
                 ui.checkbox(&mut st.font.italic, lang.tr("Italic"));
